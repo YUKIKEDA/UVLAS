@@ -250,36 +250,58 @@ R elastic_pair(const Quadratics& a, const Quadratics& b, const IsotropicLaw& law
     return result;
 }
 
-struct ProjectedStrain {
-    Quadratics value;
-    std::array<R, polynomials> norm, error;
-};
-
 R magnitude(const R& value, ReferenceArithmetic& math) {
     return value.sign() < 0 ? math.sub(R{}, value) : math.copy(value);
 }
 
+struct ProjectionLane {
+    R norm, error;
+    std::uint64_t rounded_terms{};
+};
+
+R project_coefficient(const R& original, std::uint32_t bits, ProjectionLane& lane,
+                      ReferenceArithmetic& math) {
+    auto center = outward_material_grid(original, bits, GridEnd::Lower, math);
+    if (original != center)
+        ++lane.rounded_terms;
+    if (center.sign() != 0)
+        lane.norm = math.add(lane.norm, magnitude(center, math));
+    return center;
+}
+
+template <std::size_t Count>
+void bound_projection_errors(std::array<ProjectionLane, Count>& lanes, const R& spacing,
+                             ReferenceArithmetic& math) {
+    for (auto& lane : lanes)
+        if (lane.rounded_terms != 0)
+            lane.error = math.mul(spacing, integer(math, lane.rounded_terms));
+}
+
+R product_projection_error(const ProjectionLane& a, const ProjectionLane& b,
+                           ReferenceArithmetic& math) {
+    // Each canonical monomial is in [0,1], so coefficient l1 errors bound each factor pointwise.
+    return math.add(math.mul(a.error, math.add(b.norm, b.error)), math.mul(b.error, a.norm));
+}
+
+struct ProjectedStrain {
+    Quadratics value;
+    std::array<ProjectionLane, polynomials> lanes;
+};
+
 ProjectedStrain project_strain(const Quadratics& input, std::uint32_t bits, const R& spacing,
                                ReferenceArithmetic& math) {
-    ProjectedStrain result{Quadratics{math}, {}, {}};
+    ProjectedStrain result{Quadratics{math}, {}};
     for (unsigned component = 0; component < polynomials; ++component) {
-        std::uint64_t changed = 0;
         for (const auto key : input.nonzero(component)) {
             math.visit(1);
             const auto& original = input.coefficient(component, key);
             auto& estimate = result.value.coefficient(component, key);
-            estimate = outward_material_grid(original, bits, GridEnd::Lower, math);
-            if (estimate != original)
-                ++changed;
-            if (estimate.sign() != 0) {
+            estimate = project_coefficient(original, bits, result.lanes[component], math);
+            if (estimate.sign() != 0)
                 result.value.retain_index(component, key);
-                result.norm[component] =
-                    math.add(result.norm[component], magnitude(estimate, math));
-            }
         }
-        if (changed != 0)
-            result.error[component] = math.mul(spacing, integer(math, changed));
     }
+    bound_projection_errors(result.lanes, spacing, math);
     return result;
 }
 
@@ -292,8 +314,7 @@ EnergyEstimate pair_estimate(const ProjectedStrain& a, const ProjectedStrain& b,
                              ReferenceArithmetic& math) {
     // Each canonical monomial has magnitude at most one, and the rule is positive.
     const auto error = [&](unsigned c) {
-        return math.add(math.mul(a.error[c], math.add(b.norm[c], b.error[c])),
-                        math.mul(b.error[c], a.norm[c]));
+        return product_projection_error(a.lanes[c], b.lanes[c], math);
     };
     R symmetric;
     for (unsigned component = 0; component < mandel_components; ++component) {
@@ -317,12 +338,13 @@ PgMaterialEnclosure energy_enclosure(const EnergyEstimate& estimate, const R& me
             outward_material_grid(upper, bits, GridEnd::Upper, math)};
 }
 
-bool energy_width_exceeded(const core::Failure& failure) noexcept {
-    return failure.code == core::FailureCode::ResourceExceeded && failure.details.resources &&
-           failure.details.resources->kind == core::ResourceKind::Bits;
+bool exact_width_exceeded(const core::Failure& failure) noexcept {
+    const auto& usage = failure.details.resources;
+    return failure.code == core::FailureCode::ResourceExceeded && usage &&
+           usage->kind == core::ResourceKind::Bits && usage->required > usage->observed;
 }
 
-std::uint32_t energy_projection_bits(const PgReferenceLimits& limits) {
+std::uint32_t projection_bits(const PgReferenceLimits& limits) {
     constexpr std::uint64_t default_grid = 128;
     const auto bits =
         static_cast<std::uint32_t>(std::min({default_grid, limits.algebra.maximum_value_bits / 4,
@@ -341,11 +363,11 @@ PgMaterialEnclosure strain_energy(const Quadratics& green, const IsotropicLaw& l
         auto upper = math.copy(energy);
         return {std::move(energy), std::move(upper)};
     } catch (const PartitionAbort& exact) {
-        if (!energy_width_exceeded(exact.failure))
+        if (!exact_width_exceeded(exact.failure))
             throw;
     }
 
-    const auto bits = energy_projection_bits(math.limits);
+    const auto bits = projection_bits(math.limits);
     math.leaf_limits = math.limits.algebra;
     // The strain stays exact for the original-force contraction below.
     math.admit(partition_add(input_live, 2 * polynomials * strain_slots + 2 * polynomials +
@@ -401,9 +423,10 @@ Stress second_piola(const Quadratics& strain, const IsotropicLaw& law, Reference
     return {std::move(sums), std::move(keys), count};
 }
 
+constexpr std::array<unsigned, 9> symmetric_index{0, 5, 4, 5, 1, 3, 4, 3, 2};
+
 void add_first_piola(const PgFlatVolumeGradient& f, const Stress& s, std::span<Tensor> output,
                      ReferenceArithmetic& math) {
-    constexpr std::array<unsigned, 9> symmetric_index{0, 5, 4, 5, 1, 3, 4, 3, 2};
     auto [active, count] = active_terms(f, math);
     for (const auto* term : active.values().first(count)) {
         for (const auto k : s.keys.values().first(s.count)) {
@@ -484,6 +507,156 @@ auto scatter(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
     math.charge(result.work.scalar_operations);
     math.visit(result.work.partition_visits);
     return std::move(result.newtons);
+}
+
+Tensor piola_radius(std::span<const ProjectionLane, dim * dim> f,
+                    std::span<const ProjectionLane, mandel_components> s,
+                    ReferenceArithmetic& math) {
+    Tensor radius;
+    for (unsigned i = 0; i < dim; ++i)
+        for (unsigned j = 0; j < dim; ++j)
+            for (unsigned a = 0; a < dim; ++a) {
+                const auto& g = f[i * dim + a];
+                const auto& h = s[symmetric_index[a * dim + j]];
+                const auto term = product_projection_error(g, h, math);
+                radius[i * dim + j] = math.add(radius[i * dim + j], term);
+            }
+    return radius;
+}
+
+using NativeEnclosures = core::PlannedBuffer<PgShellCartesianEnclosure>;
+
+NativeEnclosures enclose_force(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
+                               const PgFlatMoments& moments, const Tensor& piola_error,
+                               std::span<const PgCartesianExactPosition> center, std::uint32_t bits,
+                               std::uint64_t live, ReferenceArithmetic& math) {
+    auto columns = allocate<core::Index>(math, center.size());
+    for (std::size_t i = 0; i < columns.size(); ++i) {
+        math.visit(1);
+        columns.values()[i] = partition_index(i);
+    }
+    const auto output_slots = partition_mul(dim, center.size());
+    const auto basis = partition_take(PgFlatOriginalBasisVolume::prepare(
+        patch, f, columns.values(), for_scatter(math, partition_add(live, output_slots)),
+        math.plan));
+    math.charge(basis.work().scalar_operations);
+    math.visit(basis.work().partition_visits);
+    math.leaf_limits = math.limits.algebra;
+    const auto all_live = partition_add(partition_add(live, basis.retained_rational_slots()),
+                                        partition_mul(3, output_slots));
+    math.admit(all_live);
+    auto output = allocate<PgShellCartesianEnclosure>(math, center.size());
+    for (std::size_t i = 0; i < center.size(); ++i) {
+        std::array<R, dim> absolute_moment;
+        for (const auto& term : partition_take(basis.gradient(i))) {
+            math.visit(1);
+            const auto weight =
+                math.mul(moments.plane()[planar_key(term.u, term.v)], moments.depth()[term.depth]);
+            for (unsigned j = 0; j < dim; ++j)
+                if (term.physical[j].sign() != 0)
+                    absolute_moment[j] = math.add(
+                        absolute_moment[j], math.mul(weight, magnitude(term.physical[j], math)));
+        }
+        for (unsigned a = 0; a < dim; ++a) {
+            R radius;
+            for (unsigned j = 0; j < dim; ++j)
+                add_product(radius, piola_error[a * dim + j], absolute_moment[j], math);
+            radius = math.mul(radius, basis.measure());
+            const auto lower = math.sub(center[i][a], radius);
+            const auto upper = math.add(center[i][a], radius);
+            output.values()[i][a] = {outward_material_grid(lower, bits, GridEnd::Lower, math),
+                                     outward_material_grid(upper, bits, GridEnd::Upper, math)};
+        }
+    }
+    return output;
+}
+
+NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
+                                 const Stress& s, std::span<Tensor> first_piola,
+                                 const PgFlatMoments& moments, std::uint32_t bits,
+                                 std::uint64_t live, ReferenceArithmetic& math) {
+    // Exact F, S and geometry remain available while projecting their factors.
+    const auto extra =
+        partition_add(partition_mul(dim * dim, f.terms.size()), mandel_components * strain_slots);
+    math.leaf_limits = math.limits.algebra;
+    const auto projected_live = partition_add(partition_add(live, extra), 1);
+    math.admit(partition_add(projected_live, dim * dim * native_slots));
+    math.charge();
+    const auto spacing = rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
+    const auto radius = [&] {
+        auto terms = allocate<PgFlatGradientTerm>(math, f.terms.size());
+        std::array<ProjectionLane, dim * dim> f_lanes;
+        std::array<ProjectionLane, mandel_components> s_lanes;
+        for (std::size_t i = 0; i < terms.size(); ++i) {
+            math.visit(1);
+            const auto& from = f.terms.values()[i];
+            auto& to = terms.values()[i];
+            to.u = from.u;
+            to.v = from.v;
+            to.depth = from.depth;
+            for (unsigned component = 0; component < dim * dim; ++component)
+                to.tensor[component] =
+                    project_coefficient(from.tensor[component], bits, f_lanes[component], math);
+        }
+        auto projected_stress = allocate<Symmetric>(math, strain_slots);
+        auto keys = allocate<unsigned>(math, s.count);
+        std::ranges::copy(s.keys.values().first(s.count), keys.values().begin());
+        for (const auto k : keys.values()) {
+            math.visit(1);
+            for (unsigned component = 0; component < mandel_components; ++component)
+                projected_stress.values()[k][component] = project_coefficient(
+                    s.values.values()[k][component], bits, s_lanes[component], math);
+        }
+        const PgFlatVolumeGradient projected_gradient{
+            f.patch,          f.volume, f.triangle,
+            f.layer,          f.kind,   math.copy(f.jacobian_cubic_metres),
+            std::move(terms), {}};
+        const Stress projected_s{std::move(projected_stress), std::move(keys), s.count};
+        for (auto& term : first_piola) {
+            math.visit(1);
+            term = {};
+        }
+        add_first_piola(projected_gradient, projected_s, first_piola, math);
+        bound_projection_errors(f_lanes, spacing, math);
+        bound_projection_errors(s_lanes, spacing, math);
+        return piola_radius(f_lanes, s_lanes, math);
+    }();
+    // The canonical native gradient is exact and the fitted primary moments
+    // were checked against positive independent and continuous moments.
+    const auto with_radius = partition_add(live, dim * dim + 1);
+    math.leaf_limits = math.limits.algebra;
+    math.admit(partition_add(with_radius, dim * dim * native_slots));
+    const auto center = scatter(patch, f, first_piola, moments, with_radius, math);
+    return enclose_force(patch, f, moments, radius, center.values(), bits, with_radius, math);
+}
+
+NativeEnclosures original_force(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
+                                const Stress& s, std::span<Tensor> first_piola,
+                                const PgFlatMoments& moments, std::uint64_t live,
+                                std::optional<std::uint32_t>& force_grid,
+                                ReferenceArithmetic& math) {
+    try {
+        add_first_piola(f, s, first_piola, math);
+        auto exact = scatter(patch, f, first_piola, moments, live, math);
+        const auto rows = partition_mul(dim, exact.size());
+        math.leaf_limits = math.limits.algebra;
+        math.admit(partition_add(live, partition_mul(3, rows)));
+        auto force = allocate<PgShellCartesianEnclosure>(math, exact.size());
+        for (std::size_t i = 0; i < exact.size(); ++i)
+            for (unsigned a = 0; a < dim; ++a) {
+                auto& entry = exact.values()[i][a];
+                auto upper = math.copy(entry);
+                force.values()[i][a] = {std::move(entry), std::move(upper)};
+            }
+        return force;
+    } catch (const PartitionAbort& error) {
+        if (!exact_width_exceeded(error.failure))
+            throw;
+    }
+    const auto bits = projection_bits(math.limits);
+    auto force = projected_force(patch, f, s, first_piola, moments, bits, live, math);
+    force_grid = bits;
+    return force;
 }
 
 constexpr unsigned gradient_lanes = dim * dim;
@@ -984,10 +1157,15 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                 math.admit(partition_add(active_live, dim * dim * native_slots));
                 const auto s = second_piola(green, material, math);
                 auto first_piola = allocate<Tensor>(math, cubic_slots);
-                add_first_piola(f, s, first_piola.values(), math);
-                auto force = scatter(patch, f, first_piola.values(), moments, active_live, math);
+                std::optional<std::uint32_t> force_grid;
+                auto force = original_force(patch, f, s, first_piola.values(), moments, active_live,
+                                            force_grid, math);
                 std::optional<core::PlannedBuffer<PgCartesianExactPosition>> tangent;
                 if (h != nullptr) {
+                    const auto tangent_live =
+                        partition_add(active_live, partition_mul(2 * dim, force.size()));
+                    math.leaf_limits = limits.algebra;
+                    math.admit(partition_add(tangent_live, dim * dim * native_slots));
                     for (auto& term : first_piola.values()) {
                         math.visit(1);
                         term = {};
@@ -996,14 +1174,13 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                     const auto ds = second_piola(variation, material, math);
                     add_first_piola(*h, s, first_piola.values(), math);
                     add_first_piola(f, ds, first_piola.values(), math);
-                    tangent.emplace(scatter(
-                        patch, f, first_piola.values(), moments,
-                        partition_add(active_live, partition_mul(dim, force.size())), math));
+                    tangent.emplace(
+                        scatter(patch, f, first_piola.values(), moments, tangent_live, math));
                 }
                 math.cancel();
                 return PgFlatOriginalElasticVolumeAction{
-                    f.patch,          f.volume,           f.layer,    std::move(energy),
-                    std::move(force), std::move(tangent), math.info()};
+                    f.patch,          f.volume,           f.layer,     std::move(energy),
+                    std::move(force), std::move(tangent), math.info(), force_grid};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }
@@ -1114,13 +1291,13 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                                                            std::move(quartic), math.info(),
                                                            std::nullopt};
                 } catch (const PartitionAbort& exact) {
-                    if (!energy_width_exceeded(exact.failure))
+                    if (!exact_width_exceeded(exact.failure))
                         throw;
                 }
 
                 // Retry only the energy contraction. The exact gradients and strain coefficients
                 // are retained, and work and allocations spent in the exact attempt stay charged.
-                const auto bits = energy_projection_bits(limits);
+                const auto bits = projection_bits(limits);
                 math.leaf_limits = limits.algebra;
                 math.admit(partition_add(held, 6 * polynomials * strain_slots + 6 * polynomials +
                                                    reference_live_rationals));

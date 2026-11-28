@@ -174,8 +174,7 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                         patch, {layout.basis, q},
                         remaining(math, partition_add(base_live, retained_rationals)), plan));
                     account(math, placement.work());
-                    // Keep a separate mutable owner for the exact elastic sums of this patch.
-                    auto exact_force = allocate<pg::PgCartesianExactPosition>(plan, q.size());
+                    auto rows = select(residual.values(), layout);
                     for (std::uint64_t k = 0; k < count; ++k) {
                         auto live = partition_add(partition_add(base_live, retained_rationals),
                                                   placement.rational_slots());
@@ -199,22 +198,24 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                         energy.lower = math.add(energy.lower, action.energy_joules.lower);
                         energy.upper = math.add(energy.upper, action.energy_joules.upper);
                         for (std::size_t i = 0; i < q.size(); ++i)
-                            for (std::size_t a = 0; a < components; ++a)
-                                exact_force.values()[i][a] =
-                                    math.add(exact_force.values()[i][a],
-                                             action.original_force.values()[i][a]);
+                            for (std::size_t a = 0; a < components; ++a) {
+                                auto& row = rows[i][a];
+                                const auto& elastic = action.original_force.values()[i][a];
+                                row.lower = math.add(row.lower, elastic.lower);
+                                row.upper = math.add(row.upper, elastic.upper);
+                            }
                         retained_rationals = partition_add(retained_rationals, slots);
                         saved.volumes.values()[static_cast<std::size_t>(k)].emplace(
                             std::move(gradient));
                     }
-                    auto rows = select(residual.values(), layout);
                     for (std::size_t i = 0; i < q.size(); ++i) {
                         for (std::size_t a = 0; a < components; ++a) {
                             const auto& force = load[i][a];
                             if (math.compare(force.lower, force.upper) > 0)
                                 partition_fail(FailureCode::InvalidInput);
-                            const auto& e = exact_force.values()[i][a];
-                            rows[i][a] = {math.sub(e, force.upper), math.sub(e, force.lower)};
+                            auto& row = rows[i][a];
+                            row = {math.sub(row.lower, force.upper),
+                                   math.sub(row.upper, force.lower)};
                             const auto& x = q[i][a];
                             const bool nonnegative = x.sign() >= 0;
                             applied_work.lower =

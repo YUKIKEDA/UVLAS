@@ -152,13 +152,15 @@ struct PgFlatOriginalElasticVolumeAction {
     core::Index volume;
     core::LayerId layer;
     PgMaterialEnclosure energy_joules;
-    core::PlannedBuffer<PgCartesianExactPosition> original_force;
+    core::PlannedBuffer<PgShellCartesianEnclosure> original_force;
     std::optional<core::PlannedBuffer<PgCartesianExactPosition>> original_tangent_action;
     PgReferenceCallInfo work;
+    std::optional<std::uint32_t> force_projection_fractional_bits; ///< Empty for exact rows.
 };
 
 /// Integrate P and optionally DP[H] once, then apply the exact transpose of the
-/// canonical basis/conditioning map to every original Cartesian row.
+/// canonical basis/conditioning map to every original Cartesian row. A proved
+/// bit-width failure in the force uses an outward bound on that same action.
 [[nodiscard]] core::Result<PgFlatOriginalElasticVolumeAction>
 integrate_pg_flat_original_elastic_action(const PgPreparedPatch&, const PgFlatMoments&,
                                           const PgShellElasticLaw&,

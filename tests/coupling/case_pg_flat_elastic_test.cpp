@@ -282,6 +282,20 @@ Q pairing(std::span<const pg::PgCartesianExactPosition> covector,
     return work;
 }
 
+std::array<Q, 2> enclosed_pairing(std::span<const pg::PgShellCartesianEnclosure> covector,
+                                  std::span<const pg::PgCartesianExactPosition> probe) {
+    REQUIRE(covector.size() == probe.size());
+    std::array<Q, 2> work;
+    for (std::size_t i = 0; i < covector.size(); ++i)
+        for (std::size_t a = 0; a < 3; ++a) {
+            const auto weight = exact(probe[i][a]);
+            const auto& lane = covector[i][a];
+            work[0] += weight * exact(weight < 0 ? lane.upper : lane.lower);
+            work[1] += weight * exact(weight < 0 ? lane.lower : lane.upper);
+        }
+    return work;
+}
+
 template <class Fn>
 Q derivative(const Fn& polynomial, const Q& argument) {
     // Five values give the exact derivative of any quartic polynomial.
@@ -504,7 +518,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         CHECK(upper[k] - lower[k] < Q{1, Z{1} << 100});
     }
     std::vector<pg::PgCartesianExactPosition> candidate_position(q.size());
-    const Q candidate_fraction{power_of_two + 3, 4 * (power_of_two + 29)};
+    const Q candidate_fraction{power_of_two + 3, 8 * (power_of_two + 29)};
     for (std::size_t i = 0; i < candidate_position.size(); ++i)
         for (std::size_t axis = 0; axis < 3; ++axis)
             candidate_position[i][axis] = own(
@@ -528,8 +542,43 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     CHECK(exact(bounded_candidate.energy_joules.upper) -
               exact(bounded_candidate.energy_joules.lower) <
           Q{1, Z{1} << 100});
-    CHECK(std::ranges::equal(bounded_candidate.original_force.values(),
-                             exact_candidate.original_force.values()));
+    CHECK_FALSE(bounded_candidate.force_projection_fractional_bits);
+    REQUIRE(bounded_candidate.original_force.size() == exact_candidate.original_force.size());
+    auto force_limits = candidate_limits;
+    force_limits.algebra.maximum_value_bits = 1536;
+    const auto force_enclosure =
+        fixture::take(elastic.volume_actions(bound, gradients, nullptr, force_limits, memory));
+    REQUIRE(force_enclosure.force_projection_fractional_bits == 128);
+    REQUIRE(force_enclosure.original_force.size() == exact_candidate.original_force.size());
+    bool exceeds_force_cap = false;
+    bool nonzero_force_width = false;
+    for (std::size_t row = 0; row < exact_candidate.original_force.size(); ++row) {
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            CAPTURE(row, axis);
+            const auto& expected = exact_candidate.original_force.values()[row][axis];
+            const auto& energy_only = bounded_candidate.original_force.values()[row][axis];
+            const auto& enclosed = force_enclosure.original_force.values()[row][axis];
+            CHECK(energy_only.lower == expected.lower);
+            CHECK(energy_only.upper == expected.upper);
+            CHECK(exact(enclosed.lower) <= exact(expected.lower));
+            CHECK(exact(enclosed.upper) >= exact(expected.upper));
+            const Q width = exact(enclosed.upper) - exact(enclosed.lower);
+            CHECK(width < Q{1, Z{1} << 95});
+            exceeds_force_cap |=
+                expected.lower.denominator_bits() > force_limits.algebra.maximum_value_bits;
+            nonzero_force_width |= width > 0;
+        }
+    }
+    CHECK(exceeds_force_cap);
+    CHECK(nonzero_force_width);
+    const auto candidate_probe = fixture::take(h_owner.gradient(patch, 0, work, memory));
+    const auto independent_work =
+        fixture::take(elastic.volume_work(gradients, candidate_probe, nullptr, work, memory));
+    CHECK(independent_work.original_force_work_joules.sign() > 0);
+    const auto enclosed_work =
+        enclosed_pairing(force_enclosure.original_force.values(), h.values());
+    CHECK(enclosed_work[0] <= exact(independent_work.original_force_work_joules));
+    CHECK(enclosed_work[1] >= exact(independent_work.original_force_work_joules));
     std::array<pg::PgMaterialEnclosure, 5> potential;
     for (std::size_t k = 0; k < potential.size(); ++k) {
         if (k < 2)
@@ -570,8 +619,10 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         CHECK(batch.original_tangent_action->size() == q0.size());
         CHECK(batch.energy_joules.lower == observed.energy_joules);
         CHECK(batch.energy_joules.upper == observed.energy_joules);
-        CHECK(pairing(batch.original_force.values(), v.values()) ==
-              exact(observed.original_force_work_joules));
+        CHECK_FALSE(batch.force_projection_fractional_bits);
+        const auto force_work = enclosed_pairing(batch.original_force.values(), v.values());
+        CHECK(force_work[0] == exact(observed.original_force_work_joules));
+        CHECK(force_work[1] == exact(observed.original_force_work_joules));
         CHECK(pairing(batch.original_tangent_action->values(), v.values()) ==
               exact(observed.tangent->material_joules) + exact(observed.tangent->geometric_joules));
         const auto triangle = fixture::take(elastic.volume_tangent_moments(bound, f, work, memory));
@@ -693,7 +744,9 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                     const auto single =
                         fixture::take(elastic.volume_work(f, qualified, &hv, work, memory));
                     REQUIRE(single.tangent);
-                    CHECK(batch.original_force.values()[row][axis] ==
+                    CHECK(batch.original_force.values()[row][axis].lower ==
+                          single.original_force_work_joules);
+                    CHECK(batch.original_force.values()[row][axis].upper ==
                           single.original_force_work_joules);
                     CHECK(exact(batch.original_tangent_action->values()[row][axis]) ==
                           exact(single.tangent->material_joules) +
@@ -738,8 +791,10 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                           40 * multiplicity * scale);
                 }
             for (const auto& row : zero_force.original_force.values())
-                for (const auto& coefficient : row)
-                    CHECK(coefficient.sign() == 0);
+                for (const auto& coefficient : row) {
+                    CHECK(coefficient.lower.sign() == 0);
+                    CHECK(coefficient.upper.sign() == 0);
+                }
             const auto reverse = fixture::take(elastic.volume_work(f, hv, &vv, work, memory));
             REQUIRE(reverse.tangent);
             CHECK(exact(observed.tangent->material_joules) ==
