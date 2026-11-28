@@ -61,13 +61,71 @@ std::uint64_t volume_rationals(const pg::detail::PgFlatVolumeGradient& volume) {
     return partition_add(1, partition_mul(9, volume.terms.size()));
 }
 
-// Isotropic StVK with zero initial strain commutes with the Cartesian
-// reflection S = diag(1,1,-1). Compare G(1-depth) with +/- S G(depth) S.
-// For a+b*depth+c*depth^2, even means b=-c, odd means c=0 and b=-2*a.
+// Isotropic StVK with zero initial strain commutes with reflection in
+// the prepared frame's thickness normal. In local axes S=diag(1,1,-1).
 enum class ReflectionParity { Even, Odd };
+using Tensor = pg::detail::PgFlatGradientDual;
 
-bool has_thickness_parity(const pg::detail::PgFlatVolumeGradient& gradient, ReflectionParity parity,
-                          ReferenceArithmetic& math) {
+Tensor local_tensor(const Tensor& world, const Tensor& rotation, ReferenceArithmetic& math) {
+    Tensor intermediate, local;
+    for (std::size_t i = 0; i < components; ++i)
+        for (std::size_t j = 0; j < components; ++j)
+            for (std::size_t k = 0; k < components; ++k) {
+                math.charge();
+                const auto& entry = world[components * i + k];
+                const auto& rotate = rotation[components * k + j];
+                if (entry.sign() != 0 && rotate.sign() != 0) {
+                    auto& value = intermediate[components * i + j];
+                    value = math.add(value, math.mul(entry, rotate));
+                }
+            }
+    for (std::size_t i = 0; i < components; ++i)
+        for (std::size_t j = 0; j < components; ++j)
+            for (std::size_t k = 0; k < components; ++k) {
+                math.charge();
+                const auto& rotate = rotation[components * k + i];
+                const auto& entry = intermediate[components * k + j];
+                if (entry.sign() != 0 && rotate.sign() != 0) {
+                    auto& value = local[components * i + j];
+                    value = math.add(value, math.mul(rotate, entry));
+                }
+            }
+    return local;
+}
+
+bool coefficient_has_parity(const Tensor& a, const Tensor& b, const Tensor& c, std::size_t axis,
+                            ReflectionParity parity, ReferenceArithmetic& math) {
+    // For a+b*depth+c*depth^2, scalar even means b=-c.
+    // Scalar odd means c=0 and b=-2*a.
+    for (std::size_t lane = 0; lane < a.size(); ++lane) {
+        math.charge();
+        const bool change_sign = (lane / components == axis) != (lane % components == axis);
+        const bool odd_lane = change_sign != (parity == ReflectionParity::Odd);
+        if (odd_lane) {
+            if (c[lane].sign() != 0 || a[lane].sign() != -b[lane].sign() ||
+                (a[lane].sign() != 0 && math.add(a[lane], a[lane]) != math.neg(b[lane])))
+                return false;
+        } else if (b[lane].sign() != -c[lane].sign() ||
+                   (b[lane].sign() != 0 && b[lane] != math.neg(c[lane]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool has_thickness_parity(const pg::detail::PgFlatVolumeGradient& gradient, const Tensor& rotation,
+                          ReflectionParity parity, ReferenceArithmetic& math) {
+    std::size_t axis = components;
+    for (std::size_t i = 0; i < components; ++i) {
+        math.charge();
+        if (rotation[components * i + 2].sign() == 0)
+            continue;
+        if (axis != components) {
+            axis = components;
+            break;
+        }
+        axis = i;
+    }
     const auto terms = gradient.terms.values();
     constexpr std::size_t thickness_terms = 3;
     if (terms.empty() || terms.size() % thickness_terms != 0 ||
@@ -82,20 +140,14 @@ bool has_thickness_parity(const pg::detail::PgFlatVolumeGradient& gradient, Refl
         if (a.depth != 0 || b.depth != 1 || c.depth != 2 || a.u != b.u || a.u != c.u ||
             a.v != b.v || a.v != c.v)
             partition_fail(FailureCode::InvalidInput);
-        for (std::size_t lane = 0; lane < a.tensor.size(); ++lane) {
-            math.charge();
-            const bool change_sign = (lane / components == 2) != (lane % components == 2);
-            const bool odd_lane = change_sign != (parity == ReflectionParity::Odd);
-            if (odd_lane) {
-                if (c.tensor[lane].sign() != 0 || a.tensor[lane].sign() != -b.tensor[lane].sign() ||
-                    (a.tensor[lane].sign() != 0 &&
-                     math.add(a.tensor[lane], a.tensor[lane]) != math.neg(b.tensor[lane])))
-                    return false;
-            } else if (b.tensor[lane].sign() != -c.tensor[lane].sign() ||
-                       (b.tensor[lane].sign() != 0 && b.tensor[lane] != math.neg(c.tensor[lane]))) {
-                return false;
-            }
-        }
+        const auto matches =
+            axis != components
+                ? coefficient_has_parity(a.tensor, b.tensor, c.tensor, axis, parity, math)
+                : coefficient_has_parity(local_tensor(a.tensor, rotation, math),
+                                         local_tensor(b.tensor, rotation, math),
+                                         local_tensor(c.tensor, rotation, math), 2, parity, math);
+        if (!matches)
+            return false;
     }
     return true;
 }
@@ -210,6 +262,8 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                     auto& saved = retained.values()[p];
                     saved.bound.emplace(input.bound);
                     saved.elasticity = &input.elasticity;
+                    const auto* basis = partition_take(patch.conditioning().reference_basis());
+                    saved.rotation = &partition_take(basis->frame()).rotation;
                     saved.layout = layout;
                     saved.volumes = allocate<std::optional<Gradient>>(plan, count);
                     const auto placement = partition_take(pg::detail::PgFlatPlacement::prepare(
@@ -238,9 +292,9 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                         if (action.original_force.size() != q.size())
                             partition_fail(FailureCode::InvalidInput);
                         admit(math, live);
-                        reflection_invariant =
-                            reflection_invariant &&
-                            has_thickness_parity(gradient, ReflectionParity::Even, math);
+                        reflection_invariant = reflection_invariant &&
+                                               has_thickness_parity(gradient, *saved.rotation,
+                                                                    ReflectionParity::Even, math);
                         energy.lower = math.add(energy.lower, action.energy_joules.lower);
                         energy.upper = math.add(energy.upper, action.energy_joules.upper);
                         for (std::size_t i = 0; i < q.size(); ++i)
@@ -332,7 +386,7 @@ core::Result<pg::detail::PgFlatResidualZeroProof> CasePgFlatTrial::certify_zero_
                     return Proof{false, math.info()};
                 bool odd = true, even = classify_tangent;
                 for (const auto& saved : patches_.values()) {
-                    if (!saved.bound || saved.elasticity == nullptr)
+                    if (!saved.bound || !saved.rotation)
                         partition_fail(FailureCode::StaleGeneration);
                     const auto& patch = saved.bound->patch();
                     const auto placement =
@@ -350,8 +404,10 @@ core::Result<pg::detail::PgFlatResidualZeroProof> CasePgFlatTrial::certify_zero_
                         if (probe.jacobian_cubic_metres != gradient->jacobian_cubic_metres)
                             partition_fail(FailureCode::StaleGeneration);
                         admit(math, partition_add(placed_live, volume_rationals(probe)));
-                        odd = odd && has_thickness_parity(probe, ReflectionParity::Odd, math);
-                        even = even && has_thickness_parity(probe, ReflectionParity::Even, math);
+                        odd = odd && has_thickness_parity(probe, *saved.rotation,
+                                                          ReflectionParity::Odd, math);
+                        even = even && has_thickness_parity(probe, *saved.rotation,
+                                                            ReflectionParity::Even, math);
                         if (!odd && !even)
                             return Proof{false, math.info()};
                     }

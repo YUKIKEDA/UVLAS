@@ -101,6 +101,7 @@ private:
     struct Patch {
         std::optional<CaseStaticPgPointPatch> bound;
         const CasePgFlatElastic* elasticity{};
+        const std::array<structure::ExactRational, 9>* rotation{};
         structure::PgConstraintPatchLayout layout;
         core::PlannedBuffer<std::optional<Gradient>> volumes;
     };
