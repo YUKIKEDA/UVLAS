@@ -3,6 +3,7 @@
 #include "coupling/case_pg_flat_line_search.hpp"
 #include "coupling/case_pg_flat_newton_policy.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
+#include "coupling/case_pg_flat_reaction.hpp"
 #include "structure/exact_polynomial_detail.hpp"
 #include "structure/pg_flat_orientation.hpp"
 #include "structure/pg_flat_reduction.hpp"
@@ -143,7 +144,8 @@ pg::ExactRational own(const Q& value, const pg::PgReferenceLimits& work,
 }
 
 CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
-                                    core::Workspace& workspace, core::ResourcePlan& memory) {
+                                    core::Workspace& workspace, core::ResourcePlan& memory,
+                                    std::uint64_t maximum_sources = 1) {
     constexpr auto profile = std::uint64_t{48} << 30U;
     constexpr std::uint64_t steps = 10'000'000'000'000;
     const CasePgReferenceLimits geometry{{work.algebra, 4, {}},
@@ -165,7 +167,7 @@ CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferen
         factor,
         {work.algebra, 10'000, coupling::detail::case_motion_frame_interval_scratch_bytes},
         {factor, 120'000},
-        {factor, 1, 1, 500, 120'000},
+        {factor, 1, maximum_sources, 500, 120'000},
         {factor, 512, 960, 140'000},
         100'000};
     const auto sixth = own(Q{1, 6}, work, memory), third = own(Q{1, 3}, work, memory);
@@ -774,4 +776,142 @@ TEST_CASE("Flat Newton Case retains positive physical scales in original free ch
     CHECK_THROWS(fixture::checked(zero));
     const auto moved = std::move(policy);
     CHECK(fixture::take(moved.scales(chart_id, context)).residual.back() == expected_force.back());
+}
+
+TEST_CASE("Fixed Case reactions give world wrench on structure from original interval residual",
+          "[R-05][ST-08][FD-10][verification][negative]") {
+    auto input = placement_case();
+    core::ResourcePlan memory{fixture::budget};
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto chart = prepare_placement_chart(si(input, memory), work, workspace, memory);
+    const auto& exact_chart = chart.chart();
+    const auto identity = fixture::take(exact_chart.identity());
+    const auto bound = fixture::take(chart.shell_reference(numerics::PatchId{1}, 1));
+    const auto& patch = bound.patch();
+    const auto reference = patch.reference_coordinates();
+    const auto free = exact_chart.free_columns();
+    REQUIRE_FALSE(free.empty());
+    std::vector<pg::PgCartesianExactPosition> independent(free.size());
+    for (std::size_t i = 0; i < free.size(); ++i)
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            independent[i][axis] =
+                own(exact(reference[static_cast<std::size_t>(free[i])][axis]), work, memory);
+    independent.back()[0] = own(exact(independent.back()[0]) + Q{1, 64}, work, memory);
+    const auto accepted =
+        fixture::take(exact_chart.lift({identity, independent}, work, workspace, memory));
+
+    // Independently generate the physical force covector by evaluating the
+    // conditioned basis at a point on the clamped side. No constraint rows or
+    // representative multipliers are used to construct the input or oracle.
+    const auto* basis = fixture::take(patch.conditioning().reference_basis());
+    const auto partition = fixture::take(basis->source());
+    const auto faces = fixture::take(partition.partition.lateral_faces());
+    const auto edges = fixture::take(partition.partition.edge_traces());
+    const auto sources = fixture::take(partition.partition.sources());
+    const auto on_support = [&](const auto& face) {
+        return std::ranges::any_of(edges, [&](const auto& edge) {
+            const auto* named = std::get_if<pg::PgPartitionNamedSource>(
+                &sources[static_cast<std::size_t>(edge.source)].descriptor);
+            return edge.edge == face.edge && named != nullptr && named->boundary == 0;
+        });
+    };
+    const auto face = std::ranges::find_if(faces, on_support);
+    REQUIRE(face != faces.end());
+    const auto three_eighths = own(Q{3, 8}, work, memory);
+    const auto half = own(Q{1, 2}, work, memory);
+    const std::array<pg::PgReferencePoint, 1> query{
+        pg::PgReferenceLateralPoint{face - faces.begin(), three_eighths, half}};
+    const auto evaluated = fixture::take(patch.evaluate_reference(query, work, memory));
+    const auto& p = evaluated.points.values().front();
+    CHECK(exact(p.g) == 1);
+    CHECK(exact(p.s) == 0);
+    const Q t = exact(p.t), zeta = exact(p.zeta);
+    // Geometry of placement_case() in world axes after the exact cyclic rotation.
+    const std::array<Q, 3> point{1 + Q{127, 100'000} * zeta, 2 + t / 4, 3 + 2 * t};
+    const std::array<Q, 3> force{Q{-2}, Q{3}, Q{5}};
+    const std::array<Q, 3> origin{Q{-1}, Q{4}, Q{2}};
+    const auto make_point = [&](const auto& values) {
+        return pg::PgCartesianExactPosition{own(values[0], work, memory),
+                                            own(values[1], work, memory),
+                                            own(values[2], work, memory)};
+    };
+    std::vector<pg::PgShellCartesianEnclosure> residual(reference.size());
+    for (std::size_t i = 0; i < residual.size(); ++i) {
+        const auto& shape = evaluated.columns.values()[i].value;
+        const Q n = exact(shape.rational) + exact(shape.radical);
+        for (unsigned axis = 0; axis < 3; ++axis)
+            residual[i][axis] = {own(n * force[axis], work, memory),
+                                 own(n * force[axis], work, memory)};
+    }
+    // A nonzero and uncertain original free-row residual has no support work.
+    auto& unrelated = residual[static_cast<std::size_t>(free.back())][1];
+    unrelated.lower = own(exact(unrelated.lower) - 101, work, memory);
+    unrelated.upper = own(exact(unrelated.upper) + 37, work, memory);
+
+    using coupling::detail::CasePgFlatReaction;
+    const pg::PgRigidSupportLimits preparation{work, work, 1'000};
+    const auto check_origin = [&](const auto& o) {
+        auto observation = fixture::take(CasePgFlatReaction::prepare(
+            chart, pg::PgConstraintId{1}, make_point(o), preparation, workspace, memory));
+        const auto result = fixture::take(observation.recover(chart, {identity, accepted.values()},
+                                                              residual, work, workspace, memory));
+        for (unsigned a = 0; a < 3; ++a) {
+            const auto b = (a + 1) % 3, c = (a + 2) % 3;
+            const Q moment = (point[b] - o[b]) * force[c] - (point[c] - o[c]) * force[b];
+            CHECK(exact(result.force_newtons[a].lower) == force[a]);
+            CHECK(exact(result.force_newtons[a].upper) == force[a]);
+            CHECK(exact(result.moment_newton_metres[a].lower) == moment);
+            CHECK(exact(result.moment_newton_metres[a].upper) == moment);
+        }
+        return observation;
+    };
+    const auto observation = check_origin(origin);
+    static_cast<void>(check_origin(std::array<Q, 3>{}));
+    const Q small{63, 64}, large{33, 32};
+    for (std::size_t i = 0; i < residual.size(); ++i) {
+        const auto& shape = evaluated.columns.values()[i].value;
+        const Q n = exact(shape.rational) + exact(shape.radical);
+        for (unsigned a = 0; a < 3; ++a) {
+            const Q f = n * force[a];
+            residual[i][a] = {own(f * (f < 0 ? large : small), work, memory),
+                              own(f * (f < 0 ? small : large), work, memory)};
+        }
+    }
+    const auto uncertain = fixture::take(observation.recover(chart, {identity, accepted.values()},
+                                                             residual, work, workspace, memory));
+    for (unsigned a = 0; a < 3; ++a) {
+        const auto b = (a + 1) % 3, c = (a + 2) % 3;
+        const Q moment = (point[b] - origin[b]) * force[c] - (point[c] - origin[c]) * force[b];
+        const auto check = [&](const auto& bounds, const Q& value) {
+            CHECK(exact(bounds.lower) <= value * (value < 0 ? large : small));
+            CHECK(exact(bounds.upper) >= value * (value < 0 ? small : large));
+        };
+        check(uncertain.force_newtons[a], force[a]);
+        check(uncertain.moment_newton_metres[a], moment);
+    }
+
+    std::vector<pg::PgCartesianExactPosition> invalid(reference.size());
+    const auto moved_support =
+        observation.recover(chart, {identity, invalid}, residual, work, workspace, memory);
+    REQUIRE_FALSE(moved_support);
+    CHECK(moved_support.error().code == core::FailureCode::GeometryInvalid);
+    auto stale_id = identity;
+    stale_id.bytes.front() ^= std::byte{1};
+    const auto stale = observation.recover(chart, {stale_id, accepted.values()}, residual, work,
+                                           workspace, memory);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+
+    auto& supports = input.field("model").field("supports").elements;
+    auto alias = supports.front();
+    alias.set("id", fixture::string("2"));
+    supports.push_back(std::move(alias));
+    const auto ambiguous = prepare_placement_chart(si(input, memory), work, workspace, memory, 2);
+    const auto rejected = CasePgFlatReaction::prepare(
+        ambiguous, pg::PgConstraintId{1}, make_point(origin), preparation, workspace, memory);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == core::FailureCode::InvalidInput);
 }
