@@ -417,6 +417,78 @@ void tangent_polynomial(unsigned first, unsigned second,
     }
 }
 
+constexpr unsigned native_key(Powers p) noexcept {
+    return p.depth * planar_count(native_plane) + planar_key(p.u, p.v);
+}
+
+struct NativeProbePowers {
+    std::array<Powers, native_slots> powers;
+    std::array<unsigned, native_slots> axes{};
+    std::size_t count = 0;
+
+    void include(std::span<const PgFlatScalarGradientTerm> gradient, ReferenceArithmetic& math) {
+        for (const auto& term : gradient) {
+            math.visit(1);
+            const Powers p{term.u, term.v, term.depth};
+            auto& mask = axes[native_key(p)];
+            if (mask == 0)
+                powers[count++] = p;
+            for (unsigned j = 0; j < dim; ++j)
+                if (term.physical[j].sign() != 0)
+                    mask |= 1U << j;
+        }
+    }
+};
+
+// Slots per monomial: world row axis * dim + world column axis, then derivative.
+using NativeDual = std::array<std::array<R, dim>, gradient_lanes>;
+
+void native_dual(std::span<NativeDual> destination, const NativeProbePowers& probes,
+                 std::span<const PgFlatScalarGradientTerm> trial,
+                 std::span<const core::PlannedBuffer<R>> entries, ReferenceArithmetic& math) {
+    for (const auto p : std::span{probes.powers}.first(probes.count)) {
+        math.visit(1);
+        const auto at = native_key(p);
+        auto& response = destination[at];
+        response = {};
+        const auto mask = probes.axes[at];
+        for (const auto& q : trial) {
+            math.visit(1);
+            const auto key = strain_key({p.u + q.u, p.v + q.v, p.depth + q.depth});
+            for (unsigned j = 0; j < dim; ++j) {
+                if ((mask & (1U << j)) == 0)
+                    continue;
+                for (unsigned l = 0; l < dim; ++l) {
+                    if (q.physical[l].sign() == 0)
+                        continue;
+                    for (unsigned a = 0; a < dim; ++a)
+                        for (unsigned b = 0; b < dim; ++b) {
+                            const auto& table = entries[packed_key(a * dim + j, b * dim + l)];
+                            if (table.size() != 0)
+                                add_product(response[a * dim + b][j], q.physical[l],
+                                            table.values()[key], math);
+                        }
+                }
+            }
+        }
+    }
+}
+
+Tensor native_block(std::span<const PgFlatScalarGradientTerm> probe,
+                    std::span<const NativeDual> dual, bool diagonal, ReferenceArithmetic& math) {
+    Tensor block;
+    for (const auto& term : probe) {
+        math.visit(1);
+        const auto& response = dual[native_key({term.u, term.v, term.depth})];
+        for (unsigned b = 0; b < dim; ++b)
+            for (unsigned a = 0; a < (diagonal ? b + 1 : dim); ++a)
+                for (unsigned j = 0; j < dim; ++j)
+                    add_product(block[a * dim + b], term.physical[j], response[a * dim + b][j],
+                                math);
+    }
+    return block;
+}
+
 core::PlannedBuffer<R> integrate_tangent_polynomial(std::span<const R> coefficient,
                                                     const PgFlatMoments& moments, const R& measure,
                                                     ReferenceArithmetic& math) {
@@ -717,44 +789,29 @@ core::Result<PgFlatNativeStiffnessTriangle> PgFlatTangentMoments::assemble_nativ
                 if (possible > maximum_entries)
                     partition_fail(core::FailureCode::ResourceExceeded);
                 const auto live = partition_add(
-                    partition_add(reference_live_rationals, possible),
+                    partition_add(reference_live_rationals + native_slots * gradient_lanes * dim,
+                                  possible),
                     partition_add(retained_rational_slots(), basis.retained_rational_slots()));
                 math.admit(live);
                 auto output = allocate<PgFlatNativeStiffnessEntry>(math, possible);
+                auto response = allocate<NativeDual>(math, native_slots);
+                NativeProbePowers probe_powers;
                 std::size_t used = 0;
+                // For fixed right gradient, apply the moment operator only once
+                // to each active probe monomial and physical derivative. Then
+                // dot that dual with each left basis gradient. All operations
+                // remain exact, including cancellations across probe terms.
                 for (std::size_t right = 0; right < columns.size(); ++right) {
                     math.visit(1);
                     const auto trial = partition_take(basis.gradient(right));
+                    probe_powers.include(trial, math);
+                    if (trial.empty())
+                        continue;
+                    native_dual(response.values(), probe_powers, trial, entries_, math);
                     for (std::size_t left = 0; left <= right; ++left) {
                         math.visit(1);
                         const auto probe = partition_take(basis.gradient(left));
-                        Tensor block;
-                        for (const auto& p : probe) {
-                            for (const auto& q : trial) {
-                                math.visit(1);
-                                const auto key =
-                                    strain_key({p.u + q.u, p.v + q.v, p.depth + q.depth});
-                                for (unsigned b = 0; b < dim; ++b)
-                                    for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a)
-                                        for (unsigned j = 0; j < dim; ++j) {
-                                            if (p.physical[j].sign() == 0)
-                                                continue;
-                                            for (unsigned l = 0; l < dim; ++l) {
-                                                const auto& table =
-                                                    entries_[packed_key(a * dim + j, b * dim + l)];
-                                                if (q.physical[l].sign() == 0 || table.size() == 0)
-                                                    continue;
-                                                const auto& weight = table.values()[key];
-                                                if (weight.sign() != 0)
-                                                    block[a * dim + b] =
-                                                        math.add(block[a * dim + b],
-                                                                 math.mul(math.mul(p.physical[j],
-                                                                                   q.physical[l]),
-                                                                          weight));
-                                            }
-                                        }
-                            }
-                        }
+                        auto block = native_block(probe, response.values(), left == right, math);
                         for (unsigned b = 0; b < dim; ++b)
                             for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a) {
                                 auto& coefficient = block[a * dim + b];
