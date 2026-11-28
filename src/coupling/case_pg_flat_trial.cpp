@@ -447,6 +447,50 @@ CasePgFlatTrial::assemble_native_tangent(std::uint64_t maximum_entries,
         });
 }
 
+core::Result<CasePgFlatChartMassAction>
+CasePgFlatTrial::original_mass_action(pg::PgSparseChartInput direction,
+                                      const pg::PgReferenceLimits& limits,
+                                      core::ResourcePlan& plan) const noexcept {
+    return core::guard_entry(
+        operation, FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<CasePgFlatChartMassAction> {
+            try {
+                ReferenceArithmetic math{limits, plan};
+                math.cancel();
+                if (direction.identity != chart_ || patches_.size() == 0)
+                    partition_fail(FailureCode::StaleGeneration);
+                if (direction.values.size() != residual_.size())
+                    partition_fail(FailureCode::InvalidInput);
+                auto output = allocate<pg::PgCartesianExactPosition>(plan, direction.values.size());
+                const auto live = partition_add(
+                    retained_rationals_, partition_mul(3 * components, direction.values.size()));
+                pg::ExactRational mass;
+                for (const auto& patch : patches_.values()) {
+                    math.visit(1);
+                    if (!patch.bound || patch.elasticity == nullptr)
+                        partition_fail(FailureCode::StaleGeneration);
+                    auto contribution = partition_take(patch.elasticity->mass_action(
+                        *patch.bound, {patch.layout.basis, select(direction.values, patch.layout)},
+                        remaining(math, live), plan));
+                    account(math, contribution.work);
+                    auto target = select(output.values(), patch.layout);
+                    if (contribution.patch != patch.layout.basis ||
+                        target.size() != contribution.action_kg_metres.size())
+                        partition_fail(FailureCode::StaleGeneration);
+                    admit(math, live);
+                    mass = math.add(mass, contribution.mass_kg);
+                    std::ranges::move(contribution.action_kg_metres.values(), target.begin());
+                }
+                math.cancel();
+                return CasePgFlatChartMassAction{chart_, std::move(mass), std::move(output),
+                                                 math.info()};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
+}
+
 core::Result<CasePgFlatIterate>
 CasePgFlatIterate::reference(const io::SiCase& source, const CasePgChart& owner,
                              std::span<const CasePgFlatTrialPatch> inputs,

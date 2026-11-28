@@ -998,6 +998,7 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
     auto& model = input.field("model");
     model.field("materials").elements.front().set("young", fixture::json("200"));
     model.field("materials").elements.front().set("poisson", fixture::json("0"));
+    model.field("materials").elements.front().set("density", fixture::json("5"));
     model.field("geometry")
         .elements.front()
         .field("thickness")
@@ -1090,6 +1091,15 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
     for (std::size_t i = 0; i < direction.size(); ++i)
         virtual_work += exact(direction[i][0]) * exact(action.values()[i][0]);
     CHECK(virtual_work == Q{4});
+
+    const auto inertia = fixture::take(trial.original_mass_action({id, direction}, work, memory));
+    CHECK(inertia.chart == id);
+    CHECK(exact(inertia.mass_kg) == Q{1, 10});
+    Q inertial_work = 0;
+    for (std::size_t i = 0; i < direction.size(); ++i)
+        inertial_work += exact(direction[i][0]) * exact(inertia.original_kg_metres.values()[i][0]);
+    // On the unit-span rectangle, the mean square of the affine extension is 1/3.
+    CHECK(inertial_work == Q{1, 30});
 
     const auto directional =
         fixture::take(trial.directional_potential({id, direction}, work, memory));

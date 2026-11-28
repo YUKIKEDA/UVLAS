@@ -29,6 +29,13 @@ struct CasePgFlatDirectionalPotential {
     structure::PgReferenceCallInfo work;
 };
 
+struct CasePgFlatChartMassAction {
+    structure::PgSparseChartIdentity chart;
+    structure::ExactRational mass_kg;
+    core::PlannedBuffer<structure::PgCartesianExactPosition> original_kg_metres;
+    structure::PgReferenceCallInfo work;
+};
+
 /// Own the gradients and original residual of one admissible fixed-chart trial.
 /// The chart's patches and prepared material/rule owners remain borrowed and
 /// immutable for the life of this object. The dead load is consumed at preparation.
@@ -67,6 +74,12 @@ public:
     [[nodiscard]] core::Result<structure::detail::PgFlatSparseTangent>
     assemble_native_tangent(std::uint64_t maximum_entries, const structure::PgReferenceLimits&,
                             core::ResourcePlan&) const noexcept;
+
+    /// The same Case's consistent mass in the original Cartesian chart, with
+    /// constant reference geometry and the qualified SI density of each layer.
+    [[nodiscard]] core::Result<CasePgFlatChartMassAction>
+    original_mass_action(structure::PgSparseChartInput, const structure::PgReferenceLimits&,
+                         core::ResourcePlan&) const noexcept;
 
     /// Evaluate the actual original structural tangent on one
     /// full-chart coefficient direction. A dead load contributes no tangent.
