@@ -2,6 +2,7 @@
 
 #include "case_pg_flat_displacement.hpp"
 #include "case_pg_flat_reaction_observation.hpp"
+#include "io/si_case_detail.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
 
 #include <algorithm>
@@ -14,6 +15,7 @@ using core::FailureCode;
 using pg::detail::partition_add;
 using pg::detail::partition_fail;
 using pg::detail::partition_index;
+using pg::detail::partition_mul;
 using pg::detail::partition_take;
 constexpr auto operation = core::Operation::AdvanceTrial;
 using Observation =
@@ -86,6 +88,103 @@ ls::Context linear_context(const CasePgFlatEquilibriumLinear& linear, std::uint6
 }
 } // namespace
 
+CasePgFlatEquilibriumAccepted::CasePgFlatEquilibriumAccepted(
+    CasePgFlatEquilibriumIdentity identity, CasePgFlatIterate&& iterate,
+    core::PlannedBuffer<CasePgFlatEquilibriumObservation>&& observations,
+    CasePgFlatConvergence&& observation_policy, CasePgFlatConvergenceReport&& convergence,
+    pg::detail::PgFlatSparseTangent&& stiffness, pg::detail::PgFlatReducedSystem&& reduced) noexcept
+    : identity_(identity),
+      iterate_(std::move(iterate)),
+      observations_(std::move(observations)),
+      observation_policy_(std::move(observation_policy)),
+      convergence_(std::move(convergence)),
+      original_stiffness_(std::move(stiffness)),
+      reduced_(std::move(reduced)) {}
+
+class CasePgFlatEquilibriumPublisher {
+public:
+    static CasePgFlatEquilibriumAccepted
+    publish(CasePgFlatEquilibriumIdentity identity, CasePgFlatIterate&& iterate,
+            core::PlannedBuffer<CasePgFlatEquilibriumObservation>&& observations,
+            CasePgFlatConvergence&& observation_policy, CasePgFlatConvergenceReport&& convergence,
+            pg::detail::PgFlatSparseTangent&& stiffness,
+            pg::detail::PgFlatReducedSystem&& reduced) noexcept {
+        return {identity,
+                std::move(iterate),
+                std::move(observations),
+                std::move(observation_policy),
+                std::move(convergence),
+                std::move(stiffness),
+                std::move(reduced)};
+    }
+};
+
+core::Result<std::array<std::optional<CasePgFlatObservationComparison>, 6>>
+CasePgFlatEquilibriumAccepted::compare_observation(
+    const CasePgFlatEquilibriumIdentity& expected, core::ObservationId id,
+    CasePgFlatObservationKind kind,
+    std::span<const std::optional<CasePgFlatObservationReference>> reference,
+    const pg::PgReferenceLimits& limits, core::ResourcePlan& plan) const noexcept {
+    return core::guard_entry(
+        operation, FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<std::array<std::optional<CasePgFlatObservationComparison>, 6>> {
+            try {
+                pg::detail::ReferenceArithmetic math{limits, plan};
+                math.cancel();
+                if (!io::detail::same_identity(identity_.source, expected.source) ||
+                    identity_.chart != expected.chart || identity_.context != expected.context)
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto retained = observations();
+                auto observation = retained.end();
+                for (auto current = retained.begin(); current != retained.end(); ++current) {
+                    math.visit(1);
+                    if (current->id == id) {
+                        observation = current;
+                        break;
+                    }
+                }
+                if (observation == retained.end() || observation->kind != kind ||
+                    reference.size() !=
+                        (kind == CasePgFlatObservationKind::Displacement ? 3U : 6U) ||
+                    std::ranges::none_of(reference,
+                                         [](const auto& value) { return value.has_value(); }))
+                    partition_fail(FailureCode::InvalidInput);
+                const auto allowances = observation_policy_.observation_limits();
+                const auto index = static_cast<std::size_t>(observation - retained.begin());
+                if (index >= allowances.size() || allowances[index].id != id ||
+                    allowances[index].kind != kind)
+                    partition_fail(FailureCode::StaleGeneration);
+                // Two endpoints, three reference scalars, one policy scalar and two results.
+                math.admit(partition_add(pg::detail::reference_live_rationals,
+                                         partition_mul(reference.size(), 8)));
+                std::array<std::optional<CasePgFlatObservationComparison>, 6> result;
+                for (std::size_t i = 0; i < reference.size(); ++i) {
+                    math.visit(1);
+                    if (!reference[i])
+                        continue;
+                    const auto& r = *reference[i];
+                    if (r.uncertainty.sign() < 0 || r.fixed_tolerance.sign() < 0)
+                        partition_fail(FailureCode::InvalidInput);
+                    const auto& measured = observation->values[i];
+                    if (math.compare(measured.lower, measured.upper) > 0)
+                        partition_fail(FailureCode::PrecisionUnresolved);
+                    const auto lo = math.abs(math.sub(measured.lower, r.value));
+                    const auto hi = math.abs(math.sub(measured.upper, r.value));
+                    auto bound = math.add(math.compare(lo, hi) < 0 ? hi : lo, r.uncertainty);
+                    auto policy = math.copy(allowances[index].case_tolerance[i]);
+                    const bool within_case = math.compare(bound, policy) <= 0;
+                    const bool within_fixed = math.compare(bound, r.fixed_tolerance) <= 0;
+                    result[i].emplace(CasePgFlatObservationComparison{
+                        std::move(bound), std::move(policy), within_case, within_fixed});
+                }
+                math.cancel();
+                return result;
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
+}
+
 core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
     const io::SiCase& source, const CasePgChart& owner,
     std::span<const CasePgFlatTrialPatch> inputs, const pg::ExactRational& force_reference,
@@ -100,7 +199,7 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                 const auto& arithmetic = limits.trial.arithmetic;
                 const auto policy = partition_take(
                     prepare_case_pg_flat_newton_policy(source, owner, arithmetic, plan));
-                const auto convergence = partition_take(
+                auto convergence = partition_take(
                     CasePgFlatConvergence::prepare(source, policy, arithmetic, plan));
                 const auto prepared = prepare_observations(
                     source, owner, convergence.observation_limits(), limits, workspace, plan);
@@ -168,9 +267,11 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                             previous_sample ? &*previous_sample : nullptr, arithmetic,
                             limits.trial.constraint_call, workspace, plan));
                         if (report->converged()) {
-                            return CasePgFlatEquilibriumAccepted{
-                                trial_id,           std::move(current), std::move(physical.values),
-                                std::move(*report), std::move(pattern), std::move(reduced)};
+                            return CasePgFlatEquilibriumPublisher::publish(
+                                {policy.source(), policy.chart_identity(), context},
+                                std::move(current), std::move(physical.values),
+                                std::move(convergence), std::move(*report), std::move(pattern),
+                                std::move(reduced));
                         }
                         if (i + 1 == policy.newton().maximum_iterations)
                             break;

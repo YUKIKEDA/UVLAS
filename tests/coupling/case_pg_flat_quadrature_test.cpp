@@ -1013,6 +1013,10 @@ void verify_flat_case_trial(bool unloaded) {
     observed_point.set("quantity", fixture::string("displacement"));
     observed_point.field("point").set("coordinates", fixture::json("[0.75,0.25,0.5]"));
     if (unloaded) {
+        auto& budget = observed_point.field("budget");
+        budget.set("absolute", fixture::json("[0.0625,0.0625,0.0625]"));
+        budget.set("relative", fixture::json("[0.03125,0.03125,0.03125]"));
+        budget.set("scale", fixture::json("[2,2,1]"));
         auto reaction = fixture::fragment("Observation.reaction");
         reaction.set("id", fixture::string("2"));
         reaction.set("origin", fixture::json("[0.125,-0.25,0.5]"));
@@ -1094,12 +1098,12 @@ void verify_flat_case_trial(bool unloaded) {
         INFO((stopped ? static_cast<int>(stopped->stage) : -1));
         const auto* accepted = std::get_if<CasePgFlatEquilibriumAccepted>(&*solved);
         REQUIRE(accepted);
-        CHECK(accepted->trial == context.trial);
-        CHECK(accepted->convergence.converged());
-        CHECK(accepted->convergence.exact_zero_correction);
-        CHECK(accepted->iterate.placement().identity == id);
-        CHECK(std::ranges::equal(accepted->iterate.placement().values, reference));
-        const auto observations = accepted->observations.values();
+        CHECK(accepted->identity().context.trial == context.trial);
+        CHECK(accepted->convergence().converged());
+        CHECK(accepted->convergence().exact_zero_correction);
+        CHECK(accepted->iterate().placement().identity == id);
+        CHECK(std::ranges::equal(accepted->iterate().placement().values, reference));
+        const auto observations = accepted->observations();
         REQUIRE(observations.size() == 2);
         CHECK(observations[0].id == core::ObservationId{1});
         CHECK(observations[0].kind == CasePgFlatObservationKind::Displacement);
@@ -1112,8 +1116,83 @@ void verify_flat_case_trial(bool unloaded) {
                 CHECK(value.upper.sign() == 0);
             }
         }
-        CHECK_FALSE(accepted->original_stiffness.entries().empty());
-        CHECK_FALSE(accepted->reduced.center().values().empty());
+        std::array<std::optional<CasePgFlatObservationReference>, 3> values;
+        values[0].emplace(CasePgFlatObservationReference{
+            own(Q{1, 16}, work, memory), own(Q{1, 16}, work, memory), own(Q{1, 8}, work, memory)});
+        values[2].emplace(CasePgFlatObservationReference{
+            {}, own(Q{1, 8}, work, memory), own(Q{1, 8}, work, memory)});
+        const auto checked = fixture::take(accepted->compare_observation(
+            accepted->identity(), core::ObservationId{1}, CasePgFlatObservationKind::Displacement,
+            values, work, memory));
+        REQUIRE(checked[0]);
+        CHECK(exact(checked[0]->error_upper) == Q{1, 8});
+        CHECK(exact(checked[0]->case_tolerance) == Q{1, 8});
+        CHECK(checked[0]->within_case_tolerance);
+        CHECK(checked[0]->within_fixed_tolerance);
+        CHECK_FALSE(checked[1]);
+        REQUIRE(checked[2]);
+        CHECK_FALSE(checked[2]->within_case_tolerance);
+        CHECK(checked[2]->within_fixed_tolerance);
+        values[0]->fixed_tolerance = own(Q{1, 16}, work, memory);
+        const auto fixed = fixture::take(accepted->compare_observation(
+            accepted->identity(), core::ObservationId{1}, CasePgFlatObservationKind::Displacement,
+            values, work, memory));
+        CHECK(fixed[0]->within_case_tolerance);
+        CHECK_FALSE(fixed[0]->within_fixed_tolerance);
+        const auto assert_stale = [&](const CasePgFlatEquilibriumIdentity& other) {
+            const auto rejected = accepted->compare_observation(
+                other, core::ObservationId{1}, CasePgFlatObservationKind::Displacement, values,
+                work, memory);
+            REQUIRE_FALSE(rejected);
+            CHECK(rejected.error().code == core::FailureCode::StaleGeneration);
+        };
+        const auto owned = accepted->identity();
+        auto other = owned;
+        other.source.source.digest.bytes[0] ^= std::byte{1};
+        assert_stale(other);
+        other = owned;
+        other.chart.bytes[0] ^= std::byte{1};
+        assert_stale(other);
+        other = owned;
+        other.context.cache.fingerprint.bytes[0] ^= std::byte{1};
+        assert_stale(other);
+        other = owned;
+        other.context.cache.matrix = core::NumericalGeneration{999};
+        assert_stale(other);
+        other = owned;
+        other.context.trial = core::TrialId{999};
+        assert_stale(other);
+        other = owned;
+        other.context.time = 1.0;
+        assert_stale(other);
+        other = owned;
+        other.context.residual_layout = core::ScopeId{999};
+        assert_stale(other);
+        std::array<std::optional<CasePgFlatObservationReference>, 6> wrench;
+        wrench[3].emplace();
+        const auto moment = fixture::take(accepted->compare_observation(
+            accepted->identity(), core::ObservationId{2}, CasePgFlatObservationKind::Reaction,
+            wrench, work, memory));
+        REQUIRE(moment[3]);
+        CHECK(moment[3]->error_upper.sign() == 0);
+        CHECK(moment[3]->within_case_tolerance);
+        CHECK(moment[3]->within_fixed_tolerance);
+        const auto wrong_shape = accepted->compare_observation(
+            accepted->identity(), core::ObservationId{2}, CasePgFlatObservationKind::Reaction,
+            values, work, memory);
+        REQUIRE_FALSE(wrong_shape);
+        CHECK(wrong_shape.error().code == core::FailureCode::InvalidInput);
+        auto cancelled = work;
+        std::stop_source stop;
+        stop.request_stop();
+        cancelled.cancellation = stop.get_token();
+        const auto stopped_comparison = accepted->compare_observation(
+            accepted->identity(), core::ObservationId{2}, CasePgFlatObservationKind::Reaction,
+            wrench, cancelled, memory);
+        REQUIRE_FALSE(stopped_comparison);
+        CHECK(stopped_comparison.error().code == core::FailureCode::Cancelled);
+        CHECK_FALSE(accepted->original_stiffness().entries().empty());
+        CHECK_FALSE(accepted->reduced().center().values().empty());
         return;
     }
 

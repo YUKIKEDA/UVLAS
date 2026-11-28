@@ -11,7 +11,8 @@ enum class CasePgFlatObservationKind : std::uint8_t { Displacement, Reaction };
 struct CasePgFlatObservationLimit {
     core::ObservationId id{0};
     CasePgFlatObservationKind kind{};
-    std::array<structure::ExactRational, 6> tolerance;
+    std::array<structure::ExactRational, 6> tolerance;      ///< Newton stopping allowance.
+    std::array<structure::ExactRational, 6> case_tolerance; ///< Full FD-09 allowance in SI.
     [[nodiscard]] std::size_t components() const noexcept {
         return kind == CasePgFlatObservationKind::Displacement ? 3 : 6;
     }

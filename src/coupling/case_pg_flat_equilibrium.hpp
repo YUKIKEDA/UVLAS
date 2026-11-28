@@ -29,13 +29,79 @@ struct CasePgFlatEquilibriumObservation {
     std::array<structure::PgMaterialEnclosure, 6> values;
 };
 
-struct CasePgFlatEquilibriumAccepted {
-    core::TrialId trial;
-    CasePgFlatIterate iterate;
-    core::PlannedBuffer<CasePgFlatEquilibriumObservation> observations;
-    CasePgFlatConvergenceReport convergence;
-    structure::detail::PgFlatSparseTangent original_stiffness;
-    structure::detail::PgFlatReducedSystem reduced;
+struct CasePgFlatEquilibriumIdentity {
+    io::SchemaIdentity source;
+    structure::PgSparseChartIdentity chart;
+    numerics::linear::Context context;
+};
+
+struct CasePgFlatObservationReference {
+    structure::ExactRational value, uncertainty;
+    structure::ExactRational fixed_tolerance; ///< Independent A5-01 allowance in SI.
+};
+
+struct CasePgFlatObservationComparison {
+    structure::ExactRational error_upper, case_tolerance;
+    bool within_case_tolerance, within_fixed_tolerance;
+};
+
+class CasePgFlatEquilibriumPublisher;
+
+/// Owns the visit that actually met the equilibrium stopping criteria. Comparison is bound to
+/// its Case, chart and evaluated model, layout, trial and generation.
+class CasePgFlatEquilibriumAccepted {
+public:
+    CasePgFlatEquilibriumAccepted(CasePgFlatEquilibriumAccepted&&) noexcept = default;
+    CasePgFlatEquilibriumAccepted& operator=(CasePgFlatEquilibriumAccepted&&) noexcept = default;
+    [[nodiscard]] const CasePgFlatEquilibriumIdentity& identity() const& noexcept {
+        return identity_;
+    }
+    const CasePgFlatEquilibriumIdentity& identity() const&& = delete;
+    [[nodiscard]] const CasePgFlatIterate& iterate() const& noexcept {
+        return iterate_;
+    }
+    const CasePgFlatIterate& iterate() const&& = delete;
+    [[nodiscard]] std::span<const CasePgFlatEquilibriumObservation> observations() const& noexcept {
+        return observations_.values();
+    }
+    std::span<const CasePgFlatEquilibriumObservation> observations() const&& = delete;
+    [[nodiscard]] const CasePgFlatConvergenceReport& convergence() const& noexcept {
+        return convergence_;
+    }
+    const CasePgFlatConvergenceReport& convergence() const&& = delete;
+    [[nodiscard]] const structure::detail::PgFlatSparseTangent&
+    original_stiffness() const& noexcept {
+        return original_stiffness_;
+    }
+    const structure::detail::PgFlatSparseTangent& original_stiffness() const&& = delete;
+    [[nodiscard]] const structure::detail::PgFlatReducedSystem& reduced() const& noexcept {
+        return reduced_;
+    }
+    const structure::detail::PgFlatReducedSystem& reduced() const&& = delete;
+
+    /// The reference adapter resolves the descriptor and independent SI tolerance against the
+    /// same prepared Case. A disengaged component was not selected.
+    [[nodiscard]] core::Result<std::array<std::optional<CasePgFlatObservationComparison>, 6>>
+    compare_observation(const CasePgFlatEquilibriumIdentity&, core::ObservationId,
+                        CasePgFlatObservationKind,
+                        std::span<const std::optional<CasePgFlatObservationReference>> reference,
+                        const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
+private:
+    friend class CasePgFlatEquilibriumPublisher;
+    CasePgFlatEquilibriumAccepted(CasePgFlatEquilibriumIdentity, CasePgFlatIterate&&,
+                                  core::PlannedBuffer<CasePgFlatEquilibriumObservation>&&,
+                                  CasePgFlatConvergence&&, CasePgFlatConvergenceReport&&,
+                                  structure::detail::PgFlatSparseTangent&&,
+                                  structure::detail::PgFlatReducedSystem&&) noexcept;
+
+    CasePgFlatEquilibriumIdentity identity_;
+    CasePgFlatIterate iterate_;
+    core::PlannedBuffer<CasePgFlatEquilibriumObservation> observations_;
+    CasePgFlatConvergence observation_policy_;
+    CasePgFlatConvergenceReport convergence_;
+    structure::detail::PgFlatSparseTangent original_stiffness_;
+    structure::detail::PgFlatReducedSystem reduced_;
 };
 
 enum class CasePgFlatEquilibriumStage : std::uint8_t {

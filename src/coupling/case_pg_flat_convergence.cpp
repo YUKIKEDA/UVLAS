@@ -87,7 +87,9 @@ void fill_limit(const io::SiCase& source, const Observation& observation,
         const auto scale = nonnegative_si(source, partition_take(budget.scale.at(i)), units, math);
         if (scale.sign() <= 0)
             partition_fail(core::FailureCode::InvalidInput);
-        auto share = math.div(component_budget(source, budget, i, scale, units, math), twenty);
+        auto& full = result.case_tolerance[static_cast<std::size_t>(i)];
+        full = component_budget(source, budget, i, scale, units, math);
+        auto share = math.div(full, twenty);
         if (iterative->kind.selected() != algebra->kind.selected()) {
             const auto debit = component_budget(source, *algebra, i, scale, units, math);
             share = math.sub(share, debit);
@@ -193,7 +195,7 @@ CasePgFlatConvergence::prepare(const io::SiCase& source, const CasePgFlatNewtonP
                 if (policy.free_columns().empty())
                     partition_fail(core::FailureCode::InvalidInput);
                 const auto observations = partition_take(checked.root()).observations;
-                math.admit(partition_add(32, partition_mul(6, observations.size())));
+                math.admit(partition_add(32, partition_mul(12, observations.size())));
                 const auto twenty = math.constant("20");
                 auto tolerances = partition_take(plan.allocate<CasePgFlatObservationLimit>(
                     partition_index(observations.size()), core::Operation::PrepareModel));
