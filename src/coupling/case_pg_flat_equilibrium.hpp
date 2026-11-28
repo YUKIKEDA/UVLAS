@@ -35,6 +35,12 @@ struct CasePgFlatEquilibriumIdentity {
     numerics::linear::Context context;
 };
 
+struct CasePgFlatEquilibriumMassAction {
+    CasePgFlatEquilibriumIdentity identity;
+    structure::ExactRational total_mass_kg;
+    core::PlannedBuffer<structure::PgCartesianExactPosition> reduced_kg_metres;
+};
+
 struct CasePgFlatObservationReference {
     structure::ExactRational value, uncertainty;
     structure::ExactRational fixed_tolerance; ///< Independent A5-01 allowance in SI.
@@ -78,6 +84,16 @@ public:
         return reduced_;
     }
     const structure::detail::PgFlatReducedSystem& reduced() const&& = delete;
+
+    /// Apply J^T M J for the accepted trial using its original consistent mass.
+    /// The chart and prepared elastic inputs borrowed by the solve must remain live.
+    /// The chart arithmetic limits apply separately to the lift and transpose.
+    [[nodiscard]] core::Result<CasePgFlatEquilibriumMassAction>
+    mass_action(const CasePgFlatEquilibriumIdentity&, const CasePgChart&,
+                structure::PgSparseChartInput free_direction,
+                const structure::PgReferenceLimits& chart_limits,
+                const structure::PgReferenceLimits& mass_limits, core::Workspace&,
+                core::ResourcePlan&) const noexcept;
 
     /// The reference adapter resolves the descriptor and independent SI tolerance against the
     /// same prepared Case. A disengaged component was not selected.
@@ -126,6 +142,7 @@ using CasePgFlatEquilibriumOutcome =
     std::variant<CasePgFlatEquilibriumAccepted, CasePgFlatEquilibriumUnconverged>;
 
 /// Solve the prepared flat structural Case on one fixed chart from its reference seed.
+/// Keep the immutable chart and prepared elastic owners live for returned trial actions.
 /// Preparation errors have no iterate. Subsequent failures retain the last admitted
 /// position and original force; only the accepted alternative qualifies as equilibrium.
 [[nodiscard]] core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(

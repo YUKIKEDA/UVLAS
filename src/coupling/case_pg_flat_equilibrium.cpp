@@ -119,6 +119,47 @@ public:
     }
 };
 
+core::Result<CasePgFlatEquilibriumMassAction> CasePgFlatEquilibriumAccepted::mass_action(
+    const CasePgFlatEquilibriumIdentity& expected, const CasePgChart& owner,
+    pg::PgSparseChartInput direction, const pg::PgReferenceLimits& chart_limits,
+    const pg::PgReferenceLimits& mass_limits, core::Workspace& workspace,
+    core::ResourcePlan& plan) const noexcept {
+    constexpr auto mass_operation = core::Operation::LinearizeEquilibrium;
+    return core::guard_entry(
+        mass_operation, FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<CasePgFlatEquilibriumMassAction> {
+            try {
+                if (chart_limits.cancellation.stop_requested() ||
+                    mass_limits.cancellation.stop_requested())
+                    partition_fail(FailureCode::Cancelled);
+                const auto source = owner.static_source();
+                const auto& chart = owner.chart();
+                if (!source || !io::detail::same_identity(*source, identity_.source) ||
+                    !io::detail::same_identity(expected.source, identity_.source) ||
+                    expected.chart != identity_.chart || expected.context != identity_.context ||
+                    direction.identity != identity_.chart ||
+                    partition_take(chart.identity()) != identity_.chart)
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto original =
+                    partition_take(chart.tangent(direction, chart_limits, workspace, plan));
+                auto mass = partition_take(iterate_.trial().original_mass_action(
+                    {identity_.chart, original.values()}, mass_limits, plan));
+                if (mass.chart != identity_.chart)
+                    partition_fail(FailureCode::StaleGeneration);
+                auto dual = partition_take(
+                    chart.transpose({identity_.chart, mass.original_kg_metres.values()},
+                                    chart_limits, workspace, plan));
+                if (mass_limits.cancellation.stop_requested())
+                    partition_fail(FailureCode::Cancelled);
+                return CasePgFlatEquilibriumMassAction{identity_, std::move(mass.mass_kg),
+                                                       std::move(dual.independent_force)};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, mass_operation, error.failure.details});
+            }
+        });
+}
+
 core::Result<std::array<std::optional<CasePgFlatObservationComparison>, 6>>
 CasePgFlatEquilibriumAccepted::compare_observation(
     const CasePgFlatEquilibriumIdentity& expected, core::ObservationId id,

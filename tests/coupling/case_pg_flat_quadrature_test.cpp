@@ -1103,6 +1103,43 @@ void verify_flat_case_trial(bool unloaded) {
         CHECK(accepted->convergence().exact_zero_correction);
         CHECK(accepted->iterate().placement().identity == id);
         CHECK(std::ranges::equal(accepted->iterate().placement().values, reference));
+        const auto free_columns = exact_chart.free_columns();
+        std::vector<pg::PgCartesianExactPosition> extension(free_columns.size());
+        for (std::size_t i = 0; i < extension.size(); ++i)
+            extension[i][0] =
+                own(exact(reference[static_cast<std::size_t>(free_columns[i])][0]), work, memory);
+        const auto inertia = fixture::take(accepted->mass_action(
+            accepted->identity(), chart, {id, extension}, work, work, workspace, memory));
+        CHECK(inertia.identity.chart == id);
+        CHECK(inertia.identity.context == accepted->identity().context);
+        CHECK(exact(inertia.total_mass_kg) == Q{1, 10});
+        REQUIRE(inertia.reduced_kg_metres.size() == extension.size());
+        Q inertia_work = 0;
+        for (std::size_t i = 0; i < extension.size(); ++i)
+            inertia_work +=
+                exact(extension[i][0]) * exact(inertia.reduced_kg_metres.values()[i][0]);
+        // Exact integral of rho*x*x on the unit-span, constant-thickness rectangle.
+        CHECK(inertia_work == Q{1, 30});
+        auto foreign_mass = accepted->identity();
+        foreign_mass.context.cache.matrix = core::NumericalGeneration{999};
+        const auto stale_mass = accepted->mass_action(foreign_mass, chart, {id, extension}, work,
+                                                      work, workspace, memory);
+        REQUIRE_FALSE(stale_mass);
+        CHECK(stale_mass.error().code == core::FailureCode::StaleGeneration);
+        const auto wrong_mass_shape =
+            accepted->mass_action(accepted->identity(), chart, {id, std::span{extension}.first(1)},
+                                  work, work, workspace, memory);
+        REQUIRE_FALSE(wrong_mass_shape);
+        CHECK(wrong_mass_shape.error().code == core::FailureCode::InvalidInput);
+        auto cancelled_mass = work;
+        std::stop_source mass_stop;
+        REQUIRE(mass_stop.request_stop());
+        cancelled_mass.cancellation = mass_stop.get_token();
+        const auto interrupted_mass = accepted->mass_action(
+            accepted->identity(), chart, {id, extension}, work, cancelled_mass, workspace, memory);
+        REQUIRE_FALSE(interrupted_mass);
+        CHECK(interrupted_mass.error().code == core::FailureCode::Cancelled);
+
         const auto observations = accepted->observations();
         REQUIRE(observations.size() == 2);
         CHECK(observations[0].id == core::ObservationId{1});
