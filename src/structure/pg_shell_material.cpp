@@ -868,28 +868,55 @@ enclose_pg_shell_material_point(const PgShellElasticLaw& law, const PgInitialGre
             if (math.compare(entry.lower, entry.upper) > 0)
                 partition_fail(invalid);
         }
-        auto det = determinant(f, bounds);
-        require_positive(det, core::FailureCode::GeometryInvalid);
-        const auto one = math.constant("1"), two = math.constant("2");
-        const auto half = math.div(one, two);
-        const auto sqrt_two = bounds.root(two);
-        auto axes = std::visit(
-            [&](const auto& source) { return material_axes(source, one, bounds); }, axes_source);
-        const auto fa = multiply(f, axes, RightTensor::AsStored, bounds);
-        auto green = green_material(fa, one, half, sqrt_two, bounds);
-        auto local = enclose_response(law, input, green, two, sqrt_two, bounds);
-        const auto material_stress =
-            stress_tensor(local.second_pk_mandel_pascal, sqrt_two, half, bounds);
-        auto second = multiply(multiply(axes, material_stress, RightTensor::AsStored, bounds), axes,
-                               RightTensor::Transposed, bounds);
-        auto first = multiply(f, second, RightTensor::AsStored, bounds);
-        auto cauchy = multiply(first, f, RightTensor::Transposed, bounds);
-        for (auto& entry : cauchy)
-            entry = bounds.divide_positive(entry, det, one);
-        local.work = math.info();
-        return PgShellMaterialPointResponse{std::move(local), std::move(axes),   std::move(green),
-                                            std::move(det),   std::move(second), std::move(first),
-                                            std::move(cauchy)};
+        const auto response = [&](const Tensor& gradient) {
+            auto det = determinant(gradient, bounds);
+            require_positive(det, core::FailureCode::GeometryInvalid);
+            const auto one = math.constant("1"), two = math.constant("2");
+            const auto half = math.div(one, two);
+            const auto sqrt_two = bounds.root(two);
+            auto axes =
+                std::visit([&](const auto& source) { return material_axes(source, one, bounds); },
+                           axes_source);
+            const auto fa = multiply(gradient, axes, RightTensor::AsStored, bounds);
+            auto green = green_material(fa, one, half, sqrt_two, bounds);
+            auto local = enclose_response(law, input, green, two, sqrt_two, bounds);
+            const auto material_stress =
+                stress_tensor(local.second_pk_mandel_pascal, sqrt_two, half, bounds);
+            auto second = multiply(multiply(axes, material_stress, RightTensor::AsStored, bounds),
+                                   axes, RightTensor::Transposed, bounds);
+            auto first = multiply(gradient, second, RightTensor::AsStored, bounds);
+            auto cauchy = multiply(first, gradient, RightTensor::Transposed, bounds);
+            for (auto& entry : cauchy)
+                entry = bounds.divide_positive(entry, det, one);
+            local.work = math.info();
+            return PgShellMaterialPointResponse{
+                std::move(local),  std::move(axes),  std::move(green), std::move(det),
+                std::move(second), std::move(first), std::move(cauchy)};
+        };
+        try {
+            return response(f);
+        } catch (const detail::PartitionAbort& error) {
+            const auto& usage = error.failure.details.resources;
+            if (error.failure.code != core::FailureCode::ResourceExceeded || !usage ||
+                usage->kind != core::ResourceKind::Bits || usage->required <= usage->observed)
+                throw;
+            const auto bits = static_cast<std::uint32_t>(
+                std::min({std::uint64_t{128}, limits.algebra.maximum_value_bits / 8,
+                          limits.algebra.maximum_work_bits / 16}));
+            if (bits == 0)
+                throw;
+            // These bounds include the exact input. Carry them through the
+            // determinant, all stress measures and the positive division.
+            math.leaf_limits = limits.algebra;
+            math.admit(384 + 2 * f.size());
+            Tensor projected;
+            for (std::size_t i = 0; i < projected.size(); ++i) {
+                projected[i] = {
+                    detail::outward_material_grid(f[i].lower, bits, detail::GridEnd::Lower, math),
+                    detail::outward_material_grid(f[i].upper, bits, detail::GridEnd::Upper, math)};
+            }
+            return response(projected);
+        }
     });
 }
 

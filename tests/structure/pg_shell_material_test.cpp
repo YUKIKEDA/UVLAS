@@ -1,5 +1,6 @@
 #include "pg_partition_test_support.hpp"
 
+#include <boost/multiprecision/cpp_int.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <compare>
@@ -327,6 +328,42 @@ TEST_CASE("An anisotropic material point transforms stress measures through a fi
                                                            f.limits, f.memory);
     REQUIRE_FALSE(ambiguous);
     CHECK(ambiguous.error().code == core::FailureCode::PrecisionUnresolved);
+}
+
+TEST_CASE("Stress bounds retain an accepted gradient whose powers exceed the exact width",
+          "[MAT-D08][R-05][V-MAT][verification]") {
+    using Q = boost::multiprecision::cpp_rational;
+    using Z = boost::multiprecision::cpp_int;
+    Fixture f;
+    f.limits.algebra.maximum_input_characters = 2048;
+    const auto one = f.q("1");
+    const auto law =
+        PgShellElasticLaw::prepare(PgIsotropicElasticity{one, {}}, one, f.limits, f.memory);
+    REQUIRE(law);
+    const std::array<PgReferenceScalar, 6> zero;
+    const std::array<ExactRational, 6> uncertainty;
+    const PgInitialGreenEnclosure initial{one, zero, uncertainty};
+    const std::array<ExactRational, 9> axes{f.q("1"), {}, {}, {}, f.q("1"), {}, {}, {}, f.q("1")};
+    auto gradient = f.tensor({"1", "0", "0", "0", "1", "0", "0", "0", "1"});
+    const auto exact = [&](const Q& value) {
+        return f.q(numerator(value).str(), denominator(value).str());
+    };
+    const Q stretch = Q{3, 2} + Q{1, Z{1} << 900};
+    gradient[4] = {exact(stretch), exact(stretch)};
+    auto limits = f.limits;
+    limits.algebra.maximum_value_bits = 2048;
+
+    const auto stress = enclose_pg_shell_material_point(*law, initial, PgShellExplicitAxes{axes},
+                                                        gradient, limits, f.memory);
+    REQUIRE(stress);
+    const Q second = (stretch * stretch - 1) / 2;
+    const Q first = stretch * second;
+    f.check_encloses(stress->determinant, exact(stretch));
+    for (std::size_t i = 0; i < gradient.size(); ++i) {
+        f.check_encloses(stress->second_pk_world_pascal[i], i == 4 ? exact(second) : f.q("0"));
+        f.check_encloses(stress->first_pk_world_pascal[i], i == 4 ? exact(first) : f.q("0"));
+        f.check_encloses(stress->cauchy_world_pascal[i], i == 4 ? exact(first) : f.q("0"));
+    }
 }
 
 TEST_CASE("Projected material axes use the physical layer tangents and in-plane angle",
