@@ -5,6 +5,10 @@
 
 #include <optional>
 
+namespace uvlas::structure::detail {
+struct PgFlatNewtonCorrection;
+}
+
 namespace uvlas::coupling::detail {
 
 struct CasePgFlatTrialPatch {
@@ -96,6 +100,51 @@ private:
     structure::PgMaterialEnclosure potential_;
     std::uint64_t retained_rationals_;
     structure::PgReferenceCallInfo work_;
+};
+
+/// An admitted Newton iterate with its exact original position and physical trial.
+/// A failed step leaves the parent intact for diagnostics.
+class CasePgFlatIterate {
+public:
+    CasePgFlatIterate(CasePgFlatIterate&&) noexcept = default;
+    CasePgFlatIterate& operator=(CasePgFlatIterate&&) noexcept = default;
+
+    [[nodiscard]] static core::Result<CasePgFlatIterate>
+    reference(const io::SiCase&, const CasePgChart&, std::span<const CasePgFlatTrialPatch>,
+              const CasePgFlatTrialLimits&, core::Workspace&, core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] core::Result<CasePgFlatIterate>
+    advance(const io::SiCase&, const CasePgChart&, std::span<const CasePgFlatTrialPatch>,
+            const structure::detail::PgFlatReducedSystem&,
+            const structure::detail::PgFlatNewtonCorrection&, const CasePgFlatTrialLimits&,
+            core::Workspace&, core::ResourcePlan&) const noexcept;
+
+    [[nodiscard]] structure::PgSparseChartInput placement() const& noexcept {
+        return {trial_.residual().chart, position_.values()};
+    }
+    [[nodiscard]] structure::PgSparseChartInput placement() const&& = delete;
+    [[nodiscard]] const CasePgFlatTrial& trial() const& noexcept {
+        return trial_;
+    }
+    [[nodiscard]] const CasePgFlatTrial& trial() const&& = delete;
+    [[nodiscard]] const structure::ExactRational& accepted_step() const& noexcept {
+        return step_;
+    }
+    [[nodiscard]] const structure::ExactRational& accepted_step() const&& = delete;
+
+private:
+    CasePgFlatIterate(io::SchemaIdentity source,
+                      core::PlannedBuffer<structure::PgCartesianExactPosition>&& position,
+                      CasePgFlatTrial&& trial, structure::ExactRational&& step) noexcept
+        : source_(source),
+          position_(std::move(position)),
+          trial_(std::move(trial)),
+          step_(std::move(step)) {}
+
+    io::SchemaIdentity source_;
+    core::PlannedBuffer<structure::PgCartesianExactPosition> position_;
+    CasePgFlatTrial trial_;
+    structure::ExactRational step_;
 };
 
 } // namespace uvlas::coupling::detail

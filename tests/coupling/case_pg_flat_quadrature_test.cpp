@@ -1,4 +1,5 @@
 #include "../io/reference_declarations_fixture.hpp"
+#include "../numerics/sparse_test_support.hpp"
 #include "../structure/pg_partition_test_support.hpp"
 #include "coupling/case_pg_flat_convergence.hpp"
 #include "coupling/case_pg_flat_displacement.hpp"
@@ -961,11 +962,15 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
     const std::array inputs{CasePgFlatTrialPatch{bound, elastic, force}};
     const auto reference = bound.patch().reference_coordinates();
     const auto caps = CasePgFlatTrialLimits{work, work, 32, 10};
-    const auto result =
-        CasePgFlatTrial::prepare(chart, inputs, {id, reference}, caps, workspace, memory);
+    const auto result = CasePgFlatIterate::reference(source, chart, inputs, caps, workspace, memory);
     INFO((result ? -1 : static_cast<int>(result.error().code)));
     REQUIRE(result);
-    const auto& trial = result.value();
+    CHECK(result->accepted_step().sign() == 0);
+    const auto seed = result->placement();
+    CHECK(seed.identity == id);
+    REQUIRE(seed.values.size() == reference.size());
+    CHECK(std::ranges::equal(seed.values, reference));
+    const auto& trial = result->trial();
     const Q expected_potential{-1, 25};
     CHECK(exact(trial.potential().lower) <= expected_potential);
     CHECK(exact(trial.potential().upper) >= expected_potential);

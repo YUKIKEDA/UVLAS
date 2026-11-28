@@ -1,6 +1,8 @@
 #include "case_pg_flat_trial.hpp"
 
+#include "case_pg_flat_line_search.hpp"
 #include "io/si_case_detail.hpp"
+#include "structure/pg_flat_correction.hpp"
 #include "structure/pg_flat_orientation.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
 
@@ -354,13 +356,13 @@ CasePgFlatTrial::assemble_native_tangent(std::uint64_t maximum_entries,
                 auto tangent = partition_take(Tangent::prepare(
                     chart_, partition_index(residual_.size()), maximum_entries, plan));
                 for (const auto& saved : patches_.values()) {
-                    if (!saved.bound || saved.elasticity == nullptr)
+                    if (!saved.bound || saved.elasticity == nullptr || saved.layout.count <= 0)
                         partition_fail(FailureCode::StaleGeneration);
                     const auto& bound = *saved.bound;
                     const auto& patch = bound.patch();
-                    const auto order =
-                        partition_mul(components, static_cast<std::uint64_t>(saved.layout.count));
-                    auto columns = allocate<core::Index>(plan, saved.layout.count);
+                    const auto count = static_cast<std::uint64_t>(saved.layout.count);
+                    const auto order = partition_mul(components, count);
+                    auto columns = allocate<core::Index>(plan, count);
                     for (std::size_t slot = 0; slot < columns.size(); ++slot) {
                         math.visit(1);
                         columns.values()[slot] = partition_index(slot);
@@ -400,6 +402,164 @@ CasePgFlatTrial::assemble_native_tangent(std::uint64_t maximum_entries,
                 }
                 math.cancel();
                 return tangent;
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
+}
+
+core::Result<CasePgFlatIterate>
+CasePgFlatIterate::reference(const io::SiCase& source, const CasePgChart& owner,
+                             std::span<const CasePgFlatTrialPatch> inputs,
+                             const CasePgFlatTrialLimits& limits, core::Workspace& workspace,
+                             core::ResourcePlan& plan) noexcept {
+    return core::guard_entry(
+        operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<CasePgFlatIterate> {
+            try {
+                ReferenceArithmetic math{limits.arithmetic, plan};
+                math.cancel();
+                const auto& typed = partition_take(source.source_case()).get();
+                const auto identity = partition_take(typed.identity());
+                const auto analysis = partition_take(typed.root()).analysis.record();
+                const auto* statics = std::get_if<io::schema::AnalysisStatic>(&analysis);
+                if (!statics ||
+                    statics->physics.selected() !=
+                        decltype(statics->physics.selected())::ItemStructural ||
+                    !std::holds_alternative<io::schema::BranchSeedReference>(
+                        statics->branch.record().seed.record()))
+                    partition_fail(FailureCode::Unsupported);
+                const auto& chart = owner.chart();
+                const auto id = partition_take(chart.identity());
+                const auto layout = chart.original().layout();
+                const auto columns = chart.free_columns();
+                if (inputs.empty() || inputs.size() != layout.size())
+                    partition_fail(FailureCode::InvalidInput);
+                auto values = allocate<pg::PgCartesianExactPosition>(plan, columns.size());
+                admit(math, partition_mul(components, columns.size()));
+                std::size_t free = 0;
+                for (std::size_t p = 0; p < inputs.size(); ++p) {
+                    math.visit(1);
+                    const auto& patch = inputs[p].bound;
+                    if (!io::detail::same_identity(patch.source(), identity) ||
+                        &patch.patch() != partition_take(owner.patch(partition_index(p))))
+                        partition_fail(FailureCode::StaleGeneration);
+                    const auto coordinates = patch.patch().reference_coordinates();
+                    const auto& local = layout[p];
+                    if (local.first < 0 || !std::cmp_equal(local.count, coordinates.size()))
+                        partition_fail(FailureCode::StaleGeneration);
+                    while (free < columns.size() && columns[free] - local.first < local.count) {
+                        math.visit(1);
+                        if (columns[free] < local.first)
+                            partition_fail(FailureCode::StaleGeneration);
+                        const auto at = static_cast<std::size_t>(columns[free] - local.first);
+                        for (std::size_t axis = 0; axis < components; ++axis)
+                            values.values()[free][axis] = math.copy(coordinates[at][axis]);
+                        ++free;
+                    }
+                }
+                if (free != columns.size())
+                    partition_fail(FailureCode::StaleGeneration);
+                auto cap = limits.constraint_call;
+                cap.cancellation = limits.arithmetic.cancellation;
+                auto position =
+                    partition_take(chart.lift({id, values.values()}, cap, workspace, plan));
+                auto trial = partition_take(CasePgFlatTrial::prepare(
+                    owner, inputs, {id, position.values()}, limits, workspace, plan));
+                return CasePgFlatIterate{identity, std::move(position), std::move(trial), {}};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
+}
+
+core::Result<CasePgFlatIterate> CasePgFlatIterate::advance(
+    const io::SiCase& source, const CasePgChart& owner,
+    std::span<const CasePgFlatTrialPatch> inputs, const pg::detail::PgFlatReducedSystem& reduced,
+    const pg::detail::PgFlatNewtonCorrection& correction, const CasePgFlatTrialLimits& limits,
+    core::Workspace& workspace, core::ResourcePlan& plan) const noexcept {
+    return core::guard_entry(
+        operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<CasePgFlatIterate> {
+            try {
+                ReferenceArithmetic math{limits.arithmetic, plan};
+                math.cancel();
+                const auto& typed = partition_take(source.source_case()).get();
+                const auto& chart = owner.chart();
+                const auto parent = placement();
+                const auto& certificate = correction.solution.certificate();
+                const auto& stored = correction.solution.values();
+                if (parent.values.empty() ||
+                    !io::detail::same_identity(partition_take(typed.identity()), source_) ||
+                    partition_take(chart.identity()) != parent.identity ||
+                    reduced.chart() != parent.identity ||
+                    certificate.rhs_buffer_generation() != reduced.projected_rhs().generation() ||
+                    certificate.orientation() !=
+                        numerics::linear::LinearSystemOrientation::Original)
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto free = chart.free_columns().size();
+                const auto rhs = reduced.original_rhs();
+                if (rhs.size() != partition_mul(components, free) ||
+                    !std::cmp_equal(stored.shape().rows, rhs.size()) || stored.shape().columns != 1)
+                    partition_fail(FailureCode::InvalidInput);
+                const auto live =
+                    partition_add(partition_mul(3, rhs.size()),
+                                  partition_mul(3 * components, parent.values.size()));
+                admit(math, live);
+                auto values = allocate<pg::PgCartesianExactPosition>(plan, free);
+                pg::PgMaterialEnclosure slope;
+                for (std::size_t i = 0; i < free; ++i) {
+                    math.visit(1);
+                    for (std::size_t axis = 0; axis < components; ++axis) {
+                        const auto index = components * i + axis;
+                        auto& entry = values.values()[i][axis];
+                        entry = pg::detail::pg_flat_correction_entry(stored, index, math);
+                        const auto& bound = rhs[index]; // RHS encloses -g.
+                        const bool nonnegative = entry.sign() >= 0;
+                        slope.lower = math.sub(
+                            slope.lower, math.mul(entry, nonnegative ? bound.upper : bound.lower));
+                        slope.upper = math.sub(
+                            slope.upper, math.mul(entry, nonnegative ? bound.lower : bound.upper));
+                    }
+                }
+                auto cap = limits.constraint_call;
+                cap.cancellation = limits.arithmetic.cancellation;
+                const auto direction = partition_take(
+                    chart.tangent({parent.identity, values.values()}, cap, workspace, plan));
+                const auto potential = partition_take(trial_.directional_potential(
+                    {parent.identity, direction.values()}, remaining(math, live), plan));
+                account(math, potential.work);
+                auto search = partition_take(prepare_case_pg_flat_line_search(
+                    source, potential.coefficients, slope, remaining(math, live), plan));
+                auto candidate = allocate<pg::PgCartesianExactPosition>(plan, parent.values.size());
+                for (;;) {
+                    math.visit(1);
+                    auto step = partition_take(search.next(remaining(math, live), plan));
+                    if (!step.sufficient_decrease)
+                        continue;
+                    for (std::size_t i = 0; i < candidate.size(); ++i) {
+                        math.visit(1);
+                        for (std::size_t axis = 0; axis < components; ++axis)
+                            candidate.values()[i][axis] =
+                                math.add(parent.values[i][axis],
+                                         math.mul(step.step, direction.values()[i][axis]));
+                    }
+                    auto evaluated = CasePgFlatTrial::prepare(owner, inputs,
+                                                              {parent.identity, candidate.values()},
+                                                              limits, workspace, plan);
+                    if (!evaluated) {
+                        switch (evaluated.error().code) {
+                        case FailureCode::GeometryInvalid:
+                        case FailureCode::PrecisionUnresolved:
+                            continue;
+                        default:
+                            return std::unexpected(evaluated.error());
+                        }
+                    }
+                    math.cancel();
+                    return CasePgFlatIterate{source_, std::move(candidate), std::move(*evaluated),
+                                             std::move(step.step)};
+                }
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(
                     core::Failure{error.failure.code, operation, error.failure.details});
