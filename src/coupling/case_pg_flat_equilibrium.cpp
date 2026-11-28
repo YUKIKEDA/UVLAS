@@ -448,8 +448,8 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
 std::size_t CasePgFlatEigenSpectrum::eigenvalue_count() const noexcept {
     if (const auto* binary = std::get_if<numerics::eigen::GeneralizedSpectrum>(&packet_))
         return binary->eigenvalues().size();
-    return static_cast<std::size_t>(
-        std::get<CasePgFlatTwoWordSpectrum>(packet_).eigenvalues.shape().rows);
+    const auto* retained = std::get_if<CasePgFlatTwoWordSpectrum>(&packet_);
+    return retained ? static_cast<std::size_t>(retained->eigenvalues.shape().rows) : 0;
 }
 
 core::Result<numerics::TwoWordValue>
@@ -459,9 +459,14 @@ CasePgFlatEigenSpectrum::eigenvalue(std::size_t column) const noexcept {
             core::Failure{FailureCode::InvalidInput, core::Operation::ExtractEigen});
     if (const auto* binary = std::get_if<numerics::eigen::GeneralizedSpectrum>(&packet_))
         return numerics::TwoWordValue{binary->eigenvalues()[column], 0.};
-    const auto& buffer = std::get<CasePgFlatTwoWordSpectrum>(packet_).eigenvalues;
-    const auto& words = std::get<numerics::TwoWord<double>>(buffer.storage());
-    return numerics::TwoWordValue{words.hi.values()[column], words.lo.values()[column]};
+    if (const auto* retained = std::get_if<CasePgFlatTwoWordSpectrum>(&packet_)) {
+        const auto* words =
+            std::get_if<numerics::TwoWord<double>>(&retained->eigenvalues.storage());
+        if (words)
+            return numerics::TwoWordValue{words->hi.values()[column], words->lo.values()[column]};
+    }
+    return std::unexpected(
+        core::Failure{FailureCode::PrecisionUnsupported, core::Operation::ExtractEigen});
 }
 
 core::Result<CasePgFlatDisplacementSample> CasePgFlatEigenSpectrum::recover_mode_displacement(

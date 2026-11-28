@@ -32,7 +32,7 @@ public:
     [[nodiscard]] CasePgFlatTrialPatch trial_input() const& noexcept {
         return {bound_, elasticity_, force_};
     }
-    CasePgFlatTrialPatch trial_input() const&& = delete;
+    [[nodiscard]] CasePgFlatTrialPatch trial_input() const&& = delete;
 
 private:
     CasePgFlatPreparedPatch(const CaseStaticPgPointPatch& bound, CasePgFlatElastic&& elasticity,
@@ -47,8 +47,8 @@ private:
 struct CasePgFlatTrialLimits {
     structure::PgReferenceLimits arithmetic; ///< Shared placement, orientation and action budget.
     structure::PgReferenceLimits constraint_call;
-    std::uint64_t maximum_volumes;
-    std::uint64_t maximum_subdivisions;
+    std::uint64_t maximum_volumes{};
+    std::uint64_t maximum_subdivisions{};
 };
 
 struct CasePgFlatDirectionalPotential {

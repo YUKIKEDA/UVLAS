@@ -74,7 +74,7 @@ core::Result<TwoWordGeneralizedCandidate> generalized_two_word_candidate(
                 !std::cmp_equal(order, component_scales.size()) ||
                 !std::isfinite(eigenvalue_scale) || eigenvalue_scale <= 0)
                 return std::unexpected(failure(FailureCode::InvalidInput));
-            for (double scale : component_scales)
+            for (const double scale : component_scales)
                 if (!std::isfinite(scale) || scale <= 0)
                     return std::unexpected(failure(FailureCode::InvalidInput));
             const auto iterations =

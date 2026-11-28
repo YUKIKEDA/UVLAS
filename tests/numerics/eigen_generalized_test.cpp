@@ -696,7 +696,7 @@ TEST_CASE("Two-word generalized candidate preserves a sub-Binary64 stiffness ter
                              std::span<const double> mass_error, std::stop_token stop = {}) {
         return eig::detail::bound_two_word_generalized({*physical_k, stiffness_error},
                                                        {*physical_m, mass_error}, *obtained, scales,
-                                                       2., 1., stop, plan);
+                                                       2., 1., std::move(stop), plan);
     };
     const auto exact = compare(no_projection_error, no_projection_error);
     REQUIRE(exact);
@@ -712,7 +712,7 @@ TEST_CASE("Two-word generalized candidate preserves a sub-Binary64 stiffness ter
     CHECK(with_mass_error->residual >= 0.06249);
     CHECK(with_mass_error->normalization >= 0.03125);
     CHECK(with_mass_error->orthogonality >= 0.03125);
-    std::stop_source cancelled;
+    const std::stop_source cancelled;
     cancelled.request_stop();
     const auto stopped = compare(no_projection_error, no_projection_error, cancelled.get_token());
     REQUIRE_FALSE(stopped);

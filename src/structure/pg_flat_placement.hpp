@@ -11,7 +11,7 @@ struct PgFlatGradientTerm {
     std::array<ExactRational, 9> tensor;
 };
 
-enum class PgFlatGradientKind { Placement, Direction };
+enum class PgFlatGradientKind : std::uint8_t { Placement, Direction };
 
 struct PgFlatVolumeGradient {
     PgPreparedPatchIdentity patch;

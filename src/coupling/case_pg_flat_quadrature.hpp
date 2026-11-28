@@ -63,7 +63,7 @@ public:
 
 private:
     using Storage = core::PlannedBuffer<CasePgFlatQuadratureView::Node>;
-    enum Slot : unsigned {
+    enum Slot : std::uint8_t {
         Thickness,
         IndependentThickness,
         Surface,

@@ -14,14 +14,14 @@ struct CasePgFlatEquilibriumLimits {
     CasePgFlatTrialLimits trial;
     structure::PgRigidSupportLimits reaction;
     structure::detail::PgFlatReductionLimits reduction;
-    std::uint64_t maximum_original_stiffness_entries;
+    std::uint64_t maximum_original_stiffness_entries{};
 };
 
 struct CasePgFlatEquilibriumLinear {
-    numerics::linear::Context seed;
-    core::RhsGeneration first_rhs;
-    core::NumericalGeneration first_rhs_buffer, first_correction;
-    core::ObservationId residual, backward_error;
+    numerics::linear::Context seed{};
+    core::RhsGeneration first_rhs{0};
+    core::NumericalGeneration first_rhs_buffer{0}, first_correction{0};
+    core::ObservationId residual{0}, backward_error{0};
     const numerics::linear::ConsumerEvaluator<double>& evaluator;
 };
 
@@ -81,27 +81,27 @@ public:
     [[nodiscard]] const CasePgFlatEquilibriumIdentity& identity() const& noexcept {
         return identity_;
     }
-    const CasePgFlatEquilibriumIdentity& identity() const&& = delete;
+    [[nodiscard]] const CasePgFlatEquilibriumIdentity& identity() const&& = delete;
     using Packet = std::variant<numerics::eigen::GeneralizedSpectrum, CasePgFlatTwoWordSpectrum>;
     [[nodiscard]] const Packet& packet() const& noexcept {
         return packet_;
     }
-    const Packet& packet() const&& = delete;
+    [[nodiscard]] const Packet& packet() const&& = delete;
     [[nodiscard]] std::size_t eigenvalue_count() const noexcept;
     [[nodiscard]] core::Result<numerics::TwoWordValue> eigenvalue(std::size_t) const noexcept;
     [[nodiscard]] const structure::ExactRational& original_residual() const& noexcept {
         return original_residual_;
     }
-    const structure::ExactRational& original_residual() const&& = delete;
+    [[nodiscard]] const structure::ExactRational& original_residual() const&& = delete;
     [[nodiscard]] const CasePgFlatMassGramErrors& original_mass_gram() const& noexcept {
         return original_mass_gram_;
     }
-    const CasePgFlatMassGramErrors& original_mass_gram() const&& = delete;
+    [[nodiscard]] const CasePgFlatMassGramErrors& original_mass_gram() const&& = delete;
 
     [[nodiscard]] const CasePgFlatReducedMass& original_mass() const& noexcept {
         return original_mass_;
     }
-    const CasePgFlatReducedMass& original_mass() const&& = delete;
+    [[nodiscard]] const CasePgFlatReducedMass& original_mass() const&& = delete;
 
     /// Evaluate the stored, mass-normalized column at a Case material displacement point.
     /// The zero-based column is an algebraic ordinal. Selection of physical modes is separate.
@@ -152,28 +152,29 @@ public:
     [[nodiscard]] const CasePgFlatEquilibriumIdentity& identity() const& noexcept {
         return identity_;
     }
-    const CasePgFlatEquilibriumIdentity& identity() const&& = delete;
+    [[nodiscard]] const CasePgFlatEquilibriumIdentity& identity() const&& = delete;
     [[nodiscard]] const CasePgFlatIterate& iterate() const& noexcept {
         return iterate_;
     }
-    const CasePgFlatIterate& iterate() const&& = delete;
+    [[nodiscard]] const CasePgFlatIterate& iterate() const&& = delete;
     [[nodiscard]] std::span<const CasePgFlatEquilibriumObservation> observations() const& noexcept {
         return observations_.values();
     }
-    std::span<const CasePgFlatEquilibriumObservation> observations() const&& = delete;
+    [[nodiscard]] std::span<const CasePgFlatEquilibriumObservation> observations() const&& = delete;
     [[nodiscard]] const CasePgFlatConvergenceReport& convergence() const& noexcept {
         return convergence_;
     }
-    const CasePgFlatConvergenceReport& convergence() const&& = delete;
+    [[nodiscard]] const CasePgFlatConvergenceReport& convergence() const&& = delete;
     [[nodiscard]] const structure::detail::PgFlatSparseTangent&
     original_stiffness() const& noexcept {
         return original_stiffness_;
     }
-    const structure::detail::PgFlatSparseTangent& original_stiffness() const&& = delete;
+    [[nodiscard]] const structure::detail::PgFlatSparseTangent&
+    original_stiffness() const&& = delete;
     [[nodiscard]] const structure::detail::PgFlatReducedSystem& reduced() const& noexcept {
         return reduced_;
     }
-    const structure::detail::PgFlatReducedSystem& reduced() const&& = delete;
+    [[nodiscard]] const structure::detail::PgFlatReducedSystem& reduced() const&& = delete;
 
     /// Apply J^T M J for the accepted trial using its original consistent mass.
     /// The chart and prepared elastic inputs borrowed by the solve must remain live.

@@ -22,21 +22,21 @@ public:
           core::ResourcePlan&) const = 0;
 };
 
-enum class PgFlatTangentRetention { Projected, OriginalEnclosure };
+enum class PgFlatTangentRetention : std::uint8_t { Projected, OriginalEnclosure };
 
 struct PgFlatReductionLimits {
     PgReferenceLimits assembly;     ///< Total reduction and projection arithmetic.
     PgReferenceLimits chart_call;   ///< Each of at most 3 * maximum_columns chart applications.
     PgReferenceLimits tangent_call; ///< Each of at most maximum_columns original tangent actions.
-    std::uint64_t maximum_columns;
-    std::uint64_t maximum_nonzeros; ///< Includes stored zero centers with positive radius.
+    std::uint64_t maximum_columns{};
+    std::uint64_t maximum_nonzeros{}; ///< Includes stored zero centers with positive radius.
     PgFlatTangentRetention tangent_retention = PgFlatTangentRetention::Projected;
 };
 
-enum class PgFlatReflectionParity { Unknown, Even, Odd };
+enum class PgFlatReflectionParity : std::uint8_t { Unknown, Even, Odd };
 
 struct PgFlatResidualZeroProof {
-    bool exact_zero;
+    bool exact_zero{};
     PgReferenceCallInfo work;
     PgFlatReflectionParity parity = PgFlatReflectionParity::Unknown;
 };
@@ -102,7 +102,7 @@ public:
         return PgFlatReducedTangentView{original_lower_.values().first(center_.values().size()),
                                         *original_radius_};
     }
-    std::optional<PgFlatReducedTangentView> original_tangent() const&& = delete;
+    [[nodiscard]] std::optional<PgFlatReducedTangentView> original_tangent() const&& = delete;
     [[nodiscard]] PgReferenceCallInfo work() const noexcept {
         return work_;
     }
