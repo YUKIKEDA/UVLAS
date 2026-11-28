@@ -115,18 +115,23 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                 std::optional<Observations> previous;
                 std::optional<core::TrialId> previous_id;
                 std::optional<CasePgFlatConvergenceReport> report;
+                using Stage = CasePgFlatEquilibriumStage;
+                auto stage = Stage::AssembleTangent;
                 try {
                     for (std::uint64_t i = 0; i < policy.newton().maximum_iterations; ++i) {
+                        stage = Stage::AssembleTangent;
                         if (arithmetic.cancellation.stop_requested())
                             partition_fail(FailureCode::Cancelled);
                         const auto context = linear_context(linear, i);
                         auto pattern = partition_take(current.trial().assemble_native_tangent(
                             limits.maximum_original_stiffness_entries, arithmetic, plan));
+                        stage = Stage::ReduceSystem;
                         auto reduced = partition_take(pg::detail::PgFlatReducedSystem::prepare(
                             chart, current.trial().residual(), pattern,
                             core::NumericalGeneration{
                                 partition_add(linear.first_rhs_buffer.value(), i)},
                             reduction_limits, workspace, plan));
+                        stage = Stage::SolveCorrection;
                         const ls::SparseOperator matrix{reduced.center(), context};
                         const ls::Rhs<double> rhs{
                             reduced.projected_rhs(), context,
@@ -143,6 +148,7 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                             precision,
                             policy.linear_accuracy(linear.residual, linear.backward_error),
                             policy.linear_limits(), arithmetic, plan));
+                        stage = Stage::RecoverObservations;
                         auto physical = recover_observations(owner, current, prepared.values(),
                                                              arithmetic, workspace, plan);
                         const CasePgFlatConvergenceSamples current_sample{
@@ -153,6 +159,7 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                             previous_sample.emplace(policy.source(), policy.chart_identity(),
                                                     *previous_id, previous->views.values());
                         }
+                        stage = Stage::EvaluateConvergence;
                         report = partition_take(convergence.evaluate(
                             policy, chart, current.placement(), reduced, force_reference,
                             correction, current_sample,
@@ -165,6 +172,7 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                         }
                         if (i + 1 == policy.newton().maximum_iterations)
                             break;
+                        stage = Stage::AdvanceCandidate;
                         const auto next_id = core::TrialId{partition_add(trial_id.value(), 1)};
                         auto next = partition_take(current.advance(source, owner, inputs, reduced,
                                                                    correction, limits.trial,
@@ -175,9 +183,10 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                         trial_id = next_id;
                         report.reset();
                     }
+                    stage = Stage::IterationLimit;
                     partition_fail(FailureCode::NonlinearUnconverged);
                 } catch (const pg::detail::PartitionAbort& error) {
-                    return CasePgFlatEquilibriumUnconverged{error.failure, trial_id,
+                    return CasePgFlatEquilibriumUnconverged{error.failure, stage, trial_id,
                                                             std::move(current), std::move(report)};
                 }
             } catch (const pg::detail::PartitionAbort& error) {

@@ -1067,6 +1067,7 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
     const auto* stopped = std::get_if<CasePgFlatEquilibriumUnconverged>(&*unavailable);
     REQUIRE(stopped);
     CHECK(stopped->failure.code == core::FailureCode::ResourceExceeded);
+    CHECK(stopped->stage == CasePgFlatEquilibriumStage::AssembleTangent);
     CHECK(stopped->last_trial == context.trial);
     CHECK_FALSE(stopped->convergence);
     CHECK(std::ranges::equal(stopped->last_accepted.placement().values, seed.values));

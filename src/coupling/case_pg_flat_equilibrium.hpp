@@ -38,8 +38,19 @@ struct CasePgFlatEquilibriumAccepted {
     structure::detail::PgFlatReducedSystem reduced;
 };
 
+enum class CasePgFlatEquilibriumStage : std::uint8_t {
+    AssembleTangent,
+    ReduceSystem,
+    SolveCorrection,
+    RecoverObservations,
+    EvaluateConvergence,
+    AdvanceCandidate,
+    IterationLimit
+};
+
 struct CasePgFlatEquilibriumUnconverged {
     core::Failure failure;
+    CasePgFlatEquilibriumStage stage;
     core::TrialId last_trial;
     CasePgFlatIterate last_accepted;
     std::optional<CasePgFlatConvergenceReport> convergence;
