@@ -722,6 +722,33 @@ NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolum
     return enclose_force(patch, f, moments, radius, center.values(), bits, with_radius, math);
 }
 
+// Leave room for the quartic energy, material coefficients, and exact moment
+// contractions before attempting the finer grid. The existing grid remains a
+// recovery path if the finer action exhausts the available rational width.
+template <class Project>
+auto project_force_on_admitted_grid(const PgReferenceLimits& limits, bool allow_coarse,
+                                    Project project) {
+    constexpr std::uint64_t fine_bits = 384;
+    const auto baseline = projection_bits(limits, 256);
+    if (limits.algebra.maximum_value_bits / 8 >= fine_bits &&
+        limits.algebra.maximum_work_bits / 8 >= fine_bits) {
+        try {
+            return project(static_cast<std::uint32_t>(fine_bits));
+        } catch (const PartitionAbort& error) {
+            if (!exact_width_exceeded(error.failure))
+                throw;
+        }
+    }
+    try {
+        return project(baseline);
+    } catch (const PartitionAbort& error) {
+        const auto coarse = projection_bits(limits);
+        if (!allow_coarse || baseline == coarse || !exact_width_exceeded(error.failure))
+            throw;
+        return project(coarse);
+    }
+}
+
 NativeEnclosures original_force(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
                                 const Stress& s, std::span<Tensor> first_piola,
                                 const PgFlatMoments& moments, std::uint64_t live,
@@ -747,26 +774,17 @@ NativeEnclosures original_force(const PgPreparedPatch& patch, const PgFlatVolume
     }
     // The force enclosure serves componentwise Newton residuals, which can
     // require much tighter absolute widths than the strain energy.
-    auto bits = projection_bits(math.limits, 256);
-    const auto fallback = projection_bits(math.limits);
-    NativeEnclosures force;
-    try {
-        force = projected_force(patch, f, s, first_piola, moments, bits, live, math);
-    } catch (const PartitionAbort& error) {
-        if (bits == fallback || !exact_width_exceeded(error.failure))
-            throw;
-        bits = fallback;
-        force = projected_force(patch, f, s, first_piola, moments, bits, live, math);
-    }
-    force_grid = bits;
-    return force;
+    return project_force_on_admitted_grid(math.limits, true, [&](std::uint32_t bits) {
+        auto force = projected_force(patch, f, s, first_piola, moments, bits, live, math);
+        force_grid = bits;
+        return force;
+    });
 }
 
 PgFlatOriginalElasticVolumeAction
 projected_original_action(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
                           const IsotropicLaw& material, const PgFlatMoments& moments, const R& two,
-                          std::uint64_t live, ReferenceArithmetic& math) {
-    const auto bits = projection_bits(math.limits, 256);
+                          std::uint32_t bits, std::uint64_t live, ReferenceArithmetic& math) {
     math.leaf_limits = math.limits.algebra;
     const auto gradient_slots = partition_mul(dim * dim, partition_add(f.terms.size(), 2));
     const auto projected_live =
@@ -1645,8 +1663,10 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                     if (h != nullptr || !exact_width_exceeded(exact.failure))
                         throw;
                     green.reset();
-                    return projected_original_action(patch, f, material, moments, two, active_live,
-                                                     math);
+                    return project_force_on_admitted_grid(limits, false, [&](std::uint32_t bits) {
+                        return projected_original_action(patch, f, material, moments, two, bits,
+                                                         active_live, math);
+                    });
                 }
                 auto energy = strain_energy(
                     *green, f, material, moments, f.jacobian_cubic_metres, two,
