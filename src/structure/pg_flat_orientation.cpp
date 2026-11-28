@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <ranges>
 #include <tuple>
 #include <uvlas/core/failure.hpp>
 
@@ -11,7 +12,15 @@ namespace uvlas::structure::detail {
 namespace {
 using R = ExactRational;
 using Coefficients = core::PlannedBuffer<R>;
-using Term = PgFlatOrientationTerm;
+struct Term {
+    unsigned u, v, depth;
+    R coefficient;
+};
+
+struct TermReference {
+    unsigned u, v, depth;
+    const R& coefficient;
+};
 using Terms = core::PlannedBuffer<Term>;
 using Shape = std::pair<unsigned, unsigned>;
 constexpr auto orientation_operation = core::Operation::EvaluateStructure;
@@ -49,7 +58,8 @@ R integer(ReferenceArithmetic& arithmetic, std::uint64_t value) {
         {digits.data(), static_cast<std::size_t>(converted.ptr - digits.data())});
 }
 
-Shape polynomial_shape(std::span<const Term> terms, Shape maximum,
+template <class T, class Nonzero>
+Shape polynomial_shape(std::span<const T> terms, Shape maximum, const Nonzero& nonzero,
                        ReferenceArithmetic& arithmetic) {
     using Key = std::tuple<unsigned, unsigned, unsigned>;
     Shape degree{};
@@ -64,7 +74,7 @@ Shape polynomial_shape(std::span<const Term> terms, Shape maximum,
         if (previous && key <= *previous)
             partition_fail(core::FailureCode::InvalidInput);
         previous = key;
-        if (term.coefficient.sign() != 0) {
+        if (nonzero(term)) {
             degree.first = std::max(degree.first, surface);
             degree.second = std::max(degree.second, term.depth);
         }
@@ -72,8 +82,8 @@ Shape polynomial_shape(std::span<const Term> terms, Shape maximum,
     return degree;
 }
 
-void to_bernstein(Shape degree, std::span<R> coefficients,
-                  std::span<const PgFlatOrientationTerm> terms, ReferenceArithmetic& arithmetic) {
+void to_bernstein(Shape degree, std::span<R> coefficients, std::span<const Term> terms,
+                  ReferenceArithmetic& arithmetic) {
     const auto [surface, thickness] = degree;
     for (const auto& term : terms) {
         arithmetic.charge();
@@ -178,7 +188,9 @@ PgFlatOrientationCertificate certify(std::span<const Term> terms,
                                      std::uint64_t other_live_terms,
                                      ReferenceArithmetic& arithmetic) {
     arithmetic.cancel();
-    const auto degree = polynomial_shape(terms, {maximum_surface, maximum_depth}, arithmetic);
+    const auto degree = polynomial_shape(
+        terms, {maximum_surface, maximum_depth},
+        [](const auto& t) { return t.coefficient.sign() != 0; }, arithmetic);
     auto& memory = arithmetic.plan;
     const auto slot_count = triangular_size(degree.first) * (degree.second + 1);
     auto admit = [&](std::uint64_t cell_buffers) {
@@ -278,8 +290,9 @@ Terms allocate_polynomial(Shape degree, ReferenceArithmetic& arithmetic) {
     return terms;
 }
 
-void add_product(Shape degree, std::span<Term> output, std::span<const Term> left,
-                 std::span<const Term> right, bool subtract, ReferenceArithmetic& arithmetic) {
+template <class Left, class Right>
+void add_product(Shape degree, std::span<Term> output, const Left& left, const Right& right,
+                 bool subtract, ReferenceArithmetic& arithmetic) {
     for (const auto& a : left) {
         arithmetic.charge();
         if (a.coefficient.sign() == 0)
@@ -297,18 +310,23 @@ void add_product(Shape degree, std::span<Term> output, std::span<const Term> lef
     }
 }
 
-PgFlatOrientationCertificate certify_gradient(const PgFlatGradient& gradient,
+PgFlatOrientationCertificate certify_gradient(std::span<const PgFlatGradientTerm> gradient,
                                               std::uint64_t maximum_subdivisions,
                                               ReferenceArithmetic& arithmetic) {
-    Shape degree{};
-    std::uint64_t borrowed = 0;
-    for (const auto entry : gradient) {
-        auto [surface, depth] =
-            polynomial_shape(entry, {maximum_surface / 3, maximum_depth / 3}, arithmetic);
-        degree.first = std::max(degree.first, surface);
-        degree.second = std::max(degree.second, depth);
-        borrowed = partition_add(borrowed, entry.size());
-    }
+    constexpr auto components = std::tuple_size_v<decltype(PgFlatGradientTerm::tensor)>;
+    const auto degree = polynomial_shape(
+        gradient, {maximum_surface / 3, maximum_depth / 3},
+        [&](const auto& term) {
+            arithmetic.charge(components);
+            return std::ranges::any_of(term.tensor, [](const auto& x) { return x.sign() != 0; });
+        },
+        arithmetic);
+    const auto borrowed = partition_mul(gradient.size(), components);
+    const auto component = [gradient](std::size_t k) {
+        return gradient | std::views::transform([k](const PgFlatGradientTerm& t) {
+                   return TermReference{t.u, t.v, t.depth, t.tensor[k]};
+               });
+    };
     const Shape minor_degree{2 * degree.first, 2 * degree.second};
     const Shape determinant_degree{3 * degree.first, 3 * degree.second};
     const auto determinant_size =
@@ -326,39 +344,35 @@ PgFlatOrientationCertificate certify_gradient(const PgFlatGradient& gradient,
             }
             const auto next = (column + 1) % 3;
             const auto last = (column + 2) % 3;
-            add_product(minor_degree, minor.values(), gradient[3 + next], gradient[6 + last], false,
-                        arithmetic);
-            add_product(minor_degree, minor.values(), gradient[3 + last], gradient[6 + next], true,
-                        arithmetic);
-            add_product(determinant_degree, determinant.values(), gradient[column], minor.values(),
+            add_product(minor_degree, minor.values(), component(3 + next), component(6 + last),
+                        false, arithmetic);
+            add_product(minor_degree, minor.values(), component(3 + last), component(6 + next),
+                        true, arithmetic);
+            add_product(determinant_degree, determinant.values(), component(column), minor.values(),
                         false, arithmetic);
         }
     }
-    return certify(determinant.values(), maximum_subdivisions, borrowed, arithmetic);
+    // Zero terms own no integer storage. Compact the exact result before
+    // admitting the live integer budget for the Bernstein conversion.
+    auto terms = determinant.values();
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < terms.size(); ++i) {
+        arithmetic.charge();
+        if (terms[i].coefficient.sign() == 0)
+            continue;
+        if (count != i)
+            terms[count] = std::move(terms[i]);
+        ++count;
+    }
+    return certify(terms.first(count), maximum_subdivisions, borrowed, arithmetic);
 }
 
 } // namespace
 
 core::Result<PgFlatOrientationCertificate>
-certify_pg_flat_orientation(std::span<const PgFlatOrientationTerm> terms,
+certify_pg_flat_orientation(std::span<const PgFlatGradientTerm> gradient,
                             std::uint64_t maximum_subdivisions, const PgReferenceLimits& limits,
                             core::ResourcePlan& memory) noexcept {
-    return core::guard_entry(orientation_operation, core::FailureCode::PrecisionUnresolved, {},
-                             [&]() -> core::Result<PgFlatOrientationCertificate> {
-                                 try {
-                                     ReferenceArithmetic arithmetic{limits, memory};
-                                     return certify(terms, maximum_subdivisions, 0, arithmetic);
-                                 } catch (const PartitionAbort& error) {
-                                     return std::unexpected(core::Failure{error.failure.code,
-                                                                          orientation_operation,
-                                                                          error.failure.details});
-                                 }
-                             });
-}
-
-core::Result<PgFlatOrientationCertificate> certify_pg_flat_gradient_orientation(
-    const PgFlatGradient& gradient, std::uint64_t maximum_subdivisions,
-    const PgReferenceLimits& limits, core::ResourcePlan& memory) noexcept {
     return core::guard_entry(
         orientation_operation, core::FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<PgFlatOrientationCertificate> {

@@ -6,11 +6,17 @@
 #include <array>
 #include <limits>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace uvlas;
 using namespace uvlas::structure;
 using namespace uvlas::structure::detail;
+
+struct ScalarTerm {
+    unsigned u, v, depth;
+    ExactRational coefficient;
+};
 
 struct OrientationFixture {
     static constexpr std::uint64_t bytes = 128ULL << 20U;
@@ -28,16 +34,39 @@ struct OrientationFixture {
         return std::move(*value);
     }
 
+    auto certify_scalar(std::span<const ScalarTerm> scalar, std::uint64_t subdivisions,
+                        const PgReferenceLimits& work, core::ResourcePlan& plan,
+                        bool all_directions = false) {
+        std::vector<PgFlatGradientTerm> gradient;
+        gradient.reserve(scalar.size());
+        for (const auto& term : scalar) {
+            const auto copy = [&] {
+                auto cloned = term.coefficient.clone(limits.algebra, memory);
+                REQUIRE(cloned);
+                return std::move(cloned).value();
+            };
+            PgFlatGradientTerm entry{term.u, term.v, term.depth, {}};
+            const bool constant = term.u == 0 && term.v == 0 && term.depth == 0;
+            entry.tensor[4] = copy();
+            if (all_directions || constant) {
+                entry.tensor[0] = all_directions ? copy() : q("1");
+                entry.tensor[8] = all_directions ? copy() : q("1");
+            }
+            gradient.push_back(std::move(entry));
+        }
+        return certify_pg_flat_orientation(gradient, subdivisions, work, plan);
+    }
+
     auto bowl(ExactRational constant) {
         // Exact det F of X=u, Y=integral of p(u,t,depth) from 0 to v, Z=depth.
         // p is sum of squares around (1/3,1/3,1/7), plus a signed offset.
-        return std::array{PgFlatOrientationTerm{0, 0, 0, std::move(constant)},
-                          PgFlatOrientationTerm{0, 1, 0, q("-2", "3")},
-                          PgFlatOrientationTerm{1, 0, 0, q("-2", "3")},
-                          PgFlatOrientationTerm{0, 2, 0, q("1")},
-                          PgFlatOrientationTerm{2, 0, 0, q("1")},
-                          PgFlatOrientationTerm{0, 0, 1, q("-2", "7")},
-                          PgFlatOrientationTerm{0, 0, 2, q("1")}};
+        return std::array{ScalarTerm{0, 0, 0, std::move(constant)},
+                          ScalarTerm{0, 1, 0, q("-2", "3")},
+                          ScalarTerm{1, 0, 0, q("-2", "3")},
+                          ScalarTerm{0, 2, 0, q("1")},
+                          ScalarTerm{2, 0, 0, q("1")},
+                          ScalarTerm{0, 0, 1, q("-2", "7")},
+                          ScalarTerm{0, 0, 2, q("1")}};
     }
 };
 
@@ -56,67 +85,66 @@ TEST_CASE("Flat PG orientation covers the volume between sampled points", "[R-05
     const auto negative = fixture.bowl(fixture.q("1752647", "7225344"));
     const auto zero = fixture.bowl(fixture.q("107", "441"));
 
-    check_failure(certify_pg_flat_orientation(positive, 0, fixture.limits, fixture.memory),
+    check_failure(fixture.certify_scalar(positive, 0, fixture.limits, fixture.memory),
                   core::FailureCode::PrecisionUnresolved);
-    const auto certified =
-        certify_pg_flat_orientation(positive, 400, fixture.limits, fixture.memory);
+    const auto certified = fixture.certify_scalar(positive, 400, fixture.limits, fixture.memory);
     INFO((certified ? -1 : static_cast<int>(certified.error().code)));
     REQUIRE(certified);
     if (certified)
         CHECK(certified->subdivisions == 246);
-    const auto generous = certify_pg_flat_orientation(
+    const auto generous = fixture.certify_scalar(
         positive, std::numeric_limits<std::uint64_t>::max(), fixture.limits, fixture.memory);
     REQUIRE(generous);
     CHECK(generous.value().subdivisions == 246);
     // The negative pocket has exact minimum -1/16384 but all 405 eighth-grid
     // points are positive (smallest 26951/7225344). Exact zero is off the
     // dyadic subdivision grid and must not be accepted as strictly positive.
-    check_failure(certify_pg_flat_orientation(negative, 400, fixture.limits, fixture.memory),
+    check_failure(fixture.certify_scalar(negative, 400, fixture.limits, fixture.memory),
                   core::FailureCode::GeometryInvalid);
-    check_failure(certify_pg_flat_orientation(zero, 200, fixture.limits, fixture.memory),
+    check_failure(fixture.certify_scalar(zero, 200, fixture.limits, fixture.memory),
                   core::FailureCode::PrecisionUnresolved);
 }
 
 TEST_CASE("Flat PG orientation keeps exact degrees and boundary signs", "[R-05][negative]") {
     OrientationFixture fixture;
-    const std::array maximal{PgFlatOrientationTerm{0, 0, 0, fixture.q("1")},
-                             PgFlatOrientationTerm{13, 14, 6, fixture.q("1")}};
-    const auto certified = certify_pg_flat_orientation(maximal, 0, fixture.limits, fixture.memory);
+    const std::array maximal{ScalarTerm{0, 0, 0, fixture.q("1")},
+                             ScalarTerm{4, 5, 2, fixture.q("1")}};
+    const auto certified = fixture.certify_scalar(maximal, 0, fixture.limits, fixture.memory, true);
     INFO((certified ? -1 : static_cast<int>(certified.error().code)));
     REQUIRE(certified);
     if (certified)
         CHECK(certified->subdivisions == 0);
 
-    const std::array outer_failure{PgFlatOrientationTerm{0, 0, 0, fixture.q("1")},
-                                   PgFlatOrientationTerm{0, 0, 1, fixture.q("-1")}};
-    check_failure(certify_pg_flat_orientation(outer_failure, 0, fixture.limits, fixture.memory),
+    const std::array outer_failure{ScalarTerm{0, 0, 0, fixture.q("1")},
+                                   ScalarTerm{0, 0, 1, fixture.q("-1")}};
+    check_failure(fixture.certify_scalar(outer_failure, 0, fixture.limits, fixture.memory),
                   core::FailureCode::GeometryInvalid);
-    check_failure(certify_pg_flat_orientation({}, 0, fixture.limits, fixture.memory),
+    check_failure(fixture.certify_scalar({}, 0, fixture.limits, fixture.memory),
                   core::FailureCode::GeometryInvalid);
 
-    const std::array excess{PgFlatOrientationTerm{12, 16, 0, fixture.q("1")}};
-    check_failure(certify_pg_flat_orientation(excess, 0, fixture.limits, fixture.memory),
+    const std::array excess{ScalarTerm{4, 6, 0, fixture.q("1")}};
+    check_failure(fixture.certify_scalar(excess, 0, fixture.limits, fixture.memory),
                   core::FailureCode::InvalidInput);
-    const std::array duplicate{PgFlatOrientationTerm{0, 0, 0, fixture.q("1")},
-                               PgFlatOrientationTerm{0, 0, 0, fixture.q("1")}};
-    check_failure(certify_pg_flat_orientation(duplicate, 0, fixture.limits, fixture.memory),
+    const std::array duplicate{ScalarTerm{0, 0, 0, fixture.q("1")},
+                               ScalarTerm{0, 0, 0, fixture.q("1")}};
+    check_failure(fixture.certify_scalar(duplicate, 0, fixture.limits, fixture.memory),
                   core::FailureCode::InvalidInput);
 
     core::ResourcePlan no_memory{0};
-    check_failure(certify_pg_flat_orientation(maximal, 0, fixture.limits, no_memory),
+    check_failure(fixture.certify_scalar(maximal, 0, fixture.limits, no_memory),
                   core::FailureCode::ResourceExceeded);
     auto limited = fixture.limits;
     limited.maximum_scalar_operations = 0;
-    check_failure(certify_pg_flat_orientation(maximal, 0, limited, fixture.memory),
+    check_failure(fixture.certify_scalar(maximal, 0, limited, fixture.memory),
                   core::FailureCode::ResourceExceeded);
 
     std::stop_source stop;
     REQUIRE(stop.request_stop());
     limited = fixture.limits;
     limited.cancellation = stop.get_token();
-    check_failure(certify_pg_flat_orientation(maximal, 0, limited, fixture.memory),
+    check_failure(fixture.certify_scalar(maximal, 0, limited, fixture.memory),
                   core::FailureCode::Cancelled);
-    REQUIRE(certify_pg_flat_orientation(maximal, 0, fixture.limits, fixture.memory));
+    REQUIRE(fixture.certify_scalar(maximal, 0, fixture.limits, fixture.memory, true));
 }
 TEST_CASE("Mixed PG polynomials and Cartesian determinant products preserve orientation",
           "[R-05][negative]") {
@@ -124,21 +152,21 @@ TEST_CASE("Mixed PG polynomials and Cartesian determinant products preserve orie
     // The sum of five squares vanishes at (1/4,3/8,5/8), including the uv
     // and u*depth squares. The exact minima are + or - 1/1024.
     auto mixed = [&](std::string_view constant) {
-        return std::array{PgFlatOrientationTerm{0, 0, 0, fixture.q(constant, "1024")},
-                          PgFlatOrientationTerm{0, 1, 0, fixture.q("-3", "4")},
-                          PgFlatOrientationTerm{1, 0, 0, fixture.q("-1", "2")},
-                          PgFlatOrientationTerm{0, 2, 0, fixture.q("1")},
-                          PgFlatOrientationTerm{1, 1, 0, fixture.q("-3", "16")},
-                          PgFlatOrientationTerm{2, 0, 0, fixture.q("1")},
-                          PgFlatOrientationTerm{2, 2, 0, fixture.q("1")},
-                          PgFlatOrientationTerm{0, 0, 1, fixture.q("-5", "4")},
-                          PgFlatOrientationTerm{1, 0, 1, fixture.q("-5", "16")},
-                          PgFlatOrientationTerm{0, 0, 2, fixture.q("1")},
-                          PgFlatOrientationTerm{2, 0, 2, fixture.q("1")}};
+        return std::array{ScalarTerm{0, 0, 0, fixture.q(constant, "1024")},
+                          ScalarTerm{0, 1, 0, fixture.q("-3", "4")},
+                          ScalarTerm{1, 0, 0, fixture.q("-1", "2")},
+                          ScalarTerm{0, 2, 0, fixture.q("1")},
+                          ScalarTerm{1, 1, 0, fixture.q("-3", "16")},
+                          ScalarTerm{2, 0, 0, fixture.q("1")},
+                          ScalarTerm{2, 2, 0, fixture.q("1")},
+                          ScalarTerm{0, 0, 1, fixture.q("-5", "4")},
+                          ScalarTerm{1, 0, 1, fixture.q("-5", "16")},
+                          ScalarTerm{0, 0, 2, fixture.q("1")},
+                          ScalarTerm{2, 0, 2, fixture.q("1")}};
     };
     const auto positive = mixed("643");
     const auto negative = mixed("641");
-    check_failure(certify_pg_flat_orientation(positive, 0, fixture.limits, fixture.memory),
+    check_failure(fixture.certify_scalar(positive, 0, fixture.limits, fixture.memory),
                   core::FailureCode::PrecisionUnresolved);
 
     // All nine entries are populated. F = P diag(1,p,1) Q for
@@ -147,27 +175,28 @@ TEST_CASE("Mixed PG polynomials and Cartesian determinant products preserve orie
     auto run = [&](const auto& p) {
         const std::array<int, 9> constant{1, 0, 1, 0, 9, 3, 1, 3, 2};
         const std::array<int, 9> multiplier{4, 2, 4, 2, 1, 2, 4, 2, 4};
-        std::array<std::array<PgFlatOrientationTerm, 11>, 9> storage;
-        PgFlatGradient matrix;
-        for (std::size_t entry = 0; entry < storage.size(); ++entry) {
-            const auto scale = fixture.q(std::to_string(multiplier[entry]));
-            const auto shift = fixture.q(std::to_string(constant[entry]));
-            for (std::size_t i = 0; i < p.size(); ++i) {
-                const auto& term = p[i];
+        std::array<PgFlatGradientTerm, 11> matrix;
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            const auto& term = p[i];
+            matrix[i].u = term.u;
+            matrix[i].v = term.v;
+            matrix[i].depth = term.depth;
+            for (std::size_t entry = 0; entry < constant.size(); ++entry) {
+                const auto scale = fixture.q(std::to_string(multiplier[entry]));
                 auto scaled =
                     term.coefficient.multiply(scale, fixture.limits.algebra, fixture.memory);
                 REQUIRE(scaled);
                 if (i == 0) {
+                    const auto shift = fixture.q(std::to_string(constant[entry]));
                     auto translated =
                         scaled.value().add(shift, fixture.limits.algebra, fixture.memory);
                     REQUIRE(translated);
                     scaled = std::move(translated);
                 }
-                storage[entry][i] = {term.u, term.v, term.depth, std::move(scaled).value()};
+                matrix[i].tensor[entry] = std::move(scaled).value();
             }
-            matrix[entry] = storage[entry];
         }
-        return certify_pg_flat_gradient_orientation(matrix, 100, fixture.limits, fixture.memory);
+        return certify_pg_flat_orientation(matrix, 100, fixture.limits, fixture.memory);
     };
     const auto proof = run(positive);
     INFO((proof ? -1 : static_cast<int>(proof.error().code)));

@@ -2,7 +2,7 @@
 #include "../structure/pg_partition_test_support.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
 #include "structure/exact_polynomial_detail.hpp"
-#include "structure/pg_flat_placement.hpp"
+#include "structure/pg_flat_orientation.hpp"
 
 #include <boost/multiprecision/cpp_int.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -359,6 +359,46 @@ TEST_CASE("Actual static Case trial gives canonical gradient polynomials on ever
     for (std::size_t k = 0; k < uniform.terms.size(); ++k)
         for (unsigned axis = 0; axis < 9; ++axis)
             CHECK(exact(uniform.terms.values()[k].tensor[axis]) == Q{k == 0 && axis % 4 == 0});
+    // Stretch or reflect world y relative to the fixed trace Y−2=(Z−3)/8.
+    // The exact affine gradient has determinant equal to the stretch.
+    const std::array<Q, 2> stretches{{{1025, 1024}, {-1}}};
+    for (const auto& stretch : stretches) {
+        const Q fixed_part = 1 - stretch;
+        for (std::size_t i = 0; i < r.size(); ++i) {
+            const auto column = static_cast<std::size_t>(columns[i]);
+            const auto& reference = published_reference[column];
+            const Q trace_origin =
+                (13 * exact(patch.translation()[column]) + exact(reference[2])) / 8;
+            r[i][0] = own(exact(reference[0]), work, memory);
+            r[i][1] = own(stretch * exact(reference[1]) + fixed_part * trace_origin, work, memory);
+            r[i][2] = own(exact(reference[2]), work, memory);
+        }
+        const auto lifted = fixture::take(chart_owner.lift({id, r}, work, workspace, memory));
+        const auto affine = fixture::take(
+            pg::detail::PgFlatPlacement::prepare(patch, {shape_id, lifted.values()}, work, memory));
+        const std::array<Q, 9> affine_gradient{Q{1},           Q{0}, Q{0}, Q{0}, stretch,
+                                               fixed_part / 8, Q{0}, Q{0}, Q{1}};
+        for (core::Index i = 0; std::cmp_less(i, volume.size()); ++i) {
+            CAPTURE(stretch, i);
+            const auto result = fixture::take(affine.gradient(patch, i, work, memory));
+            const auto terms = result.terms.values();
+            for (std::size_t component = 0; component < affine_gradient.size(); ++component)
+                CHECK(exact(terms.front().tensor[component]) == affine_gradient[component]);
+            for (const auto& term : terms.subspan(1))
+                CHECK(
+                    std::ranges::all_of(term.tensor, [](const auto& x) { return x.sign() == 0; }));
+            const auto orientation =
+                pg::detail::certify_pg_flat_orientation(terms, 0, work, memory);
+            if (stretch > 0) {
+                REQUIRE(orientation);
+                CHECK(orientation.value().subdivisions == 0);
+            } else {
+                REQUIRE_FALSE(orientation);
+                if (!orientation)
+                    CHECK(orientation.error().code == core::FailureCode::GeometryInvalid);
+            }
+        }
+    }
     const auto no_volume = place.gradient(patch, -1, work, memory);
     REQUIRE_FALSE(no_volume);
     CHECK(no_volume.error().code == core::FailureCode::InvalidInput);
