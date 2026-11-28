@@ -306,6 +306,72 @@ ProjectedStrain project_strain(const Quadratics& input, std::uint32_t bits, cons
     return result;
 }
 
+struct ProjectedEnergyGradient {
+    PgFlatVolumeGradient value;
+    std::array<ProjectionLane, dim * dim> lanes;
+};
+
+ProjectedEnergyGradient project_energy_gradient(const PgFlatVolumeGradient& input,
+                                                std::uint32_t bits, const R& spacing,
+                                                ReferenceArithmetic& math) {
+    auto terms = allocate<PgFlatGradientTerm>(math, input.terms.size());
+    std::array<ProjectionLane, dim * dim> lanes{};
+    for (std::size_t i = 0; i < terms.size(); ++i) {
+        math.visit(1);
+        const auto& from = input.terms.values()[i];
+        auto& to = terms.values()[i];
+        to.u = from.u;
+        to.v = from.v;
+        to.depth = from.depth;
+        for (unsigned component = 0; component < dim * dim; ++component)
+            to.tensor[component] =
+                project_coefficient(from.tensor[component], bits, lanes[component], math);
+    }
+    bound_projection_errors(lanes, spacing, math);
+    return {{input.patch,
+             input.volume,
+             input.triangle,
+             input.layer,
+             input.kind,
+             math.copy(input.jacobian_cubic_metres),
+             std::move(terms),
+             {}},
+            std::move(lanes)};
+}
+
+ProjectedStrain bounded_gradient_strain(const ProjectedEnergyGradient& a,
+                                        const ProjectedEnergyGradient& b, bool green, const R& two,
+                                        ReferenceArithmetic& math) {
+    ProjectedStrain result{strain(a.value, b.value, green, two, math), {}};
+    const auto error = [&](unsigned i, unsigned j) {
+        R bound;
+        for (unsigned k = 0; k < dim; ++k)
+            bound = math.add(
+                bound, product_projection_error(a.lanes[k * dim + i], b.lanes[k * dim + j], math));
+        return bound;
+    };
+    for (unsigned component = 0; component < mandel_components; ++component) {
+        const auto [i, j] = indices[component];
+        auto radius = error(i, j);
+        if (!green && i != j)
+            radius = math.add(radius, error(j, i));
+        if (green || i != j)
+            radius = math.div(radius, two);
+        result.lanes[component].error = std::move(radius);
+        if (i == j)
+            result.lanes[trace_slot].error =
+                math.add(result.lanes[trace_slot].error, result.lanes[component].error);
+    }
+    for (unsigned component = 0; component < polynomials; ++component) {
+        auto& norm = result.lanes[component].norm;
+        for (const auto key : result.value.nonzero(component)) {
+            math.visit(1);
+            norm = math.add(norm, magnitude(result.value.coefficient(component, key), math));
+        }
+    }
+    return result;
+}
+
 struct EnergyEstimate {
     R center, radius;
 };
@@ -1647,33 +1713,66 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                         throw;
                 }
 
-                // Retry only the energy contraction. The exact gradients and strain coefficients
-                // are retained, and work and allocations spent in the exact attempt stay charged.
+                // Prefer projecting the gradient coefficients. Forming dyadic products before
+                // combining strains avoids rounding many wide rational strain coefficients.
+                // Propagate the input projection error to every constitutive lane.
                 const auto bits = projection_bits(limits);
+                const auto base_live =
+                    partition_add(held, 6 * polynomials * strain_slots + 6 * polynomials +
+                                            reference_live_rationals);
+                const auto bounded = [&](const ProjectedStrain& projected_green,
+                                         const ProjectedStrain& projected_mixed,
+                                         const ProjectedStrain& projected_gram) {
+                    const auto pair_range = [&](const ProjectedStrain& x,
+                                                const ProjectedStrain& y) {
+                        return pair_estimate(x, y, elastic, moments, two, math);
+                    };
+                    auto square = pair_range(projected_mixed, projected_mixed);
+                    const auto mixed_green = pair_range(projected_green, projected_gram);
+                    square.center = math.add(square.center, mixed_green.center);
+                    square.radius = math.add(square.radius, mixed_green.radius);
+                    auto quadratic = energy_enclosure(square, measure, two, bits, math);
+                    auto cubic = energy_enclosure(pair_range(projected_mixed, projected_gram),
+                                                  measure, two, bits, math);
+                    auto quartic = energy_enclosure(pair_range(projected_gram, projected_gram),
+                                                    measure, eight, bits, math);
+                    math.cancel();
+                    return PgFlatElasticEnergyCoefficients{std::move(quadratic), std::move(cubic),
+                                                           std::move(quartic), math.info(), bits};
+                };
                 math.leaf_limits = limits.algebra;
-                math.admit(partition_add(held, 6 * polynomials * strain_slots + 6 * polynomials +
-                                                   reference_live_rationals));
+                math.admit(base_live);
                 math.charge();
                 const auto spacing =
                     rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
+                bool gradient_admitted = false;
+                try {
+                    math.leaf_limits = limits.algebra;
+                    const auto projected_live =
+                        partition_add(partition_mul(dim * dim, partition_add(gradients, 4)), 2);
+                    math.admit(partition_add(base_live, projected_live));
+                    gradient_admitted = true;
+                    const auto f = project_energy_gradient(placement, bits, spacing, math);
+                    const auto h = project_energy_gradient(direction, bits, spacing, math);
+                    const auto projected_green = bounded_gradient_strain(f, f, true, two, math);
+                    const auto projected_mixed = bounded_gradient_strain(f, h, false, two, math);
+                    const auto projected_gram = bounded_gradient_strain(h, h, false, two, math);
+                    return bounded(projected_green, projected_mixed, projected_gram);
+                } catch (const PartitionAbort& projected) {
+                    const bool exceeds_optional_admission =
+                        !gradient_admitted &&
+                        projected.failure.code == core::FailureCode::ResourceExceeded;
+                    if (!exceeds_optional_admission && !exact_width_exceeded(projected.failure))
+                        throw;
+                    // Wider strain products and additional gradient storage are optional.
+                    // Retry with strain projection within the same work ledger.
+                }
+                math.leaf_limits = limits.algebra;
+                math.admit(base_live);
                 const auto projected_green = project_strain(green, bits, spacing, math);
                 const auto projected_mixed = project_strain(mixed, bits, spacing, math);
                 const auto projected_gram = project_strain(gram, bits, spacing, math);
-                const auto bounded_pair = [&](const ProjectedStrain& a, const ProjectedStrain& b) {
-                    return pair_estimate(a, b, elastic, moments, two, math);
-                };
-                auto square = bounded_pair(projected_mixed, projected_mixed);
-                const auto mixed_green = bounded_pair(projected_green, projected_gram);
-                square.center = math.add(square.center, mixed_green.center);
-                square.radius = math.add(square.radius, mixed_green.radius);
-                auto quadratic = energy_enclosure(square, measure, two, bits, math);
-                auto cubic = energy_enclosure(bounded_pair(projected_mixed, projected_gram),
-                                              measure, two, bits, math);
-                auto quartic = energy_enclosure(bounded_pair(projected_gram, projected_gram),
-                                                measure, eight, bits, math);
-                math.cancel();
-                return PgFlatElasticEnergyCoefficients{std::move(quadratic), std::move(cubic),
-                                                       std::move(quartic), math.info(), bits};
+                return bounded(projected_green, projected_mixed, projected_gram);
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }
