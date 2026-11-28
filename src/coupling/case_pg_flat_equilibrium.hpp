@@ -41,6 +41,12 @@ struct CasePgFlatEquilibriumMassAction {
     core::PlannedBuffer<structure::PgCartesianExactPosition> reduced_kg_metres;
 };
 
+struct CasePgFlatEigenResidualScales {
+    std::span<const structure::PgCartesianExactPosition> coordinates_metres;
+    const structure::ExactRational& mass_kg_metres_squared;
+    const structure::ExactRational& eigenvalue_per_second_squared;
+};
+
 struct CasePgFlatObservationReference {
     structure::ExactRational value, uncertainty;
     structure::ExactRational fixed_tolerance; ///< Independent A5-01 allowance in SI.
@@ -94,6 +100,20 @@ public:
                 const structure::PgReferenceLimits& chart_limits,
                 const structure::PgReferenceLimits& mass_limits, core::Workspace&,
                 core::ResourcePlan&) const noexcept;
+
+    /// EIG-03 original generalized residual bound for the supplied physical eigenpair.
+    /// The direction and eigenvalue are the actual retained values, with no extra rounding.
+    /// The stiffness radius includes both original tangent enclosure and center projection.
+    /// A finite bound alone does not certify a mode or its normalization.
+    [[nodiscard]] core::Result<structure::ExactRational>
+    eigen_residual_upper(const CasePgFlatEquilibriumIdentity&, const CasePgChart&,
+                         structure::PgSparseChartInput mode_metres,
+                         const structure::ExactRational& eigenvalue_per_second_squared,
+                         const CasePgFlatEigenResidualScales&,
+                         const structure::PgReferenceLimits& chart_limits,
+                         const structure::PgReferenceLimits& mass_limits,
+                         const structure::PgReferenceLimits& residual_limits, core::Workspace&,
+                         core::ResourcePlan&) const noexcept;
 
     /// The reference adapter resolves the descriptor and independent SI tolerance against the
     /// same prepared Case. A disengaged component was not selected.

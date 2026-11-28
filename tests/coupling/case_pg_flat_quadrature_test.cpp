@@ -1120,6 +1120,52 @@ void verify_flat_case_trial(bool unloaded) {
                 exact(extension[i][0]) * exact(inertia.reduced_kg_metres.values()[i][0]);
         // Exact integral of rho*x*x on the unit-span, constant-thickness rectangle.
         CHECK(inertia_work == Q{1, 30});
+        std::vector<pg::PgCartesianExactPosition> scales(extension.size());
+        for (auto& scale : scales) {
+            for (std::size_t axis = 0; axis < scale.size(); ++axis)
+                scale[axis] = own(Q{static_cast<unsigned>(axis) + 1}, work, memory);
+        }
+        const auto eigenvalue = own(Q{7}, work, memory);
+        const auto mass_scale = own(Q{3, 5}, work, memory);
+        const auto lambda_scale = own(Q{11}, work, memory);
+        const CasePgFlatEigenResidualScales eigen_scales{scales, mass_scale, lambda_scale};
+        const auto residual_upper = fixture::take(
+            accepted->eigen_residual_upper(accepted->identity(), chart, {id, extension}, eigenvalue,
+                                           eigen_scales, work, work, work, workspace, memory));
+
+        // Independently evaluate in exact Boost rationals, without the product arithmetic.
+        const auto& k = accepted->reduced().center();
+        const auto k_radius = accepted->reduced().tangent_radii();
+        std::vector<Q> centers(3 * extension.size()), radii(centers.size());
+        for (std::size_t col = 0; col < centers.size(); ++col) {
+            const auto v = exact(extension[col / 3][col % 3]);
+            const auto first = k.column_offsets()[col], end = k.column_offsets()[col + 1];
+            for (auto j = first; j < end; ++j) {
+                const auto slot = static_cast<std::size_t>(j);
+                const auto row = static_cast<std::size_t>(k.row_indices()[slot]);
+                centers[row] += Q{k.values()[slot]} * v;
+                radii[row] += Q{k_radius[slot]} * abs(v);
+            }
+        }
+        Q expected_bound = 0, center_only = 0, scaled_mode_norm = 0;
+        for (std::size_t row = 0; row < centers.size(); ++row) {
+            const auto scale = exact(scales[row / 3][row % 3]);
+            const Q mv = exact(inertia.reduced_kg_metres.values()[row / 3][row % 3]);
+            const Q center = abs(centers[row] - 7 * mv);
+            expected_bound = std::max(expected_bound, Q{(center + radii[row]) * scale});
+            center_only = std::max(center_only, Q{center * scale});
+            scaled_mode_norm =
+                std::max(scaled_mode_norm, Q{abs(exact(extension[row / 3][row % 3])) / scale});
+        }
+        CHECK(expected_bound > center_only);
+        CHECK(exact(residual_upper) == expected_bound / (Q{33, 5} * scaled_mode_norm));
+        const std::vector<pg::PgCartesianExactPosition> zero_mode(extension.size());
+        const auto zero_residual =
+            accepted->eigen_residual_upper(accepted->identity(), chart, {id, zero_mode}, eigenvalue,
+                                           eigen_scales, work, work, work, workspace, memory);
+        REQUIRE_FALSE(zero_residual);
+        CHECK(zero_residual.error().code == core::FailureCode::InvalidInput);
+
         auto foreign_mass = accepted->identity();
         foreign_mass.context.cache.matrix = core::NumericalGeneration{999};
         const auto stale_mass = accepted->mass_action(foreign_mass, chart, {id, extension}, work,

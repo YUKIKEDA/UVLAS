@@ -3,7 +3,7 @@
 #include "case_pg_flat_displacement.hpp"
 #include "case_pg_flat_reaction_observation.hpp"
 #include "io/si_case_detail.hpp"
-#include "structure/pg_reference_arithmetic.hpp"
+#include "structure/pg_reference_projection.hpp"
 
 #include <algorithm>
 
@@ -156,6 +156,94 @@ core::Result<CasePgFlatEquilibriumMassAction> CasePgFlatEquilibriumAccepted::mas
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(
                     core::Failure{error.failure.code, mass_operation, error.failure.details});
+            }
+        });
+}
+
+core::Result<pg::ExactRational> CasePgFlatEquilibriumAccepted::eigen_residual_upper(
+    const CasePgFlatEquilibriumIdentity& expected, const CasePgChart& owner,
+    pg::PgSparseChartInput mode, const pg::ExactRational& eigenvalue,
+    const CasePgFlatEigenResidualScales& scales, const pg::PgReferenceLimits& chart_limits,
+    const pg::PgReferenceLimits& mass_limits, const pg::PgReferenceLimits& residual_limits,
+    core::Workspace& workspace, core::ResourcePlan& plan) const noexcept {
+    constexpr auto eigen_operation = core::Operation::ExtractEigen;
+    return core::guard_entry(
+        eigen_operation, FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<pg::ExactRational> {
+            try {
+                pg::detail::ReferenceArithmetic math{residual_limits, plan};
+                math.cancel();
+                const auto& stiffness = reduced_.center();
+                const auto order = partition_mul(3, mode.values.size());
+                if (!std::cmp_equal(order, stiffness.rows()) ||
+                    stiffness.rows() != stiffness.columns() ||
+                    scales.coordinates_metres.size() != mode.values.size() ||
+                    scales.mass_kg_metres_squared.sign() <= 0 ||
+                    scales.eigenvalue_per_second_squared.sign() <= 0)
+                    partition_fail(FailureCode::InvalidInput);
+                // Mode, coordinate scales, mass action, center and radius for each row.
+                math.admit(
+                    partition_add(pg::detail::reference_live_rationals, partition_mul(5, order)));
+                const auto component = [](auto data, std::size_t i) -> const pg::ExactRational& {
+                    return data[i / 3][i % 3];
+                };
+                pg::ExactRational mode_inf;
+                for (std::size_t i = 0; i < order; ++i) {
+                    math.visit(1);
+                    const auto& scale = component(scales.coordinates_metres, i);
+                    if (scale.sign() <= 0)
+                        partition_fail(FailureCode::InvalidInput);
+                    auto scaled = math.div(math.abs(component(mode.values, i)), scale);
+                    if (math.compare(scaled, mode_inf) > 0)
+                        mode_inf = std::move(scaled);
+                }
+                if (mode_inf.sign() == 0)
+                    partition_fail(FailureCode::InvalidInput);
+                const auto mass = partition_take(
+                    mass_action(expected, owner, mode, chart_limits, mass_limits, workspace, plan));
+                math.cancel();
+                struct Row {
+                    pg::ExactRational center, radius;
+                };
+                auto residual =
+                    partition_take(plan.allocate<Row>(stiffness.rows(), eigen_operation));
+                const auto offsets = stiffness.column_offsets();
+                const auto indices = stiffness.row_indices();
+                const auto centers = stiffness.values();
+                const auto radii = reduced_.tangent_radii();
+                for (std::size_t column = 0; column < order; ++column) {
+                    const auto& value = component(mode.values, column);
+                    if (value.sign() == 0)
+                        continue;
+                    const auto magnitude = math.abs(value);
+                    for (auto entry = offsets[column]; entry < offsets[column + 1]; ++entry) {
+                        math.visit(1);
+                        const auto index = static_cast<std::size_t>(entry);
+                        auto& row = residual.values()[static_cast<std::size_t>(indices[index])];
+                        const auto center = pg::detail::reference_binary64(math, centers[index]);
+                        const auto radius = pg::detail::reference_binary64(math, radii[index]);
+                        row.center = math.add(row.center, math.mul(center, value));
+                        row.radius = math.add(row.radius, math.mul(radius, magnitude));
+                    }
+                }
+                pg::ExactRational residual_max;
+                for (std::size_t i = 0; i < order; ++i) {
+                    math.visit(1);
+                    const auto& row = residual.values()[i];
+                    const auto mv =
+                        math.mul(eigenvalue, component(mass.reduced_kg_metres.values(), i));
+                    const auto bound = math.add(math.abs(math.sub(row.center, mv)), row.radius);
+                    auto scaled = math.mul(bound, component(scales.coordinates_metres, i));
+                    if (math.compare(scaled, residual_max) > 0)
+                        residual_max = std::move(scaled);
+                }
+                auto denominator =
+                    math.mul(scales.mass_kg_metres_squared, scales.eigenvalue_per_second_squared);
+                denominator = math.mul(denominator, mode_inf);
+                return math.div(residual_max, denominator);
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, eigen_operation, error.failure.details});
             }
         });
 }
