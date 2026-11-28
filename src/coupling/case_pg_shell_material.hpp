@@ -115,7 +115,7 @@ private:
 };
 
 struct CasePgInterfacePoint {
-    core::Index triangle;
+    core::Index triangle{};
     core::LayerId lower_layer{0}, upper_layer{0};
     const structure::ExactRational& u;
     const structure::ExactRational& v;
