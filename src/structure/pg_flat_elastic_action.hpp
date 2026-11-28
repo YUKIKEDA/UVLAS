@@ -43,6 +43,21 @@ private:
 qualify_pg_flat_isotropic(const PgShellElasticLaw&, const PgReferenceLimits&,
                           core::ResourcePlan&) noexcept;
 
+struct PgFlatElasticEnergyCoefficients {
+    ExactRational quadratic, cubic,
+        quartic; ///< Coefficients of alpha^2, alpha^3, alpha^4 in joules.
+    PgReferenceCallInfo work;
+};
+
+/// Integrate the higher energy coefficients along one homogeneous direction.
+/// The parent potential and its first derivative are handled by the trial owner.
+[[nodiscard]] core::Result<PgFlatElasticEnergyCoefficients>
+integrate_pg_flat_elastic_energy_coefficients(const PgFlatMoments&, const PgShellElasticLaw&,
+                                              const PgFlatVolumeGradient& placement,
+                                              const PgFlatVolumeGradient& direction,
+                                              const PgReferenceLimits&,
+                                              core::ResourcePlan&) noexcept;
+
 struct PgFlatElasticTangentWork {
     ExactRational material_joules, geometric_joules;
 };

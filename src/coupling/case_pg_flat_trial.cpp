@@ -263,4 +263,78 @@ CasePgFlatTrial::apply(pg::PgSparseChartInput direction, const pg::PgReferenceLi
         });
 }
 
+core::Result<CasePgFlatDirectionalPotential>
+CasePgFlatTrial::directional_potential(pg::PgSparseChartInput direction,
+                                       const pg::PgReferenceLimits& limits,
+                                       core::ResourcePlan& plan) const noexcept {
+    return core::guard_entry(
+        operation, FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<CasePgFlatDirectionalPotential> {
+            try {
+                ReferenceArithmetic math{limits, plan};
+                math.cancel();
+                if (patches_.size() == 0 || direction.identity != chart_)
+                    partition_fail(FailureCode::StaleGeneration);
+                if (direction.values.size() != residual_.size())
+                    partition_fail(FailureCode::InvalidInput);
+                const auto live = partition_add(retained_rationals_,
+                                                partition_mul(components, direction.values.size()));
+                admit(math, live);
+                std::array<pg::PgMaterialEnclosure, 5> coefficients;
+                coefficients[0] = {math.copy(potential_.lower), math.copy(potential_.upper)};
+                for (std::size_t i = 0; i < direction.values.size(); ++i) {
+                    for (std::size_t axis = 0; axis < components; ++axis) {
+                        const auto& delta = direction.values[i][axis];
+                        const auto& force = residual_.values()[i][axis];
+                        const auto positive = delta.sign() >= 0;
+                        auto& derivative = coefficients[1];
+                        derivative.lower =
+                            math.add(derivative.lower,
+                                     math.mul(delta, positive ? force.lower : force.upper));
+                        derivative.upper =
+                            math.add(derivative.upper,
+                                     math.mul(delta, positive ? force.upper : force.lower));
+                    }
+                }
+                for (const auto& saved : patches_.values()) {
+                    if (!saved.bound || saved.elasticity == nullptr)
+                        partition_fail(FailureCode::StaleGeneration);
+                    const auto& bound = *saved.bound;
+                    const auto& patch = bound.patch();
+                    const auto direction_owner =
+                        partition_take(pg::detail::PgFlatPlacement::prepare_direction(
+                            patch, {saved.layout.basis, select(direction.values, saved.layout)},
+                            remaining(math, live), plan));
+                    account(math, direction_owner.work());
+                    const auto with_direction =
+                        partition_add(live, direction_owner.rational_slots());
+                    for (const auto& gradient : saved.volumes.values()) {
+                        if (!gradient)
+                            partition_fail(FailureCode::StaleGeneration);
+                        const auto delta = partition_take(direction_owner.gradient(
+                            patch, gradient->volume, remaining(math, with_direction), plan));
+                        account(math, delta.work);
+                        const auto with_gradient =
+                            partition_add(with_direction, volume_rationals(delta));
+                        const auto terms =
+                            partition_take(saved.elasticity->volume_energy_coefficients(
+                                bound, *gradient, delta, remaining(math, with_gradient), plan));
+                        account(math, terms.work);
+                        admit(math, with_gradient);
+                        coefficients[2].lower = math.add(coefficients[2].lower, terms.quadratic);
+                        coefficients[3].lower = math.add(coefficients[3].lower, terms.cubic);
+                        coefficients[4].lower = math.add(coefficients[4].lower, terms.quartic);
+                    }
+                }
+                for (std::size_t power = 2; power < coefficients.size(); ++power)
+                    coefficients[power].upper = math.copy(coefficients[power].lower);
+                math.cancel();
+                return CasePgFlatDirectionalPotential{std::move(coefficients), math.info()};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
+}
+
 } // namespace uvlas::coupling::detail

@@ -246,4 +246,26 @@ CasePgFlatElastic::volume_actions(const CaseStaticPgPointPatch& bound, const Gra
                 bound.patch(), primary_, material, placement, tangent_direction, left, memory);
         });
 }
+core::Result<pg::detail::PgFlatElasticEnergyCoefficients>
+CasePgFlatElastic::volume_energy_coefficients(const CaseStaticPgPointPatch& bound,
+                                              const Gradient& placement, const Gradient& direction,
+                                              const pg::PgReferenceLimits& limits,
+                                              core::ResourcePlan& memory) const noexcept {
+    if (limits.cancellation.stop_requested())
+        return std::unexpected(core::Failure{FailureCode::Cancelled, evaluation});
+    if (!io::detail::same_identity(source_, bound.source()))
+        return std::unexpected(core::Failure{FailureCode::StaleGeneration, evaluation});
+    const auto info = bound.patch().info();
+    if (!info)
+        return std::unexpected(info.error());
+    if (info->identity != patch_)
+        return std::unexpected(core::Failure{FailureCode::StaleGeneration, evaluation});
+    return with_volume<pg::detail::PgFlatElasticEnergyCoefficients>(
+        patch_, materials_, independent_, continuous_, placement, limits, memory,
+        [&](const pg::PgShellElasticLaw& material, const pg::PgReferenceLimits& left) {
+            return pg::detail::integrate_pg_flat_elastic_energy_coefficients(
+                primary_, material, placement, direction, left, memory);
+        });
+}
+
 } // namespace uvlas::coupling::detail

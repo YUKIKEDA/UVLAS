@@ -20,6 +20,11 @@ struct CasePgFlatTrialLimits {
     std::uint64_t maximum_subdivisions;
 };
 
+struct CasePgFlatDirectionalPotential {
+    std::array<structure::PgMaterialEnclosure, 5> coefficients; ///< Ascending order in alpha.
+    structure::PgReferenceCallInfo work;
+};
+
 /// Own the gradients and original residual of one admissible fixed-chart trial.
 /// The chart's patches and prepared material/rule owners remain borrowed and
 /// immutable for the life of this object. The dead load is consumed at preparation.
@@ -46,6 +51,12 @@ public:
     [[nodiscard]] structure::PgReferenceCallInfo work() const noexcept {
         return work_;
     }
+
+    /// Total potential along original coordinates q + alpha * direction.
+    /// The linear coefficient preserves the full original residual interval.
+    [[nodiscard]] core::Result<CasePgFlatDirectionalPotential>
+    directional_potential(structure::PgSparseChartInput direction,
+                          const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
 
     /// Evaluate the actual original structural tangent on one
     /// full-chart coefficient direction. A dead load contributes no tangent.

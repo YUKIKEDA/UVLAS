@@ -370,6 +370,7 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
     const auto volumes = fixture::take(partition.partition.volumes());
     REQUIRE(volumes.size() == 16);
     std::array<Q, 2> measured_energy{}, measured_force{}, measured_material{}, measured_geom{};
+    std::array<std::array<Q, 3>, 2> energy_coefficients{};
     Q measure;
     for (core::Index i = 0; std::cmp_less(i, volumes.size()); ++i) {
         const auto f = fixture::take(f_owner.gradient(patch, i, work, memory));
@@ -392,6 +393,11 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
         const auto layer = static_cast<std::size_t>(volumes[static_cast<std::size_t>(i)].layer);
         REQUIRE(layer < layers.size());
         measured_energy[layer] += exact(observed.energy_joules);
+        const auto quartic =
+            fixture::take(elastic.volume_energy_coefficients(bound, f, hv, work, memory));
+        energy_coefficients[layer][0] += exact(quartic.quadratic);
+        energy_coefficients[layer][1] += exact(quartic.cubic);
+        energy_coefficients[layer][2] += exact(quartic.quartic);
         measured_force[layer] += exact(observed.original_force_work_joules);
         measured_material[layer] += exact(observed.tangent->material_joules);
         measured_geom[layer] += exact(observed.tangent->geometric_joules);
@@ -473,6 +479,23 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
         };
         CAPTURE(i);
         CHECK(measured_energy[i] == energy(amplitude, Q{0}, layer));
+        // Remove the constant and odd/even lower powers from independent
+        // analytic energy evaluations at ±a and ±2a. This tests the three
+        // high coefficients with no production strain or quadrature calls.
+        const auto energy_at = [&](const Q& alpha) {
+            return energy(amplitude + alpha, Q{0}, layer);
+        };
+        const Q a{1, 16384};
+        const Q u0 = energy_at(Q{0});
+        const Q even1 = (energy_at(a) + energy_at(-a)) / 2 - u0;
+        const Q even2 = (energy_at(2 * a) + energy_at(-2 * a)) / 2 - u0;
+        const Q odd1 = (energy_at(a) - energy_at(-a)) / 2;
+        const Q odd2 = (energy_at(2 * a) - energy_at(-2 * a)) / 2;
+        const Q c4 = (even2 - 4 * even1) / (12 * a * a * a * a);
+        const Q c3 = (odd2 - 2 * odd1) / (6 * a * a * a);
+        const Q c2 = even1 / (a * a) - c4 * a * a;
+        CHECK(energy_coefficients[i] == (std::array<Q, 3>{c2, c3, c4}));
+
         CHECK(measured_force[i] == derivative(ub, Q{0}));
         CHECK(measured_geom[i] == geometric(amplitude, layer));
         REQUIRE(measured_geom[i] != 0);

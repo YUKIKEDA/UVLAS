@@ -989,6 +989,46 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
         virtual_work += exact(direction[i][0]) * exact(action.values()[i][0]);
     CHECK(virtual_work == Q{4});
 
+    const auto directional =
+        fixture::take(trial.directional_potential({id, direction}, work, memory));
+    const auto& coefficients = directional.coefficients;
+    CHECK(exact(coefficients[1].lower) <= Q{-1, 25});
+    CHECK(exact(coefficients[1].upper) >= Q{-1, 25});
+    CHECK(exact(coefficients[2].lower) == Q{2});
+    CHECK(exact(coefficients[3].lower) == Q{2});
+    CHECK(exact(coefficients[4].lower) == Q{1, 2});
+    for (std::size_t power = 2; power < coefficients.size(); ++power)
+        CHECK(coefficients[power].lower == coefficients[power].upper);
+
+    auto line = fixture::take(
+        prepare_case_pg_flat_line_search(source, coefficients, coefficients[1], work, memory));
+    for (unsigned level = 0; level <= 6; ++level) {
+        auto candidate = fixture::take(line.next(work, memory));
+        const Q alpha{1, Z{1} << level};
+        const Q lambda = 1 + alpha;
+        const Q green = (lambda * lambda - 1) / 2;
+        const Q expected = 2 * green * green - lambda / 25;
+        CAPTURE(level);
+        CHECK(exact(candidate.step) == alpha);
+        CHECK(exact(candidate.potential.lower) <= expected);
+        CHECK(exact(candidate.potential.upper) >= expected);
+        CHECK(candidate.sufficient_decrease == (level == 6));
+        if (candidate.sufficient_decrease) {
+            // Use the same original direction; at the accepted line fraction
+            // re-evaluate the actual Case, including its admissibility check.
+            std::vector<pg::PgCartesianExactPosition> candidate_coordinates(reference.size());
+            for (std::size_t i = 0; i < reference.size(); ++i)
+                for (unsigned axis = 0; axis < 3; ++axis)
+                    candidate_coordinates[i][axis] =
+                        own(exact(reference[i][axis]) + alpha * exact(direction[i][axis]), work,
+                            memory);
+            const auto actual = fixture::take(CasePgFlatTrial::prepare(
+                chart, inputs, {id, candidate_coordinates}, caps, workspace, memory));
+            CHECK(exact(actual.potential().lower) <= expected);
+            CHECK(exact(actual.potential().upper) >= expected);
+        }
+    }
+
     for (std::size_t i = 0; i < direction.size(); ++i) {
         direction[i][0] = own(-exact(reference[i][0]), work, memory);
         direction[i][1] = own(exact(reference[i][1]), work, memory);

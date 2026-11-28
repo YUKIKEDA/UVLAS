@@ -609,4 +609,51 @@ core::Result<PgFlatElasticWork> integrate_pg_flat_elastic_work(
         });
 }
 
+core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_coefficients(
+    const PgFlatMoments& moments, const PgShellElasticLaw& law,
+    const PgFlatVolumeGradient& placement, const PgFlatVolumeGradient& direction,
+    const PgReferenceLimits& limits, core::ResourcePlan& memory) noexcept {
+    return core::guard_entry(
+        operation, core::FailureCode::InvalidInput, {},
+        [&]() -> core::Result<PgFlatElasticEnergyCoefficients> {
+            try {
+                ReferenceArithmetic math{limits, memory};
+                math.cancel();
+                if (placement.kind != PgFlatGradientKind::Placement ||
+                    moments.plane().size() != planar_count(moment_plane) ||
+                    moments.depth().size() != moment_depth + 1)
+                    partition_fail(core::FailureCode::InvalidInput);
+                check_terms(placement, math);
+                match_direction(placement, direction, math);
+                const auto gradients =
+                    partition_add(placement.terms.size(), direction.terms.size());
+                const auto held =
+                    partition_add(partition_mul(dim * dim, gradients),
+                                  partition_add(moments.plane().size(), moments.depth().size()));
+                math.admit(
+                    partition_add(held, 3 * polynomials * strain_slots + reference_live_rationals));
+                const auto elastic = isotropic(law, math);
+                const auto two = math.constant("2");
+                const auto eight = math.constant("8");
+                const auto green = strain(placement, placement, true, two, math);
+                const auto mixed = strain(placement, direction, false, two, math);
+                const auto gram = strain(direction, direction, false, two, math);
+                // E(alpha) = green + alpha * mixed + alpha^2 * gram / 2.
+                const auto pair = [&](const Quadratics& x, const Quadratics& y) {
+                    return elastic_pair(x, y, elastic, moments, two, math);
+                };
+                const auto& measure = placement.jacobian_cubic_metres;
+                auto quadratic = math.mul(
+                    measure, math.div(math.add(pair(mixed, mixed), pair(green, gram)), two));
+                auto cubic = math.mul(measure, math.div(pair(mixed, gram), two));
+                auto quartic = math.mul(measure, math.div(pair(gram, gram), eight));
+                math.cancel();
+                return PgFlatElasticEnergyCoefficients{std::move(quadratic), std::move(cubic),
+                                                       std::move(quartic), math.info()};
+            } catch (const PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
+}
+
 } // namespace uvlas::structure::detail

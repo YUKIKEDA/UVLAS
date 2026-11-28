@@ -26,6 +26,13 @@ public:
                    const structure::detail::PgFlatVolumeGradient* tangent_direction,
                    const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
 
+    [[nodiscard]] core::Result<structure::detail::PgFlatElasticEnergyCoefficients>
+    volume_energy_coefficients(const CaseStaticPgPointPatch&,
+                               const structure::detail::PgFlatVolumeGradient& placement,
+                               const structure::detail::PgFlatVolumeGradient& direction,
+                               const structure::PgReferenceLimits&,
+                               core::ResourcePlan&) const noexcept;
+
     [[nodiscard]] structure::PgReferenceCallInfo work() const noexcept {
         return work_;
     }
