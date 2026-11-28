@@ -1035,6 +1035,13 @@ uvlas_add_test(coupling.case_pg_lateral_traction
 target_include_directories(uvlas_test_coupling_case_pg_lateral_traction PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
+uvlas_add_test(coupling.case_pg_flat_quadrature
+    LABELS FD-10 V-LOAD integration negative verification
+    SOURCES coupling/case_pg_flat_quadrature_test.cpp
+    LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
+target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
+    "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+
 uvlas_add_test(coupling.case_uniform_flow
     LABELS V-AERO property negative verification
     SOURCES coupling/case_uniform_flow_test.cpp

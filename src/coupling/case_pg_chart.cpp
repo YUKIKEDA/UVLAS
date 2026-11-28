@@ -556,6 +556,17 @@ CasePgChart::shell_reference(numerics::PatchId shell, std::uint64_t maximum_patc
         });
 }
 
+core::Result<CaseStaticPgPointPatch>
+CasePgChart::static_point_patch(numerics::PatchId shell, std::uint64_t maximum_patch_visits,
+                                std::stop_token stop) const& noexcept {
+    if (!static_source_)
+        return std::unexpected(core::Failure{FailureCode::Unsupported, operation});
+    const auto reference = shell_reference(shell, maximum_patch_visits, std::move(stop));
+    if (!reference)
+        return std::unexpected(reference.error());
+    return CaseStaticPgPointPatch{*static_source_, reference->columns().id, reference->patch()};
+}
+
 const CaseStructuralSupport* CasePgChart::motion() const& noexcept {
     return std::get_if<CaseStructuralSupport>(&chart_);
 }
@@ -688,7 +699,8 @@ Builder::prepare(const io::SiCase& source, std::span<const CasePgRuleBinding> ru
                 Input input{source, {limits.trace.arithmetic, plan}, limits.maximum_input_work};
                 input.step();
                 const auto& typed_case = partition_take(source.source_case()).get();
-                const auto model = partition_take(typed_case.root()).model.record();
+                const auto root = partition_take(typed_case.root());
+                const auto model = root.model.record();
                 const auto source_count = partition_add(model.joints.size(), model.supports.size());
                 if (rules.empty() || rules.size() != model.shells.size())
                     partition_fail(FailureCode::InvalidInput);
@@ -896,8 +908,12 @@ Builder::prepare(const io::SiCase& source, std::span<const CasePgRuleBinding> ru
                         input.step(0);
                         return CasePgChart{std::move(patches), std::move(support)};
                     }
+                    const auto analysis = root.analysis.record();
+                    std::optional<io::SchemaIdentity> static_source;
+                    if (std::holds_alternative<s::AnalysisStatic>(analysis))
+                        static_source = partition_take(typed_case.identity());
                     input.step(0);
-                    return CasePgChart{std::move(patches), std::move(chart)};
+                    return CasePgChart{std::move(patches), std::move(chart), static_source};
                 }
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(error.failure);
