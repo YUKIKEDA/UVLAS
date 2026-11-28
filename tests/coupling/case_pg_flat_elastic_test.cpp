@@ -559,7 +559,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     force_limits.algebra.maximum_value_bits = 1536;
     const auto force_enclosure =
         fixture::take(elastic.volume_actions(bound, gradients, nullptr, force_limits, memory));
-    REQUIRE(force_enclosure.force_projection_fractional_bits == 128);
+    REQUIRE(force_enclosure.force_projection_fractional_bits == 256);
     REQUIRE(force_enclosure.original_force.size() == exact_candidate.original_force.size());
     bool exceeds_force_cap = false;
     bool nonzero_force_width = false;

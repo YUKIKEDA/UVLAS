@@ -344,8 +344,7 @@ bool exact_width_exceeded(const core::Failure& failure) noexcept {
            usage->kind == core::ResourceKind::Bits && usage->required > usage->observed;
 }
 
-std::uint32_t projection_bits(const PgReferenceLimits& limits) {
-    constexpr std::uint64_t default_grid = 128;
+std::uint32_t projection_bits(const PgReferenceLimits& limits, std::uint64_t default_grid = 128) {
     const auto bits =
         static_cast<std::uint32_t>(std::min({default_grid, limits.algebra.maximum_value_bits / 4,
                                              limits.algebra.maximum_work_bits / 8}));
@@ -654,8 +653,19 @@ NativeEnclosures original_force(const PgPreparedPatch& patch, const PgFlatVolume
         if (!exact_width_exceeded(error.failure))
             throw;
     }
-    const auto bits = projection_bits(math.limits);
-    auto force = projected_force(patch, f, s, first_piola, moments, bits, live, math);
+    // The force enclosure serves componentwise Newton residuals, which can
+    // require much tighter absolute widths than the strain energy.
+    auto bits = projection_bits(math.limits, 256);
+    const auto fallback = projection_bits(math.limits);
+    NativeEnclosures force;
+    try {
+        force = projected_force(patch, f, s, first_piola, moments, bits, live, math);
+    } catch (const PartitionAbort& error) {
+        if (bits == fallback || !exact_width_exceeded(error.failure))
+            throw;
+        bits = fallback;
+        force = projected_force(patch, f, s, first_piola, moments, bits, live, math);
+    }
     force_grid = bits;
     return force;
 }
