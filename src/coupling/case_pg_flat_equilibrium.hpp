@@ -3,6 +3,7 @@
 #include "case_pg_flat_convergence.hpp"
 #include "case_pg_flat_trial.hpp"
 
+#include <uvlas/numerics/eigen_generalized.hpp>
 #include <uvlas/structure/pg_rigid_support_rows.hpp>
 #include <variant>
 
@@ -58,6 +59,14 @@ struct CasePgFlatEigenResidualScales {
 struct CasePgFlatMassGramErrors {
     structure::ExactRational normalization;
     structure::ExactRational orthogonality;
+};
+
+/// Backend packet for the binary64 centers and conservative bounds against original K/M.
+struct CasePgFlatEigenSpectrum {
+    CasePgFlatEquilibriumIdentity identity;
+    numerics::eigen::GeneralizedSpectrum packet;
+    structure::ExactRational original_residual;
+    CasePgFlatMassGramErrors original_mass_gram;
 };
 
 struct CasePgFlatObservationReference {
@@ -122,6 +131,17 @@ public:
                  const structure::PgReferenceLimits& chart_limits,
                  const structure::PgReferenceLimits& mass_limits, core::Workspace&,
                  core::ResourcePlan&) const noexcept;
+
+    /// Extract a full algebraic basis and require its original K/M error bounds to meet the
+    /// request. The componentwise backward bound and physical coverage need separate policies.
+    [[nodiscard]] core::Result<CasePgFlatEigenSpectrum>
+    eigen_spectrum(const CasePgFlatEquilibriumIdentity&, const CasePgChart&,
+                   core::NumericalGeneration mass_generation, std::uint64_t maximum_mass_entries,
+                   const numerics::eigen::GeneralizedRequest&,
+                   const structure::PgReferenceLimits& chart_limits,
+                   const structure::PgReferenceLimits& mass_limits,
+                   const structure::PgReferenceLimits& certification_limits, core::Workspace&,
+                   core::ResourcePlan&) const noexcept;
 
     /// EIG-03 original generalized residual bound for the supplied physical eigenpair.
     /// The direction and eigenvalue are the actual retained values, with no extra rounding.

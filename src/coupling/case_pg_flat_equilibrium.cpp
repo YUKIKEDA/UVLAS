@@ -248,6 +248,187 @@ core::Result<CasePgFlatReducedMass> CasePgFlatEquilibriumAccepted::reduced_mass(
         });
 }
 
+core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spectrum(
+    const CasePgFlatEquilibriumIdentity& expected, const CasePgChart& owner,
+    core::NumericalGeneration mass_generation, std::uint64_t maximum_mass_entries,
+    const numerics::eigen::GeneralizedRequest& request, const pg::PgReferenceLimits& chart_limits,
+    const pg::PgReferenceLimits& mass_limits, const pg::PgReferenceLimits& certification_limits,
+    core::Workspace& workspace, core::ResourcePlan& plan) const noexcept {
+    namespace eig = numerics::eigen;
+    using R = pg::ExactRational;
+    using pg::detail::reference_binary64;
+    constexpr auto eigen_operation = core::Operation::ExtractEigen;
+    return core::guard_entry(
+        eigen_operation, FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<CasePgFlatEigenSpectrum> {
+            try {
+                pg::detail::ReferenceArithmetic math{certification_limits, plan};
+                math.cancel();
+                if (request.scales.context != identity_.context ||
+                    mass_generation == identity_.context.cache.matrix)
+                    partition_fail(FailureCode::StaleGeneration);
+                if (request.require_physical_coverage)
+                    partition_fail(FailureCode::EigenCoverageUnresolved);
+                if (!std::holds_alternative<eig::NotRequested>(request.accuracy.backward))
+                    partition_fail(FailureCode::Unsupported);
+                const auto& sparse = reduced_.center();
+                const auto order = sparse.rows();
+                if (request.limits.maximum_order < 0 || request.limits.maximum_results < 0 ||
+                    !std::cmp_equal(request.scales.metric.components.size(), order))
+                    partition_fail(FailureCode::InvalidInput);
+                if (order > request.limits.maximum_order || order > request.limits.maximum_results)
+                    partition_fail(FailureCode::ResourceExceeded);
+                const auto n = static_cast<std::size_t>(order);
+                constexpr numerics::linear::UnitDimensions metres{1, 0, 0, 0, 0, 0, 0};
+                constexpr numerics::linear::UnitDimensions frequency_squared{0, 0, -2, 0, 0, 0, 0};
+                constexpr numerics::linear::UnitDimensions inertia{2, 1, 0, 0, 0, 0, 0};
+                if (request.scales.component_units.size() != n ||
+                    !std::ranges::all_of(
+                        request.scales.component_units,
+                        [&](const auto& dimensions) { return dimensions == metres; }) ||
+                    request.scales.mass_units != inertia ||
+                    request.scales.eigenvalue_units != frequency_squared ||
+                    request.accuracy.residual.budget > 1e-10)
+                    partition_fail(FailureCode::InvalidInput);
+                const auto mass =
+                    partition_take(reduced_mass(expected, owner, order / 3, maximum_mass_entries,
+                                                chart_limits, mass_limits, workspace, plan));
+                const auto live = partition_add(mass.upper_kg.size(), partition_mul(5, n));
+                math.admit(partition_add(live, pg::detail::reference_live_rationals));
+                auto k = partition_take(
+                    numerics::DenseReal::zeroed({order, order, order}, plan, eigen_operation));
+                auto m = partition_take(
+                    numerics::DenseReal::zeroed({order, order, order}, plan, eigen_operation));
+                auto scales = partition_take(plan.allocate<R>(order, eigen_operation));
+                auto k_errors = partition_take(plan.allocate<R>(order, eigen_operation));
+                auto m_errors = partition_take(plan.allocate<R>(order, eigen_operation));
+                for (std::size_t i = 0; i < n; ++i) {
+                    scales.values()[i] =
+                        reference_binary64(math, request.scales.metric.components[i]);
+                    if (scales.values()[i].sign() <= 0)
+                        partition_fail(FailureCode::InvalidInput);
+                }
+                const auto m0 = reference_binary64(math, request.scales.mass_scale);
+                const auto lambda0 =
+                    reference_binary64(math, request.scales.metric.eigenvalue_scale);
+                if (m0.sign() <= 0 || lambda0.sign() <= 0)
+                    partition_fail(FailureCode::InvalidInput);
+                const auto scaled_error = [&](const R& error, std::size_t row, std::size_t col) {
+                    return math.mul(error, math.mul(scales.values()[row], scales.values()[col]));
+                };
+                auto offsets = sparse.column_offsets();
+                auto indices = sparse.row_indices();
+                auto values = sparse.values();
+                auto radii = reduced_.tangent_radii();
+                for (std::size_t col = 0; col < n; ++col) {
+                    for (auto i = offsets[col]; i < offsets[col + 1]; ++i) {
+                        math.visit(1);
+                        const auto slot = static_cast<std::size_t>(i);
+                        const auto row = static_cast<std::size_t>(indices[slot]);
+                        k.values()[col * n + row] = values[slot];
+                        auto& sum = k_errors.values()[row];
+                        sum = math.add(
+                            sum, scaled_error(reference_binary64(math, radii[slot]), row, col));
+                    }
+                }
+                const R zero;
+                const pg::detail::PgProjectionComparator comparator{math, zero, 0};
+                std::size_t slot = 0;
+                for (std::size_t col = 0; col < n / 3; ++col) {
+                    for (std::size_t row = 0; row <= col; ++row) {
+                        math.visit(1);
+                        const auto& exact = mass.upper_kg.values()[slot++];
+                        const double center = pg::detail::pg_round_word(comparator, exact);
+                        const auto error =
+                            math.abs(math.sub(exact, reference_binary64(math, center)));
+                        for (std::size_t axis = 0; axis < 3; ++axis) {
+                            const auto r = 3 * row + axis, c = 3 * col + axis;
+                            m.values()[c * n + r] = m.values()[r * n + c] = center;
+                            const auto weighted = scaled_error(error, r, c);
+                            auto sums = m_errors.values();
+                            sums[r] = math.add(sums[r], weighted);
+                            if (r != c)
+                                sums[c] = math.add(sums[c], weighted);
+                        }
+                    }
+                }
+                const auto maximum = [&](R& candidate, R compared) {
+                    if (math.compare(compared, candidate) > 0)
+                        candidate = std::move(compared);
+                };
+                R k_bound, m_bound;
+                for (std::size_t i = 0; i < n; ++i) {
+                    maximum(k_bound, std::move(k_errors.values()[i]));
+                    maximum(m_bound, std::move(m_errors.values()[i]));
+                }
+                k_bound = math.div(k_bound, math.mul(m0, lambda0));
+                m_bound = math.div(m_bound, m0);
+
+                auto mass_context = identity_.context;
+                mass_context.cache.matrix = mass_generation;
+                auto extracted = eig::symmetric_generalized_spectrum(
+                    {k, identity_.context}, {m, mass_context}, request, plan);
+                if (!extracted)
+                    return std::unexpected(extracted.error().cause);
+
+                auto row_sums = partition_take(plan.allocate<R>(order, eigen_operation));
+                R column_max, row_max, element_max, lambda_max;
+                const auto basis = extracted->basis().values();
+                for (std::size_t col = 0; col < n; ++col) {
+                    R column_sum;
+                    for (std::size_t row = 0; row < n; ++row) {
+                        math.visit(1);
+                        const auto z =
+                            math.div(math.abs(reference_binary64(math, basis[col * n + row])),
+                                     scales.values()[row]);
+                        column_sum = math.add(column_sum, z);
+                        row_sums.values()[row] = math.add(row_sums.values()[row], z);
+                        maximum(element_max, math.copy(z));
+                    }
+                    maximum(column_max, std::move(column_sum));
+                    maximum(
+                        lambda_max,
+                        math.div(math.abs(reference_binary64(math, extracted->eigenvalues()[col])),
+                                 lambda0));
+                }
+                for (auto& row : row_sums.values())
+                    maximum(row_max, std::move(row));
+
+                const auto qualify = [&](const core::ErrorCertificate& projected, const R& added,
+                                         const eig::MetricRequirement& requirement) {
+                    const auto* value = std::get_if<core::Achieved>(&projected.assessment());
+                    if (!value)
+                        partition_fail(FailureCode::PrecisionUnresolved);
+                    auto total = math.add(reference_binary64(math, value->upper_bound), added);
+                    if (math.compare(total, reference_binary64(math, requirement.budget)) > 0)
+                        partition_fail(FailureCode::PrecisionUnresolved);
+                    return total;
+                };
+                // Apply the matrix error in the same D/m0/lambda0 coordinates as the backend.
+                // ||Z^T dM Z||_inf <= ||Z^T||_inf ||dM||_inf ||Z||_inf.
+                const auto& metrics = extracted->metrics();
+                auto residual =
+                    qualify(metrics.residual, math.add(k_bound, math.mul(lambda_max, m_bound)),
+                            request.accuracy.residual);
+                const auto gram_factor = math.mul(column_max, m_bound);
+                auto norm = qualify(metrics.normalization, math.mul(gram_factor, element_max),
+                                    request.accuracy.normalization);
+                auto gram = qualify(metrics.orthogonality, math.mul(gram_factor, row_max),
+                                    request.accuracy.orthogonality);
+                if (n != 0 && math.compare(gram, math.constant("1")) >= 0)
+                    partition_fail(FailureCode::PrecisionUnresolved);
+                math.cancel();
+                return CasePgFlatEigenSpectrum{identity_,
+                                               std::move(*extracted),
+                                               std::move(residual),
+                                               {std::move(norm), std::move(gram)}};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, eigen_operation, error.failure.details});
+            }
+        });
+}
+
 core::Result<pg::ExactRational> CasePgFlatEquilibriumAccepted::eigen_residual_upper(
     const CasePgFlatEquilibriumIdentity& expected, const CasePgChart& owner,
     pg::PgSparseChartInput mode, const pg::ExactRational& eigenvalue,

@@ -1186,11 +1186,73 @@ void verify_flat_case_trial(bool unloaded) {
             assembled_work += exact(extension[row][0]) * matrix_action[row];
         }
         CHECK(assembled_work == Q{1, 30});
-        const auto undersized_mass = accepted->reduced_mass(
-            accepted->identity(), chart, static_cast<core::Index>(free_size), entries - 1, work,
-            work, workspace, memory);
+        const auto undersized_mass =
+            accepted->reduced_mass(accepted->identity(), chart, static_cast<core::Index>(free_size),
+                                   entries - 1, work, work, workspace, memory);
         REQUIRE_FALSE(undersized_mass);
         CHECK(undersized_mass.error().code == core::FailureCode::ResourceExceeded);
+
+        namespace eig = numerics::eigen;
+        const auto spectral_size = 3 * free_size;
+        const std::vector<double> modal_coordinates(spectral_size, 1.);
+        const std::vector<numerics::linear::UnitDimensions> modal_units(spectral_size,
+                                                                        {1, 0, 0, 0, 0, 0, 0});
+        const auto accuracy = [](std::uint64_t id_value) {
+            return eig::MetricRequirement{1e-12, core::ObservationId{id_value},
+                                          core::ScopeId{id_value + 100}};
+        };
+        const auto eig_order = static_cast<core::Index>(spectral_size);
+        const eig::GeneralizedRequest modal_request{
+            {{modal_coordinates, 1e8},
+             .1,
+             modal_units,
+             {0, 0, -2, 0, 0, 0, 0},
+             {2, 1, 0, 0, 0, 0, 0},
+             accepted->identity().context},
+            {accuracy(55), accuracy(56), accuracy(57), eig::NotRequested{}},
+            {core::Precision::Binary64,
+             numerics::linear::RetainedPrecision{core::NumericalGeneration{1001}},
+             {},
+             nullptr},
+            {eig_order,
+             eig_order,
+             {2 * static_cast<std::uint64_t>(eig_order), 0, 0, 1},
+             numerics::linear::EstimateAdmission{128 * 1024 * 1024}},
+            {},
+            false};
+        const auto check_spectrum = [&](const auto& request) {
+            return accepted->eigen_spectrum(accepted->identity(), chart,
+                                            core::NumericalGeneration{1000}, entries, request, work,
+                                            work, work, workspace, memory);
+        };
+        auto forbidden_request = modal_request;
+        forbidden_request.require_physical_coverage = true;
+        const auto unsupported_coverage = check_spectrum(forbidden_request);
+        REQUIRE_FALSE(unsupported_coverage);
+        CHECK(unsupported_coverage.error().code == core::FailureCode::EigenCoverageUnresolved);
+        const auto spectrum_result = check_spectrum(modal_request);
+        INFO((spectrum_result ? -1 : static_cast<int>(spectrum_result.error().code)));
+        REQUIRE(spectrum_result);
+        const auto& spectrum = *spectrum_result;
+        CHECK(spectrum.packet.eigenvalues().size() == spectral_size);
+        CHECK(spectrum.packet.mass_context().cache.matrix == core::NumericalGeneration{1000});
+        CHECK(spectrum.packet.stiffness_context() == accepted->identity().context);
+        CHECK(exact(spectrum.original_residual) <= Q{1e-12});
+        CHECK(exact(spectrum.original_mass_gram.normalization) <= Q{1e-12});
+        CHECK(exact(spectrum.original_mass_gram.orthogonality) <= Q{1e-12});
+        std::vector<pg::PgCartesianExactPosition> mode_values(free_size), modal_scales(free_size);
+        for (std::size_t row = 0; row < spectral_size; ++row) {
+            mode_values[row / 3][row % 3] =
+                own(Q{spectrum.packet.basis().values()[row]}, work, memory);
+            modal_scales[row / 3][row % 3] = own(Q{1}, work, memory);
+        }
+        const auto modal_mass = own(Q{.1}, work, memory);
+        const auto modal_lambda = own(Q{1e8}, work, memory);
+        const auto first_eigenvalue = own(Q{spectrum.packet.eigenvalues().front()}, work, memory);
+        const auto first_residual = fixture::take(accepted->eigen_residual_upper(
+            accepted->identity(), chart, {id, mode_values}, first_eigenvalue,
+            {modal_scales, modal_mass, modal_lambda}, work, work, work, workspace, memory));
+        CHECK(exact(first_residual) <= exact(spectrum.original_residual));
 
         std::vector<pg::PgCartesianExactPosition> scales(extension.size());
         for (auto& scale : scales) {
