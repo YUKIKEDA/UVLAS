@@ -204,4 +204,34 @@ TEST_CASE("Mixed PG polynomials and Cartesian determinant products preserve orie
     CHECK(proof.value().subdivisions == 60);
     check_failure(run(negative), core::FailureCode::GeometryInvalid);
 }
+TEST_CASE("Near-identity Bernstein determinant bounds retain the entire volume",
+          "[R-05][V-PG][negative]") {
+    OrientationFixture fixture;
+    const auto matrix = [&](std::string_view denominator) {
+        std::array<PgFlatGradientTerm, 2> gradient{};
+        for (const auto i : {0U, 4U, 8U})
+            gradient.front().tensor[i] = fixture.q("1");
+        auto& perturbation = gradient.back();
+        perturbation.u = 9;
+        perturbation.depth = 2;
+        perturbation.tensor[1] = fixture.q("1", denominator);
+        perturbation.tensor[5] = fixture.q("1", denominator);
+        perturbation.tensor[6] = fixture.q("-1", denominator);
+        return gradient;
+    };
+
+    // This cyclic perturbation has det F = 1 - (u^9 z^2 / 4)^3 >= 63/64.
+    // The compact certificate fits this budget without expanding the determinant.
+    auto compact = fixture.limits;
+    compact.maximum_scalar_operations = 500;
+    const auto proof = certify_pg_flat_orientation(matrix("4"), 0, compact, fixture.memory);
+    REQUIRE(proof);
+    CHECK(proof->subdivisions == 0);
+
+    // The same field with unit amplitude has zero determinant at u=z=1.
+    // The fast bound must send it to the exact Bernstein boundary check.
+    check_failure(certify_pg_flat_orientation(matrix("1"), 0, fixture.limits, fixture.memory),
+                  core::FailureCode::GeometryInvalid);
+}
+
 } // namespace

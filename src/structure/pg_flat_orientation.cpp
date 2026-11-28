@@ -3,6 +3,7 @@
 #include "pg_reference_arithmetic.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <ranges>
 #include <tuple>
@@ -310,6 +311,46 @@ void add_product(Shape degree, std::span<Term> output, const Left& left, const R
     }
 }
 
+// Degree elevation puts every monomial coefficient in [0,1] in the
+// Bernstein basis of the triangular prism. The l1 sum therefore bounds
+// every Bernstein coefficient of F-I in each Cartesian component.
+bool has_positive_determinant_coefficients(std::span<const PgFlatGradientTerm> gradient,
+                                           std::uint64_t borrowed,
+                                           ReferenceArithmetic& arithmetic) {
+    constexpr std::size_t components = 9;
+    arithmetic.admit(partition_add(borrowed, reference_live_rationals + components));
+    const auto one = arithmetic.constant("1");
+    const auto threshold = arithmetic.div(one, arithmetic.constant("4"));
+    std::array<R, components> radius;
+    for (const auto diagonal : {0U, 4U, 8U})
+        radius[diagonal] = arithmetic.copy(one);
+    for (const auto& term : gradient) {
+        const bool constant = term.u == 0 && term.v == 0 && term.depth == 0;
+        for (std::size_t k = 0; k < components; ++k) {
+            arithmetic.charge();
+            const auto& value = term.tensor[k];
+            if (constant && k % 4 == 0) {
+                radius[k] = arithmetic.sub(value, one);
+                if (radius[k].sign() < 0)
+                    radius[k] = arithmetic.sub(R{}, radius[k]);
+            } else if (value.sign() > 0) {
+                radius[k] = arithmetic.add(radius[k], value);
+            } else if (value.sign() < 0) {
+                radius[k] = arithmetic.sub(radius[k], value);
+            }
+            if (arithmetic.compare(radius[k], threshold) > 0)
+                return false;
+        }
+    }
+    if (gradient.empty())
+        return false;
+    // Bernstein product coefficients are convex sums of products. In
+    // det(F), the diagonal term is at least (3/4)^3; the other five
+    // terms subtract at most 3*(5/4)*(1/4)^2 + 2*(1/4)^3. The lower
+    // bound is 5/32 > 0, including the boundary.
+    return true;
+}
+
 PgFlatOrientationCertificate certify_gradient(std::span<const PgFlatGradientTerm> gradient,
                                               std::uint64_t maximum_subdivisions,
                                               ReferenceArithmetic& arithmetic) {
@@ -322,6 +363,17 @@ PgFlatOrientationCertificate certify_gradient(std::span<const PgFlatGradientTerm
         },
         arithmetic);
     const auto borrowed = partition_mul(gradient.size(), components);
+    try {
+        if (has_positive_determinant_coefficients(gradient, borrowed, arithmetic))
+            return {0, arithmetic.info()};
+    } catch (const PartitionAbort& early_bound) {
+        if (early_bound.failure.code != core::FailureCode::ResourceExceeded)
+            throw;
+        // The optional entrywise sum may use a wider intermediate than the
+        // determinant. Continue within the same spent-work limits.
+    }
+    arithmetic.leaf_limits = arithmetic.limits.algebra;
+
     const auto component = [gradient](std::size_t k) {
         return gradient | std::views::transform([k](const PgFlatGradientTerm& t) {
                    return TermReference{t.u, t.v, t.depth, t.tensor[k]};

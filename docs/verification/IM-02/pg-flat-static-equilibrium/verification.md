@@ -40,3 +40,11 @@ cmake --preset linux-release -DUVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED=ON
 cmake --build --preset linux-release --target uvlas_test_coupling_case_pg_flat_quadrature
 ctest --preset linux-release -R '^coupling.case_pg_flat_equilibrium_seed$' --output-on-failure
 ```
+
+### 参照配置に近い載荷試行の向き
+
+三角柱で、変形勾配と単位行列の差を成分ごとに囲う。標準座標の単項式を同次数のBernstein基底に移した係数は0以上1以下である。したがって各成分の絶対係数和で、変形勾配のBernstein係数を囲える。積の係数は同じ総次数における係数積の凸結合である。単位行列との差を各成分で1/4以下に囲えた場合、行列式の各Bernstein係数の下限は $(3/4)^3-3(5/4)(1/4)^2-2(1/4)^3=5/32$。この下限を得られない場合は、行列式を展開して検査する。
+
+保存したR-05の載荷配置と、その配置に認定済みの補正を加えた候補で、それぞれ2体積を再評価した。従来の行列式展開と成分ごとの包絡は、同じ4体積を区分なしで認定した。GCC 14 Releaseで、向き判定だけの実測は従来が1体積32.3〜37.1秒、変更案が4.5〜9.3ミリ秒だった。課金演算数は各約123万〜138万回から4,959〜5,117回に減った。Linux perfはこの環境の権限設定で採取できず、この値は関数の前後で計測した。
+
+独立対照の行列式 $1-(u^9w^2/4)^3$ は全域で $63/64$ 以上で、500演算の上限内で認定した。変更経路を外した版はこの上限で失敗した。同じ多項式の振幅を1にして頂点で零となる例は拒否した。Linux Releaseで `structure.pg_flat_orientation` と `coupling.case_pg_flat_quadrature` を通過した。
