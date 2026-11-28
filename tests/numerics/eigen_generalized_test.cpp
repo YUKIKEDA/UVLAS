@@ -1,3 +1,5 @@
+#include "eigen_generalized_two_word.hpp"
+
 #include <boost/multiprecision/cpp_int.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -646,4 +648,58 @@ TEST_CASE("Generalized consumer allocation failures preserve a value failure and
     CHECK(accepted->eigenvalues()[0] == .5);
     CHECK(k.values()[0] == 2);
     CHECK(m.values()[0] == 4);
+}
+
+TEST_CASE("Two-word generalized candidate preserves a sub-Binary64 stiffness term",
+          "[EIG-06][EIG-10][N4-07][negative]") {
+    core::ResourcePlan plan{1'000'000};
+    constexpr double tail = 0x1p-80;
+    constexpr auto k_generation = core::NumericalGeneration{70};
+    constexpr auto m_generation = core::NumericalGeneration{71};
+    constexpr auto result_generation = core::NumericalGeneration{72};
+    auto k = numerics::PrecisionBuffer<double>::two_word(
+        matrix(2, std::array{-2., 0., 0., 3.}, plan),
+        matrix(2, std::array{tail, 0., 0., 0.}, plan), k_generation);
+    auto m = numerics::PrecisionBuffer<double>::two_word(
+        matrix(2, std::array{1., 0., 0., 1.}, plan),
+        matrix(2, std::array{0., 0., 0., 0.}, plan), m_generation);
+    REQUIRE(k);
+    REQUIRE(m);
+    constexpr std::array scales{2., 4.};
+    const auto candidate = [&](const auto& stiffness, numerics::linear::BackendMemoryLimit limit) {
+        return eig::detail::generalized_two_word_candidate(
+            stiffness, *m, scales, 2., result_generation, limit, plan);
+    };
+    constexpr std::uint64_t sufficient_bytes = 1'000'000;
+    const auto obtained = candidate(*k, numerics::linear::EstimateAdmission{sufficient_bytes});
+    REQUIRE(obtained);
+    CHECK(obtained->eigenvalues.generation() == result_generation);
+    CHECK(obtained->basis.generation() == result_generation);
+    const auto& lambda = std::get<numerics::TwoWord<double>>(obtained->eigenvalues.storage());
+    CHECK(Exact{lambda.hi.values()[0]} + Exact{lambda.lo.values()[0]} ==
+          -4 + Exact{2 * tail});
+    CHECK(Exact{lambda.hi.values()[1]} + Exact{lambda.lo.values()[1]} == 6);
+    const auto& phi = std::get<numerics::TwoWord<double>>(obtained->basis.storage());
+    const auto expected_basis = std::array{2., 0., 0., 4.};
+    for (std::size_t i = 0; i < expected_basis.size(); ++i)
+        CHECK(Exact{phi.hi.values()[i]} + Exact{phi.lo.values()[i]} == expected_basis[i]);
+
+    const auto denied = candidate(*k, numerics::linear::EstimateAdmission{0});
+    REQUIRE_FALSE(denied);
+    CHECK(denied.error().code == core::FailureCode::ResourceExceeded);
+    const auto no_proof =
+        candidate(*k, numerics::linear::RequireProvenBound{sufficient_bytes});
+    REQUIRE_FALSE(no_proof);
+    CHECK(no_proof.error().code == core::FailureCode::Unsupported);
+
+    auto asymmetric = numerics::PrecisionBuffer<double>::two_word(
+        matrix(2, std::array{-2., 0., 0., 3.}, plan),
+        matrix(2, std::array{tail, 0., tail, 0.}, plan), k_generation);
+    REQUIRE(asymmetric);
+    const auto rejected =
+        candidate(*asymmetric, numerics::linear::EstimateAdmission{sufficient_bytes});
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == core::FailureCode::InvalidInput);
+    CHECK(k->generation() == k_generation);
+    CHECK(m->generation() == m_generation);
 }

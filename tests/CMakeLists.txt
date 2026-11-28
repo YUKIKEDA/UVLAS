@@ -644,6 +644,7 @@ target_include_directories(uvlas_test_numerics_sparse_solve PRIVATE "${PROJECT_S
 
 uvlas_add_test(numerics.eigen_generalized LABELS unit negative verification
     SOURCES numerics/eigen_generalized_test.cpp LIBS uvlas_numerics Boost::multiprecision)
+target_include_directories(uvlas_test_numerics_eigen_generalized PRIVATE "${PROJECT_SOURCE_DIR}/src/numerics")
 
 add_test(NAME qa.eigen_generalized
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/qa/results.py" check
