@@ -1,6 +1,6 @@
 #include "case_pg_flat_convergence.hpp"
 
-#include "io/si_case_detail.hpp"
+#include "case_pg_flat_observation_fields.hpp"
 #include "structure/pg_reference_projection.hpp"
 
 namespace uvlas::coupling::detail {
@@ -17,18 +17,14 @@ using pg::detail::partition_take;
 using pg::detail::ReferenceArithmetic;
 
 constexpr auto operation = core::Operation::AdvanceTrial;
-constexpr io::SchemaDimension dimensionless{{0, 0, 0, 0}}, seconds{{0, 0, 1, 0}},
-    metres{{1, 0, 0, 0}}, force{{1, 1, -2, 0}}, moment{{2, 1, -2, 0}};
+constexpr io::SchemaDimension dimensionless{{0, 0, 0, 0}}, metres{{1, 0, 0, 0}},
+    force{{1, 1, -2, 0}}, moment{{2, 1, -2, 0}};
 using Group = decltype(std::declval<schema::ErrorGroupRequired>().kind.selected());
 
 template <class Field>
 R nonnegative_si(const io::SiCase& source, Field field, io::SchemaDimension units,
                  ReferenceArithmetic& math) {
-    math.charge();
-    const auto recipe = partition_take(source.quantity(field)).recipe;
-    if (recipe.dimensions.exponents != units.exponents || recipe.pi_power != 0)
-        partition_fail(core::FailureCode::InvalidInput);
-    auto number = partition_take(io::materialize_rational(recipe, math.leaf_limits, math.plan));
+    auto number = read_case_pg_flat_observation_scalar(source, field, units, math);
     if (number.sign() < 0)
         partition_fail(core::FailureCode::InvalidInput);
     return number;
@@ -73,17 +69,9 @@ void fill_limit(const io::SiCase& source, const Observation& observation,
                 CasePgFlatObservationKind kind, const R& twenty, CasePgFlatObservationLimit& result,
                 ReferenceArithmetic& math) {
     const auto basis = observation.basis.record();
-    const auto* world = std::get_if<schema::BasisWorldMaterial>(&basis);
-    const auto comparison = observation.comparison.record();
-    if (world == nullptr || world->kind.selected() != decltype(world->kind.selected())::ItemWorld ||
-        comparison.statistic.selected() !=
-            decltype(comparison.statistic.selected())::ItemInstantaneous ||
-        comparison.side.selected() != decltype(comparison.side.selected())::ItemRight)
-        partition_fail(core::FailureCode::Unsupported);
-    for (core::Index i = 0; i < 2; ++i)
-        if (nonnegative_si(source, partition_take(comparison.window.at(i)), seconds, math).sign() !=
-            0)
-            partition_fail(core::FailureCode::Unsupported);
+    require_case_pg_flat_observation_condition(source,
+                                               std::get_if<schema::BasisWorldMaterial>(&basis),
+                                               observation.comparison.record(), math);
 
     result.id = core::ObservationId{observation.id.unsigned_value()};
     result.kind = kind;

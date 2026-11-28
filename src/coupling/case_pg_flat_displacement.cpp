@@ -1,8 +1,7 @@
 #include "case_pg_flat_displacement.hpp"
 
 #include "case_material_reference.hpp"
-#include "io/si_case_detail.hpp"
-#include "structure/pg_reference_arithmetic.hpp"
+#include "case_pg_flat_observation_fields.hpp"
 
 #include <utility>
 
@@ -16,33 +15,12 @@ using Position = pg::PgCartesianExactPosition;
 using R = pg::ExactRational;
 using Side = decltype(std::declval<schema::MaterialPoint>().side.selected());
 
-template <class Observations>
-schema::ObservationPoint find_point(Observations observations, core::ObservationId id,
-                                    ReferenceArithmetic& m) {
-    for (core::Index i = 0; std::cmp_less(i, observations.size()); ++i) {
-        m.visit(1);
-        const auto item = partition_take(observations.at(i)).record();
-        if (!std::visit([&](const auto& x) { return x.id.unsigned_value() == id.value(); }, item))
-            continue;
-        if (const auto* point = std::get_if<schema::ObservationPoint>(&item))
-            return *point;
-        partition_fail(FailureCode::Unsupported);
-    }
-    partition_fail(FailureCode::InvalidInput);
-}
-
 Position read_coordinates(const io::SiCase& si, const schema::MaterialPoint& point,
                           ReferenceArithmetic& m) {
     Position result;
-    for (core::Index i = 0; i < 3; ++i) {
-        m.charge();
-        const auto field = partition_take(point.coordinates.at(i));
-        const auto recipe = partition_take(si.quantity(field)).recipe;
-        if (recipe.dimensions.exponents != io::SchemaDimension{}.exponents || recipe.pi_power != 0)
-            partition_fail(FailureCode::InvalidInput);
-        result[static_cast<std::size_t>(i)] =
-            partition_take(io::materialize_rational(recipe, m.leaf_limits, m.plan));
-    }
+    for (core::Index i = 0; i < 3; ++i)
+        result[static_cast<std::size_t>(i)] = read_case_pg_flat_observation_scalar(
+            si, partition_take(point.coordinates.at(i)), io::SchemaDimension{}, m);
     return result;
 }
 
@@ -175,13 +153,16 @@ CasePgFlatDisplacement::prepare(const io::SiCase& si, const CasePgChart& owner,
         m.cancel();
         const auto& typed = partition_take(si.source_case()).get();
         const auto input = partition_take(typed.root());
-        const auto observation = find_point(input.observations, id, m);
+        const auto observation =
+            find_case_pg_flat_observation<schema::ObservationPoint>(input.observations, id, m);
         const auto quantity = observation.quantity.selected();
-        const auto basis = observation.basis.record();
-        const auto* axes = std::get_if<schema::BasisWorldMaterial>(&basis);
-        if (quantity != decltype(quantity)::ItemDisplacement || axes == nullptr ||
-            axes->kind.selected() != decltype(axes->kind.selected())::ItemWorld)
+        if (quantity != decltype(quantity)::ItemDisplacement)
             partition_fail(FailureCode::Unsupported);
+        m.admit(reference_live_rationals);
+        const auto basis = observation.basis.record();
+        require_case_pg_flat_observation_condition(si,
+                                                   std::get_if<schema::BasisWorldMaterial>(&basis),
+                                                   observation.comparison.record(), m);
         const auto point = observation.point.record();
         const auto target = point.target.record();
         if (target.kind.selected() != decltype(target.kind.selected())::ItemShell)
@@ -200,6 +181,7 @@ CasePgFlatDisplacement::prepare(const io::SiCase& si, const CasePgChart& owner,
             partition_fail(FailureCode::StaleGeneration);
         // The prepared point row, q0, and the nested point sample can coexist.
         const auto count = static_cast<std::uint64_t>(columns.count);
+        m.leaf_limits = m.limits.algebra;
         m.admit(partition_add(reference_live_rationals + 74, partition_mul(12, count)));
         const auto coordinates = read_coordinates(si, point, m);
         auto row = prepare_row(bound.patch(), columns.count, coordinates, point.side.selected(), m);

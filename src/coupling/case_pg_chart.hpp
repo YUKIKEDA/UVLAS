@@ -168,6 +168,10 @@ public:
     [[nodiscard]] const structure::PgSparseChart& chart() const&& = delete;
     [[nodiscard]] const CaseStructuralSupport* motion() const& noexcept;
     [[nodiscard]] const CaseStructuralSupport* motion() const&& = delete;
+    /// The immutable typed Case which owns this fixed chart, when prepared from one.
+    [[nodiscard]] std::optional<io::SchemaIdentity> static_source() const noexcept {
+        return static_source_;
+    }
 
     /// Attach or replace numerical preparation on the same exact chart, preserving it on failure.
     /// Do not retain borrows of this chart or its numerical candidate across successful

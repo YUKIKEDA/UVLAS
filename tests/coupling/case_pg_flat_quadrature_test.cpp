@@ -7,6 +7,7 @@
 #include "coupling/case_pg_flat_newton_policy.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
 #include "coupling/case_pg_flat_reaction.hpp"
+#include "coupling/case_pg_flat_reaction_observation.hpp"
 #include "coupling/case_pg_flat_trial.hpp"
 #include "structure/exact_polynomial_detail.hpp"
 #include "structure/pg_flat_orientation.hpp"
@@ -783,14 +784,37 @@ TEST_CASE("Flat Newton Case retains positive physical scales in original free ch
 }
 
 TEST_CASE("Fixed Case reactions give world wrench on structure from original interval residual",
-          "[R-05][ST-08][FD-10][verification][negative]") {
+          "[R-05][ST-08][FD-09][FD-10][verification][negative]") {
     auto input = placement_case();
+    input.field("units").set("length", fixture::string("mm"));
+    auto& model = input.field("model");
+    auto& geometry = model.field("geometry").elements.front();
+    geometry.field("frame").set("origin", fixture::json("[1000,2000,3000]"));
+    geometry.set("reference_length", fixture::json("2000"));
+    geometry.field("thickness").set("values", fixture::json("[2.54,2.54,2.54,2.54]"));
+    model.field("supports").elements.front().set("id", fixture::string("17"));
+    auto& observations = input.field("observations").elements;
+    auto definition = fixture::fragment("Observation.reaction");
+    definition.set("support", fixture::string("17"));
+    const auto observe = [&](std::string_view id, std::string_view origin) -> fixture::JsonToken& {
+        auto example = definition;
+        example.set("id", fixture::string(id));
+        example.set("origin", fixture::json(origin));
+        return observations.emplace_back(std::move(example));
+    };
+    observe("6", "[-1250,4500,2125]");
+    observe("7", "[0,0,0]");
+    observe("9", "[0,0,0]").field("comparison").set("side", fixture::string("left"));
+    observe("10", "[0,0,0]").set("basis", fixture::json(R"({
+        "kind":"explicit", "rotation":[[0,0,1],[1,0,0],[0,1,0]]
+    })"));
     core::ResourcePlan memory{fixture::budget};
     auto work = limits();
     work.maximum_scalar_operations = 300'000'000;
     work.maximum_partition_visits = 20'000'000;
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
-    const auto chart = prepare_placement_chart(si(input, memory), work, workspace, memory);
+    const auto source = si(input, memory);
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
     const auto& exact_chart = chart.chart();
     const auto identity = fixture::take(exact_chart.identity());
     const auto bound = fixture::take(chart.shell_reference(numerics::PatchId{1}, 1));
@@ -836,7 +860,7 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
     // Geometry of placement_case() in world axes after the exact cyclic rotation.
     const std::array<Q, 3> point{1 + Q{127, 100'000} * zeta, 2 + t / 4, 3 + 2 * t};
     const std::array<Q, 3> force{Q{-2}, Q{3}, Q{5}};
-    const std::array<Q, 3> origin{Q{-1}, Q{4}, Q{2}};
+    const std::array<Q, 3> origin{Q{-5, 4}, Q{9, 2}, Q{17, 8}};
     const auto make_point = [&](const auto& values) {
         return pg::PgCartesianExactPosition{own(values[0], work, memory),
                                             own(values[1], work, memory),
@@ -856,24 +880,45 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
     unrelated.upper = own(exact(unrelated.upper) + 37, work, memory);
 
     using coupling::detail::CasePgFlatReaction;
+    using coupling::detail::CasePgFlatReactionObservation;
+    constexpr pg::PgConstraintId support{17};
     const pg::PgRigidSupportLimits preparation{work, work, 1'000};
-    const auto check_origin = [&](const auto& o) {
-        auto observation = fixture::take(CasePgFlatReaction::prepare(
-            chart, pg::PgConstraintId{1}, make_point(o), preparation, workspace, memory));
-        const auto result = fixture::take(observation.recover(chart, {identity, accepted.values()},
-                                                              residual, work, workspace, memory));
+    const auto chart_input = pg::PgSparseChartInput{identity, accepted.values()};
+    const auto original = pg::detail::PgFlatOriginalResidual{identity, residual};
+    const auto prepare_reaction = [&](std::uint64_t id) {
+        return CasePgFlatReactionObservation::prepare(source, chart, core::ObservationId{id},
+                                                      preparation, workspace, memory);
+    };
+    const auto check_origin = [&](std::uint64_t id, const auto& o) {
+        auto observation = fixture::take(prepare_reaction(id));
+        const auto result = fixture::take(
+            observation.recover(chart, chart_input, original, work, workspace, memory));
+        CHECK(result.id == core::ObservationId{id});
+        REQUIRE(chart.static_source());
+        CHECK(result.source.source == chart.static_source()->source);
+        CHECK(result.chart == identity);
+        CHECK(result.support == support);
         for (unsigned a = 0; a < 3; ++a) {
             const auto b = (a + 1) % 3, c = (a + 2) % 3;
             const Q moment = (point[b] - o[b]) * force[c] - (point[c] - o[c]) * force[b];
-            CHECK(exact(result.force_newtons[a].lower) == force[a]);
-            CHECK(exact(result.force_newtons[a].upper) == force[a]);
-            CHECK(exact(result.moment_newton_metres[a].lower) == moment);
-            CHECK(exact(result.moment_newton_metres[a].upper) == moment);
+            CHECK(exact(observation.origin_metres()[a]) == o[a]);
+            CHECK(exact(result.values[a].lower) == force[a]);
+            CHECK(exact(result.values[a].upper) == force[a]);
+            CHECK(exact(result.values[a + 3].lower) == moment);
+            CHECK(exact(result.values[a + 3].upper) == moment);
         }
         return observation;
     };
-    const auto observation = check_origin(origin);
-    static_cast<void>(check_origin(std::array<Q, 3>{}));
+    const auto observation = check_origin(6, origin);
+    static_cast<void>(check_origin(7, std::array<Q, 3>{}));
+    const auto reject = [](const auto& result, core::FailureCode expected) {
+        REQUIRE_FALSE(result);
+        if (!result)
+            CHECK(result.error().code == expected);
+    };
+    for (const auto invalid : {1U, 9U, 10U})
+        reject(prepare_reaction(invalid), core::FailureCode::Unsupported);
+    reject(prepare_reaction(99), core::FailureCode::InvalidInput);
     const Q small{63, 64}, large{33, 32};
     for (std::size_t i = 0; i < residual.size(); ++i) {
         const auto& shape = evaluated.columns.values()[i].value;
@@ -884,8 +929,8 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
                               own(f * (f < 0 ? small : large), work, memory)};
         }
     }
-    const auto uncertain = fixture::take(observation.recover(chart, {identity, accepted.values()},
-                                                             residual, work, workspace, memory));
+    const auto uncertain =
+        fixture::take(observation.recover(chart, chart_input, original, work, workspace, memory));
     for (unsigned a = 0; a < 3; ++a) {
         const auto b = (a + 1) % 3, c = (a + 2) % 3;
         const Q moment = (point[b] - origin[b]) * force[c] - (point[c] - origin[c]) * force[b];
@@ -893,29 +938,49 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
             CHECK(exact(bounds.lower) <= value * (value < 0 ? large : small));
             CHECK(exact(bounds.upper) >= value * (value < 0 ? small : large));
         };
-        check(uncertain.force_newtons[a], force[a]);
-        check(uncertain.moment_newton_metres[a], moment);
+        check(uncertain.values[a], force[a]);
+        check(uncertain.values[a + 3], moment);
     }
 
     std::vector<pg::PgCartesianExactPosition> invalid(reference.size());
     const auto moved_support =
-        observation.recover(chart, {identity, invalid}, residual, work, workspace, memory);
+        observation.recover(chart, {identity, invalid}, original, work, workspace, memory);
     REQUIRE_FALSE(moved_support);
     CHECK(moved_support.error().code == core::FailureCode::GeometryInvalid);
     auto stale_id = identity;
     stale_id.bytes.front() ^= std::byte{1};
-    const auto stale = observation.recover(chart, {stale_id, accepted.values()}, residual, work,
+    const auto stale = observation.recover(chart, {stale_id, accepted.values()}, original, work,
                                            workspace, memory);
     REQUIRE_FALSE(stale);
     CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    reject(observation.recover(chart, chart_input, {stale_id, residual}, work, workspace, memory),
+           core::FailureCode::StaleGeneration);
+    auto foreign_input = input;
+    foreign_input.field("observations").elements[1].set("origin", fixture::json("[1,2,3]"));
+    const auto foreign = si(foreign_input, memory);
+    reject(CasePgFlatReactionObservation::prepare(foreign, chart, core::ObservationId{6},
+                                                  preparation, workspace, memory),
+           core::FailureCode::StaleGeneration);
+    const auto foreign_chart = prepare_placement_chart(foreign, work, workspace, memory);
+    REQUIRE(fixture::take(foreign_chart.chart().identity()) == identity);
+    reject(observation.recover(foreign_chart, chart_input, original, work, workspace, memory),
+           core::FailureCode::StaleGeneration);
+    auto shifted_time = input;
+    for (auto& item : shifted_time.field("observations").elements)
+        item.field("comparison").set("window", fixture::json("[1,1]"));
+    const auto time_case = si(shifted_time, memory);
+    const auto time_chart = prepare_placement_chart(time_case, work, workspace, memory);
+    reject(CasePgFlatReactionObservation::prepare(time_case, time_chart, core::ObservationId{6},
+                                                  preparation, workspace, memory),
+           core::FailureCode::Unsupported);
 
     auto& supports = input.field("model").field("supports").elements;
     auto alias = supports.front();
-    alias.set("id", fixture::string("2"));
+    alias.set("id", fixture::string("29"));
     supports.push_back(std::move(alias));
     const auto ambiguous = prepare_placement_chart(si(input, memory), work, workspace, memory, 2);
-    const auto rejected = CasePgFlatReaction::prepare(
-        ambiguous, pg::PgConstraintId{1}, make_point(origin), preparation, workspace, memory);
+    const auto rejected = CasePgFlatReaction::prepare(ambiguous, support, make_point(origin),
+                                                      preparation, workspace, memory);
     REQUIRE_FALSE(rejected);
     CHECK(rejected.error().code == core::FailureCode::InvalidInput);
 }
