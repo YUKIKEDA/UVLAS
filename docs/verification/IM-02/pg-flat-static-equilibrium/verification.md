@@ -68,6 +68,8 @@ ctest --preset linux-release -R '^coupling.case_pg_flat_equilibrium_seed$' --out
 
 同じ216次の整合質量で、元の有理係数と各Binary64係数との差の絶対行和を求めた。上界は $1.599373\times10^{-9}$ kg。対角からこの上界を引いて下向きに丸めた行列が、既存のRump疎行列検査で正定値になった。元の質量行列はこの行列との差が半正定値であるため、元の質量も正定値と認定できる。この対照では質量を固有抽出用に変更していない。
 
+製品の数値基盤に追加したTwoWord候補生成を、保存した元行列の尺度付き二語で実行した。候補は元の接線半径を含む独立区間評価で残差 $4.09\times10^{-27}$、質量正規化 $1.17\times10^{-31}$、直交性 $4.35\times10^{-31}$ の上界を得た。高位語だけを評価すると残差は $7.13\times10^{-11}$ だった。返した物理値で第1軸モード631.867089 Hzと先端変位2.828427 mを再現した。固定の対角例では負固有値に加えた $2^{-80}$ を保持し、容量不足と低位語の非対称入力を拒否した。確定Caseからの元問題の構成と認定は後続の製品試験で検証する。
+
 ```bash
 cmake --preset linux-release -DUVLAS_VERIFY_R05_DEAD_TRACTION=ON
 cmake --build --preset linux-release --target uvlas_test_io_external_shell_cross_format
