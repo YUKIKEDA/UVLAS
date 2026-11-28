@@ -1,0 +1,244 @@
+#include "pg_flat_reduction.hpp"
+
+#include "pg_reference_projection.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace uvlas::structure::detail {
+namespace {
+using R = ExactRational;
+using Cartesian = PgCartesianExactPosition;
+using core::FailureCode;
+constexpr auto operation = core::Operation::AdvanceTrial;
+constexpr std::uint64_t components = 3;
+
+template <class T>
+core::PlannedBuffer<T> allocate(core::ResourcePlan& plan, std::uint64_t size) {
+    return partition_take(plan.allocate<T>(partition_index(size), operation));
+}
+
+const R& scalar(std::span<const Cartesian> vector, std::size_t index) {
+    return vector[index / components][index % components];
+}
+
+double round_word(ReferenceArithmetic& arithmetic, const R& value) {
+    const PgProjectionComparator exact{arithmetic, {}, 0};
+    return pg_round_word(exact, value);
+}
+
+double round_radius(ReferenceArithmetic& arithmetic, const R& value) {
+    if (value.sign() == 0)
+        return 0;
+    const double nearest = round_word(arithmetic, value);
+    const auto rounded = reference_binary64(arithmetic, nearest);
+    const double upper = arithmetic.compare(rounded, value) < 0
+                             ? std::nextafter(nearest, std::numeric_limits<double>::infinity())
+                             : nearest;
+    if (!std::isfinite(upper))
+        partition_fail(FailureCode::PrecisionUnresolved);
+    return upper;
+}
+
+class SparseColumns {
+public:
+    SparseColumns(core::ResourcePlan& plan, std::uint64_t order, std::uint64_t capacity)
+        : offsets_(allocate<core::Index>(plan, partition_add(order, 1))),
+          rows_(allocate<core::Index>(plan, capacity)),
+          values_(allocate<double>(plan, capacity)),
+          radii_(allocate<double>(plan, capacity)),
+          lower_(allocate<R>(plan, capacity)) {}
+
+    void append(std::size_t column, std::span<const Cartesian> reduced,
+                ReferenceArithmetic& arithmetic) {
+        auto offsets = offsets_.values();
+        auto rows = rows_.values();
+        auto values = values_.values();
+        auto radii = radii_.values();
+        auto lower = lower_.values();
+        const auto order = offsets.size() - 1;
+        for (std::size_t row = 0; row < order; ++row) {
+            arithmetic.charge();
+            const auto& value = scalar(reduced, row);
+            std::size_t transpose_slot = 0;
+            if (row < column) {
+                const auto prior =
+                    rows.subspan(static_cast<std::size_t>(offsets[row]),
+                                 static_cast<std::size_t>(offsets[row + 1] - offsets[row]));
+                const auto i = std::lower_bound(prior.begin(), prior.end(), partition_index(column),
+                                                [&](auto a, auto b) {
+                                                    arithmetic.charge();
+                                                    return a < b;
+                                                });
+                if (i != prior.end() && *i == partition_index(column)) {
+                    transpose_slot = static_cast<std::size_t>(i - rows.begin());
+                    if (arithmetic.compare(lower[transpose_slot], value) != 0)
+                        partition_fail(FailureCode::InvalidInput);
+                } else if (value.sign() != 0) {
+                    partition_fail(FailureCode::InvalidInput);
+                }
+            }
+            if (value.sign() == 0)
+                continue;
+            if (count_ == rows.size())
+                partition_fail(FailureCode::ResourceExceeded);
+            rows[count_] = partition_index(row);
+            if (row < column) {
+                values[count_] = values[transpose_slot];
+                radii[count_] = radii[transpose_slot];
+            } else {
+                lower[count_] = arithmetic.copy(value);
+                const auto center = round_word(arithmetic, value);
+                const auto error =
+                    arithmetic.abs(arithmetic.sub(value, reference_binary64(arithmetic, center)));
+                values[count_] = center;
+                radii[count_] = round_radius(arithmetic, error);
+            }
+            ++count_;
+        }
+        offsets[column + 1] = partition_index(count_);
+    }
+
+    numerics::SparseReal center(core::ResourcePlan& plan) const {
+        const auto order = partition_index(offsets_.size() - 1);
+        return partition_take(numerics::SparseReal::copy_csc(
+            order, order, offsets_.values(), rows_.values().first(count_),
+            values_.values().first(count_), plan, operation));
+    }
+
+    core::PlannedBuffer<double> release_radii() {
+        return std::move(radii_);
+    }
+
+private:
+    core::PlannedBuffer<core::Index> offsets_, rows_;
+    core::PlannedBuffer<double> values_, radii_;
+    core::PlannedBuffer<R> lower_;
+    std::size_t count_ = 0;
+};
+
+PgMaterialEnclosure reduced_rhs(std::span<const Cartesian> native_direction,
+                                std::span<const PgShellCartesianEnclosure> residual,
+                                ReferenceArithmetic& arithmetic) {
+    // Kinematic columns are exact. For each signed coefficient use the
+    // matching original force endpoint, then negate the work to form -J^T R0.
+    R lower, upper;
+    for (std::size_t row = 0; row < native_direction.size(); ++row) {
+        for (std::size_t axis = 0; axis < components; ++axis) {
+            arithmetic.charge();
+            const auto& coefficient = native_direction[row][axis];
+            const auto sign = coefficient.sign();
+            if (sign == 0)
+                continue;
+            const auto& force = residual[row][axis];
+            lower = arithmetic.sub(
+                lower, arithmetic.mul(coefficient, sign > 0 ? force.upper : force.lower));
+            upper = arithmetic.sub(
+                upper, arithmetic.mul(coefficient, sign > 0 ? force.lower : force.upper));
+        }
+    }
+    return {std::move(lower), std::move(upper)};
+}
+
+PgFlatReducedSystem reduce(const PgSparseChart& chart, PgFlatOriginalResidual original_residual,
+                           const PgFlatOriginalTangent& original_tangent,
+                           core::NumericalGeneration rhs_generation,
+                           const PgFlatReductionLimits& limits, core::Workspace& workspace,
+                           core::ResourcePlan& plan) {
+    ReferenceArithmetic arithmetic{limits.assembly, plan};
+    arithmetic.cancel();
+    const auto chart_identity = partition_take(chart.identity());
+    const auto originals = partition_take(chart.original().info());
+    const auto native_count = original_residual.values.size();
+    const auto free_count = chart.free_columns().size();
+    const auto order = partition_mul(free_count, components);
+    const auto order_index = partition_index(order);
+    if (original_residual.chart != chart_identity)
+        partition_fail(FailureCode::StaleGeneration);
+    if (!std::cmp_equal(originals.columns, native_count) || !originals.common_cartesian)
+        partition_fail(FailureCode::InvalidInput);
+    if (order > limits.maximum_columns)
+        partition_fail(FailureCode::ResourceExceeded);
+    const auto capacity = std::min(limits.maximum_nonzeros, partition_mul(order, order));
+    const auto live_vectors = partition_mul(
+        components, partition_add(partition_mul(native_count, 4), partition_mul(free_count, 4)));
+    const auto live = partition_add(live_vectors, capacity);
+    arithmetic.admit(partition_add(reference_live_rationals, live));
+
+    auto chart_budget = limits.chart_call;
+    auto tangent_budget = limits.tangent_call;
+    arithmetic.reserve_nested_rationals(chart_budget.algebra, live);
+    arithmetic.reserve_nested_rationals(tangent_budget.algebra, live);
+    // All layers honor the operation cancellation source.
+    chart_budget.cancellation = limits.assembly.cancellation;
+    tangent_budget.cancellation = limits.assembly.cancellation;
+
+    auto rhs = allocate<PgMaterialEnclosure>(plan, order);
+    auto high =
+        partition_take(numerics::DenseReal::zeroed({order_index, 1, order_index}, plan, operation));
+    auto low =
+        partition_take(numerics::DenseReal::zeroed({order_index, 1, order_index}, plan, operation));
+    for (const auto& triple : original_residual.values)
+        for (const auto& force : triple)
+            if (arithmetic.compare(force.lower, force.upper) > 0)
+                partition_fail(FailureCode::InvalidInput);
+
+    SparseColumns columns{plan, order, capacity};
+    auto direction = allocate<Cartesian>(plan, free_count);
+    const auto one = arithmetic.constant("1");
+    const auto two = arithmetic.constant("2");
+    for (std::size_t column = 0; column < rhs.size(); ++column) {
+        arithmetic.visit(1);
+        auto& unit = direction.values()[column / components][column % components];
+        unit = arithmetic.copy(one);
+        const auto native_direction = partition_take(
+            chart.tangent({chart_identity, direction.values()}, chart_budget, workspace, plan));
+        unit = {};
+        if (native_direction.size() != native_count)
+            partition_fail(FailureCode::InvalidInput);
+        auto force = reduced_rhs(native_direction.values(), original_residual.values, arithmetic);
+        const auto midpoint = arithmetic.div(arithmetic.add(force.lower, force.upper), two);
+        const auto nearest = round_word(arithmetic, midpoint);
+        const auto remainder = arithmetic.sub(midpoint, reference_binary64(arithmetic, nearest));
+        high.values()[column] = nearest;
+        low.values()[column] = round_word(arithmetic, remainder);
+        rhs.values()[column] = std::move(force);
+        const auto native_action = partition_take(original_tangent.apply(
+            {chart_identity, native_direction.values()}, tangent_budget, plan));
+        if (native_action.size() != native_count)
+            partition_fail(FailureCode::InvalidInput);
+        auto dual = partition_take(chart.transpose({chart_identity, native_action.values()},
+                                                   chart_budget, workspace, plan));
+        if (dual.independent_force.size() != free_count)
+            partition_fail(FailureCode::InvalidInput);
+        dual.original_multipliers = {};
+        columns.append(column, dual.independent_force.values(), arithmetic);
+    }
+    auto center = columns.center(plan);
+    auto projected = partition_take(numerics::PrecisionBuffer<double>::two_word(
+        std::move(high), std::move(low), rhs_generation));
+    arithmetic.cancel();
+    return {chart_identity,       std::move(center), columns.release_radii(),
+            std::move(projected), std::move(rhs),    arithmetic.info()};
+}
+} // namespace
+
+core::Result<PgFlatReducedSystem>
+reduce_pg_flat_newton_system(const PgSparseChart& chart, PgFlatOriginalResidual original_residual,
+                             const PgFlatOriginalTangent& original_tangent,
+                             core::NumericalGeneration rhs_generation,
+                             const PgFlatReductionLimits& limits, core::Workspace& workspace,
+                             core::ResourcePlan& plan) noexcept {
+    return core::guard_entry(operation, FailureCode::PrecisionUnresolved, {},
+                             [&]() -> core::Result<PgFlatReducedSystem> {
+                                 try {
+                                     return reduce(chart, original_residual, original_tangent,
+                                                   rhs_generation, limits, workspace, plan);
+                                 } catch (const PartitionAbort& error) {
+                                     return std::unexpected(core::Failure{
+                                         error.failure.code, operation, error.failure.details});
+                                 }
+                             });
+}
+
+} // namespace uvlas::structure::detail

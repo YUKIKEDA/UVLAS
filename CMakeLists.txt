@@ -73,7 +73,7 @@ set(UVLAS_STRUCTURE_SOURCES src/structure/exact_polynomial.cpp src/structure/pg_
     src/structure/pg_volume_mass_reference.cpp src/structure/pg_volume_position.cpp
     src/structure/pg_flat_placement.cpp src/structure/pg_flat_orientation.cpp
     src/structure/pg_flat_line_search.cpp src/structure/pg_flat_correction.cpp
-    src/structure/pg_flat_elastic_action.cpp
+    src/structure/pg_flat_elastic_action.cpp src/structure/pg_flat_reduction.cpp
     src/structure/pg_shell_material.cpp)
 find_package(Threads REQUIRED)
 add_library(uvlas_structure STATIC ${UVLAS_STRUCTURE_SOURCES})

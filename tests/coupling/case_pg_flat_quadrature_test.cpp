@@ -4,6 +4,7 @@
 #include "coupling/case_pg_flat_quadrature.hpp"
 #include "structure/exact_polynomial_detail.hpp"
 #include "structure/pg_flat_orientation.hpp"
+#include "structure/pg_flat_reduction.hpp"
 
 #include <boost/multiprecision/cpp_int.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -463,4 +464,154 @@ TEST_CASE("Flat Case caps the exact Newton line-search fractions",
     const auto beyond_n4 = global.next(work, memory);
     REQUIRE_FALSE(beyond_n4);
     CHECK(beyond_n4.error().code == core::FailureCode::NonlinearUnconverged);
+}
+
+namespace {
+class NativeRankOneTangent final : public pg::detail::PgFlatOriginalTangent {
+public:
+    NativeRankOneTangent(std::size_t pivot, std::size_t free,
+                         const pg::PgSparseChartIdentity& chart, bool asymmetric = false)
+        : pivot_(pivot), free_(free), chart_(chart), asymmetric_(asymmetric) {}
+
+    [[nodiscard]] core::Result<core::PlannedBuffer<pg::PgCartesianExactPosition>>
+    apply(pg::PgSparseChartInput input, const pg::PgReferenceLimits& work,
+          core::ResourcePlan& memory) const override {
+        if (input.identity != chart_)
+            return std::unexpected(core::Failure{core::FailureCode::StaleGeneration,
+                                                 core::Operation::EvaluateStructure});
+        auto storage = fixture::take(memory.allocate<pg::PgCartesianExactPosition>(
+            static_cast<core::Index>(input.values.size()), core::Operation::EvaluateStructure));
+        const Q action = (exact(input.values[pivot_][0]) + 2 * exact(input.values[free_][1])) / 3;
+        for (std::size_t i = 0; i < input.values.size(); ++i) {
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                Q value = exact(input.values[i][axis]);
+                if (i == pivot_ && axis == 0)
+                    value += action;
+                if (i == free_ && axis == 1) {
+                    value += 2 * action;
+                    if (asymmetric_)
+                        value += exact(input.values[free_][0]);
+                }
+                storage.values()[i][axis] = own(value, work, memory);
+            }
+        }
+        return storage;
+    }
+
+private:
+    std::size_t pivot_, free_;
+    pg::PgSparseChartIdentity chart_;
+    bool asymmetric_;
+};
+} // namespace
+
+TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse columns",
+          "[SH-D06][N4-05][R-05][negative]") {
+    core::ResourcePlan memory{fixture::budget};
+    const auto source = si(case_with_rules(), memory);
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto owner = prepare_placement_chart(source, work, workspace, memory);
+    const auto& chart = owner.chart();
+    const auto id = fixture::take(chart.identity());
+    const auto native = static_cast<std::size_t>(fixture::take(chart.original().info()).columns);
+    const auto free = chart.free_columns();
+    REQUIRE_FALSE(free.empty());
+    REQUIRE_FALSE(chart.pivots().empty());
+    const auto first_free = static_cast<std::size_t>(free.front());
+    const auto size = free.size() * 3;
+    // Independent expected identity term is the dot product of original chart
+    // directions. The original rank-one term contributes (J^T w)(J^T w)^T/3.
+    std::vector<std::vector<Q>> basis(free.size(), std::vector<Q>(native));
+    std::vector<pg::PgCartesianExactPosition> direction(free.size());
+    for (std::size_t column = 0; column < free.size(); ++column) {
+        direction[column][0] = own(Q{1}, work, memory);
+        const auto full = fixture::take(chart.tangent({id, direction}, work, workspace, memory));
+        for (std::size_t row = 0; row < native; ++row)
+            basis[column][row] = exact(full.values()[row][0]);
+        direction[column][0] = {};
+    }
+    const auto signed_pivot = std::ranges::find_if(chart.pivots(), [&](const auto& candidate) {
+        const auto native_row = static_cast<std::size_t>(candidate.dependent_column);
+        return std::ranges::any_of(basis,
+                                   [&](const auto& column) { return column[native_row] < 0; });
+    });
+    REQUIRE(signed_pivot != chart.pivots().end());
+    const auto pivot = static_cast<std::size_t>(signed_pivot->dependent_column);
+    std::vector<pg::PgShellCartesianEnclosure> residual(native);
+    residual[pivot][0] = {own(Q{1, 7}, work, memory), own(Q{2, 7}, work, memory)};
+    residual[first_free][1] = {own(Q{-2, 3}, work, memory), own(Q{-1, 3}, work, memory)};
+
+    const NativeRankOneTangent tangent{pivot, first_free, id};
+    const auto plan = pg::detail::PgFlatReductionLimits{work, work, work, size, size * size};
+    const auto generation = core::NumericalGeneration{71};
+    const auto reduced = fixture::take(pg::detail::reduce_pg_flat_newton_system(
+        chart, {id, residual}, tangent, generation, plan, workspace, memory));
+    REQUIRE(reduced.chart == id);
+    REQUIRE(reduced.center.columns() == static_cast<core::Index>(size));
+    REQUIRE(reduced.projected_rhs.precision() == core::Precision::TwoWord);
+    CHECK(reduced.projected_rhs.generation() == generation);
+    const auto& rhs = std::get<numerics::TwoWord<double>>(reduced.projected_rhs.storage());
+
+    auto rank_one = [&](std::size_t row) -> Q {
+        if (row % 3 == 0)
+            return basis[row / 3][pivot];
+        if (row % 3 == 1)
+            return 2 * basis[row / 3][first_free];
+        return {};
+    };
+    const auto offsets = reduced.center.column_offsets();
+    const auto rows = reduced.center.row_indices();
+    const auto centers = reduced.center.values();
+    const auto radii = reduced.tangent_radii();
+    const auto from_word = [&](double x) {
+        return exact(fixture::take(pg::ExactRational::from_binary64(x, work.algebra, memory)));
+    };
+    for (std::size_t column = 0; column < size; ++column) {
+        Q end_a{}, end_b{};
+        if (column % 3 == 0) {
+            end_a = -basis[column / 3][pivot] / 7;
+            end_b = 2 * end_a;
+        } else if (column % 3 == 1) {
+            end_a = basis[column / 3][first_free] / 3;
+            end_b = 2 * end_a;
+        }
+        CHECK(exact(reduced.original_rhs.values()[column].lower) == std::min(end_a, end_b));
+        CHECK(exact(reduced.original_rhs.values()[column].upper) == std::max(end_a, end_b));
+        const Q stored = from_word(rhs.hi.values()[column]) + from_word(rhs.lo.values()[column]);
+        CHECK(abs(stored - (end_a + end_b) / 2) <= Q{1, Z{1} << 102});
+        auto slot = static_cast<std::size_t>(offsets[column]);
+        const auto end = static_cast<std::size_t>(offsets[column + 1]);
+        for (std::size_t row = 0; row < size; ++row) {
+            Q expected = rank_one(row) * rank_one(column) / 3;
+            if (row % 3 == column % 3) {
+                for (std::size_t k = 0; k < native; ++k)
+                    expected += basis[row / 3][k] * basis[column / 3][k];
+            }
+            if (expected == 0)
+                continue;
+            REQUIRE(slot < end);
+            REQUIRE(rows[slot] == static_cast<core::Index>(row));
+            const auto center = from_word(centers[slot]);
+            const auto radius = from_word(radii[slot]);
+            CHECK(abs(expected - center) <= radius);
+            ++slot;
+        }
+        CHECK(slot == end);
+    }
+    const NativeRankOneTangent nonsymmetric{pivot, first_free, id, true};
+    const auto bad = pg::detail::reduce_pg_flat_newton_system(chart, {id, residual}, nonsymmetric,
+                                                              generation, plan, workspace, memory);
+    REQUIRE_FALSE(bad);
+    if (!bad)
+        CHECK(bad.error().code == core::FailureCode::InvalidInput);
+    auto capped = plan;
+    capped.maximum_nonzeros = 0;
+    const auto small = pg::detail::reduce_pg_flat_newton_system(
+        chart, {id, residual}, tangent, generation, capped, workspace, memory);
+    REQUIRE_FALSE(small);
+    if (!small)
+        CHECK(small.error().code == core::FailureCode::ResourceExceeded);
 }
