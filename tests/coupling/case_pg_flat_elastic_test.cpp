@@ -501,6 +501,40 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             upper[k + 2] += hi;
         }
     }
+    {
+        // F=I and H=diag(r,0,0). Forming H^T H as an exact rational
+        // would exceed 1024 bits even though H itself fits.
+        const Z long_denominator = (Z{1} << 800) + 17;
+        const Q r{long_denominator - 16, long_denominator};
+        auto f = fixture::take(f_owner.gradient(patch, 0, work, memory));
+        auto direction = fixture::take(scaled_owner.gradient(patch, 0, work, memory));
+        for (auto& term : f.terms.values())
+            term.tensor = {};
+        for (auto& term : direction.terms.values())
+            term.tensor = {};
+        for (const auto entry : {0U, 4U, 8U})
+            f.terms.values().front().tensor[entry] = own(Q{1}, work, memory);
+        direction.terms.values().front().tensor[0] = own(r, work, memory);
+        REQUIRE(direction.terms.values().front().tensor[0].denominator_bits() == 801);
+        REQUIRE(denominator(Q{r * r}) > (Z{1} << narrow.algebra.maximum_value_bits));
+        const auto bounded =
+            fixture::take(elastic.volume_energy_coefficients(bound, f, direction, narrow, memory));
+        REQUIRE(bounded.projection_fractional_bits == 128);
+        REQUIRE((f.layer == core::LayerId{1} || f.layer == core::LayerId{3}));
+        const auto& layer = layers[f.layer == core::LayerId{1} ? 0 : 1];
+        const Q two_mu = layer.young / (1 + layer.poisson);
+        const Q lambda = two_mu * layer.poisson / (1 - 2 * layer.poisson);
+        // Integral over the canonical prism is J/2; E_xx = r*a + (r*a)^2/2.
+        const Q factor = (two_mu + lambda) * exact(f.jacobian_cubic_metres) / 4;
+        const std::array<Q, 3> expected{factor * r * r, factor * r * r * r,
+                                        factor * r * r * r * r / 4};
+        const std::array actual{&bounded.quadratic, &bounded.cubic, &bounded.quartic};
+        for (std::size_t k = 0; k < actual.size(); ++k) {
+            CHECK(exact(actual[k]->lower) <= expected[k]);
+            CHECK(expected[k] <= exact(actual[k]->upper));
+            CHECK(exact(actual[k]->upper) - exact(actual[k]->lower) < Q{1, Z{1} << 110});
+        }
+    }
     const auto polynomial = [&](const Q& step) -> Q {
         const Q a = amplitude + direction_scale * step;
         return energy(a, Q{}, layers[0]) + energy(a, Q{}, layers[1]);

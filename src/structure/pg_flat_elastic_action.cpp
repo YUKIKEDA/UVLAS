@@ -1,4 +1,5 @@
 #include "pg_flat_elastic_action.hpp"
+
 #include "pg_material_grid.hpp"
 #include "pg_partition_common.hpp"
 #include "pg_reference_arithmetic.hpp"
@@ -1709,23 +1710,25 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                 const auto elastic = isotropic(law, math);
                 const auto two = math.constant("2");
                 const auto eight = math.constant("8");
-                const auto green = strain(placement, placement, true, two, math);
-                const auto mixed = strain(placement, direction, false, two, math);
-                const auto gram = strain(direction, direction, false, two, math);
+                std::optional<Quadratics> green, mixed, gram;
                 // E(alpha) = green + alpha * mixed + alpha^2 * gram / 2.
                 const auto pair = [&](const Quadratics& x, const Quadratics& y) {
                     return elastic_pair(x, y, elastic, moments, two, math);
                 };
                 const auto& measure = placement.jacobian_cubic_metres;
                 try {
+                    green.emplace(strain(placement, placement, true, two, math));
+                    mixed.emplace(strain(placement, direction, false, two, math));
+                    gram.emplace(strain(direction, direction, false, two, math));
                     const auto point = [&](R value) -> PgMaterialEnclosure {
                         auto upper = math.copy(value);
                         return {std::move(value), std::move(upper)};
                     };
                     auto quadratic = point(math.mul(
-                        measure, math.div(math.add(pair(mixed, mixed), pair(green, gram)), two)));
-                    auto cubic = point(math.mul(measure, math.div(pair(mixed, gram), two)));
-                    auto quartic = point(math.mul(measure, math.div(pair(gram, gram), eight)));
+                        measure,
+                        math.div(math.add(pair(*mixed, *mixed), pair(*green, *gram)), two)));
+                    auto cubic = point(math.mul(measure, math.div(pair(*mixed, *gram), two)));
+                    auto quartic = point(math.mul(measure, math.div(pair(*gram, *gram), eight)));
                     math.cancel();
                     return PgFlatElasticEnergyCoefficients{std::move(quadratic), std::move(cubic),
                                                            std::move(quartic), math.info(),
@@ -1784,16 +1787,17 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                     const bool exceeds_optional_admission =
                         !gradient_admitted &&
                         projected.failure.code == core::FailureCode::ResourceExceeded;
-                    if (!exceeds_optional_admission && !exact_width_exceeded(projected.failure))
+                    if (!green || !mixed || !gram ||
+                        (!exceeds_optional_admission && !exact_width_exceeded(projected.failure)))
                         throw;
                     // Wider strain products and additional gradient storage are optional.
                     // Retry with strain projection within the same work ledger.
                 }
                 math.leaf_limits = limits.algebra;
                 math.admit(base_live);
-                const auto projected_green = project_strain(green, bits, spacing, math);
-                const auto projected_mixed = project_strain(mixed, bits, spacing, math);
-                const auto projected_gram = project_strain(gram, bits, spacing, math);
+                const auto projected_green = project_strain(*green, bits, spacing, math);
+                const auto projected_mixed = project_strain(*mixed, bits, spacing, math);
+                const auto projected_gram = project_strain(*gram, bits, spacing, math);
                 return bounded(projected_green, projected_mixed, projected_gram);
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
