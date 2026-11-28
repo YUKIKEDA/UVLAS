@@ -789,6 +789,34 @@ core::PlannedBuffer<R> integrate_tangent_polynomial(std::span<const R> coefficie
     const auto plane = moments.plane();
     const auto depth = moments.depth();
     auto weighted = allocate<R>(math, strain_slots);
+    constexpr auto plane_slots = planar_count(strain_plane);
+    if (count >= strain_depth + 1) {
+        try {
+            // The planar contractions are independent of the output thickness power.
+            for (unsigned g = 0; g < plane_slots; ++g) {
+                math.visit(1);
+                const auto q = all_powers[g];
+                std::array<R, strain_depth + 1> planar_integral;
+                for (const auto p_index : std::span{keys}.first(count)) {
+                    const auto p = all_powers[p_index];
+                    add_product(planar_integral[p.depth], coefficient[p_index],
+                                plane[planar_key(p.u + q.u, p.v + q.v)], math);
+                }
+                for (unsigned d = 0; d <= strain_depth; ++d) {
+                    math.visit(1);
+                    R integral;
+                    for (unsigned p_depth = 0; p_depth <= strain_depth; ++p_depth)
+                        add_product(integral, planar_integral[p_depth], depth[p_depth + d], math);
+                    weighted.values()[strain_key({q.u, q.v, d})] = math.mul(integral, measure);
+                }
+            }
+            return weighted;
+        } catch (const PartitionAbort& error) {
+            if (!exact_width_exceeded(error.failure))
+                throw;
+            // A subtotal can be wider in this order. Retrying retains the spent work.
+        }
+    }
     for (unsigned g = 0; g < strain_slots; ++g) {
         math.visit(1);
         const auto q = all_powers[g];
@@ -948,7 +976,8 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                 constexpr auto table_slots = packed_key(gradient_lanes - 1, gradient_lanes - 1) + 1;
                 constexpr std::uint64_t live =
                     (polynomials + mandel_components + table_slots + 1) * strain_slots +
-                    planar_count(moment_plane) + moment_depth + 1 + reference_live_rationals;
+                    planar_count(moment_plane) + moment_depth + 1 + (strain_depth + 1) +
+                    reference_live_rationals;
                 math.admit(partition_add(live, partition_mul(gradient_lanes, f.terms.size())));
                 const auto material = isotropic(law, math);
                 const auto two = math.constant("2");
