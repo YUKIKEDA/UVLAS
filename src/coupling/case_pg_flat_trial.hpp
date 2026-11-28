@@ -38,8 +38,9 @@ struct CasePgFlatChartMassAction {
 
 /// Own the gradients and original residual of one admissible fixed-chart trial.
 /// The chart's patches and prepared material/rule owners remain borrowed and
-/// immutable for the life of this object. The dead load is consumed at preparation.
-class CasePgFlatTrial final : public structure::detail::PgFlatOriginalTangent {
+/// immutable for the life of this object. The trial owns the dead load bounds.
+class CasePgFlatTrial final : public structure::detail::PgFlatOriginalTangent,
+                              public structure::detail::PgFlatResidualZeroCheck {
 public:
     CasePgFlatTrial(CasePgFlatTrial&&) noexcept = default;
     CasePgFlatTrial& operator=(CasePgFlatTrial&&) noexcept = default;
@@ -50,9 +51,14 @@ public:
             core::Workspace&, core::ResourcePlan&) noexcept;
 
     [[nodiscard]] structure::detail::PgFlatOriginalResidual residual() const& noexcept {
-        return {chart_, residual_.values()};
+        return {chart_, residual_.values(), reflection_invariant_ ? this : nullptr};
     }
     [[nodiscard]] structure::detail::PgFlatOriginalResidual residual() const&& = delete;
+
+    /// Certify vanishing internal and applied work in an odd thickness direction.
+    [[nodiscard]] core::Result<structure::detail::PgFlatResidualZeroProof>
+    certify_zero_virtual_work(structure::PgSparseChartInput, const structure::PgReferenceLimits&,
+                              core::ResourcePlan&) const noexcept override;
 
     [[nodiscard]] const structure::PgMaterialEnclosure& potential() const& noexcept {
         return potential_;
@@ -98,20 +104,25 @@ private:
 
     CasePgFlatTrial(structure::PgSparseChartIdentity chart, core::PlannedBuffer<Patch>&& patches,
                     core::PlannedBuffer<structure::PgShellCartesianEnclosure>&& residual,
+                    core::PlannedBuffer<structure::PgShellCartesianEnclosure>&& applied_load,
                     structure::PgMaterialEnclosure&& potential, std::uint64_t retained_rationals,
-                    structure::PgReferenceCallInfo accounting) noexcept
+                    bool reflection_invariant, structure::PgReferenceCallInfo accounting) noexcept
         : chart_(chart),
           patches_(std::move(patches)),
           residual_(std::move(residual)),
+          applied_load_(std::move(applied_load)),
           potential_(std::move(potential)),
           retained_rationals_(retained_rationals),
+          reflection_invariant_(reflection_invariant),
           work_(accounting) {}
 
     structure::PgSparseChartIdentity chart_;
     core::PlannedBuffer<Patch> patches_;
     core::PlannedBuffer<structure::PgShellCartesianEnclosure> residual_;
+    core::PlannedBuffer<structure::PgShellCartesianEnclosure> applied_load_;
     structure::PgMaterialEnclosure potential_;
     std::uint64_t retained_rationals_;
+    bool reflection_invariant_;
     structure::PgReferenceCallInfo work_;
 };
 

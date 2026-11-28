@@ -198,6 +198,20 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
         if (native_direction.size() != native_count)
             partition_fail(FailureCode::InvalidInput);
         auto force = reduced_rhs(native_direction.values(), original_residual.values, arithmetic);
+        if (original_residual.zero_check && force.lower.sign() <= 0 && force.upper.sign() >= 0 &&
+            (force.lower.sign() != 0 || force.upper.sign() != 0)) {
+            auto proof_limits = arithmetic.limits;
+            proof_limits.maximum_scalar_operations -= arithmetic.scalar_operations;
+            proof_limits.maximum_partition_visits -= arithmetic.partition_visits;
+            arithmetic.reserve_nested_rationals(proof_limits.algebra, partition_add(live, 2));
+            const auto proof =
+                partition_take(original_residual.zero_check->certify_zero_virtual_work(
+                    {chart_identity, native_direction.values()}, proof_limits, plan));
+            arithmetic.charge(proof.work.scalar_operations);
+            arithmetic.visit(proof.work.partition_visits);
+            if (proof.exact_zero)
+                force = {};
+        }
         const auto midpoint = arithmetic.div(arithmetic.add(force.lower, force.upper), two);
         const auto nearest = round_word(arithmetic, midpoint);
         const auto remainder = arithmetic.sub(midpoint, reference_binary64(arithmetic, nearest));

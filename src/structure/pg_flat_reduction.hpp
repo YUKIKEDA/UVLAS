@@ -24,9 +24,24 @@ struct PgFlatReductionLimits {
     std::uint64_t maximum_nonzeros;
 };
 
+struct PgFlatResidualZeroProof {
+    bool exact_zero;
+    PgReferenceCallInfo work;
+};
+
+/// Optional exact virtual-work identity owned by the same original trial.
+class PgFlatResidualZeroCheck {
+public:
+    virtual ~PgFlatResidualZeroCheck() = default;
+    [[nodiscard]] virtual core::Result<PgFlatResidualZeroProof>
+    certify_zero_virtual_work(PgSparseChartInput, const PgReferenceLimits&,
+                              core::ResourcePlan&) const = 0;
+};
+
 struct PgFlatOriginalResidual {
     PgSparseChartIdentity chart;
     std::span<const PgShellCartesianEnclosure> values;
+    const PgFlatResidualZeroCheck* zero_check = nullptr;
 };
 
 /// The fixed chart's reduced force enclosure and symmetric CSC tangent.

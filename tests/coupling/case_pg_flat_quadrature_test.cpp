@@ -1159,6 +1159,21 @@ void verify_flat_case_trial(bool unloaded) {
     std::vector<pg::PgCartesianExactPosition> direction(reference.size());
     for (std::size_t i = 0; i < direction.size(); ++i)
         direction[i][0] = own(exact(reference[i][0]), work, memory);
+    REQUIRE(trial.residual().zero_check != nullptr);
+    std::vector<pg::PgCartesianExactPosition> transverse(direction.size());
+    for (std::size_t i = 0; i < direction.size(); ++i)
+        transverse[i][2] = own(exact(reference[i][0]), work, memory);
+    // For the symmetric placement, delta z = x is odd and the x traction
+    // supplies no work. An in-plane shear has zero applied work but is even.
+    CHECK(
+        fixture::take(trial.certify_zero_virtual_work({id, transverse}, work, memory)).exact_zero);
+    for (auto& entry : transverse)
+        entry[1] = std::move(entry[2]);
+    CHECK_FALSE(
+        fixture::take(trial.certify_zero_virtual_work({id, transverse}, work, memory)).exact_zero);
+    CHECK_FALSE(
+        fixture::take(trial.certify_zero_virtual_work({id, direction}, work, memory)).exact_zero);
+
     const auto action = fixture::take(trial.apply({id, direction}, work, memory));
     Q virtual_work = 0;
     for (std::size_t i = 0; i < direction.size(); ++i)

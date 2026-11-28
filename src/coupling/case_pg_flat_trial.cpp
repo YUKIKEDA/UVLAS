@@ -61,6 +61,45 @@ std::uint64_t volume_rationals(const pg::detail::PgFlatVolumeGradient& volume) {
     return partition_add(1, partition_mul(9, volume.terms.size()));
 }
 
+// Isotropic StVK with zero initial strain commutes with the Cartesian
+// reflection S = diag(1,1,-1). Compare G(1-depth) with +/- S G(depth) S.
+// For a+b*depth+c*depth^2, even means b=-c, odd means c=0 and b=-2*a.
+enum class ReflectionParity { Even, Odd };
+
+bool has_thickness_parity(const pg::detail::PgFlatVolumeGradient& gradient, ReflectionParity parity,
+                          ReferenceArithmetic& math) {
+    const auto terms = gradient.terms.values();
+    constexpr std::size_t thickness_terms = 3;
+    if (terms.empty() || terms.size() % thickness_terms != 0 ||
+        gradient.jacobian_cubic_metres.sign() <= 0)
+        partition_fail(FailureCode::InvalidInput);
+    const auto plane = terms.size() / thickness_terms;
+    for (std::size_t p = 0; p < plane; ++p) {
+        math.visit(1);
+        const auto& a = terms[p];
+        const auto& b = terms[p + plane];
+        const auto& c = terms[p + 2 * plane];
+        if (a.depth != 0 || b.depth != 1 || c.depth != 2 || a.u != b.u || a.u != c.u ||
+            a.v != b.v || a.v != c.v)
+            partition_fail(FailureCode::InvalidInput);
+        for (std::size_t lane = 0; lane < a.tensor.size(); ++lane) {
+            math.charge();
+            const bool change_sign = (lane / components == 2) != (lane % components == 2);
+            const bool odd_lane = change_sign != (parity == ReflectionParity::Odd);
+            if (odd_lane) {
+                if (c.tensor[lane].sign() != 0 || a.tensor[lane].sign() != -b.tensor[lane].sign() ||
+                    (a.tensor[lane].sign() != 0 &&
+                     math.add(a.tensor[lane], a.tensor[lane]) != math.neg(b.tensor[lane])))
+                    return false;
+            } else if (b.tensor[lane].sign() != -c.tensor[lane].sign() ||
+                       (b.tensor[lane].sign() != 0 && b.tensor[lane] != math.neg(c.tensor[lane]))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 void check_constraints(const pg::PgSparseChart& chart, pg::PgSparseChartInput placement_metres,
                        const pg::PgReferenceLimits& cap, core::Workspace& workspace,
                        core::ResourcePlan& plan) {
@@ -137,12 +176,15 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                 auto retained = allocate<Patch>(plan, inputs.size());
                 auto residual =
                     allocate<pg::PgShellCartesianEnclosure>(plan, placement_metres.values.size());
+                auto applied_load =
+                    allocate<pg::PgShellCartesianEnclosure>(plan, placement_metres.values.size());
                 const auto coordinates = partition_mul(components, placement_metres.values.size());
                 // Trial state, original residual and supplied load bounds are all live.
                 const auto base_live = partition_mul(7, coordinates);
                 admit(math, base_live);
                 std::uint64_t total_volumes = 0;
-                std::uint64_t retained_rationals = partition_mul(2, coordinates);
+                std::uint64_t retained_rationals = partition_mul(4, coordinates);
+                bool reflection_invariant = true;
                 auto subdivisions = limits.maximum_subdivisions;
                 pg::PgMaterialEnclosure energy;
                 pg::PgMaterialEnclosure applied_work;
@@ -175,6 +217,7 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                         remaining(math, partition_add(base_live, retained_rationals)), plan));
                     account(math, placement.work());
                     auto rows = select(residual.values(), layout);
+                    auto saved_load = select(applied_load.values(), layout);
                     for (std::uint64_t k = 0; k < count; ++k) {
                         auto live = partition_add(partition_add(base_live, retained_rationals),
                                                   placement.rational_slots());
@@ -195,6 +238,9 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                         if (action.original_force.size() != q.size())
                             partition_fail(FailureCode::InvalidInput);
                         admit(math, live);
+                        reflection_invariant =
+                            reflection_invariant &&
+                            has_thickness_parity(gradient, ReflectionParity::Even, math);
                         energy.lower = math.add(energy.lower, action.energy_joules.lower);
                         energy.upper = math.add(energy.upper, action.energy_joules.upper);
                         for (std::size_t i = 0; i < q.size(); ++i)
@@ -213,6 +259,7 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                             const auto& force = load[i][a];
                             if (math.compare(force.lower, force.upper) > 0)
                                 partition_fail(FailureCode::InvalidInput);
+                            saved_load[i][a] = {math.copy(force.lower), math.copy(force.upper)};
                             auto& row = rows[i][a];
                             row = {math.sub(row.lower, force.upper),
                                    math.sub(row.upper, force.lower)};
@@ -233,9 +280,78 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                 return CasePgFlatTrial{id,
                                        std::move(retained),
                                        std::move(residual),
+                                       std::move(applied_load),
                                        std::move(potential),
                                        retained_rationals,
+                                       reflection_invariant,
                                        math.info()};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
+}
+
+core::Result<pg::detail::PgFlatResidualZeroProof>
+CasePgFlatTrial::certify_zero_virtual_work(pg::PgSparseChartInput direction,
+                                           const pg::PgReferenceLimits& limits,
+                                           core::ResourcePlan& plan) const noexcept {
+    using Proof = pg::detail::PgFlatResidualZeroProof;
+    return core::guard_entry(
+        operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Proof> {
+            try {
+                ReferenceArithmetic math{limits, plan};
+                math.cancel();
+                if (patches_.size() == 0 || direction.identity != chart_)
+                    partition_fail(FailureCode::StaleGeneration);
+                if (direction.values.size() != applied_load_.size())
+                    partition_fail(FailureCode::InvalidInput);
+                if (!reflection_invariant_)
+                    return Proof{false, math.info()};
+                const auto live = partition_add(retained_rationals_,
+                                                partition_mul(components, direction.values.size()));
+                admit(math, live);
+                pg::ExactRational work;
+                for (std::size_t i = 0; i < direction.values.size(); ++i) {
+                    math.visit(1);
+                    for (std::size_t a = 0; a < components; ++a) {
+                        const auto& step = direction.values[i][a];
+                        const auto& force = applied_load_.values()[i][a];
+                        if (step.sign() == 0)
+                            continue;
+                        if (force.lower != force.upper)
+                            return Proof{false, math.info()};
+                        if (force.lower.sign() != 0)
+                            work = math.add(work, math.mul(step, force.lower));
+                    }
+                }
+                if (work.sign() != 0)
+                    return Proof{false, math.info()};
+                for (const auto& saved : patches_.values()) {
+                    if (!saved.bound || saved.elasticity == nullptr)
+                        partition_fail(FailureCode::StaleGeneration);
+                    const auto& patch = saved.bound->patch();
+                    const auto placement =
+                        partition_take(pg::detail::PgFlatPlacement::prepare_direction(
+                            patch, {saved.layout.basis, select(direction.values, saved.layout)},
+                            remaining(math, live), plan));
+                    account(math, placement.work());
+                    const auto placed_live = partition_add(live, placement.rational_slots());
+                    for (const auto& gradient : saved.volumes.values()) {
+                        if (!gradient)
+                            partition_fail(FailureCode::StaleGeneration);
+                        const auto probe = partition_take(placement.gradient(
+                            patch, gradient->volume, remaining(math, placed_live), plan));
+                        account(math, probe.work);
+                        if (probe.jacobian_cubic_metres != gradient->jacobian_cubic_metres)
+                            partition_fail(FailureCode::StaleGeneration);
+                        admit(math, partition_add(placed_live, volume_rationals(probe)));
+                        if (!has_thickness_parity(probe, ReflectionParity::Odd, math))
+                            return Proof{false, math.info()};
+                    }
+                }
+                math.cancel();
+                return Proof{true, math.info()};
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(
                     core::Failure{error.failure.code, operation, error.failure.details});
