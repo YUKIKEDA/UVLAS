@@ -71,6 +71,42 @@ void check_constraints(const pg::PgSparseChart& chart, pg::PgSparseChartInput pl
             if (coordinate.sign() != 0)
                 partition_fail(FailureCode::InvalidInput);
 }
+
+void check_discarded_candidate(const CasePgChart& owner,
+                               std::span<const CasePgFlatTrialPatch> patches,
+                               std::span<const pg::PgCartesianExactPosition> position,
+                               std::uint64_t subdivisions, std::uint64_t live,
+                               ReferenceArithmetic& math) {
+    const auto layout = owner.chart().original().layout();
+    if (layout.size() != patches.size())
+        partition_fail(FailureCode::InvalidInput);
+    for (std::size_t p = 0; p < patches.size(); ++p) {
+        math.visit(1);
+        const auto& patch = patches[p].bound.patch();
+        if (&patch != partition_take(owner.patch(partition_index(p))))
+            partition_fail(FailureCode::StaleGeneration);
+        const auto placement = partition_take(pg::detail::PgFlatPlacement::prepare(
+            patch, {layout[p].basis, select(position, layout[p])}, remaining(math, live),
+            math.plan));
+        account(math, placement.work());
+        const auto placed_live = partition_add(live, placement.rational_slots());
+        const auto count = volume_count(patch);
+        for (std::uint64_t i = 0; i < count; ++i) {
+            const auto gradient = partition_take(placement.gradient(
+                patch, partition_index(i), remaining(math, placed_live), math.plan));
+            account(math, gradient.work);
+            const auto result = pg::detail::certify_pg_flat_orientation(
+                gradient.terms.values(), subdivisions,
+                remaining(math, partition_add(placed_live, volume_rationals(gradient))), math.plan);
+            if (!result && (result.error().code == FailureCode::GeometryInvalid ||
+                            result.error().code == FailureCode::PrecisionUnresolved))
+                return;
+            const auto certificate = partition_take(result);
+            account(math, certificate.work);
+            subdivisions -= certificate.subdivisions;
+        }
+    }
+}
 } // namespace
 
 core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
@@ -351,6 +387,8 @@ CasePgFlatTrial::assemble_native_tangent(std::uint64_t maximum_entries,
                 math.cancel();
                 if (patches_.size() == 0)
                     partition_fail(FailureCode::StaleGeneration);
+                if (maximum_entries == 0)
+                    partition_fail(FailureCode::ResourceExceeded);
                 const auto live =
                     partition_add(retained_rationals_, partition_mul(2, maximum_entries));
                 auto tangent = partition_take(Tangent::prepare(
@@ -535,14 +573,17 @@ core::Result<CasePgFlatIterate> CasePgFlatIterate::advance(
                 for (;;) {
                     math.visit(1);
                     auto step = partition_take(search.next(remaining(math, live), plan));
-                    if (!step.sufficient_decrease)
-                        continue;
                     for (std::size_t i = 0; i < candidate.size(); ++i) {
                         math.visit(1);
                         for (std::size_t axis = 0; axis < components; ++axis)
                             candidate.values()[i][axis] =
                                 math.add(parent.values[i][axis],
                                          math.mul(step.step, direction.values()[i][axis]));
+                    }
+                    if (!step.sufficient_decrease) {
+                        check_discarded_candidate(owner, inputs, candidate.values(),
+                                                  limits.maximum_subdivisions, live, math);
+                        continue;
                     }
                     auto evaluated = CasePgFlatTrial::prepare(owner, inputs,
                                                               {parent.identity, candidate.values()},

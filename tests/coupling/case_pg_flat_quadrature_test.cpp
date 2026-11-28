@@ -3,6 +3,7 @@
 #include "../structure/pg_partition_test_support.hpp"
 #include "coupling/case_pg_flat_convergence.hpp"
 #include "coupling/case_pg_flat_displacement.hpp"
+#include "coupling/case_pg_flat_equilibrium.hpp"
 #include "coupling/case_pg_flat_line_search.hpp"
 #include "coupling/case_pg_flat_newton_policy.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
@@ -989,6 +990,11 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
           "[R-05][ST-08][N4-05][FD-10][negative]") {
     using namespace coupling::detail;
     auto input = case_with_rules();
+    input.field("numerics").field("linear").set("backend", fixture::string("sparse_llt"));
+    input.field("numerics").field("newton").set("relative", fixture::json("0"));
+    auto& observed_point = input.field("observations").elements.front();
+    observed_point.set("quantity", fixture::string("displacement"));
+    observed_point.field("point").set("coordinates", fixture::json("[0.75,0.25,0.5]"));
     auto& model = input.field("model");
     model.field("materials").elements.front().set("young", fixture::json("200"));
     model.field("materials").elements.front().set("poisson", fixture::json("0"));
@@ -1027,7 +1033,8 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
     const std::array inputs{CasePgFlatTrialPatch{bound, elastic, force}};
     const auto reference = bound.patch().reference_coordinates();
     const auto caps = CasePgFlatTrialLimits{work, work, 32, 10};
-    const auto result = CasePgFlatIterate::reference(source, chart, inputs, caps, workspace, memory);
+    const auto result =
+        CasePgFlatIterate::reference(source, chart, inputs, caps, workspace, memory);
     INFO((result ? -1 : static_cast<int>(result.error().code)));
     REQUIRE(result);
     CHECK(result->accepted_step().sign() == 0);
@@ -1039,6 +1046,29 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
     const Q expected_potential{-1, 25};
     CHECK(exact(trial.potential().lower) <= expected_potential);
     CHECK(exact(trial.potential().upper) >= expected_potential);
+    auto context = sparse_test::context();
+    context.time = 0;
+    const sparse_test::Evaluator evaluator;
+    const CasePgFlatEquilibriumLinear linear{context,
+                                             core::RhsGeneration{10},
+                                             core::NumericalGeneration{11},
+                                             core::NumericalGeneration{12},
+                                             core::ObservationId{30},
+                                             core::ObservationId{31},
+                                             evaluator};
+    const auto order = 3 * reference.size();
+    const CasePgFlatEquilibriumLimits exhausted{
+        caps, {work, work, 128}, {work, work, work, order, order * order}, 0};
+    const auto unavailable = solve_case_pg_flat_equilibrium(source, chart, inputs, {}, linear,
+                                                            exhausted, workspace, memory);
+    INFO((unavailable ? -1 : static_cast<int>(unavailable.error().code)));
+    REQUIRE(unavailable);
+    const auto* stopped = std::get_if<CasePgFlatEquilibriumUnconverged>(&*unavailable);
+    REQUIRE(stopped);
+    CHECK(stopped->failure.code == core::FailureCode::ResourceExceeded);
+    CHECK(stopped->last_trial == context.trial);
+    CHECK_FALSE(stopped->convergence);
+    CHECK(std::ranges::equal(stopped->last_accepted.placement().values, seed.values));
     const auto native = trial.residual();
     REQUIRE(native.chart == id);
     REQUIRE(native.values.size() == reference.size());
