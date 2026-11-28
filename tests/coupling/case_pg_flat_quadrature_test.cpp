@@ -1232,6 +1232,20 @@ void verify_flat_case_trial(bool unloaded) {
             assembled_work += exact(extension[row][0]) * matrix_action[row];
         }
         CHECK(assembled_work == Q{1, 30});
+        // A single direct action on unequal signed component probes checks the
+        // Cartesian block structure used to assemble the stored matrix.
+        const std::array<Q, 3> weights{Q{1}, Q{-3, 2}, Q{7, 5}};
+        std::vector<pg::PgCartesianExactPosition> mixed_direction(free_size);
+        for (std::size_t row = 0; row < free_size; ++row)
+            for (std::size_t axis = 0; axis < weights.size(); ++axis)
+                mixed_direction[row][axis] =
+                    own(exact(extension[row][0]) * weights[axis], work, memory);
+        const auto mixed_action = fixture::take(accepted->mass_action(
+            accepted->identity(), chart, {id, mixed_direction}, work, work, workspace, memory));
+        for (std::size_t row = 0; row < free_size; ++row)
+            for (std::size_t axis = 0; axis < weights.size(); ++axis)
+                CHECK(exact(mixed_action.reduced_kg_metres.values()[row][axis]) ==
+                      matrix_action[row] * weights[axis]);
 
         CHECK(spectrum.packet().eigenvalues().size() == spectral_size);
         CHECK(spectrum.packet().mass_context().cache.matrix == core::NumericalGeneration{1000});

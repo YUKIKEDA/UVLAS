@@ -184,7 +184,7 @@ core::Result<CasePgFlatReducedMass> CasePgFlatEquilibriumAccepted::reduced_mass(
                     free % 2 == 0 ? partition_mul(free / 2, width) : partition_mul(free, width / 2);
                 if (entries > maximum_entries)
                     partition_fail(FailureCode::ResourceExceeded);
-                const auto held = partition_add(entries, partition_add(partition_mul(3, free), 2));
+                const auto held = partition_add(entries, partition_add(partition_mul(3, free), 4));
                 math.admit(partition_add(held, pg::detail::reference_live_rationals));
                 auto table = partition_take(
                     plan.allocate<pg::ExactRational>(partition_index(entries), mass_operation));
@@ -202,41 +202,44 @@ core::Result<CasePgFlatReducedMass> CasePgFlatEquilibriumAccepted::reduced_mass(
                 pg::ExactRational mass;
                 if (free == 0)
                     mass = std::move(apply().total_mass_kg);
-                auto unit = math.constant("1");
-                std::size_t next = 0;
-                for (std::size_t column = 0; column < free; ++column) {
-                    direction.values()[column][0] = std::move(unit);
+                std::array<pg::ExactRational, 3> unit{math.constant("1"), math.constant("1"),
+                                                      math.constant("1")};
+                std::size_t diagonal = 0;
+                // The scalar chart factor and reference-volume mass act identically on
+                // each world component. Pack three different columns into one application.
+                for (std::size_t first = 0; first < free;) {
+                    const auto count = std::min(unit.size(), free - first);
+                    for (std::size_t axis = 0; axis < count; ++axis)
+                        direction.values()[first + axis][axis] = std::move(unit[axis]);
                     auto result = apply();
-                    unit = std::move(direction.values()[column][0]);
-                    if (column == 0)
+                    for (std::size_t axis = 0; axis < count; ++axis)
+                        unit[axis] = std::move(direction.values()[first + axis][axis]);
+                    if (first == 0)
                         mass = std::move(result.total_mass_kg);
                     else if (result.total_mass_kg != mass)
                         partition_fail(FailureCode::StaleGeneration);
-                    auto column_values = result.reduced_kg_metres.values();
-                    if (column_values.size() != free)
+                    auto rows = result.reduced_kg_metres.values();
+                    if (rows.size() != free)
                         partition_fail(FailureCode::StaleGeneration);
-                    // Previously probed entries occupy this column above its diagonal.
-                    const auto first = next - column;
-                    for (std::size_t row = 0; row < column; ++row) {
-                        math.cancel();
-                        if (table.values()[first + row] != column_values[row][0])
-                            partition_fail(FailureCode::InvalidInput);
+                    for (std::size_t axis = 0; axis < count; ++axis) {
+                        const auto col = first + axis;
+                        const auto above = diagonal - col;
+                        for (std::size_t row = 0; row < col; ++row) {
+                            math.cancel();
+                            if (table.values()[above + row] != rows[row][axis])
+                                partition_fail(FailureCode::InvalidInput);
+                        }
+                        auto slot = diagonal;
+                        for (std::size_t row = col; row < free; ++row) {
+                            math.cancel();
+                            table.values()[slot] = std::move(rows[row][axis]);
+                            if (row + 1 < free)
+                                slot += row + 1;
+                        }
+                        if (col + 1 < free)
+                            diagonal += col + 2;
                     }
-                    // Store this row across the as yet unprobed upper triangle.
-                    auto slot = next;
-                    for (std::size_t row = column; row < free; ++row) {
-                        math.cancel();
-                        table.values()[slot] = std::move(column_values[row][0]);
-                        if (row + 1 < free)
-                            slot += row + 1;
-                    }
-                    for (const auto& value : column_values) {
-                        math.cancel();
-                        if (value[1].sign() != 0 || value[2].sign() != 0)
-                            partition_fail(FailureCode::InvalidInput);
-                    }
-                    if (column + 1 < free)
-                        next += column + 2;
+                    first += count;
                 }
                 math.cancel();
                 return CasePgFlatReducedMass{identity_, std::move(mass), partition_index(free),
