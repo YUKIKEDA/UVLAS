@@ -1,6 +1,7 @@
 #include "../io/reference_declarations_fixture.hpp"
 #include "../structure/pg_partition_test_support.hpp"
 #include "coupling/case_pg_flat_line_search.hpp"
+#include "coupling/case_pg_flat_newton_policy.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
 #include "structure/exact_polynomial_detail.hpp"
 #include "structure/pg_flat_orientation.hpp"
@@ -10,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <tuple>
 
 namespace {
@@ -614,4 +616,162 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     REQUIRE_FALSE(small);
     if (!small)
         CHECK(small.error().code == core::FailureCode::ResourceExceeded);
+}
+
+TEST_CASE("Flat Newton Case retains positive physical scales in original free chart order",
+          "[FD-10][N4-05][R-05][negative]") {
+    namespace ls = numerics::linear;
+    using coupling::detail::prepare_case_pg_flat_newton_policy;
+    auto input = placement_case();
+    input.field("units").set("mass", fixture::string("t"));
+    auto& numerics_input = input.field("numerics");
+    auto& scales_input = numerics_input.field("scales").elements;
+    scales_input[0].set("targets", fixture::json(R"([{"kind":"shell","id":"1"}])"));
+    scales_input[0].set("values", fixture::json("[0.1,0.25,0.5]"));
+    scales_input[1].set("values", fixture::json("[0.000125,0.002,0.003]"));
+    auto& constraint = scales_input[2].field("constraint");
+    constraint.field("position").set("values", fixture::json("[0.125,0.25,0.75]"));
+    constraint.set("reaction_force", fixture::json("[0.004,0.005,0.006]"));
+    constraint.set("reaction_moment", fixture::json("[0.007,0.008,0.009]"));
+    constraint.set("multiplier_work_scale", fixture::json("0.125"));
+    auto& linear = numerics_input.field("linear");
+    linear.set("backend", fixture::string("sparse_llt"));
+    linear.set("maximum_refinements", fixture::json("2"));
+    linear.field("backend_memory").set("maximum_bytes", fixture::json("1234567"));
+    linear.set("accuracy",
+               fixture::json(R"({"absolute":0.1,"relative":0,"backward":0.125,"norm":"l2"})"));
+    auto& controls = numerics_input.field("newton");
+    controls.set("maximum_iterations", fixture::json("31"));
+    controls.set("maximum_line_searches", fixture::json("13"));
+    controls.set("absolute", fixture::json("1e-12"));
+    controls.set("relative", fixture::json("2e-12"));
+    controls.set("correction", fixture::json("3e-12"));
+    controls.set("minimum_step", fixture::json("0.26"));
+
+    core::ResourcePlan memory{fixture::budget};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    const auto source = si(input, memory);
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    auto policy = fixture::take(prepare_case_pg_flat_newton_policy(source, chart, work, memory));
+    const auto chart_id = fixture::take(chart.chart().identity());
+    const ls::Context context{{core::ModelFingerprint{}, core::ModelGeneration{1},
+                               core::GeometryGeneration{2}, core::ChartGeneration{3},
+                               core::SparsityGeneration{4}, core::NumericalGeneration{5},
+                               core::ScaleGeneration{6}, core::PrecisionGeneration{7},
+                               core::Precision::Binary64, core::WakePolicyGeneration{8},
+                               core::TimeIntervalGeneration{9}, core::BackendGeneration{10}},
+                              core::TrialId{1},
+                              core::ScopeId{11},
+                              core::ScopeId{12},
+                              0};
+    const auto scales = fixture::take(policy.scales(chart_id, context));
+    CHECK(scales.context == context);
+    CHECK(std::ranges::equal(policy.original_layout(), chart.chart().original().layout()));
+    CHECK(std::ranges::equal(policy.free_columns(), chart.chart().free_columns()));
+    REQUIRE(policy.free_columns().size() > 1);
+    CHECK(std::cmp_less(policy.free_columns().size(),
+                        fixture::take(chart.chart().original().info()).columns));
+
+    const auto order = policy.free_columns().size() * 3;
+    REQUIRE(scales.unknown.size() == order);
+    REQUIRE(scales.residual.size() == order);
+    REQUIRE(scales.unknown_units.size() == order);
+    REQUIRE(scales.residual_units.size() == order);
+    // 0.1 rounds up to binary64. The stored lower word is the adjacent value below it.
+    const std::array expected_position{std::nextafter(0.1, 0.0), 0.25, 0.5};
+    const std::array expected_force{0.125, 2.0, 3.0}; // tonne·m/s² to N.
+    for (std::size_t i = 0; i < order; ++i) {
+        CAPTURE(i);
+        CHECK(scales.unknown[i] == expected_position[i % 3]);
+        CHECK(scales.residual[i] == expected_force[i % 3]);
+        CHECK(scales.unknown_units[i] == ls::UnitDimensions{1, 0, 0, 0, 0, 0, 0});
+        CHECK(scales.residual_units[i] == ls::UnitDimensions{1, 1, -2, 0, 0, 0, 0});
+    }
+    REQUIRE(policy.shell_scales().size() == 1);
+    const auto& declared = policy.shell_scales().front();
+    CHECK(declared.position_declaration == 0);
+    CHECK(declared.force_declaration == 1);
+    CHECK(exact(declared.position[0]) == Q{1, 10});
+    CHECK(exact(declared.force[0]) == Q{1, 8});
+    const auto& support = policy.constraint_scales();
+    REQUIRE(support);
+    CHECK(exact(support->position[2]) == Q{3, 4});
+    CHECK(exact(support->reaction_force[1]) == 5);
+    CHECK(exact(support->reaction_moment[2]) == 9);
+    CHECK(exact(support->multiplier_work) == 125);
+    const auto& nonlinear = policy.newton();
+    CHECK(nonlinear.maximum_iterations == 30);
+    CHECK(nonlinear.maximum_line_searches == 12);
+    CHECK(exact(nonlinear.absolute) == Q{1, 1'000'000'000'000LL});
+    CHECK(exact(nonlinear.relative) == Q{1, 500'000'000'000LL});
+    CHECK(exact(nonlinear.correction) == Q{3, 1'000'000'000'000LL});
+    CHECK(exact(nonlinear.minimum_step) == Q{13, 50});
+    CHECK(exact(nonlinear.force_balance_cap) == Q{1, 10'000'000'000LL});
+    CHECK(exact(nonlinear.constraint_position_cap) == Q{1, 100'000'000'000LL});
+
+    const auto accuracy = policy.linear_accuracy(core::ObservationId{19}, core::ObservationId{23});
+    CHECK(accuracy.norm == ls::Norm::L2);
+    CHECK(accuracy.absolute_tolerance == expected_position[0]);
+    CHECK(accuracy.relative_tolerance == 0);
+    CHECK(accuracy.componentwise_backward_tolerance == 0.125);
+    CHECK(accuracy.residual_observation == core::ObservationId{19});
+    CHECK(accuracy.backward_observation == core::ObservationId{23});
+    const auto linear_limits = policy.linear_limits();
+    CHECK(std::cmp_equal(linear_limits.maximum_order, order));
+    CHECK(linear_limits.maximum_rhs_columns == 1);
+    CHECK(linear_limits.maximum_update_rank == 0);
+    CHECK(linear_limits.maximum_refinements == 2);
+    const auto budget = linear_limits.backend_memory.selection();
+    REQUIRE(std::holds_alternative<ls::EstimateAdmission>(budget));
+    CHECK(std::get<ls::EstimateAdmission>(budget).bytes == 1234567);
+
+    auto alien = chart_id;
+    alien.bytes.front() ^= std::byte{1};
+    const auto stale = policy.scales(alien, context);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    auto second_input = input;
+    second_input.field("numerics")
+        .field("scales")
+        .elements[0]
+        .set("values", fixture::json("[1,2,3]"));
+    const auto second_source = si(second_input, memory);
+    const auto wrong_case = prepare_case_pg_flat_newton_policy(second_source, chart, work, memory);
+    REQUIRE_FALSE(wrong_case);
+    CHECK(wrong_case.error().code == core::FailureCode::StaleGeneration);
+
+    auto unsupported = input;
+    unsupported.field("numerics").field("linear").set("backend", fixture::string("sparse_lu"));
+    const auto incompatible =
+        prepare_case_pg_flat_newton_policy(si(unsupported, memory), chart, work, memory);
+    REQUIRE_FALSE(incompatible);
+    CHECK(incompatible.error().code == core::FailureCode::Unsupported);
+    unsupported = input;
+    unsupported.field("numerics")
+        .field("precision")
+        .set("returned", fixture::string("binary64_projection"));
+    const auto projection =
+        prepare_case_pg_flat_newton_policy(si(unsupported, memory), chart, work, memory);
+    REQUIRE_FALSE(projection);
+    CHECK(projection.error().code == core::FailureCode::Unsupported);
+    core::ResourcePlan empty{0};
+    const auto unallocated = prepare_case_pg_flat_newton_policy(source, chart, work, empty);
+    REQUIRE_FALSE(unallocated);
+    CHECK(unallocated.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(empty.allocated_bytes() == 0);
+    std::stop_source stop;
+    stop.request_stop();
+    work.cancellation = stop.get_token();
+    const auto cancelled = prepare_case_pg_flat_newton_policy(source, chart, work, memory);
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+
+    auto zero = input;
+    zero.field("numerics").field("scales").elements[1].set("values", fixture::json("[1,0,3]"));
+    CHECK_THROWS(fixture::checked(zero));
+    const auto moved = std::move(policy);
+    CHECK(fixture::take(moved.scales(chart_id, context)).residual.back() == expected_force.back());
 }
