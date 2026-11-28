@@ -1166,6 +1166,34 @@ void verify_flat_case_trial(bool unloaded) {
         REQUIRE_FALSE(zero_residual);
         CHECK(zero_residual.error().code == core::FailureCode::InvalidInput);
 
+        std::vector<pg::PgCartesianExactPosition> another(extension.size());
+        for (std::size_t j = 0; j < another.size(); ++j)
+            another[j][1] = own(exact(extension[j][0]), work, memory);
+        const auto normalization_scale = own(Q{1, 30}, work, memory);
+        const std::array mode_pair{pg::PgSparseChartInput{id, extension},
+                                   pg::PgSparseChartInput{id, another}};
+        const auto gram_errors = [&] {
+            return fixture::take(accepted->mass_gram_errors(accepted->identity(), chart, mode_pair,
+                                                            normalization_scale, work, work, work,
+                                                            workspace, memory));
+        };
+        // The same affine field on perpendicular Cartesian axes is mass orthogonal.
+        const auto orthogonal = gram_errors();
+        CHECK(orthogonal.normalization.sign() == 0);
+        CHECK(orthogonal.orthogonality.sign() == 0);
+        for (std::size_t j = 0; j < another.size(); ++j)
+            another[j][0] = own(exact(extension[j][0]), work, memory);
+        // The analytical normalized Gram is now [[1,1],[1,2]]. The error
+        // infinity norm is the sum in the second row, not the largest entry.
+        const auto mixed = gram_errors();
+        CHECK(exact(mixed.normalization) == 1);
+        CHECK(exact(mixed.orthogonality) == 2);
+        const auto no_modes =
+            accepted->mass_gram_errors(accepted->identity(), chart, {}, normalization_scale, work,
+                                       work, work, workspace, memory);
+        REQUIRE_FALSE(no_modes);
+        CHECK(no_modes.error().code == core::FailureCode::InvalidInput);
+
         auto foreign_mass = accepted->identity();
         foreign_mass.context.cache.matrix = core::NumericalGeneration{999};
         const auto stale_mass = accepted->mass_action(foreign_mass, chart, {id, extension}, work,

@@ -47,6 +47,11 @@ struct CasePgFlatEigenResidualScales {
     const structure::ExactRational& eigenvalue_per_second_squared;
 };
 
+struct CasePgFlatMassGramErrors {
+    structure::ExactRational normalization;
+    structure::ExactRational orthogonality;
+};
+
 struct CasePgFlatObservationReference {
     structure::ExactRational value, uncertainty;
     structure::ExactRational fixed_tolerance; ///< Independent A5-01 allowance in SI.
@@ -114,6 +119,18 @@ public:
                          const structure::PgReferenceLimits& mass_limits,
                          const structure::PgReferenceLimits& residual_limits, core::Workspace&,
                          core::ResourcePlan&) const noexcept;
+
+    /// Compute the maximum diagonal error and infinity norm of Phi^T M Phi / m0 - I.
+    /// The batch must be nonempty and no larger than the free scalar coordinate count.
+    /// Each mode uses the supplied chart/action limits; Gram arithmetic shares one work limit.
+    [[nodiscard]] core::Result<CasePgFlatMassGramErrors>
+    mass_gram_errors(const CasePgFlatEquilibriumIdentity&, const CasePgChart&,
+                     std::span<const structure::PgSparseChartInput> modes_metres,
+                     const structure::ExactRational& mass_scale_kg_metres_squared,
+                     const structure::PgReferenceLimits& chart_limits,
+                     const structure::PgReferenceLimits& mass_limits,
+                     const structure::PgReferenceLimits& gram_limits, core::Workspace&,
+                     core::ResourcePlan&) const noexcept;
 
     /// The reference adapter resolves the descriptor and independent SI tolerance against the
     /// same prepared Case. A disengaged component was not selected.

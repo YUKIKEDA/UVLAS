@@ -248,6 +248,79 @@ core::Result<pg::ExactRational> CasePgFlatEquilibriumAccepted::eigen_residual_up
         });
 }
 
+core::Result<CasePgFlatMassGramErrors> CasePgFlatEquilibriumAccepted::mass_gram_errors(
+    const CasePgFlatEquilibriumIdentity& expected, const CasePgChart& owner,
+    std::span<const pg::PgSparseChartInput> modes, const pg::ExactRational& mass_scale,
+    const pg::PgReferenceLimits& chart_limits, const pg::PgReferenceLimits& mass_limits,
+    const pg::PgReferenceLimits& gram_limits, core::Workspace& workspace,
+    core::ResourcePlan& plan) const noexcept {
+    constexpr auto eigen_operation = core::Operation::ExtractEigen;
+    return core::guard_entry(
+        eigen_operation, FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<CasePgFlatMassGramErrors> {
+            try {
+                pg::detail::ReferenceArithmetic math{gram_limits, plan};
+                math.cancel();
+                const auto order = reduced_.center().rows();
+                if (modes.empty() || std::cmp_greater(modes.size(), order) ||
+                    mass_scale.sign() <= 0)
+                    partition_fail(FailureCode::InvalidInput);
+                const auto free = static_cast<std::uint64_t>(order) / 3;
+                for (const auto mode : modes) {
+                    math.visit(1);
+                    if (mode.identity != identity_.chart)
+                        partition_fail(FailureCode::StaleGeneration);
+                    if (mode.values.size() != free)
+                        partition_fail(FailureCode::InvalidInput);
+                }
+                // All row sums and one borrowed left mode plus its matching right mass action.
+                math.admit(partition_add(
+                    pg::detail::reference_live_rationals,
+                    partition_add(modes.size(),
+                                  partition_mul(2, static_cast<std::uint64_t>(order)))));
+                auto row_sums = partition_take(plan.allocate<pg::ExactRational>(
+                    partition_index(modes.size()), eigen_operation));
+                const auto one = math.constant("1");
+                CasePgFlatMassGramErrors errors;
+                for (std::size_t col = 0; col < modes.size(); ++col) {
+                    math.visit(1);
+                    const auto mass = partition_take(mass_action(
+                        expected, owner, modes[col], chart_limits, mass_limits, workspace, plan));
+                    const auto action = mass.reduced_kg_metres.values();
+                    // M is symmetric. Accumulate the same off-diagonal error in both rows.
+                    for (std::size_t row = 0; row <= col; ++row) {
+                        pg::ExactRational product;
+                        for (std::size_t j = 0; j < free; ++j) {
+                            math.visit(1);
+                            for (std::size_t axis = 0; axis < 3; ++axis)
+                                product = math.add(
+                                    product, math.mul(modes[row].values[j][axis], action[j][axis]));
+                        }
+                        auto scaled = math.div(product, mass_scale);
+                        if (row == col)
+                            scaled = math.sub(scaled, one);
+                        const auto error = math.abs(scaled);
+                        row_sums.values()[row] = math.add(row_sums.values()[row], error);
+                        if (row != col)
+                            row_sums.values()[col] = math.add(row_sums.values()[col], error);
+                        else if (math.compare(error, errors.normalization) > 0)
+                            errors.normalization = math.copy(error);
+                    }
+                }
+                for (const auto& row : row_sums.values()) {
+                    math.visit(1);
+                    if (math.compare(row, errors.orthogonality) > 0)
+                        errors.orthogonality = math.copy(row);
+                }
+                math.cancel();
+                return errors;
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, eigen_operation, error.failure.details});
+            }
+        });
+}
+
 core::Result<std::array<std::optional<CasePgFlatObservationComparison>, 6>>
 CasePgFlatEquilibriumAccepted::compare_observation(
     const CasePgFlatEquilibriumIdentity& expected, core::ObservationId id,
