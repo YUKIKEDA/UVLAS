@@ -586,7 +586,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
           exact(exact_candidate.energy_joules.upper));
     CHECK(exact(bounded_candidate.energy_joules.upper) -
               exact(bounded_candidate.energy_joules.lower) <
-          Q{1, Z{1} << 100});
+          Q{1, Z{1} << 200});
     CHECK_FALSE(bounded_candidate.force_projection_fractional_bits);
     REQUIRE(bounded_candidate.original_force.size() == exact_candidate.original_force.size());
     auto force_limits = candidate_limits;

@@ -434,7 +434,9 @@ PgMaterialEnclosure strain_energy(const Quadratics& green, const PgFlatVolumeGra
             throw;
     }
 
-    const auto bits = projection_bits(math.limits);
+    // The absolute parent-energy enclosure also bounds the Armijo comparison.
+    // Preserve small certified decreases near equilibrium as in the force projection.
+    const auto bits = projection_bits(math.limits, 256);
     math.leaf_limits = math.limits.algebra;
     // The strain stays exact for the original-force contraction below.
     const auto base_live = partition_add(
