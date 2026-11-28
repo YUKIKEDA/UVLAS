@@ -20,9 +20,15 @@ struct CasePgLateralTractionLimits {
     std::uint64_t maximum_points;
 };
 
+enum class CasePgLateralTractionSumMode : std::uint8_t {
+    OutwardGrid,
+    ExactFlatWhenRational ///< Fall back to the outward grid for other contributions.
+};
+
 struct CasePgLateralTractionAccuracy {
     std::uint32_t sum_fraction_bits;
     const structure::ExactRational& maximum_force_width_newtons;
+    CasePgLateralTractionSumMode sum_mode = CasePgLateralTractionSumMode::OutwardGrid;
 };
 
 struct CasePgLateralTractionDiagnostic {

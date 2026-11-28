@@ -304,6 +304,52 @@ Bound scaled_shape(const pg::PgReferenceScalar& shape, const Bound& root_g, cons
             math.add(rational, math.mul(radical, negative ? root_g.lower : root_g.upper))};
 }
 
+bool flat_constant_thickness(const pg::PgPreparedPatch& patch, ReferenceArithmetic& math) {
+    const auto* basis = partition_take(patch.conditioning().reference_basis());
+    const auto source = partition_take(basis->source());
+    if (!partition_take(source.graph.view()).height.terms().empty())
+        return false;
+    const auto thickness = partition_take(source.partition.thickness()).values;
+    return !thickness.empty() && std::ranges::all_of(thickness, [&](const auto& value) {
+        math.visit(1);
+        return value == thickness.front();
+    });
+}
+
+std::optional<R> exact_positive_root(const R& square, ReferenceArithmetic& math) {
+    if (square.sign() <= 0)
+        partition_fail(FailureCode::GeometryInvalid);
+    const auto width = std::max(square.numerator_bits(), square.denominator_bits());
+    // Allow headroom for the integer Newton starting value and the square of
+    // its rounded root. If the optional exact path is too wide, use the
+    // existing bounded projection route.
+    constexpr auto capacity = std::numeric_limits<RankWide>::digits;
+    if (partition_add(width, 2) > static_cast<std::uint64_t>(capacity) ||
+        partition_add(width, 2) > math.leaf_limits.maximum_work_bits)
+        return {};
+    const auto limb_bits = std::numeric_limits<RankWord>::digits;
+    math.charge(2 + square.numerator_bits() / limb_bits + square.denominator_bits() / limb_bits);
+    const auto fraction = rank_fraction<RankWide>(square);
+    const auto numerator = conditioning_root(math, fraction.numerator);
+    if (rank_product(math, numerator, numerator) != fraction.numerator)
+        return {};
+    const auto denominator = conditioning_root(math, fraction.denominator);
+    if (rank_product(math, denominator, denominator) != fraction.denominator)
+        return {};
+    math.charge();
+    return rank_exact(RankFraction<RankWide>{numerator, denominator}, math.leaf_limits, math.plan);
+}
+
+void append_exact_force(Bound& sum, const R& coefficient, const R& pascals,
+                        ReferenceArithmetic& math) {
+    if (coefficient.sign() == 0 || pascals.sign() == 0)
+        return;
+    const auto force = math.mul(coefficient, pascals);
+    const bool point = sum.lower == sum.upper;
+    sum.lower = math.add(sum.lower, force);
+    sum.upper = point ? math.copy(sum.lower) : math.add(sum.upper, force);
+}
+
 void append_force(Bound& sum, const Bound& shape, const Bound& area, const R& pascals,
                   std::uint32_t grid, ReferenceArithmetic& math) {
     if (pascals.sign() == 0)
@@ -485,6 +531,10 @@ CasePgLateralTraction::evaluate(const CaseStaticPgPointPatch& bound, double time
             partition_add(reference_live_rationals, partition_mul(info.basis.rank, 8));
         math.admit(partition_add(assembly, batch));
         auto force = allocate<pg::PgShellCartesianEnclosure>(math, info.basis.rank);
+        const bool flat =
+            accuracy.sum_mode == CasePgLateralTractionSumMode::ExactFlatWhenRational &&
+            points_.size() != 0 && flat_constant_thickness(bound.patch(), math);
+        const R one = flat ? math.constant("1") : R{};
         std::size_t cursor = 0;
         for (const auto& load : loads_.values()) {
             for (core::Index i = 0; i < load.point_count; ++i) {
@@ -504,9 +554,27 @@ CasePgLateralTraction::evaluate(const CaseStaticPgPointPatch& bound, double time
                 if (lateral == nullptr || reference.layer != point.layer ||
                     sample.column_count != info.basis.rank)
                     partition_fail(FailureCode::StaleGeneration);
+                const auto columns = sample.columns.values();
+                if (flat && reference.g == one) {
+                    const auto& area_squared = lateral->area.squared_norm;
+                    const auto square = math.add(area_squared.rational, area_squared.radical);
+                    if (const auto area = exact_positive_root(square, math)) {
+                        const auto area_weight = math.mul(*area, point.weight);
+                        for (std::size_t column = 0; column < columns.size(); ++column) {
+                            math.visit(1);
+                            const auto& shape = columns[column].value;
+                            // sqrt(g) is exactly one on the proved flat reference.
+                            const auto value = math.add(shape.rational, shape.radical);
+                            const auto coefficient = math.mul(value, area_weight);
+                            for (std::size_t axis = 0; axis < 3; ++axis)
+                                append_exact_force(force.values()[column][axis], coefficient,
+                                                   load.pascals[axis], math);
+                        }
+                        continue;
+                    }
+                }
                 const auto area = positive_root(lateral->area.squared_norm, reference.g,
                                                 FailureCode::GeometryInvalid, math);
-                const auto columns = sample.columns.values();
                 const auto root_g = std::ranges::any_of(columns,
                                                         [&](const auto& entry) {
                                                             math.visit(1);

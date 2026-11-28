@@ -347,7 +347,9 @@ void check_action(const CasePgLateralTractionForce& force, const pg::PgPreparedP
             CAPTURE(axis);
             Interval original;
             original.add(rows[i][axis], 1);
-            original.check(polynomial.unit_pascals[i] * traction[axis]);
+            const Q expected = polynomial.unit_pascals[i] * traction[axis];
+            CHECK(original.lower == expected);
+            CHECK(original.upper == expected);
             sum[axis].add(rows[i][axis], translation);
             const auto j = (axis + 1) % 3, k = (axis + 2) % 3;
             moment[axis].add(rows[i][k], radius[j]);
@@ -398,8 +400,11 @@ TEST_CASE("Case edge tractions integrate the original PG columns over all side l
     REQUIRE(prepared);
     CHECK_FALSE(diagnostic.load);
     check_provenance(prepared->points(), edge, bound.patch(), a);
-    const auto width = a.own(tolerance);
-    const CasePgLateralTractionAccuracy accuracy{160, width};
+    // Rational areas include non-dyadic thickness and split fractions. A zero
+    // width request proves every native finite rule row survives without gridding.
+    const auto width = a.own(0);
+    const CasePgLateralTractionAccuracy accuracy{
+        160, width, CasePgLateralTractionSumMode::ExactFlatWhenRational};
     const auto force = prepared->evaluate(bound, 4.25, accuracy, limits, a.memory, &diagnostic);
     INFO("action status " << (force ? 0 : static_cast<unsigned>(force.error().code)) << ", load "
                           << diagnostic.load.value_or(0) << ", face "
@@ -446,8 +451,10 @@ TEST_CASE("Fixed chart gives Case primary and independent lateral rules the same
     work.maximum_scalar_operations = 1'000'000'000;
     work.maximum_partition_visits = 300'000'000;
     const CasePgLateralTractionLimits caps{work, 1, 3, 1, 48, 1140};
-    const auto width = a.own(tolerance);
-    const CasePgLateralTractionAccuracy accuracy{160, width};
+    const auto width = a.own(0);
+    const CasePgLateralTractionAccuracy accuracy{
+        160, width, CasePgLateralTractionSumMode::ExactFlatWhenRational};
+    const auto exact_oracle = integrate_polynomials(bound.patch(), a);
     const auto result = [&](const CasePgFlatQuadratureView& selected_rule, std::size_t points) {
         const auto traction = fixture::take(
             CasePgLateralTraction::prepare(si, bound, selected_rule.lateral(), caps, a.memory));
@@ -455,6 +462,16 @@ TEST_CASE("Fixed chart gives Case primary and independent lateral rules the same
         const auto force = fixture::take(traction.evaluate(bound, 0., accuracy, caps, a.memory));
         CHECK(force.patch == fixture::take(bound.patch().info()).identity);
         REQUIRE(force.newtons.size() == bound.patch().translation().size());
+        REQUIRE(force.newtons.size() == exact_oracle.unit_pascals.size());
+        for (std::size_t row = 0; row < force.newtons.size(); ++row) {
+            CAPTURE(row);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const Q expected =
+                    axis == 1 ? axial_traction * exact_oracle.unit_pascals[row] : Q{};
+                CHECK(exact(force.newtons.values()[row][axis].lower) == expected);
+                CHECK(exact(force.newtons.values()[row][axis].upper) == expected);
+            }
+        }
         for (std::size_t axis = 0; axis < 3; ++axis) {
             Interval observed;
             for (std::size_t i = 0; i < force.newtons.size(); ++i)
@@ -634,7 +651,9 @@ TEST_CASE("Case edge tractions enclose a curved reference finite rule with an ir
     const auto prepared =
         fixture::take(CasePgLateralTraction::prepare(si, bound, {nodes, nodes}, limits, a.memory));
     REQUIRE(prepared.points().size() == 6);
-    const auto force = fixture::take(prepared.evaluate(bound, 0, {160, width}, limits, a.memory));
+    const auto force = fixture::take(prepared.evaluate(
+        bound, 0, {160, width, CasePgLateralTractionSumMode::ExactFlatWhenRational}, limits,
+        a.memory));
 
     // For X = 2(s,t,t²/2) + Hζ n/2 before the rigid frame,
     // n = (0,-t,1)/sqrt(g) with g = 1+t², and n_t = -(0,1,t)/g^(3/2).
