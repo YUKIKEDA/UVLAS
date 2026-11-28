@@ -268,6 +268,17 @@ Q geometric(const Q& a, const Layer& layer) {
                      layer);
 }
 
+Q pairing(std::span<const pg::PgCartesianExactPosition> covector,
+          std::span<const pg::PgCartesianExactPosition> probe) {
+    REQUIRE(covector.size() == probe.size());
+    Q work;
+    for (std::size_t i = 0; i < covector.size(); ++i)
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            if (covector[i][axis].sign() != 0 && probe[i][axis].sign() != 0)
+                work += exact(covector[i][axis]) * exact(probe[i][axis]);
+    return work;
+}
+
 template <class Fn>
 Q derivative(const Fn& polynomial, const Q& argument) {
     // Five values give the exact derivative of any quartic polynomial.
@@ -309,8 +320,12 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
     const auto chart = prepare_placement_chart(source, work, workspace, memory);
     const auto bound = fixture::take(chart.static_point_patch(numerics::PatchId{1}, 1));
     const auto quadrature = fixture::take(CasePgFlatQuadrature::prepare(source, work, memory));
+    const auto before_elastic = memory.allocated_bytes();
     const auto elastic =
         fixture::take(CasePgFlatElastic::prepare(source, bound, quadrature, work, memory));
+    CHECK(elastic.work().allocated_owned_payload_bytes ==
+          memory.allocated_bytes() - before_elastic);
+    CHECK(elastic.work().scalar_operations > 0);
     auto incompatible = document;
     incompatible.field("model").field("materials").elements[0].set("young", fixture::json("101"));
     const auto foreign_source = si(incompatible, memory);
@@ -340,8 +355,12 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
     const auto q = fixture::take(fixed.lift({id, state}, work, workspace, memory));
     const auto h = fixture::take(fixed.tangent({id, displacement}, work, workspace, memory));
     const auto v = fixture::take(fixed.tangent({id, affine}, work, workspace, memory));
+    const auto before_placement = memory.allocated_bytes();
     const auto f_owner = fixture::take(pg::detail::PgFlatPlacement::prepare(
         patch, pg::PgShellPatchState{identity, q.values()}, work, memory));
+    CHECK(f_owner.work().allocated_owned_payload_bytes ==
+          memory.allocated_bytes() - before_placement);
+    CHECK(f_owner.work().scalar_operations > 0);
     const auto h_owner = fixture::take(pg::detail::PgFlatPlacement::prepare_direction(
         patch, pg::PgShellPatchDirection{identity, h.values()}, work, memory));
     const auto v_owner = fixture::take(pg::detail::PgFlatPlacement::prepare_direction(
@@ -358,6 +377,18 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
         const auto vv = fixture::take(v_owner.gradient(patch, i, work, memory));
         const auto observed = fixture::take(elastic.volume_work(f, vv, &hv, work, memory));
         REQUIRE(observed.tangent);
+        const auto batch = fixture::take(elastic.volume_actions(bound, f, &hv, work, memory));
+        REQUIRE(batch.original_tangent_action);
+        CHECK(batch.patch == identity);
+        CHECK(batch.volume == i);
+        CHECK(batch.layer == f.layer);
+        CHECK(batch.original_force.size() == q0.size());
+        CHECK(batch.original_tangent_action->size() == q0.size());
+        CHECK(batch.energy_joules == observed.energy_joules);
+        CHECK(pairing(batch.original_force.values(), v.values()) ==
+              exact(observed.original_force_work_joules));
+        CHECK(pairing(batch.original_tangent_action->values(), v.values()) ==
+              exact(observed.tangent->material_joules) + exact(observed.tangent->geometric_joules));
         const auto layer = static_cast<std::size_t>(volumes[static_cast<std::size_t>(i)].layer);
         REQUIRE(layer < layers.size());
         measured_energy[layer] += exact(observed.energy_joules);
@@ -366,6 +397,53 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
         measured_geom[layer] += exact(observed.tangent->geometric_joules);
         measure += exact(f.jacobian_cubic_metres) / 2;
         if (i == 0) {
+            const auto other_chart =
+                prepare_placement_chart(foreign_source, work, workspace, memory);
+            const auto other_bound =
+                fixture::take(other_chart.static_point_patch(numerics::PatchId{1}, 1));
+            CHECK(fixture::take(other_bound.patch().info()).identity == identity);
+            const auto wrong_case_volume =
+                elastic.volume_actions(other_bound, f, &hv, work, memory);
+            REQUIRE_FALSE(wrong_case_volume);
+            CHECK(wrong_case_volume.error().code == core::FailureCode::StaleGeneration);
+
+            auto wrong_measure = fixture::take(f_owner.gradient(patch, i, work, memory));
+            wrong_measure.jacobian_cubic_metres = own(Q{1}, work, memory);
+            const auto unowned_measure =
+                elastic.volume_actions(bound, wrong_measure, nullptr, work, memory);
+            REQUIRE_FALSE(unowned_measure);
+            CHECK(unowned_measure.error().code == core::FailureCode::StaleGeneration);
+
+            // Probe individual original Cartesian rows, including the upper tail of T.
+            std::vector<pg::PgCartesianExactPosition> unit(q0.size());
+            for (const auto row : std::array<std::size_t, 3>{0, q0.size() / 2, q0.size() - 1}) {
+                for (unsigned axis = 0; axis < 3; ++axis) {
+                    CAPTURE(row, axis);
+                    unit[row][axis] = own(Q{1}, work, memory);
+                    const auto probe = fixture::take(pg::detail::PgFlatPlacement::prepare_direction(
+                        patch, pg::PgShellPatchDirection{identity, unit}, work, memory));
+                    const auto qualified = fixture::take(probe.gradient(patch, i, work, memory));
+                    const auto single =
+                        fixture::take(elastic.volume_work(f, qualified, &hv, work, memory));
+                    REQUIRE(single.tangent);
+                    CHECK(batch.original_force.values()[row][axis] ==
+                          single.original_force_work_joules);
+                    CHECK(exact(batch.original_tangent_action->values()[row][axis]) ==
+                          exact(single.tangent->material_joules) +
+                              exact(single.tangent->geometric_joules));
+                    unit[row][axis] = {};
+                }
+            }
+            const auto reference = fixture::take(pg::detail::PgFlatPlacement::prepare(
+                patch, pg::PgShellPatchState{identity, q0}, work, memory));
+            const auto zero_strain = fixture::take(reference.gradient(patch, i, work, memory));
+            const auto zero_force =
+                fixture::take(elastic.volume_actions(bound, zero_strain, nullptr, work, memory));
+            CHECK(zero_force.energy_joules.sign() == 0);
+            CHECK_FALSE(zero_force.original_tangent_action);
+            for (const auto& row : zero_force.original_force.values())
+                for (const auto& coefficient : row)
+                    CHECK(coefficient.sign() == 0);
             const auto reverse = fixture::take(elastic.volume_work(f, hv, &vv, work, memory));
             REQUIRE(reverse.tangent);
             CHECK(exact(observed.tangent->material_joules) ==

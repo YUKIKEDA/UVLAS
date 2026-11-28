@@ -20,19 +20,34 @@ public:
                 const structure::detail::PgFlatVolumeGradient* tangent_direction,
                 const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
 
+    /// Return all original conditioned rows for this volume and optional homogeneous action.
+    [[nodiscard]] core::Result<structure::detail::PgFlatOriginalElasticVolumeAction>
+    volume_actions(const CaseStaticPgPointPatch&, const structure::detail::PgFlatVolumeGradient&,
+                   const structure::detail::PgFlatVolumeGradient* tangent_direction,
+                   const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
+    [[nodiscard]] structure::PgReferenceCallInfo work() const noexcept {
+        return work_;
+    }
+
 private:
     using Moments = structure::detail::PgFlatMoments;
-    CasePgFlatElastic(structure::PgPreparedPatchIdentity patch, CasePgShellMaterials&& materials,
-                      Moments&& primary, Moments&& independent, Moments&& continuous) noexcept
-        : patch_(patch),
+    CasePgFlatElastic(io::SchemaIdentity source, structure::PgPreparedPatchIdentity patch,
+                      CasePgShellMaterials&& materials, Moments&& primary, Moments&& independent,
+                      Moments&& continuous, structure::PgReferenceCallInfo work) noexcept
+        : source_(source),
+          patch_(patch),
           materials_(std::move(materials)),
           primary_(std::move(primary)),
           independent_(std::move(independent)),
-          continuous_(std::move(continuous)) {}
+          continuous_(std::move(continuous)),
+          work_(work) {}
 
+    io::SchemaIdentity source_;
     structure::PgPreparedPatchIdentity patch_;
     CasePgShellMaterials materials_;
     Moments primary_, independent_, continuous_;
+    structure::PgReferenceCallInfo work_;
 };
 
 } // namespace uvlas::coupling::detail

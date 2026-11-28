@@ -24,6 +24,21 @@ struct PgFlatVolumeGradient {
     PgReferenceCallInfo work;
 };
 
+/// Duals for all canonical gradient monomials in the same tensor order as terms.
+using PgFlatGradientDual = std::array<ExactRational, 9>;
+
+struct PgFlatOriginalForce {
+    core::PlannedBuffer<PgCartesianExactPosition> newtons;
+    PgReferenceCallInfo work;
+};
+
+/// Pull a canonical gradient functional back through the same cell/layer map,
+/// raw basis and conditioning as the forward gradient, in original Cartesian order.
+[[nodiscard]] core::Result<PgFlatOriginalForce>
+scatter_pg_flat_gradient(const PgPreparedPatch&, const PgFlatVolumeGradient&,
+                         std::span<const PgFlatGradientDual>, const PgReferenceLimits&,
+                         core::ResourcePlan&) noexcept;
+
 /// Own the exact displacement coefficients in the selected, unconditioned flat basis.
 /// Reference shape scales are already incorporated into each cell's (u,v,ζ) polynomial.
 /// All later volume queries use the same trial and retained coefficients.
@@ -46,17 +61,22 @@ public:
                                                               const PgReferenceLimits&,
                                                               core::ResourcePlan&) const noexcept;
 
+    [[nodiscard]] PgReferenceCallInfo work() const noexcept {
+        return work_;
+    }
+
 private:
     using Cartesian = PgCartesianExactPosition;
     PgFlatPlacement(PgPreparedPatchIdentity patch, PgFlatGradientKind kind, core::Index cell_axis,
                     std::array<Cartesian, 3>&& inverse, ExactRational&& chart_jacobian,
-                    core::PlannedBuffer<Cartesian>&& cells) noexcept
+                    core::PlannedBuffer<Cartesian>&& cells, PgReferenceCallInfo work) noexcept
         : patch_(patch),
           kind_(kind),
           cell_axis_(cell_axis),
           inverse_(std::move(inverse)),
           chart_jacobian_(std::move(chart_jacobian)),
-          cells_(std::move(cells)) {}
+          cells_(std::move(cells)),
+          work_(work) {}
 
     [[nodiscard]] static core::Result<PgFlatPlacement>
     prepare_impl(const PgPreparedPatch&, PgPreparedPatchIdentity, std::span<const Cartesian>,
@@ -68,6 +88,7 @@ private:
     std::array<Cartesian, 3> inverse_; ///< World gradients of the cell coordinates and ζ.
     ExactRational chart_jacobian_;     ///< dX / d(s,t,ζ).
     core::PlannedBuffer<Cartesian> cells_;
+    PgReferenceCallInfo work_;
 };
 
 } // namespace uvlas::structure::detail

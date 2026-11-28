@@ -165,43 +165,48 @@ core::Result<CasePgFlatElastic> CasePgFlatElastic::prepare(const io::SiCase& sou
                 account(math, independent.work());
                 require_equal(primary, continuous, math);
                 require_equal(independent, continuous, math);
-                return CasePgFlatElastic{partition_take(bound.patch().info()).identity,
-                                         std::move(materials), std::move(primary),
-                                         std::move(independent), std::move(continuous)};
+                return CasePgFlatElastic{bound.source(),
+                                         partition_take(bound.patch().info()).identity,
+                                         std::move(materials),
+                                         std::move(primary),
+                                         std::move(independent),
+                                         std::move(continuous),
+                                         math.info()};
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }
         });
 }
 
-core::Result<pg::detail::PgFlatElasticWork>
-CasePgFlatElastic::volume_work(const pg::detail::PgFlatVolumeGradient& placement,
-                               const pg::detail::PgFlatVolumeGradient& probe,
-                               const pg::detail::PgFlatVolumeGradient* tangent_direction,
-                               const pg::PgReferenceLimits& limits,
-                               core::ResourcePlan& memory) const noexcept {
+namespace {
+using Moments = pg::detail::PgFlatMoments;
+using Gradient = pg::detail::PgFlatVolumeGradient;
+
+template <class Result, class Call>
+core::Result<Result> with_volume(pg::PgPreparedPatchIdentity patch,
+                                 const CasePgShellMaterials& materials, const Moments& independent,
+                                 const Moments& continuous, const Gradient& placement,
+                                 const pg::PgReferenceLimits& limits, core::ResourcePlan& memory,
+                                 const Call& evaluate) noexcept {
     return core::guard_entry(
-        evaluation, FailureCode::InvalidInput, {},
-        [&]() -> core::Result<pg::detail::PgFlatElasticWork> {
+        evaluation, FailureCode::InvalidInput, {}, [&]() -> core::Result<Result> {
             try {
                 ReferenceArithmetic math{limits, memory};
                 math.cancel();
-                if (placement.patch != patch_)
+                if (placement.patch != patch)
                     partition_fail(FailureCode::StaleGeneration);
-                const auto layers = materials_.layers();
+                const auto layers = materials.layers();
                 for (std::size_t i = 0; i < layers.size(); ++i) {
                     math.visit(1);
                     if (layers[i].id != placement.layer)
                         continue;
-                    const auto material = partition_take(materials_.law_for(partition_index(i)));
+                    const auto material = partition_take(materials.law_for(partition_index(i)));
                     const auto held = pg::detail::partition_add(
-                        pg::detail::partition_mul(materials_.law_count(), 74),
+                        pg::detail::partition_mul(materials.law_count(), 74),
                         pg::detail::partition_add(
-                            independent_.plane().size() + independent_.depth().size(),
-                            continuous_.plane().size() + continuous_.depth().size()));
-                    auto result = partition_take(pg::detail::integrate_pg_flat_elastic_work(
-                        primary_, material.get(), placement, probe, tangent_direction,
-                        remaining(math, held), memory));
+                            independent.plane().size() + independent.depth().size(),
+                            continuous.plane().size() + continuous.depth().size()));
+                    auto result = partition_take(evaluate(material.get(), remaining(math, held)));
                     account(math, result.work);
                     result.work = math.info();
                     return result;
@@ -210,6 +215,35 @@ CasePgFlatElastic::volume_work(const pg::detail::PgFlatVolumeGradient& placement
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }
+        });
+}
+} // namespace
+
+core::Result<pg::detail::PgFlatElasticWork> CasePgFlatElastic::volume_work(
+    const Gradient& placement, const Gradient& probe, const Gradient* tangent_direction,
+    const pg::PgReferenceLimits& limits, core::ResourcePlan& memory) const noexcept {
+    return with_volume<pg::detail::PgFlatElasticWork>(
+        patch_, materials_, independent_, continuous_, placement, limits, memory,
+        [&](const pg::PgShellElasticLaw& material, const pg::PgReferenceLimits& left) {
+            return pg::detail::integrate_pg_flat_elastic_work(primary_, material, placement, probe,
+                                                              tangent_direction, left, memory);
+        });
+}
+
+core::Result<pg::detail::PgFlatOriginalElasticVolumeAction>
+CasePgFlatElastic::volume_actions(const CaseStaticPgPointPatch& bound, const Gradient& placement,
+                                  const Gradient* tangent_direction,
+                                  const pg::PgReferenceLimits& limits,
+                                  core::ResourcePlan& memory) const noexcept {
+    if (limits.cancellation.stop_requested())
+        return std::unexpected(core::Failure{FailureCode::Cancelled, evaluation});
+    if (!io::detail::same_identity(source_, bound.source()))
+        return std::unexpected(core::Failure{FailureCode::StaleGeneration, evaluation});
+    return with_volume<pg::detail::PgFlatOriginalElasticVolumeAction>(
+        patch_, materials_, independent_, continuous_, placement, limits, memory,
+        [&](const pg::PgShellElasticLaw& material, const pg::PgReferenceLimits& left) {
+            return pg::detail::integrate_pg_flat_original_elastic_action(
+                bound.patch(), primary_, material, placement, tangent_direction, left, memory);
         });
 }
 } // namespace uvlas::coupling::detail

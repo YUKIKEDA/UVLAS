@@ -57,6 +57,25 @@ struct PgFlatElasticWork {
     PgReferenceCallInfo work;
 };
 
+struct PgFlatOriginalElasticVolumeAction {
+    PgPreparedPatchIdentity patch;
+    core::Index volume;
+    core::LayerId layer;
+    ExactRational energy_joules;
+    core::PlannedBuffer<PgCartesianExactPosition> original_force;
+    std::optional<core::PlannedBuffer<PgCartesianExactPosition>> original_tangent_action;
+    PgReferenceCallInfo work;
+};
+
+/// Integrate P and optionally DP[H] once, then apply the exact transpose of the
+/// canonical basis/conditioning map to every original Cartesian row.
+[[nodiscard]] core::Result<PgFlatOriginalElasticVolumeAction>
+integrate_pg_flat_original_elastic_action(const PgPreparedPatch&, const PgFlatMoments&,
+                                          const PgShellElasticLaw&,
+                                          const PgFlatVolumeGradient& placement,
+                                          const PgFlatVolumeGradient* tangent_direction,
+                                          const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
 /// Exact isotropic StVK with zero initial Green strain. The three gradients
 /// must use the same original patch, volume and material side. Both direction
 /// gradients are homogeneous. Passing an original-coordinate unit probe yields
