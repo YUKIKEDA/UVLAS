@@ -167,6 +167,8 @@ struct PgFlatOriginalElasticVolumeAction {
 /// Integrate P and optionally DP[H] once, then apply the exact transpose of the
 /// canonical basis/conditioning map to every original Cartesian row. A proved
 /// bit-width failure in the force uses an outward bound on that same action.
+/// Without a tangent request, this also covers overflow in strain or stress
+/// assembly.
 [[nodiscard]] core::Result<PgFlatOriginalElasticVolumeAction>
 integrate_pg_flat_original_elastic_action(const PgPreparedPatch&, const PgFlatMoments&,
                                           const PgShellElasticLaw&,

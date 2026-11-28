@@ -1386,6 +1386,49 @@ void verify_flat_case_trial(bool unloaded) {
                   -exact(force.newtons.values()[i][axis].lower));
         }
 
+    {
+        // Affine extension with a denominator too wide to form exact Green
+        // strain at the reduced value cap. The determinant and original
+        // coordinate transpose still use the exact placement and basis.
+        const Q stretch = Q{5, 4} + Q{1, (Z{1} << 1000) + 1};
+        auto limited = work;
+        limited.algebra.maximum_value_bits = 1536;
+        std::vector<pg::PgCartesianExactPosition> stretched(reference.size());
+        for (std::size_t i = 0; i < reference.size(); ++i)
+            for (unsigned axis = 0; axis < 3; ++axis)
+                stretched[i][axis] =
+                    own(exact(reference[i][axis]) * (axis == 0 ? stretch : Q{1}), work, memory);
+        const auto& patch = bound.patch();
+        const auto patch_id = fixture::take(patch.info()).identity;
+        const auto placed = fixture::take(
+            pg::detail::PgFlatPlacement::prepare(patch, {patch_id, stretched}, work, memory));
+        const auto gradient = fixture::take(placed.gradient(patch, 0, work, memory));
+        const auto enclosed =
+            fixture::take(elastic.volume_actions(bound, gradient, nullptr, limited, memory));
+        REQUIRE(enclosed.force_projection_fractional_bits == 256);
+        const Q green = (stretch * stretch - 1) / 2;
+        const Q volume = exact(gradient.jacobian_cubic_metres) / 2;
+        // StVK with E=200 and nu=0 gives E*green^2/2 and Pxx=E*stretch*green.
+        const Q energy_reference = volume * 100 * green * green;
+        const auto check_containment = [](const Q& lower, const Q& upper, const Q& oracle) {
+            CHECK(lower <= oracle);
+            CHECK(oracle <= upper);
+            CHECK(lower < upper);
+            CHECK((upper - lower) < Q{1, Z{1} << 220});
+        };
+        check_containment(exact(enclosed.energy_joules.lower), exact(enclosed.energy_joules.upper),
+                          energy_reference);
+        REQUIRE(enclosed.original_force.size() == reference.size());
+        Q work_lower{}, work_upper{};
+        for (std::size_t i = 0; i < reference.size(); ++i) {
+            const auto& row = enclosed.original_force.values()[i][0];
+            const Q probe = exact(reference[i][0]);
+            work_lower += probe * exact(probe < 0 ? row.upper : row.lower);
+            work_upper += probe * exact(probe < 0 ? row.lower : row.upper);
+        }
+        check_containment(work_lower, work_upper, volume * 200 * stretch * green);
+    }
+
     // δx=x meets the fixed leading edge. At F=I, its 1 m virtual extension
     // yields E times the exact reference volume in second variation.
     std::vector<pg::PgCartesianExactPosition> direction(reference.size());

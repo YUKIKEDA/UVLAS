@@ -762,6 +762,49 @@ NativeEnclosures original_force(const PgPreparedPatch& patch, const PgFlatVolume
     return force;
 }
 
+PgFlatOriginalElasticVolumeAction
+projected_original_action(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
+                          const IsotropicLaw& material, const PgFlatMoments& moments, const R& two,
+                          std::uint64_t live, ReferenceArithmetic& math) {
+    const auto bits = projection_bits(math.limits, 256);
+    math.leaf_limits = math.limits.algebra;
+    const auto gradient_slots = partition_mul(dim * dim, partition_add(f.terms.size(), 2));
+    const auto projected_live =
+        partition_add(live, partition_add(gradient_slots, 4 * polynomials + 3));
+    math.admit(partition_add(projected_live, dim * dim * native_slots));
+    math.charge();
+    const auto spacing = rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
+    const auto gradient = project_energy_gradient(f, bits, spacing, math);
+    const auto green = bounded_gradient_strain(gradient, gradient, true, two, math);
+    auto energy = energy_enclosure(pair_estimate(green, green, material, moments, two, math),
+                                   f.jacobian_cubic_metres, two, bits, math);
+
+    const auto stress = second_piola(green.value, material, math);
+    std::array<ProjectionLane, mandel_components> stress_lanes{};
+    const auto lambda = magnitude(material.lambda, math);
+    for (unsigned c = 0; c < mandel_components; ++c) {
+        // S = 2 mu E + lambda tr(E) I. Retain both the projected polynomial
+        // norm and a bound on the error against the original gradient.
+        auto& lane = stress_lanes[c];
+        lane.error = math.mul(material.twice_mu, green.lanes[c].error);
+        if (c < dim)
+            lane.error = math.add(lane.error, math.mul(lambda, green.lanes[trace_slot].error));
+        for (const auto k : stress.keys.values().first(stress.count)) {
+            math.visit(1);
+            lane.norm = math.add(lane.norm, magnitude(stress.values.values()[k][c], math));
+        }
+    }
+    auto first_piola = allocate<Tensor>(math, cubic_slots);
+    add_first_piola(gradient.value, stress, first_piola.values(), math);
+    const auto radius = piola_radius(gradient.lanes, stress_lanes, math);
+    const auto center = scatter(patch, f, first_piola.values(), moments, projected_live, math);
+    auto force =
+        enclose_force(patch, f, moments, radius, center.values(), bits, projected_live, math);
+    math.cancel();
+    return {f.patch,          f.volume,     f.layer,     std::move(energy),
+            std::move(force), std::nullopt, math.info(), bits};
+}
+
 constexpr unsigned gradient_lanes = dim * dim;
 constexpr unsigned packed_key(unsigned first, unsigned second) noexcept {
     const auto lo = std::min(first, second);
@@ -1593,16 +1636,27 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                 math.admit(partition_add(active_live, dim * dim * native_slots));
                 const auto material = isotropic(law, math);
                 const auto two = math.constant("2");
-                const auto green = strain(f, f, true, two, math);
-                auto energy = strain_energy(green, f, material, moments, f.jacobian_cubic_metres,
-                                            two, input_live, math);
+                std::optional<Quadratics> green;
+                std::optional<Stress> s;
+                try {
+                    green.emplace(strain(f, f, true, two, math));
+                    s.emplace(second_piola(*green, material, math));
+                } catch (const PartitionAbort& exact) {
+                    if (h != nullptr || !exact_width_exceeded(exact.failure))
+                        throw;
+                    green.reset();
+                    return projected_original_action(patch, f, material, moments, two, active_live,
+                                                     math);
+                }
+                auto energy = strain_energy(
+                    *green, f, material, moments, f.jacobian_cubic_metres, two,
+                    partition_add(input_live, mandel_components * strain_slots), math);
                 math.leaf_limits = limits.algebra;
                 math.admit(partition_add(active_live, dim * dim * native_slots));
-                const auto s = second_piola(green, material, math);
                 auto first_piola = allocate<Tensor>(math, cubic_slots);
                 std::optional<std::uint32_t> force_grid;
-                auto force = original_force(patch, f, s, first_piola.values(), moments, active_live,
-                                            force_grid, math);
+                auto force = original_force(patch, f, *s, first_piola.values(), moments,
+                                            active_live, force_grid, math);
                 std::optional<core::PlannedBuffer<PgCartesianExactPosition>> tangent;
                 if (h != nullptr) {
                     const auto tangent_live =
@@ -1615,7 +1669,7 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                     }
                     const auto variation = strain(f, *h, false, two, math);
                     const auto ds = second_piola(variation, material, math);
-                    add_first_piola(*h, s, first_piola.values(), math);
+                    add_first_piola(*h, *s, first_piola.values(), math);
                     add_first_piola(f, ds, first_piola.values(), math);
                     tangent.emplace(
                         scatter(patch, f, first_piola.values(), moments, tangent_live, math));
