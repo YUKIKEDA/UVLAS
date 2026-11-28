@@ -27,17 +27,12 @@ struct PgFlatVolumeGradient {
 /// Duals for all canonical gradient monomials in the same tensor order as terms.
 using PgFlatGradientDual = std::array<ExactRational, 9>;
 
-struct PgFlatOriginalForce {
-    core::PlannedBuffer<PgCartesianExactPosition> newtons;
-    PgReferenceCallInfo work;
-};
-
-/// Pull a canonical gradient functional back through the same cell/layer map,
-/// raw basis and conditioning as the forward gradient, in original Cartesian order.
-[[nodiscard]] core::Result<PgFlatOriginalForce>
+/// Pull a canonical gradient functional back to the original Cartesian rows.
+/// Report spent work on both outcomes so a bounded retry can debit the same call ledger.
+[[nodiscard]] core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
 scatter_pg_flat_gradient(const PgPreparedPatch&, const PgFlatVolumeGradient&,
                          std::span<const PgFlatGradientDual>, const PgReferenceLimits&,
-                         core::ResourcePlan&) noexcept;
+                         core::ResourcePlan&, PgReferenceCallInfo& spent) noexcept;
 
 struct PgFlatScalarGradientTerm {
     unsigned u{}, v{}, depth{};

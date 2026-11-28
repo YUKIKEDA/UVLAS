@@ -502,11 +502,12 @@ auto scatter(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
              std::span<const Tensor> coefficients, const PgFlatMoments& moments, std::uint64_t live,
              ReferenceArithmetic& math) {
     const auto dual = stress_moments(coefficients, moments, f.jacobian_cubic_metres, math);
-    auto result = partition_take(
-        scatter_pg_flat_gradient(patch, f, dual.values(), for_scatter(math, live), math.plan));
-    math.charge(result.work.scalar_operations);
-    math.visit(result.work.partition_visits);
-    return std::move(result.newtons);
+    PgReferenceCallInfo spent;
+    auto result = scatter_pg_flat_gradient(patch, f, dual.values(), for_scatter(math, live),
+                                           math.plan, spent);
+    math.charge(spent.scalar_operations);
+    math.visit(spent.partition_visits);
+    return partition_take(std::move(result));
 }
 
 Tensor piola_radius(std::span<const ProjectionLane, dim * dim> f,

@@ -737,15 +737,15 @@ PgFlatPlacement::mass_volume(const PgPreparedPatch& patch, core::Index volume, c
         });
 }
 
-core::Result<PgFlatOriginalForce> scatter_pg_flat_gradient(const PgPreparedPatch& patch,
-                                                           const PgFlatVolumeGradient& gradient,
-                                                           std::span<const PgFlatGradientDual> dual,
-                                                           const PgReferenceLimits& limits,
-                                                           core::ResourcePlan& memory) noexcept {
-    return core::guard_entry(
-        operation, core::FailureCode::InvalidInput, {}, [&]() -> core::Result<PgFlatOriginalForce> {
+core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
+scatter_pg_flat_gradient(const PgPreparedPatch& patch, const PgFlatVolumeGradient& gradient,
+                         std::span<const PgFlatGradientDual> dual, const PgReferenceLimits& limits,
+                         core::ResourcePlan& memory, PgReferenceCallInfo& spent) noexcept {
+    ReferenceArithmetic math{limits, memory};
+    auto outcome = core::guard_entry(
+        operation, core::FailureCode::InvalidInput, {},
+        [&]() -> core::Result<core::PlannedBuffer<PgCartesianExactPosition>> {
             try {
-                ReferenceArithmetic math{limits, memory};
                 math.cancel();
                 if (dual.size() != gradient_slots || gradient.kind != PgFlatGradientKind::Placement)
                     partition_fail(core::FailureCode::InvalidInput);
@@ -792,11 +792,13 @@ core::Result<PgFlatOriginalForce> scatter_pg_flat_gradient(const PgPreparedPatch
                 raw_rows(rank, domain.cell, shapes.values(), raw.values(), math);
                 auto result = allocate<Cartesian>(math, count);
                 condition_force(patch.conditioning(), raw.values(), result.values(), math);
-                return PgFlatOriginalForce{std::move(result), math.info()};
+                return result;
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }
         });
+    spent = math.info();
+    return outcome;
 }
 
 PgFlatOriginalBasisVolume::PgFlatOriginalBasisVolume(

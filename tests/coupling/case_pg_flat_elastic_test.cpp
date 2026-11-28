@@ -527,6 +527,17 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     const auto candidate_owner = fixture::take(
         pg::detail::PgFlatPlacement::prepare(patch, {identity, candidate_position}, work, memory));
     const auto gradients = fixture::take(candidate_owner.gradient(patch, 0, work, memory));
+    std::vector<pg::detail::PgFlatGradientDual> unit_dual(gradients.terms.size());
+    unit_dual.front()[0] = own(Q{1}, work, memory);
+    auto scatter_budget = work;
+    scatter_budget.maximum_scalar_operations = 1;
+    pg::PgReferenceCallInfo spent;
+    const auto refused_scatter = pg::detail::scatter_pg_flat_gradient(
+        patch, gradients, unit_dual, scatter_budget, memory, spent);
+    REQUIRE_FALSE(refused_scatter);
+    CHECK(refused_scatter.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(spent.scalar_operations == 1);
+    CHECK(spent.partition_visits > 0);
     const auto exact_candidate =
         fixture::take(elastic.volume_actions(bound, gradients, nullptr, work, memory));
     auto candidate_limits = narrow;
