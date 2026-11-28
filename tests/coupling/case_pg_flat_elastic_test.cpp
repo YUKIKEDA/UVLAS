@@ -1,0 +1,403 @@
+#include "../io/reference_declarations_fixture.hpp"
+#include "../structure/pg_partition_test_support.hpp"
+#include "coupling/case_pg_flat_elastic.hpp"
+#include "structure/exact_polynomial_detail.hpp"
+#include "structure/pg_flat_placement.hpp"
+
+#include <boost/multiprecision/cpp_int.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <map>
+
+namespace {
+using namespace uvlas;
+namespace fixture = test::declaration_fixture;
+namespace pg = structure;
+using coupling::detail::CasePgChart;
+using coupling::detail::CasePgChartLimits;
+using coupling::detail::CasePgFlatElastic;
+using coupling::detail::CasePgFlatQuadrature;
+using coupling::detail::CasePgReferenceLimits;
+using coupling::detail::CasePgRuleBinding;
+using Q = boost::multiprecision::cpp_rational;
+using Z = boost::multiprecision::cpp_int;
+
+pg::PgReferenceLimits limits() {
+    auto exact = partition_test::exact_limits();
+    exact.maximum_value_bits = 16'384;
+    exact.maximum_work_bits = 65'536;
+    return {exact, 200'000, 256, {}};
+}
+
+fixture::JsonToken case_with_rules() {
+    auto input = fixture::root("structural_static");
+    input.field("numerics").field("quadrature").set("structure", fixture::json(R"({
+            "kind":"active",
+            "surface_degree":36,
+            "thickness_points":9,
+            "independent_surface_degree":37,
+            "independent_thickness_points":10,
+            "absolute":1e-12,
+            "relative":1e-12,
+            "maximum_subdivisions":10
+        })"));
+    return input;
+}
+
+io::SiCase si(const fixture::JsonToken& input, core::ResourcePlan& memory) {
+    const auto checked = fixture::checked(input);
+    std::array<std::uint64_t, static_cast<std::size_t>(io::SiQuota::Count)> quotas{};
+    quotas.fill(fixture::budget);
+    const io::SiLimits caps{quotas, limits().algebra};
+    const auto catalog = fixture::take(io::make_si_catalog(checked, caps, memory, nullptr));
+    std::vector<io::SiRequirementRow> requirements;
+    for (std::uint64_t i = 0; i < fixture::take(catalog.size()); ++i) {
+        const auto entry = fixture::take(catalog.entry(i));
+        requirements.push_back({entry.key,
+                                {io::SiDecimalInput{"1"}, entry.recipe.dimensions},
+                                io::SiDecimalInput{"1e-25"},
+                                io::SiDecimalInput{"1e-25"}});
+    }
+    const auto request =
+        fixture::take(io::make_si_request(catalog, requirements, caps, memory, nullptr));
+    return fixture::take(io::convert_case_to_si(checked, catalog, request, caps, memory, nullptr));
+}
+
+Q exact(const pg::ExactRational& value) {
+    const auto& backend = pg::detail::ExactFactory::value(value).backend();
+    return {Z{backend.num()}, Z{backend.denom()}};
+}
+
+Q power(const Q& x, unsigned order) {
+    Q product = 1;
+    for (unsigned i = 0; i < order; ++i)
+        product *= x;
+    return product;
+}
+
+pg::ExactRational own(const Q& value, const pg::PgReferenceLimits& work,
+                      core::ResourcePlan& memory) {
+    return fixture::take(pg::ExactRational::from_integer_pair(
+        numerator(value).str(), denominator(value).str(), work.algebra, memory));
+}
+
+CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
+                                    core::Workspace& workspace, core::ResourcePlan& memory) {
+    constexpr auto profile = std::uint64_t{48} << 30U;
+    constexpr std::uint64_t steps = 10'000'000'000'000;
+    const CasePgReferenceLimits geometry{{work.algebra, 4, {}},
+                                         {work.algebra, 2000, 20'000'000, 100'000, {}},
+                                         partition_test::limits(),
+                                         work,
+                                         100'000,
+                                         {}};
+    auto factor = work;
+    factor.algebra.maximum_value_bits = 65'536;
+    factor.algebra.maximum_work_bits = 262'144;
+    const CasePgChartLimits limits{
+        geometry,
+        {profile, steps, 128, {}},
+        {768, 704},
+        {factor, steps},
+        {768, 192},
+        {profile, steps, {}},
+        factor,
+        {work.algebra, 10'000, coupling::detail::case_motion_frame_interval_scratch_bytes},
+        {factor, 120'000},
+        {factor, 1, 1, 500, 120'000},
+        {factor, 512, 960, 140'000},
+        100'000};
+    const auto sixth = own(Q{1, 6}, work, memory), third = own(Q{1, 3}, work, memory);
+    std::array<pg::ExactRational, 6> positions;
+    for (std::size_t i = 0; i < positions.size(); ++i)
+        positions[i] = own(Q{2 * i + 1, 12}, work, memory);
+    const std::array<pg::PgLineQuadratureNode, 6> plane{{{positions[0], sixth},
+                                                         {positions[1], sixth},
+                                                         {positions[2], sixth},
+                                                         {positions[3], sixth},
+                                                         {positions[4], sixth},
+                                                         {positions[5], sixth}}};
+    const auto quarter = own(Q{1, 4}, work, memory), half = own(Q{1, 2}, work, memory),
+               upper = own(Q{3, 4}, work, memory);
+    const std::array depth{pg::PgLineQuadratureNode{quarter, third},
+                           pg::PgLineQuadratureNode{half, third},
+                           pg::PgLineQuadratureNode{upper, third}};
+    const std::array rule{CasePgRuleBinding{1, pg::PgVolumeProductRule{plane, plane, depth}}};
+    return fixture::take(
+        coupling::detail::prepare_case_pg_chart(input, rule, limits, workspace, memory));
+}
+
+fixture::JsonToken coupon() {
+    auto input = case_with_rules();
+    auto& model = input.field("model");
+    auto& geometry = model.field("geometry").elements.front();
+    geometry.set("reference_length", fixture::json("2"));
+    geometry.field("thickness").set("values", fixture::json("[0.00254,0.00254,0.00254,0.00254]"));
+    auto& materials = model.field("materials").elements;
+    materials[0].set("young", fixture::json("100"));
+    materials[0].set("poisson", fixture::json("0.25"));
+    auto second = materials[0];
+    second.set("id", fixture::string("8"));
+    second.set("young", fixture::json("160"));
+    second.set("poisson", fixture::json("-0.125"));
+    materials.push_back(std::move(second));
+    auto& layers = model.field("shells").elements.front().field("layers").elements;
+    auto upper = layers.front();
+    layers.front().set("interval", fixture::json(R"([
+        {"numerator":"-1","denominator":"1"},{"numerator":"-1","denominator":"3"}
+    ])"));
+    upper.set("id", fixture::string("3"));
+    upper.set("material", fixture::string("8"));
+    upper.set("interval", fixture::json(R"([
+        {"numerator":"-1","denominator":"3"},{"numerator":"1","denominator":"1"}
+    ])"));
+    layers.push_back(std::move(upper));
+    return input;
+}
+
+const Q height{127, 50'000};
+const Q length{2};
+const Q amplitude{1, 32768};
+
+/// Reconstruct L s ζ² from nodal c hats and the actual selected rank, then invert T.
+std::vector<Q> thickness_mode(const pg::PgPreparedPatch& patch, const pg::PgReferenceLimits& work,
+                              core::ResourcePlan& memory) {
+    const auto& conditioned = patch.conditioning();
+    const auto* basis = fixture::take(conditioned.reference_basis());
+    const auto* rank = fixture::take(basis->rank());
+    const auto sources = fixture::take(rank->provenance());
+    const auto subdivisions = fixture::take(rank->witness()).n;
+    std::vector<Q> target(patch.reference_coordinates().size());
+    for (std::size_t i = 0; i < target.size(); ++i) {
+        for (std::size_t j = 0; j < sources.size(); ++j) {
+            if (sources[j].kind != pg::PgCoefficientKind::BasicC)
+                continue;
+            const auto raw =
+                fixture::take(rank->original({static_cast<core::Index>(i)},
+                                             {static_cast<core::Index>(j)}, work.algebra, memory));
+            target[i] += Q{sources[j].first, subdivisions} * exact(raw);
+        }
+    }
+    const Q depth_scale = height / (2 * length);
+    const Q factor = 2 * length / (depth_scale * depth_scale);
+    for (auto& item : target)
+        item *= factor;
+    const auto entry = [&](std::size_t i, std::size_t j) {
+        return exact(fixture::take(conditioned.transform_coefficient(
+            {static_cast<core::Index>(i)}, {static_cast<core::Index>(j)}, work.algebra, memory)));
+    };
+    for (std::size_t n = target.size(); n > 0; --n) {
+        const auto i = n - 1;
+        for (std::size_t j = i + 1; j < target.size(); ++j)
+            if (target[j] != 0)
+                target[i] -= entry(i, j) * target[j];
+        target[i] /= entry(i, i);
+    }
+    return target;
+}
+
+using Power = std::pair<unsigned, unsigned>;
+using Poly = std::map<Power, Q>; // s and ζ powers in global chart coordinates.
+
+Poly add(Poly a, const Poly& b) {
+    for (const auto& [power, weight] : b)
+        a[power] += weight;
+    return a;
+}
+Poly scale(Poly a, const Q& factor) {
+    for (auto& [power, value] : a)
+        value *= factor;
+    return a;
+}
+Poly multiply(const Poly& a, const Poly& b) {
+    Poly c;
+    for (const auto& [p, x] : a)
+        for (const auto& [q, y] : b)
+            c[{p.first + q.first, p.second + q.second}] += x * y;
+    return c;
+}
+
+struct Layer {
+    Q young, poisson, lower, upper;
+};
+const std::array layers{Layer{Q{100}, Q{1, 4}, Q{-1}, Q{-1, 3}},
+                        Layer{Q{160}, Q{-1, 8}, Q{-1, 3}, Q{1}}};
+
+Q integrate(const Poly& p, const Layer& layer) {
+    Q result;
+    for (const auto& [ij, coefficient] : p) {
+        const auto [i, j] = ij;
+        result += coefficient * (power(layer.upper, j + 1) - power(layer.lower, j + 1)) /
+                  ((i + 1) * (j + 1));
+    }
+    return length * length * height * result / 2;
+}
+
+struct Green {
+    Poly xx, zz, xz;
+};
+
+// Separate closed form for x displacement Ls(b + a ζ²). Use a global
+// rectangle integral instead of the product triangle/layer pushforward.
+Green analytical_strain(const Q& a, const Q& b) {
+    const Poly u{{{0, 0}, b}, {{0, 2}, a}};
+    const Poly v{{{1, 1}, 4 * length * a / height}};
+    return {add(u, scale(multiply(u, u), Q{1, 2})), scale(multiply(v, v), Q{1, 2}),
+            scale(multiply(add(u, Poly{{{0, 0}, Q{1}}}), v), Q{1, 2})};
+}
+Q energy(const Q& a, const Q& b, const Layer& layer) {
+    const Q two_mu = layer.young / (1 + layer.poisson);
+    const Q lambda = two_mu * layer.poisson / (1 - 2 * layer.poisson);
+    const auto e = analytical_strain(a, b);
+    const auto trace = add(e.xx, e.zz);
+    const auto square =
+        add(add(multiply(e.xx, e.xx), multiply(e.zz, e.zz)), scale(multiply(e.xz, e.xz), Q{2}));
+    return integrate(add(scale(square, two_mu / 2), scale(multiply(trace, trace), lambda / 2)),
+                     layer);
+}
+
+Q geometric(const Q& a, const Layer& layer) {
+    const Q two_mu = layer.young / (1 + layer.poisson);
+    const Q lambda = two_mu * layer.poisson / (1 - 2 * layer.poisson);
+    const auto e = analytical_strain(a, Q{0});
+    const auto sxx = add(scale(e.xx, two_mu), scale(add(e.xx, e.zz), lambda));
+    const auto sxz = scale(e.xz, two_mu);
+    return integrate(add(multiply(sxx, Poly{{{0, 2}, Q{1}}}),
+                         multiply(sxz, Poly{{{1, 1}, 4 * length / height}})),
+                     layer);
+}
+
+template <class Fn>
+Q derivative(const Fn& polynomial, const Q& argument) {
+    // Five values give the exact derivative of any quartic polynomial.
+    const Q h{1, 2048};
+    return (polynomial(argument - 2 * h) - 8 * polynomial(argument - h) +
+            8 * polynomial(argument + h) - polynomial(argument + 2 * h)) /
+           (12 * h);
+}
+} // namespace
+
+TEST_CASE("Flat triangle and layer moments cover the complete degree envelope",
+          "[FD-10][ST-08][verification]") {
+    core::ResourcePlan memory{fixture::budget};
+    const auto moments = fixture::take(pg::detail::PgFlatMoments::prepare(limits(), memory));
+    std::array<Z, 39> factorial;
+    factorial[0] = 1;
+    for (std::size_t i = 1; i < factorial.size(); ++i)
+        factorial[i] = factorial[i - 1] * i;
+    std::size_t k = 0;
+    REQUIRE(moments.plane().size() == 703);
+    for (unsigned degree = 0; degree <= 36; ++degree)
+        for (unsigned u = 0; u <= degree; ++u)
+            CHECK(exact(moments.plane()[k++]) ==
+                  Q{factorial[u] * factorial[degree - u], factorial[degree + 2]});
+    REQUIRE(moments.depth().size() == 9);
+    for (std::size_t i = 0; i < moments.depth().size(); ++i)
+        CHECK(exact(moments.depth()[i]) == Q{1, i + 1});
+}
+
+TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of original elasticity",
+          "[FD-10][ST-08][SH-D02][N4-06][verification][negative]") {
+    core::ResourcePlan memory{fixture::budget};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    const auto document = coupon();
+    const auto source = si(document, memory);
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    const auto bound = fixture::take(chart.static_point_patch(numerics::PatchId{1}, 1));
+    const auto quadrature = fixture::take(CasePgFlatQuadrature::prepare(source, work, memory));
+    const auto elastic =
+        fixture::take(CasePgFlatElastic::prepare(source, bound, quadrature, work, memory));
+    auto incompatible = document;
+    incompatible.field("model").field("materials").elements[0].set("young", fixture::json("101"));
+    const auto foreign_source = si(incompatible, memory);
+    const auto foreign_quadrature =
+        fixture::take(CasePgFlatQuadrature::prepare(foreign_source, work, memory));
+    const auto wrong_source =
+        CasePgFlatElastic::prepare(source, bound, foreign_quadrature, work, memory);
+    REQUIRE_FALSE(wrong_source);
+    CHECK(wrong_source.error().code == core::FailureCode::StaleGeneration);
+    const auto& patch = bound.patch();
+    const auto identity = fixture::take(patch.info()).identity;
+    const auto q0 = patch.reference_coordinates();
+    const auto coefficients = thickness_mode(patch, work, memory);
+    const auto& fixed = chart.chart();
+    const auto id = fixture::take(fixed.identity());
+    const auto free = fixed.free_columns();
+    std::vector<pg::PgCartesianExactPosition> displacement(free.size()), affine(free.size()),
+        state(free.size());
+    for (std::size_t i = 0; i < free.size(); ++i) {
+        const auto row = static_cast<std::size_t>(free[i]);
+        displacement[i][0] = own(coefficients[row], work, memory);
+        affine[i][0] = own(exact(q0[row][0]), work, memory);
+        for (unsigned axis = 0; axis < 3; ++axis)
+            state[i][axis] =
+                own(exact(q0[row][axis]) + amplitude * exact(displacement[i][axis]), work, memory);
+    }
+    const auto q = fixture::take(fixed.lift({id, state}, work, workspace, memory));
+    const auto h = fixture::take(fixed.tangent({id, displacement}, work, workspace, memory));
+    const auto v = fixture::take(fixed.tangent({id, affine}, work, workspace, memory));
+    const auto f_owner = fixture::take(pg::detail::PgFlatPlacement::prepare(
+        patch, pg::PgShellPatchState{identity, q.values()}, work, memory));
+    const auto h_owner = fixture::take(pg::detail::PgFlatPlacement::prepare_direction(
+        patch, pg::PgShellPatchDirection{identity, h.values()}, work, memory));
+    const auto v_owner = fixture::take(pg::detail::PgFlatPlacement::prepare_direction(
+        patch, pg::PgShellPatchDirection{identity, v.values()}, work, memory));
+    const auto basis = fixture::take(patch.conditioning().reference_basis());
+    const auto partition = fixture::take(basis->source());
+    const auto volumes = fixture::take(partition.partition.volumes());
+    REQUIRE(volumes.size() == 16);
+    std::array<Q, 2> measured_energy{}, measured_force{}, measured_material{}, measured_geom{};
+    Q measure;
+    for (core::Index i = 0; std::cmp_less(i, volumes.size()); ++i) {
+        const auto f = fixture::take(f_owner.gradient(patch, i, work, memory));
+        const auto hv = fixture::take(h_owner.gradient(patch, i, work, memory));
+        const auto vv = fixture::take(v_owner.gradient(patch, i, work, memory));
+        const auto observed = fixture::take(elastic.volume_work(f, vv, &hv, work, memory));
+        REQUIRE(observed.tangent);
+        const auto layer = static_cast<std::size_t>(volumes[static_cast<std::size_t>(i)].layer);
+        REQUIRE(layer < layers.size());
+        measured_energy[layer] += exact(observed.energy_joules);
+        measured_force[layer] += exact(observed.original_force_work_joules);
+        measured_material[layer] += exact(observed.tangent->material_joules);
+        measured_geom[layer] += exact(observed.tangent->geometric_joules);
+        measure += exact(f.jacobian_cubic_metres) / 2;
+        if (i == 0) {
+            const auto reverse = fixture::take(elastic.volume_work(f, hv, &vv, work, memory));
+            REQUIRE(reverse.tangent);
+            CHECK(exact(observed.tangent->material_joules) ==
+                  exact(reverse.tangent->material_joules));
+            CHECK(exact(observed.tangent->geometric_joules) ==
+                  exact(reverse.tangent->geometric_joules));
+            const auto wrong_kind = elastic.volume_work(f, f, &hv, work, memory);
+            REQUIRE_FALSE(wrong_kind);
+            CHECK(wrong_kind.error().code == core::FailureCode::InvalidInput);
+            const auto foreign = fixture::take(v_owner.gradient(patch, 2, work, memory));
+            const auto wrong_volume = elastic.volume_work(f, foreign, &hv, work, memory);
+            REQUIRE_FALSE(wrong_volume);
+            CHECK(wrong_volume.error().code == core::FailureCode::StaleGeneration);
+            auto capped = work;
+            capped.maximum_scalar_operations = 0;
+            const auto no_budget = elastic.volume_work(f, vv, &hv, capped, memory);
+            REQUIRE_FALSE(no_budget);
+            CHECK(no_budget.error().code == core::FailureCode::ResourceExceeded);
+        }
+    }
+    CHECK(measure == length * length * height);
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        const auto& layer = layers[i];
+        const auto ub = [&](const Q& b) { return energy(amplitude, b, layer); };
+        const auto mixed = [&](const Q& a) {
+            return derivative([&](const Q& b) { return energy(a, b, layer); }, Q{0});
+        };
+        CAPTURE(i);
+        CHECK(measured_energy[i] == energy(amplitude, Q{0}, layer));
+        CHECK(measured_force[i] == derivative(ub, Q{0}));
+        CHECK(measured_geom[i] == geometric(amplitude, layer));
+        REQUIRE(measured_geom[i] != 0);
+        CHECK(measured_material[i] + measured_geom[i] == derivative(mixed, amplitude));
+    }
+}

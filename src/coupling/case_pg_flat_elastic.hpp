@@ -1,0 +1,38 @@
+#pragma once
+
+#include "case_pg_flat_quadrature.hpp"
+#include "case_pg_shell_material.hpp"
+#include "structure/pg_flat_elastic_action.hpp"
+
+namespace uvlas::coupling::detail {
+
+/// The zero-initial-strain, isotropic Case elasticity of the same owned patch
+/// and layers as the qualified FD-10 rule pair.
+class CasePgFlatElastic {
+public:
+    [[nodiscard]] static core::Result<CasePgFlatElastic>
+    prepare(const io::SiCase&, const CaseStaticPgPointPatch&, const CasePgFlatQuadrature&,
+            const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] core::Result<structure::detail::PgFlatElasticWork>
+    volume_work(const structure::detail::PgFlatVolumeGradient& placement,
+                const structure::detail::PgFlatVolumeGradient& probe,
+                const structure::detail::PgFlatVolumeGradient* tangent_direction,
+                const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
+private:
+    using Moments = structure::detail::PgFlatMoments;
+    CasePgFlatElastic(structure::PgPreparedPatchIdentity patch, CasePgShellMaterials&& materials,
+                      Moments&& primary, Moments&& independent, Moments&& continuous) noexcept
+        : patch_(patch),
+          materials_(std::move(materials)),
+          primary_(std::move(primary)),
+          independent_(std::move(independent)),
+          continuous_(std::move(continuous)) {}
+
+    structure::PgPreparedPatchIdentity patch_;
+    CasePgShellMaterials materials_;
+    Moments primary_, independent_, continuous_;
+};
+
+} // namespace uvlas::coupling::detail

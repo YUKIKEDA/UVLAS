@@ -111,12 +111,15 @@ std::array<Cartesian, 3> inverse_cell(const PgReferenceFrame& frame, const PgGra
 }
 
 void uncondition_displacement(const PgPreparedPatch& patch, std::span<const Cartesian> current,
-                              std::span<Cartesian> raw, ReferenceArithmetic& math) {
+                              std::span<Cartesian> raw, PgFlatGradientKind kind,
+                              ReferenceArithmetic& math) {
     const auto reference = patch.reference_coordinates();
     for (std::size_t j = 0; j < current.size(); ++j) {
         Cartesian delta;
         for (unsigned axis = 0; axis < dimension; ++axis)
-            delta[axis] = math.sub(current[j][axis], reference[j][axis]);
+            delta[axis] = kind == PgFlatGradientKind::Placement
+                              ? math.sub(current[j][axis], reference[j][axis])
+                              : math.copy(current[j][axis]);
         if (zero(delta))
             continue;
         for (std::size_t i = 0; i <= j; ++i) {
@@ -239,7 +242,7 @@ void merge_term(const Tensor& from, const R& factor, Tensor& into, ReferenceArit
 
 void canonicalize(std::span<const Tensor> local, const PlanarPowers& uc, const PlanarPowers& vc,
                   const LayerPolynomial& zeta, std::span<PgFlatGradientTerm> output,
-                  ReferenceArithmetic& math) {
+                  PgFlatGradientKind kind, ReferenceArithmetic& math) {
     for (unsigned depth = 0; depth <= depth_degree; ++depth) {
         visit_planar(gradient_degree, [&](unsigned u, unsigned v) {
             math.visit(1);
@@ -272,6 +275,8 @@ void canonicalize(std::span<const Tensor> local, const PlanarPowers& uc, const P
             });
         });
     }
+    if (kind == PgFlatGradientKind::Direction)
+        return;
     const auto one = math.constant("1");
     for (unsigned i = 0; i < dimension; ++i)
         output.front().tensor[4 * i] = math.add(output.front().tensor[4 * i], one);
@@ -283,16 +288,33 @@ core::Result<PgFlatPlacement> PgFlatPlacement::prepare(const PgPreparedPatch& pa
                                                        const PgShellPatchState& state,
                                                        const PgReferenceLimits& limits,
                                                        core::ResourcePlan& memory) noexcept {
+    return prepare_impl(patch, state.patch, state.coordinates_metres, PgFlatGradientKind::Placement,
+                        limits, memory);
+}
+
+core::Result<PgFlatPlacement> PgFlatPlacement::prepare_direction(
+    const PgPreparedPatch& patch, const PgShellPatchDirection& direction,
+    const PgReferenceLimits& limits, core::ResourcePlan& memory) noexcept {
+    return prepare_impl(patch, direction.patch, direction.coefficients_metres,
+                        PgFlatGradientKind::Direction, limits, memory);
+}
+
+core::Result<PgFlatPlacement> PgFlatPlacement::prepare_impl(const PgPreparedPatch& patch,
+                                                            PgPreparedPatchIdentity requested,
+                                                            std::span<const Cartesian> values,
+                                                            PgFlatGradientKind kind,
+                                                            const PgReferenceLimits& limits,
+                                                            core::ResourcePlan& memory) noexcept {
     return core::guard_entry(
         operation, core::FailureCode::InvalidInput, {}, [&]() -> core::Result<PgFlatPlacement> {
             try {
                 ReferenceArithmetic math{limits, memory};
                 math.cancel();
                 const auto info = partition_take(patch.info());
-                if (state.patch != info.identity)
+                if (requested != info.identity)
                     partition_fail(core::FailureCode::StaleGeneration);
                 const auto count = patch.reference_coordinates().size();
-                if (state.coordinates_metres.size() != count)
+                if (values.size() != count)
                     partition_fail(core::FailureCode::InvalidInput);
                 const auto& basis = *partition_take(patch.conditioning().reference_basis());
                 const auto& rank = *partition_take(basis.rank());
@@ -317,11 +339,15 @@ core::Result<PgFlatPlacement> PgFlatPlacement::prepare(const PgPreparedPatch& pa
                 auto inverse = inverse_cell(frame, graph, h, index_value(math, 4 * graph.n), math);
                 auto raw = allocate<Cartesian>(math, count);
                 auto placement = allocate<Cartesian>(math, slots);
-                uncondition_displacement(patch, state.coordinates_metres, raw.values(), math);
+                const auto half_thickness = math.div(h, two);
+                auto chart_jacobian = math.mul(
+                    math.mul(math.square(frame.length_metres), graph.width), half_thickness);
+                uncondition_displacement(patch, values, raw.values(), kind, math);
                 sum_basis(rank, raw.values(), axis, scales, placement.values(), math);
                 math.cancel();
-                return PgFlatPlacement{info.identity, axis, std::move(inverse),
-                                       std::move(placement)};
+                return PgFlatPlacement{
+                    info.identity,       kind, axis, std::move(inverse), std::move(chart_jacobian),
+                    std::move(placement)};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }
@@ -376,10 +402,20 @@ PgFlatPlacement::gradient(const PgPreparedPatch& patch, core::Index volume,
                 differentiate(cells.subspan(slot, placement_slots), inverse_, local.values(), math);
                 auto output = allocate<PgFlatGradientTerm>(math, gradient_slots);
                 canonicalize(local.values(), powers.values()[0], powers.values()[1], zeta,
-                             output.values(), math);
+                             output.values(), kind_, math);
                 math.cancel();
-                return PgFlatVolumeGradient{
-                    patch_, volume, entry.triangle, layer.id, std::move(output), math.info()};
+                auto measure = math.mul(math.mul(chart_jacobian_, triangle.twice_area),
+                                        math.sub(layer.upper, layer.lower));
+                if (measure.sign() <= 0)
+                    partition_fail(core::FailureCode::GeometryInvalid);
+                return PgFlatVolumeGradient{patch_,
+                                            volume,
+                                            entry.triangle,
+                                            layer.id,
+                                            kind_,
+                                            std::move(measure),
+                                            std::move(output),
+                                            math.info()};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }

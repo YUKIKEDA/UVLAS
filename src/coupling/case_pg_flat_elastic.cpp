@@ -1,0 +1,215 @@
+#include "case_pg_flat_elastic.hpp"
+
+#include "io/si_case_detail.hpp"
+#include "structure/pg_reference_domain.hpp"
+
+namespace uvlas::coupling::detail {
+namespace {
+namespace pg = structure;
+namespace s = io::schema;
+using core::FailureCode;
+using pg::detail::partition_fail;
+using pg::detail::partition_index;
+using pg::detail::partition_take;
+using pg::detail::ReferenceArithmetic;
+constexpr auto preparation = core::Operation::PrepareModel;
+constexpr auto evaluation = core::Operation::EvaluateStructure;
+
+pg::PgReferenceLimits remaining(const ReferenceArithmetic& math, std::uint64_t held = 0) {
+    auto limits = math.limits;
+    limits.maximum_scalar_operations -= math.scalar_operations;
+    limits.maximum_partition_visits -= math.partition_visits;
+    math.reserve_nested_rationals(limits.algebra, held);
+    return limits;
+}
+
+void account(ReferenceArithmetic& math, pg::PgReferenceCallInfo used) {
+    math.charge(used.scalar_operations);
+    math.visit(used.partition_visits);
+}
+
+template <class Field>
+void require_constant(const Field& field) {
+    if (!std::holds_alternative<s::ReferenceFieldConstant>(field.record()))
+        partition_fail(FailureCode::Unsupported);
+}
+
+void verify_layer(const io::SiCase& source, const CasePgShellMaterials& materials,
+                  core::Index index, const pg::PgPartitionOwnedLayer& owner,
+                  const pg::PgReferenceFrame& frame, std::uint64_t held,
+                  ReferenceArithmetic& math) {
+    const auto& qualified = materials.layers()[static_cast<std::size_t>(index)];
+    if (qualified.id != owner.id || qualified.lower != owner.lower ||
+        qualified.upper != owner.upper)
+        partition_fail(FailureCode::StaleGeneration);
+    const auto layer = partition_take(materials.source_layer(source, index));
+    require_constant(layer.initial_green);
+    const auto axis = layer.axis.record();
+    if (const auto* projected = std::get_if<s::AxisProjected>(&axis)) {
+        require_constant(projected->direction);
+        require_constant(projected->angle);
+    } else {
+        require_constant(std::get<s::AxisExplicit>(axis).columns);
+    }
+    const auto two = math.constant("2");
+    const std::array<pg::ExactRational, 3> x{
+        {{}, {}, math.div(math.add(owner.lower, owner.upper), two)}};
+    const pg::PgReferenceVector origin{};
+    const auto one = math.constant("1");
+    const CasePgMaterialCoordinates sample{x, origin, origin, one};
+    const auto initial = partition_take(
+        materials.sample_initial_green(source, index, sample, remaining(math, held), math.plan));
+    account(math, initial.work);
+    for (std::size_t i = 0; i < initial.mandel.size(); ++i) {
+        math.visit(1);
+        if (initial.mandel[i].rational.sign() != 0 || initial.mandel[i].radical.sign() != 0 ||
+            initial.declared_error[i].sign() != 0)
+            partition_fail(FailureCode::Unsupported);
+    }
+    const auto axes = partition_take(
+        materials.sample_axes(source, index, sample, remaining(math, held), math.plan));
+    account(math, axes.work);
+    if (const auto* projected = std::get_if<CasePgProjectedAxisValue>(&axes.value)) {
+        // In the qualified flat frame, every layer has the same world normal.
+        const auto tangent_component = [&](std::size_t column) {
+            pg::ExactRational result;
+            for (std::size_t i = 0; i < 3; ++i)
+                result = math.add(result, math.mul(projected->direction[i].rational,
+                                                   frame.rotation[3 * i + column]));
+            return result;
+        };
+        if (tangent_component(0).sign() == 0 && tangent_component(1).sign() == 0)
+            partition_fail(FailureCode::GeometryInvalid);
+    }
+}
+
+void require_equal(const pg::detail::PgFlatMoments& lhs, const pg::detail::PgFlatMoments& rhs,
+                   ReferenceArithmetic& math) {
+    const auto compare = [&](auto a, auto b) {
+        if (a.size() != b.size())
+            partition_fail(FailureCode::StaleGeneration);
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            math.visit(1);
+            if (a[i] != b[i])
+                partition_fail(FailureCode::PrecisionUnresolved);
+        }
+    };
+    compare(lhs.plane(), rhs.plane());
+    compare(lhs.depth(), rhs.depth());
+}
+
+} // namespace
+
+core::Result<CasePgFlatElastic> CasePgFlatElastic::prepare(const io::SiCase& source,
+                                                           const CaseStaticPgPointPatch& bound,
+                                                           const CasePgFlatQuadrature& quadrature,
+                                                           const pg::PgReferenceLimits& limits,
+                                                           core::ResourcePlan& memory) noexcept {
+    return core::guard_entry(
+        preparation, FailureCode::InvalidInput, {}, [&]() -> core::Result<CasePgFlatElastic> {
+            try {
+                ReferenceArithmetic math{limits, memory};
+                math.cancel();
+                const auto& typed = partition_take(source.source_case()).get();
+                if (!io::detail::same_identity(partition_take(typed.identity()), bound.source()) ||
+                    !io::detail::same_identity(quadrature.source(), bound.source()))
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto main_rule = partition_take(quadrature.primary());
+                const auto independent_rule = partition_take(quadrature.independent());
+                const auto& basis = *partition_take(bound.patch().conditioning().reference_basis());
+                const auto geometry = partition_take(basis.source());
+                const auto graph = partition_take(geometry.graph.view());
+                if (!graph.height.terms().empty())
+                    partition_fail(FailureCode::Unsupported);
+                const auto thickness = partition_take(geometry.partition.thickness()).values;
+                if (thickness.empty())
+                    partition_fail(FailureCode::GeometryInvalid);
+                for (const auto& x : thickness) {
+                    math.visit(1);
+                    if (x != thickness.front())
+                        partition_fail(FailureCode::Unsupported);
+                }
+                const auto frame = partition_take(basis.frame());
+                const auto layers = partition_take(geometry.partition.layers());
+                auto materials = partition_take(CasePgShellMaterials::prepare(
+                    source, bound.shell().value(), remaining(math), memory));
+                account(math, materials.call_info());
+                if (materials.layers().size() != layers.size())
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto held =
+                    pg::detail::partition_add(pg::detail::partition_mul(layers.size(), 2),
+                                              pg::detail::partition_mul(materials.law_count(), 74));
+                math.admit(pg::detail::partition_add(pg::detail::reference_live_rationals, held));
+                for (std::size_t i = 0; i < layers.size(); ++i) {
+                    math.visit(1);
+                    const auto ordinal = partition_index(i);
+                    verify_layer(source, materials, ordinal, layers[i], frame, held, math);
+                    const auto law = partition_take(materials.law_for(ordinal));
+                    account(math, partition_take(pg::detail::qualify_pg_flat_isotropic(
+                                      law.get(), remaining(math, held), memory)));
+                }
+                auto continuous = partition_take(
+                    pg::detail::PgFlatMoments::prepare(remaining(math, held), memory));
+                account(math, continuous.work());
+                const auto slots =
+                    pg::detail::partition_add(continuous.plane().size(), continuous.depth().size());
+                auto primary = partition_take(pg::detail::PgFlatMoments::from_product(
+                    main_rule.volume(), remaining(math, pg::detail::partition_add(held, slots)),
+                    memory));
+                account(math, primary.work());
+                auto independent = partition_take(pg::detail::PgFlatMoments::from_product(
+                    independent_rule.volume(),
+                    remaining(math,
+                              pg::detail::partition_add(held, pg::detail::partition_mul(2, slots))),
+                    memory));
+                account(math, independent.work());
+                require_equal(primary, continuous, math);
+                require_equal(independent, continuous, math);
+                return CasePgFlatElastic{partition_take(bound.patch().info()).identity,
+                                         std::move(materials), std::move(primary),
+                                         std::move(independent), std::move(continuous)};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
+}
+
+core::Result<pg::detail::PgFlatElasticWork>
+CasePgFlatElastic::volume_work(const pg::detail::PgFlatVolumeGradient& placement,
+                               const pg::detail::PgFlatVolumeGradient& probe,
+                               const pg::detail::PgFlatVolumeGradient* tangent_direction,
+                               const pg::PgReferenceLimits& limits,
+                               core::ResourcePlan& memory) const noexcept {
+    return core::guard_entry(
+        evaluation, FailureCode::InvalidInput, {},
+        [&]() -> core::Result<pg::detail::PgFlatElasticWork> {
+            try {
+                ReferenceArithmetic math{limits, memory};
+                math.cancel();
+                if (placement.patch != patch_)
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto layers = materials_.layers();
+                for (std::size_t i = 0; i < layers.size(); ++i) {
+                    math.visit(1);
+                    if (layers[i].id != placement.layer)
+                        continue;
+                    const auto material = partition_take(materials_.law_for(partition_index(i)));
+                    const auto held = pg::detail::partition_add(
+                        pg::detail::partition_mul(materials_.law_count(), 74),
+                        pg::detail::partition_add(
+                            independent_.plane().size() + independent_.depth().size(),
+                            continuous_.plane().size() + continuous_.depth().size()));
+                    auto result = partition_take(pg::detail::integrate_pg_flat_elastic_work(
+                        primary_, material.get(), placement, probe, tangent_direction,
+                        remaining(math, held), memory));
+                    account(math, result.work);
+                    result.work = math.info();
+                    return result;
+                }
+                partition_fail(FailureCode::StaleGeneration);
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
+}
+} // namespace uvlas::coupling::detail
