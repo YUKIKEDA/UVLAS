@@ -552,13 +552,13 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     const NativeRankOneTangent tangent{pivot, first_free, id};
     const auto plan = pg::detail::PgFlatReductionLimits{work, work, work, size, size * size};
     const auto generation = core::NumericalGeneration{71};
-    const auto reduced = fixture::take(pg::detail::reduce_pg_flat_newton_system(
+    const auto reduced = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
         chart, {id, residual}, tangent, generation, plan, workspace, memory));
-    REQUIRE(reduced.chart == id);
-    REQUIRE(reduced.center.columns() == static_cast<core::Index>(size));
-    REQUIRE(reduced.projected_rhs.precision() == core::Precision::TwoWord);
-    CHECK(reduced.projected_rhs.generation() == generation);
-    const auto& rhs = std::get<numerics::TwoWord<double>>(reduced.projected_rhs.storage());
+    REQUIRE(reduced.chart() == id);
+    REQUIRE(reduced.center().columns() == static_cast<core::Index>(size));
+    REQUIRE(reduced.projected_rhs().precision() == core::Precision::TwoWord);
+    CHECK(reduced.projected_rhs().generation() == generation);
+    const auto& rhs = std::get<numerics::TwoWord<double>>(reduced.projected_rhs().storage());
 
     auto rank_one = [&](std::size_t row) -> Q {
         if (row % 3 == 0)
@@ -567,9 +567,9 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
             return 2 * basis[row / 3][first_free];
         return {};
     };
-    const auto offsets = reduced.center.column_offsets();
-    const auto rows = reduced.center.row_indices();
-    const auto centers = reduced.center.values();
+    const auto offsets = reduced.center().column_offsets();
+    const auto rows = reduced.center().row_indices();
+    const auto centers = reduced.center().values();
     const auto radii = reduced.tangent_radii();
     const auto from_word = [&](double x) {
         return exact(fixture::take(pg::ExactRational::from_binary64(x, work.algebra, memory)));
@@ -583,8 +583,8 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
             end_a = basis[column / 3][first_free] / 3;
             end_b = 2 * end_a;
         }
-        CHECK(exact(reduced.original_rhs.values()[column].lower) == std::min(end_a, end_b));
-        CHECK(exact(reduced.original_rhs.values()[column].upper) == std::max(end_a, end_b));
+        CHECK(exact(reduced.original_rhs()[column].lower) == std::min(end_a, end_b));
+        CHECK(exact(reduced.original_rhs()[column].upper) == std::max(end_a, end_b));
         const Q stored = from_word(rhs.hi.values()[column]) + from_word(rhs.lo.values()[column]);
         CHECK(abs(stored - (end_a + end_b) / 2) <= Q{1, Z{1} << 102});
         auto slot = static_cast<std::size_t>(offsets[column]);
@@ -607,14 +607,14 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
         CHECK(slot == end);
     }
     const NativeRankOneTangent nonsymmetric{pivot, first_free, id, true};
-    const auto bad = pg::detail::reduce_pg_flat_newton_system(chart, {id, residual}, nonsymmetric,
+    const auto bad = pg::detail::PgFlatReducedSystem::prepare(chart, {id, residual}, nonsymmetric,
                                                               generation, plan, workspace, memory);
     REQUIRE_FALSE(bad);
     if (!bad)
         CHECK(bad.error().code == core::FailureCode::InvalidInput);
     auto capped = plan;
     capped.maximum_nonzeros = 0;
-    const auto small = pg::detail::reduce_pg_flat_newton_system(
+    const auto small = pg::detail::PgFlatReducedSystem::prepare(
         chart, {id, residual}, tangent, generation, capped, workspace, memory);
     REQUIRE_FALSE(small);
     if (!small)

@@ -29,43 +29,68 @@ struct PgFlatOriginalResidual {
     std::span<const PgShellCartesianEnclosure> values;
 };
 
+/// The fixed chart's reduced force enclosure and symmetric CSC tangent.
+/// A published radius array is always aligned with the exact center's pattern.
 class PgFlatReducedSystem {
 public:
+    PgFlatReducedSystem(PgFlatReducedSystem&&) noexcept = default;
+    PgFlatReducedSystem& operator=(PgFlatReducedSystem&&) noexcept = default;
+
+    /// Form -J^T R0 and J^T K J from the same qualified trial. Each transpose
+    /// pair is checked for exact symmetry before publishing the LLT center.
+    [[nodiscard]] static core::Result<PgFlatReducedSystem>
+    prepare(const PgSparseChart&, PgFlatOriginalResidual, const PgFlatOriginalTangent&,
+            core::NumericalGeneration rhs_generation, const PgFlatReductionLimits&,
+            core::Workspace&, core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] PgSparseChartIdentity chart() const noexcept {
+        return chart_;
+    }
+    [[nodiscard]] const numerics::SparseReal& center() const& noexcept {
+        return center_;
+    }
+    [[nodiscard]] const numerics::SparseReal& center() const&& = delete;
+    [[nodiscard]] const numerics::PrecisionBuffer<double>& projected_rhs() const& noexcept {
+        return projected_rhs_;
+    }
+    [[nodiscard]] const numerics::PrecisionBuffer<double>& projected_rhs() const&& = delete;
+    [[nodiscard]] std::span<const PgMaterialEnclosure> original_rhs() const& noexcept {
+        return original_rhs_.values();
+    }
+    [[nodiscard]] std::span<const PgMaterialEnclosure> original_rhs() const&& = delete;
+    [[nodiscard]] std::span<const double> tangent_radii() const& noexcept {
+        return radii_.values().first(center_.values().size());
+    }
+    [[nodiscard]] std::span<const double> tangent_radii() const&& = delete;
+    [[nodiscard]] PgReferenceCallInfo work() const noexcept {
+        return work_;
+    }
+
+private:
     PgFlatReducedSystem(PgSparseChartIdentity id, numerics::SparseReal&& matrix,
                         core::PlannedBuffer<double>&& radii,
                         numerics::PrecisionBuffer<double>&& rhs,
                         core::PlannedBuffer<PgMaterialEnclosure>&& exact_rhs,
                         PgReferenceCallInfo accounting) noexcept
-        : chart(id),
-          center(std::move(matrix)),
-          projected_rhs(std::move(rhs)),
-          original_rhs(std::move(exact_rhs)),
-          work(accounting),
+        : chart_(id),
+          center_(std::move(matrix)),
+          projected_rhs_(std::move(rhs)),
+          original_rhs_(std::move(exact_rhs)),
+          work_(accounting),
           radii_(std::move(radii)) {}
 
-    [[nodiscard]] std::span<const double> tangent_radii() const& noexcept {
-        return radii_.values().first(center.values().size());
-    }
-    [[nodiscard]] std::span<const double> tangent_radii() const&& = delete;
+    [[nodiscard]] static PgFlatReducedSystem reduce(const PgSparseChart&, PgFlatOriginalResidual,
+                                                    const PgFlatOriginalTangent&,
+                                                    core::NumericalGeneration,
+                                                    const PgFlatReductionLimits&, core::Workspace&,
+                                                    core::ResourcePlan&);
 
-    PgSparseChartIdentity chart;
-    numerics::SparseReal center;
-    numerics::PrecisionBuffer<double> projected_rhs;
-    core::PlannedBuffer<PgMaterialEnclosure> original_rhs;
-    PgReferenceCallInfo work;
-
-private:
+    PgSparseChartIdentity chart_;
+    numerics::SparseReal center_;
+    numerics::PrecisionBuffer<double> projected_rhs_;
+    core::PlannedBuffer<PgMaterialEnclosure> original_rhs_;
+    PgReferenceCallInfo work_;
     core::PlannedBuffer<double> radii_;
 };
-
-/// Form -J^T R0 and J^T K J from the fixed chart, retaining all nonzero
-/// columns in sparse CSC. The physical original tangent and residual must
-/// already belong to the same qualified trial. Each transpose pair is checked
-/// for exact symmetry before publishing the reduced LLT center.
-[[nodiscard]] core::Result<PgFlatReducedSystem>
-reduce_pg_flat_newton_system(const PgSparseChart&, PgFlatOriginalResidual original_residual,
-                             const PgFlatOriginalTangent&, core::NumericalGeneration rhs_generation,
-                             const PgFlatReductionLimits&, core::Workspace&,
-                             core::ResourcePlan&) noexcept;
 
 } // namespace uvlas::structure::detail

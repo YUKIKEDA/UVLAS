@@ -140,11 +140,12 @@ PgMaterialEnclosure reduced_rhs(std::span<const Cartesian> native_direction,
     return {std::move(lower), std::move(upper)};
 }
 
-PgFlatReducedSystem reduce(const PgSparseChart& chart, PgFlatOriginalResidual original_residual,
-                           const PgFlatOriginalTangent& original_tangent,
-                           core::NumericalGeneration rhs_generation,
-                           const PgFlatReductionLimits& limits, core::Workspace& workspace,
-                           core::ResourcePlan& plan) {
+} // namespace
+
+PgFlatReducedSystem PgFlatReducedSystem::reduce(
+    const PgSparseChart& chart, PgFlatOriginalResidual original_residual,
+    const PgFlatOriginalTangent& original_tangent, core::NumericalGeneration rhs_generation,
+    const PgFlatReductionLimits& limits, core::Workspace& workspace, core::ResourcePlan& plan) {
     ReferenceArithmetic arithmetic{limits.assembly, plan};
     arithmetic.cancel();
     const auto chart_identity = partition_take(chart.identity());
@@ -221,10 +222,8 @@ PgFlatReducedSystem reduce(const PgSparseChart& chart, PgFlatOriginalResidual or
     return {chart_identity,       std::move(center), columns.release_radii(),
             std::move(projected), std::move(rhs),    arithmetic.info()};
 }
-} // namespace
-
 core::Result<PgFlatReducedSystem>
-reduce_pg_flat_newton_system(const PgSparseChart& chart, PgFlatOriginalResidual original_residual,
+PgFlatReducedSystem::prepare(const PgSparseChart& chart, PgFlatOriginalResidual original_residual,
                              const PgFlatOriginalTangent& original_tangent,
                              core::NumericalGeneration rhs_generation,
                              const PgFlatReductionLimits& limits, core::Workspace& workspace,
