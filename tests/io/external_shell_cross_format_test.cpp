@@ -1,3 +1,17 @@
+#ifdef UVLAS_R05_FIXTURE_DIR
+#include "../numerics/sparse_test_support.hpp"
+#include "app/compare_static_observation.hpp"
+#include "coupling/case_pg_flat_equilibrium.hpp"
+#include "structure/exact_polynomial_detail.hpp"
+
+#include <boost/multiprecision/cpp_int.hpp>
+
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <numbers>
+#endif
+
 #include "../structure/pg_partition_test_support.hpp"
 #include "coupling/case_external_pg.hpp"
 #include "coupling/case_external_pg_chart.hpp"
@@ -1921,3 +1935,330 @@ TEST_CASE("Shell material fields follow the owned quadrature points and interfac
         check(interface.upper.stress.second_pk_world_pascal[0], oracle.r("-1", "4"));
     }
 }
+
+#ifdef UVLAS_R05_FIXTURE_DIR
+namespace {
+using R05Rational = boost::multiprecision::cpp_rational;
+
+struct R05DeadTractionReference {
+    const R05Rational young{200'000'000'000};
+    const R05Rational density{7850};
+    const R05Rational length{2};
+    const R05Rational stretch{1025, 1024};
+    const R05Rational area = length * R05Rational{127, 50'000};
+    const R05Rational total_mass = length * area * density;
+    const R05Rational second_pk = young * (stretch * stretch - 1) / 2;
+    const R05Rational first_pk = stretch * second_pk;
+};
+
+uvlas::app::ValidatedCase validate_r05_dead_traction(std::string_view route) {
+    const auto directory = std::filesystem::path{UVLAS_R05_FIXTURE_DIR} / route;
+    auto validated = uvlas::app::validate_case_file(directory / "case.json");
+    INFO((validated ? "" : validated.error().stage));
+    INFO((validated ? "" : validated.error().location));
+    REQUIRE(validated);
+    REQUIRE(validated->observations.populated == 1);
+
+    // Independent force and moment from the affine stretch and the reference
+    // edge area. The centered edge and the reaction origin differ by -1 m
+    // in world X and +1 m in world Z.
+    const R05DeadTractionReference reference;
+    const R05Rational force = reference.first_pk * reference.area;
+    const std::array<R05Rational, 9> expected{
+        0, reference.length * (reference.stretch - 1), 0, 0, -force, 0, force, 0, force};
+    const auto records = validated->observations.files.values().front()->records.values();
+    REQUIRE(records.size() == 2);
+    for (std::size_t index = 0; index < records.size(); ++index) {
+        const auto& row = records[index];
+        CAPTURE(route, index);
+        REQUIRE(row.id == core::ObservationId{index + 1});
+        const std::size_t count = index == 0 ? 3 : 6;
+        for (std::size_t component = 0; component < count; ++component) {
+            CAPTURE(component);
+            REQUIRE(row.components[component]);
+            CHECK(uvlas::structure::detail::ExactFactory::value(row.components[component]->value) ==
+                  expected[index * 3 + component]);
+        }
+    }
+    return std::move(*validated);
+}
+
+void verify_r05_dead_traction(std::string_view route) {
+    const auto validated = validate_r05_dead_traction(route);
+    const auto view = fixture::take(validated.input.view());
+    const auto& schema = view.schema;
+    core::ResourcePlan plan{fixture::budget};
+    auto algebra = partition_test::exact_limits();
+    algebra.maximum_value_bits = 16'384;
+    algebra.maximum_work_bits = 65'536;
+    const PgReferenceLimits work{algebra, 700'000'000, 24'000'000, {}};
+    const auto si = convert(schema, algebra, plan);
+    const auto source = fixture::take(schema.identity());
+
+    const coupling::CasePgReferenceLimits preparation{{algebra, 4, {}},
+                                                      {algebra, 2000, 20'000'000, 100'000, {}},
+                                                      partition_test::limits(),
+                                                      work,
+                                                      100'000,
+                                                      {}};
+    const auto chart_limits = chart_preparation(preparation, 1, 1);
+    const rd::ExternalSidecarPgLimits correspondence{{work, 8}, {8, 32, 32, 8, 32'000}, 8, 32'000};
+    const RectangleOracle exact{work, plan};
+    const auto weight = exact.r("1", "6"), thick_weight = exact.r("1", "3");
+    std::array<ExactRational, 6> points;
+    std::vector<PgLineQuadratureNode> plane;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        points[i] = exact.r(std::to_string(2 * i + 1), "12");
+        plane.push_back({points[i], weight});
+    }
+    const auto low = exact.r("1", "4"), middle = exact.r("1", "2"), high = exact.r("3", "4");
+    const std::array depth{PgLineQuadratureNode{low, thick_weight},
+                           PgLineQuadratureNode{middle, thick_weight},
+                           PgLineQuadratureNode{high, thick_weight}};
+    const std::array rules{
+        coupling::CasePgRuleBinding{1, PgVolumeProductRule{plane, plane, depth}}};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto solve = [&](const coupling::CasePgChart& chart) {
+        constexpr uvlas::numerics::PatchId shell{1};
+        const auto bound = fixture::take(chart.static_point_patch(shell, 1));
+        const auto rule = fixture::take(coupling::CasePgFlatQuadrature::prepare(si, work, plan));
+        const auto elastic =
+            fixture::take(coupling::CasePgFlatElastic::prepare(si, bound, rule, work, plan));
+        const auto primary = fixture::take(rule.primary());
+        const coupling::CasePgLateralTractionLimits traction_limits{work, 4, 64, 64, 64, 4096};
+        const auto traction = fixture::take(coupling::CasePgLateralTraction::prepare(
+            si, bound, primary.lateral(), traction_limits, plan));
+        const auto force = fixture::take(
+            traction.evaluate(bound, 0,
+                              {128, exact.r("1", "1000000000"),
+                               coupling::CasePgLateralTractionSumMode::ExactFlatWhenRational},
+                              traction_limits, plan));
+        const std::array inputs{coupling::CasePgFlatTrialPatch{bound, elastic, force}};
+        const auto order = bound.patch().reference_coordinates().size() * 3;
+        REQUIRE(order <= 384);
+        std::cout << route << " authenticated Case, traction and fixed chart ready" << std::endl;
+        auto context = sparse_test::context();
+        context.time = 0;
+        const sparse_test::Evaluator evaluator;
+        const coupling::CasePgFlatEquilibriumLinear linear{context,
+                                                           core::RhsGeneration{70},
+                                                           core::NumericalGeneration{71},
+                                                           core::NumericalGeneration{72},
+                                                           core::ObservationId{73},
+                                                           core::ObservationId{74},
+                                                           evaluator};
+        const coupling::CasePgFlatEquilibriumLimits limits{{work, work, 32, 10},
+                                                           {work, work, 128},
+                                                           {work, work, work, order, order * order},
+                                                           order * (order + 1) / 2};
+        const auto result = coupling::solve_case_pg_flat_equilibrium(si, chart, inputs, {}, linear,
+                                                                     limits, workspace, plan);
+        INFO((result ? -1 : static_cast<int>(result.error().code)));
+        REQUIRE(result);
+        if (const auto* stopped =
+                std::get_if<coupling::CasePgFlatEquilibriumUnconverged>(&*result)) {
+            std::cout << "last trial " << stopped->last_trial.value() << " stage "
+                      << static_cast<int>(stopped->stage) << " failure "
+                      << static_cast<int>(stopped->failure.code) << std::endl;
+            if (stopped->failure.details.resources) {
+                const auto& v = *stopped->failure.details.resources;
+                std::cout << "required " << v.required << " cap " << v.observed << std::endl;
+            }
+        }
+        const auto* accepted = std::get_if<coupling::CasePgFlatEquilibriumAccepted>(&*result);
+        REQUIRE(accepted);
+        CHECK(accepted->convergence().converged());
+        REQUIRE(accepted->observations().size() == 2);
+        REQUIRE(accepted->observations()[0].id == core::ObservationId{1});
+        REQUIRE(accepted->observations()[0].kind ==
+                coupling::CasePgFlatObservationKind::Displacement);
+        REQUIRE(accepted->observations()[1].id == core::ObservationId{2});
+        REQUIRE(accepted->observations()[1].kind == coupling::CasePgFlatObservationKind::Reaction);
+        using Q = boost::multiprecision::cpp_rational;
+        using Z = boost::multiprecision::cpp_int;
+        const auto& authenticated = *validated.observations.files.values().front();
+        REQUIRE(authenticated.records.size() == 2);
+        for (const auto& row : authenticated.records.values()) {
+            const bool point = row.id == core::ObservationId{1};
+            const std::size_t count = point ? 3 : 6;
+            std::array<std::optional<ExactRational>, 6> tolerances;
+            for (std::size_t i = 0; i < count; ++i) {
+                REQUIRE(row.components[i]);
+                const auto& expected =
+                    uvlas::structure::detail::ExactFactory::value(row.components[i]->value);
+                // Keep the existing R-05 independent oracle check, tighter than the product cap.
+                const Q cap = (1 + abs(expected)) / Z{"1000000000000"};
+                tolerances[i].emplace(exact.r(numerator(cap).str(), denominator(cap).str()));
+            }
+            const auto comparison = fixture::take(uvlas::app::compare_static_observation(
+                validated, *accepted, accepted->identity(), row.id,
+                std::span{tolerances}.first(count), work, plan));
+            for (std::size_t i = 0; i < count; ++i) {
+                REQUIRE(comparison[i]);
+                CHECK(comparison[i]->within_case_tolerance);
+                CHECK(comparison[i]->within_fixed_tolerance);
+            }
+        }
+        const auto value = [](const ExactRational& x) -> Q {
+            return uvlas::structure::detail::ExactFactory::value(x);
+        };
+        const R05DeadTractionReference rectangle;
+        const Q mode_mass = rectangle.total_mass * rectangle.length * rectangle.length;
+        const Q cauchy = rectangle.first_pk; // J=stretch and there is no transverse stretch.
+        const auto* basis = fixture::take(bound.patch().conditioning().reference_basis());
+        const auto reference = fixture::take(basis->source());
+        const auto volumes = fixture::take(reference.partition.volumes());
+        const auto third = exact.r("1", "3"), half = exact.r("1", "2");
+        std::vector<PgOwnedDiscreteVolumePoint> material_rule;
+        for (std::size_t i = 0; i < volumes.size(); ++i) {
+            material_rule.push_back({static_cast<core::Index>(i), exact.r("1", "3"),
+                                     exact.r("1", "3"), exact.r("1", "2"), exact.r("1", "8")});
+        }
+        const auto material = fixture::take(
+            coupling::CasePgShellVolume::prepare(si, bound, material_rule, work, plan));
+        // A5-01 allocates 1% numerical error to resolved layer stress. Apply the
+        // same independent stress scale to all entries, including the zero ones.
+        const Q stress_allowance = rectangle.second_pk / 100;
+        const auto check_tensor = [&](const PgShellTensorEnclosure& tensor, const Q& axial) {
+            for (std::size_t i = 0; i < tensor.size(); ++i) {
+                const Q target = i == 4 ? axial : Q{};
+                CHECK(value(tensor[i].lower) >= target - stress_allowance);
+                CHECK(value(tensor[i].upper) <= target + stress_allowance);
+            }
+        };
+        for (std::size_t i = 0; i < volumes.size(); ++i) {
+            CAPTURE(i);
+            const auto stress = fixture::take(accepted->recover_volume_stress(
+                accepted->identity(), si, chart, material, shell, core::LayerId{1},
+                {static_cast<core::Index>(i), third, third, half}, work, plan));
+            CHECK(stress.layer == core::LayerId{1});
+            check_tensor(stress.stress.second_pk_world_pascal, rectangle.second_pk);
+            check_tensor(stress.stress.first_pk_world_pascal, rectangle.first_pk);
+            check_tensor(stress.stress.cauchy_world_pascal, cauchy);
+        }
+        std::cout << route << " stress oracle checked at " << volumes.size() << " volumes"
+                  << std::endl;
+
+        namespace eig = uvlas::numerics::eigen;
+        namespace linear_api = uvlas::numerics::linear;
+        const auto free = chart.chart().free_columns().size();
+        const auto count = 3 * free;
+        const auto eig_order = static_cast<core::Index>(count);
+        const std::vector<double> modal_coordinates(count, 1.);
+        const std::vector<linear_api::UnitDimensions> units(count, {1, 0, 0, 0, 0, 0, 0});
+        const auto accuracy = [](std::uint64_t id) {
+            return eig::MetricRequirement{1e-12, core::ObservationId{id}, core::ScopeId{id + 100}};
+        };
+        const eig::GeneralizedRequest modal{
+            {{modal_coordinates, 1e12},
+             mode_mass.convert_to<double>(),
+             units,
+             {0, 0, -2, 0, 0, 0, 0},
+             {2, 1, 0, 0, 0, 0, 0},
+             accepted->identity().context},
+            {accuracy(155), accuracy(156), accuracy(157), eig::NotRequested{}},
+            {core::Precision::Binary64,
+             linear_api::RetainedPrecision{core::NumericalGeneration{1001}},
+             {},
+             nullptr},
+            {eig_order,
+             eig_order,
+             {2 * count, 0, 0, 1},
+             linear_api::EstimateAdmission{128 * 1024 * 1024}},
+            {},
+            false};
+        const auto result_modes = accepted->eigen_spectrum(
+            accepted->identity(), chart, core::NumericalGeneration{1000}, free * (free + 1) / 2,
+            modal, work, work, work, workspace, plan);
+        INFO((result_modes ? -1 : static_cast<int>(result_modes.error().code)));
+        REQUIRE(result_modes);
+        const auto& spectrum = *result_modes;
+        CHECK(value(spectrum.original_mass().total_mass_kg) == rectangle.total_mass);
+        CHECK(value(spectrum.original_residual()) <= Q{1e-12});
+        CHECK(value(spectrum.original_mass_gram().normalization) <= Q{1e-12});
+        CHECK(value(spectrum.original_mass_gram().orthogonality) <= Q{1e-12});
+
+        // In material coordinate Y, rho*u_tt = dP_YY/dF_YY*u_YY and
+        // dP_YY/dF_YY = E*(3*stretch^2 - 1)/2. The fixed-free first axial
+        // mode has k=pi/(2L) and a tip amplitude L*sqrt(2) when
+        // the mass scale is total mass * L^2.
+        const Q speed_squared = rectangle.young * (3 * rectangle.stretch * rectangle.stretch - 1) /
+                                (2 * rectangle.density);
+        const double k = std::numbers::pi / (2 * rectangle.length.convert_to<double>());
+        const double expected_omega = k * std::sqrt(speed_squared.convert_to<double>());
+        const double expected_tip = rectangle.length.convert_to<double>() * std::numbers::sqrt2;
+        const auto point = fixture::take(coupling::CasePgFlatDisplacement::prepare(
+            si, chart, core::ObservationId{1}, work, plan));
+        std::size_t associations = 0;
+        const auto eigenvalues = spectrum.packet().eigenvalues();
+        for (std::size_t i = 0; i < eigenvalues.size(); ++i) {
+            const auto omega = std::sqrt(eigenvalues[i]);
+            if (std::abs(omega - expected_omega) > expected_omega * .004)
+                continue;
+            const auto mode = fixture::take(spectrum.recover_mode_displacement(
+                accepted->identity(), chart, point, i, work, work, workspace, plan));
+            const auto& u = mode.displacement_metres;
+            const Q axial = abs(value(u[1].lower));
+            if (std::abs(axial.convert_to<double>() - expected_tip) > expected_tip * .005)
+                continue;
+            ++associations;
+            CHECK(mode.id == core::ObservationId{1});
+            for (const auto& component : u)
+                CHECK(component.lower == component.upper);
+            CHECK(abs(value(u[0].lower)) <= Q{1e-7});
+            CHECK(abs(value(u[2].lower)) <= Q{1e-7});
+            std::cout << route << " axial mode omega=" << omega << " expected=" << expected_omega
+                      << " amplitude=" << axial.convert_to<double>() << std::endl;
+        }
+        CHECK(associations == 1);
+    };
+    if (route == "parametric") {
+        const auto chart = fixture::take(
+            coupling::prepare_case_pg_chart(si, rules, chart_limits, workspace, plan));
+        solve(chart);
+        return;
+    }
+    const bool gmsh = route == "gmsh";
+    const auto& graph = validated.references;
+    const auto binding_limits = make_binding_limits();
+    const auto binding = fixture::take(rd::bind_external_mesh_sidecar(
+        schema, graph, rd::MeshGeometryId{gmsh ? 2U : 3U}, binding_limits, plan, {}));
+    if (gmsh) {
+        const coupling::CaseGmshPgChartLimits limits{
+            chart_limits, correspondence, {1, 1, 200'000}, {work, 1}, 0, 0};
+        const auto chart = fixture::take(
+            coupling::prepare_case_gmsh_pg_chart(si, binding, rules, limits, workspace, plan));
+        REQUIRE(chart.shells.size() == 1);
+        solve(chart.chart);
+    } else {
+        const auto cards = quantities(graph, source, io::SourceId{1}, binding_limits, plan);
+        const coupling::CaseNastranPgChartLimits limits{chart_limits, correspondence, {1, 1, 1}};
+        const auto chart = fixture::take(coupling::prepare_case_nastran_pg_chart(
+            si, binding, cards, rules, limits, workspace, plan));
+        REQUIRE(chart.shells.size() == 1);
+        solve(chart.chart);
+    }
+}
+} // namespace
+
+TEST_CASE("R-05 Case fixtures match the independent displacement and wrench",
+          "[.r05-fixture][FD-10][IO4-04][R-05][V-USE][integration][verification]") {
+    for (const auto route : {"parametric", "gmsh", "nastran"})
+        (void)validate_r05_dead_traction(route);
+}
+
+TEST_CASE("R-05 dead traction reaches equilibrium from parametric input",
+          "[.r05-parametric][FD-10][IO4-04][R-05][V-USE][integration][verification]") {
+    verify_r05_dead_traction("parametric");
+}
+
+TEST_CASE("R-05 dead traction reaches equilibrium from authenticated Gmsh",
+          "[.r05-gmsh][FD-10][IO4-04][R-05][V-USE][integration][verification]") {
+    verify_r05_dead_traction("gmsh");
+}
+
+TEST_CASE("R-05 dead traction reaches equilibrium from authenticated Nastran",
+          "[.r05-nastran][FD-10][IO4-04][R-05][V-USE][integration][verification]") {
+    verify_r05_dead_traction("nastran");
+}
+#endif

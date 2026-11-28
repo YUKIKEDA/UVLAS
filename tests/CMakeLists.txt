@@ -235,6 +235,28 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         LIBS uvlas_coupling nlohmann_json::nlohmann_json Boost::hash2)
     target_include_directories(uvlas_test_io_external_shell_cross_format PRIVATE
         "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+    option(UVLAS_VERIFY_R05_DEAD_TRACTION
+           "Run the full R-05 dead-traction equilibrium and recovery through all Case routes" OFF)
+    if(UVLAS_VERIFY_R05_DEAD_TRACTION)
+        target_sources(uvlas_test_io_external_shell_cross_format PRIVATE
+            ../src/app/compare_static_observation.cpp)
+        target_link_libraries(uvlas_test_io_external_shell_cross_format PRIVATE
+            uvlas_app_io Boost::multiprecision)
+        target_compile_definitions(uvlas_test_io_external_shell_cross_format PRIVATE
+            UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1")
+        add_test(NAME io.r05_dead_traction.fixture
+            COMMAND uvlas_test_io_external_shell_cross_format "[.r05-fixture]")
+        set_tests_properties(io.r05_dead_traction.fixture PROPERTIES
+            LABELS "FD-10;IO4-04;R-05;V-USE;integration;verification"
+            TIMEOUT 60)
+        foreach(route IN ITEMS parametric gmsh nastran)
+            add_test(NAME io.r05_dead_traction.${route}
+                COMMAND uvlas_test_io_external_shell_cross_format "[.r05-${route}]")
+            set_tests_properties(io.r05_dead_traction.${route} PROPERTIES
+                LABELS "FD-10;IO4-04;R-05;V-USE;integration;verification"
+                TIMEOUT 7200)
+        endforeach()
+    endif()
     add_test(NAME io.external_shell_cross_format.exact_sidecar
         COMMAND uvlas_test_io_external_shell_cross_format "[.exact-sidecar]")
     set_tests_properties(io.external_shell_cross_format.exact_sidecar PROPERTIES
