@@ -2134,6 +2134,34 @@ void verify_r05_dead_traction(std::string_view route) {
         std::cout << route << " stress oracle checked at " << volumes.size() << " volumes"
                   << std::endl;
 
+        // The independent world-Y virtual field is (Y-2) on the fixed
+        // rectangle. Reference mass integrates its square over the volume.
+        const auto chart_id = accepted->identity().chart;
+        const auto free_columns = chart.chart().free_columns();
+        const auto reference_positions = bound.patch().reference_coordinates();
+        const auto translations = bound.patch().translation();
+        REQUIRE(translations.size() == reference_positions.size());
+        std::vector<PgCartesianExactPosition> axial_probe(free_columns.size());
+        for (std::size_t i = 0; i < free_columns.size(); ++i) {
+            REQUIRE(std::cmp_less(free_columns[i], reference_positions.size()));
+            REQUIRE(free_columns[i] >= 0);
+            const auto col = static_cast<std::size_t>(free_columns[i]);
+            const Q y = value(reference_positions[col][1]) - 2 * value(translations[col]);
+            axial_probe[i][1] = exact.r(numerator(y).str(), denominator(y).str());
+        }
+        const auto mass = fixture::take(accepted->mass_action(
+            accepted->identity(), chart, {chart_id, axial_probe}, work, work, workspace, plan));
+        CHECK(mass.identity.chart == chart_id);
+        CHECK(mass.identity.context == accepted->identity().context);
+        CHECK(value(mass.total_mass_kg) == rectangle.total_mass);
+        REQUIRE(mass.reduced_kg_metres.size() == axial_probe.size());
+        Q work_exact{};
+        for (std::size_t i = 0; i < axial_probe.size(); ++i)
+            work_exact += value(axial_probe[i][1]) * value(mass.reduced_kg_metres.values()[i][1]);
+        CHECK(work_exact == mode_mass / 3);
+        std::cout << route << " exact axial inertia work = " << work_exact << " kg m^2"
+                  << std::endl;
+
         namespace eig = uvlas::numerics::eigen;
         namespace linear_api = uvlas::numerics::linear;
         const auto free = chart.chart().free_columns().size();

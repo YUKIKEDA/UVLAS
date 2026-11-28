@@ -397,14 +397,23 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                 for (auto& row : row_sums.values())
                     maximum(row_max, std::move(row));
 
+                const auto unresolved_metric = [&](const core::ErrorCertificate& metric) {
+                    core::FailureDetails details;
+                    details.model = identity_.context.cache.model;
+                    details.trial = identity_.context.trial;
+                    details.numerical_generation = metric.context().numerical_generation;
+                    details.problem = metric.context().observation;
+                    return pg::detail::PartitionAbort{
+                        {FailureCode::PrecisionUnresolved, eigen_operation, details}};
+                };
                 const auto qualify = [&](const core::ErrorCertificate& projected, const R& added,
                                          const eig::MetricRequirement& requirement) {
                     const auto* value = std::get_if<core::Achieved>(&projected.assessment());
                     if (!value)
-                        partition_fail(FailureCode::PrecisionUnresolved);
+                        throw unresolved_metric(projected);
                     auto total = math.add(reference_binary64(math, value->upper_bound), added);
                     if (math.compare(total, reference_binary64(math, requirement.budget)) > 0)
-                        partition_fail(FailureCode::PrecisionUnresolved);
+                        throw unresolved_metric(projected);
                     return total;
                 };
                 // Apply the matrix error in the same D/m0/lambda0 coordinates as the backend.
@@ -419,7 +428,7 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                 auto gram = qualify(metrics.orthogonality, math.mul(gram_factor, row_max),
                                     request.accuracy.orthogonality);
                 if (n != 0 && math.compare(gram, math.constant("1")) >= 0)
-                    partition_fail(FailureCode::PrecisionUnresolved);
+                    throw unresolved_metric(metrics.orthogonality);
                 math.cancel();
                 return CasePgFlatEigenSpectrum{identity_,
                                                std::move(*extracted),
