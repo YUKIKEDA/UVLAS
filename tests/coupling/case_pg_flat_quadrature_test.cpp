@@ -1,5 +1,6 @@
 #include "../io/reference_declarations_fixture.hpp"
 #include "../structure/pg_partition_test_support.hpp"
+#include "coupling/case_pg_flat_convergence.hpp"
 #include "coupling/case_pg_flat_displacement.hpp"
 #include "coupling/case_pg_flat_line_search.hpp"
 #include "coupling/case_pg_flat_newton_policy.hpp"
@@ -1149,4 +1150,185 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
     REQUIRE(fixture::take(foreign_chart.chart().identity()) == id);
     reject(displacement.recover(foreign_chart, {id, q.values()}, work, memory),
            core::FailureCode::StaleGeneration);
+}
+
+TEST_CASE("Flat Case convergence requires every physical bound and exact seed correction",
+          "[FD-09][FD-10][N4-05][R-05][negative]") {
+    namespace c = coupling::detail;
+    namespace ls = numerics::linear;
+    auto input = case_with_rules();
+    auto& numerical = input.field("numerics");
+    numerical.field("linear").set("backend", fixture::string("sparse_llt"));
+    auto& newton = numerical.field("newton");
+    newton.set("absolute", fixture::json("0"));
+    newton.set("relative", fixture::json("1"));
+    newton.set("correction", fixture::json("1e-10"));
+    auto& observations = input.field("observations").elements;
+    auto& point = observations.front();
+    point.set("quantity", fixture::string("displacement"));
+    auto& point_budget = point.field("budget");
+    for (auto& group : point_budget.field("groups").elements) {
+        if (group.field("kind").wire() == R"("newton")")
+            group.set("absolute", fixture::json("[1e-13,1e-13,1e-13]"));
+    }
+    // With a shared Newton/algebra representative, debit the allocation once.
+    auto reaction = fixture::json(R"({
+        "kind":"reaction","id":"2","support":"1","origin":[0,0,0],"basis":{"kind":"world"},
+        "comparison":{"window":[0,0],"statistic":"instantaneous","side":"right",
+                      "reference":{"kind":"none"}}
+    })");
+    auto reaction_budget = point_budget;
+    for (const std::string field : {"absolute", "relative", "scale"}) {
+        auto& values = reaction_budget.field(field).elements;
+        const auto copy = values;
+        values.insert(values.end(), copy.begin(), copy.end());
+    }
+    for (auto& group : reaction_budget.field("groups").elements) {
+        if (group.field("kind").wire() == R"("newton")") {
+            group = fixture::json(
+                R"({"status":"covered_by","kind":"newton","representative":"algebra"})");
+        } else if (group.field("status").wire() == R"("required")") {
+            for (const std::string field : {"absolute", "relative"}) {
+                auto& values = group.field(field).elements;
+                const auto copy = values;
+                values.insert(values.end(), copy.begin(), copy.end());
+            }
+            if (group.field("kind").wire() == R"("algebra")")
+                group.set("covers", fixture::json(R"(["algebra","newton"])"));
+        }
+    }
+    reaction.set("budget", std::move(reaction_budget));
+    observations.push_back(std::move(reaction));
+
+    core::ResourcePlan memory{fixture::budget};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    const auto source = si(input, memory);
+    const auto chart_owner = prepare_placement_chart(source, work, workspace, memory);
+    const auto& chart = chart_owner.chart();
+    const auto policy =
+        fixture::take(c::prepare_case_pg_flat_newton_policy(source, chart_owner, work, memory));
+    const auto convergence =
+        fixture::take(c::CasePgFlatConvergence::prepare(source, policy, work, memory));
+    const auto limits = convergence.observation_limits();
+    REQUIRE(limits.size() == 2);
+    CHECK(limits[0].kind == c::CasePgFlatObservationKind::Displacement);
+    CHECK(limits[1].kind == c::CasePgFlatObservationKind::Reaction);
+    // 5% of (10^-12 m + 10^-12·1 m) less distinct algebra (2·10^-14 m).
+    CHECK(exact(limits[0].tolerance[0]) == Q{8, 100'000'000'000'000LL});
+    // The shared allocation is smaller than the 5% cap and must be preserved.
+    CHECK(exact(limits[1].tolerance[5]) == Q{2, 100'000'000'000'000LL});
+
+    const auto chart_id = fixture::take(chart.identity());
+    const auto free = chart.free_columns();
+    REQUIRE_FALSE(chart.pivots().empty());
+    std::vector<pg::PgCartesianExactPosition> zero_free(free.size());
+    const auto placement =
+        fixture::take(chart.lift({chart_id, zero_free}, work, workspace, memory));
+    const auto pivot = static_cast<std::size_t>(chart.pivots().front().dependent_column);
+    const auto first_free = static_cast<std::size_t>(free.front());
+    const auto n = free.size() * 3;
+    const NativeRankOneTangent tangent{pivot, first_free, chart_id};
+    auto reduce = [&](const Q& free_force, core::NumericalGeneration generation) {
+        std::vector<pg::PgShellCartesianEnclosure> original(placement.size());
+        original[first_free][0] = {own(free_force, work, memory), own(free_force, work, memory)};
+        const pg::detail::PgFlatReductionLimits budget{work, work, work, n, n * n};
+        return fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+            chart, {chart_id, original}, tangent, generation, budget, workspace, memory));
+    };
+    const auto zero = reduce(0, core::NumericalGeneration{40});
+    const Q small_force{1, 50'000'000'000LL};
+    const auto small = reduce(small_force, core::NumericalGeneration{41});
+    const Q large_force{1, 1'000'000'000};
+    const auto large = reduce(large_force, core::NumericalGeneration{42});
+    auto context = sparse_test::context();
+    context.time = 0;
+    const sparse_test::Evaluator no_physical_linear_checks;
+    auto solve = [&](const auto& reduced) {
+        const ls::SparseOperator matrix{reduced.center(), context};
+        const ls::Rhs<double> rhs{reduced.projected_rhs(), context, core::RhsGeneration{41}};
+        const auto scales = fixture::take(policy.scales(chart_id, context));
+        const ls::Precision<double> precision{
+            ls::RetainedPrecision{core::NumericalGeneration{64}}, {}, no_physical_linear_checks};
+        return fixture::take(pg::detail::solve_pg_flat_correction(
+            {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(), scales}, precision,
+            policy.linear_accuracy(core::ObservationId{31}, core::ObservationId{32}),
+            policy.linear_limits(), work, memory));
+    };
+    const auto zero_correction = solve(zero);
+    const auto small_correction = solve(small);
+    const auto large_correction = solve(large);
+    std::array<pg::PgMaterialEnclosure, 3> now_displacement{}, before_displacement{};
+    std::array<pg::PgMaterialEnclosure, 6> now_wrench{}, before_wrench{};
+    const std::array<c::CasePgFlatConvergenceObservation, 2> now{
+        {{core::ObservationId{1}, now_displacement}, {core::ObservationId{2}, now_wrench}}};
+    const std::array<c::CasePgFlatConvergenceObservation, 2> before{
+        {{core::ObservationId{1}, before_displacement}, {core::ObservationId{2}, before_wrench}}};
+    const c::CasePgFlatConvergenceSamples current{policy.source(), chart_id, context.trial, now};
+    const c::CasePgFlatConvergenceSamples previous{policy.source(), chart_id, core::TrialId{9},
+                                                   before};
+    const auto relative_reference = own(Q{1}, work, memory);
+    const pg::ExactRational no_relative_reference;
+    auto evaluate = [&](const auto& reduced, const auto& correction,
+                        const c::CasePgFlatConvergenceSamples* parent,
+                        const pg::ExactRational& force_reference,
+                        pg::PgSparseChartInput positions) {
+        return convergence.evaluate(policy, chart, positions, reduced, force_reference, correction,
+                                    current, parent, work, work, workspace, memory);
+    };
+    const pg::PgSparseChartInput accepted{chart_id, placement.values()};
+    const auto seed =
+        fixture::take(evaluate(zero, zero_correction, nullptr, relative_reference, accepted));
+    CHECK(seed.converged());
+    CHECK(seed.exact_zero_correction);
+    const auto small_seed =
+        fixture::take(evaluate(small, small_correction, nullptr, relative_reference, accepted));
+    CHECK(small_seed.force);
+    CHECK(small_seed.correction);
+    CHECK_FALSE(small_seed.observations);
+    CHECK_FALSE(small_seed.exact_zero_correction);
+    CHECK_FALSE(small_seed.converged());
+    const auto absolute_only = fixture::take(
+        evaluate(small, small_correction, &previous, no_relative_reference, accepted));
+    CHECK_FALSE(absolute_only.force);
+    CHECK(absolute_only.correction);
+    CHECK(absolute_only.constraints);
+    CHECK(exact(absolute_only.scaled_force_upper) == small_force);
+
+    const auto n4_cap =
+        fixture::take(evaluate(large, large_correction, &previous, relative_reference, accepted));
+    CHECK_FALSE(n4_cap.force);
+    CHECK_FALSE(n4_cap.correction);
+    CHECK(n4_cap.observations);
+    CHECK(exact(n4_cap.scaled_force_upper) == large_force);
+
+    // Equal centers can hide a change wider than the total budget.
+    const Q half_width{11, 1'000'000'000'000'000LL};
+    now_wrench[5] = {own(-half_width, work, memory), own(half_width, work, memory)};
+    before_wrench[5] = {own(-half_width, work, memory), own(half_width, work, memory)};
+    const auto wide =
+        fixture::take(evaluate(zero, zero_correction, &previous, relative_reference, accepted));
+    CHECK_FALSE(wide.observations);
+    CHECK(wide.first_failed_observation == core::ObservationId{2});
+    now_wrench[5] = {};
+    before_wrench[5] = {};
+    // A forbidden original constraint displacement is independent of all other checks.
+    std::vector<pg::PgCartesianExactPosition> bad_positions(placement.size());
+    for (std::size_t row = 0; row < bad_positions.size(); ++row)
+        for (unsigned axis = 0; axis < 3; ++axis)
+            bad_positions[row][axis] = own(exact(placement.values()[row][axis]), work, memory);
+    bad_positions[pivot][0] =
+        own(exact(bad_positions[pivot][0]) + Q{1, 100'000'000'000'000LL}, work, memory);
+    const auto unsupported = fixture::take(
+        evaluate(zero, zero_correction, &previous, relative_reference, {chart_id, bad_positions}));
+    CHECK_FALSE(unsupported.constraints);
+    CHECK_FALSE(unsupported.converged());
+    const auto stale = evaluate(small, zero_correction, &previous, relative_reference, accepted);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    const auto replay = evaluate(zero, zero_correction, &current, relative_reference, accepted);
+    REQUIRE_FALSE(replay);
+    CHECK(replay.error().code == core::FailureCode::StaleGeneration);
 }

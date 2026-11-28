@@ -23,6 +23,12 @@ struct PgFlatNewtonCorrection {
     PgReferenceCallInfo original_action_work;
 };
 
+struct ReferenceArithmetic;
+
+/// Decode the actual retained correction entry, after validating its column shape.
+[[nodiscard]] ExactRational pg_flat_correction_entry(const numerics::PrecisionBuffer<double>&,
+                                                     std::size_t, ReferenceArithmetic&);
+
 /// Qualify positive definiteness for the physical enclosure before using LLT
 /// on its unshifted center. Recheck normalized residual and componentwise
 /// backward bounds of the actual returned correction against the physical

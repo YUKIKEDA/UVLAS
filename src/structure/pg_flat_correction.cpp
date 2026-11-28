@@ -25,15 +25,6 @@ R magnitude_floor(const PgMaterialEnclosure& interval, ReferenceArithmetic& arit
     return {};
 }
 
-R correction_entry(const numerics::PrecisionBuffer<double>& correction, std::size_t i,
-                   ReferenceArithmetic& arithmetic) {
-    if (const auto* binary = std::get_if<numerics::Binary64<double>>(&correction.storage()))
-        return reference_binary64(arithmetic, binary->values.values()[i]);
-    const auto& two_word = std::get<numerics::TwoWord<double>>(correction.storage());
-    return arithmetic.add(reference_binary64(arithmetic, two_word.hi.values()[i]),
-                          reference_binary64(arithmetic, two_word.lo.values()[i]));
-}
-
 void apply_center_and_radius(const numerics::SparseReal& center, std::span<const double> radii,
                              const numerics::PrecisionBuffer<double>& correction,
                              std::span<Row> rows, ReferenceArithmetic& arithmetic) {
@@ -41,7 +32,7 @@ void apply_center_and_radius(const numerics::SparseReal& center, std::span<const
     const auto indices = center.row_indices();
     const auto values = center.values();
     for (std::size_t column = 0; column < rows.size(); ++column) {
-        const auto step = correction_entry(correction, column, arithmetic);
+        const auto step = pg_flat_correction_entry(correction, column, arithmetic);
         const auto abs_step = arithmetic.abs(step);
         for (auto entry = offsets[column]; entry < offsets[column + 1]; ++entry) {
             arithmetic.charge();
@@ -128,6 +119,15 @@ PgReferenceCallInfo qualify(const ls::SparseOperator& center, std::span<const do
     return arithmetic.info();
 }
 } // namespace
+
+ExactRational pg_flat_correction_entry(const numerics::PrecisionBuffer<double>& correction,
+                                       std::size_t i, ReferenceArithmetic& arithmetic) {
+    if (const auto* binary = std::get_if<numerics::Binary64<double>>(&correction.storage()))
+        return reference_binary64(arithmetic, binary->values.values()[i]);
+    const auto& two_word = std::get<numerics::TwoWord<double>>(correction.storage());
+    return arithmetic.add(reference_binary64(arithmetic, two_word.hi.values()[i]),
+                          reference_binary64(arithmetic, two_word.lo.values()[i]));
+}
 
 core::Result<PgFlatNewtonCorrection>
 solve_pg_flat_correction(const PgFlatNewtonSystem& system, const ls::Precision<double>& precision,
