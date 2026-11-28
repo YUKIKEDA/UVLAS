@@ -321,6 +321,63 @@ core::Result<CasePgFlatMassGramErrors> CasePgFlatEquilibriumAccepted::mass_gram_
         });
 }
 
+core::Result<CasePgVolumeStress> CasePgFlatEquilibriumAccepted::recover_volume_stress(
+    const CasePgFlatEquilibriumIdentity& expected, const io::SiCase& source,
+    const CasePgChart& owner, const CasePgShellVolume& material, numerics::PatchId shell,
+    core::LayerId layer, const pg::PgReferenceVolumePoint& query,
+    const pg::PgReferenceLimits& limits, core::ResourcePlan& plan) const noexcept {
+    constexpr auto stress_operation = core::Operation::EvaluateStructure;
+    return core::guard_entry(
+        stress_operation, FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<CasePgVolumeStress> {
+            try {
+                pg::detail::ReferenceArithmetic math{limits, plan};
+                math.cancel();
+                const auto& chart = owner.chart();
+                const auto owner_source = owner.static_source();
+                const auto placement = iterate_.placement();
+                if (!owner_source || !io::detail::same_identity(*owner_source, identity_.source) ||
+                    !io::detail::same_identity(expected.source, identity_.source) ||
+                    expected.chart != identity_.chart || expected.context != identity_.context ||
+                    placement.identity != identity_.chart ||
+                    partition_take(chart.identity()) != identity_.chart)
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto layout = chart.original().layout();
+                const auto match = std::ranges::find_if(layout, [&](const auto& element) {
+                    math.visit(1);
+                    return element.id == shell;
+                });
+                if (match == layout.end())
+                    partition_fail(FailureCode::InvalidInput);
+                if (match->first < 0 || match->count < 0 ||
+                    std::cmp_greater(match->first, placement.values.size()) ||
+                    std::cmp_greater(match->count, placement.values.size() -
+                                                       static_cast<std::size_t>(match->first)))
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto lookup_visits = math.partition_visits;
+                // The bound patch lookup visits the same immutable chart prefix.
+                math.visit(lookup_visits);
+                const auto bound = partition_take(
+                    owner.static_point_patch(shell, lookup_visits, limits.cancellation));
+                auto remaining = limits;
+                remaining.maximum_partition_visits -= math.partition_visits;
+                if (partition_take(bound.patch().info()).identity != match->basis)
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto coordinates = placement.values.subspan(
+                    static_cast<std::size_t>(match->first), static_cast<std::size_t>(match->count));
+                auto recovered = partition_take(material.recover_volume_point(
+                    source, bound, {match->basis, coordinates}, layer, query, remaining, plan));
+                math.charge(recovered.work.scalar_operations);
+                math.visit(recovered.work.partition_visits);
+                recovered.work = math.info();
+                return recovered;
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, stress_operation, error.failure.details});
+            }
+        });
+}
+
 core::Result<std::array<std::optional<CasePgFlatObservationComparison>, 6>>
 CasePgFlatEquilibriumAccepted::compare_observation(
     const CasePgFlatEquilibriumIdentity& expected, core::ObservationId id,

@@ -1103,6 +1103,48 @@ void verify_flat_case_trial(bool unloaded) {
         CHECK(accepted->convergence().exact_zero_correction);
         CHECK(accepted->iterate().placement().identity == id);
         CHECK(std::ranges::equal(accepted->iterate().placement().values, reference));
+        const auto target_shell = numerics::PatchId{1};
+        const auto* basis = fixture::take(bound.patch().conditioning().reference_basis());
+        const auto ref = fixture::take(basis->source());
+        const auto volumes = fixture::take(ref.partition.volumes());
+        const auto third = own(Q{1, 3}, work, memory), half = own(Q{1, 2}, work, memory);
+        std::vector<pg::PgOwnedDiscreteVolumePoint> material_rule;
+        for (std::size_t i = 0; i < volumes.size(); ++i) {
+            material_rule.push_back({static_cast<core::Index>(i), own(Q{1, 3}, work, memory),
+                                     own(Q{1, 3}, work, memory), own(Q{1, 2}, work, memory),
+                                     own(Q{1, 8}, work, memory)});
+        }
+        const auto material =
+            fixture::take(CasePgShellVolume::prepare(source, bound, material_rule, work, memory));
+        const auto observed_stress = fixture::take(accepted->recover_volume_stress(
+            accepted->identity(), source, chart, material, target_shell, core::LayerId{1},
+            {0, third, third, half}, work, memory));
+        CHECK(observed_stress.layer == core::LayerId{1});
+        CHECK(observed_stress.patch == fixture::take(bound.patch().info()).identity);
+        for (const auto& cauchy : observed_stress.stress.cauchy_world_pascal) {
+            CHECK(cauchy.lower.sign() == 0);
+            CHECK(cauchy.upper.sign() == 0);
+        }
+        auto wrong_stress_state = accepted->identity();
+        wrong_stress_state.context.trial = core::TrialId{999};
+        const auto stale_stress = accepted->recover_volume_stress(
+            wrong_stress_state, source, chart, material, target_shell, core::LayerId{1},
+            {0, third, third, half}, work, memory);
+        REQUIRE_FALSE(stale_stress);
+        CHECK(stale_stress.error().code == core::FailureCode::StaleGeneration);
+        const auto absent_shell = accepted->recover_volume_stress(
+            accepted->identity(), source, chart, material, numerics::PatchId{999}, core::LayerId{1},
+            {0, third, third, half}, work, memory);
+        REQUIRE_FALSE(absent_shell);
+        CHECK(absent_shell.error().code == core::FailureCode::InvalidInput);
+
+        auto stress_budget = work;
+        stress_budget.maximum_partition_visits = 1;
+        const auto refused_stress = accepted->recover_volume_stress(
+            accepted->identity(), source, chart, material, target_shell, core::LayerId{1},
+            {0, third, third, half}, stress_budget, memory);
+        REQUIRE_FALSE(refused_stress);
+        CHECK(refused_stress.error().code == core::FailureCode::ResourceExceeded);
         const auto free_columns = exact_chart.free_columns();
         std::vector<pg::PgCartesianExactPosition> extension(free_columns.size());
         for (std::size_t i = 0; i < extension.size(); ++i)

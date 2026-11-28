@@ -132,6 +132,13 @@ public:
                      const structure::PgReferenceLimits& gram_limits, core::Workspace&,
                      core::ResourcePlan&) const noexcept;
 
+    /// Recover layer stresses from the actual accepted coordinates on the named Case shell.
+    [[nodiscard]] core::Result<CasePgVolumeStress>
+    recover_volume_stress(const CasePgFlatEquilibriumIdentity&, const io::SiCase&,
+                          const CasePgChart&, const CasePgShellVolume&, numerics::PatchId,
+                          core::LayerId, const structure::PgReferenceVolumePoint&,
+                          const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
     /// The reference adapter resolves the descriptor and independent SI tolerance against the
     /// same prepared Case. A disengaged component was not selected.
     [[nodiscard]] core::Result<std::array<std::optional<CasePgFlatObservationComparison>, 6>>
