@@ -132,6 +132,15 @@ struct CasePgLayerStress {
     structure::PgShellMaterialPointResponse stress;
 };
 
+struct CasePgVolumeStress {
+    structure::PgPreparedPatchIdentity patch;
+    core::LayerId layer;
+    structure::PgReferenceVector reference_position_metres;
+    structure::PgShellCartesianEnclosure current_position_metres;
+    structure::PgShellMaterialPointResponse stress;
+    structure::PgReferenceCallInfo work;
+};
+
 struct CasePgInterfaceStress {
     structure::PgPreparedPatchIdentity patch;
     CasePgLayerStress lower, upper;
@@ -158,6 +167,13 @@ public:
     mass(const CaseStaticPgPointPatch&, std::span<const structure::PgOwnedDiscreteVolumePoint>,
          const structure::PgShellPatchDirection&, const structure::PgShellMassResolution&,
          const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
+    /// Return the selected layer's elastic stresses at an interior reference volume point.
+    [[nodiscard]] core::Result<CasePgVolumeStress>
+    recover_volume_point(const io::SiCase&, const CaseStaticPgPointPatch&,
+                         const structure::PgShellPatchState&, core::LayerId,
+                         const structure::PgReferenceVolumePoint&,
+                         const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
 
     /// Return elastic stresses on the two physical sides of a named interface.
     [[nodiscard]] core::Result<CasePgInterfaceStress>

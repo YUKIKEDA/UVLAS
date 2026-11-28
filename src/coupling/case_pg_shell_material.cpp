@@ -1039,6 +1039,73 @@ core::Result<pg::PgShellMassVolumeAction> CasePgShellVolume::mass(
         out.error().operation = core::Operation::EvaluateStructure;
     return out;
 }
+core::Result<CasePgVolumeStress> CasePgShellVolume::recover_volume_point(
+    const io::SiCase& source, const CaseStaticPgPointPatch& bound,
+    const pg::PgShellPatchState& state, core::LayerId expected_layer,
+    const pg::PgReferenceVolumePoint& query, const pg::PgReferenceLimits& limits,
+    core::ResourcePlan& memory) const noexcept {
+    auto result = partition_entry([&]() -> core::Result<CasePgVolumeStress> {
+        ReferenceArithmetic math{limits, memory};
+        math.cancel();
+        const auto& patch = checked_patch(bound);
+        const auto& typed = partition_take(source.source_case()).get();
+        if (state.patch != patch_ ||
+            !io::detail::same_identity(partition_take(typed.identity()), source_))
+            partition_fail(FailureCode::StaleGeneration);
+        const auto layers = materials_.layers();
+        const auto found = std::ranges::find_if(layers, [&](const CasePgShellLayer& layer) {
+            math.visit(1);
+            return layer.id == expected_layer;
+        });
+        if (found == layers.end())
+            partition_fail(FailureCode::InvalidInput);
+        const auto layer = static_cast<core::Index>(found - layers.begin());
+        const auto requirements =
+            field_requirements(partition_take(materials_.source_layer(source, layer)));
+        const auto quotas = partition_take(typed.root()).resources.record().input.record();
+        if (requirements.expressions > quotas.maximum_expression_points.unsigned_value())
+            partition_fail(FailureCode::ResourceExceeded);
+        const auto rank = partition_take(patch.info()).basis.rank;
+        if (state.coordinates_metres.size() != rank)
+            partition_fail(FailureCode::InvalidInput);
+        const auto retained = retained_slots();
+        const auto live_columns = pg::detail::partition_mul(14, rank);
+        math.admit(
+            pg::detail::partition_add(512, pg::detail::partition_add(retained, live_columns)));
+        const auto one = math.constant("1");
+        if (query.depth.sign() <= 0 || math.compare(query.depth, one) >= 0)
+            partition_fail(FailureCode::InvalidInput);
+
+        const auto* basis = partition_take(patch.conditioning().reference_basis());
+        const auto frame = partition_take(basis->frame());
+        auto point = partition_take(pg::enclose_pg_shell_patch_point(
+            patch, state, query, remaining(math, retained), memory));
+        record_work(math, point.work);
+        if (point.reference.layer != expected_layer)
+            partition_fail(FailureCode::InvalidInput);
+        auto fields = sample_shell_fields(materials_, source, layer, point.reference, frame,
+                                          requirements.material_coordinates,
+                                          pg::detail::partition_add(retained, live_columns), math);
+        const auto& law = partition_take(materials_.law_for(layer)).get();
+        const auto response_limits =
+            remaining(math, pg::detail::partition_add(pg::detail::partition_add(retained, 48),
+                                                      pg::detail::partition_mul(6, rank)));
+        auto stress = partition_take(pg::enclose_pg_shell_material_point(
+            law, fields.initial.enclosure(), fields.axes.axes(), point, response_limits, memory));
+        record_work(math, stress.material.work);
+        math.cancel();
+        return CasePgVolumeStress{patch_,
+                                  expected_layer,
+                                  std::move(point.reference.position_metres),
+                                  std::move(point.current_position_metres),
+                                  std::move(stress),
+                                  math.info()};
+    });
+    if (!result)
+        result.error().operation = core::Operation::EvaluateStructure;
+    return result;
+}
+
 core::Result<CasePgInterfaceStress> CasePgShellVolume::recover_interface(
     const io::SiCase& source, const CaseStaticPgPointPatch& bound,
     const pg::PgShellPatchState& state, const CasePgInterfacePoint& query,

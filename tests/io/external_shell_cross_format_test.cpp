@@ -1888,6 +1888,32 @@ TEST_CASE("Shell material fields follow the owned quadrature points and interfac
             prepared.elastic(shell, state, std::nullopt, resolution, limits.patch, plan));
         check(action.energy_joules, oracle.r(exchange_depths ? "169" : "193", "32768"));
 
+        if (!exchange_depths) {
+            for (std::size_t volume = 0; volume < volumes.size(); ++volume) {
+                const auto index = static_cast<core::Index>(volume);
+                const bool below = volumes[volume].layer == 0;
+                const core::LayerId layer{below ? 1U : 2U};
+                const auto inside = fixture::take(prepared.recover_volume_point(
+                    si, shell, state, layer, {index, third, third, quarter}, limits.patch, plan));
+                CHECK(inside.patch == id);
+                CHECK(inside.layer == layer);
+                // F=I; each stress is -E0 in world x, independently of rule point order.
+                const auto expected = oracle.r(below ? "-5" : "-17", "64");
+                check(inside.stress.second_pk_world_pascal[0], expected);
+                check(inside.stress.first_pk_world_pascal[0], expected);
+                check(inside.stress.cauchy_world_pascal[0], expected);
+                const auto wrong_layer = prepared.recover_volume_point(
+                    si, shell, state, core::LayerId{below ? 2U : 1U},
+                    {index, third, third, quarter}, limits.patch, plan);
+                REQUIRE_FALSE(wrong_layer);
+                CHECK(wrong_layer.error().code == core::FailureCode::InvalidInput);
+            }
+            const auto interface_as_volume = prepared.recover_volume_point(
+                si, shell, state, core::LayerId{1}, {0, third, third, {}}, limits.patch, plan);
+            REQUIRE_FALSE(interface_as_volume);
+            CHECK(interface_as_volume.error().code == core::FailureCode::InvalidInput);
+        }
+
         const auto interface = fixture::take(prepared.recover_interface(
             si, shell, state, {0, core::LayerId{1}, core::LayerId{2}, third, third}, limits.patch,
             plan));
