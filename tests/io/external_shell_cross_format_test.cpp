@@ -2044,7 +2044,8 @@ void verify_r05_dead_traction(std::string_view route) {
                                                            evaluator};
         const coupling::CasePgFlatEquilibriumLimits limits{{work, work, 32, 10},
                                                            {work, work, 128},
-                                                           {work, work, work, order, order * order},
+                                                           {work, work, work, order, order * order,
+                                                            uvlas::structure::detail::PgFlatTangentRetention::OriginalEnclosure},
                                                            order * (order + 1) / 2};
         const auto result = coupling::solve_case_pg_flat_equilibrium(si, chart, inputs, {}, linear,
                                                                      limits, workspace, plan);
@@ -2180,7 +2181,7 @@ void verify_r05_dead_traction(std::string_view route) {
              {2, 1, 0, 0, 0, 0, 0},
              accepted->identity().context},
             {accuracy(155), accuracy(156), accuracy(157), eig::NotRequested{}},
-            {core::Precision::Binary64,
+            {core::Precision::TwoWord,
              linear_api::RetainedPrecision{core::NumericalGeneration{1001}},
              {},
              nullptr},
@@ -2213,9 +2214,14 @@ void verify_r05_dead_traction(std::string_view route) {
         const auto point = fixture::take(coupling::CasePgFlatDisplacement::prepare(
             si, chart, core::ObservationId{1}, work, plan));
         std::size_t associations = 0;
-        const auto eigenvalues = spectrum.packet().eigenvalues();
-        for (std::size_t i = 0; i < eigenvalues.size(); ++i) {
-            const auto omega = std::sqrt(eigenvalues[i]);
+        REQUIRE(spectrum.eigenvalue_count() == count);
+        REQUIRE(std::holds_alternative<coupling::CasePgFlatTwoWordSpectrum>(spectrum.packet()));
+        for (std::size_t i = 0; i < spectrum.eigenvalue_count(); ++i) {
+            const auto words = fixture::take(spectrum.eigenvalue(i));
+            const Q lambda = Q{words.hi} + Q{words.lo};
+            if (lambda <= 0)
+                continue;
+            const auto omega = std::sqrt(lambda.convert_to<double>());
             if (std::abs(omega - expected_omega) > expected_omega * .004)
                 continue;
             const auto mode = fixture::take(spectrum.recover_mode_displacement(

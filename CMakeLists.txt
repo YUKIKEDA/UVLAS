@@ -56,7 +56,7 @@ set(UVLAS_NUMERICS_SOURCES src/numerics/storage.cpp src/numerics/precision.cpp
     src/numerics/gmres_solve.cpp src/numerics/gmres_residual_detail.cpp
     src/numerics/eigen_arnoldi.cpp
     src/numerics/eigen_full.cpp src/numerics/dense_solve.cpp src/numerics/sparse_spd.cpp src/numerics/sparse_triangular.cpp src/numerics/sparse_solve.cpp src/numerics/eigen_generalized.cpp
-    src/numerics/eigen_generalized_two_word.cpp)
+    src/numerics/eigen_generalized_two_word.cpp src/numerics/eigen_generalized_two_word_bounds.cpp)
 add_library(uvlas_numerics STATIC ${UVLAS_NUMERICS_SOURCES})
 uvlas_configure_target(uvlas_numerics)
 target_include_directories(uvlas_numerics PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -177,6 +177,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
                          src/coupling/case_pg_flat_newton_policy.cpp
                          src/coupling/case_pg_flat_convergence.cpp
                          src/coupling/case_pg_flat_equilibrium.cpp
+                         src/coupling/case_pg_flat_modal_two_word.cpp
                          src/coupling/case_pg_flat_elastic.cpp
                          src/coupling/case_pg_flat_trial.cpp
                          src/coupling/case_material_reference.cpp

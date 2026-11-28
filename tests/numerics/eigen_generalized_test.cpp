@@ -684,6 +684,42 @@ TEST_CASE("Two-word generalized candidate preserves a sub-Binary64 stiffness ter
     for (std::size_t i = 0; i < expected_basis.size(); ++i)
         CHECK(Exact{phi.hi.values()[i]} + Exact{phi.lo.values()[i]} == expected_basis[i]);
 
+    const auto physical_k = numerics::PrecisionBuffer<double>::two_word(
+        matrix(2, std::array{-1., 0., 0., 0.375}, plan),
+        matrix(2, std::array{tail / 2, 0., 0., 0.}, plan), k_generation);
+    const auto physical_m = numerics::PrecisionBuffer<double>::two_word(
+        matrix(2, std::array{0.25, 0., 0., 0.0625}, plan),
+        matrix(2, std::array{0., 0., 0., 0.}, plan), m_generation);
+    REQUIRE(physical_k);
+    REQUIRE(physical_m);
+    constexpr std::array no_projection_error{0., 0.};
+    const auto compare = [&](std::span<const double> stiffness_error,
+                             std::span<const double> mass_error, std::stop_token stop = {}) {
+        return eig::detail::bound_two_word_generalized({*physical_k, stiffness_error},
+                                                       {*physical_m, mass_error}, *obtained,
+                                                       scales, 2., 1., stop, plan);
+    };
+    const auto exact = compare(no_projection_error, no_projection_error);
+    REQUIRE(exact);
+    CHECK(exact->residual == 0.);
+    CHECK(exact->normalization == 0.);
+    CHECK(exact->orthogonality == 0.);
+
+    const auto with_stiffness_error = compare(std::array{0.125, 0.}, no_projection_error);
+    REQUIRE(with_stiffness_error);
+    CHECK(with_stiffness_error->residual >= 0.25);
+    const auto with_mass_error = compare(no_projection_error, std::array{0.0078125, 0.});
+    REQUIRE(with_mass_error);
+    CHECK(with_mass_error->residual >= 0.06249);
+    CHECK(with_mass_error->normalization >= 0.03125);
+    CHECK(with_mass_error->orthogonality >= 0.03125);
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    const auto stopped =
+        compare(no_projection_error, no_projection_error, cancelled.get_token());
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code == core::FailureCode::Cancelled);
+
     const auto denied = candidate(*k, numerics::linear::EstimateAdmission{0});
     REQUIRE_FALSE(denied);
     CHECK(denied.error().code == core::FailureCode::ResourceExceeded);

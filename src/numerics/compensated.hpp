@@ -46,6 +46,10 @@ struct SumEvaluation {
     double value;
     double error;
 };
+struct TwoWordSumEvaluation {
+    TwoWordValue value;
+    double error;
+};
 class CompensatedAccumulator {
 public:
     template <class Eft = PerOperationEft>
@@ -75,6 +79,13 @@ public:
             return leading;
         }
         return add(sign * value->lo, eft);
+    }
+    template <class Eft = PerOperationEft>
+    [[nodiscard]] Result<TwoWordSumEvaluation> result_words(const Eft& eft = {}) const noexcept {
+        const auto value = eft.sum(sum_, correction_);
+        if (!value)
+            return std::unexpected(value.error());
+        return TwoWordSumEvaluation{*value, error_};
     }
     template <class Eft = PerOperationEft>
     [[nodiscard]] Result<SumEvaluation> result(const Eft& eft = {}) const noexcept {

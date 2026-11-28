@@ -1259,21 +1259,22 @@ void verify_flat_case_trial(bool unloaded) {
                 CHECK(exact(mixed_action.reduced_kg_metres.values()[row][axis]) ==
                       matrix_action[row] * weights[axis]);
 
-        CHECK(spectrum.packet().eigenvalues().size() == spectral_size);
-        CHECK(spectrum.packet().mass_context().cache.matrix == core::NumericalGeneration{1000});
-        CHECK(spectrum.packet().stiffness_context() == accepted->identity().context);
+        const auto& packet = std::get<eig::GeneralizedSpectrum>(spectrum.packet());
+        CHECK(packet.eigenvalues().size() == spectral_size);
+        CHECK(packet.mass_context().cache.matrix == core::NumericalGeneration{1000});
+        CHECK(packet.stiffness_context() == accepted->identity().context);
         CHECK(exact(spectrum.original_residual()) <= Q{1e-12});
         CHECK(exact(spectrum.original_mass_gram().normalization) <= Q{1e-12});
         CHECK(exact(spectrum.original_mass_gram().orthogonality) <= Q{1e-12});
         std::vector<pg::PgCartesianExactPosition> mode_values(free_size), modal_scales(free_size);
         for (std::size_t row = 0; row < spectral_size; ++row) {
             mode_values[row / 3][row % 3] =
-                own(Q{spectrum.packet().basis().values()[row]}, work, memory);
+                own(Q{packet.basis().values()[row]}, work, memory);
             modal_scales[row / 3][row % 3] = own(Q{1}, work, memory);
         }
         const auto modal_mass = own(Q{.1}, work, memory);
         const auto modal_lambda = own(Q{1e8}, work, memory);
-        const auto first_eigenvalue = own(Q{spectrum.packet().eigenvalues().front()}, work, memory);
+        const auto first_eigenvalue = own(Q{packet.eigenvalues().front()}, work, memory);
         const auto first_residual = fixture::take(accepted->eigen_residual_upper(
             accepted->identity(), chart, {id, mode_values}, first_eigenvalue,
             {modal_scales, modal_mass, modal_lambda}, work, work, work, workspace, memory));
@@ -1300,7 +1301,7 @@ void verify_flat_case_trial(bool unloaded) {
         constexpr auto axial_lambda = 98.69604401089359;
         constexpr auto axial_amplitude = 1.3065629648763766;
         std::size_t associations = 0;
-        const auto lambdas = spectrum.packet().eigenvalues();
+        const auto lambdas = packet.eigenvalues();
         for (std::size_t column = 0; column < lambdas.size(); ++column) {
             if (std::abs(lambdas[column] - axial_lambda) > axial_lambda * .008)
                 continue;

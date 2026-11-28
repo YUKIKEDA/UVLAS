@@ -62,7 +62,16 @@ struct CasePgFlatMassGramErrors {
     structure::ExactRational orthogonality;
 };
 
-/// Backend packet for the binary64 centers and conservative bounds against original K/M.
+struct CasePgFlatTwoWordSpectrum {
+    numerics::PrecisionBuffer<double> eigenvalues;
+    numerics::PrecisionBuffer<double> basis;
+    numerics::linear::Context mass_context;
+    numerics::eigen::GeneralizedMetricRequest accuracy;
+    double mass_qualification_shift;
+    numerics::linear::BackendAdmission backend_admission;
+};
+
+/// Full algebraic spectrum with bounds against the accepted trial's original K/M.
 class CasePgFlatEigenSpectrum {
 public:
     CasePgFlatEigenSpectrum(CasePgFlatEigenSpectrum&&) noexcept = default;
@@ -72,10 +81,13 @@ public:
         return identity_;
     }
     const CasePgFlatEquilibriumIdentity& identity() const&& = delete;
-    [[nodiscard]] const numerics::eigen::GeneralizedSpectrum& packet() const& noexcept {
+    using Packet = std::variant<numerics::eigen::GeneralizedSpectrum, CasePgFlatTwoWordSpectrum>;
+    [[nodiscard]] const Packet& packet() const& noexcept {
         return packet_;
     }
-    const numerics::eigen::GeneralizedSpectrum& packet() const&& = delete;
+    const Packet& packet() const&& = delete;
+    [[nodiscard]] std::size_t eigenvalue_count() const noexcept;
+    [[nodiscard]] core::Result<numerics::TwoWordValue> eigenvalue(std::size_t) const noexcept;
     [[nodiscard]] const structure::ExactRational& original_residual() const& noexcept {
         return original_residual_;
     }
@@ -102,7 +114,7 @@ public:
 private:
     friend class CasePgFlatEquilibriumAccepted;
     CasePgFlatEigenSpectrum(CasePgFlatEquilibriumIdentity identity,
-                            numerics::eigen::GeneralizedSpectrum&& packet,
+                            Packet&& packet,
                             structure::ExactRational&& original_residual,
                             CasePgFlatMassGramErrors&& original_mass_gram,
                             CasePgFlatReducedMass&& original_mass) noexcept
@@ -113,7 +125,7 @@ private:
           original_mass_(std::move(original_mass)) {}
 
     CasePgFlatEquilibriumIdentity identity_;
-    numerics::eigen::GeneralizedSpectrum packet_;
+    Packet packet_;
     structure::ExactRational original_residual_;
     CasePgFlatMassGramErrors original_mass_gram_;
     CasePgFlatReducedMass original_mass_;
@@ -249,6 +261,11 @@ private:
     CasePgFlatConvergenceReport convergence_;
     structure::detail::PgFlatSparseTangent original_stiffness_;
     structure::detail::PgFlatReducedSystem reduced_;
+
+    [[nodiscard]] core::Result<CasePgFlatEigenSpectrum> eigen_spectrum_two_word(
+        CasePgFlatReducedMass, core::NumericalGeneration mass_generation,
+        const numerics::eigen::GeneralizedRequest&, const structure::PgReferenceLimits&,
+        core::ResourcePlan&) const noexcept;
 };
 
 enum class CasePgFlatEquilibriumStage : std::uint8_t {
