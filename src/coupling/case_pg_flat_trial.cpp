@@ -543,7 +543,7 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                                 bound, *gradient,
                                 remaining(math,
                                           partition_add(live, basis.retained_rational_slots())),
-                                plan));
+                                plan, mode));
                             account(math, moments.work);
                             // assemble_native already admits the basis and moment owners.
                             return partition_take(moments.assemble_native(

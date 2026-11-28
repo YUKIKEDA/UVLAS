@@ -279,7 +279,8 @@ CasePgFlatElastic::volume_actions(const CaseStaticPgPointPatch& bound, const Gra
 }
 core::Result<pg::detail::PgFlatTangentMoments> CasePgFlatElastic::volume_tangent_moments(
     const CaseStaticPgPointPatch& bound, const Gradient& placement,
-    const pg::PgReferenceLimits& limits, core::ResourcePlan& memory) const noexcept {
+    const pg::PgReferenceLimits& limits, core::ResourcePlan& memory,
+    pg::detail::PgFlatTangentAssembly mode) const noexcept {
     if (limits.cancellation.stop_requested())
         return std::unexpected(core::Failure{FailureCode::Cancelled, evaluation});
     if (!io::detail::same_identity(source_, bound.source()))
@@ -289,7 +290,7 @@ core::Result<pg::detail::PgFlatTangentMoments> CasePgFlatElastic::volume_tangent
         [&](const pg::PgShellElasticLaw& material, const pg::PgReferenceLimits& left) {
             const auto checked = check_tangent_domain(bound.patch(), placement, left, memory);
             auto table = partition_take(pg::detail::PgFlatTangentMoments::prepare(
-                primary_, material, placement, checked, memory));
+                primary_, material, placement, checked, memory, mode));
             table.work.scalar_operations +=
                 left.maximum_scalar_operations - checked.maximum_scalar_operations;
             table.work.partition_visits +=

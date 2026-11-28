@@ -30,7 +30,9 @@ public:
     [[nodiscard]] core::Result<structure::detail::PgFlatTangentMoments>
     volume_tangent_moments(const CaseStaticPgPointPatch&,
                            const structure::detail::PgFlatVolumeGradient&,
-                           const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+                           const structure::PgReferenceLimits&, core::ResourcePlan&,
+                           structure::detail::PgFlatTangentAssembly =
+                               structure::detail::PgFlatTangentAssembly::Exact) const noexcept;
 
     [[nodiscard]] core::Result<structure::detail::PgFlatElasticEnergyCoefficients>
     volume_energy_coefficients(const CaseStaticPgPointPatch&,

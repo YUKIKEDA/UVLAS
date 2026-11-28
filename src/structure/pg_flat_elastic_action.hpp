@@ -118,7 +118,8 @@ public:
 
     [[nodiscard]] static core::Result<PgFlatTangentMoments>
     prepare(const PgFlatMoments&, const PgShellElasticLaw&, const PgFlatVolumeGradient&,
-            const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+            const PgReferenceLimits&, core::ResourcePlan&,
+            PgFlatTangentAssembly = PgFlatTangentAssembly::Exact) noexcept;
 
     [[nodiscard]] core::Result<std::reference_wrapper<const ExactRational>>
         moment(PgFlatTangentMomentKey) const& noexcept;
@@ -143,12 +144,12 @@ public:
 private:
     using Entries = std::array<core::PlannedBuffer<ExactRational>, 45>;
     PgFlatTangentMoments(const PgFlatVolumeGradient&, ExactRational&&, Entries&&,
-                         PgReferenceCallInfo) noexcept;
+                         ExactRational&& projected_volume_error, PgReferenceCallInfo) noexcept;
 
     PgPreparedPatchIdentity patch_;
     core::Index volume_, triangle_;
     core::LayerId layer_;
-    ExactRational measure_, zero_;
+    ExactRational measure_, zero_, projected_volume_error_;
     Entries entries_;
 };
 

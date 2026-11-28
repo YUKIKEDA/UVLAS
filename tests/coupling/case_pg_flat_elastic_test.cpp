@@ -740,6 +740,18 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(sparse.entry_radius.sign() == 0);
             const auto radius = exact(bounded.entry_radius);
             CHECK(radius == Q{1, Z{1} << 128});
+            const auto projected_moments = fixture::take(elastic.volume_tangent_moments(
+                bound, f, work, memory, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
+            const auto projected = fixture::take(projected_moments.assemble_native(
+                native_basis, 45, work, memory, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
+            const auto projection_radius = exact(projected.entry_radius);
+            CHECK(projection_radius > radius);
+            const auto inaccessible = projected_moments.moment({0, 0, 0, 0, 0});
+            REQUIRE_FALSE(inaccessible);
+            CHECK(inaccessible.error().code == core::FailureCode::PrecisionUnresolved);
+            const auto unbounded_work = projected_moments.contract(vv, hv, work, memory);
+            REQUIRE_FALSE(unbounded_work);
+            CHECK(unbounded_work.error().code == core::FailureCode::PrecisionUnresolved);
             const auto matrix_at = [](const auto& assembled, core::Index lhs,
                                       core::Index rhs) -> Q {
                 const auto [row, column] = std::minmax(lhs, rhs);
@@ -786,6 +798,9 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                                 matrix_at(bounded, 3 * target + b, native_column);
                             CHECK(bounded_center <= expected);
                             CHECK(expected <= bounded_center + radius);
+                            const auto projected_center =
+                                matrix_at(projected, 3 * target + b, native_column);
+                            CHECK(abs(projected_center - expected) <= projection_radius);
                         }
                     unit[row][axis] = {};
                 }

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <optional>
 
 namespace uvlas::structure::detail {
 namespace {
@@ -784,6 +785,62 @@ Tensor native_block(std::span<const PgFlatScalarGradientTerm> probe,
     return block;
 }
 
+// The coefficient l1 norm bounds the Frobenius norm everywhere on the
+// canonical triangle and layer. Include the full positive physical measure.
+PgFlatVolumeGradient project_tangent_gradient(const PgFlatVolumeGradient& f,
+                                              const IsotropicLaw& law, const PgFlatMoments& moments,
+                                              R& error, ReferenceArithmetic& math) {
+    const auto bits = projection_bits(math.limits, 256);
+    auto terms = allocate<PgFlatGradientTerm>(math, f.terms.size());
+    ProjectionLane envelope;
+    for (std::size_t i = 0; i < terms.size(); ++i) {
+        math.visit(1);
+        const auto& original = f.terms.values()[i];
+        auto& center = terms.values()[i];
+        center.u = original.u;
+        center.v = original.v;
+        center.depth = original.depth;
+        for (std::size_t lane = 0; lane < center.tensor.size(); ++lane)
+            center.tensor[lane] = project_coefficient(original.tensor[lane], bits, envelope, math);
+    }
+    if (envelope.rounded_terms != 0) {
+        const auto spacing =
+            rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
+        const auto delta = math.mul(spacing, integer(math, envelope.rounded_terms));
+        const auto sum_norms = math.add(math.add(envelope.norm, envelope.norm), delta);
+
+        // The difference of the StVK tangent actions at F and C is bounded
+        // by (3 mu + 9 |lambda|/2) (||F||+||C||) ||F-C|| ||H||.
+        // twice_mu is already twice the nonnegative shear modulus.
+        const auto stiffness =
+            math.div(math.add(math.mul(math.constant("3"), law.twice_mu),
+                              math.mul(math.constant("9"), magnitude(law.lambda, math))),
+                     math.constant("2"));
+        const auto volume = math.mul(f.jacobian_cubic_metres,
+                                     math.mul(moments.plane().front(), moments.depth().front()));
+        error = math.mul(volume, math.mul(stiffness, math.mul(sum_norms, delta)));
+    }
+    return {f.patch,          f.volume, f.triangle,
+            f.layer,          f.kind,   math.copy(f.jacobian_cubic_metres),
+            std::move(terms), {}};
+}
+
+R maximum_gradient_norm(const PgFlatOriginalBasisVolume& basis, ReferenceArithmetic& math) {
+    R maximum;
+    for (std::size_t i = 0; i < basis.columns().size(); ++i) {
+        R norm;
+        for (const auto& term : partition_take(basis.gradient(i))) {
+            math.visit(1);
+            for (const auto& component : term.physical)
+                if (component.sign() != 0)
+                    norm = math.add(norm, magnitude(component, math));
+        }
+        if (math.compare(norm, maximum) > 0)
+            maximum = std::move(norm);
+    }
+    return maximum;
+}
+
 constexpr std::uint32_t tangent_grid_bits = 128;
 
 using ScaledGradient = std::array<Integer, dim>;
@@ -1176,19 +1233,21 @@ core::Result<PgReferenceCallInfo> qualify_pg_flat_isotropic(const PgShellElastic
 }
 
 PgFlatTangentMoments::PgFlatTangentMoments(const PgFlatVolumeGradient& f, R&& measure,
-                                           Entries&& entries, PgReferenceCallInfo used) noexcept
+                                           Entries&& entries, R&& projected_volume_error,
+                                           PgReferenceCallInfo used) noexcept
     : work(used),
       patch_(f.patch),
       volume_(f.volume),
       triangle_(f.triangle),
       layer_(f.layer),
       measure_(std::move(measure)),
+      projected_volume_error_(std::move(projected_volume_error)),
       entries_(std::move(entries)) {}
 
 core::Result<PgFlatTangentMoments>
 PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElasticLaw& law,
                               const PgFlatVolumeGradient& f, const PgReferenceLimits& limits,
-                              core::ResourcePlan& memory) noexcept {
+                              core::ResourcePlan& memory, PgFlatTangentAssembly mode) noexcept {
     return core::guard_entry(
         operation, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<PgFlatTangentMoments> {
@@ -1205,13 +1264,23 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                     (polynomials + mandel_components + table_slots + 1) * strain_slots +
                     planar_count(moment_plane) + moment_depth + 1 + (strain_depth + 1) +
                     reference_live_rationals;
-                math.admit(partition_add(live, partition_mul(gradient_lanes, f.terms.size())));
+                const bool enclose = mode == PgFlatTangentAssembly::BoundedDyadic &&
+                                     limits.algebra.maximum_value_bits > tangent_grid_bits;
+                const auto gradient_slots = partition_mul(gradient_lanes, f.terms.size());
+                const auto gradient_storage = partition_mul(enclose ? 2 : 1, gradient_slots);
+                math.admit(partition_add(live, partition_add(gradient_storage, enclose ? 2 : 0)));
                 const auto material = isotropic(law, math);
                 const auto two = math.constant("2");
                 const auto mu = math.div(material.twice_mu, two);
-                const auto green = strain(f, f, true, two, math);
+                R projected_error;
+                std::optional<PgFlatVolumeGradient> projected;
+                if (enclose)
+                    projected.emplace(
+                        project_tangent_gradient(f, material, moments, projected_error, math));
+                const auto& center = projected ? *projected : f;
+                const auto green = strain(center, center, true, two, math);
                 const auto stress = second_piola(green, material, math);
-                const auto [active, count] = active_terms(f, math);
+                const auto [active, count] = active_terms(center, math);
                 auto scratch = allocate<R>(math, strain_slots);
                 Entries entries;
                 for (unsigned second = 0; second < gradient_lanes; ++second) {
@@ -1228,7 +1297,8 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                 }
                 auto measure = math.copy(f.jacobian_cubic_metres);
                 math.cancel();
-                return PgFlatTangentMoments{f, std::move(measure), std::move(entries), math.info()};
+                return PgFlatTangentMoments{f, std::move(measure), std::move(entries),
+                                            std::move(projected_error), math.info()};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }
@@ -1236,7 +1306,8 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
 }
 
 std::uint64_t PgFlatTangentMoments::retained_rational_slots() const noexcept {
-    std::uint64_t slots = 2; // Measure and the exact zero for an absent lane.
+    // Measure, absent-lane zero and any nonzero physical projection bound.
+    std::uint64_t slots = projected_volume_error_.sign() == 0 ? 2 : 3;
     for (const auto& table : entries_)
         slots += table.size();
     return slots;
@@ -1244,6 +1315,8 @@ std::uint64_t PgFlatTangentMoments::retained_rational_slots() const noexcept {
 
 core::Result<std::reference_wrapper<const R>>
 PgFlatTangentMoments::moment(PgFlatTangentMomentKey key) const& noexcept {
+    if (projected_volume_error_.sign() != 0)
+        return std::unexpected(core::Failure{core::FailureCode::PrecisionUnresolved, operation});
     if (measure_.sign() <= 0 || key.first >= gradient_lanes || key.second >= gradient_lanes ||
         key.u > strain_plane || key.v > strain_plane || key.u + key.v > strain_plane ||
         key.depth > strain_depth)
@@ -1262,6 +1335,8 @@ core::Result<PgFlatTangentContraction> PgFlatTangentMoments::contract(
             try {
                 ReferenceArithmetic math{limits, memory};
                 math.cancel();
+                if (projected_volume_error_.sign() != 0)
+                    partition_fail(core::FailureCode::PrecisionUnresolved);
                 if (measure_.sign() <= 0)
                     partition_fail(core::FailureCode::InvalidInput);
                 for (const auto* input : {&probe, &direction}) {
@@ -1375,6 +1450,13 @@ PgFlatTangentMoments::assemble_native(const PgFlatOriginalBasisVolume& basis,
                                 }
                         }
                     }
+                }
+                if (projected_volume_error_.sign() != 0) {
+                    math.leaf_limits = limits.algebra;
+                    math.admit(live);
+                    radius =
+                        math.add(radius, math.mul(projected_volume_error_,
+                                                  math.square(maximum_gradient_norm(basis, math))));
                 }
                 std::ranges::sort(output.values().first(used), [&](const auto& a, const auto& b) {
                     math.visit(1);
