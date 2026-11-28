@@ -72,6 +72,7 @@ set(UVLAS_STRUCTURE_SOURCES src/structure/exact_polynomial.cpp src/structure/pg_
     src/structure/pg_support_history.cpp src/structure/pg_rigid_support_rows.cpp
     src/structure/pg_volume_mass_reference.cpp src/structure/pg_volume_position.cpp
     src/structure/pg_flat_placement.cpp src/structure/pg_flat_orientation.cpp
+    src/structure/pg_flat_line_search.cpp
     src/structure/pg_shell_material.cpp)
 find_package(Threads REQUIRED)
 add_library(uvlas_structure STATIC ${UVLAS_STRUCTURE_SOURCES})
@@ -165,6 +166,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
                          src/coupling/case_pg_shell_material.cpp
                          src/coupling/case_pg_lateral_traction.cpp
                          src/coupling/case_pg_flat_quadrature.cpp
+                         src/coupling/case_pg_flat_line_search.cpp
                          src/coupling/case_material_reference.cpp
                          src/coupling/case_material_rows.cpp
                          src/coupling/case_material_original_layout.cpp

@@ -1,5 +1,6 @@
 #include "../io/reference_declarations_fixture.hpp"
 #include "../structure/pg_partition_test_support.hpp"
+#include "coupling/case_pg_flat_line_search.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
 #include "structure/exact_polynomial_detail.hpp"
 #include "structure/pg_flat_orientation.hpp"
@@ -408,4 +409,58 @@ TEST_CASE("Actual static Case trial gives canonical gradient polynomials on ever
         patch, pg::PgShellPatchState{alien, coordinates.values()}, work, memory);
     REQUIRE_FALSE(stale);
     CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+}
+
+TEST_CASE("Flat Case caps the exact Newton line-search fractions",
+          "[FD-10][N4-05][R-05][negative]") {
+    // Physically derive Π(1+α) = ((1+α)²−1)²/8−α, rather than select a test step.
+    auto input = case_with_rules();
+    auto& policy = input.field("numerics").field("newton");
+    policy.set("maximum_line_searches", fixture::json("5"));
+    policy.set("minimum_step", fixture::json("0.26"));
+    core::ResourcePlan memory{fixture::budget};
+    const auto work = limits();
+    const auto as_point = [&](const Q& q) -> pg::PgMaterialEnclosure {
+        return {own(q, work, memory), own(q, work, memory)};
+    };
+    const std::array coefficients{as_point(Q{0}), as_point(Q{-1}), as_point(Q{1, 2}),
+                                  as_point(Q{1, 2}), as_point(Q{1, 8})};
+    const auto slope = as_point(Q{-1});
+    auto start = [&](const auto& value) {
+        const auto source = si(value, memory);
+        return fixture::take(coupling::detail::prepare_case_pg_flat_line_search(
+            source, coefficients, slope, work, memory));
+    };
+
+    auto search = start(input);
+    const auto full = fixture::take(search.next(work, memory));
+    const auto half = fixture::take(search.next(work, memory));
+    CHECK(exact(full.step) == 1);
+    CHECK_FALSE(full.sufficient_decrease);
+    CHECK(exact(half.step) == Q{1, 2});
+    CHECK(exact(half.potential.upper) == Q{-39, 128});
+    CHECK(half.sufficient_decrease);
+    const auto below = search.next(work, memory);
+    REQUIRE_FALSE(below);
+    CHECK(below.error().code == core::FailureCode::NonlinearUnconverged);
+
+    policy.set("maximum_line_searches", fixture::json("1"));
+    policy.set("minimum_step", fixture::json("0.125"));
+    auto single = start(input);
+    CHECK(exact(fixture::take(single.next(work, memory)).step) == 1);
+    const auto over = single.next(work, memory);
+    REQUIRE_FALSE(over);
+    CHECK(over.error().code == core::FailureCode::NonlinearUnconverged);
+
+    policy.set("maximum_line_searches", fixture::json("20"));
+    policy.set("minimum_step", fixture::json("0.0000001"));
+    auto global = start(input);
+    Q fraction = 1;
+    for (unsigned candidate = 0; candidate < 12; ++candidate) {
+        CHECK(exact(fixture::take(global.next(work, memory)).step) == fraction);
+        fraction /= 2;
+    }
+    const auto beyond_n4 = global.next(work, memory);
+    REQUIRE_FALSE(beyond_n4);
+    CHECK(beyond_n4.error().code == core::FailureCode::NonlinearUnconverged);
 }
