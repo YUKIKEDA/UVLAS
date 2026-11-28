@@ -63,7 +63,8 @@ PgFlatLineSearch::prepare(const std::array<PgMaterialEnclosure, 5>& coefficients
                 arithmetic.cancel();
                 return PgFlatLineSearch{
                     std::move(owned), std::move(slope), std::move(minimum),
-                    std::min(maximum_candidates, n4_maximum_line_search_candidates)};
+                    std::min(maximum_candidates, n4_maximum_line_search_candidates),
+                    arithmetic.info()};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(line_failure(error));
             }
@@ -96,7 +97,8 @@ core::Result<PgFlatLineCandidate> PgFlatLineSearch::next(const PgReferenceLimits
                 arithmetic.cancel();
                 previous_ = std::move(retained_step);
                 ++consumed_;
-                return PgFlatLineCandidate{std::move(step), std::move(trial), sufficient};
+                return PgFlatLineCandidate{std::move(step), std::move(trial), sufficient,
+                                           arithmetic.info()};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(line_failure(error));
             }

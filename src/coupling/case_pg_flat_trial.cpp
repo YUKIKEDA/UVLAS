@@ -614,12 +614,16 @@ core::Result<CasePgFlatIterate> CasePgFlatIterate::advance(
                 const auto potential = partition_take(trial_.directional_potential(
                     {parent.identity, direction.values()}, remaining(math, live), plan));
                 account(math, potential.work);
-                auto search = partition_take(prepare_case_pg_flat_line_search(
-                    source, potential.coefficients, slope, remaining(math, live), plan));
+                pg::PgReferenceCallInfo search_work{};
+                auto search = partition_take(
+                    prepare_case_pg_flat_line_search(source, potential.coefficients, slope,
+                                                     remaining(math, live), plan, &search_work));
+                account(math, search_work);
                 auto candidate = allocate<pg::PgCartesianExactPosition>(plan, parent.values.size());
                 for (;;) {
                     math.visit(1);
                     auto step = partition_take(search.next(remaining(math, live), plan));
+                    account(math, step.work);
                     for (std::size_t i = 0; i < candidate.size(); ++i) {
                         math.visit(1);
                         for (std::size_t axis = 0; axis < components; ++axis)

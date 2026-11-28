@@ -9,6 +9,7 @@ struct PgFlatLineCandidate {
     ExactRational step;            ///< Exact dyadic Newton step fraction.
     PgMaterialEnclosure potential; ///< Total potential in joules from the retained quartic.
     bool sufficient_decrease;      ///< The entire enclosure satisfies the Armijo bound.
+    PgReferenceCallInfo work;
 };
 
 /// Owns the flat shell's total potential along one already computed Newton direction.
@@ -36,13 +37,19 @@ public:
     [[nodiscard]] core::Result<PgFlatLineCandidate> next(const PgReferenceLimits&,
                                                          core::ResourcePlan&) noexcept;
 
+    [[nodiscard]] PgReferenceCallInfo preparation_work() const noexcept {
+        return work_;
+    }
+
 private:
     PgFlatLineSearch(std::array<PgMaterialEnclosure, 5>&& coefficients, ExactRational&& slope,
-                     ExactRational&& minimum, std::uint64_t maximum) noexcept
+                     ExactRational&& minimum, std::uint64_t maximum,
+                     PgReferenceCallInfo work) noexcept
         : coefficients_(std::move(coefficients)),
           slope_floor_(std::move(slope)),
           minimum_(std::move(minimum)),
-          maximum_(maximum) {}
+          maximum_(maximum),
+          work_(work) {}
 
     std::array<PgMaterialEnclosure, 5> coefficients_;
     ExactRational slope_floor_;
@@ -50,6 +57,7 @@ private:
     ExactRational previous_;
     std::uint64_t maximum_;
     std::uint64_t consumed_ = 0;
+    PgReferenceCallInfo work_;
 };
 
 } // namespace uvlas::structure::detail

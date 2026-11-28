@@ -14,7 +14,8 @@ constexpr auto operation = core::Operation::AdvanceTrial;
 core::Result<PgFlatLineSearch> prepare_case_pg_flat_line_search(
     const io::SiCase& source, const std::array<structure::PgMaterialEnclosure, 5>& potential,
     const structure::PgMaterialEnclosure& force_direction_dual,
-    const structure::PgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
+    const structure::PgReferenceLimits& limits, core::ResourcePlan& plan,
+    structure::PgReferenceCallInfo* work) noexcept {
     return core::guard_entry(
         operation, core::FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<PgFlatLineSearch> {
@@ -39,9 +40,15 @@ core::Result<PgFlatLineSearch> prepare_case_pg_flat_line_search(
                 auto remaining = limits;
                 remaining.maximum_scalar_operations -= arithmetic.scalar_operations;
                 arithmetic.reserve_nested_rationals(remaining.algebra, 1);
-                return PgFlatLineSearch::prepare(potential, force_direction_dual, minimum,
-                                                 policy.maximum_line_searches.unsigned_value(),
-                                                 remaining, plan);
+                auto search = partition_take(PgFlatLineSearch::prepare(
+                    potential, force_direction_dual, minimum,
+                    policy.maximum_line_searches.unsigned_value(), remaining, plan));
+                const auto consumed = search.preparation_work();
+                arithmetic.charge(consumed.scalar_operations);
+                arithmetic.visit(consumed.partition_visits);
+                if (work)
+                    *work = arithmetic.info();
+                return search;
             } catch (const structure::detail::PartitionAbort& error) {
                 return std::unexpected(
                     core::Failure{error.failure.code, operation, error.failure.details});

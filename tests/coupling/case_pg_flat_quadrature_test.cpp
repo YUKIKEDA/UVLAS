@@ -439,12 +439,20 @@ TEST_CASE("Flat Case caps the exact Newton line-search fractions",
     const auto slope = as_point(Q{-1});
     auto start = [&](const auto& value) {
         const auto source = si(value, memory);
-        return fixture::take(coupling::detail::prepare_case_pg_flat_line_search(
-            source, coefficients, slope, work, memory));
+        const auto before = memory.allocated_bytes();
+        pg::PgReferenceCallInfo preparation{};
+        auto search = fixture::take(coupling::detail::prepare_case_pg_flat_line_search(
+            source, coefficients, slope, work, memory, &preparation));
+        CHECK(preparation.scalar_operations == search.preparation_work().scalar_operations + 1);
+        CHECK(preparation.allocated_owned_payload_bytes == memory.allocated_bytes() - before);
+        return search;
     };
 
     auto search = start(input);
+    const auto before_step = memory.allocated_bytes();
     const auto full = fixture::take(search.next(work, memory));
+    CHECK(full.work.scalar_operations > 0);
+    CHECK(full.work.allocated_owned_payload_bytes == memory.allocated_bytes() - before_step);
     const auto half = fixture::take(search.next(work, memory));
     CHECK(exact(full.step) == 1);
     CHECK_FALSE(full.sufficient_decrease);
@@ -1041,8 +1049,9 @@ void verify_flat_case_trial(bool unloaded) {
     const auto traction = fixture::take(
         CasePgLateralTraction::prepare(source, bound, primary.lateral(), lateral_caps, memory));
     const auto width = own(Q{1, 1'000'000'000}, work, memory);
-    const auto force =
-        fixture::take(traction.evaluate(bound, 0, {128, width}, lateral_caps, memory));
+    const auto force = fixture::take(traction.evaluate(
+        bound, 0, {128, width, CasePgLateralTractionSumMode::ExactFlatWhenRational}, lateral_caps,
+        memory));
     const std::array inputs{CasePgFlatTrialPatch{bound, elastic, force}};
     const auto reference = bound.patch().reference_coordinates();
     const auto caps = CasePgFlatTrialLimits{work, work, 32, 10};
