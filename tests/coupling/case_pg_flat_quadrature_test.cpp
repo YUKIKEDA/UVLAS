@@ -565,8 +565,14 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     const NativeRankOneTangent tangent{pivot, first_free, id};
     const auto plan = pg::detail::PgFlatReductionLimits{work, work, work, size, size * size};
     const auto generation = core::NumericalGeneration{71};
+    auto retain_original = plan;
+    retain_original.tangent_retention = pg::detail::PgFlatTangentRetention::OriginalEnclosure;
     const auto reduced = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
-        chart, {id, residual}, tangent, generation, plan, workspace, memory));
+        chart, {id, residual}, tangent, generation, retain_original, workspace, memory));
+    const auto original = reduced.original_tangent();
+    REQUIRE(original);
+    CHECK(original->entry_radius.sign() == 0);
+    REQUIRE(original->lower_centers.size() == reduced.center().values().size());
     REQUIRE(reduced.chart() == id);
     REQUIRE(reduced.center().columns() == static_cast<core::Index>(size));
     REQUIRE(reduced.projected_rhs().precision() == core::Precision::TwoWord);
@@ -615,6 +621,8 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
             const auto center = from_word(centers[slot]);
             const auto radius = from_word(radii[slot]);
             CHECK(abs(expected - center) <= radius);
+            if (row >= column)
+                CHECK(exact(original->lower_centers[slot]) == expected);
             ++slot;
         }
         CHECK(slot == end);

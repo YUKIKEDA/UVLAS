@@ -119,6 +119,10 @@ public:
         return std::move(radii_);
     }
 
+    core::PlannedBuffer<R> release_original_lower() {
+        return std::move(lower_);
+    }
+
 private:
     core::PlannedBuffer<core::Index> offsets_, rows_;
     core::PlannedBuffer<double> values_, radii_;
@@ -278,9 +282,15 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
     auto center = columns.center(plan);
     auto projected = partition_take(numerics::PrecisionBuffer<double>::two_word(
         std::move(high), std::move(low), rhs_generation));
+    core::PlannedBuffer<R> original_lower;
+    std::optional<R> original_radius;
+    if (limits.tangent_retention == PgFlatTangentRetention::OriginalEnclosure) {
+        original_lower = columns.release_original_lower();
+        original_radius.emplace(std::move(uniform_radius));
+    }
     arithmetic.cancel();
-    return {chart_identity,       std::move(center), columns.release_radii(),
-            std::move(projected), std::move(rhs),    arithmetic.info()};
+    return {chart_identity, std::move(center), columns.release_radii(), std::move(projected),
+            std::move(rhs), arithmetic.info(), std::move(original_lower), std::move(original_radius)};
 }
 core::Result<PgFlatReducedSystem>
 PgFlatReducedSystem::prepare(const PgSparseChart& chart, PgFlatOriginalResidual original_residual,
