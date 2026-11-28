@@ -390,6 +390,16 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
               exact(observed.original_force_work_joules));
         CHECK(pairing(batch.original_tangent_action->values(), v.values()) ==
               exact(observed.tangent->material_joules) + exact(observed.tangent->geometric_joules));
+        const auto triangle = fixture::take(elastic.volume_tangent_moments(bound, f, work, memory));
+        CHECK(triangle.retained_rational_slots() > 2);
+        CHECK(triangle.retained_rational_slots() <= 2 + 45 * 950);
+        const auto mixed_tangent = fixture::take(triangle.contract(vv, hv, work, memory));
+        CHECK(exact(mixed_tangent.joules) ==
+              exact(observed.tangent->material_joules) + exact(observed.tangent->geometric_joules));
+        CHECK(fixture::take(triangle.contract(hv, vv, work, memory)).joules ==
+              mixed_tangent.joules);
+        CHECK(fixture::take(triangle.moment({2, 7, 4, 1, 2})).get() ==
+              fixture::take(triangle.moment({7, 2, 4, 1, 2})).get());
         const auto layer = static_cast<std::size_t>(volumes[static_cast<std::size_t>(i)].layer);
         REQUIRE(layer < layers.size());
         measured_energy[layer] += exact(observed.energy_joules);
@@ -419,6 +429,65 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
                 elastic.volume_actions(bound, wrong_measure, nullptr, work, memory);
             REQUIRE_FALSE(unowned_measure);
             CHECK(unowned_measure.error().code == core::FailureCode::StaleGeneration);
+            const auto wrong_moments =
+                elastic.volume_tangent_moments(bound, wrong_measure, work, memory);
+            REQUIRE_FALSE(wrong_moments);
+            CHECK(wrong_moments.error().code == core::FailureCode::StaleGeneration);
+            const auto beyond = triangle.moment({0, 2, 18, 1, 0});
+            REQUIRE_FALSE(beyond);
+            CHECK(beyond.error().code == core::FailureCode::InvalidInput);
+
+            // Prepare canonical basis rows once, then contract every selected upper
+            // entry using the same constitutive moments over the original physical volume.
+            const std::array<core::Index, 3> scalar_columns{
+                0, static_cast<core::Index>(q0.size() / 2),
+                static_cast<core::Index>(q0.size() - 1)};
+            const auto native_basis = fixture::take(pg::detail::PgFlatOriginalBasisVolume::prepare(
+                patch, f, scalar_columns, work, memory));
+            std::uint64_t owned_slots = 1;
+            for (std::size_t j = 0; j < scalar_columns.size(); ++j)
+                owned_slots += 3 * fixture::take(native_basis.gradient(j)).size();
+            CHECK(native_basis.retained_rational_slots() == owned_slots);
+            const auto sparse =
+                fixture::take(triangle.assemble_native(native_basis, 45, work, memory));
+            CHECK(sparse.native_order == static_cast<core::Index>(3 * q0.size()));
+            CHECK(sparse.scalar_columns == scalar_columns.size());
+            REQUIRE(std::ranges::any_of(sparse.entries(), [](const auto& x) {
+                return x.row < x.column && x.newtons_per_metre.sign() != 0;
+            }));
+            const auto less = [](const auto& x, const auto& y) {
+                return std::pair{x.column, x.row} < std::pair{y.column, y.row};
+            };
+            CHECK(std::ranges::is_sorted(sparse.entries(), less));
+            for (std::size_t entry = 0; entry < sparse.entries().size(); ++entry) {
+                const auto& item = sparse.entries()[entry];
+                CHECK(item.row <= item.column);
+                CHECK(item.newtons_per_metre.sign() != 0);
+                if (entry != 0)
+                    CHECK(less(sparse.entries()[entry - 1], item));
+            }
+            const std::array duplicate{scalar_columns[0], scalar_columns[0]};
+            const auto duplicate_basis =
+                pg::detail::PgFlatOriginalBasisVolume::prepare(patch, f, duplicate, work, memory);
+            REQUIRE_FALSE(duplicate_basis);
+            CHECK(duplicate_basis.error().code == core::FailureCode::InvalidInput);
+            const auto other_volume = fixture::take(f_owner.gradient(patch, 1, work, memory));
+            const auto other_basis = fixture::take(pg::detail::PgFlatOriginalBasisVolume::prepare(
+                patch, other_volume, scalar_columns, work, memory));
+            const auto wrong_volume_matrix =
+                triangle.assemble_native(other_basis, 45, work, memory);
+            REQUIRE_FALSE(wrong_volume_matrix);
+            CHECK(wrong_volume_matrix.error().code == core::FailureCode::StaleGeneration);
+            const auto cap = triangle.assemble_native(native_basis, 44, work, memory);
+            REQUIRE_FALSE(cap);
+            CHECK(cap.error().code == core::FailureCode::ResourceExceeded);
+            const auto matrix_at = [&](core::Index lhs, core::Index rhs) -> Q {
+                const auto [row, column] = std::minmax(lhs, rhs);
+                const auto found = std::ranges::find_if(sparse.entries(), [&](const auto& x) {
+                    return x.row == row && x.column == column;
+                });
+                return found == sparse.entries().end() ? Q{} : exact(found->newtons_per_metre);
+            };
 
             // Probe individual original Cartesian rows, including the upper tail of T.
             std::vector<pg::PgCartesianExactPosition> unit(q0.size());
@@ -437,6 +506,19 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
                     CHECK(exact(batch.original_tangent_action->values()[row][axis]) ==
                           exact(single.tangent->material_joules) +
                               exact(single.tangent->geometric_joules));
+                    const auto through_table =
+                        fixture::take(triangle.contract(qualified, hv, work, memory));
+                    CHECK(through_table.joules ==
+                          batch.original_tangent_action->values()[row][axis]);
+                    const auto native_column = static_cast<core::Index>(3 * row + axis);
+                    const auto sampled =
+                        fixture::take(elastic.volume_actions(bound, f, &qualified, work, memory));
+                    REQUIRE(sampled.original_tangent_action);
+                    for (const auto target : scalar_columns)
+                        for (unsigned b = 0; b < 3; ++b)
+                            CHECK(matrix_at(3 * target + b, native_column) ==
+                                  exact(sampled.original_tangent_action
+                                            ->values()[static_cast<std::size_t>(target)][b]));
                     unit[row][axis] = {};
                 }
             }
@@ -447,6 +529,21 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
                 fixture::take(elastic.volume_actions(bound, zero_strain, nullptr, work, memory));
             CHECK(zero_force.energy_joules.sign() == 0);
             CHECK_FALSE(zero_force.original_tangent_action);
+            const auto first_material =
+                fixture::take(elastic.volume_tangent_moments(bound, zero_strain, work, memory));
+            const auto scale = exact(zero_strain.jacobian_cubic_metres) / 2;
+            // At F=I, the unrotated lower-layer Lamé values are λ=μ=40 Pa.
+            for (unsigned a = 0; a < 9; ++a)
+                for (unsigned b = a; b < 9; ++b) {
+                    const auto row_axis = a / 3, row_derivative = a % 3;
+                    const auto col_axis = b / 3, col_derivative = b % 3;
+                    const auto multiplicity =
+                        (row_axis == row_derivative && col_axis == col_derivative) +
+                        (row_axis == col_derivative && col_axis == row_derivative) +
+                        (row_axis == col_axis && row_derivative == col_derivative);
+                    CHECK(exact(fixture::take(first_material.moment({a, b, 0, 0, 0})).get()) ==
+                          40 * multiplicity * scale);
+                }
             for (const auto& row : zero_force.original_force.values())
                 for (const auto& coefficient : row)
                     CHECK(coefficient.sign() == 0);

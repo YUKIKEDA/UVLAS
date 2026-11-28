@@ -182,6 +182,37 @@ namespace {
 using Moments = pg::detail::PgFlatMoments;
 using Gradient = pg::detail::PgFlatVolumeGradient;
 
+pg::PgReferenceLimits check_tangent_domain(const pg::PgPreparedPatch& patch, const Gradient& f,
+                                           const pg::PgReferenceLimits& limits,
+                                           core::ResourcePlan& memory) {
+    ReferenceArithmetic math{limits, memory};
+    math.cancel();
+    if (partition_take(patch.info()).identity != f.patch)
+        partition_fail(FailureCode::StaleGeneration);
+    const auto& basis = *partition_take(patch.conditioning().reference_basis());
+    const auto geometry = partition_take(basis.source());
+    const auto& partition = geometry.partition;
+    const auto& volume = pg::detail::reference_at(partition_take(partition.volumes()), f.volume);
+    const auto& triangle =
+        pg::detail::reference_at(partition_take(partition.triangles()), volume.triangle);
+    const auto& layer = pg::detail::reference_at(partition_take(partition.layers()), volume.layer);
+    if (volume.triangle != f.triangle || layer.id != f.layer)
+        partition_fail(FailureCode::StaleGeneration);
+    const auto graph = partition_take(geometry.graph.view());
+    const auto frame = partition_take(basis.frame());
+    const auto thickness = partition_take(partition.thickness()).values;
+    if (thickness.empty())
+        partition_fail(FailureCode::GeometryInvalid);
+    math.admit();
+    const auto half = math.div(thickness.front(), math.constant("2"));
+    const auto section = math.mul(math.mul(math.square(frame.length_metres), graph.width), half);
+    const auto physical =
+        math.mul(math.mul(section, triangle.twice_area), math.sub(layer.upper, layer.lower));
+    if (physical != f.jacobian_cubic_metres || physical.sign() <= 0)
+        partition_fail(FailureCode::StaleGeneration);
+    return remaining(math);
+}
+
 template <class Result, class Call>
 core::Result<Result> with_volume(pg::PgPreparedPatchIdentity patch,
                                  const CasePgShellMaterials& materials, const Moments& independent,
@@ -244,6 +275,26 @@ CasePgFlatElastic::volume_actions(const CaseStaticPgPointPatch& bound, const Gra
         [&](const pg::PgShellElasticLaw& material, const pg::PgReferenceLimits& left) {
             return pg::detail::integrate_pg_flat_original_elastic_action(
                 bound.patch(), primary_, material, placement, tangent_direction, left, memory);
+        });
+}
+core::Result<pg::detail::PgFlatTangentMoments> CasePgFlatElastic::volume_tangent_moments(
+    const CaseStaticPgPointPatch& bound, const Gradient& placement,
+    const pg::PgReferenceLimits& limits, core::ResourcePlan& memory) const noexcept {
+    if (limits.cancellation.stop_requested())
+        return std::unexpected(core::Failure{FailureCode::Cancelled, evaluation});
+    if (!io::detail::same_identity(source_, bound.source()))
+        return std::unexpected(core::Failure{FailureCode::StaleGeneration, evaluation});
+    return with_volume<pg::detail::PgFlatTangentMoments>(
+        patch_, materials_, independent_, continuous_, placement, limits, memory,
+        [&](const pg::PgShellElasticLaw& material, const pg::PgReferenceLimits& left) {
+            const auto checked = check_tangent_domain(bound.patch(), placement, left, memory);
+            auto table = partition_take(pg::detail::PgFlatTangentMoments::prepare(
+                primary_, material, placement, checked, memory));
+            table.work.scalar_operations +=
+                left.maximum_scalar_operations - checked.maximum_scalar_operations;
+            table.work.partition_visits +=
+                left.maximum_partition_visits - checked.maximum_partition_visits;
+            return core::Result<pg::detail::PgFlatTangentMoments>{std::move(table)};
         });
 }
 core::Result<pg::detail::PgFlatElasticEnergyCoefficients>

@@ -39,6 +39,74 @@ scatter_pg_flat_gradient(const PgPreparedPatch&, const PgFlatVolumeGradient&,
                          std::span<const PgFlatGradientDual>, const PgReferenceLimits&,
                          core::ResourcePlan&) noexcept;
 
+struct PgFlatScalarGradientTerm {
+    unsigned u{}, v{}, depth{};
+    PgCartesianExactPosition physical;
+};
+
+/// Exact canonical gradients for the requested original scalar coefficients,
+/// shared by all three displacement lanes and reusable across trial placements.
+class PgFlatOriginalBasisVolume {
+public:
+    PgFlatOriginalBasisVolume(PgFlatOriginalBasisVolume&&) noexcept = default;
+    PgFlatOriginalBasisVolume& operator=(PgFlatOriginalBasisVolume&&) noexcept = default;
+
+    [[nodiscard]] static core::Result<PgFlatOriginalBasisVolume>
+    prepare(const PgPreparedPatch&, const PgFlatVolumeGradient& placement,
+            std::span<const core::Index> original_columns, const PgReferenceLimits&,
+            core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] PgPreparedPatchIdentity patch() const noexcept {
+        return patch_;
+    }
+    [[nodiscard]] core::Index volume() const noexcept {
+        return volume_;
+    }
+    [[nodiscard]] core::Index triangle() const noexcept {
+        return triangle_;
+    }
+    [[nodiscard]] core::LayerId layer() const noexcept {
+        return layer_;
+    }
+    [[nodiscard]] const ExactRational& measure() const& noexcept {
+        return measure_;
+    }
+    [[nodiscard]] const ExactRational& measure() const&& = delete;
+    [[nodiscard]] core::Index native_order() const noexcept {
+        return native_order_;
+    }
+    [[nodiscard]] std::uint64_t retained_rational_slots() const noexcept {
+        return 1 + 3 * coefficients_.size();
+    }
+    [[nodiscard]] PgReferenceCallInfo work() const noexcept {
+        return work_;
+    }
+    [[nodiscard]] std::span<const core::Index> columns() const& noexcept {
+        return columns_.values();
+    }
+    [[nodiscard]] std::span<const core::Index> columns() const&& = delete;
+    [[nodiscard]] core::Result<std::span<const PgFlatScalarGradientTerm>>
+    gradient(std::size_t column_ordinal) const& noexcept;
+    [[nodiscard]] core::Result<std::span<const PgFlatScalarGradientTerm>>
+    gradient(std::size_t) const&& = delete;
+
+private:
+    PgFlatOriginalBasisVolume(const PgFlatVolumeGradient&, core::Index, ExactRational&&,
+                              core::PlannedBuffer<core::Index>&&,
+                              core::PlannedBuffer<std::size_t>&&,
+                              core::PlannedBuffer<PgFlatScalarGradientTerm>&&,
+                              PgReferenceCallInfo) noexcept;
+
+    PgPreparedPatchIdentity patch_;
+    core::Index volume_, triangle_, native_order_;
+    core::LayerId layer_;
+    ExactRational measure_;
+    core::PlannedBuffer<core::Index> columns_;
+    core::PlannedBuffer<std::size_t> offsets_;
+    core::PlannedBuffer<PgFlatScalarGradientTerm> coefficients_;
+    PgReferenceCallInfo work_;
+};
+
 /// Own the exact displacement coefficients in the selected, unconditioned flat basis.
 /// Reference shape scales are already incorporated into each cell's (u,v,ζ) polynomial.
 /// All later volume queries use the same trial and retained coefficients.

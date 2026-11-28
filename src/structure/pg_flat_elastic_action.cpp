@@ -375,6 +375,78 @@ auto scatter(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
     return std::move(result.newtons);
 }
 
+constexpr unsigned gradient_lanes = dim * dim;
+constexpr unsigned packed_key(unsigned first, unsigned second) noexcept {
+    const auto lo = std::min(first, second);
+    const auto hi = std::max(first, second);
+    return hi * (hi + 1) / 2 + lo;
+}
+
+constexpr std::array<unsigned, 9> symmetric_slot{0, 5, 4, 5, 1, 3, 4, 3, 2};
+
+void tangent_polynomial(unsigned first, unsigned second,
+                        std::span<const PgFlatGradientTerm* const> gradient, const Stress& s,
+                        const IsotropicLaw& law, const R& mu, std::span<R> coefficient,
+                        ReferenceArithmetic& math) {
+    const unsigned i = first / dim, j = first % dim;
+    const unsigned k = second / dim, l = second % dim;
+    for (const auto* x : gradient) {
+        const auto f_ij = math.mul(x->tensor[first], law.lambda);
+        const auto f_il = math.mul(x->tensor[i * dim + l], mu);
+        std::array<R, dim> gram_left;
+        if (j == l)
+            for (unsigned a = 0; a < dim; ++a)
+                gram_left[a] = math.mul(x->tensor[i * dim + a], mu);
+        for (const auto* y : gradient) {
+            math.visit(1);
+            auto& q = coefficient[strain_key({x->u + y->u, x->v + y->v, x->depth + y->depth})];
+            add_product(q, f_ij, y->tensor[second], math);
+            add_product(q, f_il, y->tensor[k * dim + j], math);
+            if (j == l)
+                for (unsigned a = 0; a < dim; ++a)
+                    add_product(q, gram_left[a], y->tensor[k * dim + a], math);
+        }
+    }
+    if (i == k) {
+        for (const auto key : s.keys.values().first(s.count)) {
+            math.visit(1);
+            const auto& geometric = s.values.values()[key][symmetric_slot[l * dim + j]];
+            if (geometric.sign() != 0)
+                coefficient[key] = math.add(coefficient[key], geometric);
+        }
+    }
+}
+
+core::PlannedBuffer<R> integrate_tangent_polynomial(std::span<const R> coefficient,
+                                                    const PgFlatMoments& moments, const R& measure,
+                                                    ReferenceArithmetic& math) {
+    std::array<unsigned, strain_slots> keys;
+    std::size_t count = 0;
+    for (unsigned key = 0; key < coefficient.size(); ++key) {
+        math.visit(1);
+        if (coefficient[key].sign() != 0)
+            keys[count++] = key;
+    }
+    if (count == 0)
+        return {};
+    const auto plane = moments.plane();
+    const auto depth = moments.depth();
+    auto weighted = allocate<R>(math, strain_slots);
+    for (unsigned g = 0; g < strain_slots; ++g) {
+        math.visit(1);
+        const auto q = all_powers[g];
+        R integral;
+        for (const auto p_index : std::span{keys}.first(count)) {
+            const auto p = all_powers[p_index];
+            const auto weight =
+                math.mul(plane[planar_key(p.u + q.u, p.v + q.v)], depth[p.depth + q.depth]);
+            integral = math.add(integral, math.mul(coefficient[p_index], weight));
+        }
+        weighted.values()[g] = math.mul(integral, measure);
+    }
+    return weighted;
+}
+
 void accumulate_line(std::span<const PgLineQuadratureNode> nodes, std::span<R> moments,
                      const R& one, ReferenceArithmetic& math) {
     if (nodes.empty())
@@ -489,6 +561,221 @@ core::Result<PgReferenceCallInfo> qualify_pg_flat_isotropic(const PgShellElastic
                                      return std::unexpected(error.failure);
                                  }
                              });
+}
+
+PgFlatTangentMoments::PgFlatTangentMoments(const PgFlatVolumeGradient& f, R&& measure,
+                                           Entries&& entries, PgReferenceCallInfo used) noexcept
+    : work(used),
+      patch_(f.patch),
+      volume_(f.volume),
+      triangle_(f.triangle),
+      layer_(f.layer),
+      measure_(std::move(measure)),
+      entries_(std::move(entries)) {}
+
+core::Result<PgFlatTangentMoments>
+PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElasticLaw& law,
+                              const PgFlatVolumeGradient& f, const PgReferenceLimits& limits,
+                              core::ResourcePlan& memory) noexcept {
+    return core::guard_entry(
+        operation, core::FailureCode::InvalidInput, {},
+        [&]() -> core::Result<PgFlatTangentMoments> {
+            try {
+                ReferenceArithmetic math{limits, memory};
+                math.cancel();
+                if (f.kind != PgFlatGradientKind::Placement ||
+                    moments.plane().size() != planar_count(moment_plane) ||
+                    moments.depth().size() != moment_depth + 1)
+                    partition_fail(core::FailureCode::InvalidInput);
+                check_terms(f, math);
+                constexpr auto table_slots = packed_key(gradient_lanes - 1, gradient_lanes - 1) + 1;
+                constexpr std::uint64_t live =
+                    (polynomials + mandel_components + table_slots + 1) * strain_slots +
+                    planar_count(moment_plane) + moment_depth + 1 + reference_live_rationals;
+                math.admit(partition_add(live, partition_mul(gradient_lanes, f.terms.size())));
+                const auto material = isotropic(law, math);
+                const auto two = math.constant("2");
+                const auto mu = math.div(material.twice_mu, two);
+                const auto green = strain(f, f, true, two, math);
+                const auto stress = second_piola(green, material, math);
+                const auto [active, count] = active_terms(f, math);
+                auto scratch = allocate<R>(math, strain_slots);
+                Entries entries;
+                for (unsigned second = 0; second < gradient_lanes; ++second) {
+                    for (unsigned first = 0; first <= second; ++first) {
+                        tangent_polynomial(first, second, active.values().first(count), stress,
+                                           material, mu, scratch.values(), math);
+                        entries[packed_key(first, second)] = integrate_tangent_polynomial(
+                            scratch.values(), moments, f.jacobian_cubic_metres, math);
+                        for (auto& slot : scratch.values()) {
+                            math.visit(1);
+                            slot = {};
+                        }
+                    }
+                }
+                auto measure = math.copy(f.jacobian_cubic_metres);
+                math.cancel();
+                return PgFlatTangentMoments{f, std::move(measure), std::move(entries), math.info()};
+            } catch (const PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
+}
+
+std::uint64_t PgFlatTangentMoments::retained_rational_slots() const noexcept {
+    std::uint64_t slots = 2; // Measure and the exact zero for an absent lane.
+    for (const auto& table : entries_)
+        slots += table.size();
+    return slots;
+}
+
+core::Result<std::reference_wrapper<const R>>
+PgFlatTangentMoments::moment(PgFlatTangentMomentKey key) const& noexcept {
+    if (measure_.sign() <= 0 || key.first >= gradient_lanes || key.second >= gradient_lanes ||
+        key.u > strain_plane || key.v > strain_plane || key.u + key.v > strain_plane ||
+        key.depth > strain_depth)
+        return std::unexpected(core::Failure{core::FailureCode::InvalidInput, operation});
+    const auto& table = entries_[packed_key(key.first, key.second)];
+    return table.size() == 0 ? std::cref(zero_)
+                             : std::cref(table.values()[strain_key({key.u, key.v, key.depth})]);
+}
+
+core::Result<PgFlatTangentContraction> PgFlatTangentMoments::contract(
+    const PgFlatVolumeGradient& probe, const PgFlatVolumeGradient& direction,
+    const PgReferenceLimits& limits, core::ResourcePlan& memory) const noexcept {
+    return core::guard_entry(
+        operation, core::FailureCode::InvalidInput, {},
+        [&]() -> core::Result<PgFlatTangentContraction> {
+            try {
+                ReferenceArithmetic math{limits, memory};
+                math.cancel();
+                if (measure_.sign() <= 0)
+                    partition_fail(core::FailureCode::InvalidInput);
+                for (const auto* input : {&probe, &direction}) {
+                    if (input->kind != PgFlatGradientKind::Direction)
+                        partition_fail(core::FailureCode::InvalidInput);
+                    if (input->patch != patch_ || input->volume != volume_ ||
+                        input->triangle != triangle_ || input->layer != layer_ ||
+                        input->jacobian_cubic_metres != measure_)
+                        partition_fail(core::FailureCode::StaleGeneration);
+                    check_terms(*input, math);
+                }
+                const auto directions = partition_mul(
+                    gradient_lanes, partition_add(probe.terms.size(), direction.terms.size()));
+                const auto live = partition_add(
+                    reference_live_rationals, partition_add(directions, retained_rational_slots()));
+                math.admit(live);
+                const auto [left, left_count] = active_terms(probe, math);
+                const auto [right, right_count] = active_terms(direction, math);
+                R work_value;
+                for (const auto* x : left.values().first(left_count)) {
+                    for (const auto* y : right.values().first(right_count)) {
+                        math.visit(1);
+                        const auto key =
+                            strain_key({x->u + y->u, x->v + y->v, x->depth + y->depth});
+                        for (unsigned i = 0; i < gradient_lanes; ++i) {
+                            if (x->tensor[i].sign() == 0)
+                                continue;
+                            for (unsigned j = 0; j < gradient_lanes; ++j) {
+                                const auto& table = entries_[packed_key(i, j)];
+                                if (table.size() == 0 || y->tensor[j].sign() == 0)
+                                    continue;
+                                const auto& weight = table.values()[key];
+                                if (weight.sign() != 0)
+                                    work_value = math.add(
+                                        work_value,
+                                        math.mul(math.mul(x->tensor[i], y->tensor[j]), weight));
+                            }
+                        }
+                    }
+                }
+                return PgFlatTangentContraction{std::move(work_value), math.info()};
+            } catch (const PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
+}
+
+core::Result<PgFlatNativeStiffnessTriangle> PgFlatTangentMoments::assemble_native(
+    const PgFlatOriginalBasisVolume& basis, std::uint64_t maximum_entries,
+    const PgReferenceLimits& limits, core::ResourcePlan& memory) const noexcept {
+    return core::guard_entry(
+        operation, core::FailureCode::InvalidInput, {},
+        [&]() -> core::Result<PgFlatNativeStiffnessTriangle> {
+            try {
+                ReferenceArithmetic math{limits, memory};
+                math.cancel();
+                const auto columns = basis.columns();
+                if (measure_.sign() <= 0 || columns.empty())
+                    partition_fail(core::FailureCode::InvalidInput);
+                if (basis.patch() != patch_ || basis.volume() != volume_ ||
+                    basis.triangle() != triangle_ || basis.layer() != layer_ ||
+                    basis.measure() != measure_)
+                    partition_fail(core::FailureCode::StaleGeneration);
+                const auto size = partition_mul(columns.size(), dim);
+                const auto possible = partition_mul(size, partition_add(size, 1)) / 2;
+                if (possible > maximum_entries)
+                    partition_fail(core::FailureCode::ResourceExceeded);
+                const auto live = partition_add(
+                    partition_add(reference_live_rationals, possible),
+                    partition_add(retained_rational_slots(), basis.retained_rational_slots()));
+                math.admit(live);
+                auto output = allocate<PgFlatNativeStiffnessEntry>(math, possible);
+                std::size_t used = 0;
+                for (std::size_t right = 0; right < columns.size(); ++right) {
+                    math.visit(1);
+                    const auto trial = partition_take(basis.gradient(right));
+                    for (std::size_t left = 0; left <= right; ++left) {
+                        math.visit(1);
+                        const auto probe = partition_take(basis.gradient(left));
+                        Tensor block;
+                        for (const auto& p : probe) {
+                            for (const auto& q : trial) {
+                                math.visit(1);
+                                const auto key =
+                                    strain_key({p.u + q.u, p.v + q.v, p.depth + q.depth});
+                                for (unsigned b = 0; b < dim; ++b)
+                                    for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a)
+                                        for (unsigned j = 0; j < dim; ++j) {
+                                            if (p.physical[j].sign() == 0)
+                                                continue;
+                                            for (unsigned l = 0; l < dim; ++l) {
+                                                const auto& table =
+                                                    entries_[packed_key(a * dim + j, b * dim + l)];
+                                                if (q.physical[l].sign() == 0 || table.size() == 0)
+                                                    continue;
+                                                const auto& weight = table.values()[key];
+                                                if (weight.sign() != 0)
+                                                    block[a * dim + b] =
+                                                        math.add(block[a * dim + b],
+                                                                 math.mul(math.mul(p.physical[j],
+                                                                                   q.physical[l]),
+                                                                          weight));
+                                            }
+                                        }
+                            }
+                        }
+                        for (unsigned b = 0; b < dim; ++b)
+                            for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a) {
+                                auto& coefficient = block[a * dim + b];
+                                if (coefficient.sign() != 0)
+                                    output.values()[used++] = {columns[left] * dim + a,
+                                                               columns[right] * dim + b,
+                                                               std::move(coefficient)};
+                            }
+                    }
+                }
+                std::ranges::sort(output.values().first(used), [&](const auto& a, const auto& b) {
+                    math.visit(1);
+                    return std::pair{a.column, a.row} < std::pair{b.column, b.row};
+                });
+                return PgFlatNativeStiffnessTriangle{patch_, volume_,        basis.native_order(),
+                                                     layer_, columns.size(), std::move(output),
+                                                     used,   math.info()};
+            } catch (const PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
 }
 
 core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elastic_action(

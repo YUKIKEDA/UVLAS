@@ -26,6 +26,12 @@ public:
                    const structure::detail::PgFlatVolumeGradient* tangent_direction,
                    const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
 
+    /// Prepare one exact native constitutive triangle reusable across selected directions.
+    [[nodiscard]] core::Result<structure::detail::PgFlatTangentMoments>
+    volume_tangent_moments(const CaseStaticPgPointPatch&,
+                           const structure::detail::PgFlatVolumeGradient&,
+                           const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
     [[nodiscard]] core::Result<structure::detail::PgFlatElasticEnergyCoefficients>
     volume_energy_coefficients(const CaseStaticPgPointPatch&,
                                const structure::detail::PgFlatVolumeGradient& placement,

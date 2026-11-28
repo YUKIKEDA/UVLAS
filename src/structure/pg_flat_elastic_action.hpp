@@ -72,6 +72,80 @@ struct PgFlatElasticWork {
     PgReferenceCallInfo work;
 };
 
+/// One symmetric pair of physical gradient tensor lanes. A lane is
+/// 3 * Cartesian displacement axis + physical derivative axis.
+struct PgFlatTangentMomentKey {
+    unsigned first{}, second{}, u{}, v{}, depth{};
+};
+
+/// The exact constitutive kernel integrated against each possible sum of two
+/// native gradient monomials. The major-symmetric tensor is held as one triangle.
+struct PgFlatTangentContraction {
+    ExactRational joules;
+    PgReferenceCallInfo work;
+};
+
+struct PgFlatNativeStiffnessEntry {
+    core::Index row{}, column{};
+    ExactRational newtons_per_metre;
+};
+
+struct PgFlatNativeStiffnessTriangle {
+    PgPreparedPatchIdentity patch;
+    core::Index volume, native_order;
+    core::LayerId layer;
+    std::size_t scalar_columns;
+    core::PlannedBuffer<PgFlatNativeStiffnessEntry> storage;
+    std::size_t used;
+    PgReferenceCallInfo work;
+
+    /// Exact nonzero upper entries sorted by column and then row.
+    [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry> entries() const& noexcept {
+        return storage.values().first(used);
+    }
+    [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry> entries() const&& = delete;
+};
+
+class PgFlatTangentMoments {
+public:
+    PgFlatTangentMoments(PgFlatTangentMoments&&) noexcept = default;
+    PgFlatTangentMoments& operator=(PgFlatTangentMoments&&) noexcept = default;
+
+    [[nodiscard]] static core::Result<PgFlatTangentMoments>
+    prepare(const PgFlatMoments&, const PgShellElasticLaw&, const PgFlatVolumeGradient&,
+            const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] core::Result<std::reference_wrapper<const ExactRational>>
+        moment(PgFlatTangentMomentKey) const& noexcept;
+    [[nodiscard]] core::Result<std::reference_wrapper<const ExactRational>>
+        moment(PgFlatTangentMomentKey) const&& = delete;
+
+    [[nodiscard]] core::Result<PgFlatTangentContraction>
+    contract(const PgFlatVolumeGradient& probe, const PgFlatVolumeGradient& direction,
+             const PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
+    /// Assemble the upper triangle for the basis owner's whole column roster.
+    /// Native coordinates keep their original index even for a subset of columns.
+    [[nodiscard]] core::Result<PgFlatNativeStiffnessTriangle>
+    assemble_native(const PgFlatOriginalBasisVolume&, std::uint64_t maximum_entries,
+                    const PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
+    [[nodiscard]] std::uint64_t retained_rational_slots() const noexcept;
+
+    PgReferenceCallInfo work;
+
+private:
+    using Entries = std::array<core::PlannedBuffer<ExactRational>, 45>;
+    PgFlatTangentMoments(const PgFlatVolumeGradient&, ExactRational&&, Entries&&,
+                         PgReferenceCallInfo) noexcept;
+
+    PgPreparedPatchIdentity patch_;
+    core::Index volume_, triangle_;
+    core::LayerId layer_;
+    ExactRational measure_, zero_;
+    Entries entries_;
+};
+
 struct PgFlatOriginalElasticVolumeAction {
     PgPreparedPatchIdentity patch;
     core::Index volume;
