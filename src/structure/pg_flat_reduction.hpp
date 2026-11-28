@@ -11,6 +11,11 @@ namespace uvlas::structure::detail {
 class PgFlatOriginalTangent {
 public:
     virtual ~PgFlatOriginalTangent() = default;
+
+    /// Shared physical bound for all original entries. Null denotes exact action.
+    [[nodiscard]] virtual const ExactRational* absolute_entry_radius() const noexcept {
+        return nullptr;
+    }
     [[nodiscard]] virtual core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
     apply(PgSparseChartInput original_direction, const PgReferenceLimits&,
           core::ResourcePlan&) const = 0;
@@ -18,15 +23,18 @@ public:
 
 struct PgFlatReductionLimits {
     PgReferenceLimits assembly;     ///< Total reduction and projection arithmetic.
-    PgReferenceLimits chart_call;   ///< Each of at most 2 * maximum_columns chart applications.
+    PgReferenceLimits chart_call;   ///< Each of at most 3 * maximum_columns chart applications.
     PgReferenceLimits tangent_call; ///< Each of at most maximum_columns original tangent actions.
     std::uint64_t maximum_columns;
-    std::uint64_t maximum_nonzeros;
+    std::uint64_t maximum_nonzeros; ///< Includes stored zero centers with positive radius.
 };
+
+enum class PgFlatReflectionParity { Unknown, Even, Odd };
 
 struct PgFlatResidualZeroProof {
     bool exact_zero;
     PgReferenceCallInfo work;
+    PgFlatReflectionParity parity = PgFlatReflectionParity::Unknown;
 };
 
 /// Optional exact virtual-work identity owned by the same original trial.
@@ -34,8 +42,8 @@ class PgFlatResidualZeroCheck {
 public:
     virtual ~PgFlatResidualZeroCheck() = default;
     [[nodiscard]] virtual core::Result<PgFlatResidualZeroProof>
-    certify_zero_virtual_work(PgSparseChartInput, const PgReferenceLimits&,
-                              core::ResourcePlan&) const = 0;
+    certify_zero_virtual_work(PgSparseChartInput, const PgReferenceLimits&, core::ResourcePlan&,
+                              bool classify_tangent = false) const = 0;
 };
 
 struct PgFlatOriginalResidual {

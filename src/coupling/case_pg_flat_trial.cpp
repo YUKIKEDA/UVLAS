@@ -292,10 +292,10 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
         });
 }
 
-core::Result<pg::detail::PgFlatResidualZeroProof>
-CasePgFlatTrial::certify_zero_virtual_work(pg::PgSparseChartInput direction,
-                                           const pg::PgReferenceLimits& limits,
-                                           core::ResourcePlan& plan) const noexcept {
+core::Result<pg::detail::PgFlatResidualZeroProof> CasePgFlatTrial::certify_zero_virtual_work(
+    pg::PgSparseChartInput direction, const pg::PgReferenceLimits& limits, core::ResourcePlan& plan,
+    bool classify_tangent) const noexcept {
+    using Parity = pg::detail::PgFlatReflectionParity;
     using Proof = pg::detail::PgFlatResidualZeroProof;
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Proof> {
@@ -311,22 +311,26 @@ CasePgFlatTrial::certify_zero_virtual_work(pg::PgSparseChartInput direction,
                 const auto live = partition_add(retained_rationals_,
                                                 partition_mul(components, direction.values.size()));
                 admit(math, live);
-                pg::ExactRational work;
-                for (std::size_t i = 0; i < direction.values.size(); ++i) {
-                    math.visit(1);
-                    for (std::size_t a = 0; a < components; ++a) {
-                        const auto& step = direction.values[i][a];
-                        const auto& force = applied_load_.values()[i][a];
-                        if (step.sign() == 0)
-                            continue;
-                        if (force.lower != force.upper)
-                            return Proof{false, math.info()};
-                        if (force.lower.sign() != 0)
-                            work = math.add(work, math.mul(step, force.lower));
+                const bool zero_load = [&] {
+                    pg::ExactRational work;
+                    for (std::size_t i = 0; i < direction.values.size(); ++i) {
+                        math.visit(1);
+                        for (std::size_t a = 0; a < components; ++a) {
+                            const auto& step = direction.values[i][a];
+                            const auto& force = applied_load_.values()[i][a];
+                            if (step.sign() == 0)
+                                continue;
+                            if (force.lower != force.upper)
+                                return false;
+                            if (force.lower.sign() != 0)
+                                work = math.add(work, math.mul(step, force.lower));
+                        }
                     }
-                }
-                if (work.sign() != 0)
+                    return work.sign() == 0;
+                }();
+                if (!classify_tangent && !zero_load)
                     return Proof{false, math.info()};
+                bool odd = true, even = classify_tangent;
                 for (const auto& saved : patches_.values()) {
                     if (!saved.bound || saved.elasticity == nullptr)
                         partition_fail(FailureCode::StaleGeneration);
@@ -346,12 +350,14 @@ CasePgFlatTrial::certify_zero_virtual_work(pg::PgSparseChartInput direction,
                         if (probe.jacobian_cubic_metres != gradient->jacobian_cubic_metres)
                             partition_fail(FailureCode::StaleGeneration);
                         admit(math, partition_add(placed_live, volume_rationals(probe)));
-                        if (!has_thickness_parity(probe, ReflectionParity::Odd, math))
+                        odd = odd && has_thickness_parity(probe, ReflectionParity::Odd, math);
+                        even = even && has_thickness_parity(probe, ReflectionParity::Even, math);
+                        if (!odd && !even)
                             return Proof{false, math.info()};
                     }
                 }
                 math.cancel();
-                return Proof{true, math.info()};
+                return Proof{odd && zero_load, math.info(), odd ? Parity::Odd : Parity::Even};
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(
                     core::Failure{error.failure.code, operation, error.failure.details});
@@ -495,10 +501,9 @@ CasePgFlatTrial::directional_potential(pg::PgSparseChartInput direction,
         });
 }
 
-core::Result<pg::detail::PgFlatSparseTangent>
-CasePgFlatTrial::assemble_native_tangent(std::uint64_t maximum_entries,
-                                         const pg::PgReferenceLimits& limits,
-                                         core::ResourcePlan& plan) const noexcept {
+core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_tangent(
+    std::uint64_t maximum_entries, const pg::PgReferenceLimits& limits, core::ResourcePlan& plan,
+    pg::detail::PgFlatTangentAssembly mode) const noexcept {
     using Tangent = pg::detail::PgFlatSparseTangent;
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Tangent> {
@@ -542,7 +547,7 @@ CasePgFlatTrial::assemble_native_tangent(std::uint64_t maximum_entries,
                             account(math, moments.work);
                             // assemble_native already admits the basis and moment owners.
                             return partition_take(moments.assemble_native(
-                                basis, maximum_entries, remaining(math, live), plan));
+                                basis, maximum_entries, remaining(math, live), plan, mode));
                         }();
                         account(math, triangle.work);
                         if (triangle.patch != saved.layout.basis ||
@@ -554,7 +559,7 @@ CasePgFlatTrial::assemble_native_tangent(std::uint64_t maximum_entries,
                         // append admits its own storage and the input triangle.
                         const auto merged = partition_take(tangent.append(
                             saved.layout.first, saved.layout.count, triangle.entries(),
-                            remaining(math, retained_rationals_), plan));
+                            remaining(math, retained_rationals_), plan, triangle.entry_radius));
                         account(math, merged);
                     }
                 }

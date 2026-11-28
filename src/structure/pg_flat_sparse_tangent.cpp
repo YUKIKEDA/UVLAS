@@ -73,7 +73,8 @@ PgFlatSparseTangent::prepare(PgSparseChartIdentity chart, core::Index triples,
 
 core::Result<PgReferenceCallInfo>
 PgFlatSparseTangent::append(core::Index first, core::Index triples, std::span<const Entry> addend,
-                            const PgReferenceLimits& limits, core::ResourcePlan& memory) noexcept {
+                            const PgReferenceLimits& limits, core::ResourcePlan& memory,
+                            const ExactRational& entry_radius) noexcept {
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<PgReferenceCallInfo> {
@@ -82,7 +83,8 @@ PgFlatSparseTangent::append(core::Index first, core::Index triples, std::span<co
                 math.cancel();
                 if (triples_ < 0)
                     partition_fail(FailureCode::StaleGeneration);
-                if (first < 0 || triples < 0 || first > triples_ || triples > triples_ - first)
+                if (first < 0 || triples < 0 || first > triples_ || triples > triples_ - first ||
+                    entry_radius.sign() < 0)
                     partition_fail(FailureCode::InvalidInput);
                 math.admit(
                     partition_add(reference_live_rationals,
@@ -99,10 +101,12 @@ PgFlatSparseTangent::append(core::Index first, core::Index triples, std::span<co
                 }
                 const auto offset =
                     partition_index(partition_mul(dimensions, static_cast<std::uint64_t>(first)));
+                auto radius = math.add(entry_radius_, entry_radius);
                 const auto size = merge_entries(entries(), addend, offset, staging_.values(), math);
                 math.cancel();
                 std::swap(entries_, staging_);
                 used_ = size;
+                entry_radius_ = std::move(radius);
                 return math.info();
             } catch (const PartitionAbort& error) {
                 return std::unexpected(failure(error));

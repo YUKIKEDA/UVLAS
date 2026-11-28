@@ -49,8 +49,8 @@ public:
           radii_(allocate<double>(plan, capacity)),
           lower_(allocate<R>(plan, capacity)) {}
 
-    void append(std::size_t column, std::span<const Cartesian> reduced,
-                ReferenceArithmetic& arithmetic) {
+    void append(std::size_t column, std::span<const Cartesian> reduced, const R& uniform_radius,
+                std::span<const PgFlatResidualZeroProof> proofs, ReferenceArithmetic& arithmetic) {
         auto offsets = offsets_.values();
         auto rows = rows_.values();
         auto values = values_.values();
@@ -60,6 +60,15 @@ public:
         for (std::size_t row = 0; row < order; ++row) {
             arithmetic.charge();
             const auto& value = scalar(reduced, row);
+            if (!proofs.empty() && proofs[row].parity != PgFlatReflectionParity::Unknown &&
+                proofs[column].parity != PgFlatReflectionParity::Unknown &&
+                proofs[row].parity != proofs[column].parity) {
+                // Reflection proves a zero in the physical operator, independent
+                // of the dyadic center. Reject a contradictory enclosure.
+                if (arithmetic.compare(arithmetic.abs(value), uniform_radius) > 0)
+                    partition_fail(FailureCode::PrecisionUnresolved);
+                continue;
+            }
             std::size_t transpose_slot = 0;
             if (row < column) {
                 const auto prior =
@@ -74,11 +83,11 @@ public:
                     transpose_slot = static_cast<std::size_t>(i - rows.begin());
                     if (arithmetic.compare(lower[transpose_slot], value) != 0)
                         partition_fail(FailureCode::InvalidInput);
-                } else if (value.sign() != 0) {
+                } else if (value.sign() != 0 || uniform_radius.sign() != 0) {
                     partition_fail(FailureCode::InvalidInput);
                 }
             }
-            if (value.sign() == 0)
+            if (value.sign() == 0 && uniform_radius.sign() == 0)
                 continue;
             if (count_ == rows.size())
                 partition_fail(FailureCode::ResourceExceeded);
@@ -92,7 +101,7 @@ public:
                 const auto error =
                     arithmetic.abs(arithmetic.sub(value, reference_binary64(arithmetic, center)));
                 values[count_] = center;
-                radii[count_] = round_radius(arithmetic, error);
+                radii[count_] = round_radius(arithmetic, arithmetic.add(error, uniform_radius));
             }
             ++count_;
         }
@@ -188,27 +197,63 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
     auto direction = allocate<Cartesian>(plan, free_count);
     const auto one = arithmetic.constant("1");
     const auto two = arithmetic.constant("2");
-    for (std::size_t column = 0; column < rhs.size(); ++column) {
-        arithmetic.visit(1);
+    const auto lift_unit = [&](std::size_t column) {
         auto& unit = direction.values()[column / components][column % components];
         unit = arithmetic.copy(one);
-        const auto native_direction = partition_take(
+        auto native = partition_take(
             chart.tangent({chart_identity, direction.values()}, chart_budget, workspace, plan));
         unit = {};
-        if (native_direction.size() != native_count)
+        if (native.size() != native_count)
             partition_fail(FailureCode::InvalidInput);
+        return native;
+    };
+    const auto prove = [&](std::span<const Cartesian> native, bool classify_tangent) {
+        auto proof_limits = arithmetic.limits;
+        proof_limits.maximum_scalar_operations -= arithmetic.scalar_operations;
+        proof_limits.maximum_partition_visits -= arithmetic.partition_visits;
+        arithmetic.reserve_nested_rationals(proof_limits.algebra, partition_add(live, 4));
+        const auto proof = partition_take(original_residual.zero_check->certify_zero_virtual_work(
+            {chart_identity, native}, proof_limits, plan, classify_tangent));
+        arithmetic.charge(proof.work.scalar_operations);
+        arithmetic.visit(proof.work.partition_visits);
+        return proof;
+    };
+
+    const auto* native_radius = original_tangent.absolute_entry_radius();
+    if (native_radius && native_radius->sign() < 0)
+        partition_fail(FailureCode::InvalidInput);
+    const bool bounded = native_radius && native_radius->sign() > 0;
+    auto proofs = allocate<PgFlatResidualZeroProof>(
+        plan, bounded && original_residual.zero_check ? order : 0);
+    R uniform_radius;
+    if (bounded) {
+        R maximum_norm;
+        for (std::size_t column = 0; column < rhs.size(); ++column) {
+            arithmetic.visit(1);
+            const auto native = lift_unit(column);
+            R norm;
+            for (const auto& triple : native.values())
+                for (const auto& word : triple) {
+                    arithmetic.charge();
+                    if (word.sign() != 0)
+                        norm = word.sign() < 0 ? arithmetic.sub(norm, word)
+                                               : arithmetic.add(norm, word);
+                }
+            if (arithmetic.compare(norm, maximum_norm) > 0)
+                maximum_norm = std::move(norm);
+            if (proofs.size() != 0)
+                proofs.values()[column] = prove(native.values(), true);
+        }
+        uniform_radius = arithmetic.mul(*native_radius, arithmetic.square(maximum_norm));
+    }
+    for (std::size_t column = 0; column < rhs.size(); ++column) {
+        arithmetic.visit(1);
+        const auto native_direction = lift_unit(column);
         auto force = reduced_rhs(native_direction.values(), original_residual.values, arithmetic);
         if (original_residual.zero_check && force.lower.sign() <= 0 && force.upper.sign() >= 0 &&
             (force.lower.sign() != 0 || force.upper.sign() != 0)) {
-            auto proof_limits = arithmetic.limits;
-            proof_limits.maximum_scalar_operations -= arithmetic.scalar_operations;
-            proof_limits.maximum_partition_visits -= arithmetic.partition_visits;
-            arithmetic.reserve_nested_rationals(proof_limits.algebra, partition_add(live, 2));
-            const auto proof =
-                partition_take(original_residual.zero_check->certify_zero_virtual_work(
-                    {chart_identity, native_direction.values()}, proof_limits, plan));
-            arithmetic.charge(proof.work.scalar_operations);
-            arithmetic.visit(proof.work.partition_visits);
+            const auto proof = proofs.size() != 0 ? proofs.values()[column]
+                                                  : prove(native_direction.values(), false);
             if (proof.exact_zero)
                 force = {};
         }
@@ -227,7 +272,8 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
         if (dual.independent_force.size() != free_count)
             partition_fail(FailureCode::InvalidInput);
         dual.original_multipliers = {};
-        columns.append(column, dual.independent_force.values(), arithmetic);
+        columns.append(column, dual.independent_force.values(), uniform_radius, proofs.values(),
+                       arithmetic);
     }
     auto center = columns.center(plan);
     auto projected = partition_take(numerics::PrecisionBuffer<double>::two_word(

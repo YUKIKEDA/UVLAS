@@ -58,7 +58,8 @@ public:
     /// Certify vanishing internal and applied work in an odd thickness direction.
     [[nodiscard]] core::Result<structure::detail::PgFlatResidualZeroProof>
     certify_zero_virtual_work(structure::PgSparseChartInput, const structure::PgReferenceLimits&,
-                              core::ResourcePlan&) const noexcept override;
+                              core::ResourcePlan&,
+                              bool classify_tangent = false) const noexcept override;
 
     [[nodiscard]] const structure::PgMaterialEnclosure& potential() const& noexcept {
         return potential_;
@@ -79,7 +80,9 @@ public:
     /// The result can be reused by the chart reducer without reintegrating elasticity.
     [[nodiscard]] core::Result<structure::detail::PgFlatSparseTangent>
     assemble_native_tangent(std::uint64_t maximum_entries, const structure::PgReferenceLimits&,
-                            core::ResourcePlan&) const noexcept;
+                            core::ResourcePlan&,
+                            structure::detail::PgFlatTangentAssembly =
+                                structure::detail::PgFlatTangentAssembly::Exact) const noexcept;
 
     /// The same Case's consistent mass in the original Cartesian chart, with
     /// constant reference geometry and the qualified SI density of each layer.

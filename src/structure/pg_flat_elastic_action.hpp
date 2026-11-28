@@ -91,6 +91,8 @@ struct PgFlatNativeStiffnessEntry {
     ExactRational newtons_per_metre;
 };
 
+enum class PgFlatTangentAssembly { Exact, BoundedDyadic };
+
 struct PgFlatNativeStiffnessTriangle {
     PgPreparedPatchIdentity patch;
     core::Index volume, native_order;
@@ -100,7 +102,9 @@ struct PgFlatNativeStiffnessTriangle {
     std::size_t used;
     PgReferenceCallInfo work;
 
-    /// Exact nonzero upper entries sorted by column and then row.
+    ExactRational entry_radius; ///< Shared by all entries, including implicit zeros.
+
+    /// Nonzero upper centers sorted by column and then row.
     [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry> entries() const& noexcept {
         return storage.values().first(used);
     }
@@ -129,7 +133,8 @@ public:
     /// Native coordinates keep their original index even for a subset of columns.
     [[nodiscard]] core::Result<PgFlatNativeStiffnessTriangle>
     assemble_native(const PgFlatOriginalBasisVolume&, std::uint64_t maximum_entries,
-                    const PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+                    const PgReferenceLimits&, core::ResourcePlan&,
+                    PgFlatTangentAssembly = PgFlatTangentAssembly::Exact) const noexcept;
 
     [[nodiscard]] std::uint64_t retained_rational_slots() const noexcept;
 

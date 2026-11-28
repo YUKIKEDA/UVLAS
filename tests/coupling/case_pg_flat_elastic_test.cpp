@@ -735,12 +735,18 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             const auto cap = triangle.assemble_native(native_basis, 44, work, memory);
             REQUIRE_FALSE(cap);
             CHECK(cap.error().code == core::FailureCode::ResourceExceeded);
-            const auto matrix_at = [&](core::Index lhs, core::Index rhs) -> Q {
+            const auto bounded = fixture::take(triangle.assemble_native(
+                native_basis, 45, work, memory, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
+            CHECK(sparse.entry_radius.sign() == 0);
+            const auto radius = exact(bounded.entry_radius);
+            CHECK(radius == Q{1, Z{1} << 128});
+            const auto matrix_at = [](const auto& assembled, core::Index lhs,
+                                      core::Index rhs) -> Q {
                 const auto [row, column] = std::minmax(lhs, rhs);
-                const auto found = std::ranges::find_if(sparse.entries(), [&](const auto& x) {
-                    return x.row == row && x.column == column;
-                });
-                return found == sparse.entries().end() ? Q{} : exact(found->newtons_per_metre);
+                const auto entries = assembled.entries();
+                const auto found = std::ranges::find_if(
+                    entries, [&](const auto& x) { return x.row == row && x.column == column; });
+                return found == entries.end() ? Q{} : exact(found->newtons_per_metre);
             };
 
             // Probe individual original Cartesian rows, including the upper tail of T.
@@ -771,10 +777,16 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                         fixture::take(elastic.volume_actions(bound, f, &qualified, work, memory));
                     REQUIRE(sampled.original_tangent_action);
                     for (const auto target : scalar_columns)
-                        for (unsigned b = 0; b < 3; ++b)
-                            CHECK(matrix_at(3 * target + b, native_column) ==
-                                  exact(sampled.original_tangent_action
-                                            ->values()[static_cast<std::size_t>(target)][b]));
+                        for (unsigned b = 0; b < 3; ++b) {
+                            const auto expected =
+                                exact(sampled.original_tangent_action
+                                          ->values()[static_cast<std::size_t>(target)][b]);
+                            CHECK(matrix_at(sparse, 3 * target + b, native_column) == expected);
+                            const auto bounded_center =
+                                matrix_at(bounded, 3 * target + b, native_column);
+                            CHECK(bounded_center <= expected);
+                            CHECK(expected <= bounded_center + radius);
+                        }
                     unit[row][axis] = {};
                 }
             }

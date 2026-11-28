@@ -5,7 +5,7 @@
 
 namespace uvlas::structure::detail {
 
-/// Owns one exact symmetric original stiffness triangle in full chart order.
+/// Owns a symmetric original stiffness center and its entrywise error bound.
 /// Each append merges one verified, sorted element triangle; a failed merge
 /// leaves all previous entries available.
 class PgFlatSparseTangent final : public PgFlatOriginalTangent {
@@ -15,7 +15,8 @@ public:
           triples_(std::exchange(other.triples_, -1)),
           entries_(std::move(other.entries_)),
           staging_(std::move(other.staging_)),
-          used_(std::exchange(other.used_, 0)) {}
+          used_(std::exchange(other.used_, 0)),
+          entry_radius_(std::move(other.entry_radius_)) {}
 
     PgFlatSparseTangent& operator=(PgFlatSparseTangent&& other) noexcept {
         if (this != &other) {
@@ -24,6 +25,7 @@ public:
             entries_ = std::move(other.entries_);
             staging_ = std::move(other.staging_);
             used_ = std::exchange(other.used_, 0);
+            entry_radius_ = std::move(other.entry_radius_);
         }
         return *this;
     }
@@ -38,12 +40,16 @@ public:
     [[nodiscard]] core::Result<PgReferenceCallInfo>
     append(core::Index first_triple, core::Index patch_triples,
            std::span<const PgFlatNativeStiffnessEntry>, const PgReferenceLimits&,
-           core::ResourcePlan&) noexcept;
+           core::ResourcePlan&, const ExactRational& entry_radius = {}) noexcept;
 
     [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry> entries() const& noexcept {
         return entries_.values().first(used_);
     }
     [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry> entries() const&& = delete;
+
+    [[nodiscard]] const ExactRational* absolute_entry_radius() const noexcept override {
+        return &entry_radius_;
+    }
 
     [[nodiscard]] core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
     apply(PgSparseChartInput, const PgReferenceLimits&,
@@ -62,6 +68,7 @@ private:
     core::Index triples_;
     Entries entries_, staging_;
     std::size_t used_ = 0;
+    ExactRational entry_radius_;
 };
 
 } // namespace uvlas::structure::detail

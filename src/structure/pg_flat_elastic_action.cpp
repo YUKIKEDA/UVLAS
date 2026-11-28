@@ -774,6 +774,223 @@ Tensor native_block(std::span<const PgFlatScalarGradientTerm> probe,
     return block;
 }
 
+constexpr std::uint32_t tangent_grid_bits = 128;
+
+using ScaledGradient = std::array<Integer, dim>;
+using ScaledDual = std::array<ScaledGradient, gradient_lanes>;
+
+void check_native_width(std::uint64_t width, std::uint64_t cap) {
+    if (width > cap) {
+        core::FailureDetails details;
+        details.resources = core::ResourceUsage{core::ResourceKind::Bits, width, cap};
+        throw PartitionAbort{{core::FailureCode::ResourceExceeded, operation, details}};
+    }
+}
+
+void include_denominator(Integer& common, const R& value, ReferenceArithmetic& math) {
+    if (value.sign() == 0)
+        return;
+    math.charge(3);
+    const auto d = rank_copy_integer<Integer>(ExactFactory::value(value).backend().denom());
+    if (common % d == 0)
+        return;
+    const Integer factor = d / boost::multiprecision::gcd(common, d);
+    check_native_width(partition_add(rank_bits(common), rank_bits(factor)),
+                       math.limits.algebra.maximum_work_bits);
+    common *= factor;
+}
+
+Integer scale_native(const Integer& common, const R& value, ReferenceArithmetic& math) {
+    if (value.sign() == 0)
+        return {};
+    math.charge(2);
+    const auto& raw = ExactFactory::value(value).backend();
+    const Integer quotient = common / rank_copy_integer<Integer>(raw.denom());
+    check_native_width(partition_add(rank_bits(quotient), value.numerator_bits()),
+                       math.limits.algebra.maximum_work_bits);
+    return quotient * rank_copy_integer<Integer>(raw.num());
+}
+
+void add_native_product(Integer& sum, const Integer& a, const Integer& b,
+                        ReferenceArithmetic& math) {
+    if (a == 0 || b == 0)
+        return;
+    math.charge(2);
+    const Integer product = a * b;
+    sum += product;
+}
+
+std::size_t assemble_scaled_native(std::span<PgFlatNativeStiffnessEntry> output,
+                                   const PgFlatOriginalBasisVolume& basis,
+                                   std::span<const core::PlannedBuffer<R>> moments,
+                                   std::uint64_t retained_moments, ReferenceArithmetic& math) {
+    const auto columns = basis.columns();
+    std::uint64_t terms = 0, maximum_terms = 0;
+    // Admit aggregate-sized integer work before constructing the shared denominators.
+    math.admit(partition_add(
+        reference_live_rationals,
+        partition_add(output.size(),
+                      partition_add(retained_moments, basis.retained_rational_slots()))));
+    // A common denominator for gradients and another for moments make both
+    // contractions exact integer sums. Only the final native entry is rounded.
+    Integer dg{1}, dm{1};
+    for (std::size_t k = 0; k < columns.size(); ++k) {
+        const auto gradient = partition_take(basis.gradient(k));
+        terms = partition_add(terms, gradient.size());
+        maximum_terms = std::max<std::uint64_t>(maximum_terms, gradient.size());
+        for (const auto& term : gradient) {
+            math.visit(1);
+            for (const auto& component : term.physical)
+                include_denominator(dg, component, math);
+        }
+    }
+    std::uint64_t table_slots = 0;
+    for (const auto& table : moments) {
+        table_slots = partition_add(table_slots, table.size());
+        for (const auto& value : table.values()) {
+            math.visit(1);
+            include_denominator(dm, value, math);
+        }
+    }
+    const auto integer_slots =
+        partition_add(partition_add(partition_mul(terms, dim), table_slots),
+                      partition_add(native_slots * gradient_lanes * dim, gradient_lanes));
+    const auto live =
+        partition_add(partition_add(reference_live_rationals, integer_slots),
+                      partition_add(output.size(), partition_add(retained_moments,
+                                                                 basis.retained_rational_slots())));
+    math.leaf_limits = math.limits.algebra;
+    math.admit(live);
+
+    auto scaled_gradients = allocate<ScaledGradient>(math, terms);
+    auto offsets = allocate<std::uint64_t>(math, partition_add(columns.size(), 1));
+    auto scaled_moments = allocate<core::PlannedBuffer<Integer>>(math, moments.size());
+    auto dual = allocate<ScaledDual>(math, native_slots);
+    std::uint64_t gradient_bits = 0, moment_bits = 0;
+    std::size_t offset = 0;
+    for (std::size_t k = 0; k < columns.size(); ++k) {
+        offsets.values()[k] = offset;
+        for (const auto& term : partition_take(basis.gradient(k))) {
+            math.visit(1);
+            for (unsigned axis = 0; axis < dim; ++axis) {
+                auto& component = scaled_gradients.values()[offset][axis];
+                component = scale_native(dg, term.physical[axis], math);
+                gradient_bits = std::max(gradient_bits, rank_bits(component));
+            }
+            ++offset;
+        }
+    }
+    offsets.values().back() = offset;
+    for (std::size_t k = 0; k < moments.size(); ++k) {
+        if (moments[k].size() == 0)
+            continue;
+        auto table = allocate<Integer>(math, moments[k].size());
+        for (std::size_t j = 0; j < table.size(); ++j) {
+            math.visit(1);
+            table.values()[j] = scale_native(dm, moments[k].values()[j], math);
+            moment_bits = std::max(moment_bits, rank_bits(table.values()[j]));
+        }
+        scaled_moments.values()[k] = std::move(table);
+    }
+    const auto scalar_terms = partition_mul(dim, maximum_terms);
+    const auto sum_bits = partition_add(partition_add(partition_mul(2, gradient_bits), moment_bits),
+                                        partition_mul(2, partition_log(scalar_terms)));
+    const auto denominator_bits = partition_add(partition_mul(2, rank_bits(dg)), rank_bits(dm));
+    check_native_width(std::max(sum_bits, denominator_bits), math.limits.algebra.maximum_work_bits);
+    math.charge(2);
+    Integer denominator = dg * dg;
+    denominator *= dm;
+
+    NativeProbePowers probes;
+    std::size_t used = 0;
+    for (std::size_t right = 0; right < columns.size(); ++right) {
+        math.visit(1);
+        const auto trial = partition_take(basis.gradient(right));
+        probes.include(trial, math);
+        if (trial.empty())
+            continue;
+        const auto right_coefficients =
+            scaled_gradients.values().subspan(offsets.values()[right], trial.size());
+        for (const auto p : std::span{probes.powers}.first(probes.count)) {
+            math.visit(1);
+            const auto at = native_key(p);
+            auto& response = dual.values()[at];
+            response = {};
+            const auto mask = probes.axes[at];
+            for (std::size_t index = 0; index < trial.size(); ++index) {
+                math.visit(1);
+                const auto& q = trial[index];
+                const auto key = strain_key({p.u + q.u, p.v + q.v, p.depth + q.depth});
+                for (unsigned j = 0; j < dim; ++j) {
+                    if ((mask & (1U << j)) == 0)
+                        continue;
+                    for (unsigned l = 0; l < dim; ++l) {
+                        if (right_coefficients[index][l] == 0)
+                            continue;
+                        for (unsigned a = 0; a < dim; ++a)
+                            for (unsigned b = 0; b < dim; ++b) {
+                                const auto& table =
+                                    scaled_moments.values()[packed_key(a * dim + j, b * dim + l)];
+                                if (table.size() != 0)
+                                    add_native_product(response[a * dim + b][j],
+                                                       right_coefficients[index][l],
+                                                       table.values()[key], math);
+                            }
+                    }
+                }
+            }
+        }
+        for (std::size_t left = 0; left <= right; ++left) {
+            math.visit(1);
+            const auto probe = partition_take(basis.gradient(left));
+            const auto left_coefficients =
+                scaled_gradients.values().subspan(offsets.values()[left], probe.size());
+            std::array<Integer, gradient_lanes> block;
+            for (std::size_t index = 0; index < probe.size(); ++index) {
+                math.visit(1);
+                const auto& p = probe[index];
+                const auto& response = dual.values()[native_key({p.u, p.v, p.depth})];
+                for (unsigned b = 0; b < dim; ++b)
+                    for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a)
+                        for (unsigned j = 0; j < dim; ++j)
+                            add_native_product(block[a * dim + b], left_coefficients[index][j],
+                                               response[a * dim + b][j], math);
+            }
+            for (unsigned b = 0; b < dim; ++b)
+                for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a) {
+                    const auto& numerator = block[a * dim + b];
+                    if (numerator == 0)
+                        continue;
+                    // The lower endpoint has error at most one grid spacing,
+                    // including when it is zero and omitted from storage.
+                    constexpr auto grid = tangent_grid_bits;
+                    check_native_width(partition_add(rank_bits(numerator), grid + 1),
+                                       math.limits.algebra.maximum_work_bits);
+                    math.charge(4);
+                    Integer scaled = rank_abs(numerator);
+                    scaled <<= grid;
+                    Integer units, remainder;
+                    boost::multiprecision::divide_qr(scaled, denominator, units, remainder);
+                    if (numerator < 0) {
+                        if (remainder != 0)
+                            ++units;
+                        units = -units;
+                    }
+                    using Fixed = RankInteger<32768>;
+                    check_native_width(
+                        rank_bits(units),
+                        std::min<std::uint64_t>(32768, math.limits.algebra.maximum_work_bits));
+                    auto lower = rank_materialize_dyadic(rank_copy_integer<Fixed>(units.backend()),
+                                                         grid, math.leaf_limits, math.plan);
+                    if (lower.sign() != 0)
+                        output[used++] = {columns[left] * dim + a, columns[right] * dim + b,
+                                          std::move(lower)};
+                }
+        }
+    }
+    return used;
+}
+
 core::PlannedBuffer<R> integrate_tangent_polynomial(std::span<const R> coefficient,
                                                     const PgFlatMoments& moments, const R& measure,
                                                     ReferenceArithmetic& math) {
@@ -1082,9 +1299,11 @@ core::Result<PgFlatTangentContraction> PgFlatTangentMoments::contract(
         });
 }
 
-core::Result<PgFlatNativeStiffnessTriangle> PgFlatTangentMoments::assemble_native(
-    const PgFlatOriginalBasisVolume& basis, std::uint64_t maximum_entries,
-    const PgReferenceLimits& limits, core::ResourcePlan& memory) const noexcept {
+core::Result<PgFlatNativeStiffnessTriangle>
+PgFlatTangentMoments::assemble_native(const PgFlatOriginalBasisVolume& basis,
+                                      std::uint64_t maximum_entries,
+                                      const PgReferenceLimits& limits, core::ResourcePlan& memory,
+                                      PgFlatTangentAssembly mode) const noexcept {
     return core::guard_entry(
         operation, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<PgFlatNativeStiffnessTriangle> {
@@ -1108,32 +1327,43 @@ core::Result<PgFlatNativeStiffnessTriangle> PgFlatTangentMoments::assemble_nativ
                     partition_add(retained_rational_slots(), basis.retained_rational_slots()));
                 math.admit(live);
                 auto output = allocate<PgFlatNativeStiffnessEntry>(math, possible);
-                auto response = allocate<NativeDual>(math, native_slots);
-                NativeProbePowers probe_powers;
                 std::size_t used = 0;
-                // For fixed right gradient, apply the moment operator only once
-                // to each active probe monomial and physical derivative. Then
-                // dot that dual with each left basis gradient. All operations
-                // remain exact, including cancellations across probe terms.
-                for (std::size_t right = 0; right < columns.size(); ++right) {
-                    math.visit(1);
-                    const auto trial = partition_take(basis.gradient(right));
-                    probe_powers.include(trial, math);
-                    if (trial.empty())
-                        continue;
-                    native_dual(response.values(), probe_powers, trial, entries_, math);
-                    for (std::size_t left = 0; left <= right; ++left) {
+                ExactRational radius;
+                if (mode == PgFlatTangentAssembly::BoundedDyadic &&
+                    limits.algebra.maximum_value_bits > tangent_grid_bits) {
+                    math.leaf_limits = limits.algebra;
+                    used = assemble_scaled_native(output.values(), basis, entries_,
+                                                  retained_rational_slots(), math);
+                    radius = rank_materialize_dyadic(RankWide{1}, tangent_grid_bits,
+                                                     math.leaf_limits, math.plan);
+                } else {
+                    auto response = allocate<NativeDual>(math, native_slots);
+                    NativeProbePowers probe_powers;
+                    // For fixed right gradient, apply the moment operator only once
+                    // to each active probe monomial and physical derivative. Then
+                    // dot that dual with each left basis gradient. All operations
+                    // remain exact, including cancellations across probe terms.
+                    for (std::size_t right = 0; right < columns.size(); ++right) {
                         math.visit(1);
-                        const auto probe = partition_take(basis.gradient(left));
-                        auto block = native_block(probe, response.values(), left == right, math);
-                        for (unsigned b = 0; b < dim; ++b)
-                            for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a) {
-                                auto& coefficient = block[a * dim + b];
-                                if (coefficient.sign() != 0)
-                                    output.values()[used++] = {columns[left] * dim + a,
-                                                               columns[right] * dim + b,
-                                                               std::move(coefficient)};
-                            }
+                        const auto trial = partition_take(basis.gradient(right));
+                        probe_powers.include(trial, math);
+                        if (trial.empty())
+                            continue;
+                        native_dual(response.values(), probe_powers, trial, entries_, math);
+                        for (std::size_t left = 0; left <= right; ++left) {
+                            math.visit(1);
+                            const auto probe = partition_take(basis.gradient(left));
+                            auto block =
+                                native_block(probe, response.values(), left == right, math);
+                            for (unsigned b = 0; b < dim; ++b)
+                                for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a) {
+                                    auto& coefficient = block[a * dim + b];
+                                    if (coefficient.sign() != 0)
+                                        output.values()[used++] = {columns[left] * dim + a,
+                                                                   columns[right] * dim + b,
+                                                                   std::move(coefficient)};
+                                }
+                        }
                     }
                 }
                 std::ranges::sort(output.values().first(used), [&](const auto& a, const auto& b) {
@@ -1142,7 +1372,7 @@ core::Result<PgFlatNativeStiffnessTriangle> PgFlatTangentMoments::assemble_nativ
                 });
                 return PgFlatNativeStiffnessTriangle{patch_, volume_,        basis.native_order(),
                                                      layer_, columns.size(), std::move(output),
-                                                     used,   math.info()};
+                                                     used,   math.info(),    std::move(radius)};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }

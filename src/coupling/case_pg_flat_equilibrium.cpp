@@ -124,7 +124,9 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                             partition_fail(FailureCode::Cancelled);
                         const auto context = linear_context(linear, i);
                         auto pattern = partition_take(current.trial().assemble_native_tangent(
-                            limits.maximum_original_stiffness_entries, arithmetic, plan));
+                            limits.maximum_original_stiffness_entries, arithmetic, plan,
+                            i == 0 ? pg::detail::PgFlatTangentAssembly::Exact
+                                   : pg::detail::PgFlatTangentAssembly::BoundedDyadic));
                         stage = Stage::ReduceSystem;
                         auto reduced = partition_take(pg::detail::PgFlatReducedSystem::prepare(
                             chart, current.trial().residual(), pattern,
