@@ -61,6 +61,11 @@ public:
                                                               const PgReferenceLimits&,
                                                               core::ResourcePlan&) const noexcept;
 
+    /// Known scalar storage of this placement, for nested live-budget admission.
+    [[nodiscard]] std::uint64_t rational_slots() const noexcept {
+        return rational_slots_;
+    }
+
     [[nodiscard]] PgReferenceCallInfo work() const noexcept {
         return work_;
     }
@@ -69,14 +74,16 @@ private:
     using Cartesian = PgCartesianExactPosition;
     PgFlatPlacement(PgPreparedPatchIdentity patch, PgFlatGradientKind kind, core::Index cell_axis,
                     std::array<Cartesian, 3>&& inverse, ExactRational&& chart_jacobian,
-                    core::PlannedBuffer<Cartesian>&& cells, PgReferenceCallInfo work) noexcept
+                    core::PlannedBuffer<Cartesian>&& cells, PgReferenceCallInfo work,
+                    std::uint64_t rational_slots) noexcept
         : patch_(patch),
           kind_(kind),
           cell_axis_(cell_axis),
           inverse_(std::move(inverse)),
           chart_jacobian_(std::move(chart_jacobian)),
           cells_(std::move(cells)),
-          work_(work) {}
+          work_(work),
+          rational_slots_(rational_slots) {}
 
     [[nodiscard]] static core::Result<PgFlatPlacement>
     prepare_impl(const PgPreparedPatch&, PgPreparedPatchIdentity, std::span<const Cartesian>,
@@ -89,6 +96,7 @@ private:
     ExactRational chart_jacobian_;     ///< dX / d(s,t,ζ).
     core::PlannedBuffer<Cartesian> cells_;
     PgReferenceCallInfo work_;
+    std::uint64_t rational_slots_;
 };
 
 } // namespace uvlas::structure::detail

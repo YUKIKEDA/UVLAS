@@ -478,13 +478,15 @@ core::Result<PgFlatPlacement> PgFlatPlacement::prepare_impl(const PgPreparedPatc
                 uncondition_displacement(patch, values, raw.values(), kind, math);
                 sum_basis(rank, raw.values(), axis, scales, placement.values(), math);
                 math.cancel();
+                const auto rational_slots = partition_add(10, partition_mul(placement.size(), 3));
                 return PgFlatPlacement{info.identity,
                                        kind,
                                        axis,
                                        std::move(inverse),
                                        std::move(chart_jacobian),
                                        std::move(placement),
-                                       math.info()};
+                                       math.info(),
+                                       rational_slots};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }

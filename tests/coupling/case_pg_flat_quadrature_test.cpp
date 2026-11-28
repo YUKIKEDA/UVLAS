@@ -4,6 +4,7 @@
 #include "coupling/case_pg_flat_newton_policy.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
 #include "coupling/case_pg_flat_reaction.hpp"
+#include "coupling/case_pg_flat_trial.hpp"
 #include "structure/exact_polynomial_detail.hpp"
 #include "structure/pg_flat_orientation.hpp"
 #include "structure/pg_flat_reduction.hpp"
@@ -914,4 +915,88 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
         ambiguous, pg::PgConstraintId{1}, make_point(origin), preparation, workspace, memory);
     REQUIRE_FALSE(rejected);
     CHECK(rejected.error().code == core::FailureCode::InvalidInput);
+}
+
+TEST_CASE("Flat Case trial connects admissibility, dead load and original tangent work",
+          "[R-05][ST-08][N4-05][FD-10][negative]") {
+    using namespace coupling::detail;
+    auto input = case_with_rules();
+    auto& model = input.field("model");
+    model.field("materials").elements.front().set("young", fixture::json("200"));
+    model.field("materials").elements.front().set("poisson", fixture::json("0"));
+    model.field("geometry")
+        .elements.front()
+        .field("thickness")
+        .set("values", fixture::json("[0.02,0.02,0.02,0.02]"));
+    model.field("shells").elements.front().set("loads", fixture::json(R"([{
+            "kind":"traction", "id":"1",
+            "region":{"target":{"kind":"shell","id":"1"},"kind":"edge",
+                      "geometry":"1","boundary":1,"side":"interior"},
+            "frame":"world", "area":"reference",
+            "spatial":{"kind":"constant","value":[2,0,0]},
+            "multiplier":{"kind":"constant","value":[1]}
+        }])"));
+    core::ResourcePlan memory{fixture::budget};
+    const auto source = si(input, memory);
+    auto work = limits();
+    work.maximum_scalar_operations = 700'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    const auto& exact_chart = chart.chart();
+    const auto id = fixture::take(exact_chart.identity());
+    const auto bound = fixture::take(chart.static_point_patch(numerics::PatchId{1}, 1));
+    const auto rules = fixture::take(CasePgFlatQuadrature::prepare(source, work, memory));
+    const auto primary = fixture::take(rules.primary());
+    const auto elastic =
+        fixture::take(CasePgFlatElastic::prepare(source, bound, rules, work, memory));
+    const auto lateral_caps = CasePgLateralTractionLimits{work, 4, 64, 64, 64, 4096};
+    const auto traction = fixture::take(
+        CasePgLateralTraction::prepare(source, bound, primary.lateral(), lateral_caps, memory));
+    const auto width = own(Q{1, 1'000'000'000}, work, memory);
+    const auto force =
+        fixture::take(traction.evaluate(bound, 0, {128, width}, lateral_caps, memory));
+    const std::array inputs{CasePgFlatTrialPatch{bound, elastic, force}};
+    const auto reference = bound.patch().reference_coordinates();
+    const auto caps = CasePgFlatTrialLimits{work, work, 32, 10};
+    const auto result =
+        CasePgFlatTrial::prepare(chart, inputs, {id, reference}, caps, workspace, memory);
+    INFO((result ? -1 : static_cast<int>(result.error().code)));
+    REQUIRE(result);
+    const auto& trial = result.value();
+    const Q expected_potential{-1, 25};
+    CHECK(exact(trial.potential().lower) <= expected_potential);
+    CHECK(exact(trial.potential().upper) >= expected_potential);
+    const auto native = trial.residual();
+    REQUIRE(native.chart == id);
+    REQUIRE(native.values.size() == reference.size());
+    for (std::size_t i = 0; i < reference.size(); ++i)
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            CHECK(exact(native.values[i][axis].lower) ==
+                  -exact(force.newtons.values()[i][axis].upper));
+            CHECK(exact(native.values[i][axis].upper) ==
+                  -exact(force.newtons.values()[i][axis].lower));
+        }
+
+    // δx=x meets the fixed leading edge. At F=I, its 1 m virtual extension
+    // yields E times the exact reference volume in second variation.
+    std::vector<pg::PgCartesianExactPosition> direction(reference.size());
+    for (std::size_t i = 0; i < direction.size(); ++i)
+        direction[i][0] = own(exact(reference[i][0]), work, memory);
+    const auto action = fixture::take(trial.apply({id, direction}, work, memory));
+    Q virtual_work = 0;
+    for (std::size_t i = 0; i < direction.size(); ++i)
+        virtual_work += exact(direction[i][0]) * exact(action.values()[i][0]);
+    CHECK(virtual_work == Q{4});
+
+    for (std::size_t i = 0; i < direction.size(); ++i) {
+        direction[i][0] = own(-exact(reference[i][0]), work, memory);
+        direction[i][1] = own(exact(reference[i][1]), work, memory);
+        direction[i][2] = own(exact(reference[i][2]), work, memory);
+    }
+    const auto inverted =
+        CasePgFlatTrial::prepare(chart, inputs, {id, direction}, caps, workspace, memory);
+    REQUIRE_FALSE(inverted);
+    if (!inverted)
+        CHECK(inverted.error().code == core::FailureCode::GeometryInvalid);
 }

@@ -98,7 +98,7 @@
 | FD-07 | [case-schema-fields.md:134](../specs/foundation/case-schema-fields.md) | 4 | 5 | 0 |
 | FD-08 | [case-schema-fields.md:159](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
 | FD-09 | [case-schema-fields.md:182](../specs/foundation/case-schema-fields.md) | 0 | 0 | 0 |
-| FD-10 | [case-schema-fields.md:231](../specs/foundation/case-schema-fields.md) | 6 | 0 | 4 |
+| FD-10 | [case-schema-fields.md:231](../specs/foundation/case-schema-fields.md) | 9 | 0 | 5 |
 | FD-11 | [case-schema-fields.md:319](../specs/foundation/case-schema-fields.md) | 0 | 0 | 0 |
 | FD-12 | [case-schema-fields.md:333](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
 | IO4-01 | [case-schema-contract.md:93](../specs/foundation/case-schema-contract.md) | 189 | 56 | 0 |
@@ -134,7 +134,7 @@
 | N4-02 | [numerical-foundation-adoption-specification.md:19](../specs/foundation/numerical-foundation-adoption-specification.md) | 290 | 120 | 4 |
 | N4-03 | [numerical-foundation-adoption-specification.md:37](../specs/foundation/numerical-foundation-adoption-specification.md) | 156 | 69 | 2 |
 | N4-04 | [numerical-foundation-adoption-specification.md:47](../specs/foundation/numerical-foundation-adoption-specification.md) | 8 | 14 | 0 |
-| N4-05 | [numerical-foundation-adoption-specification.md:57](../specs/foundation/numerical-foundation-adoption-specification.md) | 119 | 27 | 2 |
+| N4-05 | [numerical-foundation-adoption-specification.md:57](../specs/foundation/numerical-foundation-adoption-specification.md) | 121 | 27 | 3 |
 | N4-06 | [numerical-foundation-adoption-specification.md:75](../specs/foundation/numerical-foundation-adoption-specification.md) | 222 | 94 | 0 |
 | N4-07 | [numerical-foundation-adoption-specification.md:85](../specs/foundation/numerical-foundation-adoption-specification.md) | 98 | 7 | 1 |
 | N4-08 | [numerical-foundation-adoption-specification.md:100](../specs/foundation/numerical-foundation-adoption-specification.md) | 199 | 88 | 1 |
@@ -174,7 +174,7 @@
 | ST-05 | [design-decisions.md:43](../specs/design-decisions.md) | 0 | 0 | 0 |
 | ST-06 | [design-decisions.md:44](../specs/design-decisions.md) | 0 | 0 | 0 |
 | ST-07 | [design-decisions.md:45](../specs/design-decisions.md) | 2 | 0 | 0 |
-| ST-08 | [design-decisions.md:46](../specs/design-decisions.md) | 4 | 0 | 0 |
+| ST-08 | [design-decisions.md:46](../specs/design-decisions.md) | 6 | 0 | 0 |
 | ST-09 | [design-decisions.md:47](../specs/design-decisions.md) | 0 | 0 | 0 |
 | ST-10 | [design-decisions.md:48](../specs/design-decisions.md) | 0 | 0 | 0 |
 | UI-D01 | [uvlm-induction-adopted-specification.md:9](../specs/aero/uvlm-induction-adopted-specification.md) | 20 | 9 | 0 |
@@ -245,6 +245,6 @@
 | R-02 | [implementation-start-review.md:70](../plans/implementation-start-review.md) | 1 | 3 | 0 |
 | R-03 | [implementation-start-review.md:71](../plans/implementation-start-review.md) | 0 | 1 | 0 |
 | R-04 | [implementation-start-review.md:72](../plans/implementation-start-review.md) | 0 | 0 | 0 |
-| R-05 | [implementation-start-review.md:73](../plans/implementation-start-review.md) | 28 | 24 | 0 |
+| R-05 | [implementation-start-review.md:73](../plans/implementation-start-review.md) | 31 | 24 | 0 |
 | R-06 | [implementation-start-review.md:74](../plans/implementation-start-review.md) | 0 | 14 | 0 |
 | R-07 | [implementation-start-review.md:75](../plans/implementation-start-review.md) | 0 | 0 | 0 |

@@ -534,7 +534,7 @@ CasePgLateralTraction::evaluate(const CaseStaticPgPointPatch& bound, double time
                     partition_fail(FailureCode::PrecisionUnresolved);
         }
         math.cancel();
-        return CasePgLateralTractionForce{patch_, shell_, std::move(force), math.info()};
+        return CasePgLateralTractionForce{*source_, patch_, shell_, std::move(force), math.info()};
     });
     if (diagnostic != nullptr)
         *diagnostic = result ? CasePgLateralTractionDiagnostic{} : where;

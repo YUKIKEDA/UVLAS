@@ -43,6 +43,7 @@ struct CasePgLateralTractionPoint {
 };
 
 struct CasePgLateralTractionForce {
+    io::SchemaIdentity source; ///< Exact Case supplying the load.
     structure::PgPreparedPatchIdentity patch;
     numerics::PatchId shell;
     /// Positive applied force, original conditioned column by world XYZ. Subtract from residuals.
