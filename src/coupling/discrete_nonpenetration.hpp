@@ -1,13 +1,26 @@
 #pragma once
 
-#include "aero/p1_shared_action.hpp"
+#include "aero/closed_contour.hpp"
 #include "case_known_flow.hpp"
 
+#include <complex>
 #include <uvlas/numerics/linear_solve.hpp>
 
 namespace uvlas::coupling::detail {
 using NonpenetrationVector = std::array<aero::detail::ScalarWords, 3>;
 using ExplicitCollocationTangents = std::array<NonpenetrationVector, 2>;
+
+struct CaseWingNormalProjection {
+    std::array<io::SiEnclosure, 3> unit;
+    std::uint64_t used_steps{};
+};
+
+/// Enclose the oriented Case chart normal and qualify it against both retained child facets.
+[[nodiscard]] core::Result<CaseWingNormalProjection> project_case_wing_normal(
+    const aero::detail::OwnedGeometry&, std::span<const aero::detail::FacetId, 2>,
+    const std::array<io::SiEnclosure, 3>& chord, const std::array<io::SiEnclosure, 3>& span,
+    bool reversed, core::Precision, const std::array<CaseFlowComponentBudget, 3>&,
+    CaseFlowProjectionLimits, std::stop_token) noexcept;
 
 /// Retained current coordinates of an oriented facet. The tangents are the
 /// exact differences 1-0 and 2-0, evaluated without intermediate projection.
@@ -111,6 +124,66 @@ struct DiscreteNonpenetrationLimits {
     std::uint64_t steps;
 };
 
+/// Pairs cover every bound row exactly once. Each pair uses the same circulation
+/// and is validated against the retained geometry and forcing at y=0.
+using HarmonicReflectionPair = std::array<aero::detail::PhysicalFaceId, 2>;
+
+class CaseWingGeometry;
+struct CaseWingHarmonicPreparation;
+
+/// Bind the Case-owned endpoint and a caller-budgeted projection of its exact velocity.
+class CaseHarmonicWake {
+public:
+    [[nodiscard]] const CaseWingGeometry& geometry() const noexcept {
+        return geometry_.get();
+    }
+    [[nodiscard]] const std::array<io::SiEnclosure, 3>& velocity() const& noexcept {
+        return velocity_;
+    }
+    [[nodiscard]] const std::array<io::SiEnclosure, 3>& velocity() const&& = delete;
+
+private:
+    friend struct CaseWingHarmonicPreparation;
+    CaseHarmonicWake(const CaseWingGeometry& geometry, std::array<io::SiEnclosure, 3> velocity)
+        : geometry_(geometry), velocity_(std::move(velocity)) {}
+
+    std::reference_wrapper<const CaseWingGeometry> geometry_;
+    std::array<io::SiEnclosure, 3> velocity_;
+};
+
+struct StraightWakeHarmonicInput {
+    std::variant<NonpenetrationVector, CaseHarmonicWake> convection_velocity;
+    std::span<const double> age_panel_starts_seconds;
+    double angular_frequency;
+    std::uint64_t maximum_samples;
+    std::span<const HarmonicReflectionPair> reflection_pairs{};
+};
+
+struct HarmonicWakeColumn {
+    aero::detail::EdgeId edge{0};
+    aero::detail::PhysicalFaceId bound_face{
+        0}; ///< Owner of the circulation multiplying this column.
+};
+
+struct HarmonicWakeRow {
+    aero::detail::PhysicalFaceId face{0};
+};
+
+/// Own the finite complex correction to the steady contour. Columns are in
+/// canonical TE edge order. Coefficients are column-major, with rows in
+/// ascending physical bound face order and the TE transfer sign applied.
+struct DiscreteHarmonicWakeUpdate {
+    aero::detail::GeometryContext geometry;
+    core::PlannedBuffer<HarmonicWakeRow> rows;
+    core::PlannedBuffer<HarmonicWakeColumn> columns;
+    core::PlannedBuffer<aero::detail::StraightWakeColumnUpdate> coefficients;
+    std::uint64_t used_steps;
+};
+
+[[nodiscard]] core::Result<DiscreteHarmonicWakeUpdate> assemble_discrete_harmonic_wake(
+    const DiscreteNonpenetrationInput&, const StraightWakeHarmonicInput&,
+    const DiscreteNonpenetrationLimits&, core::ResourcePlan&, const std::stop_token& = {}) noexcept;
+
 struct DiscreteNonpenetrationRow {
     aero::detail::PhysicalFaceId face{0};
     aero::detail::ScaledEnclosure residual;           ///< m/s, including the original affine terms.
@@ -193,6 +266,113 @@ struct DiscreteCirculationRequest {
     /// Each parallel range receives its own share of the remaining step budget.
     std::size_t contour_workers{1};
 };
+
+struct HarmonicCirculationRhs {
+    aero::detail::PhysicalFaceId face{0};
+    aero::detail::ScalarWords real;
+    aero::detail::ScalarWords imaginary;
+};
+
+struct HarmonicCirculationResidual {
+    aero::detail::PhysicalFaceId face;
+    aero::detail::ScaledEnclosure real;
+    aero::detail::ScaledEnclosure imaginary;
+};
+
+using DiscreteLoadVector = std::array<aero::detail::ScaledEnclosure, 3>;
+
+struct HarmonicLoadInput {
+    aero::detail::ScalarWords density;
+    NonpenetrationVector moment_origin;
+};
+
+struct HarmonicLoadTotals {
+    DiscreteLoadVector force_real, force_imaginary;
+    DiscreteLoadVector moment_real, moment_imaginary;
+};
+
+struct HarmonicLoadSource {
+    aero::detail::PhysicalFaceId face{0};
+    std::uint64_t original_surface{}, group{};
+};
+
+struct HarmonicLoadGroup {
+    std::uint64_t id{};
+    HarmonicLoadTotals totals;
+};
+
+/// One force on an original bound facet vertex, before reduction to geometric aliases.
+struct HarmonicOriginalLoad {
+    std::uint64_t original_surface{};
+    aero::detail::PhysicalFaceId face{0};
+    aero::detail::FacetId facet{0};
+    aero::detail::PointId point{0}; ///< Original point, including aliases from this source facet.
+    aero::detail::PointId canonical{0};
+    std::optional<aero::detail::EdgeId> canonical_edge;
+    std::int8_t edge_sign{}; ///< Zero for the area term; otherwise the signed D2 incidence.
+    DiscreteLoadVector force_real, force_imaginary;
+};
+
+struct HarmonicLoadBreakdown {
+    HarmonicLoadTotals total;
+    core::PlannedBuffer<std::optional<HarmonicLoadGroup>> groups;
+    core::PlannedBuffer<std::optional<HarmonicOriginalLoad>> original;
+    std::size_t original_count{};
+};
+
+struct HarmonicBatchInput {
+    /// All columns have the same physical bound-face order.
+    std::span<const std::span<const HarmonicCirculationRhs>> drives;
+    HarmonicLoadInput loading;
+    std::span<const HarmonicLoadSource> sources;
+};
+
+struct DiscreteHarmonicCirculation {
+    aero::detail::GeometryContext geometry;
+    numerics::linear::Solution<std::complex<double>> solution;
+    core::PlannedBuffer<std::optional<HarmonicCirculationResidual>> residual;
+    std::optional<HarmonicLoadTotals> loads;
+    std::uint64_t used_steps;
+    /// Full-order words after reflection expansion; the algebraic certificate
+    /// above describes the condensed system when this buffer is present.
+    std::optional<numerics::PrecisionBuffer<std::complex<double>>> expanded;
+    core::PlannedBuffer<std::optional<HarmonicLoadBreakdown>> drive_loads;
+    /// Full original verification matrix in row-major order; empty in the single-drive entry.
+    core::PlannedBuffer<aero::detail::StraightWakeColumnUpdate> original_coefficients;
+
+    [[nodiscard]] const numerics::PrecisionBuffer<std::complex<double>>&
+    physical_values() const& noexcept {
+        return expanded ? *expanded : solution.values();
+    }
+    const numerics::PrecisionBuffer<std::complex<double>>& physical_values() const&& = delete;
+};
+
+/// Solve the finite straight-wake system A0 + W(omega) E^T with a real A0
+/// and a complex update. Right-hand sides are normal speeds in increasing
+/// physical bound face order. Reevaluate the original complex residual from
+/// the steady contour, the finite update enclosures and both solution words.
+[[nodiscard]] core::Result<DiscreteHarmonicCirculation> solve_discrete_harmonic_circulation(
+    const DiscreteNonpenetrationInput&, const StraightWakeHarmonicInput&,
+    std::span<const HarmonicCirculationRhs>, const DiscreteNonpenetrationLimits&,
+    const DiscreteCirculationRequest&, core::ResourcePlan&, const std::stop_token& = {}) noexcept;
+
+/// Evaluate the linear harmonic loads from the same certified circulation.
+/// The convection velocity supplies the steady ambient edge velocity. Rates
+/// are i*omega*Gamma, with moment arm measured from the supplied origin.
+[[nodiscard]] core::Result<DiscreteHarmonicCirculation>
+solve_discrete_harmonic_loads(const DiscreteNonpenetrationInput&, const StraightWakeHarmonicInput&,
+                              std::span<const HarmonicCirculationRhs>, const HarmonicLoadInput&,
+                              const DiscreteNonpenetrationLimits&,
+                              const DiscreteCirculationRequest&, core::ResourcePlan&,
+                              const std::stop_token& = {}) noexcept;
+
+/// Assemble and factor once for all drives. Retain original rows and loads grouped by the
+/// independently supplied source table. Residuals are column-major (drive, original face).
+[[nodiscard]] core::Result<DiscreteHarmonicCirculation>
+solve_discrete_harmonic_batch(const DiscreteNonpenetrationInput&, const StraightWakeHarmonicInput&,
+                              const HarmonicBatchInput&, const DiscreteNonpenetrationLimits&,
+                              const DiscreteCirculationRequest&, core::ResourcePlan&,
+                              const std::stop_token& = {}) noexcept;
 
 struct CirculationResidualRow {
     aero::detail::PhysicalFaceId face{0};
@@ -471,8 +651,6 @@ private:
     const DiscreteCirculationRequest& primal, const DiscreteCirculationRequest& transpose,
     aero::detail::SharedP1Workspace&, aero::detail::LocalPacketWorkspace&,
     aero::detail::P1Workspace&, core::ResourcePlan&, const std::stop_token& = {}) noexcept;
-
-using DiscreteLoadVector = std::array<aero::detail::ScaledEnclosure, 3>;
 
 struct EdgeMidpointVelocity {
     EdgeMidpointVelocity(aero::detail::EdgeId id, const NonpenetrationVector& v) noexcept
@@ -979,6 +1157,9 @@ public:
     linearization() const& noexcept;
     [[nodiscard]] core::Result<std::reference_wrapper<const DiscreteCirculationLinearization>>
     linearization() const&& = delete;
+    /// Case and immutable reference topology from the actual historical solve.
+    [[nodiscard]] core::Result<io::SchemaIdentity> case_identity() const noexcept;
+    [[nodiscard]] core::Result<aero::detail::PreparedTopologyOwner> source() const noexcept;
     [[nodiscard]] core::Result<CirculationResidualRow> row(std::size_t) const noexcept;
     [[nodiscard]] core::Result<std::reference_wrapper<const CaseKnownFlowJet>>
     flow(std::size_t) const& noexcept;
@@ -1043,6 +1224,9 @@ public:
     [[nodiscard]] std::size_t original_count() const noexcept;
     [[nodiscard]] core::Result<DiscreteOriginalLoadContribution>
     original(std::size_t) const noexcept;
+    [[nodiscard]] std::size_t bdf2_rate_count() const noexcept;
+    /// Retained D_h Gamma in the same physical face order and precision as the load evaluation.
+    [[nodiscard]] core::Result<RetainedBdf2Rate> bdf2_rate(std::size_t) const noexcept;
     [[nodiscard]] core::Result<DiscreteLoadVector> total_force() const noexcept;
     [[nodiscard]] core::Result<DiscreteLoadVector> total_moment() const noexcept;
     [[nodiscard]] core::Result<DiscreteLoadVector> moment_origin() const noexcept;
@@ -1072,7 +1256,9 @@ private:
 };
 
 /// One nominal circulation solve, then fixed-chart loads and the selected implicit action.
-/// Circulation rate and midpoint wing velocity remain explicit independent inputs.
+/// The rates can be independent inputs or a qualified fixed-BDF2 history. In the latter
+/// case the implicit JVP/VJP differentiates the current solve with the past values held fixed.
+/// Midpoint wing velocity remains an explicit independent input.
 [[nodiscard]] core::Result<DiscreteKnownLoads>
 solve_discrete_known_loads(const DiscreteNonpenetrationInput&, const DiscreteVectorLoadInput&,
                            const DiscreteKnownFlowInput&, const KnownLoadDerivative&,

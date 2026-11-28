@@ -5,7 +5,9 @@
 #include "aero/p1_interval_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
 #include "aero/query_coordinates_private.hpp"
+#include "case_component_precision_private.hpp"
 #include "case_dyadic_words_private.hpp"
+#include "case_wing_geometry.hpp"
 #include "fixed_bdf2_circulation.hpp"
 
 #include <algorithm>
@@ -127,6 +129,18 @@ p::Interval import(const io::SiEnclosure& value, p::Work& work) {
         },
         value);
 }
+p::Interval harmonic_velocity_component(const StraightWakeHarmonicInput& phase, std::size_t axis,
+                                        p::Work& work) {
+    if (const auto* wake = std::get_if<CaseHarmonicWake>(&phase.convection_velocity))
+        return import(wake->velocity()[axis], work);
+    return import(std::get<NonpenetrationVector>(phase.convection_velocity)[axis], work);
+}
+
+Vector harmonic_velocity(const StraightWakeHarmonicInput& phase, p::Work& work) {
+    return {harmonic_velocity_component(phase, 0, work),
+            harmonic_velocity_component(phase, 1, work),
+            harmonic_velocity_component(phase, 2, work)};
+}
 Vector cross(const Vector& a, const Vector& b, p::Work& work) {
     Vector result{};
     for (std::size_t axis = 0; axis < result.size(); ++axis) {
@@ -162,13 +176,13 @@ void require_positive(const p::Interval& interval) {
     if (p::compare(interval.lower, {}) <= 0)
         reject(core::FailureCode::PrecisionUnresolved);
 }
-Vector qualify_normal(const a::OwnedGeometry& geometry, const a::UvlmQuad& panel,
-                      const DiscreteCollocation& input, p::Work& work) {
-    const auto [tx, ty] = import_collocation_tangents(input, work);
+Vector qualify_normal(const a::OwnedGeometry& geometry, std::span<const a::FacetId> facets,
+                      const std::array<Vector, 2>& tangents, p::Work& work) {
+    const auto& [tx, ty] = tangents;
     auto normal = cross(tx, ty, work);
     const auto length2 = dot(normal, normal, work);
     require_positive(length2);
-    for (auto facet : panel.facets) {
+    for (const auto facet : facets) {
         const auto ids = require(geometry.facet_points(facet));
         const auto x0 =
             import(require(geometry.point_words(ids[0], a::Configuration::Current)), work);
@@ -185,6 +199,11 @@ Vector qualify_normal(const a::OwnedGeometry& geometry, const a::UvlmQuad& panel
     for (auto& coordinate : normal)
         coordinate = p::divide(coordinate, length, work);
     return normal;
+}
+
+Vector qualify_normal(const a::OwnedGeometry& geometry, const a::UvlmQuad& panel,
+                      const DiscreteCollocation& input, p::Work& work) {
+    return qualify_normal(geometry, panel.facets, import_collocation_tangents(input, work), work);
 }
 
 // The geometry context presently holds a binary64 time. Compare the exact
@@ -301,14 +320,15 @@ void match_circulation_geometry(const DiscreteCirculationRequest& request,
         reject(core::FailureCode::StaleGeneration);
 }
 
-void validate_circulation(const DiscreteCirculationRequest& request, std::size_t order,
-                          p::Work& work, bool transposed = false) {
+void validate_circulation_input(const DiscreteCirculationRequest& request, std::size_t order,
+                                std::optional<std::size_t> solve_order, p::Work& work,
+                                bool transposed = false) {
     if (request.scales.context.cache.representation != core::Precision::Binary64)
         reject(core::FailureCode::PrecisionUnsupported);
     if (request.solver_limits.maximum_order < 0 || request.solver_limits.maximum_rhs_columns < 0)
         reject(core::FailureCode::InvalidInput);
-    if (std::cmp_greater(order, request.solver_limits.maximum_order) ||
-        request.solver_limits.maximum_rhs_columns < 1)
+    if (request.solver_limits.maximum_rhs_columns < 1 ||
+        (solve_order && std::cmp_greater(*solve_order, request.solver_limits.maximum_order)))
         reject(core::FailureCode::ResourceExceeded);
     if (request.scales.unknown.size() != order || request.scales.residual.size() != order ||
         request.scales.unknown_units.size() != order ||
@@ -341,13 +361,19 @@ void validate_circulation(const DiscreteCirculationRequest& request, std::size_t
     }
 }
 
-class NoDenseConsumerChecks final : public linear::ConsumerEvaluator<double> {
+void validate_circulation(const DiscreteCirculationRequest& request, std::size_t order,
+                          p::Work& work, bool transposed = false) {
+    validate_circulation_input(request, order, order, work, transposed);
+}
+
+template <class Scalar>
+class NoDenseConsumerChecks final : public linear::ConsumerEvaluator<Scalar> {
 public:
     [[nodiscard]] numerics::SupportedPrecision supported_precision() const noexcept override {
         return numerics::SupportedPrecision::Binary64AndTwoWord;
     }
     [[nodiscard]] core::Result<core::ErrorCertificate>
-    assess(const numerics::PrecisionBuffer<double>&, const numerics::PrecisionBuffer<double>&,
+    assess(const numerics::PrecisionBuffer<Scalar>&, const numerics::PrecisionBuffer<Scalar>&,
            const linear::Context&, const linear::ConsumerCheck& request,
            core::CertificateContext context) const override {
         return core::ErrorCertificate::unevaluated(context, request.budget);
@@ -379,7 +405,7 @@ linear::Solution<double> solve_projected(const numerics::DenseReal& matrix, nume
     auto factor =
         require(linear::DensePrepared::prepare(op, request.scales, request.solver_limits, memory));
     work.step();
-    const NoDenseConsumerChecks no_checks;
+    const NoDenseConsumerChecks<double> no_checks;
     const linear::Precision<double> precision{
         linear::RetainedPrecision{request.retained_generation}, {}, no_checks};
     return require(linear::solve_linear(op, right, request.scales, precision, request.algebraic,
@@ -489,17 +515,24 @@ a::ContourInterval add_contour(a::ContourInterval a, a::ContourInterval b) {
             std::nextafter(a.upper + b.upper, infinity)};
 }
 
-double project_contour(a::ContourInterval interval, double budget) {
+std::optional<double> contour_center(a::ContourInterval interval, double budget) {
     if (!std::isfinite(interval.lower) || !std::isfinite(interval.upper))
-        reject(core::FailureCode::PrecisionUnresolved);
+        return std::nullopt;
     const auto center = std::midpoint(interval.lower, interval.upper);
     if (interval.lower == interval.upper)
         return center;
     const auto radius = std::nextafter(std::max(center - interval.lower, interval.upper - center),
                                        std::numeric_limits<double>::infinity());
     if (radius > budget)
-        reject(core::FailureCode::PrecisionUnresolved);
+        return std::nullopt;
     return center;
+}
+
+double project_contour(a::ContourInterval interval, double budget) {
+    const auto center = contour_center(interval, budget);
+    if (!center)
+        reject(core::FailureCode::PrecisionUnresolved);
+    return *center;
 }
 
 Vector native_velocity(const Vector& relative, const a::P1ActionValue& induced, p::Work& work) {
@@ -719,6 +752,8 @@ void accumulate_vector(Vector& destination, const Vector& source, p::Work& work)
         destination[axis] = p::add(destination[axis], source[axis], work);
 }
 
+using HarmonicPair = std::array<p::Interval, 2>;
+
 struct LoadTotals {
     Vector force{}, moment{};
     void add(const Vector& position, const Vector& value, const Vector& origin, p::Work& work) {
@@ -918,6 +953,46 @@ private:
 
 } // namespace
 
+core::Result<CaseWingNormalProjection>
+project_case_wing_normal(const a::OwnedGeometry& geometry, std::span<const a::FacetId, 2> facets,
+                         const std::array<io::SiEnclosure, 3>& chord,
+                         const std::array<io::SiEnclosure, 3>& span, bool reversed,
+                         core::Precision representation,
+                         const std::array<CaseFlowComponentBudget, 3>& budgets,
+                         CaseFlowProjectionLimits limits, std::stop_token stop) noexcept {
+    constexpr auto operation = core::Operation::PrepareModel;
+    return core::guard_entry(operation, core::FailureCode::PrecisionUnresolved, {},
+                             [&]() -> core::Result<CaseWingNormalProjection> {
+                                 try {
+                                     p::Work work{0, limits.steps, stop};
+                                     work.step();
+                                     if (!a::p1_environment_supported())
+                                         reject(core::FailureCode::PrecisionUnsupported);
+                                     std::array<Vector, 2> tangents;
+                                     for (std::size_t axis = 0; axis < chord.size(); ++axis) {
+                                         tangents[0][axis] = import(chord[axis], work);
+                                         tangents[1][axis] = import(span[axis], work);
+                                         if (reversed)
+                                             tangents[1][axis] = p::negate(tangents[1][axis], work);
+                                     }
+                                     const auto normal =
+                                         qualify_normal(geometry, facets, tangents, work);
+                                     a::LocalRootScratch scratch;
+                                     CaseWingNormalProjection result;
+                                     for (std::size_t axis = 0; axis < normal.size(); ++axis)
+                                         result.unit[axis] = case_components::project(
+                                             normal[axis], budgets[axis], representation,
+                                             limits.input_integer_bits, scratch, work);
+                                     result.used_steps = work.used;
+                                     return result;
+                                 } catch (const p::ArithmeticFailure& failure) {
+                                     return std::unexpected(core::Failure{failure.code, operation});
+                                 } catch (const core::Failure& failure) {
+                                     return std::unexpected(failure);
+                                 }
+                             });
+}
+
 struct LoadValues {
     core::PlannedBuffer<std::optional<DiscreteCirculatoryLoad>> edges;
     core::PlannedBuffer<std::optional<DiscreteNoncirculatoryLoad>> facets;
@@ -965,6 +1040,7 @@ struct KnownLoadRun {
 
 struct KnownCirculationRun {
     std::optional<PrimalCirculationData> primal;
+    std::optional<io::SchemaIdentity> case_identity;
     std::optional<DiscreteCirculationLinearization> linearization;
     core::PlannedBuffer<KnownRowData> known;
     core::PlannedBuffer<std::optional<CirculationForcingRow>> forcing;
@@ -1707,6 +1783,173 @@ struct NonpenetrationBuilder {
                 limits.induction.kernel.external_memory};
     }
 
+    static DiscreteHarmonicWakeUpdate
+    harmonic_wake(const DiscreteNonpenetrationInput& input, const StraightWakeHarmonicInput& phase,
+                  const DiscreteNonpenetrationLimits& limits, const Assembly& assembly,
+                  core::ResourcePlan& memory, p::Work& work, std::size_t requested_workers = 1) {
+        if (input.wake.empty() ||
+            !std::holds_alternative<SteadyWakeClosure>(input.wake.front().trailing))
+            reject(core::FailureCode::InvalidInput);
+        const auto& stop = work.stop;
+        const auto& geometry = require(input.contact.geometry()).get();
+        const auto* binding = std::get_if<CaseHarmonicWake>(&phase.convection_velocity);
+        const auto case_wake = binding ? binding->geometry().straight_wake() : std::nullopt;
+        const auto case_bands =
+            binding ? binding->geometry().wake_bands() : std::span<const CaseWingWakeBand>{};
+        if (binding &&
+            (!case_wake || &require(binding->geometry().global()).get() != &input.contact ||
+             case_bands.size() != input.wake.size()))
+            reject(core::FailureCode::StaleGeneration);
+        const auto velocity = harmonic_velocity(phase, work);
+        const auto component = std::ranges::find_if(velocity, [](const p::Interval& value) {
+            return p::compare(value.lower, {}) > 0 || p::compare(value.upper, {}) < 0;
+        });
+        if (component == velocity.end())
+            reject(core::FailureCode::InvalidInput);
+        const auto axis = static_cast<std::size_t>(component - velocity.begin());
+        const auto point = [&](a::PointId id) {
+            return import(require(geometry.point_words(id, a::Configuration::Current)), work);
+        };
+        const auto equal = [](const p::Interval& left, const p::Interval& right) {
+            if (p::compare(left.upper, right.lower) < 0 || p::compare(right.upper, left.lower) < 0)
+                reject(core::FailureCode::GeometryInvalid);
+            if (p::compare(left.lower, right.upper) != 0 ||
+                p::compare(left.upper, right.lower) != 0)
+                reject(core::FailureCode::PrecisionUnresolved);
+        };
+        struct Band {
+            HarmonicWakeColumn column;
+            a::ContourVector first{}, second{};
+            std::int8_t sign{};
+        };
+        auto bands = allocate<Band>(memory, input.wake.size());
+        Vector common_translation{};
+        for (std::size_t b = 0; b < bands.size(); ++b) {
+            const auto panel =
+                require(input.contact.uvlm_quad(input.wake[b].facet, remaining(work), stop));
+            account(work, panel.used_steps);
+            if (!panel.attachment)
+                reject(core::FailureCode::GeometryInvalid);
+            const auto& attached = *panel.attachment;
+            const auto first = point(panel.corners[0]), second = point(panel.corners[1]);
+            if (case_wake) {
+                const auto& bound = case_bands[b];
+                if (bound.facet != input.wake[b].facet || bound.trailing_edge != attached.edge ||
+                    bound.bound_face != attached.bound_face ||
+                    panel.corners != std::array{bound.front[0], bound.front[1], bound.terminal[1],
+                                                bound.terminal[0]})
+                    reject(core::FailureCode::StaleGeneration);
+            } else {
+                const auto left = difference(point(panel.corners[3]), first, work);
+                const auto right = difference(point(panel.corners[2]), second, work);
+                if (b == 0)
+                    common_translation = left;
+                for (std::size_t j = 0; j < left.size(); ++j) {
+                    equal(left[j], common_translation[j]);
+                    equal(right[j], common_translation[j]);
+                }
+            }
+            bands.values()[b] = {{attached.edge, attached.bound_face},
+                                 contour_bounds(first),
+                                 contour_bounds(second),
+                                 attached.coefficient};
+        }
+        const auto end_age = [&] {
+            if (case_wake)
+                return import(case_wake->duration_seconds, work);
+            for (std::size_t j = 0; j < common_translation.size(); ++j) {
+                if (j != axis)
+                    equal(p::multiply(common_translation[j], *component, work),
+                          p::multiply(common_translation[axis], velocity[j], work));
+            }
+            return p::divide(common_translation[axis], *component, work);
+        }();
+        require_positive(end_age);
+        auto quadrature = require(a::prepare_straight_wake_age_quadrature(
+            geometry.context(), phase.age_panel_starts_seconds, contour_bounds(end_age),
+            phase.angular_frequency, phase.maximum_samples, remaining(work), memory, stop));
+        account(work, quadrature.interval_steps);
+        std::ranges::sort(bands.values(), [&](const Band& l, const Band& r) {
+            work.step();
+            return l.column.edge < r.column.edge;
+        });
+        auto columns = allocate<HarmonicWakeColumn>(memory, bands.size());
+        for (std::size_t i = 0; i < bands.size(); ++i) {
+            work.step();
+            columns.values()[i] = bands.values()[i].column;
+        }
+        const auto count = assembly.bound.size();
+        auto rows = allocate<HarmonicWakeRow>(memory, count);
+        auto coefficients =
+            allocate<a::StraightWakeColumnUpdate>(memory, multiply_budget(count, bands.size()));
+        const auto core = contour_bounds(import(require(geometry.core_radius()), work));
+        const auto speed = contour_bounds(velocity);
+        struct Workspace {
+            std::unique_ptr<a::GlobalWorkspace> contact;
+            std::unique_ptr<a::GeometryWorkspace> coordinates;
+        };
+        const auto workers = std::min(requested_workers, count);
+        std::array<Workspace, max_contour_workers> workspaces;
+        for (auto& workspace : std::span{workspaces}.first(workers)) {
+            workspace.contact = require(
+                a::GlobalWorkspace::create(memory, limits.induction.kernel.external_memory));
+            workspace.coordinates = require(a::GeometryWorkspace::create(memory));
+        }
+        if (workers == 0)
+            reject(core::FailureCode::InvalidInput);
+        auto index =
+            require(a::ContourContactIndex::prepare(input.contact, contour_limits(limits, work),
+                                                    *workspaces.front().contact, memory, stop));
+        account(work, index.preparation_steps());
+        contour_ranges(
+            count, workers, work,
+            [&](std::size_t worker, std::size_t first, std::size_t last, p::Work& local) {
+                const auto& workspace = workspaces[worker];
+                for (std::size_t i = first; i < last; ++i) {
+                    const auto& row = assembly.bound.values()[i];
+                    rows.values()[i].face = row.panel.face;
+                    const auto& supplied = input.collocations[row.caller];
+                    account(local,
+                            require(index.qualify(supplied.query, {}, limits.induction.geometry,
+                                                  contour_limits(limits, local),
+                                                  *workspace.coordinates, *workspace.contact, stop))
+                                .steps);
+                    const auto normal =
+                        contour_bounds(qualify_normal(geometry, row.panel, supplied, local));
+                    auto query_limits = limits.induction.geometry;
+                    query_limits.max_steps = std::min(query_limits.max_steps, remaining(local));
+                    const auto query = require(a::exact_query_coordinates(
+                        geometry, supplied.query, query_limits, *workspace.coordinates, stop));
+                    account(local, query.used_steps);
+                    a::ContourVector location{};
+                    for (std::size_t j = 0; j < location.size(); ++j)
+                        location[j] = contour_bounds(p::exact(
+                            query.numerator[j],
+                            -static_cast<int>(a::ExactQueryCoordinates::denominator_shift)));
+                    for (std::size_t b = 0; b < bands.size(); ++b) {
+                        const auto& band = bands.values()[b];
+                        const auto samples = quadrature.samples.values();
+                        account(local, samples.size());
+                        auto coefficient = require(a::project_straight_wake_column_update(
+                            geometry.context(), band.first, band.second, speed, core, location,
+                            normal, samples, samples.size(), stop));
+                        // The native kernel has the negative orientation of the
+                        // explicitly directed wake contour. Apply that sign together
+                        // with the physical trailing-edge transfer to bound Gamma.
+                        if (band.sign > 0) {
+                            coefficient.real = {-coefficient.real.upper, -coefficient.real.lower};
+                            coefficient.imaginary = {-coefficient.imaginary.upper,
+                                                     -coefficient.imaginary.lower};
+                        }
+                        coefficients.values()[b * count + i] = coefficient;
+                    }
+                }
+            });
+        work.step();
+        return {geometry.context(), std::move(rows), std::move(columns), std::move(coefficients),
+                work.used};
+    }
+
     static ContourSession contour_session(const a::ClosedContour& contour,
                                           const DiscreteNonpenetrationLimits& limits,
                                           core::ResourcePlan& memory) {
@@ -1726,29 +1969,32 @@ struct NonpenetrationBuilder {
         return result;
     }
 
-    static Vector apply_contour(const a::ClosedContour& contour, ContourSession& session,
-                                const a::ResolvedQuery& query, std::optional<a::EdgeId> self,
-                                std::span<const a::ContourInterval> strengths,
-                                const DiscreteNonpenetrationLimits& limits, p::Work& work) {
+    static Vector
+    apply_contour(const a::ClosedContour& contour, ContourSession& session,
+                  const a::ResolvedQuery& query, std::optional<a::EdgeId> self,
+                  std::span<const a::ContourInterval> strengths,
+                  const DiscreteNonpenetrationLimits& limits, p::Work& work,
+                  a::ContourCrossProduct cross = a::ContourCrossProduct::EndpointRelative) {
         auto action_limits = contour_limits(limits, work);
         action_limits.max_steps = std::min(action_limits.max_steps, limits.action_steps);
-        const auto value =
-            require(contour.apply(query, self, strengths, limits.induction.geometry, action_limits,
-                                  *session.geometry, *session.contact, session.values, work.stop));
+        const auto value = require(contour.apply(query, self, strengths, limits.induction.geometry,
+                                                 action_limits, *session.geometry, *session.contact,
+                                                 session.values, work.stop, cross));
         account(work, value.second);
         return import_contour(value.first);
     }
 
-    static void project_contour_row(const a::ClosedContour& contour, ContourSession& session,
-                                    const a::ResolvedQuery& query, const Vector& normal,
-                                    const NativeCirculationRows& owner,
-                                    std::span<a::ContourInterval> native,
-                                    std::span<a::ContourInterval> result,
-                                    const DiscreteNonpenetrationLimits& limits, p::Work& work) {
+    static void
+    project_contour_row(const a::ClosedContour& contour, ContourSession& session,
+                        const a::ResolvedQuery& query, const Vector& normal,
+                        const NativeCirculationRows& owner, std::span<a::ContourInterval> native,
+                        std::span<a::ContourInterval> result,
+                        const DiscreteNonpenetrationLimits& limits, p::Work& work,
+                        a::ContourCrossProduct cross = a::ContourCrossProduct::EndpointRelative) {
         account(work, require(contour.project(query, contour_bounds(normal), native,
                                               limits.induction.geometry,
                                               contour_limits(limits, work), *session.geometry,
-                                              *session.contact, session.values, work.stop)));
+                                              *session.contact, session.values, work.stop, cross)));
         account(work, result.size());
         std::ranges::fill(result, a::ContourInterval{});
         for (std::size_t i = 0; i < native.size(); ++i) {
@@ -1761,6 +2007,665 @@ struct NonpenetrationBuilder {
             column =
                 add_contour(column, transfer->reverse ? a::ContourInterval{-v.upper, -v.lower} : v);
         }
+    }
+
+    static const a::ClosedContour& prepare_contour(const DiscreteNonpenetrationInput& input,
+                                                   NativeCirculationRows& owner,
+                                                   const DiscreteNonpenetrationLimits& limits,
+                                                   core::ResourcePlan& memory, p::Work& work) {
+        auto workspace =
+            require(a::GlobalWorkspace::create(memory, limits.induction.kernel.external_memory));
+        owner.contour.emplace(require(
+            a::ClosedContour::prepare(input.contact, owner.maps.values(), owner.ids.values(),
+                                      {remaining(work), limits.induction.kernel.external_memory},
+                                      *workspace, memory, work.stop)));
+        account(work, owner.contour->preparation_steps());
+        return *owner.contour;
+    }
+
+    static HarmonicLoadBreakdown
+    harmonic_loads(const DiscreteNonpenetrationInput& input, const a::OwnedGeometry& geometry,
+                   std::span<const PanelRow> bound, std::span<const HarmonicPair> amplitudes,
+                   const StraightWakeHarmonicInput& phase, const HarmonicLoadInput& loads,
+                   core::Precision representation, core::ResourcePlan& memory, p::Work& work,
+                   std::span<const HarmonicLoadSource> sources) {
+        const auto density = import(loads.density, work);
+        if (p::compare(density.lower, {}) <= 0)
+            reject(core::FailureCode::InvalidInput);
+        const auto origin = import(loads.moment_origin, work);
+        const auto flow = harmonic_velocity(phase, work);
+        const auto half = p::divide(p::integer(1), p::integer(2), work);
+        const auto third = p::divide(p::integer(1), p::integer(3), work);
+        const auto rate = p::multiply(density, checked_word(phase.angular_frequency), work);
+        std::array<LoadTotals, 2> totals{};
+        a::LocalRootScratch rounding;
+        auto group_ids = allocate<std::uint64_t>(memory, sources.size());
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            work.step();
+            group_ids.values()[i] = sources[i].group;
+        }
+        const auto less = [&](auto x, auto y) {
+            work.step();
+            return x < y;
+        };
+        std::ranges::sort(group_ids.values(), less);
+        const auto duplicate = std::ranges::unique(group_ids.values(), [&](auto x, auto y) {
+            work.step();
+            return x == y;
+        });
+        const auto groups = group_ids.values().first(
+            static_cast<std::size_t>(duplicate.begin() - group_ids.values().begin()));
+        auto grouped = allocate<std::array<LoadTotals, 2>>(memory, groups.size());
+        auto original = allocate<std::optional<HarmonicOriginalLoad>>(
+            memory, multiply_budget(14, sources.size()));
+        std::size_t emitted = 0;
+        const auto emit = [&](std::size_t panel, a::FacetId facet, a::PointId point,
+                              std::optional<a::EdgeId> edge, int sign,
+                              const std::array<Vector, 2>& force, const p::Interval& weight) {
+            work.step();
+            const auto& source = sources[panel];
+            original.values()[emitted++].emplace(HarmonicOriginalLoad{
+                source.original_surface, source.face, facet, point, require(geometry.owner(point)),
+                edge, static_cast<std::int8_t>(sign),
+                enclose_vector(scale_vector(force[0], weight, work), representation, rounding,
+                               work),
+                enclose_vector(scale_vector(force[1], weight, work), representation, rounding,
+                               work)});
+        };
+        const auto add_group = [&](std::size_t panel, const Vector& at,
+                                   const std::array<Vector, 2>& force) {
+            const auto it = std::ranges::lower_bound(groups, sources[panel].group, less);
+            auto& group = grouped.values()[static_cast<std::size_t>(it - groups.begin())];
+            for (std::size_t i = 0; i < force.size(); ++i)
+                group[i].add(at, force[i], origin, work);
+        };
+        const auto originals = [](const a::UvlmQuad& quad, std::size_t child) {
+            const auto& q = quad.corners;
+            return child == 0 ? std::array{q[0], q[2], q[1]} : std::array{q[0], q[3], q[2]};
+        };
+        auto occurrences = allocate<LoadEdgeOccurrence>(memory, multiply_budget(6, bound.size()));
+        prepare_load_edges(bound, geometry, input.contact, occurrences.values(), {}, work);
+        sort_load_edges(occurrences.values(), work);
+        for (std::size_t i = 0; i < occurrences.size();) {
+            const auto& edge = occurrences.values()[i];
+            HarmonicPair strength{};
+            bool exterior = false;
+            const auto begin = i;
+            while (i < occurrences.size() && occurrences.values()[i].edge == edge.edge) {
+                const auto [panel, orientation] = take_edge_panel(occurrences.values(), i, work);
+                if (orientation == 0)
+                    continue;
+                exterior = true;
+                for (std::size_t part = 0; part < strength.size(); ++part) {
+                    const auto& gamma = amplitudes[panel][part];
+                    strength[part] = orientation == 1 ? p::add(strength[part], gamma, work)
+                                                      : p::subtract(strength[part], gamma, work);
+                }
+            }
+            if (!exterior || edge.trailing)
+                continue;
+            const auto first = point_position(geometry, edge.endpoints[0], work);
+            const auto second = point_position(geometry, edge.endpoints[1], work);
+            const auto midpoint = scale_vector(add_vectors(first, second, work), half, work);
+            const auto direction = cross(flow, difference(second, first, work), work);
+            for (std::size_t part = 0; part < strength.size(); ++part) {
+                const auto force =
+                    scale_vector(direction, p::multiply(density, strength[part], work), work);
+                totals[part].add(midpoint, force, origin, work);
+            }
+            if (!sources.empty()) {
+                auto cursor = begin;
+                while (cursor < i) {
+                    const auto occurrence = occurrences.values()[cursor];
+                    const auto [panel, orientation] =
+                        take_edge_panel(occurrences.values(), cursor, work);
+                    if (orientation == 0)
+                        continue;
+                    const auto gamma = [&](std::size_t part) {
+                        const auto& value = amplitudes[panel][part];
+                        return orientation == 1 ? value : p::negate(value, work);
+                    };
+                    const std::array force{
+                        scale_vector(direction, p::multiply(density, gamma(0), work), work),
+                        scale_vector(direction, p::multiply(density, gamma(1), work), work)};
+                    add_group(panel, midpoint, force);
+                    const auto facet = bound[panel].panel.facets[occurrence.child];
+                    const auto points = originals(bound[panel].panel, occurrence.child);
+                    emit(panel, facet, points[occurrence.side], edge.edge, orientation, force,
+                         half);
+                    emit(panel, facet, points[(occurrence.side + 1U) % 3U], edge.edge, orientation,
+                         force, half);
+                }
+            }
+        }
+        for (std::size_t panel = 0; panel < bound.size(); ++panel) {
+            const auto& gamma = amplitudes[panel];
+            const HarmonicPair area_factors{
+                p::multiply(half, p::negate(p::multiply(rate, gamma[1], work), work), work),
+                p::multiply(half, p::multiply(rate, gamma[0], work), work)};
+            const auto& quad = bound[panel].panel;
+            for (std::size_t child = 0; child < quad.facets.size(); ++child) {
+                const auto facet = quad.facets[child];
+                const auto ids = originals(quad, child);
+                const auto x = point_position(geometry, ids[0], work);
+                const auto y = point_position(geometry, ids[1], work);
+                const auto z = point_position(geometry, ids[2], work);
+                const auto doubled_area =
+                    cross(difference(y, x, work), difference(z, x, work), work);
+                const auto center =
+                    scale_vector(add_vectors(add_vectors(x, y, work), z, work), third, work);
+                const std::array force{scale_vector(doubled_area, area_factors[0], work),
+                                       scale_vector(doubled_area, area_factors[1], work)};
+                for (std::size_t part = 0; part < force.size(); ++part)
+                    totals[part].add(center, force[part], origin, work);
+                if (!sources.empty()) {
+                    add_group(panel, center, force);
+                    for (const auto point : ids)
+                        emit(panel, facet, point, {}, 0, force, third);
+                }
+            }
+        }
+        const auto enclose = [&](const std::array<LoadTotals, 2>& load) {
+            return HarmonicLoadTotals{
+                enclose_vector(load[0].force, representation, rounding, work),
+                enclose_vector(load[1].force, representation, rounding, work),
+                enclose_vector(load[0].moment, representation, rounding, work),
+                enclose_vector(load[1].moment, representation, rounding, work)};
+        };
+        auto output = allocate<std::optional<HarmonicLoadGroup>>(memory, groups.size());
+        for (std::size_t i = 0; i < groups.size(); ++i)
+            output.values()[i].emplace(HarmonicLoadGroup{groups[i], enclose(grouped.values()[i])});
+        return {enclose(totals), std::move(output), std::move(original), emitted};
+    }
+
+    struct ReflectionLayout {
+        struct Pair {
+            std::size_t first{}, second{};
+        };
+        core::PlannedBuffer<Pair> rows;
+        core::PlannedBuffer<std::size_t> reduced;
+    };
+
+    static ReflectionLayout qualify_reflection(
+        const DiscreteNonpenetrationInput& input, const StraightWakeHarmonicInput& phase,
+        std::span<const HarmonicCirculationRhs> rhs, const DiscreteCirculationRequest& request,
+        const DiscreteNonpenetrationLimits& limits, std::span<const PanelRow> bound,
+        const a::OwnedGeometry& geometry, core::ResourcePlan& memory, p::Work& work) {
+        using Code = core::FailureCode;
+        const auto pairs = phase.reflection_pairs;
+        if (bound.size() % 2 != 0 || pairs.size() != bound.size() / 2 ||
+            !input.history.columns.empty())
+            reject(Code::InvalidInput);
+        const auto exactly_equal = [](const p::Interval& x, const p::Interval& y) {
+            return p::compare(x.lower, y.upper) == 0 && p::compare(x.upper, y.lower) == 0;
+        };
+        if (!exactly_equal(harmonic_velocity_component(phase, 1, work), {}))
+            reject(Code::InvalidInput);
+        const auto reflected = [&](Vector x) {
+            x[1] = p::negate(x[1], work);
+            return x;
+        };
+        const auto require_equal = [&](const Vector& x, const Vector& y) {
+            if (!std::ranges::equal(x, y, exactly_equal))
+                reject(Code::InvalidInput);
+        };
+        const auto point = [&](a::PointId id) {
+            return import(require(geometry.point_words(id, a::Configuration::Current)), work);
+        };
+        const auto match_panel = [&](const a::UvlmQuad& x, const a::UvlmQuad& y) {
+            // Reverse the winding while preserving the upstream and downstream
+            // D2 edges. Wake attachment and phase use those same oriented edges.
+            constexpr std::array<std::size_t, 4> across{1, 0, 3, 2};
+            for (std::size_t k = 0; k < across.size(); ++k)
+                require_equal(reflected(point(x.corners[k])), point(y.corners[across[k]]));
+        };
+        const auto ordinal = [&](a::PhysicalFaceId face) {
+            const auto& row =
+                find(bound, face, [](const PanelRow& item) { return item.panel.face; }, work);
+            return static_cast<std::size_t>(&row - bound.data());
+        };
+        auto reduced = allocate<std::size_t>(memory, bound.size());
+        std::ranges::fill(reduced.values(), bound.size());
+        auto rows = allocate<ReflectionLayout::Pair>(memory, pairs.size());
+        auto coordinates = require(a::GeometryWorkspace::create(memory));
+        const auto query = [&](const DiscreteCollocation& row) {
+            auto caps = limits.induction.geometry;
+            caps.max_steps = std::min(caps.max_steps, remaining(work));
+            const auto value = require(
+                a::exact_query_coordinates(geometry, row.query, caps, *coordinates, work.stop));
+            account(work, value.used_steps);
+            return value.numerator;
+        };
+        const auto raw_normal = [&](const DiscreteCollocation& row) {
+            const auto [tx, ty] = import_collocation_tangents(row, work);
+            return cross(tx, ty, work);
+        };
+        for (std::size_t i = 0; i < pairs.size(); ++i) {
+            const auto x = ordinal(pairs[i][0]), y = ordinal(pairs[i][1]);
+            if (x == y || reduced.values()[x] != bound.size() ||
+                reduced.values()[y] != bound.size())
+                reject(Code::InvalidInput);
+            rows.values()[i] = {x, y};
+            reduced.values()[x] = i;
+            reduced.values()[y] = i;
+            if (!exactly_equal(import(rhs[x].real, work), import(rhs[y].real, work)) ||
+                !exactly_equal(import(rhs[x].imaginary, work), import(rhs[y].imaginary, work)) ||
+                request.scales.unknown[x] != request.scales.unknown[y] ||
+                request.scales.residual[x] != request.scales.residual[y] ||
+                request.scales.unknown_units[x] != request.scales.unknown_units[y] ||
+                request.scales.residual_units[x] != request.scales.residual_units[y])
+                reject(Code::InvalidInput);
+            match_panel(bound[x].panel, bound[y].panel);
+            const auto& left = input.collocations[bound[x].caller];
+            const auto& right = input.collocations[bound[y].caller];
+            const auto qx = query(left), qy = query(right);
+            if (qx[0] != qy[0] || qx[1] != -qy[1] || qx[2] != qy[2])
+                reject(Code::InvalidInput);
+            const auto nx = reflected(raw_normal(left)), ny = raw_normal(right);
+            require_equal(cross(nx, ny, work), {});
+            require_positive(dot(nx, ny, work));
+        }
+        auto wakes = allocate<std::optional<a::UvlmQuad>>(memory, bound.size());
+        for (const auto& wake : input.wake) {
+            const auto panel =
+                require(input.contact.uvlm_quad(wake.facet, remaining(work), work.stop));
+            account(work, panel.used_steps);
+            if (!panel.attachment || !std::holds_alternative<AttachedWakeFront>(wake.leading) ||
+                !std::holds_alternative<SteadyWakeClosure>(wake.trailing))
+                reject(Code::InvalidInput);
+            auto& slot = wakes.values()[ordinal(panel.attachment->bound_face)];
+            if (slot)
+                reject(Code::InvalidInput);
+            slot = panel;
+        }
+        for (const auto& paired : rows.values()) {
+            work.step();
+            const auto& x = wakes.values()[paired.first];
+            const auto& y = wakes.values()[paired.second];
+            if (x.has_value() != y.has_value())
+                reject(Code::InvalidInput);
+            if (x)
+                match_panel(*x, *y);
+        }
+        return {std::move(rows), std::move(reduced)};
+    }
+
+    static DiscreteHarmonicCirculation
+    solve_harmonic(const DiscreteNonpenetrationInput& input, const StraightWakeHarmonicInput& phase,
+                   std::span<const std::span<const HarmonicCirculationRhs>> drives,
+                   const DiscreteNonpenetrationLimits& limits,
+                   const DiscreteCirculationRequest& request, core::ResourcePlan& memory,
+                   const std::stop_token& stop, const HarmonicLoadInput* loads = nullptr,
+                   std::span<const HarmonicLoadSource> sources = {}) {
+        using Complex = std::complex<double>;
+        using Code = core::FailureCode;
+        using Pair = HarmonicPair;
+        p::Work work{0, limits.steps, stop};
+        work.step();
+        const auto& geometry = require(input.contact.geometry()).get();
+        match_circulation_geometry(request, geometry.context());
+        const auto order = input.collocations.size();
+        if (order == 0 || drives.empty() || !request.certified_closed_contour ||
+            request.contour_workers == 0 || request.contour_workers > max_contour_workers ||
+            request.solver_limits.maximum_update_rank < 0 || input.wake.empty())
+            reject(Code::InvalidInput);
+        const bool condensed = !phase.reflection_pairs.empty();
+        validate_circulation_input(request, order, condensed ? std::nullopt : std::optional{order},
+                                   work);
+        const auto drive_count = drives.size();
+        const auto batch = !sources.empty();
+        if (batch && (sources.size() != order || condensed || loads == nullptr))
+            reject(Code::InvalidInput);
+        if (std::cmp_greater(drive_count, request.solver_limits.maximum_rhs_columns))
+            reject(Code::ResourceExceeded);
+        const auto output_count = multiply_budget(drive_count, order);
+        for (const auto drive : drives)
+            if (drive.size() != order)
+                reject(Code::InvalidInput);
+        if (!condensed &&
+            std::cmp_greater(input.wake.size(), request.solver_limits.maximum_update_rank))
+            reject(Code::ResourceExceeded);
+        const auto assembly = assemble(input, limits, memory, work, true);
+        const auto bound = std::span<const PanelRow>{assembly.bound.values()};
+        for (std::size_t i = 0; i < order; ++i) {
+            work.step();
+            for (const auto drive : drives)
+                if (drive[i].face != bound[i].panel.face)
+                    reject(Code::InvalidInput);
+            if (batch && sources[i].face != bound[i].panel.face)
+                reject(Code::StaleGeneration);
+        }
+        std::optional<ReflectionLayout> reflection;
+        if (condensed) {
+            if (drive_count != 1)
+                reject(Code::InvalidInput);
+            reflection.emplace(qualify_reflection(input, phase, drives.front(), request, limits,
+                                                  bound, geometry, memory, work));
+        }
+        const auto solve_order = reflection ? reflection->rows.size() : order;
+        if (reflection && std::cmp_greater(solve_order, request.solver_limits.maximum_order))
+            reject(Code::ResourceExceeded);
+        const auto representative = [&](std::size_t i) {
+            return reflection ? reflection->rows.values()[i].first : i;
+        };
+        const auto update =
+            harmonic_wake(input, phase, limits, assembly, memory, work, request.contour_workers);
+        const auto rank = update.columns.size();
+        auto selected = allocate<std::size_t>(memory, rank);
+        for (std::size_t column = 0; column < rank; ++column) {
+            const auto& row = find(
+                bound, update.columns.values()[column].bound_face,
+                [](const PanelRow& item) { return item.panel.face; }, work);
+            selected.values()[column] = static_cast<std::size_t>(&row - bound.data());
+        }
+        struct WakePair {
+            std::optional<std::size_t> first, second;
+        };
+        auto wake_pairs = allocate<WakePair>(memory, reflection ? solve_order : 0);
+        auto solve_rank = rank;
+        if (reflection) {
+            solve_rank = 0;
+            for (std::size_t column = 0; column < rank; ++column) {
+                work.step();
+                const auto source = selected.values()[column];
+                const auto reduced = reflection->reduced.values()[source];
+                auto& pair = wake_pairs.values()[reduced];
+                auto& side = source == representative(reduced) ? pair.first : pair.second;
+                if (side)
+                    reject(Code::InvalidInput);
+                side = column;
+                if (source == representative(reduced))
+                    ++solve_rank;
+            }
+            if (std::cmp_greater(solve_rank, request.solver_limits.maximum_update_rank))
+                reject(Code::ResourceExceeded);
+        }
+        const auto n = static_cast<core::Index>(solve_order);
+        const auto k = static_cast<core::Index>(solve_rank);
+        const auto nrhs = static_cast<core::Index>(drive_count);
+        // The dense matrix factories check addressed products and allocation limits.
+        auto base =
+            require(numerics::DenseReal::zeroed({n, n, n}, memory, core::Operation::SolveLinear));
+        auto left = require(
+            numerics::DenseComplex::zeroed({n, k, n}, memory, core::Operation::SolveLinear));
+        auto right = require(
+            numerics::DenseComplex::zeroed({n, k, n}, memory, core::Operation::SolveLinear));
+        auto rhs = require(
+            numerics::DenseComplex::zeroed({n, nrhs, n}, memory, core::Operation::SolveLinear));
+        const auto write_column = [&](std::size_t column, std::size_t source, std::size_t first,
+                                      std::optional<std::size_t> second) {
+            right.values()[column * solve_order + source] = {1., 0.};
+            for (std::size_t i = 0; i < solve_order; ++i) {
+                work.step();
+                const auto native_row = representative(i);
+                auto value = update.coefficients.values()[first * order + native_row];
+                if (second) {
+                    const auto& paired = update.coefficients.values()[*second * order + native_row];
+                    value.real = add_contour(value.real, paired.real);
+                    value.imaginary = add_contour(value.imaginary, paired.imaginary);
+                }
+                left.values()[column * solve_order + i] = {
+                    project_contour(value.real, request.matrix_absolute),
+                    project_contour(value.imaginary, request.matrix_absolute)};
+            }
+        };
+        if (reflection) {
+            std::size_t column = 0;
+            for (std::size_t row = 0; row < solve_order; ++row) {
+                work.step();
+                const auto& pair = wake_pairs.values()[row];
+                if (pair.first.has_value() != pair.second.has_value())
+                    reject(Code::InvalidInput);
+                if (pair.first)
+                    write_column(column++, row, *pair.first, pair.second);
+            }
+        } else {
+            for (std::size_t column = 0; column < rank; ++column)
+                write_column(column, selected.values()[column], column, std::nullopt);
+        }
+        auto operator_rows = retain_operator(input, assembly, limits, memory, work);
+        auto& owner = operator_rows.values().front();
+        const auto& contour = prepare_contour(input, owner, limits, memory, work);
+        const auto workers = std::min(request.contour_workers, order);
+        std::array<std::optional<ContourSession>, max_contour_workers> sessions;
+        for (auto& slot : std::span{sessions}.first(workers))
+            slot.emplace(contour_session(contour, limits, memory));
+        auto native =
+            allocate<a::ContourInterval>(memory, multiply_budget(workers, owner.ids.size()));
+        auto projected = allocate<a::ContourInterval>(memory, multiply_budget(workers, order));
+        auto original_rhs = allocate<Pair>(memory, output_count);
+        auto matrix = allocate<a::StraightWakeColumnUpdate>(
+            memory, batch ? multiply_budget(order, order) : 0);
+        auto cross_products = allocate<a::ContourCrossProduct>(memory, solve_order);
+        contour_ranges(
+            order, workers, work,
+            [&](std::size_t worker, std::size_t first, std::size_t last, p::Work& local) {
+                const auto scratch =
+                    native.values().subspan(worker * owner.ids.size(), owner.ids.size());
+                const auto coefficients = projected.values().subspan(worker * order, order);
+                a::LocalRootScratch rounding;
+                for (std::size_t row = first; row < last; ++row) {
+                    const auto& item = bound[row];
+                    const auto& supplied = input.collocations[item.caller];
+                    auto& normal = owner.rows.values()[row].normal;
+                    normal = qualify_normal(geometry, item.panel, supplied, local);
+                    for (std::size_t drive = 0; drive < drive_count; ++drive) {
+                        const auto& source = drives[drive][row];
+                        original_rhs.values()[drive * order + row] = {
+                            import(source.real, local), import(source.imaginary, local)};
+                    }
+                    const auto reduced = reflection ? reflection->reduced.values()[row] : row;
+                    if (row != representative(reduced))
+                        continue;
+                    for (std::size_t drive = 0; drive < drive_count; ++drive) {
+                        const auto& value = original_rhs.values()[drive * order + row];
+                        rhs.values()[drive * solve_order + reduced] = {
+                            project_binary64(value[0], request.rhs_absolute, rounding, local),
+                            project_binary64(value[1], request.rhs_absolute, rounding, local)};
+                    }
+                    const auto store_row = [&](a::ContourCrossProduct cross) {
+                        project_contour_row(contour, *sessions[worker], supplied.query, normal,
+                                            owner, scratch, coefficients, limits, local, cross);
+                        for (std::size_t column = 0; column < solve_order; ++column) {
+                            local.step();
+                            auto coefficient = coefficients[representative(column)];
+                            if (reflection)
+                                coefficient = add_contour(
+                                    coefficient,
+                                    coefficients[reflection->rows.values()[column].second]);
+                            const auto center =
+                                contour_center(coefficient, request.matrix_absolute);
+                            if (!center)
+                                return false;
+                            base.values()[column * solve_order + reduced] = *center;
+                            if (batch)
+                                matrix.values()[row * order + column] = {coefficient, {0., 0.}};
+                        }
+                        return true;
+                    };
+                    auto& cross = cross_products.values()[reduced];
+                    cross = a::ContourCrossProduct::EndpointRelative;
+                    if (!store_row(cross)) {
+                        cross = a::ContourCrossProduct::MidpointRelative;
+                        if (!store_row(cross))
+                            reject(Code::PrecisionUnresolved);
+                    }
+                }
+            });
+        if (batch)
+            for (std::size_t column = 0; column < rank; ++column)
+                for (std::size_t row = 0; row < order; ++row) {
+                    work.step();
+                    auto& entry = matrix.values()[row * order + selected.values()[column]];
+                    const auto& correction = update.coefficients.values()[column * order + row];
+                    entry.real = add_contour(entry.real, correction.real);
+                    entry.imaginary = add_contour(entry.imaginary, correction.imaginary);
+                }
+        auto scales = request.scales;
+        auto unknown = allocate<double>(memory, reflection ? solve_order : 0);
+        auto residual_scale = allocate<double>(memory, unknown.size());
+        auto unknown_units = allocate<linear::UnitDimensions>(memory, unknown.size());
+        auto residual_units = allocate<linear::UnitDimensions>(memory, unknown.size());
+        if (reflection) {
+            for (std::size_t i = 0; i < solve_order; ++i) {
+                work.step();
+                const auto row = representative(i);
+                unknown.values()[i] = scales.unknown[row];
+                residual_scale.values()[i] = scales.residual[row];
+                unknown_units.values()[i] = scales.unknown_units[row];
+                residual_units.values()[i] = scales.residual_units[row];
+            }
+            scales = {unknown.values(), residual_scale.values(), unknown_units.values(),
+                      residual_units.values(), scales.context};
+        }
+        const auto& context = scales.context;
+        const linear::ColumnUpdatedOperator op{base, left, right, context};
+        // Residual replay and loads consume retained TwoWord circulation even
+        // when the first algebraic solution already meets its tolerance.
+        auto rhs_low = require(
+            numerics::DenseComplex::zeroed({n, nrhs, n}, memory, core::Operation::SolveLinear));
+        const auto rhs_buffer = require(numerics::PrecisionBuffer<Complex>::two_word(
+            std::move(rhs), std::move(rhs_low),
+            core::NumericalGeneration{request.rhs_generation.value()}));
+        auto factor =
+            require(linear::UpdatedPrepared::prepare(op, scales, request.solver_limits, memory));
+        work.step();
+        const NoDenseConsumerChecks<Complex> no_checks;
+        const linear::Precision<Complex> precision{
+            linear::RetainedPrecision{request.retained_generation}, {}, no_checks};
+        auto solved = require(linear::solve_linear(
+            op, linear::Rhs<Complex>{rhs_buffer, context, request.rhs_generation}, scales,
+            precision, request.algebraic, request.solver_limits, factor, memory));
+        const auto* words = std::get_if<numerics::TwoWord<Complex>>(&solved.values().storage());
+        if (words == nullptr)
+            reject(Code::PrecisionUnsupported);
+        std::optional<numerics::PrecisionBuffer<Complex>> expanded;
+        if (reflection) {
+            const auto full = static_cast<core::Index>(order);
+            auto hi = require(numerics::DenseComplex::zeroed({full, 1, full}, memory, evaluate));
+            auto lo = require(numerics::DenseComplex::zeroed({full, 1, full}, memory, evaluate));
+            for (std::size_t i = 0; i < order; ++i) {
+                work.step();
+                const auto reduced = reflection->reduced.values()[i];
+                hi.values()[i] = words->hi.values()[reduced];
+                lo.values()[i] = words->lo.values()[reduced];
+            }
+            expanded.emplace(require(numerics::PrecisionBuffer<Complex>::two_word(
+                std::move(hi), std::move(lo), request.retained_generation)));
+        }
+        const auto& physical =
+            expanded ? std::get<numerics::TwoWord<Complex>>(expanded->storage()) : *words;
+        auto residual = allocate<std::optional<HarmonicCirculationResidual>>(memory, output_count);
+        auto breakdown =
+            allocate<std::optional<HarmonicLoadBreakdown>>(memory, batch ? drive_count : 0);
+        std::optional<HarmonicLoadTotals> totals;
+        const auto magnitude = [&](const Pair& value) {
+            const auto real = p::absolute(value[0]), imag = p::absolute(value[1]);
+            return p::square_root(
+                p::add(p::multiply(real, real, work), p::multiply(imag, imag, work), work), work);
+        };
+        const auto as_interval = [&](a::ContourInterval coefficient) {
+            return p::Interval{checked_word(coefficient.lower).lower,
+                               checked_word(coefficient.upper).upper};
+        };
+        const auto accumulate_complex = [&](Pair& value, const a::StraightWakeColumnUpdate& coeff,
+                                            const Pair& x, p::Work& local) {
+            const auto real = as_interval(coeff.real), imag = as_interval(coeff.imaginary);
+            value[0] = p::add(
+                value[0],
+                p::subtract(p::multiply(real, x[0], local), p::multiply(imag, x[1], local), local),
+                local);
+            value[1] = p::add(
+                value[1],
+                p::add(p::multiply(real, x[1], local), p::multiply(imag, x[0], local), local),
+                local);
+        };
+        auto amplitudes = allocate<Pair>(memory, order);
+        auto original = allocate<Pair>(memory, order);
+        auto real_strengths =
+            allocate<a::ContourInterval>(memory, batch ? 0 : owner.transfer.size());
+        auto imag_strengths = allocate<a::ContourInterval>(memory, real_strengths.size());
+        for (std::size_t drive = 0; drive < drive_count; ++drive) {
+            const auto offset = drive * order;
+            for (std::size_t i = 0; i < order; ++i) {
+                const auto hi = physical.hi.values()[offset + i],
+                           lo = physical.lo.values()[offset + i];
+                amplitudes.values()[i] = {import(a::DoubleWord{hi.real(), lo.real()}, work),
+                                          import(a::DoubleWord{hi.imag(), lo.imag()}, work)};
+            }
+            for (std::size_t i = 0; i < real_strengths.size(); ++i) {
+                work.step();
+                const auto& transfer = owner.transfer.values()[i];
+                if (!transfer)
+                    reject(Code::InvalidInput);
+                const auto& value = amplitudes.values()[transfer->column];
+                real_strengths.values()[i] =
+                    contour_bounds(transfer->reverse ? p::negate(value[0], work) : value[0]);
+                imag_strengths.values()[i] =
+                    contour_bounds(transfer->reverse ? p::negate(value[1], work) : value[1]);
+            }
+            contour_ranges(
+                order, workers, work,
+                [&](std::size_t worker, std::size_t first, std::size_t last, p::Work& local) {
+                    for (std::size_t row = first; row < last; ++row) {
+                        auto& value = original.values()[row];
+                        if (batch) {
+                            value = {};
+                            for (std::size_t column = 0; column < order; ++column)
+                                accumulate_complex(value, matrix.values()[row * order + column],
+                                                   amplitudes.values()[column], local);
+                        } else {
+                            const auto& query = input.collocations[bound[row].caller].query;
+                            const auto& normal = owner.rows.values()[row].normal;
+                            const auto reduced =
+                                reflection ? reflection->reduced.values()[row] : row;
+                            const auto cross = cross_products.values()[reduced];
+                            const auto velocity =
+                                [&](std::span<const a::ContourInterval> strengths) {
+                                    return dot(normal,
+                                               apply_contour(contour, *sessions[worker], query, {},
+                                                             strengths, limits, local, cross),
+                                               local);
+                                };
+                            value = {velocity(real_strengths.values()),
+                                     velocity(imag_strengths.values())};
+                            for (std::size_t column = 0; column < rank; ++column)
+                                accumulate_complex(
+                                    value, update.coefficients.values()[column * order + row],
+                                    amplitudes.values()[selected.values()[column]], local);
+                        }
+                        for (std::size_t part = 0; part < value.size(); ++part)
+                            value[part] = p::subtract(
+                                value[part], original_rhs.values()[offset + row][part], local);
+                    }
+                });
+            NativeResidualCheck check{request};
+            a::LocalRootScratch rounding;
+            for (std::size_t row = 0; row < order; ++row) {
+                const auto& value = original.values()[row];
+                check.add(magnitude(value), magnitude(original_rhs.values()[offset + row]), row,
+                          work);
+                residual.values()[offset + row].emplace(HarmonicCirculationResidual{
+                    bound[row].panel.face,
+                    a::enclose_p1_value(value[0], limits.induction_accuracy.representation,
+                                        rounding),
+                    a::enclose_p1_value(value[1], limits.induction_accuracy.representation,
+                                        rounding)});
+            }
+            check.finish();
+            if (loads != nullptr) {
+                auto loaded =
+                    harmonic_loads(input, geometry, bound, amplitudes.values(), phase, *loads,
+                                   limits.induction_accuracy.representation, memory, work, sources);
+                if (batch)
+                    breakdown.values()[drive].emplace(std::move(loaded));
+                else
+                    totals = loaded.total;
+            }
+        }
+        work.step();
+        return {geometry.context(), std::move(solved),   std::move(residual),  std::move(totals),
+                work.used,          std::move(expanded), std::move(breakdown), std::move(matrix)};
     }
 
     static PrimalCirculationData solve_contour(const DiscreteNonpenetrationInput& input,
@@ -1777,18 +2682,7 @@ struct NonpenetrationBuilder {
         const auto workers = std::min(request.contour_workers, order);
         auto operator_rows = retain_operator(input, assembly, limits, memory, work);
         auto& owner = operator_rows.values().front();
-        {
-            auto workspace = require(
-                a::GlobalWorkspace::create(memory, limits.induction.kernel.external_memory));
-            owner.contour.emplace(require(a::ClosedContour::prepare(
-                input.contact, owner.maps.values(), owner.ids.values(),
-                {remaining(work), limits.induction.kernel.external_memory}, *workspace, memory,
-                work.stop)));
-        }
-        if (!owner.contour)
-            reject(core::FailureCode::InvalidInput);
-        auto& contour = *owner.contour;
-        account(work, contour.preparation_steps());
+        const auto& contour = prepare_contour(input, owner, limits, memory, work);
         std::array<std::optional<ContourSession>, max_contour_workers> sessions;
         for (auto& slot : std::span{sessions}.first(workers))
             slot.emplace(contour_session(contour, limits, memory));
@@ -2499,6 +3393,7 @@ struct NonpenetrationBuilder {
             result.uniform.emplace(enclose_vector(pullback->flow, representation, rounding, work));
             result.time.emplace(a::enclose_p1_value(pullback->flow_time, representation, rounding));
         }
+        result.case_identity = require(flow.source.case_identity());
         result.primal.emplace(std::move(primal));
         work.step();
         return DiscreteKnownCirculation{std::move(output)};
@@ -2521,16 +3416,20 @@ struct NonpenetrationBuilder {
         return {panel, orientation};
     }
 
-    static void reduce_load_edges(std::span<LoadEdgeOccurrence> occurrences,
-                                  std::span<const EdgeMidpointVelocity> velocities,
-                                  std::span<LoadEdge> edges,
-                                  const linear::Solution<double>& solution, p::Work& work,
-                                  LoadDirections* direction) {
+    static void sort_load_edges(std::span<LoadEdgeOccurrence> occurrences, p::Work& work) {
         std::ranges::sort(
             occurrences, [&](const LoadEdgeOccurrence& left, const LoadEdgeOccurrence& right) {
                 work.step();
                 return std::pair{left.edge, left.panel} < std::pair{right.edge, right.panel};
             });
+    }
+
+    static void reduce_load_edges(std::span<LoadEdgeOccurrence> occurrences,
+                                  std::span<const EdgeMidpointVelocity> velocities,
+                                  std::span<LoadEdge> edges,
+                                  const linear::Solution<double>& solution, p::Work& work,
+                                  LoadDirections* direction) {
+        sort_load_edges(occurrences, work);
         std::size_t emitted = 0;
         for (std::size_t i = 0; i < occurrences.size();) {
             work.step();
@@ -2566,11 +3465,11 @@ struct NonpenetrationBuilder {
             reject(core::FailureCode::InvalidInput);
     }
 
-    static std::span<NodalLoad> prepare_load_topology(std::span<const PanelRow> bound,
-                                                      const a::OwnedGeometry& geometry,
-                                                      const a::GlobalContactState& contact,
-                                                      std::span<LoadEdgeOccurrence> occurrences,
-                                                      std::span<NodalLoad> nodes, p::Work& work) {
+    static void prepare_load_edges(std::span<const PanelRow> bound,
+                                   const a::OwnedGeometry& geometry,
+                                   const a::GlobalContactState& contact,
+                                   std::span<LoadEdgeOccurrence> occurrences,
+                                   std::span<NodalLoad> nodes, p::Work& work) {
         std::size_t k = 0;
         for (std::size_t panel = 0; panel < bound.size(); ++panel)
             for (std::size_t child = 0; child < bound[panel].panel.facets.size(); ++child) {
@@ -2590,10 +3489,19 @@ struct NonpenetrationBuilder {
                                       edge.trailing,
                                       static_cast<std::uint8_t>(child),
                                       static_cast<std::uint8_t>(side)};
-                    nodes[k].point = points[side].value();
+                    if (!nodes.empty())
+                        nodes[k].point = points[side].value();
                     ++k;
                 }
             }
+    }
+
+    static std::span<NodalLoad> prepare_load_topology(std::span<const PanelRow> bound,
+                                                      const a::OwnedGeometry& geometry,
+                                                      const a::GlobalContactState& contact,
+                                                      std::span<LoadEdgeOccurrence> occurrences,
+                                                      std::span<NodalLoad> nodes, p::Work& work) {
+        prepare_load_edges(bound, geometry, contact, occurrences, nodes, work);
         std::ranges::sort(nodes, [&](const NodalLoad& left, const NodalLoad& right) {
             work.step();
             return left.point < right.point;
@@ -2903,7 +3811,7 @@ struct NonpenetrationBuilder {
         const auto* stencil = loads.fixed_bdf2;
         if (loads.rates.size() != (stencil == nullptr ? order : 0))
             reject(core::FailureCode::InvalidInput);
-        if (stencil != nullptr && (flow == nullptr || (direction != nullptr && tangent == nullptr)))
+        if (stencil != nullptr && direction != nullptr && tangent == nullptr)
             reject(core::FailureCode::Unsupported);
         const auto maximum = static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max());
         if (order > maximum / 6)
@@ -2923,9 +3831,16 @@ struct NonpenetrationBuilder {
         const auto origin = import(loads.moment_origin, work);
         const auto snapshot = require(input.contact.geometry());
         const auto& geometry = snapshot.get();
-        if (stencil != nullptr && flow != nullptr)
-            stencil->bind(require(input.contact.reference_topology()), *flow,
-                          request.retained_generation, order, work);
+        if (stencil != nullptr) {
+            const auto topology = require(input.contact.reference_topology());
+            if (flow != nullptr)
+                stencil->bind(topology, *flow, request.retained_generation, order, work);
+            else if (known != nullptr)
+                stencil->bind(topology, known->source, input.history.parent,
+                              request.retained_generation, order, work);
+            else
+                reject(core::FailureCode::Unsupported);
+        }
         const auto radius = import(require(geometry.core_radius()), work);
         if (!loads.edges.empty() && p::compare(radius.lower, {}) <= 0)
             reject(core::FailureCode::GeometryInvalid);
@@ -3739,6 +4654,7 @@ struct NonpenetrationBuilder {
         account(admission, computed.steps);
         admission.step();
         result.steps = admission.used;
+        circulation.case_identity = require(flow.source.case_identity());
         circulation.primal.emplace(std::move(computed.primal));
         result.circulation.emplace(DiscreteKnownCirculation{std::move(nominal)});
         result.values.emplace(std::move(computed.values));
@@ -4006,6 +4922,88 @@ struct NonpenetrationBuilder {
         return {std::move(solution), std::move(rows), sense, work.used};
     }
 };
+
+core::Result<DiscreteHarmonicWakeUpdate>
+assemble_discrete_harmonic_wake(const DiscreteNonpenetrationInput& input,
+                                const StraightWakeHarmonicInput& phase,
+                                const DiscreteNonpenetrationLimits& limits,
+                                core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    try {
+        if (input.wake.empty() ||
+            !std::holds_alternative<SteadyWakeClosure>(input.wake.front().trailing))
+            reject(core::FailureCode::InvalidInput);
+        p::Work work{0, limits.steps, stop};
+        const auto assembly = NonpenetrationBuilder::assemble(input, limits, memory, work, true);
+        return NonpenetrationBuilder::harmonic_wake(input, phase, limits, assembly, memory, work);
+    } catch (const p::ArithmeticFailure& error) {
+        return std::unexpected(core::Failure{error.code, evaluate});
+    } catch (const core::Failure& error) {
+        return std::unexpected(error);
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, evaluate});
+    } catch (...) {
+        return std::unexpected(core::Failure{core::FailureCode::PrecisionUnresolved, evaluate});
+    }
+}
+
+core::Result<DiscreteHarmonicCirculation> solve_discrete_harmonic_circulation(
+    const DiscreteNonpenetrationInput& input, const StraightWakeHarmonicInput& phase,
+    std::span<const HarmonicCirculationRhs> velocities, const DiscreteNonpenetrationLimits& limits,
+    const DiscreteCirculationRequest& request, core::ResourcePlan& memory,
+    const std::stop_token& stop) noexcept {
+    try {
+        return NonpenetrationBuilder::solve_harmonic(input, phase, std::span{&velocities, 1},
+                                                     limits, request, memory, stop);
+    } catch (const p::ArithmeticFailure& error) {
+        return std::unexpected(core::Failure{error.code, evaluate});
+    } catch (const core::Failure& error) {
+        return std::unexpected(error);
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, evaluate});
+    } catch (...) {
+        return std::unexpected(core::Failure{core::FailureCode::PrecisionUnresolved, evaluate});
+    }
+}
+
+core::Result<DiscreteHarmonicCirculation> solve_discrete_harmonic_loads(
+    const DiscreteNonpenetrationInput& input, const StraightWakeHarmonicInput& phase,
+    std::span<const HarmonicCirculationRhs> velocities, const HarmonicLoadInput& loads,
+    const DiscreteNonpenetrationLimits& limits, const DiscreteCirculationRequest& request,
+    core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    try {
+        return NonpenetrationBuilder::solve_harmonic(input, phase, std::span{&velocities, 1},
+                                                     limits, request, memory, stop, &loads);
+    } catch (const p::ArithmeticFailure& error) {
+        return std::unexpected(core::Failure{error.code, evaluate});
+    } catch (const core::Failure& error) {
+        return std::unexpected(error);
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, evaluate});
+    } catch (...) {
+        return std::unexpected(core::Failure{core::FailureCode::PrecisionUnresolved, evaluate});
+    }
+}
+
+core::Result<DiscreteHarmonicCirculation> solve_discrete_harmonic_batch(
+    const DiscreteNonpenetrationInput& input, const StraightWakeHarmonicInput& phase,
+    const HarmonicBatchInput& batch, const DiscreteNonpenetrationLimits& limits,
+    const DiscreteCirculationRequest& request, core::ResourcePlan& memory,
+    const std::stop_token& stop) noexcept {
+    try {
+        if (batch.sources.empty())
+            reject(core::FailureCode::InvalidInput);
+        return NonpenetrationBuilder::solve_harmonic(input, phase, batch.drives, limits, request,
+                                                     memory, stop, &batch.loading, batch.sources);
+    } catch (const p::ArithmeticFailure& error) {
+        return std::unexpected(core::Failure{error.code, evaluate});
+    } catch (const core::Failure& error) {
+        return std::unexpected(error);
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, evaluate});
+    } catch (...) {
+        return std::unexpected(core::Failure{core::FailureCode::PrecisionUnresolved, evaluate});
+    }
+}
 
 core::Result<CirculationRowReplay> verify_discrete_circulation_row_replay(
     const DiscreteNonpenetrationInput& input, const DiscreteCirculation& retained,
@@ -4478,6 +5476,20 @@ DiscreteKnownCirculation::linearization() const& noexcept {
         return std::unexpected(absent());
     return std::cref(*result);
 }
+core::Result<io::SchemaIdentity> DiscreteKnownCirculation::case_identity() const noexcept {
+    const auto records = data_.values();
+    if (records.empty() || !records.front().case_identity)
+        return std::unexpected(absent());
+    return *records.front().case_identity;
+}
+
+core::Result<a::PreparedTopologyOwner> DiscreteKnownCirculation::source() const noexcept {
+    const auto records = data_.values();
+    if (records.empty() || !records.front().primal)
+        return std::unexpected(absent());
+    return records.front().primal->source;
+}
+
 core::Result<CirculationResidualRow> DiscreteKnownCirculation::row(std::size_t i) const noexcept {
     const auto records = data_.values();
     if (records.empty())
@@ -4642,6 +5654,20 @@ DiscreteKnownLoads::original(std::size_t i) const noexcept {
     if (!values || i >= values->original_count)
         return std::unexpected(absent());
     return known_load_item(values->original, i);
+}
+
+std::size_t DiscreteKnownLoads::bdf2_rate_count() const noexcept {
+    const auto records = data_.values();
+    if (records.empty() || !records.front().values)
+        return 0;
+    return records.front().values->bdf2_rates.size();
+}
+
+core::Result<RetainedBdf2Rate> DiscreteKnownLoads::bdf2_rate(std::size_t i) const noexcept {
+    const auto records = data_.values();
+    if (records.empty() || !records.front().values)
+        return std::unexpected(absent());
+    return known_load_item(records.front().values->bdf2_rates, i);
 }
 
 core::Result<DiscreteNoncirculatoryLoad> DiscreteKnownLoads::facet(std::size_t i) const noexcept {
