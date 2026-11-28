@@ -1,5 +1,6 @@
 #include "../io/reference_declarations_fixture.hpp"
 #include "../structure/pg_partition_test_support.hpp"
+#include "coupling/case_pg_flat_displacement.hpp"
 #include "coupling/case_pg_flat_line_search.hpp"
 #include "coupling/case_pg_flat_newton_policy.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
@@ -1039,4 +1040,113 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
     REQUIRE_FALSE(inverted);
     if (!inverted)
         CHECK(inverted.error().code == core::FailureCode::GeometryInvalid);
+}
+
+TEST_CASE("Typed flat Case observes exact physical world displacement in the accepted chart",
+          "[R-05][FD-09][ST-08][verification][negative]") {
+    using coupling::detail::CasePgFlatDisplacement;
+    auto input = placement_case();
+    auto& observations = input.field("observations").elements;
+    observations.front().set("quantity", fixture::string("displacement"));
+    observations.front().field("point").set("coordinates", fixture::json("[0.75,0.25,0.5]"));
+    const auto initial = observations.front();
+    const auto add_observation = [&](std::string_view id, std::string_view coordinates,
+                                     std::string_view side) {
+        auto value = initial;
+        value.set("id", fixture::string(id));
+        value.field("point").set("coordinates", fixture::json(coordinates));
+        value.field("point").set("side", fixture::string(side));
+        observations.push_back(std::move(value));
+    };
+    add_observation("2", "[1.125,0.25,0.5]", "interior");
+    add_observation("3", "[0.75,0.25,1]", "upper");
+    add_observation("4", "[0.75,0.25,0.5]", "upper");
+    add_observation("5", "[0.75,0.25,0.5]", "interior");
+    observations.back().set("basis", fixture::json(R"({
+        "kind":"explicit", "rotation":[[0,0,1],[1,0,0],[0,1,0]]
+    })"));
+
+    core::ResourcePlan memory{fixture::budget};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    const auto source = si(input, memory);
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    const auto id = fixture::take(chart.chart().identity());
+    const auto bound = fixture::take(chart.shell_reference(numerics::PatchId{1}, 1));
+    const auto& patch = bound.patch();
+    const auto reference = patch.reference_coordinates();
+    const auto free = chart.chart().free_columns();
+    const std::array<Q, 3> direction{Q{1, 8}, Q{-1, 16}, Q{1, 32}};
+    std::vector<pg::PgCartesianExactPosition> r(free.size());
+    // The skewed clamped edge is the plane Y−2−(Z−3)/8=0.
+    // In this Case Y−2−(Z−3)/8 = 3s with the stated cyclic rotation.
+    // Add the same affine shear in each world direction without moving the support.
+    for (std::size_t j = 0; j < free.size(); ++j) {
+        const auto column = static_cast<std::size_t>(free[j]);
+        const auto& ref = reference[column];
+        const Q offset =
+            exact(ref[1]) - (13 * exact(patch.translation()[column]) + exact(ref[2])) / 8;
+        for (std::size_t a = 0; a < 3; ++a)
+            r[j][a] = own(exact(ref[a]) + direction[a] * offset, work, memory);
+    }
+    const auto q = fixture::take(chart.chart().lift({id, r}, work, workspace, memory));
+    const auto prepare = [&](std::uint64_t observation) {
+        return CasePgFlatDisplacement::prepare(source, chart, core::ObservationId{observation},
+                                               work, memory);
+    };
+    const auto displacement = fixture::take(prepare(1));
+    const auto top = fixture::take(prepare(3));
+    const auto check_sample = [&](const auto& observation, std::uint64_t number) {
+        const auto sample =
+            fixture::take(observation.recover(chart, {id, q.values()}, work, memory));
+        CHECK(sample.id == core::ObservationId{number});
+        for (std::size_t a = 0; a < 3; ++a) {
+            const Q expected = direction[a] * Q{9, 4};
+            CHECK(exact(sample.displacement_metres[a].lower) == expected);
+            CHECK(exact(sample.displacement_metres[a].upper) == expected);
+        }
+    };
+    check_sample(displacement, 1);
+    check_sample(top, 3);
+    const auto seed = fixture::take(displacement.recover(chart, {id, reference}, work, memory));
+    for (const auto& value : seed.displacement_metres) {
+        CHECK(value.lower.sign() == 0);
+        CHECK(value.upper.sign() == 0);
+    }
+    const auto reject = [](const auto& result, core::FailureCode reason) {
+        REQUIRE_FALSE(result);
+        if (!result)
+            CHECK(result.error().code == reason);
+    };
+    reject(prepare(2), core::FailureCode::GeometryInvalid);
+    reject(prepare(4), core::FailureCode::GeometryInvalid);
+    reject(prepare(5), core::FailureCode::Unsupported);
+    reject(prepare(80), core::FailureCode::InvalidInput);
+
+    auto wrong_chart_id = id;
+    wrong_chart_id.bytes.back() ^= std::byte{1};
+    reject(displacement.recover(chart, {wrong_chart_id, q.values()}, work, memory),
+           core::FailureCode::StaleGeneration);
+    reject(displacement.recover(chart, {id, q.values().first(1)}, work, memory),
+           core::FailureCode::InvalidInput);
+    std::stop_source stop;
+    REQUIRE(stop.request_stop());
+    auto cancelled = work;
+    cancelled.cancellation = stop.get_token();
+    reject(displacement.recover(chart, {id, q.values()}, cancelled, memory),
+           core::FailureCode::Cancelled);
+    auto foreign_input = input;
+    foreign_input.field("observations")
+        .elements.front()
+        .field("point")
+        .set("coordinates", fixture::json("[0.25,0.25,0.5]"));
+    const auto foreign = si(foreign_input, memory);
+    reject(CasePgFlatDisplacement::prepare(foreign, chart, core::ObservationId{1}, work, memory),
+           core::FailureCode::StaleGeneration);
+    const auto foreign_chart = prepare_placement_chart(foreign, work, workspace, memory);
+    REQUIRE(fixture::take(foreign_chart.chart().identity()) == id);
+    reject(displacement.recover(foreign_chart, {id, q.values()}, work, memory),
+           core::FailureCode::StaleGeneration);
 }

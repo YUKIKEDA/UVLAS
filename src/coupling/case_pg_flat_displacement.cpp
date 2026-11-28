@@ -1,0 +1,262 @@
+#include "case_pg_flat_displacement.hpp"
+
+#include "case_material_reference.hpp"
+#include "io/si_case_detail.hpp"
+#include "structure/pg_reference_arithmetic.hpp"
+
+#include <utility>
+
+namespace uvlas::coupling::detail {
+namespace {
+namespace pg = structure;
+namespace schema = io::schema;
+using namespace pg::detail;
+using core::FailureCode;
+using Position = pg::PgCartesianExactPosition;
+using R = pg::ExactRational;
+using Side = decltype(std::declval<schema::MaterialPoint>().side.selected());
+
+template <class Observations>
+schema::ObservationPoint find_point(Observations observations, core::ObservationId id,
+                                    ReferenceArithmetic& m) {
+    for (core::Index i = 0; std::cmp_less(i, observations.size()); ++i) {
+        m.visit(1);
+        const auto item = partition_take(observations.at(i)).record();
+        if (!std::visit([&](const auto& x) { return x.id.unsigned_value() == id.value(); }, item))
+            continue;
+        if (const auto* point = std::get_if<schema::ObservationPoint>(&item))
+            return *point;
+        partition_fail(FailureCode::Unsupported);
+    }
+    partition_fail(FailureCode::InvalidInput);
+}
+
+Position read_coordinates(const io::SiCase& si, const schema::MaterialPoint& point,
+                          ReferenceArithmetic& m) {
+    Position result;
+    for (core::Index i = 0; i < 3; ++i) {
+        m.charge();
+        const auto field = partition_take(point.coordinates.at(i));
+        const auto recipe = partition_take(si.quantity(field)).recipe;
+        if (recipe.dimensions.exponents != io::SchemaDimension{}.exponents || recipe.pi_power != 0)
+            partition_fail(FailureCode::InvalidInput);
+        result[static_cast<std::size_t>(i)] =
+            partition_take(io::materialize_rational(recipe, m.leaf_limits, m.plan));
+    }
+    return result;
+}
+
+core::Index select_layer(std::span<const pg::PgPartitionOwnedLayer> layers, const R& zeta,
+                         Side side, ReferenceArithmetic& m) {
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        m.visit(1);
+        const auto lower = m.compare(zeta, layers[i].lower);
+        const auto upper = m.compare(zeta, layers[i].upper);
+        if ((side == Side::ItemLower && lower == 0) || (side == Side::ItemUpper && upper == 0) ||
+            (side == Side::ItemInterior && lower > 0 && upper < 0))
+            return partition_index(i);
+    }
+    partition_fail(FailureCode::GeometryInvalid);
+}
+
+pg::PgReferencePoint locate(const pg::PgIntegrationPartition& partition, core::Index triangle,
+                            core::Index layer, Side side, const Position& local,
+                            ReferenceArithmetic& m) {
+    if (side == Side::ItemInterior) {
+        const auto volumes = partition_take(partition.volumes());
+        for (std::size_t i = 0; i < volumes.size(); ++i) {
+            m.visit(1);
+            if (volumes[i].triangle == triangle && volumes[i].layer == layer)
+                return pg::PgReferenceVolumePoint{partition_index(i), local[0], local[1], local[2]};
+        }
+    } else {
+        const auto faces = partition_take(partition.horizontal_faces());
+        const auto outward = side == Side::ItemLower ? pg::PgPartitionFaceSide::Lower
+                                                     : pg::PgPartitionFaceSide::Upper;
+        for (std::size_t i = 0; i < faces.size(); ++i) {
+            m.visit(1);
+            if (faces[i].triangle == triangle && faces[i].layer == layer &&
+                faces[i].side == outward)
+                return pg::PgReferenceHorizontalPoint{partition_index(i), local[0], local[1]};
+        }
+    }
+    partition_fail(FailureCode::GeometryInvalid);
+}
+
+R flatten(const pg::PgReferenceScalar& value, ReferenceArithmetic& m) {
+    return m.add(value.rational, value.radical);
+}
+
+struct PointRow {
+    core::PlannedBuffer<R> shape;
+    Position reference;
+};
+
+PointRow prepare_row(const pg::PgPreparedPatch& patch, core::Index columns, const Position& point,
+                     Side side, ReferenceArithmetic& m) {
+    const auto* basis = partition_take(patch.conditioning().reference_basis());
+    const auto source = partition_take(basis->source());
+    const auto& partition = source.partition;
+    const auto layers = partition_take(partition.layers());
+    const auto layer = select_layer(layers, point[2], side, m);
+    const auto& range = layers[static_cast<std::size_t>(layer)];
+    const auto depth = m.div(m.sub(point[2], range.lower), m.sub(range.upper, range.lower));
+    const auto triangles = partition_take(partition.triangles());
+    const auto vertices = partition_take(partition.vertices());
+    auto row = partition_take(m.plan.allocate<R>(columns, core::Operation::PrepareModel));
+    const auto& q0 = patch.reference_coordinates();
+    bool found = false;
+    Position reference;
+    for (std::size_t i = 0; i < triangles.size(); ++i) {
+        const auto& triangle = triangles[i];
+        const auto uv =
+            case_material_triangle_coordinates(m, triangle, vertices, point[0], point[1]);
+        if (!uv)
+            continue;
+        const Position local{m.div((*uv)[0], triangle.twice_area),
+                             m.div((*uv)[1], triangle.twice_area), m.copy(depth)};
+        const std::array query{locate(partition, partition_index(i), layer, side, local, m)};
+        auto remaining = m.limits;
+        remaining.maximum_scalar_operations -= m.scalar_operations;
+        remaining.maximum_partition_visits -= m.partition_visits;
+        m.reserve_nested_rationals(remaining.algebra,
+                                   partition_add(partition_mul(4, row.size()), 24));
+        const auto sampled = partition_take(patch.evaluate_reference(query, remaining, m.plan));
+        m.charge(sampled.call_info.scalar_operations);
+        m.visit(sampled.call_info.partition_visits);
+        const auto& observed = sampled.points.values().front();
+        const auto one = m.constant("1");
+        if (m.compare(observed.g, one) != 0)
+            partition_fail(FailureCode::Unsupported);
+        if (observed.layer != range.id || sampled.columns.size() != row.size() ||
+            q0.size() != row.size())
+            partition_fail(FailureCode::StaleGeneration);
+        // A flat point keeps exact rational shape values, including on a
+        // partition cut. The incident rows must agree in the same basis.
+        for (std::size_t j = 0; j < row.size(); ++j) {
+            m.visit(1);
+            auto shape = flatten(sampled.columns.values()[j].value, m);
+            if (!found)
+                row.values()[j] = std::move(shape);
+            else if (m.compare(shape, row.values()[j]) != 0)
+                partition_fail(FailureCode::GeometryInvalid);
+        }
+        for (std::size_t a = 0; a < 3; ++a) {
+            auto coordinate = flatten(observed.position_metres[a], m);
+            if (!found)
+                reference[a] = std::move(coordinate);
+            else if (m.compare(coordinate, reference[a]) != 0)
+                partition_fail(FailureCode::GeometryInvalid);
+        }
+        found = true;
+    }
+    if (!found)
+        partition_fail(FailureCode::GeometryInvalid);
+    Position from_coefficients;
+    for (std::size_t j = 0; j < row.size(); ++j) {
+        m.visit(1);
+        for (std::size_t a = 0; a < 3; ++a)
+            from_coefficients[a] = m.add(from_coefficients[a], m.mul(row.values()[j], q0[j][a]));
+    }
+    for (std::size_t a = 0; a < 3; ++a)
+        if (m.compare(from_coefficients[a], reference[a]) != 0)
+            partition_fail(FailureCode::GeometryInvalid);
+    return {std::move(row), std::move(reference)};
+}
+} // namespace
+
+core::Result<CasePgFlatDisplacement>
+CasePgFlatDisplacement::prepare(const io::SiCase& si, const CasePgChart& owner,
+                                core::ObservationId id, const pg::PgReferenceLimits& limits,
+                                core::ResourcePlan& plan) noexcept {
+    constexpr auto operation = core::Operation::PrepareModel;
+    auto prepared = partition_entry([&]() -> core::Result<CasePgFlatDisplacement> {
+        ReferenceArithmetic m{limits, plan};
+        m.cancel();
+        const auto& typed = partition_take(si.source_case()).get();
+        const auto input = partition_take(typed.root());
+        const auto observation = find_point(input.observations, id, m);
+        const auto quantity = observation.quantity.selected();
+        const auto basis = observation.basis.record();
+        const auto* axes = std::get_if<schema::BasisWorldMaterial>(&basis);
+        if (quantity != decltype(quantity)::ItemDisplacement || axes == nullptr ||
+            axes->kind.selected() != decltype(axes->kind.selected())::ItemWorld)
+            partition_fail(FailureCode::Unsupported);
+        const auto point = observation.point.record();
+        const auto target = point.target.record();
+        if (target.kind.selected() != decltype(target.kind.selected())::ItemShell)
+            partition_fail(FailureCode::Unsupported);
+        const auto shell = numerics::PatchId{target.id.unsigned_value()};
+        m.visit(partition_mul(2, owner.patch_count()));
+        const auto bound = partition_take(
+            owner.static_point_patch(shell, owner.patch_count(), limits.cancellation));
+        const auto source = partition_take(typed.identity());
+        if (!io::detail::same_identity(bound.source(), source))
+            partition_fail(FailureCode::StaleGeneration);
+        const auto info =
+            partition_take(owner.shell_reference(shell, owner.patch_count(), limits.cancellation));
+        const auto columns = info.columns();
+        if (columns.count <= 0)
+            partition_fail(FailureCode::StaleGeneration);
+        // The prepared point row, q0, and the nested point sample can coexist.
+        const auto count = static_cast<std::uint64_t>(columns.count);
+        m.admit(partition_add(reference_live_rationals + 74, partition_mul(12, count)));
+        const auto coordinates = read_coordinates(si, point, m);
+        auto row = prepare_row(bound.patch(), columns.count, coordinates, point.side.selected(), m);
+        const auto global = partition_take(owner.chart().original().info());
+        m.cancel();
+        return CasePgFlatDisplacement{source,
+                                      info.chart_identity(),
+                                      id,
+                                      columns,
+                                      global.columns,
+                                      std::move(row.shape),
+                                      std::move(row.reference)};
+    });
+    if (!prepared)
+        prepared.error().operation = operation;
+    return prepared;
+}
+
+core::Result<CasePgFlatDisplacementSample>
+CasePgFlatDisplacement::recover(const CasePgChart& owner, pg::PgSparseChartInput accepted,
+                                const pg::PgReferenceLimits& limits,
+                                core::ResourcePlan& plan) const noexcept {
+    auto recovered = partition_entry([&]() -> core::Result<CasePgFlatDisplacementSample> {
+        ReferenceArithmetic m{limits, plan};
+        m.cancel();
+        if (accepted.identity != chart_ || owner.motion() != nullptr || row_.size() == 0 ||
+            partition_take(owner.chart().identity()) != chart_)
+            partition_fail(FailureCode::StaleGeneration);
+        m.visit(owner.patch_count());
+        const auto bound = partition_take(
+            owner.static_point_patch(columns_.id, owner.patch_count(), limits.cancellation));
+        if (!io::detail::same_identity(bound.source(), source_) ||
+            partition_take(bound.patch().info()).identity != columns_.basis)
+            partition_fail(FailureCode::StaleGeneration);
+        if (!std::cmp_equal(accepted.values.size(), original_columns_))
+            partition_fail(FailureCode::InvalidInput);
+        const auto q =
+            accepted.values.subspan(static_cast<std::size_t>(columns_.first), row_.size());
+        m.admit(partition_add(reference_live_rationals + 12, partition_mul(4, row_.size())));
+        Position displacement;
+        for (std::size_t j = 0; j < row_.size(); ++j) {
+            m.visit(1);
+            for (std::size_t a = 0; a < 3; ++a)
+                displacement[a] = m.add(displacement[a], m.mul(row_.values()[j], q[j][a]));
+        }
+        CasePgFlatDisplacementSample result{id_, {}, {}};
+        for (std::size_t a = 0; a < 3; ++a) {
+            auto value = m.sub(displacement[a], reference_[a]);
+            result.displacement_metres[a] = {m.copy(value), std::move(value)};
+        }
+        m.cancel();
+        result.work = m.info();
+        return result;
+    });
+    if (!recovered)
+        recovered.error().operation = core::Operation::AdvanceTrial;
+    return recovered;
+}
+
+} // namespace uvlas::coupling::detail

@@ -1,0 +1,54 @@
+#pragma once
+
+#include "case_pg_chart.hpp"
+
+#include <uvlas/structure/pg_shell_material.hpp>
+
+namespace uvlas::coupling::detail {
+
+struct CasePgFlatDisplacementSample {
+    core::ObservationId id;
+    structure::PgShellCartesianEnclosure displacement_metres;
+    structure::PgReferenceCallInfo work;
+};
+
+/// An FD-09 world displacement at the configured material point of one flat Case.
+class CasePgFlatDisplacement {
+public:
+    CasePgFlatDisplacement(CasePgFlatDisplacement&&) noexcept = default;
+    CasePgFlatDisplacement& operator=(CasePgFlatDisplacement&&) noexcept = default;
+
+    [[nodiscard]] static core::Result<CasePgFlatDisplacement>
+    prepare(const io::SiCase&, const CasePgChart&, core::ObservationId,
+            const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
+    /// Use the accepted position triples in the original chart layout.
+    /// Recover all three world components against the exact reference point.
+    [[nodiscard]] core::Result<CasePgFlatDisplacementSample>
+    recover(const CasePgChart&, structure::PgSparseChartInput accepted,
+            const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
+private:
+    CasePgFlatDisplacement(io::SchemaIdentity source, structure::PgSparseChartIdentity chart,
+                           core::ObservationId id, structure::PgConstraintPatchLayout columns,
+                           core::Index original_columns,
+                           core::PlannedBuffer<structure::ExactRational>&& row,
+                           structure::PgCartesianExactPosition&& reference) noexcept
+        : source_(source),
+          chart_(chart),
+          id_(id),
+          columns_(columns),
+          original_columns_(original_columns),
+          row_(std::move(row)),
+          reference_(std::move(reference)) {}
+
+    io::SchemaIdentity source_;
+    structure::PgSparseChartIdentity chart_;
+    core::ObservationId id_;
+    structure::PgConstraintPatchLayout columns_;
+    core::Index original_columns_;
+    core::PlannedBuffer<structure::ExactRational> row_;
+    structure::PgCartesianExactPosition reference_;
+};
+
+} // namespace uvlas::coupling::detail
