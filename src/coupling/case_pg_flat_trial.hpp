@@ -1,7 +1,7 @@
 #pragma once
 
 #include "case_pg_flat_elastic.hpp"
-#include "structure/pg_flat_reduction.hpp"
+#include "structure/pg_flat_sparse_tangent.hpp"
 
 #include <optional>
 
@@ -57,6 +57,12 @@ public:
     [[nodiscard]] core::Result<CasePgFlatDirectionalPotential>
     directional_potential(structure::PgSparseChartInput direction,
                           const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
+    /// Assemble one original upper triangle for every native scalar column.
+    /// The result can be reused by the chart reducer without reintegrating elasticity.
+    [[nodiscard]] core::Result<structure::detail::PgFlatSparseTangent>
+    assemble_native_tangent(std::uint64_t maximum_entries, const structure::PgReferenceLimits&,
+                            core::ResourcePlan&) const noexcept;
 
     /// Evaluate the actual original structural tangent on one
     /// full-chart coefficient direction. A dead load contributes no tangent.

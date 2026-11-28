@@ -337,4 +337,74 @@ CasePgFlatTrial::directional_potential(pg::PgSparseChartInput direction,
         });
 }
 
+core::Result<pg::detail::PgFlatSparseTangent>
+CasePgFlatTrial::assemble_native_tangent(std::uint64_t maximum_entries,
+                                         const pg::PgReferenceLimits& limits,
+                                         core::ResourcePlan& plan) const noexcept {
+    using Tangent = pg::detail::PgFlatSparseTangent;
+    return core::guard_entry(
+        operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Tangent> {
+            try {
+                ReferenceArithmetic math{limits, plan};
+                math.cancel();
+                if (patches_.size() == 0)
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto live =
+                    partition_add(retained_rationals_, partition_mul(2, maximum_entries));
+                auto tangent = partition_take(Tangent::prepare(
+                    chart_, partition_index(residual_.size()), maximum_entries, plan));
+                for (const auto& saved : patches_.values()) {
+                    if (!saved.bound || saved.elasticity == nullptr)
+                        partition_fail(FailureCode::StaleGeneration);
+                    const auto& bound = *saved.bound;
+                    const auto& patch = bound.patch();
+                    const auto order =
+                        partition_mul(components, static_cast<std::uint64_t>(saved.layout.count));
+                    auto columns = allocate<core::Index>(plan, saved.layout.count);
+                    for (std::size_t slot = 0; slot < columns.size(); ++slot) {
+                        math.visit(1);
+                        columns.values()[slot] = partition_index(slot);
+                    }
+                    for (const auto& gradient : saved.volumes.values()) {
+                        if (!gradient)
+                            partition_fail(FailureCode::StaleGeneration);
+                        const auto triangle = [&] {
+                            auto basis =
+                                partition_take(pg::detail::PgFlatOriginalBasisVolume::prepare(
+                                    patch, *gradient, columns.values(), remaining(math, live),
+                                    plan));
+                            account(math, basis.work());
+                            auto moments = partition_take(saved.elasticity->volume_tangent_moments(
+                                bound, *gradient,
+                                remaining(math,
+                                          partition_add(live, basis.retained_rational_slots())),
+                                plan));
+                            account(math, moments.work);
+                            // assemble_native already admits the basis and moment owners.
+                            return partition_take(moments.assemble_native(
+                                basis, maximum_entries, remaining(math, live), plan));
+                        }();
+                        account(math, triangle.work);
+                        if (triangle.patch != saved.layout.basis ||
+                            triangle.volume != gradient->volume ||
+                            triangle.layer != gradient->layer ||
+                            !std::cmp_equal(triangle.native_order, order) ||
+                            triangle.scalar_columns != columns.size())
+                            partition_fail(FailureCode::StaleGeneration);
+                        // append admits its own storage and the input triangle.
+                        const auto merged = partition_take(tangent.append(
+                            saved.layout.first, saved.layout.count, triangle.entries(),
+                            remaining(math, retained_rationals_), plan));
+                        account(math, merged);
+                    }
+                }
+                math.cancel();
+                return tangent;
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
+}
+
 } // namespace uvlas::coupling::detail
