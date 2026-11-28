@@ -222,7 +222,7 @@ sparse_exact_congruence(const SparseReal& matrix, core::ResourcePlan& plan) noex
 }
 
 struct SparseSpdQualification {
-    bool certified;
+    bool certified{};
     std::optional<double> shift;
 };
 

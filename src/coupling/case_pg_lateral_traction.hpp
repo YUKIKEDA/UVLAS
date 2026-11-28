@@ -13,11 +13,11 @@ struct CasePgLateralTractionRule {
 /// The two work limits in reference cover planning, points, root refinement and assembly.
 struct CasePgLateralTractionLimits {
     structure::PgReferenceLimits reference;
-    std::uint64_t maximum_loads;
-    std::uint64_t maximum_atoms;
-    std::uint64_t maximum_layers;
-    std::uint64_t maximum_rule_nodes;
-    std::uint64_t maximum_points;
+    std::uint64_t maximum_loads{};
+    std::uint64_t maximum_atoms{};
+    std::uint64_t maximum_layers{};
+    std::uint64_t maximum_rule_nodes{};
+    std::uint64_t maximum_points{};
 };
 
 enum class CasePgLateralTractionSumMode : std::uint8_t {
@@ -26,7 +26,7 @@ enum class CasePgLateralTractionSumMode : std::uint8_t {
 };
 
 struct CasePgLateralTractionAccuracy {
-    std::uint32_t sum_fraction_bits;
+    std::uint32_t sum_fraction_bits{};
     const structure::ExactRational& maximum_force_width_newtons;
     CasePgLateralTractionSumMode sum_mode = CasePgLateralTractionSumMode::OutwardGrid;
 };
