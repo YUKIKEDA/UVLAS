@@ -986,11 +986,20 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
     CHECK(rejected.error().code == core::FailureCode::InvalidInput);
 }
 
-TEST_CASE("Flat Case trial connects admissibility, dead load and original tangent work",
-          "[R-05][ST-08][N4-05][FD-10][negative]") {
+namespace {
+void verify_flat_case_trial(bool unloaded) {
     using namespace coupling::detail;
     auto input = case_with_rules();
     input.field("numerics").field("linear").set("backend", fixture::string("sparse_llt"));
+    constexpr std::uint64_t maximum_order = 384;
+    if (unloaded) {
+        // Admit the sparse backend's published forecast for any pattern at this order.
+        constexpr auto forecast = 1024 * maximum_order * maximum_order + 512 * maximum_order;
+        input.field("numerics")
+            .field("linear")
+            .field("backend_memory")
+            .set("maximum_bytes", fixture::json(std::to_string(forecast)));
+    }
     input.field("numerics").field("newton").set("relative", fixture::json("0"));
     auto& observed_point = input.field("observations").elements.front();
     observed_point.set("quantity", fixture::string("displacement"));
@@ -1003,14 +1012,17 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
         .elements.front()
         .field("thickness")
         .set("values", fixture::json("[0.02,0.02,0.02,0.02]"));
-    model.field("shells").elements.front().set("loads", fixture::json(R"([{
+    auto loads = fixture::json(R"([{
             "kind":"traction", "id":"1",
             "region":{"target":{"kind":"shell","id":"1"},"kind":"edge",
                       "geometry":"1","boundary":1,"side":"interior"},
             "frame":"world", "area":"reference",
             "spatial":{"kind":"constant","value":[2,0,0]},
             "multiplier":{"kind":"constant","value":[1]}
-        }])"));
+        }])");
+    if (unloaded)
+        loads.elements.front().field("spatial").set("value", fixture::json("[0,0,0]"));
+    model.field("shells").elements.front().set("loads", std::move(loads));
     core::ResourcePlan memory{fixture::budget};
     const auto source = si(input, memory);
     auto work = limits();
@@ -1034,6 +1046,47 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
     const std::array inputs{CasePgFlatTrialPatch{bound, elastic, force}};
     const auto reference = bound.patch().reference_coordinates();
     const auto caps = CasePgFlatTrialLimits{work, work, 32, 10};
+    auto context = sparse_test::context();
+    context.time = 0;
+    const sparse_test::Evaluator evaluator;
+    const CasePgFlatEquilibriumLinear linear{context,
+                                             core::RhsGeneration{10},
+                                             core::NumericalGeneration{11},
+                                             core::NumericalGeneration{12},
+                                             core::ObservationId{30},
+                                             core::ObservationId{31},
+                                             evaluator};
+    const auto order = 3 * reference.size();
+    if (unloaded) {
+        REQUIRE(order <= maximum_order);
+        const CasePgFlatEquilibriumLimits run{caps,
+                                              {work, work, 128},
+                                              {work, work, work, order, order * order},
+                                              order * (order + 1) / 2};
+        const auto solved = solve_case_pg_flat_equilibrium(source, chart, inputs, {}, linear, run,
+                                                           workspace, memory);
+        INFO((solved ? -1 : static_cast<int>(solved.error().code)));
+        REQUIRE(solved);
+        const auto* stopped = std::get_if<CasePgFlatEquilibriumUnconverged>(&*solved);
+        INFO((stopped ? static_cast<int>(stopped->failure.code) : -1));
+        INFO((stopped ? static_cast<int>(stopped->stage) : -1));
+        const auto* accepted = std::get_if<CasePgFlatEquilibriumAccepted>(&*solved);
+        REQUIRE(accepted);
+        CHECK(accepted->trial == context.trial);
+        CHECK(accepted->convergence.converged());
+        CHECK(accepted->convergence.exact_zero_correction);
+        CHECK(accepted->iterate.placement().identity == id);
+        CHECK(std::ranges::equal(accepted->iterate.placement().values, reference));
+        REQUIRE(accepted->observations.size() == 1);
+        for (std::size_t i = 0; i < 3; ++i) {
+            CHECK(accepted->observations.values()[0].values[i].lower.sign() == 0);
+            CHECK(accepted->observations.values()[0].values[i].upper.sign() == 0);
+        }
+        CHECK_FALSE(accepted->original_stiffness.entries().empty());
+        CHECK_FALSE(accepted->reduced.center().values().empty());
+        return;
+    }
+
     const auto result =
         CasePgFlatIterate::reference(source, chart, inputs, caps, workspace, memory);
     INFO((result ? -1 : static_cast<int>(result.error().code)));
@@ -1047,17 +1100,6 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
     const Q expected_potential{-1, 25};
     CHECK(exact(trial.potential().lower) <= expected_potential);
     CHECK(exact(trial.potential().upper) >= expected_potential);
-    auto context = sparse_test::context();
-    context.time = 0;
-    const sparse_test::Evaluator evaluator;
-    const CasePgFlatEquilibriumLinear linear{context,
-                                             core::RhsGeneration{10},
-                                             core::NumericalGeneration{11},
-                                             core::NumericalGeneration{12},
-                                             core::ObservationId{30},
-                                             core::ObservationId{31},
-                                             evaluator};
-    const auto order = 3 * reference.size();
     const CasePgFlatEquilibriumLimits exhausted{
         caps, {work, work, 128}, {work, work, work, order, order * order}, 0};
     const auto unavailable = solve_case_pg_flat_equilibrium(source, chart, inputs, {}, linear,
@@ -1152,6 +1194,18 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
     REQUIRE_FALSE(inverted);
     if (!inverted)
         CHECK(inverted.error().code == core::FailureCode::GeometryInvalid);
+}
+
+} // namespace
+
+TEST_CASE("Flat Case trial connects admissibility, dead load and original tangent work",
+          "[R-05][ST-08][N4-05][FD-10][negative]") {
+    verify_flat_case_trial(false);
+}
+
+TEST_CASE("Unloaded flat Case qualifies the physical reference equilibrium",
+          "[.flat-equilibrium-reference][R-05][ST-08][N4-05][FD-10][verification]") {
+    verify_flat_case_trial(true);
 }
 
 TEST_CASE("Typed flat Case observes exact physical world displacement in the accepted chart",

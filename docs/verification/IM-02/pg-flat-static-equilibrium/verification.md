@@ -28,3 +28,15 @@ python3 -B docs/verification/IM-02/pg-flat-static-equilibrium/support_and_rule.p
 ```
 
 製品では、参照 seed から求めた変位・元自由行の残差・拘束反力を三つの Case 入力経路で比較する。三つの経路の結果は、独立な軸伸長の式と FEM の不確かさを含む受入幅で照合する。有限則と連続積分の誤差を分け、反力は同じ受理状態で求める。固有対はその平衡を次の入力に使う。
+
+## 無荷重の参照平衡
+
+手入力 Case の全厚側面に零の牽引力を指定する。参照 seed から元接線を組み立て、固定チャートで縮約し、疎 LLT で補正を求める。全元座標が参照値と厳密に一致すること、補正と世界座標の点変位3成分が零であること、同じ平衡から元接線と縮約疎行列を取得できることを確認する。
+
+この検証では Newton の相対許容差を零に設定する。疎 LLT の資源上限には、次数384までの全要素が非零の場合に製品の見積式が返す 151,191,552 バイトを指定する。荷重を与えた三経路と独立参照との照合は、上記の受入条件に従う。
+
+```bash
+cmake --preset linux-release -DUVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED=ON
+cmake --build --preset linux-release --target uvlas_test_coupling_case_pg_flat_quadrature
+ctest --preset linux-release -R '^coupling.case_pg_flat_equilibrium_seed$' --output-on-failure
+```

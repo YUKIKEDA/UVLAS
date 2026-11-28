@@ -1077,6 +1077,13 @@ uvlas_add_test(coupling.case_pg_flat_quadrature
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
+if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
+    add_test(NAME coupling.case_pg_flat_equilibrium_seed
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-reference]")
+    set_tests_properties(coupling.case_pg_flat_equilibrium_seed PROPERTIES
+        LABELS "FD-10;R-05;integration;verification" TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
+endif()
 
 uvlas_add_test(coupling.case_uniform_flow
     LABELS V-AERO property negative verification
