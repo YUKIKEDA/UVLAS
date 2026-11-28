@@ -319,4 +319,75 @@ CasePgFlatElastic::volume_energy_coefficients(const CaseStaticPgPointPatch& boun
         });
 }
 
+core::Result<pg::detail::PgFlatOriginalMassAction> CasePgFlatElastic::mass_action(
+    const CaseStaticPgPointPatch& bound, const pg::PgShellPatchDirection& direction,
+    const pg::PgReferenceLimits& limits, core::ResourcePlan& memory) const noexcept {
+    return core::guard_entry(
+        evaluation, FailureCode::InvalidInput, {},
+        [&]() -> core::Result<pg::detail::PgFlatOriginalMassAction> {
+            try {
+                using pg::detail::partition_add;
+                using pg::detail::partition_mul;
+                ReferenceArithmetic math{limits, memory};
+                math.cancel();
+                const auto& patch = bound.patch();
+                if (!io::detail::same_identity(source_, bound.source()) ||
+                    partition_take(patch.info()).identity != patch_)
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto held_material =
+                    partition_add(partition_mul(materials_.law_count(), 74),
+                                  partition_mul(materials_.layers().size(), 2));
+                const auto held_other_rules =
+                    partition_add(independent_.plane().size() + independent_.depth().size(),
+                                  continuous_.plane().size() + continuous_.depth().size());
+                const auto held = partition_add(held_material, held_other_rules);
+                const auto rule_slots = primary_.plane().size() + primary_.depth().size();
+                const auto field = partition_take(pg::detail::PgFlatPlacement::prepare_direction(
+                    patch, direction, remaining(math, partition_add(held, rule_slots)), memory));
+                account(math, field.work());
+                const auto& basis = *partition_take(patch.conditioning().reference_basis());
+                const auto geometry = partition_take(basis.source());
+                const auto volumes = partition_take(geometry.partition.volumes());
+                const auto layers = partition_take(geometry.partition.layers());
+                const auto count = patch.reference_coordinates().size();
+                const auto output_slots = partition_add(partition_mul(count, 3), 1);
+                const auto direction_slots = partition_mul(direction.coefficients_metres.size(), 3);
+                const auto volume_held =
+                    partition_add(partition_add(held, output_slots), direction_slots);
+                const auto aggregate_held = partition_add(
+                    partition_add(partition_add(volume_held, rule_slots), field.rational_slots()),
+                    output_slots);
+                math.admit(partition_add(aggregate_held, pg::detail::reference_live_rationals));
+                auto action = partition_take(memory.allocate<pg::PgCartesianExactPosition>(
+                    partition_index(count), evaluation));
+                pg::ExactRational mass;
+                for (std::size_t i = 0; i < volumes.size(); ++i) {
+                    math.visit(1);
+                    const auto ordinal = volumes[i].layer;
+                    const auto& layer = pg::detail::reference_at(layers, ordinal);
+                    const auto& law = partition_take(materials_.law_for(ordinal)).get();
+                    const auto volume = partition_take(
+                        field.mass_volume(patch, partition_index(i), layer.id, law.density_kg_m3(),
+                                          primary_, remaining(math, volume_held), memory));
+                    account(math, volume.work);
+                    mass = math.add(mass, volume.mass_kg);
+                    for (std::size_t j = 0; j < count; ++j) {
+                        math.visit(1);
+                        for (unsigned axis = 0; axis < 3; ++axis) {
+                            const auto& component = volume.action_kg_metres.values()[j][axis];
+                            if (component.sign() != 0)
+                                action.values()[j][axis] =
+                                    math.add(action.values()[j][axis], component);
+                        }
+                    }
+                }
+                math.cancel();
+                return pg::detail::PgFlatOriginalMassAction{patch_, std::move(mass),
+                                                            std::move(action), math.info()};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
+}
+
 } // namespace uvlas::coupling::detail

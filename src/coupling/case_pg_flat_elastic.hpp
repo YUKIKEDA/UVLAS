@@ -39,6 +39,11 @@ public:
                                const structure::PgReferenceLimits&,
                                core::ResourcePlan&) const noexcept;
 
+    /// Apply the Case's consistent reference mass in the original selected Cartesian basis.
+    [[nodiscard]] core::Result<structure::detail::PgFlatOriginalMassAction>
+    mass_action(const CaseStaticPgPointPatch&, const structure::PgShellPatchDirection&,
+                const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
     [[nodiscard]] structure::PgReferenceCallInfo work() const noexcept {
         return work_;
     }

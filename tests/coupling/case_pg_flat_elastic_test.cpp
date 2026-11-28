@@ -136,10 +136,12 @@ fixture::JsonToken coupon() {
     geometry.field("thickness").set("values", fixture::json("[0.00254,0.00254,0.00254,0.00254]"));
     auto& materials = model.field("materials").elements;
     materials[0].set("young", fixture::json("100"));
+    materials[0].set("density", fixture::json("2"));
     materials[0].set("poisson", fixture::json("0.25"));
     auto second = materials[0];
     second.set("id", fixture::string("8"));
     second.set("young", fixture::json("160"));
+    second.set("density", fixture::json("5"));
     second.set("poisson", fixture::json("-0.125"));
     materials.push_back(std::move(second));
     auto& layers = model.field("shells").elements.front().field("layers").elements;
@@ -219,10 +221,10 @@ Poly multiply(const Poly& a, const Poly& b) {
 }
 
 struct Layer {
-    Q young, poisson, lower, upper;
+    Q young, poisson, density, lower, upper;
 };
-const std::array layers{Layer{Q{100}, Q{1, 4}, Q{-1}, Q{-1, 3}},
-                        Layer{Q{160}, Q{-1, 8}, Q{-1, 3}, Q{1}}};
+const std::array layers{Layer{Q{100}, Q{1, 4}, Q{2}, Q{-1}, Q{-1, 3}},
+                        Layer{Q{160}, Q{-1, 8}, Q{5}, Q{-1, 3}, Q{1}}};
 
 Q integrate(const Poly& p, const Layer& layer) {
     Q result;
@@ -308,8 +310,8 @@ TEST_CASE("Flat triangle and layer moments cover the complete degree envelope",
         CHECK(exact(moments.depth()[i]) == Q{1, i + 1});
 }
 
-TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of original elasticity",
-          "[FD-10][ST-08][SH-D02][N4-06][verification][negative]") {
+TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consistent mass",
+          "[FD-10][ST-08][SH-D02][SH-D07][N4-06][verification][negative]") {
     core::ResourcePlan memory{fixture::budget};
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     auto work = limits();
@@ -355,6 +357,60 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
     const auto q = fixture::take(fixed.lift({id, state}, work, workspace, memory));
     const auto h = fixture::take(fixed.tangent({id, displacement}, work, workspace, memory));
     const auto v = fixture::take(fixed.tangent({id, affine}, work, workspace, memory));
+    const auto mass_before = memory.allocated_bytes();
+    const auto mass =
+        fixture::take(elastic.mass_action(bound, {identity, h.values()}, work, memory));
+    REQUIRE(mass.patch == identity);
+    CHECK(mass.work.allocated_owned_payload_bytes == memory.allocated_bytes() - mass_before);
+    const auto rho_moment = [](unsigned depth) {
+        Q value;
+        for (const auto& layer : layers)
+            value += layer.density * integrate(Poly{{{0, depth}, Q{1}}}, layer);
+        return value;
+    };
+    CHECK(exact(mass.mass_kg) == rho_moment(0));
+    const Q mass_pairing = length * length * rho_moment(2) / 3;
+    CHECK(pairing(mass.action_kg_metres.values(), v.values()) == mass_pairing);
+    CHECK(pairing(mass.action_kg_metres.values(), h.values()) ==
+          length * length * rho_moment(4) / 3);
+    const auto reverse_mass =
+        fixture::take(elastic.mass_action(bound, {identity, v.values()}, work, memory));
+    CHECK(pairing(reverse_mass.action_kg_metres.values(), h.values()) == mass_pairing);
+    const auto fixed_mass = fixture::take(
+        fixed.transpose({id, mass.action_kg_metres.values()}, work, workspace, memory));
+    CHECK(pairing(fixed_mass.independent_force.values(), affine) == mass_pairing);
+
+    // The required z-normal scalar field on this flat graph is (h / 2L) ζ.
+    // Put that field in the x lane to probe the nonzero, asymmetric cubic mass moment.
+    const auto normal =
+        fixture::take(patch.conditioning().required_coordinates({29}, work, workspace, memory));
+    REQUIRE(normal.size() == q0.size());
+    std::vector<pg::PgCartesianExactPosition> odd(normal.size());
+    for (std::size_t i = 0; i < normal.size(); ++i)
+        odd[i][0] = own(exact(normal.values()[i]) * 2 * length / height, work, memory);
+    const Q odd_mixed = length * rho_moment(3) / 2;
+    REQUIRE(odd_mixed != 0);
+    CHECK(pairing(mass.action_kg_metres.values(), odd) == odd_mixed);
+
+    std::vector<pg::PgCartesianExactPosition> zero_direction(q0.size());
+    const auto zero_mass =
+        fixture::take(elastic.mass_action(bound, {identity, zero_direction}, work, memory));
+    CHECK(exact(zero_mass.mass_kg) == rho_moment(0));
+    for (const auto& row : zero_mass.action_kg_metres.values())
+        for (const auto& component : row)
+            CHECK(component.sign() == 0);
+
+    auto exhausted = work;
+    exhausted.maximum_scalar_operations = 1;
+    const auto exhausted_mass =
+        elastic.mass_action(bound, {identity, h.values()}, exhausted, memory);
+    REQUIRE_FALSE(exhausted_mass);
+    CHECK(exhausted_mass.error().code == core::FailureCode::ResourceExceeded);
+    auto wrong_direction = identity;
+    wrong_direction.bytes.front() ^= std::byte{1};
+    const auto stale = elastic.mass_action(bound, {wrong_direction, h.values()}, work, memory);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
     const auto before_placement = memory.allocated_bytes();
     const auto f_owner = fixture::take(pg::detail::PgFlatPlacement::prepare(
         patch, pg::PgShellPatchState{identity, q.values()}, work, memory));
@@ -422,6 +478,10 @@ TEST_CASE("Case flat moment actions retain the nonaffine thickness terms of orig
                 elastic.volume_actions(other_bound, f, &hv, work, memory);
             REQUIRE_FALSE(wrong_case_volume);
             CHECK(wrong_case_volume.error().code == core::FailureCode::StaleGeneration);
+            const auto wrong_case_mass =
+                elastic.mass_action(other_bound, {identity, h.values()}, work, memory);
+            REQUIRE_FALSE(wrong_case_mass);
+            CHECK(wrong_case_mass.error().code == core::FailureCode::StaleGeneration);
 
             auto wrong_measure = fixture::take(f_owner.gradient(patch, i, work, memory));
             wrong_measure.jacobian_cubic_metres = own(Q{1}, work, memory);

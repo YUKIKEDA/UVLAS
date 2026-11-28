@@ -1,5 +1,6 @@
 #include "pg_flat_placement.hpp"
 
+#include "pg_flat_elastic_action.hpp"
 #include "pg_reference_domain.hpp"
 
 #include <algorithm>
@@ -198,12 +199,15 @@ void differentiate(std::span<const Cartesian> cell, const std::array<Cartesian, 
 }
 
 constexpr unsigned plane_slots = triangle_size(gradient_degree);
-using PlanarPowers = std::array<std::array<R, plane_slots>, gradient_degree + 1>;
+template <unsigned Degree>
+using PlanarPowers = std::array<std::array<R, triangle_size(Degree)>, Degree + 1>;
 
-void planar_powers(const Cartesian& affine, PlanarPowers& powers, ReferenceArithmetic& math) {
+template <unsigned Degree>
+void planar_powers(const Cartesian& affine, PlanarPowers<Degree>& powers,
+                   ReferenceArithmetic& math) {
     powers[0][0] = math.constant("1");
     constexpr std::array offsets{std::array{0U, 0U}, std::array{1U, 0U}, std::array{0U, 1U}};
-    for (unsigned n = 0; n < gradient_degree; ++n) {
+    for (unsigned n = 0; n < Degree; ++n) {
         visit_planar(n, [&](unsigned u, unsigned v) {
             math.visit(1);
             const auto& coefficient = powers[n][planar_key(u, v)];
@@ -234,16 +238,18 @@ LayerPolynomial layer_powers(const PgPartitionOwnedLayer& layer, ReferenceArithm
     return powers;
 }
 
-void merge_term(const Tensor& from, const R& factor, Tensor& into, ReferenceArithmetic& math) {
-    for (unsigned i = 0; i < components; ++i)
+template <std::size_t Size>
+void merge_term(const std::array<R, Size>& from, const R& factor, std::array<R, Size>& into,
+                ReferenceArithmetic& math) {
+    for (std::size_t i = 0; i < Size; ++i)
         if (from[i].sign() != 0)
             into[i] = math.add(into[i], math.mul(from[i], factor));
 }
 
-template <class Emit>
-void expand_monomial(unsigned u, unsigned v, unsigned depth, const PlanarPowers& uc,
-                     const PlanarPowers& vc, const LayerPolynomial& zeta, ReferenceArithmetic& math,
-                     const Emit& emit) {
+template <unsigned Degree, class Emit>
+void expand_monomial(unsigned u, unsigned v, unsigned depth, const PlanarPowers<Degree>& uc,
+                     const PlanarPowers<Degree>& vc, const LayerPolynomial& zeta,
+                     ReferenceArithmetic& math, const Emit& emit) {
     visit_planar(u, [&](unsigned ua, unsigned va) {
         math.visit(1);
         const auto& a = uc[u][planar_key(ua, va)];
@@ -259,15 +265,16 @@ void expand_monomial(unsigned u, unsigned v, unsigned depth, const PlanarPowers&
                 if (zeta[depth][k].sign() == 0)
                     continue;
                 const auto multiplier = math.mul(product, zeta[depth][k]);
-                emit(gradient_key(ua + ub, va + vb, k), multiplier);
+                emit(ua + ub, va + vb, k, multiplier);
             }
         });
     });
 }
 
-void canonicalize(std::span<const Tensor> local, const PlanarPowers& uc, const PlanarPowers& vc,
-                  const LayerPolynomial& zeta, std::span<PgFlatGradientTerm> output,
-                  PgFlatGradientKind kind, ReferenceArithmetic& math) {
+void canonicalize(std::span<const Tensor> local, const PlanarPowers<gradient_degree>& uc,
+                  const PlanarPowers<gradient_degree>& vc, const LayerPolynomial& zeta,
+                  std::span<PgFlatGradientTerm> output, PgFlatGradientKind kind,
+                  ReferenceArithmetic& math) {
     for (unsigned depth = 0; depth <= depth_degree; ++depth) {
         visit_planar(gradient_degree, [&](unsigned u, unsigned v) {
             math.visit(1);
@@ -278,10 +285,11 @@ void canonicalize(std::span<const Tensor> local, const PlanarPowers& uc, const P
             const auto& tensor = local[idx];
             if (std::ranges::all_of(tensor, [](const R& x) { return x.sign() == 0; }))
                 return;
-            expand_monomial(u, v, depth, uc, vc, zeta, math,
-                            [&](unsigned canonical, const R& factor) {
-                                merge_term(tensor, factor, output[canonical].tensor, math);
-                            });
+            expand_monomial<gradient_degree>(
+                u, v, depth, uc, vc, zeta, math,
+                [&](unsigned a, unsigned b, unsigned d, const R& factor) {
+                    merge_term(tensor, factor, output[gradient_key(a, b, d)].tensor, math);
+                });
         });
     }
     if (kind == PgFlatGradientKind::Direction)
@@ -316,6 +324,7 @@ VolumeDomain volume_domain(const PgIntegrationPartition& partition, core::Index 
             reference_at(vertices, triangle.vertices[2])};
 }
 
+template <unsigned Degree = gradient_degree>
 auto planar_volume_powers(const VolumeDomain& domain, const R& axis_scale,
                           ReferenceArithmetic& math) {
     const auto map = [&](const R& x, const R& y, const R& z, core::Index background) {
@@ -323,23 +332,76 @@ auto planar_volume_powers(const VolumeDomain& domain, const R& axis_scale,
                          math.mul(axis_scale, math.sub(y, x)),
                          math.mul(axis_scale, math.sub(z, x))};
     };
-    auto powers = allocate<PlanarPowers>(math, 2);
-    planar_powers(map(domain.a.s, domain.b.s, domain.c.s, domain.cell.first), powers.values()[0],
-                  math);
-    planar_powers(map(domain.a.t, domain.b.t, domain.c.t, domain.cell.second), powers.values()[1],
-                  math);
+    auto powers = allocate<PlanarPowers<Degree>>(math, 2);
+    planar_powers<Degree>(map(domain.a.s, domain.b.s, domain.c.s, domain.cell.first),
+                          powers.values()[0], math);
+    planar_powers<Degree>(map(domain.a.t, domain.b.t, domain.c.t, domain.cell.second),
+                          powers.values()[1], math);
     return powers;
 }
 
-void pull_cell_dual(std::span<const Tensor> canonical, const PlanarPowers& uc,
-                    const PlanarPowers& vc, const LayerPolynomial& zeta, std::span<Tensor> local,
+void mass_cell_dual(std::span<const Cartesian> local, const PlanarPowers<placement_degree>& uc,
+                    const PlanarPowers<placement_degree>& vc, const LayerPolynomial& zeta,
+                    const PgFlatMoments& moments, const R& density_measure,
+                    std::span<const R, 3> scales, std::span<Cartesian> canonical,
+                    std::span<Cartesian> dual, std::span<Cartesian> output,
                     ReferenceArithmetic& math) {
+    for (unsigned depth = 0; depth <= depth_degree; ++depth)
+        visit_planar(field_bounds[depth], [&](unsigned u, unsigned v) {
+            math.visit(1);
+            const auto& value = local[placement_key(u, v, depth)];
+            if (zero(value))
+                return;
+            expand_monomial<placement_degree>(
+                u, v, depth, uc, vc, zeta, math,
+                [&](unsigned a, unsigned b, unsigned k, const R& factor) {
+                    merge_term(value, factor, canonical[placement_key(a, b, k)], math);
+                });
+        });
+
+    for (unsigned depth = 0; depth <= depth_degree; ++depth)
+        visit_planar(placement_degree, [&](unsigned u, unsigned v) {
+            math.visit(1);
+            const auto& value = canonical[placement_key(u, v, depth)];
+            if (zero(value))
+                return;
+            std::array<R, depth_degree + 1> depth_weights;
+            for (unsigned k = 0; k <= depth_degree; ++k)
+                depth_weights[k] = math.mul(density_measure, moments.depth()[depth + k]);
+            visit_planar(placement_degree, [&](unsigned a, unsigned b) {
+                math.visit(1);
+                const auto& plane_weight = moments.plane()[planar_key(u + a, v + b)];
+                for (unsigned k = 0; k <= depth_degree; ++k)
+                    merge_term(value, math.mul(plane_weight, depth_weights[k]),
+                               dual[placement_key(a, b, k)], math);
+            });
+        });
+
+    for (unsigned depth = 0; depth <= depth_degree; ++depth)
+        visit_planar(field_bounds[depth], [&](unsigned u, unsigned v) {
+            auto& result = output[placement_key(u, v, depth)];
+            expand_monomial<placement_degree>(
+                u, v, depth, uc, vc, zeta, math,
+                [&](unsigned a, unsigned b, unsigned k, const R& factor) {
+                    merge_term(dual[placement_key(a, b, k)], factor, result, math);
+                });
+            for (auto& component : result)
+                if (component.sign() != 0)
+                    component = math.mul(component, scales[depth]);
+        });
+}
+
+void pull_cell_dual(std::span<const Tensor> canonical, const PlanarPowers<gradient_degree>& uc,
+                    const PlanarPowers<gradient_degree>& vc, const LayerPolynomial& zeta,
+                    std::span<Tensor> local, ReferenceArithmetic& math) {
     for (unsigned depth = 0; depth <= depth_degree; ++depth)
         visit_planar(gradient_degree, [&](unsigned u, unsigned v) {
             auto& dual = local[gradient_key(u, v, depth)];
-            expand_monomial(u, v, depth, uc, vc, zeta, math, [&](unsigned source, const R& factor) {
-                merge_term(canonical[source], factor, dual, math);
-            });
+            expand_monomial<gradient_degree>(
+                u, v, depth, uc, vc, zeta, math,
+                [&](unsigned a, unsigned b, unsigned d, const R& factor) {
+                    merge_term(canonical[gradient_key(a, b, d)], factor, dual, math);
+                });
         });
 }
 
@@ -419,7 +481,8 @@ void condition_force(const PgConditioningCertificate& conditioning, std::span<co
 // across all requested conditioned columns and all displacement axes.
 void raw_basis_gradient(const PgRankPreparation& rank, PgRankBasisColumn column, PgCellIndex cell,
                         std::span<const R, 3> scale, std::span<const Cartesian, 3> inverse,
-                        const PlanarPowers& uc, const PlanarPowers& vc, const LayerPolynomial& zeta,
+                        const PlanarPowers<gradient_degree>& uc,
+                        const PlanarPowers<gradient_degree>& vc, const LayerPolynomial& zeta,
                         std::span<Cartesian> output, ReferenceArithmetic& math) {
     const auto rows = partition_take(rank.rows());
     for (auto index : partition_take(rank.basis_indices(column))) {
@@ -438,11 +501,11 @@ void raw_basis_gradient(const PgRankPreparation& rank, PgRankBasisColumn column,
             if (powers[direction] == 0)
                 continue;
             const auto factor = math.mul(scaled, integer(math, powers[direction]));
-            expand_monomial(
+            expand_monomial<gradient_degree>(
                 powers[0] - (direction == 0 ? 1U : 0U), powers[1] - (direction == 1 ? 1U : 0U),
                 powers[2] - (direction == 2 ? 1U : 0U), uc, vc, zeta, math,
-                [&](unsigned key, const R& change) {
-                    auto& coefficient = output[key];
+                [&](unsigned a, unsigned b, unsigned d, const R& change) {
+                    auto& coefficient = output[gradient_key(a, b, d)];
                     const auto weighted = math.mul(factor, change);
                     for (unsigned j = 0; j < dimension; ++j)
                         if (inverse[direction][j].sign() != 0)
@@ -598,6 +661,76 @@ PgFlatPlacement::gradient(const PgPreparedPatch& patch, core::Index volume,
                                             std::move(measure),
                                             std::move(output),
                                             math.info()};
+            } catch (const PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
+}
+
+core::Result<PgFlatOriginalMassAction>
+PgFlatPlacement::mass_volume(const PgPreparedPatch& patch, core::Index volume, core::LayerId layer,
+                             const R& density, const PgFlatMoments& moments,
+                             const PgReferenceLimits& limits,
+                             core::ResourcePlan& memory) const noexcept {
+    return core::guard_entry(
+        operation, core::FailureCode::InvalidInput, {},
+        [&]() -> core::Result<PgFlatOriginalMassAction> {
+            try {
+                ReferenceArithmetic math{limits, memory};
+                math.cancel();
+                if (cells_.size() == 0 || kind_ != PgFlatGradientKind::Direction ||
+                    density.sign() <= 0 ||
+                    moments.plane().size() < triangle_size(2 * placement_degree) ||
+                    moments.depth().size() <= 2 * depth_degree)
+                    partition_fail(core::FailureCode::InvalidInput);
+                if (partition_take(patch.info()).identity != patch_)
+                    partition_fail(core::FailureCode::StaleGeneration);
+                const auto& basis = *partition_take(patch.conditioning().reference_basis());
+                const auto& rank = *partition_take(basis.rank());
+                const auto source = partition_take(basis.source());
+                const auto domain = volume_domain(source.partition, volume);
+                if (domain.layer.id != layer)
+                    partition_fail(core::FailureCode::StaleGeneration);
+                const auto count = patch.reference_coordinates().size();
+                constexpr auto scratch =
+                    3 * dimension * placement_slots +
+                    2 * (placement_degree + 1) * triangle_size(placement_degree) +
+                    reference_live_rationals;
+                const auto retained = partition_add(rational_slots(), 1 + moments.plane().size() +
+                                                                          moments.depth().size());
+                math.admit(partition_add(partition_add(scratch, retained),
+                                         partition_mul(2 * dimension, count)));
+                const auto width = math.sub(domain.layer.upper, domain.layer.lower);
+                const auto measure =
+                    math.mul(math.mul(chart_jacobian_, domain.triangle.twice_area), width);
+                if (measure.sign() <= 0)
+                    partition_fail(core::FailureCode::GeometryInvalid);
+                const auto density_measure = math.mul(density, measure);
+                const auto powers = planar_volume_powers<placement_degree>(
+                    domain, index_value(math, 2 * cell_axis_), math);
+                const auto zeta = layer_powers(domain.layer, math);
+                const auto frame = partition_take(basis.frame());
+                const auto thickness = partition_take(source.partition.thickness()).values;
+                const auto two = math.constant("2");
+                const auto h = math.div(thickness.front(), math.mul(two, frame.length_metres));
+                const std::array scales{math.constant("1"), math.copy(h),
+                                        math.div(math.square(h), two)};
+                const auto offset = cell_index(domain.cell, cell_axis_) * placement_slots;
+                auto canonical = allocate<Cartesian>(math, placement_slots);
+                auto dual = allocate<Cartesian>(math, placement_slots);
+                auto local_dual = allocate<Cartesian>(math, placement_slots);
+                mass_cell_dual(cells_.values().subspan(offset, placement_slots), powers.values()[0],
+                               powers.values()[1], zeta, moments, density_measure, scales,
+                               canonical.values(), dual.values(), local_dual.values(), math);
+                auto raw = allocate<Cartesian>(math, count);
+                raw_rows(rank, domain.cell, local_dual.values(), raw.values(), math);
+                auto result = allocate<Cartesian>(math, count);
+                condition_force(patch.conditioning(), raw.values(), result.values(), math);
+                auto mass = math.mul(math.mul(density_measure, moments.plane().front()),
+                                     moments.depth().front());
+                math.cancel();
+                return PgFlatOriginalMassAction{patch_, std::move(mass), std::move(result),
+                                                math.info()};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }

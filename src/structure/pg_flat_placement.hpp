@@ -107,6 +107,15 @@ private:
     PgReferenceCallInfo work_;
 };
 
+class PgFlatMoments;
+
+struct PgFlatOriginalMassAction {
+    PgPreparedPatchIdentity patch;
+    ExactRational mass_kg;
+    core::PlannedBuffer<PgCartesianExactPosition> action_kg_metres;
+    PgReferenceCallInfo work;
+};
+
 /// Own the exact displacement coefficients in the selected, unconditioned flat basis.
 /// Reference shape scales are already incorporated into each cell's (u,v,ζ) polynomial.
 /// All later volume queries use the same trial and retained coefficients.
@@ -128,6 +137,12 @@ public:
                                                               core::Index volume,
                                                               const PgReferenceLimits&,
                                                               core::ResourcePlan&) const noexcept;
+
+    /// Integrate the consistent reference mass on one owned layer volume using this direction.
+    [[nodiscard]] core::Result<PgFlatOriginalMassAction>
+    mass_volume(const PgPreparedPatch&, core::Index volume, core::LayerId,
+                const ExactRational& density, const PgFlatMoments&, const PgReferenceLimits&,
+                core::ResourcePlan&) const noexcept;
 
     /// Known scalar storage of this placement, for nested live-budget admission.
     [[nodiscard]] std::uint64_t rational_slots() const noexcept {
