@@ -477,6 +477,33 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         CHECK(upper[k] >= oracle[k]);
         CHECK(upper[k] - lower[k] < Q{1, Z{1} << 100});
     }
+    std::vector<pg::PgCartesianExactPosition> candidate_position(q.size());
+    const Q candidate_fraction{power_of_two + 3, 4 * (power_of_two + 29)};
+    for (std::size_t i = 0; i < candidate_position.size(); ++i)
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            candidate_position[i][axis] = own(
+                exact(q.values()[i][axis]) + exact(scaled_h.values()[i][axis]) * candidate_fraction,
+                work, memory);
+    const auto candidate_owner = fixture::take(
+        pg::detail::PgFlatPlacement::prepare(patch, {identity, candidate_position}, work, memory));
+    const auto gradients = fixture::take(candidate_owner.gradient(patch, 0, work, memory));
+    const auto exact_candidate =
+        fixture::take(elastic.volume_actions(bound, gradients, nullptr, work, memory));
+    auto candidate_limits = narrow;
+    candidate_limits.algebra.maximum_value_bits = 2304;
+    REQUIRE(exact_candidate.energy_joules.lower.denominator_bits() >
+            candidate_limits.algebra.maximum_value_bits);
+    const auto bounded_candidate =
+        fixture::take(elastic.volume_actions(bound, gradients, nullptr, candidate_limits, memory));
+    CHECK(exact(bounded_candidate.energy_joules.lower) <=
+          exact(exact_candidate.energy_joules.lower));
+    CHECK(exact(bounded_candidate.energy_joules.upper) >=
+          exact(exact_candidate.energy_joules.upper));
+    CHECK(exact(bounded_candidate.energy_joules.upper) -
+              exact(bounded_candidate.energy_joules.lower) <
+          Q{1, Z{1} << 100});
+    CHECK(std::ranges::equal(bounded_candidate.original_force.values(),
+                             exact_candidate.original_force.values()));
     std::array<pg::PgMaterialEnclosure, 5> potential;
     for (std::size_t k = 0; k < potential.size(); ++k) {
         if (k < 2)
@@ -515,7 +542,8 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         CHECK(batch.layer == f.layer);
         CHECK(batch.original_force.size() == q0.size());
         CHECK(batch.original_tangent_action->size() == q0.size());
-        CHECK(batch.energy_joules == observed.energy_joules);
+        CHECK(batch.energy_joules.lower == observed.energy_joules);
+        CHECK(batch.energy_joules.upper == observed.energy_joules);
         CHECK(pairing(batch.original_force.values(), v.values()) ==
               exact(observed.original_force_work_joules));
         CHECK(pairing(batch.original_tangent_action->values(), v.values()) ==
@@ -665,7 +693,8 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             const auto zero_strain = fixture::take(reference.gradient(patch, i, work, memory));
             const auto zero_force =
                 fixture::take(elastic.volume_actions(bound, zero_strain, nullptr, work, memory));
-            CHECK(zero_force.energy_joules.sign() == 0);
+            CHECK(zero_force.energy_joules.lower.sign() == 0);
+            CHECK(zero_force.energy_joules.upper.sign() == 0);
             CHECK_FALSE(zero_force.original_tangent_action);
             const auto first_material =
                 fixture::take(elastic.volume_tangent_moments(bound, zero_strain, work, memory));

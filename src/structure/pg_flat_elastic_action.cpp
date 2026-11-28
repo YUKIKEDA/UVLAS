@@ -317,6 +317,42 @@ PgMaterialEnclosure energy_enclosure(const EnergyEstimate& estimate, const R& me
             outward_material_grid(upper, bits, GridEnd::Upper, math)};
 }
 
+std::uint32_t energy_projection_bits(const PgReferenceLimits& limits) {
+    constexpr std::uint64_t default_grid = 128;
+    const auto bits =
+        static_cast<std::uint32_t>(std::min({default_grid, limits.algebra.maximum_value_bits / 4,
+                                             limits.algebra.maximum_work_bits / 8}));
+    if (bits == 0)
+        partition_fail(core::FailureCode::ResourceExceeded);
+    return bits;
+}
+
+PgMaterialEnclosure strain_energy(const Quadratics& green, const IsotropicLaw& law,
+                                  const PgFlatMoments& moments, const R& measure, const R& two,
+                                  std::uint64_t input_live, ReferenceArithmetic& math) {
+    try {
+        auto energy =
+            math.mul(measure, math.div(elastic_pair(green, green, law, moments, two, math), two));
+        auto upper = math.copy(energy);
+        return {std::move(energy), std::move(upper)};
+    } catch (const PartitionAbort& exact) {
+        if (exact.failure.code != core::FailureCode::ResourceExceeded ||
+            exact.failure.details.resources)
+            throw;
+    }
+
+    const auto bits = energy_projection_bits(math.limits);
+    math.leaf_limits = math.limits.algebra;
+    // The strain stays exact for the original-force contraction below.
+    math.admit(partition_add(input_live, 2 * polynomials * strain_slots + 2 * polynomials +
+                                             reference_live_rationals));
+    math.charge();
+    const auto spacing = rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
+    const auto projected = project_strain(green, bits, spacing, math);
+    return energy_enclosure(pair_estimate(projected, projected, law, moments, two, math), measure,
+                            two, bits, math);
+}
+
 using Symmetric = std::array<R, mandel_components>;
 using Tensor = PgFlatGradientDual;
 constexpr unsigned native_plane = strain_plane / 2, native_depth = strain_depth / 2;
@@ -932,14 +968,16 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                     moments.plane().size() + moments.depth().size();
                 constexpr std::uint64_t constitutive_live =
                     2 * (polynomials + mandel_components) * strain_slots + dim * dim * cubic_slots;
-                const auto active_live = input_live + constitutive_live + reference_live_rationals;
+                const auto active_live =
+                    input_live + constitutive_live + reference_live_rationals + 2;
                 math.admit(partition_add(active_live, dim * dim * native_slots));
                 const auto material = isotropic(law, math);
                 const auto two = math.constant("2");
                 const auto green = strain(f, f, true, two, math);
-                auto energy = math.mul(
-                    f.jacobian_cubic_metres,
-                    math.div(elastic_pair(green, green, material, moments, two, math), two));
+                auto energy = strain_energy(green, material, moments, f.jacobian_cubic_metres, two,
+                                            input_live, math);
+                math.leaf_limits = limits.algebra;
+                math.admit(partition_add(active_live, dim * dim * native_slots));
                 const auto s = second_piola(green, material, math);
                 auto first_piola = allocate<Tensor>(math, cubic_slots);
                 add_first_piola(f, s, first_piola.values(), math);
@@ -1079,12 +1117,7 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
 
                 // Retry only the energy contraction. The exact gradients and strain coefficients
                 // are retained, and work and allocations spent in the exact attempt stay charged.
-                constexpr std::uint64_t default_grid = 128;
-                const auto bits = static_cast<std::uint32_t>(
-                    std::min({default_grid, limits.algebra.maximum_value_bits / 4,
-                              limits.algebra.maximum_work_bits / 8}));
-                if (bits == 0)
-                    partition_fail(core::FailureCode::ResourceExceeded);
+                const auto bits = energy_projection_bits(limits);
                 math.leaf_limits = limits.algebra;
                 math.admit(partition_add(held, 6 * polynomials * strain_slots + 6 * polynomials +
                                                    reference_live_rationals));

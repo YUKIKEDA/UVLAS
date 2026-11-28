@@ -144,7 +144,7 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                 std::uint64_t total_volumes = 0;
                 std::uint64_t retained_rationals = partition_mul(2, coordinates);
                 auto subdivisions = limits.maximum_subdivisions;
-                pg::ExactRational energy;
+                pg::PgMaterialEnclosure energy;
                 pg::PgMaterialEnclosure applied_work;
                 for (std::size_t p = 0; p < inputs.size(); ++p) {
                     math.visit(1);
@@ -196,7 +196,8 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                         if (action.original_force.size() != q.size())
                             partition_fail(FailureCode::InvalidInput);
                         admit(math, live);
-                        energy = math.add(energy, action.energy_joules);
+                        energy.lower = math.add(energy.lower, action.energy_joules.lower);
+                        energy.upper = math.add(energy.upper, action.energy_joules.upper);
                         for (std::size_t i = 0; i < q.size(); ++i)
                             for (std::size_t a = 0; a < components; ++a)
                                 exact_force.values()[i][a] =
@@ -225,8 +226,8 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                         }
                     }
                 }
-                pg::PgMaterialEnclosure potential{math.sub(energy, applied_work.upper),
-                                                  math.sub(energy, applied_work.lower)};
+                pg::PgMaterialEnclosure potential{math.sub(energy.lower, applied_work.upper),
+                                                  math.sub(energy.upper, applied_work.lower)};
                 math.cancel();
                 return CasePgFlatTrial{id,
                                        std::move(retained),

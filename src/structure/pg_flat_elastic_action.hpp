@@ -151,7 +151,7 @@ struct PgFlatOriginalElasticVolumeAction {
     PgPreparedPatchIdentity patch;
     core::Index volume;
     core::LayerId layer;
-    ExactRational energy_joules;
+    PgMaterialEnclosure energy_joules;
     core::PlannedBuffer<PgCartesianExactPosition> original_force;
     std::optional<core::PlannedBuffer<PgCartesianExactPosition>> original_tangent_action;
     PgReferenceCallInfo work;
