@@ -605,6 +605,7 @@ uvlas_add_test(numerics.sparse_solve
     LABELS unit integration verification negative
     SOURCES numerics/sparse_solve_test.cpp
     LIBS uvlas_numerics Boost::multiprecision)
+target_include_directories(uvlas_test_numerics_sparse_solve PRIVATE "${PROJECT_SOURCE_DIR}/src/numerics")
 
 uvlas_add_test(numerics.eigen_generalized LABELS unit negative verification
     SOURCES numerics/eigen_generalized_test.cpp LIBS uvlas_numerics Boost::multiprecision)

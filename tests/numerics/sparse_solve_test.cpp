@@ -1,3 +1,4 @@
+#include "sparse_spd_enclosure.hpp"
 #include "sparse_test_support.hpp"
 
 #include <boost/multiprecision/cpp_bin_float.hpp>
@@ -7,6 +8,78 @@
 #include <limits>
 
 using namespace sparse_test;
+
+TEST_CASE("Sparse tangent qualification includes the full componentwise enclosure",
+          "[N4-05][R-05]") {
+    using uvlas::numerics::linear::detail::inspect_sparse_spd_enclosure;
+
+    Fixture fixture{3};
+    // Exact spectrum {1/4, 9/4, 4}. The third DOF only stores its diagonal.
+    const std::array<Triplet, 5> entries{
+        {{0, 0, 1.25}, {1, 0, 1}, {0, 1, 1}, {1, 1, 1.25}, {2, 2, 4}}};
+    auto center = fixture.matrix(3, entries);
+    const SparseOperator input{center, context()};
+    CHECK(take(inspect_sparse_spd(input, limits(), fixture.plan)).status() ==
+          SparseSpdStatus::PositiveDefinite);
+
+    const std::array<double, 5> exact{};
+    CHECK(take(inspect_sparse_spd_enclosure(input, exact, limits(), fixture.plan)) == 0);
+    // The radius matrix has a row sum of 3/16 and column sums at most 1/8.
+    // Its entries bound the errors even if the input radii differ across the diagonal.
+    const std::array tight{1.0 / 8, 0.0, 1.0 / 16, 0.0, 0.0};
+    const double eta = take(inspect_sparse_spd_enclosure(input, tight, limits(), fixture.plan));
+    CHECK(eta == std::nextafter(3.0 / 16, std::numeric_limits<double>::infinity()));
+
+    // Increasing the first off-diagonal pair to 1+3/8 gives one symmetric
+    // member with eigenvalue -1/8 along (1,-1,0). The center alone still passes.
+    const std::array wide{0.0, 3.0 / 8, 3.0 / 8, 0.0, 0.0};
+    const auto rejected = inspect_sparse_spd_enclosure(input, wide, limits(), fixture.plan);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == core::FailureCode::PrecisionUnresolved);
+
+    const std::array original_values{1.25, 1.0, 1.0, 1.25, 4.0};
+    const std::array<core::Index, 4> original_offsets{0, 2, 4, 5};
+    const std::array<core::Index, 5> original_rows{0, 1, 0, 1, 2};
+    CHECK(std::ranges::equal(center.values(), original_values));
+    CHECK(std::ranges::equal(center.column_offsets(), original_offsets));
+    CHECK(std::ranges::equal(center.row_indices(), original_rows));
+}
+
+TEST_CASE("Sparse tangent qualification rejects invalid radii and caps",
+          "[N4-05][R-05][negative]") {
+    using uvlas::numerics::linear::detail::inspect_sparse_spd_enclosure;
+
+    Fixture fixture{2};
+    const std::array<Triplet, 4> entries{{{0, 0, 2}, {1, 0, 1}, {0, 1, 1}, {1, 1, 2}}};
+    auto center = fixture.matrix(2, entries);
+    const SparseOperator input{center, context()};
+    const auto expect_failure = [&](std::span<const double> radii, core::FailureCode code,
+                                    core::ResourcePlan& plan) {
+        const auto result = inspect_sparse_spd_enclosure(input, radii, limits(), plan);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == code);
+    };
+    const std::array wrong_size{0.0};
+    expect_failure(wrong_size, core::FailureCode::InvalidInput, fixture.plan);
+    const std::array negative{0.0, 0.0, -0.25, 0.0};
+    expect_failure(negative, core::FailureCode::InvalidInput, fixture.plan);
+    const std::array nonfinite{0.0, 0.0, std::numeric_limits<double>::infinity(), 0.0};
+    expect_failure(nonfinite, core::FailureCode::Nonfinite, fixture.plan);
+    const double maximum = std::numeric_limits<double>::max();
+    const std::array overflow{maximum, maximum, 0.0, 0.0};
+    expect_failure(overflow, core::FailureCode::PrecisionUnresolved, fixture.plan);
+
+    core::ResourcePlan unavailable{0};
+    const std::array small{0.25, 0.0, 0.0, 0.25};
+    expect_failure(small, core::FailureCode::ResourceExceeded, unavailable);
+    auto asymmetric_entries = entries;
+    asymmetric_entries[1].value = 0.5;
+    auto asymmetric = fixture.matrix(2, asymmetric_entries);
+    const auto asymmetry = inspect_sparse_spd_enclosure(SparseOperator{asymmetric, context()},
+                                                        small, limits(), fixture.plan);
+    REQUIRE_FALSE(asymmetry);
+    CHECK(asymmetry.error().code == core::FailureCode::InvalidInput);
+}
 
 TEST_CASE("Sparse product solves KKT with original constraints and support reaction",
           "[N4-05][N4-03]") {

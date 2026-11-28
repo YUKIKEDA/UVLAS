@@ -3,6 +3,7 @@
 #include "linear_candidate_detail.hpp"
 #include "linear_solve_detail.hpp"
 #include "sparse_spd.hpp"
+#include "sparse_spd_enclosure.hpp"
 #include "sparse_triangular.hpp"
 
 #include <algorithm>
@@ -313,6 +314,109 @@ core::Result<SparseSpdDiagnostic> inspect_sparse_spd(const SparseOperator& origi
         }
     }
     return outcome;
+}
+
+core::Result<double>
+detail::inspect_sparse_spd_enclosure(const SparseOperator& center, std::span<const double> radii,
+                                    const Limits& limits, core::ResourcePlan& plan) noexcept {
+    const auto checked = check_operator(center, limits);
+    if (!checked) {
+        return std::unexpected(checked.error());
+    }
+    const auto& matrix = center.values();
+    if (radii.size() != matrix.values().size()) {
+        return fail(core::FailureCode::InvalidInput);
+    }
+    const auto environment = two_sum(0, 0);
+    if (!environment) {
+        return std::unexpected(environment.error());
+    }
+    bool exact = true;
+    for (const double radius : radii) {
+        if (!std::isfinite(radius)) {
+            return fail(core::FailureCode::Nonfinite);
+        }
+        if (radius < 0) {
+            return fail(core::FailureCode::InvalidInput);
+        }
+        exact &= radius == 0;
+    }
+
+    const auto qualify = [&](const SparseOperator& candidate, double eta) -> core::Result<double> {
+        const auto proof = inspect_sparse_spd(candidate, limits, plan);
+        if (!proof) {
+            return std::unexpected(proof.error());
+        }
+        if (proof->status() == SparseSpdStatus::Asymmetric) {
+            return fail(core::FailureCode::InvalidInput);
+        }
+        if (proof->status() != SparseSpdStatus::PositiveDefinite) {
+            return fail(core::FailureCode::PrecisionUnresolved);
+        }
+        return eta;
+    };
+    if (exact) {
+        return qualify(center, 0);
+    }
+
+    const auto order = matrix.rows();
+    const auto offsets = matrix.column_offsets();
+    const auto rows = matrix.row_indices();
+    const auto values = matrix.values();
+    double eta = 0;
+    {
+        auto row_sums = plan.allocate<double>(order, operation);
+        if (!row_sums) {
+            return std::unexpected(row_sums.error());
+        }
+        // max(||D||_1, ||D||_inf) bounds ||D||_2 even if the radii for the two
+        // halves of the symmetric operator were rounded independently.
+        for (std::size_t column = 0; column < static_cast<std::size_t>(order); ++column) {
+            double column_sum = 0;
+            for (auto entry = offsets[column]; entry < offsets[column + 1]; ++entry) {
+                const auto index = static_cast<std::size_t>(entry);
+                auto& row_sum = row_sums->values()[static_cast<std::size_t>(rows[index])];
+                column_sum = sparse_up_add(column_sum, radii[index]);
+                row_sum = sparse_up_add(row_sum, radii[index]);
+                eta = std::max({eta, row_sum, column_sum});
+            }
+        }
+    }
+    if (!std::isfinite(eta)) {
+        return fail(core::FailureCode::PrecisionUnresolved);
+    }
+
+    auto lower = plan.allocate<double>(static_cast<core::Index>(values.size()), operation);
+    if (!lower) {
+        return std::unexpected(lower.error());
+    }
+    std::ranges::copy(values, lower->values().begin());
+    for (core::Index column = 0; column < order; ++column) {
+        const auto index = static_cast<std::size_t>(column);
+        const auto begin = rows.begin() + offsets[index];
+        const auto end = rows.begin() + offsets[index + 1];
+        const auto diagonal = std::lower_bound(begin, end, column);
+        if (diagonal == end || *diagonal != column) {
+            return fail(core::FailureCode::PrecisionUnresolved);
+        }
+        const auto slot = static_cast<std::size_t>(diagonal - rows.begin());
+        if (values[slot] <= eta) {
+            return fail(core::FailureCode::PrecisionUnresolved);
+        }
+        const auto diff = two_sum(values[slot], -eta);
+        if (!diff) {
+            return std::unexpected(diff.error());
+        }
+        lower->values()[slot] = diff->lo < 0 ? std::nextafter(diff->hi, 0.0) : diff->hi;
+    }
+    // Only the diagonals round toward a lower matrix in the Loewner order.
+    // The production Rump check then qualifies this exact represented matrix.
+    const auto shifted =
+        SparseReal::copy_csc(order, order, offsets, rows, lower->values(), plan, operation);
+    if (!shifted) {
+        return std::unexpected(shifted.error());
+    }
+    return qualify(SparseOperator{*shifted, center.context()}, eta);
 }
 
 SparsePrepared::SparsePrepared(std::unique_ptr<detail::SparsePreparedData> data, Context context,
