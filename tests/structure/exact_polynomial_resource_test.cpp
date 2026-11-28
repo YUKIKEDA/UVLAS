@@ -181,6 +181,8 @@ TEST_CASE("Exact preparation translates both external and owned allocation failu
         REQUIRE_FALSE(result);
         CHECK(result.error().code == core::FailureCode::ResourceExceeded);
         CHECK(result.error().operation == core::Operation::PrepareModel);
+        const auto& resources = result.error().details.resources;
+        CHECK((!resources || resources->kind == core::ResourceKind::Bytes));
         CHECK(output.allocated_bytes() == 0);
         CHECK(*source == *control);
     }
@@ -218,4 +220,45 @@ TEST_CASE("Exact admission rejects known bad input and budgets without allocatin
     REQUIRE_FALSE(invalid);
     CHECK(invalid.error().code == core::FailureCode::InvalidInput);
     CHECK(attempts.load() == 0);
+}
+
+TEST_CASE("Exact algebra reports required operand and guarded widths in bits",
+          "[SH-D03][N4-02][N4-08][negative]") {
+    core::ResourcePlan plan{budget};
+    const auto wide = ExactRational::from_binary64(0x1p200, limits(), plan);
+    REQUIRE(wide);
+    auto capped = limits();
+    capped.maximum_value_bits = 128;
+    const auto value = wide->clone(capped, plan);
+    REQUIRE_FALSE(value);
+    CHECK(value.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(value.error().details.resources ==
+          core::ResourceUsage{core::ResourceKind::Bits, 201, 128});
+
+    capped = limits();
+    capped.maximum_work_bits = 128;
+    const auto work = wide->clone(capped, plan);
+    REQUIRE_FALSE(work);
+    CHECK(work.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(work.error().details.resources ==
+          core::ResourceUsage{core::ResourceKind::Bits, 201, 128});
+
+    const auto small = ExactRational::from_binary64(0x1p62, limits(), plan);
+    REQUIRE(small);
+    capped.maximum_work_bits = 64;
+    const auto guarded = small->clone(capped, plan);
+    REQUIRE_FALSE(guarded);
+    CHECK(guarded.error().code == core::FailureCode::ResourceExceeded);
+    const auto& resources = guarded.error().details.resources;
+    REQUIRE(resources);
+    CHECK(resources->kind == core::ResourceKind::Bits);
+    CHECK(resources->required > resources->observed);
+    CHECK(resources->observed == 64);
+
+    core::ResourcePlan empty{0};
+    const auto bytes = small->clone(limits(), empty);
+    REQUIRE_FALSE(bytes);
+    CHECK(bytes.error().code == core::FailureCode::ResourceExceeded);
+    REQUIRE(bytes.error().details.resources);
+    CHECK(bytes.error().details.resources->kind == core::ResourceKind::Bytes);
 }

@@ -57,7 +57,8 @@ enum class ResourceKind : std::uint8_t {
     Bytes,                ///< Memory measured in bytes.
     Iterations,           ///< Count of iterations.
     OperatorApplications, ///< Count of operator applications.
-    Nanoseconds           ///< Duration measured in nanoseconds.
+    Nanoseconds,          ///< Duration measured in nanoseconds.
+    Bits                  ///< Exact algebra width, with observed equal to the admitted cap.
 };
 
 /// Resource diagnostic with explicit units; omit the entire value if unknown.
@@ -66,7 +67,7 @@ struct ResourceUsage {
     ResourceKind kind;
     /// Required amount determined by the reporting operation.
     std::uint64_t required;
-    /// Amount measured by the reporting operation.
+    /// Amount measured or admitted by the reporting operation.
     std::uint64_t observed;
     /// Store supplied counts in the same unit; does not estimate resource demand.
     constexpr ResourceUsage(ResourceKind unit, std::uint64_t required_count,

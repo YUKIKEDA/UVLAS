@@ -450,6 +450,32 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         REQUIRE(fallback.projection_fractional_bits == 128);
         CHECK(wide.quartic.lower.denominator_bits() > narrow.algebra.maximum_value_bits);
         CHECK(fallback.work.scalar_operations > 0);
+        if (i == 0) {
+            auto low = work;
+            REQUIRE(wide.work.scalar_operations > 0);
+            low.maximum_scalar_operations = wide.work.scalar_operations - 1;
+            const auto operations =
+                elastic.volume_energy_coefficients(bound, f, delta, low, memory);
+            REQUIRE_FALSE(operations);
+            CHECK(operations.error().code == core::FailureCode::ResourceExceeded);
+            CHECK_FALSE(operations.error().details.resources);
+
+            low = work;
+            REQUIRE(wide.work.partition_visits > 0);
+            low.maximum_partition_visits = wide.work.partition_visits - 1;
+            const auto visits = elastic.volume_energy_coefficients(bound, f, delta, low, memory);
+            REQUIRE_FALSE(visits);
+            CHECK(visits.error().code == core::FailureCode::ResourceExceeded);
+            CHECK_FALSE(visits.error().details.resources);
+
+            low = work;
+            std::stop_source cancelled;
+            cancelled.request_stop();
+            low.cancellation = cancelled.get_token();
+            const auto stopped = elastic.volume_energy_coefficients(bound, f, delta, low, memory);
+            REQUIRE_FALSE(stopped);
+            CHECK(stopped.error().code == core::FailureCode::Cancelled);
+        }
         const std::array projected{&fallback.quadratic, &fallback.cubic, &fallback.quartic};
         const std::array expected{&wide.quadratic, &wide.cubic, &wide.quartic};
         for (std::size_t k = 0; k < projected.size(); ++k) {

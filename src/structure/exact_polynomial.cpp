@@ -20,6 +20,12 @@ struct Stop {
 [[noreturn]] void stop(core::FailureCode code) {
     throw Stop{core::Failure{code, operation}};
 }
+[[noreturn]] void stop_width(std::uint64_t required, std::uint64_t admitted) {
+    core::FailureDetails details;
+    details.resources = core::ResourceUsage{core::ResourceKind::Bits, required, admitted};
+    throw Stop{core::Failure{core::FailureCode::ResourceExceeded, operation, details}};
+}
+
 std::uint64_t plus(std::uint64_t a, std::uint64_t b) {
     if (b > std::numeric_limits<std::uint64_t>::max() - a)
         stop(core::FailureCode::ResourceExceeded);
@@ -85,8 +91,9 @@ void validate(const ExactLimits& limits) {
     (void)index(limits.maximum_work_bits);
 }
 void check_value(const Rational& value, const ExactLimits& limits) {
-    if (value_bits(value) > limits.maximum_value_bits)
-        stop(core::FailureCode::ResourceExceeded);
+    const auto bits = value_bits(value);
+    if (bits > limits.maximum_value_bits)
+        stop_width(bits, limits.maximum_value_bits);
 }
 void check_powers(ExactPowers powers, const ExactLimits& limits) {
     if (powers.first < 0 || powers.second < 0)
@@ -105,8 +112,10 @@ enum class Scratch : std::uint8_t { RationalOperation, Normalize, Compare, Copy 
 ExactPreparationInfo admit(const ExactLimits& limits, std::uint64_t work, std::uint64_t raw,
                            std::uint64_t borrowed, std::uint64_t slots = 7,
                            Scratch scratch = Scratch::RationalOperation) {
-    if (work > limits.maximum_work_bits || raw > limits.maximum_raw_terms)
+    if (raw > limits.maximum_raw_terms)
         stop(core::FailureCode::ResourceExceeded);
+    if (work > limits.maximum_work_bits)
+        stop_width(work, limits.maximum_work_bits);
     if (std::holds_alternative<ExactRequireProvenBound>(limits.external_memory))
         stop(core::FailureCode::Unsupported);
     constexpr auto width = IntegerBackend::limb_bits;
@@ -114,7 +123,7 @@ ExactPreparationInfo admit(const ExactLimits& limits, std::uint64_t work, std::u
         slots == 0 && work == 0 ? 0 : plus(plus(work / width, work % width != 0 ? 1 : 0), 2);
     const auto guarded_bits = times(limbs, width);
     if (guarded_bits > limits.maximum_work_bits)
-        stop(core::FailureCode::ResourceExceeded);
+        stop_width(guarded_bits, limits.maximum_work_bits);
     const auto capacity = limbs <= IntegerBackend::internal_limb_count ? 0 : times(4, limbs);
     const auto old_heap = capacity == 0 ? 0 : limbs;
     // GCD's shared aliases can become owners after fallback swaps. Count U/V/t

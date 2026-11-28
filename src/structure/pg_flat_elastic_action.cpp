@@ -317,6 +317,11 @@ PgMaterialEnclosure energy_enclosure(const EnergyEstimate& estimate, const R& me
             outward_material_grid(upper, bits, GridEnd::Upper, math)};
 }
 
+bool energy_width_exceeded(const core::Failure& failure) noexcept {
+    return failure.code == core::FailureCode::ResourceExceeded && failure.details.resources &&
+           failure.details.resources->kind == core::ResourceKind::Bits;
+}
+
 std::uint32_t energy_projection_bits(const PgReferenceLimits& limits) {
     constexpr std::uint64_t default_grid = 128;
     const auto bits =
@@ -336,8 +341,7 @@ PgMaterialEnclosure strain_energy(const Quadratics& green, const IsotropicLaw& l
         auto upper = math.copy(energy);
         return {std::move(energy), std::move(upper)};
     } catch (const PartitionAbort& exact) {
-        if (exact.failure.code != core::FailureCode::ResourceExceeded ||
-            exact.failure.details.resources)
+        if (!energy_width_exceeded(exact.failure))
             throw;
     }
 
@@ -1110,8 +1114,7 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                                                            std::move(quartic), math.info(),
                                                            std::nullopt};
                 } catch (const PartitionAbort& exact) {
-                    if (exact.failure.code != core::FailureCode::ResourceExceeded ||
-                        exact.failure.details.resources)
+                    if (!energy_width_exceeded(exact.failure))
                         throw;
                 }
 
