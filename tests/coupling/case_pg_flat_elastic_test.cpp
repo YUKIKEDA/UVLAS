@@ -1,6 +1,7 @@
 #include "../io/reference_declarations_fixture.hpp"
 #include "../structure/pg_partition_test_support.hpp"
 #include "coupling/case_pg_flat_elastic.hpp"
+#include "coupling/case_pg_flat_line_search.hpp"
 #include "structure/exact_polynomial_detail.hpp"
 #include "structure/pg_flat_placement.hpp"
 
@@ -425,6 +426,79 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     const auto partition = fixture::take(basis->source());
     const auto volumes = fixture::take(partition.partition.volumes());
     REQUIRE(volumes.size() == 16);
+    // Use the same supported nonaffine field with a large, independently chosen odd
+    // denominator. Its coefficients fit for the first two powers, while the quartic
+    // no longer fits in the smaller value budget. Its physical magnitude stays O(1).
+    const Z power_of_two = Z{1} << 300;
+    const Q direction_scale = -4 * amplitude * Q{power_of_two + 1, power_of_two + 17};
+    for (auto& row : displacement)
+        row[0] = own(exact(row[0]) * direction_scale, work, memory);
+    const auto scaled_h = fixture::take(fixed.tangent({id, displacement}, work, workspace, memory));
+    const auto scaled_owner = fixture::take(pg::detail::PgFlatPlacement::prepare_direction(
+        patch, {identity, scaled_h.values()}, work, memory));
+    auto narrow = work;
+    narrow.algebra.maximum_value_bits = 1024;
+    std::array<Q, 5> lower{}, upper{};
+    for (core::Index i = 0; std::cmp_less(i, volumes.size()); ++i) {
+        const auto f = fixture::take(f_owner.gradient(patch, i, work, memory));
+        const auto delta = fixture::take(scaled_owner.gradient(patch, i, work, memory));
+        const auto wide =
+            fixture::take(elastic.volume_energy_coefficients(bound, f, delta, work, memory));
+        const auto fallback =
+            fixture::take(elastic.volume_energy_coefficients(bound, f, delta, narrow, memory));
+        CHECK_FALSE(wide.projection_fractional_bits);
+        REQUIRE(fallback.projection_fractional_bits == 128);
+        CHECK(wide.quartic.lower.denominator_bits() > narrow.algebra.maximum_value_bits);
+        CHECK(fallback.work.scalar_operations > 0);
+        const std::array projected{&fallback.quadratic, &fallback.cubic, &fallback.quartic};
+        const std::array expected{&wide.quadratic, &wide.cubic, &wide.quartic};
+        for (std::size_t k = 0; k < projected.size(); ++k) {
+            const auto lo = exact(projected[k]->lower);
+            const auto hi = exact(projected[k]->upper);
+            CHECK(lo <= exact(expected[k]->lower));
+            CHECK(hi >= exact(expected[k]->upper));
+            lower[k + 2] += lo;
+            upper[k + 2] += hi;
+        }
+    }
+    const auto polynomial = [&](const Q& step) -> Q {
+        const Q a = amplitude + direction_scale * step;
+        return energy(a, Q{}, layers[0]) + energy(a, Q{}, layers[1]);
+    };
+    const Q at0 = polynomial(Q{}), at1 = polynomial(Q{1}), before1 = polynomial(Q{-1});
+    const Q at2 = polynomial(Q{2}), before2 = polynomial(Q{-2});
+    std::array<Q, 5> oracle{at0, Q{}, Q{}, Q{}, Q{}};
+    oracle[4] = (at2 + before2 - 4 * (at1 + before1) + 6 * at0) / 24;
+    oracle[3] = (at2 - before2 - 2 * (at1 - before1)) / 12;
+    oracle[2] = (at1 + before1 - 2 * at0) / 2 - oracle[4];
+    oracle[1] = (at1 - before1) / 2 - oracle[3];
+    for (std::size_t k = 2; k < oracle.size(); ++k) {
+        CHECK(lower[k] <= oracle[k]);
+        CHECK(upper[k] >= oracle[k]);
+        CHECK(upper[k] - lower[k] < Q{1, Z{1} << 100});
+    }
+    std::array<pg::PgMaterialEnclosure, 5> potential;
+    for (std::size_t k = 0; k < potential.size(); ++k) {
+        if (k < 2)
+            lower[k] = upper[k] = oracle[k];
+        potential[k] = {own(lower[k], work, memory), own(upper[k], work, memory)};
+    }
+    auto search = fixture::take(coupling::detail::prepare_case_pg_flat_line_search(
+        source, potential, potential[1], narrow, memory));
+    for (unsigned index = 0; index < 3; ++index) {
+        const auto candidate = fixture::take(search.next(narrow, memory));
+        const Q step = exact(candidate.step);
+        const Q expected_potential = polynomial(step);
+        CHECK(exact(candidate.potential.lower) <= expected_potential);
+        CHECK(exact(candidate.potential.upper) >= expected_potential);
+        CHECK(candidate.sufficient_decrease ==
+              (expected_potential <= oracle[0] + step * oracle[1] / 10'000));
+        if (index == 0)
+            CHECK_FALSE(candidate.sufficient_decrease);
+        if (index == 2)
+            CHECK(candidate.sufficient_decrease);
+    }
+
     std::array<Q, 2> measured_energy{}, measured_force{}, measured_material{}, measured_geom{};
     std::array<std::array<Q, 3>, 2> energy_coefficients{};
     Q measure;
@@ -461,9 +535,13 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         measured_energy[layer] += exact(observed.energy_joules);
         const auto quartic =
             fixture::take(elastic.volume_energy_coefficients(bound, f, hv, work, memory));
-        energy_coefficients[layer][0] += exact(quartic.quadratic);
-        energy_coefficients[layer][1] += exact(quartic.cubic);
-        energy_coefficients[layer][2] += exact(quartic.quartic);
+        CHECK_FALSE(quartic.projection_fractional_bits.has_value());
+        CHECK(quartic.quadratic.lower == quartic.quadratic.upper);
+        CHECK(quartic.cubic.lower == quartic.cubic.upper);
+        CHECK(quartic.quartic.lower == quartic.quartic.upper);
+        energy_coefficients[layer][0] += exact(quartic.quadratic.lower);
+        energy_coefficients[layer][1] += exact(quartic.cubic.lower);
+        energy_coefficients[layer][2] += exact(quartic.quartic.lower);
         measured_force[layer] += exact(observed.original_force_work_joules);
         measured_material[layer] += exact(observed.tangent->material_joules);
         measured_geom[layer] += exact(observed.tangent->geometric_joules);

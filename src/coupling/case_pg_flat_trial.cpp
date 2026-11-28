@@ -359,13 +359,15 @@ CasePgFlatTrial::directional_potential(pg::PgSparseChartInput direction,
                                 bound, *gradient, delta, remaining(math, with_gradient), plan));
                         account(math, terms.work);
                         admit(math, with_gradient);
-                        coefficients[2].lower = math.add(coefficients[2].lower, terms.quadratic);
-                        coefficients[3].lower = math.add(coefficients[3].lower, terms.cubic);
-                        coefficients[4].lower = math.add(coefficients[4].lower, terms.quartic);
+                        const std::array<const pg::PgMaterialEnclosure*, 3> higher{
+                            &terms.quadratic, &terms.cubic, &terms.quartic};
+                        for (std::size_t k = 0; k < higher.size(); ++k) {
+                            auto& sum = coefficients[k + 2];
+                            sum.lower = math.add(sum.lower, higher[k]->lower);
+                            sum.upper = math.add(sum.upper, higher[k]->upper);
+                        }
                     }
                 }
-                for (std::size_t power = 2; power < coefficients.size(); ++power)
-                    coefficients[power].upper = math.copy(coefficients[power].lower);
                 math.cancel();
                 return CasePgFlatDirectionalPotential{std::move(coefficients), math.info()};
             } catch (const pg::detail::PartitionAbort& error) {

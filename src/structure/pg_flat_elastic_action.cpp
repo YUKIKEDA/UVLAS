@@ -1,5 +1,6 @@
 #include "pg_flat_elastic_action.hpp"
 
+#include "pg_material_grid.hpp"
 #include "pg_partition_common.hpp"
 #include "pg_reference_arithmetic.hpp"
 
@@ -143,13 +144,16 @@ public:
                 math.add(math.add(coefficient(0, k), coefficient(1, k)), coefficient(2, k));
         }
         for (unsigned component = 0; component < polynomials; ++component) {
-            auto active = indices_.values().subspan(component * strain_slots, strain_slots);
             for (unsigned k = 0; k < strain_slots; ++k) {
                 math.visit(1);
                 if (coefficient(component, k).sign() != 0)
-                    active[sizes_[component]++] = k;
+                    retain_index(component, k);
             }
         }
+    }
+
+    void retain_index(unsigned component, unsigned key) {
+        indices_.values()[component * strain_slots + sizes_[component]++] = key;
     }
 
 private:
@@ -244,6 +248,73 @@ R elastic_pair(const Quadratics& a, const Quadratics& b, const IsotropicLaw& law
         result =
             math.add(result, math.mul(law.lambda, weighted_pair(a, b, trace_slot, moments, math)));
     return result;
+}
+
+struct ProjectedStrain {
+    Quadratics value;
+    std::array<R, polynomials> norm, error;
+};
+
+R magnitude(const R& value, ReferenceArithmetic& math) {
+    return value.sign() < 0 ? math.sub(R{}, value) : math.copy(value);
+}
+
+ProjectedStrain project_strain(const Quadratics& input, std::uint32_t bits, const R& spacing,
+                               ReferenceArithmetic& math) {
+    ProjectedStrain result{Quadratics{math}, {}, {}};
+    for (unsigned component = 0; component < polynomials; ++component) {
+        std::uint64_t changed = 0;
+        for (const auto key : input.nonzero(component)) {
+            math.visit(1);
+            const auto& original = input.coefficient(component, key);
+            auto& estimate = result.value.coefficient(component, key);
+            estimate = outward_material_grid(original, bits, GridEnd::Lower, math);
+            if (estimate != original)
+                ++changed;
+            if (estimate.sign() != 0) {
+                result.value.retain_index(component, key);
+                result.norm[component] =
+                    math.add(result.norm[component], magnitude(estimate, math));
+            }
+        }
+        if (changed != 0)
+            result.error[component] = math.mul(spacing, integer(math, changed));
+    }
+    return result;
+}
+
+struct EnergyEstimate {
+    R center, radius;
+};
+
+EnergyEstimate pair_estimate(const ProjectedStrain& a, const ProjectedStrain& b,
+                             const IsotropicLaw& law, const PgFlatMoments& moments, const R& two,
+                             ReferenceArithmetic& math) {
+    // Each canonical monomial has magnitude at most one, and the rule is positive.
+    const auto error = [&](unsigned c) {
+        return math.add(math.mul(a.error[c], math.add(b.norm[c], b.error[c])),
+                        math.mul(b.error[c], a.norm[c]));
+    };
+    R symmetric;
+    for (unsigned component = 0; component < mandel_components; ++component) {
+        auto term = error(component);
+        symmetric = math.add(symmetric, component < dim ? std::move(term) : math.mul(two, term));
+    }
+    auto radius = math.mul(law.twice_mu, symmetric);
+    if (law.lambda.sign() != 0)
+        radius = math.add(radius, math.mul(magnitude(law.lambda, math), error(trace_slot)));
+    const auto volume = math.mul(moments.plane().front(), moments.depth().front());
+    return {elastic_pair(a.value, b.value, law, moments, two, math), math.mul(radius, volume)};
+}
+
+PgMaterialEnclosure energy_enclosure(const EnergyEstimate& estimate, const R& measure,
+                                     const R& divisor, std::uint32_t bits,
+                                     ReferenceArithmetic& math) {
+    const auto scale = math.div(measure, divisor);
+    const auto lower = math.mul(scale, math.sub(estimate.center, estimate.radius));
+    const auto upper = math.mul(scale, math.add(estimate.center, estimate.radius));
+    return {outward_material_grid(lower, bits, GridEnd::Lower, math),
+            outward_material_grid(upper, bits, GridEnd::Upper, math)};
 }
 
 using Symmetric = std::array<R, mandel_components>;
@@ -987,13 +1058,57 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                     return elastic_pair(x, y, elastic, moments, two, math);
                 };
                 const auto& measure = placement.jacobian_cubic_metres;
-                auto quadratic = math.mul(
-                    measure, math.div(math.add(pair(mixed, mixed), pair(green, gram)), two));
-                auto cubic = math.mul(measure, math.div(pair(mixed, gram), two));
-                auto quartic = math.mul(measure, math.div(pair(gram, gram), eight));
+                try {
+                    const auto point = [&](R value) -> PgMaterialEnclosure {
+                        auto upper = math.copy(value);
+                        return {std::move(value), std::move(upper)};
+                    };
+                    auto quadratic = point(math.mul(
+                        measure, math.div(math.add(pair(mixed, mixed), pair(green, gram)), two)));
+                    auto cubic = point(math.mul(measure, math.div(pair(mixed, gram), two)));
+                    auto quartic = point(math.mul(measure, math.div(pair(gram, gram), eight)));
+                    math.cancel();
+                    return PgFlatElasticEnergyCoefficients{std::move(quadratic), std::move(cubic),
+                                                           std::move(quartic), math.info(),
+                                                           std::nullopt};
+                } catch (const PartitionAbort& exact) {
+                    if (exact.failure.code != core::FailureCode::ResourceExceeded ||
+                        exact.failure.details.resources)
+                        throw;
+                }
+
+                // Retry only the energy contraction. The exact gradients and strain coefficients
+                // are retained, and work and allocations spent in the exact attempt stay charged.
+                constexpr std::uint64_t default_grid = 128;
+                const auto bits = static_cast<std::uint32_t>(
+                    std::min({default_grid, limits.algebra.maximum_value_bits / 4,
+                              limits.algebra.maximum_work_bits / 8}));
+                if (bits == 0)
+                    partition_fail(core::FailureCode::ResourceExceeded);
+                math.leaf_limits = limits.algebra;
+                math.admit(partition_add(held, 6 * polynomials * strain_slots + 6 * polynomials +
+                                                   reference_live_rationals));
+                math.charge();
+                const auto spacing =
+                    rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
+                const auto projected_green = project_strain(green, bits, spacing, math);
+                const auto projected_mixed = project_strain(mixed, bits, spacing, math);
+                const auto projected_gram = project_strain(gram, bits, spacing, math);
+                const auto bounded_pair = [&](const ProjectedStrain& a, const ProjectedStrain& b) {
+                    return pair_estimate(a, b, elastic, moments, two, math);
+                };
+                auto square = bounded_pair(projected_mixed, projected_mixed);
+                const auto mixed_green = bounded_pair(projected_green, projected_gram);
+                square.center = math.add(square.center, mixed_green.center);
+                square.radius = math.add(square.radius, mixed_green.radius);
+                auto quadratic = energy_enclosure(square, measure, two, bits, math);
+                auto cubic = energy_enclosure(bounded_pair(projected_mixed, projected_gram),
+                                              measure, two, bits, math);
+                auto quartic = energy_enclosure(bounded_pair(projected_gram, projected_gram),
+                                                measure, eight, bits, math);
                 math.cancel();
                 return PgFlatElasticEnergyCoefficients{std::move(quadratic), std::move(cubic),
-                                                       std::move(quartic), math.info()};
+                                                       std::move(quartic), math.info(), bits};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }

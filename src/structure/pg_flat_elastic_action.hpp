@@ -44,9 +44,10 @@ qualify_pg_flat_isotropic(const PgShellElasticLaw&, const PgReferenceLimits&,
                           core::ResourcePlan&) noexcept;
 
 struct PgFlatElasticEnergyCoefficients {
-    ExactRational quadratic, cubic,
-        quartic; ///< Coefficients of alpha^2, alpha^3, alpha^4 in joules.
+    PgMaterialEnclosure quadratic, cubic, quartic; ///< Coefficients of alpha^2..4 in joules.
     PgReferenceCallInfo work;
+    std::optional<std::uint32_t>
+        projection_fractional_bits; ///< Empty when all endpoints are exact.
 };
 
 /// Integrate the higher energy coefficients along one homogeneous direction.
