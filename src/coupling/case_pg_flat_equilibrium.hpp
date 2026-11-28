@@ -48,7 +48,8 @@ struct CasePgFlatReducedMass {
     CasePgFlatEquilibriumIdentity identity;
     structure::ExactRational total_mass_kg;
     core::Index scalar_order;
-    core::PlannedBuffer<structure::ExactRational> upper_kg; ///< Packed by column, diagonal included.
+    core::PlannedBuffer<structure::ExactRational>
+        upper_kg; ///< Packed by column, diagonal included.
 };
 
 struct CasePgFlatEigenResidualScales {
@@ -113,8 +114,7 @@ public:
 
 private:
     friend class CasePgFlatEquilibriumAccepted;
-    CasePgFlatEigenSpectrum(CasePgFlatEquilibriumIdentity identity,
-                            Packet&& packet,
+    CasePgFlatEigenSpectrum(CasePgFlatEquilibriumIdentity identity, Packet&& packet,
                             structure::ExactRational&& original_residual,
                             CasePgFlatMassGramErrors&& original_mass_gram,
                             CasePgFlatReducedMass&& original_mass) noexcept
@@ -262,10 +262,11 @@ private:
     structure::detail::PgFlatSparseTangent original_stiffness_;
     structure::detail::PgFlatReducedSystem reduced_;
 
-    [[nodiscard]] core::Result<CasePgFlatEigenSpectrum> eigen_spectrum_two_word(
-        CasePgFlatReducedMass, core::NumericalGeneration mass_generation,
-        const numerics::eigen::GeneralizedRequest&, const structure::PgReferenceLimits&,
-        core::ResourcePlan&) const noexcept;
+    [[nodiscard]] core::Result<CasePgFlatEigenSpectrum>
+    eigen_spectrum_two_word(CasePgFlatReducedMass, core::NumericalGeneration mass_generation,
+                            const numerics::eigen::GeneralizedRequest&,
+                            const structure::PgReferenceLimits&,
+                            core::ResourcePlan&) const noexcept;
 };
 
 enum class CasePgFlatEquilibriumStage : std::uint8_t {

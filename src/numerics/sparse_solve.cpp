@@ -316,9 +316,10 @@ core::Result<SparseSpdDiagnostic> inspect_sparse_spd(const SparseOperator& origi
     return outcome;
 }
 
-core::Result<double>
-detail::inspect_sparse_spd_enclosure(const SparseOperator& center, std::span<const double> radii,
-                                    const Limits& limits, core::ResourcePlan& plan) noexcept {
+core::Result<double> detail::inspect_sparse_spd_enclosure(const SparseOperator& center,
+                                                          std::span<const double> radii,
+                                                          const Limits& limits,
+                                                          core::ResourcePlan& plan) noexcept {
     const auto checked = check_operator(center, limits);
     if (!checked) {
         return std::unexpected(checked.error());

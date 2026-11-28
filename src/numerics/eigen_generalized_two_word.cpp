@@ -2,11 +2,10 @@
 
 #include "backend_memory_detail.hpp"
 
-#include <boost/multiprecision/cpp_bin_float.hpp>
-#include <boost/multiprecision/eigen.hpp>
-
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
+#include <boost/multiprecision/cpp_bin_float.hpp>
+#include <boost/multiprecision/eigen.hpp>
 
 #include <array>
 #include <cmath>
@@ -153,12 +152,12 @@ core::Result<TwoWordGeneralizedCandidate> generalized_two_word_candidate(
                     }
                 }
             }
-            auto values = PrecisionBuffer<double>::two_word(
-                std::move(*values_high), std::move(*values_low), generation);
+            auto values = PrecisionBuffer<double>::two_word(std::move(*values_high),
+                                                            std::move(*values_low), generation);
             if (!values)
                 return std::unexpected(values.error());
-            auto basis = PrecisionBuffer<double>::two_word(
-                std::move(*basis_high), std::move(*basis_low), generation);
+            auto basis = PrecisionBuffer<double>::two_word(std::move(*basis_high),
+                                                           std::move(*basis_low), generation);
             if (!basis)
                 return std::unexpected(basis.error());
             return TwoWordGeneralizedCandidate{std::move(*values), std::move(*basis), *admission};

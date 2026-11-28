@@ -455,7 +455,8 @@ std::size_t CasePgFlatEigenSpectrum::eigenvalue_count() const noexcept {
 core::Result<numerics::TwoWordValue>
 CasePgFlatEigenSpectrum::eigenvalue(std::size_t column) const noexcept {
     if (column >= eigenvalue_count())
-        return std::unexpected(core::Failure{FailureCode::InvalidInput, core::Operation::ExtractEigen});
+        return std::unexpected(
+            core::Failure{FailureCode::InvalidInput, core::Operation::ExtractEigen});
     if (const auto* binary = std::get_if<numerics::eigen::GeneralizedSpectrum>(&packet_))
         return numerics::TwoWordValue{binary->eigenvalues()[column], 0.};
     const auto& buffer = std::get<CasePgFlatTwoWordSpectrum>(packet_).eigenvalues;
@@ -490,13 +491,15 @@ core::Result<CasePgFlatDisplacementSample> CasePgFlatEigenSpectrum::recover_mode
                 const auto free = chart.free_columns().size();
                 const auto order = partition_mul(free, 3);
                 const auto* binary = std::get_if<numerics::eigen::GeneralizedSpectrum>(&packet_);
-                const auto* two = binary ? nullptr : &std::get<numerics::TwoWord<double>>(
-                    std::get<CasePgFlatTwoWordSpectrum>(packet_).basis.storage());
+                const auto* two =
+                    binary ? nullptr
+                           : &std::get<numerics::TwoWord<double>>(
+                                 std::get<CasePgFlatTwoWordSpectrum>(packet_).basis.storage());
                 const auto& high = binary ? binary->basis() : two->hi;
                 const auto shape = high.shape();
                 if ((binary && binary->stiffness_context() != identity_.context) ||
-                    !std::cmp_equal(shape.rows, order) ||
-                    !std::cmp_equal(shape.columns, columns) || shape.leading_dimension < shape.rows)
+                    !std::cmp_equal(shape.rows, order) || !std::cmp_equal(shape.columns, columns) ||
+                    shape.leading_dimension < shape.rows)
                     partition_fail(FailureCode::StaleGeneration);
                 auto direction = partition_take(plan.allocate<pg::PgCartesianExactPosition>(
                     partition_index(free), eigen_operation));
@@ -508,8 +511,8 @@ core::Result<CasePgFlatDisplacementSample> CasePgFlatEigenSpectrum::recover_mode
                     const auto slot = static_cast<std::size_t>(offset) + i;
                     auto value = pg::detail::reference_binary64(math, high.values()[slot]);
                     if (two)
-                        value = math.add(value, pg::detail::reference_binary64(
-                                                    math, two->lo.values()[slot]));
+                        value = math.add(
+                            value, pg::detail::reference_binary64(math, two->lo.values()[slot]));
                     direction.values()[i / 3][i % 3] = std::move(value);
                 }
                 auto chart_call = chart_limits;

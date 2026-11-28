@@ -1268,8 +1268,7 @@ void verify_flat_case_trial(bool unloaded) {
         CHECK(exact(spectrum.original_mass_gram().orthogonality) <= Q{1e-12});
         std::vector<pg::PgCartesianExactPosition> mode_values(free_size), modal_scales(free_size);
         for (std::size_t row = 0; row < spectral_size; ++row) {
-            mode_values[row / 3][row % 3] =
-                own(Q{packet.basis().values()[row]}, work, memory);
+            mode_values[row / 3][row % 3] = own(Q{packet.basis().values()[row]}, work, memory);
             modal_scales[row / 3][row % 3] = own(Q{1}, work, memory);
         }
         const auto modal_mass = own(Q{.1}, work, memory);

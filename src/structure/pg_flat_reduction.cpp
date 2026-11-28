@@ -289,8 +289,9 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
         original_radius.emplace(std::move(uniform_radius));
     }
     arithmetic.cancel();
-    return {chart_identity, std::move(center), columns.release_radii(), std::move(projected),
-            std::move(rhs), arithmetic.info(), std::move(original_lower), std::move(original_radius)};
+    return {
+        chart_identity, std::move(center), columns.release_radii(),   std::move(projected),
+        std::move(rhs), arithmetic.info(), std::move(original_lower), std::move(original_radius)};
 }
 core::Result<PgFlatReducedSystem>
 PgFlatReducedSystem::prepare(const PgSparseChart& chart, PgFlatOriginalResidual original_residual,

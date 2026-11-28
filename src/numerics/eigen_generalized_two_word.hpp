@@ -30,9 +30,9 @@ struct TwoWordMatrixEnclosure {
 
 // Prove positive definiteness of the physical original mass, including its
 // coefficient uncertainty. The shift is only used in the proof.
-[[nodiscard]] core::Result<double> qualify_two_word_original_mass(
-    TwoWordMatrixEnclosure mass, linear::BackendMemoryLimit memory,
-    core::ResourcePlan&) noexcept;
+[[nodiscard]] core::Result<double> qualify_two_word_original_mass(TwoWordMatrixEnclosure mass,
+                                                                  linear::BackendMemoryLimit memory,
+                                                                  core::ResourcePlan&) noexcept;
 
 struct TwoWordGeneralizedBounds {
     double residual;
@@ -42,10 +42,11 @@ struct TwoWordGeneralizedBounds {
 
 // Evaluate the actual returned words in physical coordinates. The caller
 // supplies symmetric original K/M enclosures and independently qualifies M.
-[[nodiscard]] core::Result<TwoWordGeneralizedBounds> bound_two_word_generalized(
-    TwoWordMatrixEnclosure stiffness, TwoWordMatrixEnclosure mass,
-    const TwoWordGeneralizedCandidate&, std::span<const double> component_scales,
-    double eigenvalue_scale, double mass_scale, std::stop_token cancellation,
-    core::ResourcePlan&) noexcept;
+[[nodiscard]] core::Result<TwoWordGeneralizedBounds>
+bound_two_word_generalized(TwoWordMatrixEnclosure stiffness, TwoWordMatrixEnclosure mass,
+                           const TwoWordGeneralizedCandidate&,
+                           std::span<const double> component_scales, double eigenvalue_scale,
+                           double mass_scale, std::stop_token cancellation,
+                           core::ResourcePlan&) noexcept;
 
 } // namespace uvlas::numerics::eigen::detail

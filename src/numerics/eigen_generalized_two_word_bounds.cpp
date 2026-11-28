@@ -1,7 +1,6 @@
-#include "eigen_generalized_two_word.hpp"
-
-#include "eigen_metric_bounds.hpp"
 #include "backend_memory_detail.hpp"
+#include "eigen_generalized_two_word.hpp"
+#include "eigen_metric_bounds.hpp"
 #include "sparse_spd.hpp"
 
 namespace uvlas::numerics::eigen::detail {
@@ -65,9 +64,9 @@ bool valid_scale(double value) noexcept {
 }
 } // namespace
 
-core::Result<double> qualify_two_word_original_mass(
-    TwoWordMatrixEnclosure mass, linear::BackendMemoryLimit memory,
-    core::ResourcePlan& plan) noexcept {
+core::Result<double> qualify_two_word_original_mass(TwoWordMatrixEnclosure mass,
+                                                    linear::BackendMemoryLimit memory,
+                                                    core::ResourcePlan& plan) noexcept {
     using core::FailureCode;
     const auto* m = std::get_if<TwoWord<double>>(&mass.center.storage());
     if (!m)
@@ -145,11 +144,12 @@ core::Result<double> qualify_two_word_original_mass(
     return *proof->shift;
 }
 
-core::Result<TwoWordGeneralizedBounds> bound_two_word_generalized(
-    TwoWordMatrixEnclosure stiffness, TwoWordMatrixEnclosure mass,
-    const TwoWordGeneralizedCandidate& candidate, std::span<const double> component_scales,
-    double eigenvalue_scale, double mass_scale, std::stop_token cancellation,
-    core::ResourcePlan& plan) noexcept {
+core::Result<TwoWordGeneralizedBounds>
+bound_two_word_generalized(TwoWordMatrixEnclosure stiffness, TwoWordMatrixEnclosure mass,
+                           const TwoWordGeneralizedCandidate& candidate,
+                           std::span<const double> component_scales, double eigenvalue_scale,
+                           double mass_scale, std::stop_token cancellation,
+                           core::ResourcePlan& plan) noexcept {
     return core::guard_entry(
         metric_operation, core::FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<TwoWordGeneralizedBounds> {
@@ -166,9 +166,8 @@ core::Result<TwoWordGeneralizedBounds> bound_two_word_generalized(
             };
             const auto valid_errors = [order](std::span<const double> errors) {
                 return std::cmp_equal(order, errors.size()) &&
-                       std::ranges::all_of(errors, [](double value) {
-                           return std::isfinite(value) && value >= 0;
-                       });
+                       std::ranges::all_of(
+                           errors, [](double value) { return std::isfinite(value) && value >= 0; });
             };
             if (!square(candidate.basis) || !square(stiffness.center) || !square(mass.center) ||
                 candidate.eigenvalues.shape().rows != order ||
@@ -206,8 +205,7 @@ core::Result<TwoWordGeneralizedBounds> bound_two_word_generalized(
                         return std::unexpected(bound.error());
                     physical_norm_upper = std::max(physical_norm_upper, bound->upper);
                     scaled_norm_lower =
-                        std::max(scaled_norm_lower,
-                                 scale(*bound, 1, component_scales[row]).lower);
+                        std::max(scaled_norm_lower, scale(*bound, 1, component_scales[row]).lower);
                 }
                 if (scaled_norm_lower <= 0 || !std::isfinite(physical_norm_upper))
                     return std::unexpected(failure(FailureCode::PrecisionUnresolved));
@@ -220,11 +218,11 @@ core::Result<TwoWordGeneralizedBounds> bound_two_word_generalized(
                     auto kf = action(*k, row, *phi, col, n, *eft);
                     if (!kf)
                         return std::unexpected(kf.error());
-                    mf->error = add_upper(
-                        mf->error, mul_upper(mass.absolute_error_row_sums[row], physical_norm_upper));
-                    kf->error = add_upper(
-                        kf->error,
-                        mul_upper(stiffness.absolute_error_row_sums[row], physical_norm_upper));
+                    mf->error = add_upper(mf->error, mul_upper(mass.absolute_error_row_sums[row],
+                                                               physical_norm_upper));
+                    kf->error =
+                        add_upper(kf->error, mul_upper(stiffness.absolute_error_row_sums[row],
+                                                       physical_norm_upper));
                     mass_action->values()[row] = *mf;
                     CompensatedAccumulator residual;
                     if (auto status = accumulate(residual, kf->value, {1, 0}, 1, *eft); !status)
@@ -235,11 +233,11 @@ core::Result<TwoWordGeneralizedBounds> bound_two_word_generalized(
                     const auto value = residual.result_words(*eft);
                     if (!value)
                         return arithmetic_failure(value.error());
-                    const auto uncertainty =
-                        add_upper(value->error, add_upper(kf->error, mul_upper(lambda_upper, mf->error)));
+                    const auto uncertainty = add_upper(
+                        value->error, add_upper(kf->error, mul_upper(lambda_upper, mf->error)));
                     const auto physical = add_upper(word_upper(value->value), uncertainty);
-                    const auto r = scale({0, physical}, component_scales[row], mass_scale,
-                                         eigenvalue_scale);
+                    const auto r =
+                        scale({0, physical}, component_scales[row], mass_scale, eigenvalue_scale);
                     result.residual =
                         std::max(result.residual, divide_bound(r.upper, scaled_norm_lower, true));
                 }

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <optional>
-
 #include <uvlas/numerics/sparse_solve.hpp>
 #include <uvlas/structure/pg_shell_material.hpp>
 #include <uvlas/structure/pg_sparse_chart.hpp>

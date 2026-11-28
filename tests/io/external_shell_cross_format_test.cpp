@@ -2042,11 +2042,12 @@ void verify_r05_dead_traction(std::string_view route) {
                                                            core::ObservationId{73},
                                                            core::ObservationId{74},
                                                            evaluator};
-        const coupling::CasePgFlatEquilibriumLimits limits{{work, work, 32, 10},
-                                                           {work, work, 128},
-                                                           {work, work, work, order, order * order,
-                                                            uvlas::structure::detail::PgFlatTangentRetention::OriginalEnclosure},
-                                                           order * (order + 1) / 2};
+        const coupling::CasePgFlatEquilibriumLimits limits{
+            {work, work, 32, 10},
+            {work, work, 128},
+            {work, work, work, order, order * order,
+             uvlas::structure::detail::PgFlatTangentRetention::OriginalEnclosure},
+            order * (order + 1) / 2};
         const auto result = coupling::solve_case_pg_flat_equilibrium(si, chart, inputs, {}, linear,
                                                                      limits, workspace, plan);
         INFO((result ? -1 : static_cast<int>(result.error().code)));

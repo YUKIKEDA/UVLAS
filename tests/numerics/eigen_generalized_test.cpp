@@ -658,17 +658,17 @@ TEST_CASE("Two-word generalized candidate preserves a sub-Binary64 stiffness ter
     constexpr auto m_generation = core::NumericalGeneration{71};
     constexpr auto result_generation = core::NumericalGeneration{72};
     auto k = numerics::PrecisionBuffer<double>::two_word(
-        matrix(2, std::array{-2., 0., 0., 3.}, plan),
-        matrix(2, std::array{tail, 0., 0., 0.}, plan), k_generation);
+        matrix(2, std::array{-2., 0., 0., 3.}, plan), matrix(2, std::array{tail, 0., 0., 0.}, plan),
+        k_generation);
     auto m = numerics::PrecisionBuffer<double>::two_word(
-        matrix(2, std::array{1., 0., 0., 1.}, plan),
-        matrix(2, std::array{0., 0., 0., 0.}, plan), m_generation);
+        matrix(2, std::array{1., 0., 0., 1.}, plan), matrix(2, std::array{0., 0., 0., 0.}, plan),
+        m_generation);
     REQUIRE(k);
     REQUIRE(m);
     constexpr std::array scales{2., 4.};
     const auto candidate = [&](const auto& stiffness, numerics::linear::BackendMemoryLimit limit) {
-        return eig::detail::generalized_two_word_candidate(
-            stiffness, *m, scales, 2., result_generation, limit, plan);
+        return eig::detail::generalized_two_word_candidate(stiffness, *m, scales, 2.,
+                                                           result_generation, limit, plan);
     };
     constexpr std::uint64_t sufficient_bytes = 1'000'000;
     const auto obtained = candidate(*k, numerics::linear::EstimateAdmission{sufficient_bytes});
@@ -676,8 +676,7 @@ TEST_CASE("Two-word generalized candidate preserves a sub-Binary64 stiffness ter
     CHECK(obtained->eigenvalues.generation() == result_generation);
     CHECK(obtained->basis.generation() == result_generation);
     const auto& lambda = std::get<numerics::TwoWord<double>>(obtained->eigenvalues.storage());
-    CHECK(Exact{lambda.hi.values()[0]} + Exact{lambda.lo.values()[0]} ==
-          -4 + Exact{2 * tail});
+    CHECK(Exact{lambda.hi.values()[0]} + Exact{lambda.lo.values()[0]} == -4 + Exact{2 * tail});
     CHECK(Exact{lambda.hi.values()[1]} + Exact{lambda.lo.values()[1]} == 6);
     const auto& phi = std::get<numerics::TwoWord<double>>(obtained->basis.storage());
     const auto expected_basis = std::array{2., 0., 0., 4.};
@@ -696,8 +695,8 @@ TEST_CASE("Two-word generalized candidate preserves a sub-Binary64 stiffness ter
     const auto compare = [&](std::span<const double> stiffness_error,
                              std::span<const double> mass_error, std::stop_token stop = {}) {
         return eig::detail::bound_two_word_generalized({*physical_k, stiffness_error},
-                                                       {*physical_m, mass_error}, *obtained,
-                                                       scales, 2., 1., stop, plan);
+                                                       {*physical_m, mass_error}, *obtained, scales,
+                                                       2., 1., stop, plan);
     };
     const auto exact = compare(no_projection_error, no_projection_error);
     REQUIRE(exact);
@@ -715,16 +714,14 @@ TEST_CASE("Two-word generalized candidate preserves a sub-Binary64 stiffness ter
     CHECK(with_mass_error->orthogonality >= 0.03125);
     std::stop_source cancelled;
     cancelled.request_stop();
-    const auto stopped =
-        compare(no_projection_error, no_projection_error, cancelled.get_token());
+    const auto stopped = compare(no_projection_error, no_projection_error, cancelled.get_token());
     REQUIRE_FALSE(stopped);
     CHECK(stopped.error().code == core::FailureCode::Cancelled);
 
     const auto denied = candidate(*k, numerics::linear::EstimateAdmission{0});
     REQUIRE_FALSE(denied);
     CHECK(denied.error().code == core::FailureCode::ResourceExceeded);
-    const auto no_proof =
-        candidate(*k, numerics::linear::RequireProvenBound{sufficient_bytes});
+    const auto no_proof = candidate(*k, numerics::linear::RequireProvenBound{sufficient_bytes});
     REQUIRE_FALSE(no_proof);
     CHECK(no_proof.error().code == core::FailureCode::Unsupported);
 

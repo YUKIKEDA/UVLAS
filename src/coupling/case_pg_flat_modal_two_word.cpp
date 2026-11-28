@@ -1,5 +1,4 @@
 #include "case_pg_flat_equilibrium.hpp"
-
 #include "numerics/eigen_generalized_two_word.hpp"
 #include "numerics/sparse_spd.hpp"
 #include "structure/pg_reference_projection.hpp"
@@ -23,7 +22,8 @@ constexpr auto operation = core::Operation::ExtractEigen;
 struct Planes {
     Planes(core::Index order, core::ResourcePlan& plan)
         : high(partition_take(numerics::DenseReal::zeroed({order, order, order}, plan, operation))),
-          low(partition_take(numerics::DenseReal::zeroed({order, order, order}, plan, operation))) {}
+          low(partition_take(numerics::DenseReal::zeroed({order, order, order}, plan, operation))) {
+    }
 
     void set(std::size_t row, std::size_t col, numerics::TwoWordValue value) {
         const auto size = static_cast<std::size_t>(high.shape().rows);
@@ -57,10 +57,9 @@ double outward(pg::detail::ReferenceArithmetic& math,
     return upper;
 }
 
-void assemble_pair(Planes& physical, Planes& scaled, std::span<double> error,
-                   std::size_t row, std::size_t col, const R& coefficient, const R& radius,
-                   const R& normalization, std::span<const R> components,
-                   pg::detail::ReferenceArithmetic& math,
+void assemble_pair(Planes& physical, Planes& scaled, std::span<double> error, std::size_t row,
+                   std::size_t col, const R& coefficient, const R& radius, const R& normalization,
+                   std::span<const R> components, pg::detail::ReferenceArithmetic& math,
                    const pg::detail::PgProjectionComparator& compare) {
     math.visit(1);
     if (coefficient.sign() == 0 && radius.sign() == 0)
@@ -92,7 +91,8 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                 pg::detail::ReferenceArithmetic math{limits, plan};
                 math.cancel();
                 const auto original = reduced_.original_tangent();
-                const auto* retained = std::get_if<ls::RetainedPrecision>(&request.precision.returned);
+                const auto* retained =
+                    std::get_if<ls::RetainedPrecision>(&request.precision.returned);
                 if (!original || !retained || !request.precision.required_checks.empty() ||
                     request.precision.evaluator ||
                     request.measurement != eig::GeneralizedMeasurement::Disabled)
@@ -126,7 +126,8 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                     return reference_binary64(math, value);
                 };
                 for (std::size_t i = 0; i < size; ++i)
-                    component_scales.values()[i] = positive_scale(request.scales.metric.components[i]);
+                    component_scales.values()[i] =
+                        positive_scale(request.scales.metric.components[i]);
                 const auto m0 = positive_scale(request.scales.mass_scale);
                 const auto s_lambda = positive_scale(request.scales.metric.eigenvalue_scale);
                 const auto stiffness_measure = math.mul(m0, s_lambda);
@@ -155,9 +156,9 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                     for (std::size_t row = 0; row <= col; ++row) {
                         const auto& coefficient = mass.upper_kg.values()[slot++];
                         for (std::size_t axis = 0; axis < 3; ++axis)
-                            assemble_pair(m, scaled_m, mr.values(), 3 * row + axis,
-                                          3 * col + axis, coefficient, zero, m0,
-                                          component_scales.values(), math, compare);
+                            assemble_pair(m, scaled_m, mr.values(), 3 * row + axis, 3 * col + axis,
+                                          coefficient, zero, m0, component_scales.values(), math,
+                                          compare);
                     }
                 }
                 const auto original_k = std::move(k).finish(stiffness_generation);
@@ -167,8 +168,9 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                 math.cancel();
                 const eig::detail::TwoWordMatrixEnclosure k_enclosure{original_k, kr.values()};
                 const eig::detail::TwoWordMatrixEnclosure m_enclosure{original_m, mr.values()};
-                const double mass_shift = partition_take(eig::detail::qualify_two_word_original_mass(
-                    m_enclosure, request.limits.backend_memory, plan));
+                const double mass_shift =
+                    partition_take(eig::detail::qualify_two_word_original_mass(
+                        m_enclosure, request.limits.backend_memory, plan));
                 math.cancel();
                 auto candidate = partition_take(eig::detail::generalized_two_word_candidate(
                     candidate_k, candidate_m, request.scales.metric.components,
