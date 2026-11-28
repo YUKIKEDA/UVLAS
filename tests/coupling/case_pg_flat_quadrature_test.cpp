@@ -2,16 +2,24 @@
 #include "../structure/pg_partition_test_support.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
 #include "structure/exact_polynomial_detail.hpp"
+#include "structure/pg_flat_placement.hpp"
 
 #include <boost/multiprecision/cpp_int.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <tuple>
 
 namespace {
 using namespace uvlas;
 namespace fixture = test::declaration_fixture;
 namespace pg = structure;
+using coupling::detail::CasePgChart;
+using coupling::detail::CasePgChartLimits;
 using coupling::detail::CasePgFlatQuadrature;
 using coupling::detail::CasePgFlatQuadratureView;
+using coupling::detail::CasePgReferenceLimits;
+using coupling::detail::CasePgRuleBinding;
 using Q = boost::multiprecision::cpp_rational;
 using Z = boost::multiprecision::cpp_int;
 
@@ -124,6 +132,81 @@ void check_rule(const CasePgFlatQuadratureView& rule, unsigned surface, unsigned
     CHECK(side.edge.data() == volume.transverse.data());
     CHECK(side.depth.data() == volume.depth.data());
 }
+pg::ExactRational own(const Q& value, const pg::PgReferenceLimits& work,
+                      core::ResourcePlan& memory) {
+    return fixture::take(pg::ExactRational::from_integer_pair(
+        numerator(value).str(), denominator(value).str(), work.algebra, memory));
+}
+
+CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
+                                    core::Workspace& workspace, core::ResourcePlan& memory) {
+    constexpr auto profile = std::uint64_t{48} << 30U;
+    constexpr std::uint64_t steps = 10'000'000'000'000;
+    const CasePgReferenceLimits geometry{{work.algebra, 4, {}},
+                                         {work.algebra, 2000, 20'000'000, 100'000, {}},
+                                         partition_test::limits(),
+                                         work,
+                                         100'000,
+                                         {}};
+    auto factor = work;
+    factor.algebra.maximum_value_bits = 65'536;
+    factor.algebra.maximum_work_bits = 262'144;
+    const CasePgChartLimits limits{
+        geometry,
+        {profile, steps, 128, {}},
+        {768, 704},
+        {factor, steps},
+        {768, 192},
+        {profile, steps, {}},
+        factor,
+        {work.algebra, 10'000, coupling::detail::case_motion_frame_interval_scratch_bytes},
+        {factor, 120'000},
+        {factor, 1, 1, 500, 120'000},
+        {factor, 512, 960, 140'000},
+        100'000};
+    const auto sixth = own(Q{1, 6}, work, memory), third = own(Q{1, 3}, work, memory);
+    std::array<pg::ExactRational, 6> positions;
+    for (std::size_t i = 0; i < positions.size(); ++i)
+        positions[i] = own(Q{2 * i + 1, 12}, work, memory);
+    const std::array<pg::PgLineQuadratureNode, 6> plane{{{positions[0], sixth},
+                                                         {positions[1], sixth},
+                                                         {positions[2], sixth},
+                                                         {positions[3], sixth},
+                                                         {positions[4], sixth},
+                                                         {positions[5], sixth}}};
+    const auto quarter = own(Q{1, 4}, work, memory), half = own(Q{1, 2}, work, memory),
+               upper = own(Q{3, 4}, work, memory);
+    const std::array depth{pg::PgLineQuadratureNode{quarter, third},
+                           pg::PgLineQuadratureNode{half, third},
+                           pg::PgLineQuadratureNode{upper, third}};
+    const std::array rule{CasePgRuleBinding{1, pg::PgVolumeProductRule{plane, plane, depth}}};
+    return fixture::take(
+        coupling::detail::prepare_case_pg_chart(input, rule, limits, workspace, memory));
+}
+
+fixture::JsonToken placement_case() {
+    auto input = case_with_rules();
+    auto& model = input.field("model");
+    auto& geometry = model.field("geometry").elements.front();
+    geometry.field("frame").set("origin", fixture::json("[1,2,3]"));
+    geometry.field("frame").set("rotation", fixture::json("[[0,0,1],[1,0,0],[0,1,0]]"));
+    geometry.set("reference_length", fixture::json("2"));
+    geometry.set("width", fixture::json(R"({"numerator":"3","denominator":"2"})"));
+    geometry.set("skew", fixture::json(R"({"numerator":"1","denominator":"8"})"));
+    geometry.field("thickness").set("values", fixture::json("[0.00254,0.00254,0.00254,0.00254]"));
+    auto& layers = model.field("shells").elements.front().field("layers").elements;
+    auto upper = layers.front();
+    layers.front().set("interval", fixture::json(R"([
+        {"numerator":"-1","denominator":"1"},{"numerator":"-1","denominator":"3"}
+    ])"));
+    upper.set("id", fixture::string("2"));
+    upper.set("interval", fixture::json(R"([
+        {"numerator":"-1","denominator":"3"},{"numerator":"1","denominator":"1"}
+    ])"));
+    layers.push_back(std::move(upper));
+    return input;
+}
+
 } // namespace
 
 TEST_CASE("Case quadrature owns exact positive primary and independent flat-shell rules",
@@ -180,4 +263,109 @@ TEST_CASE("Case quadrature owns exact positive primary and independent flat-shel
     field("independent_thickness_points", "11");
     // Failed requests leave the original owner live, with the same independent rule.
     CHECK(fixture::take(owning_plan.independent()).surface_degree() == 37);
+}
+
+TEST_CASE("Actual static Case trial gives canonical gradient polynomials on every owned volume",
+          "[FD-10][ST-08][N4-06][verification][negative]") {
+    const auto input = placement_case();
+    core::ResourcePlan memory{fixture::budget};
+    const auto source = si(input, memory);
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    const auto bound = fixture::take(chart.static_point_patch(numerics::PatchId{1}, 1));
+    const auto& patch = bound.patch();
+    const auto& chart_owner = chart.chart();
+    const auto shape_id = fixture::take(patch.info()).identity;
+    const auto published_reference = patch.reference_coordinates();
+    const auto columns = chart_owner.free_columns();
+    REQUIRE(columns.size() > 4);
+    std::vector<pg::PgCartesianExactPosition> r(columns.size());
+    for (std::size_t i = 0; i < r.size(); ++i)
+        for (unsigned axis = 0; axis < 3; ++axis)
+            r[i][axis] = own(exact(published_reference[static_cast<std::size_t>(columns[i])][axis]),
+                             work, memory);
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        const auto i = r.size() - 2 - axis;
+        r[i][axis] = own(exact(r[i][axis]) + Q{axis + 1, 80}, work, memory);
+    }
+    const auto id = fixture::take(chart_owner.identity());
+    const auto coordinates = fixture::take(chart_owner.lift({id, r}, work, workspace, memory));
+    const pg::PgShellPatchState trial{shape_id, coordinates.values()};
+    const auto place =
+        fixture::take(pg::detail::PgFlatPlacement::prepare(patch, trial, work, memory));
+    const auto* basis = fixture::take(patch.conditioning().reference_basis());
+    const auto partition = fixture::take(basis->source());
+    const auto volume = fixture::take(partition.partition.volumes());
+    REQUIRE(volume.size() == 16);
+    const auto layers = fixture::take(partition.partition.layers());
+    const std::array<std::array<Q, 3>, 3> queries{{
+        {Q{0}, Q{0}, Q{0}},
+        {Q{2, 7}, Q{1, 5}, Q{4, 9}},
+        {Q{7, 13}, Q{2, 13}, Q{1}},
+    }};
+    std::size_t nonconstant_terms = 0;
+    for (core::Index i = 0; std::cmp_less(i, volume.size()); ++i) {
+        const auto canonical = fixture::take(place.gradient(patch, i, work, memory));
+        const auto& owned = volume[static_cast<std::size_t>(i)];
+        CHECK(canonical.patch == shape_id);
+        CHECK(canonical.volume == i);
+        CHECK(canonical.triangle == owned.triangle);
+        CHECK(canonical.layer == layers[static_cast<std::size_t>(owned.layer)].id);
+        REQUIRE(canonical.terms.size() == 165);
+        const auto terms = canonical.terms.values();
+        for (std::size_t k = 1; k < terms.size(); ++k) {
+            const auto order = [](const auto& t) { return std::tuple{t.depth, t.u + t.v, t.u}; };
+            CHECK(order(terms[k - 1]) < order(terms[k]));
+            if (std::ranges::any_of(terms[k].tensor, [](const auto& t) { return t.sign() != 0; }))
+                ++nonconstant_terms;
+        }
+        for (const auto& x : queries) {
+            CAPTURE(i, x);
+            std::array<Q, 9> expected{};
+            for (const auto& term : terms) {
+                const Q monomial =
+                    power(x[0], term.u) * power(x[1], term.v) * power(x[2], term.depth);
+                for (unsigned component = 0; component < 9; ++component)
+                    if (term.tensor[component].sign() != 0)
+                        expected[component] += exact(term.tensor[component]) * monomial;
+            }
+            const auto u = own(x[0], work, memory), v = own(x[1], work, memory),
+                       depth = own(x[2], work, memory);
+            const auto observed = fixture::take(pg::enclose_pg_shell_patch_point(
+                patch, trial, pg::PgReferenceVolumePoint{i, u, v, depth}, work, memory));
+            for (unsigned component = 0; component < 9; ++component) {
+                CAPTURE(component);
+                const auto& entry = observed.deformation_gradient[component];
+                CHECK(expected[component] == exact(entry.lower));
+                CHECK(expected[component] == exact(entry.upper));
+            }
+        }
+    }
+    CHECK(nonconstant_terms > 0);
+    // A finite rigid translation has the known deformation gradient I everywhere.
+    std::vector<pg::PgCartesianExactPosition> shifted(published_reference.size());
+    const std::array<Q, 3> shift{Q{2}, Q{-3}, Q{5}};
+    for (std::size_t i = 0; i < shifted.size(); ++i)
+        for (unsigned axis = 0; axis < 3; ++axis)
+            shifted[i][axis] = own(exact(published_reference[i][axis]) +
+                                       shift[axis] * exact(patch.translation()[i]),
+                                   work, memory);
+    const auto translated = fixture::take(pg::detail::PgFlatPlacement::prepare(
+        patch, pg::PgShellPatchState{shape_id, shifted}, work, memory));
+    const auto uniform = fixture::take(translated.gradient(patch, 0, work, memory));
+    for (std::size_t k = 0; k < uniform.terms.size(); ++k)
+        for (unsigned axis = 0; axis < 9; ++axis)
+            CHECK(exact(uniform.terms.values()[k].tensor[axis]) == Q{k == 0 && axis % 4 == 0});
+    const auto no_volume = place.gradient(patch, -1, work, memory);
+    REQUIRE_FALSE(no_volume);
+    CHECK(no_volume.error().code == core::FailureCode::InvalidInput);
+    auto alien = shape_id;
+    alien.bytes.front() ^= std::byte{1};
+    const auto stale = pg::detail::PgFlatPlacement::prepare(
+        patch, pg::PgShellPatchState{alien, coordinates.values()}, work, memory);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
 }
