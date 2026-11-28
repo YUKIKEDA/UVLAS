@@ -780,6 +780,13 @@ foreach(series IN ITEMS r4-reference r5-integrals r5-sides)
         LABELS "property;verification;V-PG" TIMEOUT ${pg_reference_timeout})
 endforeach()
 
+uvlas_add_test(structure.pg_flat_orientation
+    LABELS unit negative verification R-05
+    SOURCES structure/pg_flat_orientation_test.cpp
+    LIBS uvlas_structure)
+target_include_directories(uvlas_test_structure_pg_flat_orientation PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/structure")
+
 uvlas_add_test(structure.pg_shell_material
     LABELS unit negative verification V-MAT
     SOURCES structure/pg_shell_material_test.cpp
