@@ -1074,7 +1074,8 @@ target_include_directories(uvlas_test_coupling_case_pg_flat_elastic PRIVATE
 uvlas_add_test(coupling.case_pg_flat_quadrature
     LABELS FD-10 V-LOAD integration negative verification
     SOURCES coupling/case_pg_flat_quadrature_test.cpp
-    LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
+    LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json
+    TIMEOUT "$<IF:$<CONFIG:Debug>,300,120>")
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)

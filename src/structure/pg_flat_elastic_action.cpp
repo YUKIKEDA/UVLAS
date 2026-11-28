@@ -1,5 +1,4 @@
 #include "pg_flat_elastic_action.hpp"
-
 #include "pg_material_grid.hpp"
 #include "pg_partition_common.hpp"
 #include "pg_reference_arithmetic.hpp"
@@ -420,9 +419,10 @@ std::uint32_t projection_bits(const PgReferenceLimits& limits, std::uint64_t def
     return bits;
 }
 
-PgMaterialEnclosure strain_energy(const Quadratics& green, const IsotropicLaw& law,
-                                  const PgFlatMoments& moments, const R& measure, const R& two,
-                                  std::uint64_t input_live, ReferenceArithmetic& math) {
+PgMaterialEnclosure strain_energy(const Quadratics& green, const PgFlatVolumeGradient& placement,
+                                  const IsotropicLaw& law, const PgFlatMoments& moments,
+                                  const R& measure, const R& two, std::uint64_t input_live,
+                                  ReferenceArithmetic& math) {
     try {
         auto energy =
             math.mul(measure, math.div(elastic_pair(green, green, law, moments, two, math), two));
@@ -436,10 +436,32 @@ PgMaterialEnclosure strain_energy(const Quadratics& green, const IsotropicLaw& l
     const auto bits = projection_bits(math.limits);
     math.leaf_limits = math.limits.algebra;
     // The strain stays exact for the original-force contraction below.
-    math.admit(partition_add(input_live, 2 * polynomials * strain_slots + 2 * polynomials +
-                                             reference_live_rationals));
+    const auto base_live = partition_add(
+        input_live, 2 * polynomials * strain_slots + 2 * polynomials + reference_live_rationals);
+    math.admit(base_live);
     math.charge();
     const auto spacing = rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
+    // The original internal force still uses the exact Green strain. The early
+    // projection reduces the width of the separate energy contraction.
+    bool gradient_admitted = false;
+    try {
+        math.leaf_limits = math.limits.algebra;
+        const auto slots = partition_mul(dim * dim, partition_add(placement.terms.size(), 2));
+        math.admit(partition_add(base_live, partition_add(slots, 1)));
+        gradient_admitted = true;
+        const auto projected_gradient = project_energy_gradient(placement, bits, spacing, math);
+        const auto strain =
+            bounded_gradient_strain(projected_gradient, projected_gradient, true, two, math);
+        return energy_enclosure(pair_estimate(strain, strain, law, moments, two, math), measure,
+                                two, bits, math);
+    } catch (const PartitionAbort& projected) {
+        const bool exceeds_optional_admission =
+            !gradient_admitted && projected.failure.code == core::FailureCode::ResourceExceeded;
+        if (!exceeds_optional_admission && !exact_width_exceeded(projected.failure))
+            throw;
+    }
+    math.leaf_limits = math.limits.algebra;
+    math.admit(base_live);
     const auto projected = project_strain(green, bits, spacing, math);
     return energy_enclosure(pair_estimate(projected, projected, law, moments, two, math), measure,
                             two, bits, math);
@@ -1569,8 +1591,8 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                 const auto material = isotropic(law, math);
                 const auto two = math.constant("2");
                 const auto green = strain(f, f, true, two, math);
-                auto energy = strain_energy(green, material, moments, f.jacobian_cubic_metres, two,
-                                            input_live, math);
+                auto energy = strain_energy(green, f, material, moments, f.jacobian_cubic_metres,
+                                            two, input_live, math);
                 math.leaf_limits = limits.algebra;
                 math.admit(partition_add(active_live, dim * dim * native_slots));
                 const auto s = second_piola(green, material, math);
