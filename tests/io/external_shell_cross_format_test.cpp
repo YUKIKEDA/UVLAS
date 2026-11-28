@@ -2020,20 +2020,15 @@ void verify_r05_dead_traction(std::string_view route) {
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     const auto solve = [&](const coupling::CasePgChart& chart) {
         constexpr uvlas::numerics::PatchId shell{1};
-        const auto bound = fixture::take(chart.static_point_patch(shell, 1));
-        const auto rule = fixture::take(coupling::CasePgFlatQuadrature::prepare(si, work, plan));
-        const auto elastic =
-            fixture::take(coupling::CasePgFlatElastic::prepare(si, bound, rule, work, plan));
-        const auto primary = fixture::take(rule.primary());
-        const coupling::CasePgLateralTractionLimits traction_limits{work, 4, 64, 64, 64, 4096};
-        const auto traction = fixture::take(coupling::CasePgLateralTraction::prepare(
-            si, bound, primary.lateral(), traction_limits, plan));
-        const auto force = fixture::take(
-            traction.evaluate(bound, 0,
-                              {128, exact.r("1", "1000000000"),
-                               coupling::CasePgLateralTractionSumMode::ExactFlatWhenRational},
-                              traction_limits, plan));
-        const std::array inputs{coupling::CasePgFlatTrialPatch{bound, elastic, force}};
+        const auto quadrature =
+            fixture::take(coupling::CasePgFlatQuadrature::prepare(si, work, plan));
+        const auto width = exact.r("1", "1000000000");
+        const auto prepared = fixture::take(coupling::CasePgFlatPreparedPatch::prepare(
+            si, chart, shell, 1, quadrature, work,
+            {128, width, coupling::CasePgLateralTractionSumMode::ExactFlatWhenRational},
+            {work, 4, 64, 64, 64, 4096}, plan));
+        const std::array inputs{prepared.trial_input()};
+        const auto& bound = inputs.front().bound;
         const auto order = bound.patch().reference_coordinates().size() * 3;
         REQUIRE(order <= 384);
         std::cout << route << " authenticated Case, traction and fixed chart ready" << std::endl;

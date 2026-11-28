@@ -1057,19 +1057,23 @@ void verify_flat_case_trial(bool unloaded) {
     const auto chart = prepare_placement_chart(source, work, workspace, memory);
     const auto& exact_chart = chart.chart();
     const auto id = fixture::take(exact_chart.identity());
-    const auto bound = fixture::take(chart.static_point_patch(numerics::PatchId{1}, 1));
     const auto rules = fixture::take(CasePgFlatQuadrature::prepare(source, work, memory));
-    const auto primary = fixture::take(rules.primary());
-    const auto elastic =
-        fixture::take(CasePgFlatElastic::prepare(source, bound, rules, work, memory));
     const auto lateral_caps = CasePgLateralTractionLimits{work, 4, 64, 64, 64, 4096};
-    const auto traction = fixture::take(
-        CasePgLateralTraction::prepare(source, bound, primary.lateral(), lateral_caps, memory));
     const auto width = own(Q{1, 1'000'000'000}, work, memory);
-    const auto force = fixture::take(traction.evaluate(
-        bound, 0, {128, width, CasePgLateralTractionSumMode::ExactFlatWhenRational}, lateral_caps,
-        memory));
-    const std::array inputs{CasePgFlatTrialPatch{bound, elastic, force}};
+    const CasePgLateralTractionAccuracy traction_accuracy{
+        128, width, CasePgLateralTractionSumMode::ExactFlatWhenRational};
+    const auto missing =
+        CasePgFlatPreparedPatch::prepare(source, chart, numerics::PatchId{99}, 1, rules, work,
+                                         traction_accuracy, lateral_caps, memory);
+    REQUIRE_FALSE(missing);
+    CHECK(missing.error().code == core::FailureCode::InvalidInput);
+    const auto prepared = fixture::take(
+        CasePgFlatPreparedPatch::prepare(source, chart, numerics::PatchId{1}, 1, rules, work,
+                                         traction_accuracy, lateral_caps, memory));
+    const std::array inputs{prepared.trial_input()};
+    const auto& bound = inputs.front().bound;
+    const auto& elastic = inputs.front().elasticity;
+    const auto& force = inputs.front().force;
     const auto reference = bound.patch().reference_coordinates();
     const auto caps = CasePgFlatTrialLimits{work, work, 32, 10};
     auto context = sparse_test::context();

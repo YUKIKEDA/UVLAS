@@ -200,6 +200,30 @@ void check_discarded_candidate(const CasePgChart& owner,
 }
 } // namespace
 
+core::Result<CasePgFlatPreparedPatch> CasePgFlatPreparedPatch::prepare(
+    const io::SiCase& source, const CasePgChart& chart, numerics::PatchId shell,
+    std::uint64_t maximum_patch_visits, const CasePgFlatQuadrature& rules,
+    const pg::PgReferenceLimits& elastic_limits, const CasePgLateralTractionAccuracy& accuracy,
+    const CasePgLateralTractionLimits& traction_limits, core::ResourcePlan& plan) noexcept {
+    auto bound = chart.static_point_patch(shell, maximum_patch_visits, elastic_limits.cancellation);
+    if (!bound)
+        return std::unexpected(bound.error());
+    const auto primary = rules.primary();
+    if (!primary)
+        return std::unexpected(primary.error());
+    auto elastic = CasePgFlatElastic::prepare(source, *bound, rules, elastic_limits, plan);
+    if (!elastic)
+        return std::unexpected(elastic.error());
+    const auto traction =
+        CasePgLateralTraction::prepare(source, *bound, primary->lateral(), traction_limits, plan);
+    if (!traction)
+        return std::unexpected(traction.error());
+    auto force = traction->evaluate(*bound, 0, accuracy, traction_limits, plan);
+    if (!force)
+        return std::unexpected(force.error());
+    return CasePgFlatPreparedPatch{*bound, std::move(*elastic), std::move(*force)};
+}
+
 core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                                                        std::span<const CasePgFlatTrialPatch> inputs,
                                                        pg::PgSparseChartInput placement_metres,

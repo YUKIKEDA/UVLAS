@@ -17,6 +17,33 @@ struct CasePgFlatTrialPatch {
     const CasePgLateralTractionForce& force;
 };
 
+/// Own the flat elastic action and evaluated dead traction for one Case shell.
+/// Keep the immutable chart and this owner alive and at their original addresses
+/// while a trial borrows from them.
+class CasePgFlatPreparedPatch {
+public:
+    [[nodiscard]] static core::Result<CasePgFlatPreparedPatch>
+    prepare(const io::SiCase&, const CasePgChart&, numerics::PatchId,
+            std::uint64_t maximum_patch_visits, const CasePgFlatQuadrature&,
+            const structure::PgReferenceLimits& elastic_limits,
+            const CasePgLateralTractionAccuracy&, const CasePgLateralTractionLimits&,
+            core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] CasePgFlatTrialPatch trial_input() const& noexcept {
+        return {bound_, elasticity_, force_};
+    }
+    CasePgFlatTrialPatch trial_input() const&& = delete;
+
+private:
+    CasePgFlatPreparedPatch(const CaseStaticPgPointPatch& bound, CasePgFlatElastic&& elasticity,
+                            CasePgLateralTractionForce&& force) noexcept
+        : bound_(bound), elasticity_(std::move(elasticity)), force_(std::move(force)) {}
+
+    CaseStaticPgPointPatch bound_;
+    CasePgFlatElastic elasticity_;
+    CasePgLateralTractionForce force_;
+};
+
 struct CasePgFlatTrialLimits {
     structure::PgReferenceLimits arithmetic; ///< Shared placement, orientation and action budget.
     structure::PgReferenceLimits constraint_call;
