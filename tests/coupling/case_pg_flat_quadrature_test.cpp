@@ -1012,6 +1012,19 @@ void verify_flat_case_trial(bool unloaded) {
     auto& observed_point = input.field("observations").elements.front();
     observed_point.set("quantity", fixture::string("displacement"));
     observed_point.field("point").set("coordinates", fixture::json("[0.75,0.25,0.5]"));
+    if (unloaded) {
+        auto reaction = fixture::fragment("Observation.reaction");
+        reaction.set("id", fixture::string("2"));
+        reaction.set("origin", fixture::json("[0.125,-0.25,0.5]"));
+        for (auto& group : reaction.field("budget").field("groups").elements) {
+            if (group.field("kind").wire() == R"("newton")") {
+                group = fixture::json(R"({"status":"required","kind":"newton","covers":["newton"],
+                    "absolute":[1e-14,1e-14,1e-14,1e-14,1e-14,1e-14],
+                    "relative":[1e-14,1e-14,1e-14,1e-14,1e-14,1e-14]})");
+            }
+        }
+        input.field("observations").elements.push_back(std::move(reaction));
+    }
     auto& model = input.field("model");
     model.field("materials").elements.front().set("young", fixture::json("200"));
     model.field("materials").elements.front().set("poisson", fixture::json("0"));
@@ -1086,10 +1099,18 @@ void verify_flat_case_trial(bool unloaded) {
         CHECK(accepted->convergence.exact_zero_correction);
         CHECK(accepted->iterate.placement().identity == id);
         CHECK(std::ranges::equal(accepted->iterate.placement().values, reference));
-        REQUIRE(accepted->observations.size() == 1);
-        for (std::size_t i = 0; i < 3; ++i) {
-            CHECK(accepted->observations.values()[0].values[i].lower.sign() == 0);
-            CHECK(accepted->observations.values()[0].values[i].upper.sign() == 0);
+        const auto observations = accepted->observations.values();
+        REQUIRE(observations.size() == 2);
+        CHECK(observations[0].id == core::ObservationId{1});
+        CHECK(observations[0].kind == CasePgFlatObservationKind::Displacement);
+        CHECK(observations[1].id == core::ObservationId{2});
+        CHECK(observations[1].kind == CasePgFlatObservationKind::Reaction);
+        const std::array<std::size_t, 2> components{3, 6};
+        for (std::size_t i = 0; i < observations.size(); ++i) {
+            for (const auto& value : std::span{observations[i].values}.first(components[i])) {
+                CHECK(value.lower.sign() == 0);
+                CHECK(value.upper.sign() == 0);
+            }
         }
         CHECK_FALSE(accepted->original_stiffness.entries().empty());
         CHECK_FALSE(accepted->reduced.center().values().empty());
