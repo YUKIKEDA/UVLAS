@@ -41,6 +41,14 @@ struct CasePgFlatEquilibriumMassAction {
     core::PlannedBuffer<structure::PgCartesianExactPosition> reduced_kg_metres;
 };
 
+/// The reduced Cartesian matrix is M_scalar tensor I_3 in coefficient-major order.
+struct CasePgFlatReducedMass {
+    CasePgFlatEquilibriumIdentity identity;
+    structure::ExactRational total_mass_kg;
+    core::Index scalar_order;
+    core::PlannedBuffer<structure::ExactRational> upper_kg; ///< Packed by column, diagonal included.
+};
+
 struct CasePgFlatEigenResidualScales {
     std::span<const structure::PgCartesianExactPosition> coordinates_metres;
     const structure::ExactRational& mass_kg_metres_squared;
@@ -105,6 +113,15 @@ public:
                 const structure::PgReferenceLimits& chart_limits,
                 const structure::PgReferenceLimits& mass_limits, core::Workspace&,
                 core::ResourcePlan&) const noexcept;
+
+    /// Assemble the exact consistent mass on the accepted fixed chart. The order cap bounds
+    /// the number of unit probes. Each probe uses the chart and mass work limits.
+    [[nodiscard]] core::Result<CasePgFlatReducedMass>
+    reduced_mass(const CasePgFlatEquilibriumIdentity&, const CasePgChart&,
+                 core::Index maximum_scalar_order, std::uint64_t maximum_entries,
+                 const structure::PgReferenceLimits& chart_limits,
+                 const structure::PgReferenceLimits& mass_limits, core::Workspace&,
+                 core::ResourcePlan&) const noexcept;
 
     /// EIG-03 original generalized residual bound for the supplied physical eigenpair.
     /// The direction and eigenvalue are the actual retained values, with no extra rounding.

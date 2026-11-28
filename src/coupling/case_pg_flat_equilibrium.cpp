@@ -160,6 +160,94 @@ core::Result<CasePgFlatEquilibriumMassAction> CasePgFlatEquilibriumAccepted::mas
         });
 }
 
+core::Result<CasePgFlatReducedMass> CasePgFlatEquilibriumAccepted::reduced_mass(
+    const CasePgFlatEquilibriumIdentity& expected, const CasePgChart& owner,
+    core::Index maximum_order, std::uint64_t maximum_entries,
+    const pg::PgReferenceLimits& chart_limits, const pg::PgReferenceLimits& mass_limits,
+    core::Workspace& workspace, core::ResourcePlan& plan) const noexcept {
+    constexpr auto mass_operation = core::Operation::LinearizeEquilibrium;
+    return core::guard_entry(
+        mass_operation, FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<CasePgFlatReducedMass> {
+            try {
+                pg::detail::ReferenceArithmetic math{mass_limits, plan};
+                math.cancel();
+                if (maximum_order < 0)
+                    partition_fail(FailureCode::InvalidInput);
+                const auto free = owner.chart().free_columns().size();
+                if (std::cmp_greater(free, maximum_order))
+                    partition_fail(FailureCode::ResourceExceeded);
+                if (!std::cmp_equal(partition_mul(free, 3), reduced_.center().rows()))
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto width = partition_add(free, 1);
+                const auto entries =
+                    free % 2 == 0 ? partition_mul(free / 2, width) : partition_mul(free, width / 2);
+                if (entries > maximum_entries)
+                    partition_fail(FailureCode::ResourceExceeded);
+                const auto held = partition_add(entries, partition_add(partition_mul(3, free), 2));
+                math.admit(partition_add(held, pg::detail::reference_live_rationals));
+                auto table = partition_take(
+                    plan.allocate<pg::ExactRational>(partition_index(entries), mass_operation));
+                auto direction = partition_take(plan.allocate<pg::PgCartesianExactPosition>(
+                    partition_index(free), mass_operation));
+                auto chart_call = chart_limits;
+                auto mass_call = mass_limits;
+                math.reserve_nested_rationals(chart_call.algebra, held);
+                math.reserve_nested_rationals(mass_call.algebra, held);
+                auto apply = [&] {
+                    return partition_take(mass_action(expected, owner,
+                                                      {identity_.chart, direction.values()},
+                                                      chart_call, mass_call, workspace, plan));
+                };
+                pg::ExactRational mass;
+                if (free == 0)
+                    mass = std::move(apply().total_mass_kg);
+                auto unit = math.constant("1");
+                std::size_t next = 0;
+                for (std::size_t column = 0; column < free; ++column) {
+                    direction.values()[column][0] = std::move(unit);
+                    auto result = apply();
+                    unit = std::move(direction.values()[column][0]);
+                    if (column == 0)
+                        mass = std::move(result.total_mass_kg);
+                    else if (result.total_mass_kg != mass)
+                        partition_fail(FailureCode::StaleGeneration);
+                    auto column_values = result.reduced_kg_metres.values();
+                    if (column_values.size() != free)
+                        partition_fail(FailureCode::StaleGeneration);
+                    // Previously probed entries occupy this column above its diagonal.
+                    const auto first = next - column;
+                    for (std::size_t row = 0; row < column; ++row) {
+                        math.cancel();
+                        if (table.values()[first + row] != column_values[row][0])
+                            partition_fail(FailureCode::InvalidInput);
+                    }
+                    // Store this row across the as yet unprobed upper triangle.
+                    auto slot = next;
+                    for (std::size_t row = column; row < free; ++row) {
+                        math.cancel();
+                        table.values()[slot] = std::move(column_values[row][0]);
+                        if (row + 1 < free)
+                            slot += row + 1;
+                    }
+                    for (const auto& value : column_values) {
+                        math.cancel();
+                        if (value[1].sign() != 0 || value[2].sign() != 0)
+                            partition_fail(FailureCode::InvalidInput);
+                    }
+                    if (column + 1 < free)
+                        next += column + 2;
+                }
+                math.cancel();
+                return CasePgFlatReducedMass{identity_, std::move(mass), partition_index(free),
+                                             std::move(table)};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, mass_operation, error.failure.details});
+            }
+        });
+}
+
 core::Result<pg::ExactRational> CasePgFlatEquilibriumAccepted::eigen_residual_upper(
     const CasePgFlatEquilibriumIdentity& expected, const CasePgChart& owner,
     pg::PgSparseChartInput mode, const pg::ExactRational& eigenvalue,

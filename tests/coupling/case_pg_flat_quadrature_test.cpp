@@ -1162,6 +1162,36 @@ void verify_flat_case_trial(bool unloaded) {
                 exact(extension[i][0]) * exact(inertia.reduced_kg_metres.values()[i][0]);
         // Exact integral of rho*x*x on the unit-span, constant-thickness rectangle.
         CHECK(inertia_work == Q{1, 30});
+        const auto free_size = extension.size();
+        const auto entries = free_size * (free_size + 1) / 2;
+        const auto reduced_mass = fixture::take(accepted->reduced_mass(
+            accepted->identity(), chart, static_cast<core::Index>(free_size), entries, work, work,
+            workspace, memory));
+        CHECK(std::cmp_equal(reduced_mass.scalar_order, free_size));
+        CHECK(exact(reduced_mass.total_mass_kg) == Q{1, 10});
+        REQUIRE(reduced_mass.upper_kg.size() == entries);
+        std::vector<Q> matrix_action(free_size);
+        std::size_t mass_entry = 0;
+        for (std::size_t col = 0; col < free_size; ++col) {
+            for (std::size_t row = 0; row <= col; ++row) {
+                const auto value = exact(reduced_mass.upper_kg.values()[mass_entry++]);
+                matrix_action[row] += value * exact(extension[col][0]);
+                if (row < col)
+                    matrix_action[col] += value * exact(extension[row][0]);
+            }
+        }
+        Q assembled_work{};
+        for (std::size_t row = 0; row < free_size; ++row) {
+            CHECK(matrix_action[row] == exact(inertia.reduced_kg_metres.values()[row][0]));
+            assembled_work += exact(extension[row][0]) * matrix_action[row];
+        }
+        CHECK(assembled_work == Q{1, 30});
+        const auto undersized_mass = accepted->reduced_mass(
+            accepted->identity(), chart, static_cast<core::Index>(free_size), entries - 1, work,
+            work, workspace, memory);
+        REQUIRE_FALSE(undersized_mass);
+        CHECK(undersized_mass.error().code == core::FailureCode::ResourceExceeded);
+
         std::vector<pg::PgCartesianExactPosition> scales(extension.size());
         for (auto& scale : scales) {
             for (std::size_t axis = 0; axis < scale.size(); ++axis)
