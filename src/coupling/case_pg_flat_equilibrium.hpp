@@ -18,10 +18,23 @@ struct CasePgFlatEquilibriumLimits {
 };
 
 struct CasePgFlatEquilibriumLinear {
-    numerics::linear::Context seed{};
-    core::RhsGeneration first_rhs{0};
-    core::NumericalGeneration first_rhs_buffer{0}, first_correction{0};
-    core::ObservationId residual{0}, backward_error{0};
+    CasePgFlatEquilibriumLinear(
+        numerics::linear::Context identity, core::RhsGeneration rhs,
+        core::NumericalGeneration rhs_buffer, core::NumericalGeneration correction,
+        core::ObservationId residual_observation, core::ObservationId backward_observation,
+        const numerics::linear::ConsumerEvaluator<double>& consumer) noexcept
+        : seed(identity),
+          first_rhs(rhs),
+          first_rhs_buffer(rhs_buffer),
+          first_correction(correction),
+          residual(residual_observation),
+          backward_error(backward_observation),
+          evaluator(consumer) {}
+
+    numerics::linear::Context seed;
+    core::RhsGeneration first_rhs;
+    core::NumericalGeneration first_rhs_buffer, first_correction;
+    core::ObservationId residual, backward_error;
     const numerics::linear::ConsumerEvaluator<double>& evaluator;
 };
 
@@ -63,11 +76,27 @@ struct CasePgFlatMassGramErrors {
     structure::ExactRational orthogonality;
 };
 
+/// The physical matrix is bounded by the center and an absolute error row sum.
+struct CasePgModalMatrixEnclosure {
+    numerics::PrecisionBuffer<double> center;
+    core::PlannedBuffer<double> absolute_error_row_sums;
+};
+
+/// Owned full algebraic spectrum from the symmetric TwoWord path.
 struct CasePgFlatTwoWordSpectrum {
     numerics::PrecisionBuffer<double> eigenvalues;
     numerics::PrecisionBuffer<double> basis;
+    CasePgModalMatrixEnclosure stiffness;
+    CasePgModalMatrixEnclosure mass;
     numerics::linear::Context mass_context;
+    core::PlannedBuffer<double> component_scales;
+    double eigenvalue_scale;
+    double mass_scale;
     numerics::eigen::GeneralizedMetricRequest accuracy;
+    numerics::eigen::GeneralizedLimits limits;
+    numerics::eigen::StateDiagnosticContext state;
+    numerics::eigen::AttemptDiagnostics diagnostics;
+    numerics::eigen::GeneralizedPhysicalCoverageUnresolved physical_coverage;
     double mass_qualification_shift;
     numerics::linear::BackendAdmission backend_admission;
 };

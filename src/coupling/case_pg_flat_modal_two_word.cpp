@@ -3,6 +3,7 @@
 #include "numerics/sparse_spd.hpp"
 #include "structure/pg_reference_projection.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -161,8 +162,8 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                                           compare);
                     }
                 }
-                const auto original_k = std::move(k).finish(stiffness_generation);
-                const auto original_m = std::move(m).finish(mass_generation);
+                auto original_k = std::move(k).finish(stiffness_generation);
+                auto original_m = std::move(m).finish(mass_generation);
                 const auto candidate_k = std::move(scaled_k).finish(stiffness_generation);
                 const auto candidate_m = std::move(scaled_m).finish(mass_generation);
                 math.cancel();
@@ -187,12 +188,32 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                     partition_fail(FailureCode::PrecisionUnresolved);
                 auto mass_context = identity_.context;
                 mass_context.cache.matrix = mass_generation;
+                eig::AttemptDiagnostics diagnostics;
+                diagnostics.requested_count = size;
+                diagnostics.converged_count = size;
+                diagnostics.extraction_attempts = size == 0 ? 0 : 1;
+                diagnostics.forward_applications = size;
+                auto reported_scales = partition_take(plan.allocate<double>(order, operation));
+                std::ranges::copy(request.scales.metric.components,
+                                  reported_scales.values().begin());
                 math.cancel();
                 return CasePgFlatEigenSpectrum{
                     identity_,
                     CasePgFlatTwoWordSpectrum{std::move(candidate.eigenvalues),
-                                              std::move(candidate.basis), mass_context,
-                                              request.accuracy, mass_shift, candidate.admission},
+                                              std::move(candidate.basis),
+                                              {std::move(original_k), std::move(kr)},
+                                              {std::move(original_m), std::move(mr)},
+                                              mass_context,
+                                              std::move(reported_scales),
+                                              request.scales.metric.eigenvalue_scale,
+                                              request.scales.mass_scale,
+                                              request.accuracy,
+                                              request.limits,
+                                              request.state,
+                                              diagnostics,
+                                              {},
+                                              mass_shift,
+                                              candidate.admission},
                     reference_binary64(math, bounds.residual),
                     {reference_binary64(math, bounds.normalization),
                      reference_binary64(math, bounds.orthogonality)},

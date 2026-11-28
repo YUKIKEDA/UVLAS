@@ -2216,7 +2216,18 @@ void verify_r05_dead_traction(std::string_view route) {
             si, chart, core::ObservationId{1}, work, plan));
         std::size_t associations = 0;
         REQUIRE(spectrum.eigenvalue_count() == count);
-        REQUIRE(std::holds_alternative<coupling::CasePgFlatTwoWordSpectrum>(spectrum.packet()));
+        const auto* retained = std::get_if<coupling::CasePgFlatTwoWordSpectrum>(&spectrum.packet());
+        REQUIRE(retained);
+        CHECK(retained->stiffness.center.generation() == accepted->identity().context.cache.matrix);
+        CHECK(retained->mass.center.generation() == core::NumericalGeneration{1000});
+        CHECK(retained->basis.generation() == core::NumericalGeneration{1001});
+        CHECK(retained->eigenvalues.generation() == core::NumericalGeneration{1001});
+        CHECK(retained->stiffness.absolute_error_row_sums.size() == count);
+        CHECK(retained->mass.absolute_error_row_sums.size() == count);
+        CHECK(std::ranges::equal(retained->component_scales.values(), modal_coordinates));
+        CHECK(retained->eigenvalue_scale == 1e12);
+        CHECK(retained->mass_scale == mode_mass.convert_to<double>());
+        CHECK(retained->diagnostics.forward_applications == count);
         for (std::size_t i = 0; i < spectrum.eigenvalue_count(); ++i) {
             const auto words = fixture::take(spectrum.eigenvalue(i));
             const Q lambda = Q{words.hi} + Q{words.lo};
