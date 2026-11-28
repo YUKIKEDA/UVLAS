@@ -204,6 +204,19 @@ core::Result<CasePgFlatDisplacementSample>
 CasePgFlatDisplacement::recover(const CasePgChart& owner, pg::PgSparseChartInput accepted,
                                 const pg::PgReferenceLimits& limits,
                                 core::ResourcePlan& plan) const noexcept {
+    return evaluate(owner, accepted, true, limits, plan);
+}
+
+core::Result<CasePgFlatDisplacementSample> CasePgFlatDisplacement::recover_direction(
+    const CasePgChart& owner, pg::PgSparseChartInput direction, const pg::PgReferenceLimits& limits,
+    core::ResourcePlan& plan) const noexcept {
+    return evaluate(owner, direction, false, limits, plan);
+}
+
+core::Result<CasePgFlatDisplacementSample>
+CasePgFlatDisplacement::evaluate(const CasePgChart& owner, pg::PgSparseChartInput accepted,
+                                 bool subtract_reference, const pg::PgReferenceLimits& limits,
+                                 core::ResourcePlan& plan) const noexcept {
     auto recovered = partition_entry([&]() -> core::Result<CasePgFlatDisplacementSample> {
         ReferenceArithmetic m{limits, plan};
         m.cancel();
@@ -229,7 +242,8 @@ CasePgFlatDisplacement::recover(const CasePgChart& owner, pg::PgSparseChartInput
         }
         CasePgFlatDisplacementSample result{id_, {}, {}};
         for (std::size_t a = 0; a < 3; ++a) {
-            auto value = m.sub(displacement[a], reference_[a]);
+            auto value = subtract_reference ? m.sub(displacement[a], reference_[a])
+                                            : std::move(displacement[a]);
             result.displacement_metres[a] = {m.copy(value), std::move(value)};
         }
         m.cancel();

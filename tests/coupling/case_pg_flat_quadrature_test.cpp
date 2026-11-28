@@ -1164,28 +1164,6 @@ void verify_flat_case_trial(bool unloaded) {
         CHECK(inertia_work == Q{1, 30});
         const auto free_size = extension.size();
         const auto entries = free_size * (free_size + 1) / 2;
-        const auto reduced_mass = fixture::take(accepted->reduced_mass(
-            accepted->identity(), chart, static_cast<core::Index>(free_size), entries, work, work,
-            workspace, memory));
-        CHECK(std::cmp_equal(reduced_mass.scalar_order, free_size));
-        CHECK(exact(reduced_mass.total_mass_kg) == Q{1, 10});
-        REQUIRE(reduced_mass.upper_kg.size() == entries);
-        std::vector<Q> matrix_action(free_size);
-        std::size_t mass_entry = 0;
-        for (std::size_t col = 0; col < free_size; ++col) {
-            for (std::size_t row = 0; row <= col; ++row) {
-                const auto value = exact(reduced_mass.upper_kg.values()[mass_entry++]);
-                matrix_action[row] += value * exact(extension[col][0]);
-                if (row < col)
-                    matrix_action[col] += value * exact(extension[row][0]);
-            }
-        }
-        Q assembled_work{};
-        for (std::size_t row = 0; row < free_size; ++row) {
-            CHECK(matrix_action[row] == exact(inertia.reduced_kg_metres.values()[row][0]));
-            assembled_work += exact(extension[row][0]) * matrix_action[row];
-        }
-        CHECK(assembled_work == Q{1, 30});
         const auto undersized_mass =
             accepted->reduced_mass(accepted->identity(), chart, static_cast<core::Index>(free_size),
                                    entries - 1, work, work, workspace, memory);
@@ -1234,25 +1212,86 @@ void verify_flat_case_trial(bool unloaded) {
         INFO((spectrum_result ? -1 : static_cast<int>(spectrum_result.error().code)));
         REQUIRE(spectrum_result);
         const auto& spectrum = *spectrum_result;
-        CHECK(spectrum.packet.eigenvalues().size() == spectral_size);
-        CHECK(spectrum.packet.mass_context().cache.matrix == core::NumericalGeneration{1000});
-        CHECK(spectrum.packet.stiffness_context() == accepted->identity().context);
-        CHECK(exact(spectrum.original_residual) <= Q{1e-12});
-        CHECK(exact(spectrum.original_mass_gram.normalization) <= Q{1e-12});
-        CHECK(exact(spectrum.original_mass_gram.orthogonality) <= Q{1e-12});
+        const auto& reduced_mass = spectrum.original_mass();
+        CHECK(std::cmp_equal(reduced_mass.scalar_order, free_size));
+        CHECK(exact(reduced_mass.total_mass_kg) == Q{1, 10});
+        REQUIRE(reduced_mass.upper_kg.size() == entries);
+        std::vector<Q> matrix_action(free_size);
+        std::size_t mass_entry = 0;
+        for (std::size_t col = 0; col < free_size; ++col) {
+            for (std::size_t row = 0; row <= col; ++row) {
+                const auto value = exact(reduced_mass.upper_kg.values()[mass_entry++]);
+                matrix_action[row] += value * exact(extension[col][0]);
+                if (row < col)
+                    matrix_action[col] += value * exact(extension[row][0]);
+            }
+        }
+        Q assembled_work{};
+        for (std::size_t row = 0; row < free_size; ++row) {
+            CHECK(matrix_action[row] == exact(inertia.reduced_kg_metres.values()[row][0]));
+            assembled_work += exact(extension[row][0]) * matrix_action[row];
+        }
+        CHECK(assembled_work == Q{1, 30});
+
+        CHECK(spectrum.packet().eigenvalues().size() == spectral_size);
+        CHECK(spectrum.packet().mass_context().cache.matrix == core::NumericalGeneration{1000});
+        CHECK(spectrum.packet().stiffness_context() == accepted->identity().context);
+        CHECK(exact(spectrum.original_residual()) <= Q{1e-12});
+        CHECK(exact(spectrum.original_mass_gram().normalization) <= Q{1e-12});
+        CHECK(exact(spectrum.original_mass_gram().orthogonality) <= Q{1e-12});
         std::vector<pg::PgCartesianExactPosition> mode_values(free_size), modal_scales(free_size);
         for (std::size_t row = 0; row < spectral_size; ++row) {
             mode_values[row / 3][row % 3] =
-                own(Q{spectrum.packet.basis().values()[row]}, work, memory);
+                own(Q{spectrum.packet().basis().values()[row]}, work, memory);
             modal_scales[row / 3][row % 3] = own(Q{1}, work, memory);
         }
         const auto modal_mass = own(Q{.1}, work, memory);
         const auto modal_lambda = own(Q{1e8}, work, memory);
-        const auto first_eigenvalue = own(Q{spectrum.packet.eigenvalues().front()}, work, memory);
+        const auto first_eigenvalue = own(Q{spectrum.packet().eigenvalues().front()}, work, memory);
         const auto first_residual = fixture::take(accepted->eigen_residual_upper(
             accepted->identity(), chart, {id, mode_values}, first_eigenvalue,
             {modal_scales, modal_mass, modal_lambda}, work, work, work, workspace, memory));
-        CHECK(exact(first_residual) <= exact(spectrum.original_residual));
+        CHECK(exact(first_residual) <= exact(spectrum.original_residual()));
+        const auto point = fixture::take(
+            CasePgFlatDisplacement::prepare(source, chart, core::ObservationId{1}, work, memory));
+        const auto modal_point = [&](std::size_t column, const auto& identity) {
+            return spectrum.recover_mode_displacement(identity, chart, point, column, work, work,
+                                                      workspace, memory);
+        };
+        const auto outside = modal_point(spectral_size, accepted->identity());
+        REQUIRE_FALSE(outside);
+        CHECK(outside.error().code == core::FailureCode::InvalidInput);
+        auto stale_mode = accepted->identity();
+        stale_mode.context.trial = core::TrialId{999};
+        const auto model_mismatch = modal_point(0, stale_mode);
+        REQUIRE_FALSE(model_mismatch);
+        CHECK(model_mismatch.error().code == core::FailureCode::StaleGeneration);
+
+        // At nu=0, axial motion of this one-metre rectangle is a fixed-free rod
+        // mode. For E=200 Pa and rho=5 kg/m^3, lambda_1=10*pi^2 s^-2.
+        // The specified mass scale equals total mass times (1 m)^2; the
+        // normalized amplitude at the Case's x=0.75 m is sqrt(2)*sin(3*pi/8).
+        constexpr auto axial_lambda = 98.69604401089359;
+        constexpr auto axial_amplitude = 1.3065629648763766;
+        std::size_t associations = 0;
+        const auto lambdas = spectrum.packet().eigenvalues();
+        for (std::size_t column = 0; column < lambdas.size(); ++column) {
+            if (std::abs(lambdas[column] - axial_lambda) > axial_lambda * .008)
+                continue;
+            const auto sample = fixture::take(modal_point(column, accepted->identity()));
+            const auto& components = sample.displacement_metres;
+            const auto axial = Q(abs(exact(components[0].lower))).convert_to<double>();
+            if (std::abs(axial - axial_amplitude) > axial_amplitude * .005)
+                continue;
+            ++associations;
+            CHECK(sample.id == core::ObservationId{1});
+            CHECK(components[0].lower == components[0].upper);
+            CHECK(components[1].lower == components[1].upper);
+            CHECK(components[2].lower == components[2].upper);
+            CHECK(abs(exact(components[1].lower)) <= Q{1e-7});
+            CHECK(abs(exact(components[2].lower)) <= Q{1e-7});
+        }
+        CHECK(associations == 1);
 
         std::vector<pg::PgCartesianExactPosition> scales(extension.size());
         for (auto& scale : scales) {

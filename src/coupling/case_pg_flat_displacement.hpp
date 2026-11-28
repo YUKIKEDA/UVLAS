@@ -28,7 +28,16 @@ public:
     recover(const CasePgChart&, structure::PgSparseChartInput accepted,
             const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
 
+    /// Apply the prepared physical observation to homogeneous original coefficients.
+    [[nodiscard]] core::Result<CasePgFlatDisplacementSample>
+    recover_direction(const CasePgChart&, structure::PgSparseChartInput direction,
+                      const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
 private:
+    [[nodiscard]] core::Result<CasePgFlatDisplacementSample>
+    evaluate(const CasePgChart&, structure::PgSparseChartInput, bool subtract_reference,
+             const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
     CasePgFlatDisplacement(io::SchemaIdentity source, structure::PgSparseChartIdentity chart,
                            core::ObservationId id, structure::PgConstraintPatchLayout columns,
                            core::Index original_columns,

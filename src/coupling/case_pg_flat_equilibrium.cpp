@@ -290,7 +290,7 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                     request.scales.eigenvalue_units != frequency_squared ||
                     request.accuracy.residual.budget > 1e-10)
                     partition_fail(FailureCode::InvalidInput);
-                const auto mass =
+                auto mass =
                     partition_take(reduced_mass(expected, owner, order / 3, maximum_mass_entries,
                                                 chart_limits, mass_limits, workspace, plan));
                 const auto live = partition_add(mass.upper_kg.size(), partition_mul(5, n));
@@ -421,7 +421,77 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                 return CasePgFlatEigenSpectrum{identity_,
                                                std::move(*extracted),
                                                std::move(residual),
-                                               {std::move(norm), std::move(gram)}};
+                                               {std::move(norm), std::move(gram)},
+                                               std::move(mass)};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, eigen_operation, error.failure.details});
+            }
+        });
+}
+
+core::Result<CasePgFlatDisplacementSample> CasePgFlatEigenSpectrum::recover_mode_displacement(
+    const CasePgFlatEquilibriumIdentity& expected, const CasePgChart& owner,
+    const CasePgFlatDisplacement& point, std::size_t column,
+    const pg::PgReferenceLimits& chart_limits, const pg::PgReferenceLimits& observation_limits,
+    core::Workspace& workspace, core::ResourcePlan& plan) const noexcept {
+    constexpr auto eigen_operation = core::Operation::ExtractEigen;
+    return core::guard_entry(
+        eigen_operation, FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<CasePgFlatDisplacementSample> {
+            try {
+                pg::detail::ReferenceArithmetic math{observation_limits, plan};
+                math.cancel();
+                if (chart_limits.cancellation.stop_requested())
+                    partition_fail(FailureCode::Cancelled);
+                const auto source = owner.static_source();
+                const auto& chart = owner.chart();
+                if (!source || !io::detail::same_identity(*source, identity_.source) ||
+                    !io::detail::same_identity(expected.source, identity_.source) ||
+                    expected.chart != identity_.chart || expected.context != identity_.context ||
+                    partition_take(chart.identity()) != identity_.chart ||
+                    packet_.stiffness_context() != identity_.context)
+                    partition_fail(FailureCode::StaleGeneration);
+                if (column >= packet_.eigenvalues().size())
+                    partition_fail(FailureCode::InvalidInput);
+                const auto free = chart.free_columns().size();
+                const auto order = partition_mul(free, 3);
+                const auto& basis = packet_.basis();
+                const auto shape = basis.shape();
+                if (!std::cmp_equal(shape.rows, order) ||
+                    !std::cmp_equal(shape.columns, packet_.eigenvalues().size()) ||
+                    shape.leading_dimension < shape.rows)
+                    partition_fail(FailureCode::StaleGeneration);
+                auto direction = partition_take(plan.allocate<pg::PgCartesianExactPosition>(
+                    partition_index(free), eigen_operation));
+                math.admit(partition_add(order, pg::detail::reference_live_rationals));
+                const auto offset =
+                    partition_mul(column, static_cast<std::uint64_t>(shape.leading_dimension));
+                const auto mode = basis.values().subspan(static_cast<std::size_t>(offset),
+                                                         static_cast<std::size_t>(order));
+                for (std::size_t i = 0; i < mode.size(); ++i) {
+                    math.visit(1);
+                    direction.values()[i / 3][i % 3] =
+                        pg::detail::reference_binary64(math, mode[i]);
+                }
+                auto chart_call = chart_limits;
+                math.reserve_nested_rationals(chart_call.algebra, order);
+                const auto physical = partition_take(chart.tangent(
+                    {identity_.chart, direction.values()}, chart_call, workspace, plan));
+                auto observation_call = observation_limits;
+                observation_call.maximum_scalar_operations -= math.scalar_operations;
+                observation_call.maximum_partition_visits -= math.partition_visits;
+                // The point observer has its shell's slice; the remaining original
+                // homogeneous columns also occupy storage until this call completes.
+                const auto physical_slots = partition_mul(3, physical.size());
+                math.reserve_nested_rationals(observation_call.algebra,
+                                              partition_add(order, physical_slots));
+                auto sample = partition_take(point.recover_direction(
+                    owner, {identity_.chart, physical.values()}, observation_call, plan));
+                math.charge(sample.work.scalar_operations);
+                math.visit(sample.work.partition_visits);
+                sample.work = math.info();
+                return sample;
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(
                     core::Failure{error.failure.code, eigen_operation, error.failure.details});
