@@ -52,6 +52,15 @@ uvlas_add_test(io.visualization_series
     LIBS uvlas_io)
 target_include_directories(uvlas_test_io_visualization_series PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
+uvlas_add_test(io.observation_file
+    LABELS FD-09 V-USE verification negative
+    SOURCES io/observation_file_test.cpp
+    LIBS uvlas_io nlohmann_json::nlohmann_json)
+target_include_directories(uvlas_test_io_observation_file PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
+target_compile_definitions(uvlas_test_io_observation_file PRIVATE
+    UVLAS_STATIC_OBSERVATION_FILE="${PROJECT_SOURCE_DIR}/docs/verification/IM-06/parametric-observations.json"
+    UVLAS_STATIC_OBSERVATION_CASE="${PROJECT_SOURCE_DIR}/docs/verification/IM-06/static-observation-case.json")
+
 uvlas_add_test(io.input_scalar
     LABELS unit property negative verification
     SOURCES io/input_scalar_test.cpp
@@ -806,7 +815,11 @@ target_compile_definitions(uvlas_test_structure_pg_frozen_shell_material PRIVATE
 add_test(NAME structure.pg_frozen_shell_material.composed
     COMMAND uvlas_test_structure_pg_frozen_shell_material "[.composed-vmat]")
 set(pg_frozen_composed_material_timeout "${pg_frozen_material_timeout}")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+if(UVLAS_SANITIZERS)
+    set(pg_frozen_composed_material_timeout 1800)
+elseif(WIN32)
+    set(pg_frozen_composed_material_timeout "$<IF:$<CONFIG:Debug>,2400,180>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(pg_frozen_composed_material_timeout "$<IF:$<CONFIG:Debug>,900,180>")
 endif()
 set_tests_properties(structure.pg_frozen_shell_material.composed PROPERTIES

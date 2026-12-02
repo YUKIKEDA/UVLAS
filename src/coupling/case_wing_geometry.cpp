@@ -198,7 +198,7 @@ StraightWake prepare_straight_wake(const io::SiCase& source, const s::Case& root
         partition_fail(InvalidInput);
     auto duration_projection =
         project.apply(duration, project.request.time, core::Precision::TwoWord, m);
-    return {std::move(advance), std::move(velocity), std::move(duration_projection)};
+    return {std::move(advance), std::move(velocity), duration_projection};
 }
 
 double unscale(double word, std::int64_t exponent) {
@@ -326,7 +326,7 @@ std::array<io::SiEnclosure, 3> motion_value(const CaseMotionEvaluation& motion, 
 void sample_patch(const io::SiCase& source, const s::AeroSurface& input, Patch& patch,
                   const Stage& time, const CaseWingLimits& limits, Projector& projector,
                   p::CurveWorkspace& curve, Owner& owner, Math& m, CaseWingDiagnostic& diagnostic) {
-    const auto& chart = *patch.chart;
+    const auto& chart = patch.checked_chart();
     diagnostic = {};
     diagnostic.phase = CaseWingPhase::PrescribedMotion;
     diagnostic.surface = chart.surface_id;
@@ -533,6 +533,8 @@ public:
           cur_low_(allocate<double>(m, ref_low_.size())) {}
 
     void place_points(Owner& owner, std::span<std::size_t> point_owners, Math& m) {
+        if (!owner.context)
+            partition_fail(StaleGeneration);
         const auto stamp = owner.context->mapping;
         auto points = owner.points.values();
         const auto place = [&](io::SiEnclosure value, std::size_t index, auto high, auto low) {
@@ -590,7 +592,8 @@ public:
                 edge(patch.span_edge(i, j), point(i, j), point(i, j + 1));
         for (std::size_t j = 0; j < patch.n(); ++j)
             bands_.values()[patch.bands + j] = a::BandId{patch.bands + j + 1};
-        const bool reverse = patch.chart->reversed;
+        const auto& chart = patch.checked_chart();
+        const bool reverse = chart.reversed;
         for (std::size_t i = 0; i < patch.m(); ++i)
             for (std::size_t j = 0; j < patch.n(); ++j) {
                 m.visit(1);
@@ -622,13 +625,13 @@ public:
             trailing_.values()[owner.band_count] = {edge_id(trailing),
                                                     reverse ? std::array{end[1], end[0]} : end};
             const auto& face = owner.cells.values()[patch.cells + (patch.m() - 1) * patch.n() + j];
-            const auto boundary = patch.chart->boundary(size(patch.chart->trailing_index));
+            const auto boundary = chart.boundary(size(chart.trailing_index));
             auto begin = boundary_parameter(boundary, low.chart, m);
             auto end_param = boundary_parameter(boundary, high.chart, m);
             if (!begin || !end_param)
                 partition_fail(GeometryInvalid);
-            owner.bands.values()[owner.band_count++] = {patch.chart->surface_id,
-                                                        patch.chart->trailing_index,
+            owner.bands.values()[owner.band_count++] = {chart.surface_id,
+                                                        chart.trailing_index,
                                                         j,
                                                         {low.strip, high.strip},
                                                         {edge_id(trailing), face.face, 0, 0},
@@ -638,7 +641,10 @@ public:
 
     void extend(const MeshCounts& bound, std::span<const std::size_t> terminal, Owner& owner,
                 Projector& projection, Math& m) {
+        if (!owner.wake || !owner.context)
+            partition_fail(StaleGeneration);
         const auto& delta = owner.wake->displacement;
+        const auto mapping = owner.context->mapping;
         const auto terminal_id = [&](std::size_t anchor) {
             return point_id(size(bound.points) + terminal[anchor] - 1);
         };
@@ -656,17 +662,17 @@ public:
             const auto id = terminal_id(i);
             const auto index = size(id.value() - 1);
             points_.values()[index] = id;
-            bindings_.values()[index] = {a::ReferenceMapId{id.value()}, owner.context->mapping,
+            bindings_.values()[index] = {a::ReferenceMapId{id.value()}, mapping,
                                          a::CanonicalPoint{}};
             owner.terminal_anchor.values()[terminal[i] - 1] = i;
             const auto& source = owner.points.values()[i];
             const auto patch = std::ranges::find_if(owner.patches.values(), [&](const Patch& p) {
                 m.visit(1);
-                return p.chart->surface_id == source.surface;
+                return p.checked_chart().surface_id == source.surface;
             });
             if (patch == owner.patches.values().end())
                 partition_fail(StaleGeneration);
-            const auto front = patch->chart->graph.evaluate_chart(source.chart, m, false);
+            const auto front = patch->checked_chart().graph.evaluate_chart(source.chart, m, false);
             for (std::size_t axis = 0; axis < delta.size(); ++axis) {
                 // A transverse coordinate does not move, so its already qualified
                 // front representation remains valid at the end of the wake.
@@ -726,6 +732,9 @@ public:
                 return a::SinglePositions{high};
             return a::DoublePositions{high, low};
         };
+        if (!owner.context)
+            partition_fail(StaleGeneration);
+        const auto context = *owner.context;
         const a::GeometryInput input{points_.values(),
                                      bindings_.values(),
                                      position(ref_high_.values(), ref_low_.values()),
@@ -736,7 +745,7 @@ public:
                                      {},
                                      quads_.values(),
                                      core_radius,
-                                     *owner.context,
+                                     context,
                                      curve_view(owner.instant)};
         const auto stop = m.limits.cancellation;
         diagnostic = {};
@@ -774,7 +783,7 @@ public:
         owner.kinematics = take_aero(
             a::check_alias_kinematics(
                 geometry,
-                {a::DofLayoutGeneration{owner.context->mapping.value()}, {}, velocities.values()},
+                {a::DofLayoutGeneration{context.mapping.value()}, {}, velocities.values()},
                 limits.global, global_work, m.plan, stop),
             diagnostic);
         // Edges and band drafts are emitted in increasing original edge order.
@@ -827,7 +836,7 @@ public:
             auto query =
                 take_aero(a::resolve_query(
                               geometry, {a::QueryId{cell.face.value()}, a::FreePoint{free_point()}},
-                              *owner.context, limits.geometry, geometry_work, m.plan, stop),
+                              context, limits.geometry, geometry_work, m.plan, stop),
                           diagnostic);
             m.visit(query.used_steps());
             cell.collocation = std::move(query);
@@ -975,19 +984,19 @@ struct Build {
                 const auto id = seam.other.unsigned_value();
                 const auto found = std::ranges::find_if(patches, [&](const Patch& patch) {
                     m.visit(1);
-                    return patch.chart->surface_id == id;
+                    return patch.checked_chart().surface_id == id;
                 });
                 if (found == patches.end() || &*found == &patches[i])
                     partition_fail(InvalidInput);
                 const auto own_edge = seam.own_boundary.unsigned_value();
                 const auto other_edge = seam.other_boundary.unsigned_value();
                 const auto reversed = seam.orientation.text() == "reversed";
-                diagnostic.surface = patches[i].chart->surface_id;
+                diagnostic.surface = patches[i].checked_chart().surface_id;
                 diagnostic.other_surface = id;
                 diagnostic.boundary = own_edge;
                 diagnostic.other_boundary = other_edge;
-                result.sharing.values()[share_index++] = {patches[i].chart->surface_id, own_edge,
-                                                          id, other_edge, reversed};
+                result.sharing.values()[share_index++] = {patches[i].checked_chart().surface_id,
+                                                          own_edge, id, other_edge, reversed};
                 share(patches[i], own_edge, *found, other_edge, reversed, result.points.values(),
                       point_owners.values(), edge_owners.values(), internal.values(), m,
                       diagnostic);
@@ -1098,21 +1107,32 @@ core::Result<void>
 CaseWingGeometry::validate_for(const io::SiCase& source,
                                const aero::detail::GeometryContext& context,
                                std::optional<CaseFlowClockQuery> address) const noexcept {
-    const auto checked = source.source_case();
-    const auto identity = checked ? checked->get().identity() : std::unexpected(checked.error());
-    if (owner_.size() == 1 && identity) {
-        const auto& value = owner_.values().front();
-        if (wing_geometry::same_source(*value.source, *identity) && *value.context == context &&
-            wing_geometry::same_address(value.address, address))
-            return {};
-    }
-    return std::unexpected(core::Failure{core::FailureCode::StaleGeneration,
-                                         wing_geometry::operation, context.diagnostics});
+    return core::guard_entry(wing_geometry::operation, core::FailureCode::StaleGeneration,
+                             context.diagnostics, [&]() -> core::Result<void> {
+                                 const auto checked = source.source_case();
+                                 const auto owners = owner_.values();
+                                 if (owners.size() == 1 && checked) {
+                                     const auto& value = owners.front();
+                                     const auto identity = checked->get().identity();
+                                     if (identity && value.source && value.context &&
+                                         wing_geometry::same_source(*value.source, *identity) &&
+                                         *value.context == context &&
+                                         wing_geometry::same_address(value.address, address))
+                                         return {};
+                                 }
+                                 return std::unexpected(
+                                     core::Failure{core::FailureCode::StaleGeneration,
+                                                   wing_geometry::operation, context.diagnostics});
+                             });
 }
 
 core::Result<io::SchemaIdentity> CaseWingGeometry::source() const noexcept {
-    if (owner_.size() == 1)
-        return *owner_.values().front().source;
+    const auto owners = owner_.values();
+    if (owners.size() == 1) {
+        const auto& source = owners.front().source;
+        if (source)
+            return *source;
+    }
     return std::unexpected(
         core::Failure{core::FailureCode::StaleGeneration, wing_geometry::operation});
 }
@@ -1129,7 +1149,11 @@ core::Result<CaseWingSurfaceView> CaseWingGeometry::surface(std::size_t i) const
     if (i >= surface_count())
         return std::unexpected(
             core::Failure{core::FailureCode::InvalidInput, wing_geometry::operation});
-    const auto& chart = *owner_.values().front().patches.values()[i].chart;
+    const auto& prepared = owner_.values().front().patches.values()[i].chart;
+    if (!prepared)
+        return std::unexpected(
+            core::Failure{core::FailureCode::StaleGeneration, wing_geometry::operation});
+    const auto& chart = *prepared;
     const auto identity = chart.graph.identity();
     if (!identity)
         return std::unexpected(identity.error());
@@ -1201,10 +1225,13 @@ std::span<const CaseWingTrailingBand> CaseWingGeometry::trailing_bands() const& 
 }
 
 std::optional<CaseWingStraightWakeView> CaseWingGeometry::straight_wake() const& noexcept {
-    if (owner_.size() != 1 || !owner_.values().front().wake)
+    const auto owners = owner_.values();
+    if (owners.size() != 1)
         return std::nullopt;
-    const auto& wake = *owner_.values().front().wake;
-    return CaseWingStraightWakeView{wake.displacement, wake.velocity, wake.duration};
+    const auto& wake = owners.front().wake;
+    if (!wake)
+        return std::nullopt;
+    return CaseWingStraightWakeView{wake->displacement, wake->velocity, wake->duration};
 }
 
 std::span<const CaseWingWakeBand> CaseWingGeometry::wake_bands() const& noexcept {
@@ -1214,16 +1241,24 @@ std::span<const CaseWingWakeBand> CaseWingGeometry::wake_bands() const& noexcept
 
 core::Result<std::reference_wrapper<const aero::detail::GlobalContactState>>
 CaseWingGeometry::global() const& noexcept {
-    if (owner_.size() == 1)
-        return std::cref(*owner_.values().front().global);
+    const auto owners = owner_.values();
+    if (owners.size() == 1) {
+        const auto& global = owners.front().global;
+        if (global)
+            return std::cref(*global);
+    }
     return std::unexpected(
         core::Failure{core::FailureCode::StaleGeneration, wing_geometry::operation});
 }
 
 core::Result<std::reference_wrapper<const aero::detail::AliasKinematicsState>>
 CaseWingGeometry::kinematics() const& noexcept {
-    if (owner_.size() == 1)
-        return std::cref(*owner_.values().front().kinematics);
+    const auto owners = owner_.values();
+    if (owners.size() == 1) {
+        const auto& kinematics = owners.front().kinematics;
+        if (kinematics)
+            return std::cref(*kinematics);
+    }
     return std::unexpected(
         core::Failure{core::FailureCode::StaleGeneration, wing_geometry::operation});
 }

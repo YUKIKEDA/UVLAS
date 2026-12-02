@@ -145,7 +145,7 @@ public:
 private:
     friend struct CaseWingHarmonicPreparation;
     CaseHarmonicWake(const CaseWingGeometry& geometry, std::array<io::SiEnclosure, 3> velocity)
-        : geometry_(geometry), velocity_(std::move(velocity)) {}
+        : geometry_(geometry), velocity_(velocity) {}
 
     std::reference_wrapper<const CaseWingGeometry> geometry_;
     std::array<io::SiEnclosure, 3> velocity_;
@@ -274,6 +274,11 @@ struct HarmonicCirculationRhs {
 };
 
 struct HarmonicCirculationResidual {
+    HarmonicCirculationResidual(aero::detail::PhysicalFaceId owner,
+                                const aero::detail::ScaledEnclosure& real_part,
+                                const aero::detail::ScaledEnclosure& imaginary_part) noexcept
+        : face(owner), real(real_part), imaginary(imaginary_part) {}
+
     aero::detail::PhysicalFaceId face;
     aero::detail::ScaledEnclosure real;
     aero::detail::ScaledEnclosure imaginary;
@@ -344,7 +349,8 @@ struct DiscreteHarmonicCirculation {
     physical_values() const& noexcept {
         return expanded ? *expanded : solution.values();
     }
-    const numerics::PrecisionBuffer<std::complex<double>>& physical_values() const&& = delete;
+    [[nodiscard]] const numerics::PrecisionBuffer<std::complex<double>>&
+    physical_values() const&& = delete;
 };
 
 /// Solve the finite straight-wake system A0 + W(omega) E^T with a real A0

@@ -18,6 +18,16 @@ struct CaseWingHarmonicRequest {
 };
 
 struct CaseWingHarmonicProjection {
+    CaseWingHarmonicProjection(core::Precision format, const CaseFlowProjectionLimits& projection,
+                               const CaseFlowComponentBudget& density_budget,
+                               const std::array<CaseFlowComponentBudget, 3>& velocity_budget,
+                               const std::array<CaseFlowComponentBudget, 3>& origin_budget) noexcept
+        : representation(format),
+          limits(projection),
+          density(density_budget),
+          velocity(velocity_budget),
+          origin(origin_budget) {}
+
     core::Precision representation;
     CaseFlowProjectionLimits limits;
     CaseFlowComponentBudget density;

@@ -405,7 +405,7 @@ TEST_CASE("Straight wake age update agrees with the finite-core strip integral",
     const auto context = test_geometry::context();
     const auto projection = [&](const auto& first, const auto& second, const auto& flow, auto core,
                                 const auto& point, auto nodes, std::uint64_t work,
-                                std::stop_token stop = {}) {
+                                const std::stop_token& stop = {}) {
         return p::project_straight_wake_column_update(context, first, second, flow, core, point,
                                                       normal, nodes, work, stop);
     };
@@ -479,6 +479,7 @@ TEST_CASE("Straight wake age update agrees with the finite-core strip integral",
     CHECK(zero_update->real.upper == 0);
     CHECK(zero_update->imaginary.lower == 0);
     CHECK(zero_update->imaginary.upper == 0);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
     std::stop_source stop;
     REQUIRE(stop.request_stop());
     rejected(
