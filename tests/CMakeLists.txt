@@ -1050,7 +1050,8 @@ target_include_directories(uvlas_test_coupling_case_pg_shell_material PRIVATE
 
 set(pg_lateral_traction_timeout 600)
 if(WIN32)
-    set(pg_lateral_traction_timeout "$<IF:$<CONFIG:Debug>,1800,600>")
+    # Windows Debug runners have exceeded 1800 s on the exact lateral rule.
+    set(pg_lateral_traction_timeout "$<IF:$<CONFIG:Debug>,3000,600>")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
     set(pg_lateral_traction_timeout "$<IF:$<CONFIG:Debug>,1200,600>")
 endif()
