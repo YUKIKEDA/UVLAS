@@ -1818,8 +1818,9 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                 // Prefer projecting the gradient coefficients. Forming dyadic products before
                 // combining strains avoids rounding many wide rational strain coefficients.
                 // Propagate the input projection error to every constitutive lane.
-                const auto base_live = partition_add(held, 6 * strain_width + 6 * polynomials +
-                                                               reference_live_rationals);
+                constexpr auto projection_slots = 6 * (strain_width + polynomials);
+                const auto base_live =
+                    partition_add(held, projection_slots + reference_live_rationals);
                 const auto project = [&](std::uint32_t bits) {
                     const auto bounded = [&](const ProjectedStrain& projected_green,
                                              const ProjectedStrain& projected_mixed,
