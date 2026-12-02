@@ -13,6 +13,7 @@ namespace {
 using R = ExactRational;
 constexpr auto operation = core::Operation::EvaluateStructure;
 constexpr unsigned dim = 3;
+constexpr std::uint64_t tensor_width = std::uint64_t{dim} * dim;
 constexpr unsigned strain_plane = 18, strain_depth = 4;
 constexpr unsigned moment_plane = 2 * strain_plane, moment_depth = 2 * strain_depth;
 constexpr unsigned mandel_components = 6;
@@ -31,6 +32,8 @@ struct Powers {
     unsigned u, v, depth;
 };
 constexpr unsigned strain_slots = planar_count(strain_plane) * (strain_depth + 1);
+constexpr std::uint64_t strain_width = std::uint64_t{polynomials} * strain_slots;
+constexpr std::uint64_t stress_width = std::uint64_t{mandel_components} * strain_slots;
 
 constexpr unsigned strain_key(Powers p) noexcept {
     return p.depth * planar_count(strain_plane) + planar_key(p.u, p.v);
@@ -119,23 +122,23 @@ void match_direction(const PgFlatVolumeGradient& placement, const PgFlatVolumeGr
 class Quadratics {
 public:
     explicit Quadratics(ReferenceArithmetic& math)
-        : values_(allocate<R>(math, polynomials * strain_slots)),
-          indices_(allocate<unsigned>(math, polynomials * strain_slots)) {}
+        : values_(allocate<R>(math, strain_width)),
+          indices_(allocate<unsigned>(math, strain_width)) {}
 
     std::span<R> polynomial(unsigned component) {
-        return values_.values().subspan(component * strain_slots, strain_slots);
+        return values_.values().subspan(std::size_t{component} * strain_slots, strain_slots);
     }
 
     R& coefficient(unsigned component, unsigned term) {
         return polynomial(component)[term];
     }
 
-    const R& coefficient(unsigned component, unsigned term) const {
-        return values_.values()[component * strain_slots + term];
+    [[nodiscard]] const R& coefficient(unsigned component, unsigned term) const {
+        return values_.values()[std::size_t{component} * strain_slots + term];
     }
 
-    std::span<const unsigned> nonzero(unsigned component) const {
-        return indices_.values().subspan(component * strain_slots, sizes_[component]);
+    [[nodiscard]] std::span<const unsigned> nonzero(unsigned component) const {
+        return indices_.values().subspan(std::size_t{component} * strain_slots, sizes_[component]);
     }
 
     void finish(ReferenceArithmetic& math) {
@@ -154,7 +157,7 @@ public:
     }
 
     void retain_index(unsigned component, unsigned key) {
-        indices_.values()[component * strain_slots + sizes_[component]++] = key;
+        indices_.values()[std::size_t{component} * strain_slots + sizes_[component]++] = key;
     }
 
 private:
@@ -241,8 +244,9 @@ R elastic_pair(const Quadratics& a, const Quadratics& b, const IsotropicLaw& law
     R symmetric;
     for (unsigned component = 0; component < mandel_components; ++component) {
         math.visit(1);
-        auto value = weighted_pair(a, b, component, moments, math);
-        symmetric = math.add(symmetric, component < dim ? std::move(value) : math.mul(two, value));
+        const auto value = weighted_pair(a, b, component, moments, math);
+        symmetric = component < dim ? math.add(symmetric, value)
+                                    : math.add(symmetric, math.mul(two, value));
     }
     auto result = math.mul(law.twice_mu, symmetric);
     if (law.lambda.sign() != 0)
@@ -308,14 +312,14 @@ ProjectedStrain project_strain(const Quadratics& input, std::uint32_t bits, cons
 
 struct ProjectedEnergyGradient {
     PgFlatVolumeGradient value;
-    std::array<ProjectionLane, dim * dim> lanes;
+    std::array<ProjectionLane, tensor_width> lanes;
 };
 
 ProjectedEnergyGradient project_energy_gradient(const PgFlatVolumeGradient& input,
                                                 std::uint32_t bits, const R& spacing,
                                                 ReferenceArithmetic& math) {
     auto terms = allocate<PgFlatGradientTerm>(math, input.terms.size());
-    std::array<ProjectionLane, dim * dim> lanes{};
+    std::array<ProjectionLane, tensor_width> lanes{};
     for (std::size_t i = 0; i < terms.size(); ++i) {
         math.visit(1);
         const auto& from = input.terms.values()[i];
@@ -385,8 +389,9 @@ EnergyEstimate pair_estimate(const ProjectedStrain& a, const ProjectedStrain& b,
     };
     R symmetric;
     for (unsigned component = 0; component < mandel_components; ++component) {
-        auto term = error(component);
-        symmetric = math.add(symmetric, component < dim ? std::move(term) : math.mul(two, term));
+        const auto term = error(component);
+        symmetric =
+            component < dim ? math.add(symmetric, term) : math.add(symmetric, math.mul(two, term));
     }
     auto radius = math.mul(law.twice_mu, symmetric);
     if (law.lambda.sign() != 0)
@@ -440,7 +445,7 @@ PgMaterialEnclosure strain_energy(const Quadratics& green, const PgFlatVolumeGra
     math.leaf_limits = math.limits.algebra;
     // The strain stays exact for the original-force contraction below.
     const auto base_live = partition_add(
-        input_live, 2 * polynomials * strain_slots + 2 * polynomials + reference_live_rationals);
+        input_live, 2 * strain_width + std::uint64_t{2} * polynomials + reference_live_rationals);
     math.admit(base_live);
     math.charge();
     const auto spacing = rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
@@ -449,7 +454,7 @@ PgMaterialEnclosure strain_energy(const Quadratics& green, const PgFlatVolumeGra
     bool gradient_admitted = false;
     try {
         math.leaf_limits = math.limits.algebra;
-        const auto slots = partition_mul(dim * dim, partition_add(placement.terms.size(), 2));
+        const auto slots = partition_mul(tensor_width, partition_add(placement.terms.size(), 2));
         math.admit(partition_add(base_live, partition_add(slots, 1)));
         gradient_admitted = true;
         const auto projected_gradient = project_energy_gradient(placement, bits, spacing, math);
@@ -477,6 +482,7 @@ constexpr unsigned cubic_plane = strain_plane + native_plane;
 constexpr unsigned cubic_depth = strain_depth + native_depth;
 constexpr unsigned cubic_slots = planar_count(cubic_plane) * (cubic_depth + 1);
 constexpr unsigned native_slots = planar_count(native_plane) * (native_depth + 1);
+constexpr std::uint64_t native_tensor_slots = tensor_width * native_slots;
 
 unsigned cubic_key(Powers p) noexcept {
     return p.depth * planar_count(cubic_plane) + planar_key(p.u, p.v);
@@ -536,7 +542,7 @@ void add_first_piola(const PgFlatVolumeGradient& f, const Stress& s, std::span<T
 }
 
 struct ActiveStress {
-    Powers powers;
+    Powers powers{};
     const Tensor* tensor{};
 };
 
@@ -601,7 +607,7 @@ auto scatter(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
     return partition_take(std::move(result));
 }
 
-Tensor piola_radius(std::span<const ProjectionLane, dim * dim> f,
+Tensor piola_radius(std::span<const ProjectionLane, tensor_width> f,
                     std::span<const ProjectionLane, mandel_components> s,
                     ReferenceArithmetic& math) {
     Tensor radius;
@@ -668,16 +674,15 @@ NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolum
                                  const PgFlatMoments& moments, std::uint32_t bits,
                                  std::uint64_t live, ReferenceArithmetic& math) {
     // Exact F, S and geometry remain available while projecting their factors.
-    const auto extra =
-        partition_add(partition_mul(dim * dim, f.terms.size()), mandel_components * strain_slots);
+    const auto extra = partition_add(partition_mul(tensor_width, f.terms.size()), stress_width);
     math.leaf_limits = math.limits.algebra;
     const auto projected_live = partition_add(partition_add(live, extra), 1);
-    math.admit(partition_add(projected_live, dim * dim * native_slots));
+    math.admit(partition_add(projected_live, native_tensor_slots));
     math.charge();
     const auto spacing = rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
     const auto radius = [&] {
         auto terms = allocate<PgFlatGradientTerm>(math, f.terms.size());
-        std::array<ProjectionLane, dim * dim> f_lanes;
+        std::array<ProjectionLane, tensor_width> f_lanes;
         std::array<ProjectionLane, mandel_components> s_lanes;
         for (std::size_t i = 0; i < terms.size(); ++i) {
             math.visit(1);
@@ -717,7 +722,7 @@ NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolum
     // were checked against positive independent and continuous moments.
     const auto with_radius = partition_add(live, dim * dim + 1);
     math.leaf_limits = math.limits.algebra;
-    math.admit(partition_add(with_radius, dim * dim * native_slots));
+    math.admit(partition_add(with_radius, native_tensor_slots));
     const auto center = scatter(patch, f, first_piola, moments, with_radius, math);
     return enclose_force(patch, f, moments, radius, center.values(), bits, with_radius, math);
 }
@@ -786,10 +791,10 @@ projected_original_action(const PgPreparedPatch& patch, const PgFlatVolumeGradie
                           const IsotropicLaw& material, const PgFlatMoments& moments, const R& two,
                           std::uint32_t bits, std::uint64_t live, ReferenceArithmetic& math) {
     math.leaf_limits = math.limits.algebra;
-    const auto gradient_slots = partition_mul(dim * dim, partition_add(f.terms.size(), 2));
+    const auto gradient_slots = partition_mul(tensor_width, partition_add(f.terms.size(), 2));
     const auto projected_live =
         partition_add(live, partition_add(gradient_slots, 4 * polynomials + 3));
-    math.admit(partition_add(projected_live, dim * dim * native_slots));
+    math.admit(partition_add(projected_live, native_tensor_slots));
     math.charge();
     const auto spacing = rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
     const auto gradient = project_energy_gradient(f, bits, spacing, math);
@@ -824,6 +829,7 @@ projected_original_action(const PgPreparedPatch& patch, const PgFlatVolumeGradie
 }
 
 constexpr unsigned gradient_lanes = dim * dim;
+constexpr std::uint64_t native_dual_slots = std::uint64_t{native_slots} * gradient_lanes * dim;
 constexpr unsigned packed_key(unsigned first, unsigned second) noexcept {
     const auto lo = std::min(first, second);
     const auto hi = std::max(first, second);
@@ -870,7 +876,7 @@ constexpr unsigned native_key(Powers p) noexcept {
 }
 
 struct NativeProbePowers {
-    std::array<Powers, native_slots> powers;
+    std::array<Powers, native_slots> powers{};
     std::array<unsigned, native_slots> axes{};
     std::size_t count = 0;
 
@@ -1071,9 +1077,8 @@ std::size_t assemble_scaled_native(std::span<PgFlatNativeStiffnessEntry> output,
             include_denominator(dm, value, math);
         }
     }
-    const auto integer_slots =
-        partition_add(partition_add(partition_mul(terms, dim), table_slots),
-                      partition_add(native_slots * gradient_lanes * dim, gradient_lanes));
+    const auto integer_slots = partition_add(partition_add(partition_mul(terms, dim), table_slots),
+                                             partition_add(native_dual_slots, gradient_lanes));
     const auto live =
         partition_add(partition_add(reference_live_rationals, integer_slots),
                       partition_add(output.size(), partition_add(retained_moments,
@@ -1213,7 +1218,7 @@ std::size_t assemble_scaled_native(std::span<PgFlatNativeStiffnessEntry> output,
 core::PlannedBuffer<R> integrate_tangent_polynomial(std::span<const R> coefficient,
                                                     const PgFlatMoments& moments, const R& measure,
                                                     ReferenceArithmetic& math) {
-    std::array<unsigned, strain_slots> keys;
+    std::array<unsigned, strain_slots> keys{};
     std::size_t count = 0;
     for (unsigned key = 0; key < coefficient.size(); ++key) {
         math.visit(1);
@@ -1559,8 +1564,7 @@ PgFlatTangentMoments::assemble_native(const PgFlatOriginalBasisVolume& basis,
                 if (possible > maximum_entries)
                     partition_fail(core::FailureCode::ResourceExceeded);
                 const auto live = partition_add(
-                    partition_add(reference_live_rationals + native_slots * gradient_lanes * dim,
-                                  possible),
+                    partition_add(reference_live_rationals + native_dual_slots, possible),
                     partition_add(retained_rational_slots(), basis.retained_rational_slots()));
                 math.admit(live);
                 auto output = allocate<PgFlatNativeStiffnessEntry>(math, possible);
@@ -1645,13 +1649,13 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                     match_direction(f, *h, math);
 
                 const auto input_live =
-                    dim * dim * (f.terms.size() + (h == nullptr ? 0 : h->terms.size())) +
+                    tensor_width * (f.terms.size() + (h == nullptr ? 0 : h->terms.size())) +
                     moments.plane().size() + moments.depth().size();
                 constexpr std::uint64_t constitutive_live =
-                    2 * (polynomials + mandel_components) * strain_slots + dim * dim * cubic_slots;
+                    2 * (strain_width + stress_width) + tensor_width * cubic_slots;
                 const auto active_live =
                     input_live + constitutive_live + reference_live_rationals + 2;
-                math.admit(partition_add(active_live, dim * dim * native_slots));
+                math.admit(partition_add(active_live, native_tensor_slots));
                 const auto material = isotropic(law, math);
                 const auto two = math.constant("2");
                 std::optional<Quadratics> green;
@@ -1668,21 +1672,20 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                                                          active_live, math);
                     });
                 }
-                auto energy = strain_energy(
-                    *green, f, material, moments, f.jacobian_cubic_metres, two,
-                    partition_add(input_live, mandel_components * strain_slots), math);
+                auto energy = strain_energy(*green, f, material, moments, f.jacobian_cubic_metres,
+                                            two, partition_add(input_live, stress_width), math);
                 math.leaf_limits = limits.algebra;
-                math.admit(partition_add(active_live, dim * dim * native_slots));
+                math.admit(partition_add(active_live, native_tensor_slots));
                 auto first_piola = allocate<Tensor>(math, cubic_slots);
                 std::optional<std::uint32_t> force_grid;
                 auto force = original_force(patch, f, *s, first_piola.values(), moments,
                                             active_live, force_grid, math);
                 std::optional<core::PlannedBuffer<PgCartesianExactPosition>> tangent;
                 if (h != nullptr) {
-                    const auto tangent_live =
-                        partition_add(active_live, partition_mul(2 * dim, force.size()));
+                    const auto tangent_live = partition_add(
+                        active_live, partition_mul(std::uint64_t{2} * dim, force.size()));
                     math.leaf_limits = limits.algebra;
-                    math.admit(partition_add(tangent_live, dim * dim * native_slots));
+                    math.admit(partition_add(tangent_live, native_tensor_slots));
                     for (auto& term : first_piola.values()) {
                         math.visit(1);
                         term = {};
@@ -1727,9 +1730,8 @@ core::Result<PgFlatElasticWork> integrate_pg_flat_elastic_work(
                     placement.terms.size() + probe.terms.size() +
                     (tangent_direction == nullptr ? 0 : tangent_direction->terms.size());
                 const auto count = tangent_direction == nullptr ? 2U : 4U;
-                math.admit(gradients * dim * dim + count * polynomials * strain_slots +
-                           moments.plane().size() + moments.depth().size() +
-                           reference_live_rationals);
+                math.admit(gradients * dim * dim + count * strain_width + moments.plane().size() +
+                           moments.depth().size() + reference_live_rationals);
                 const auto material = isotropic(law, math);
                 const auto two = math.constant("2");
                 const auto& measure = placement.jacobian_cubic_metres;
@@ -1778,11 +1780,9 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                 match_direction(placement, direction, math);
                 const auto gradients =
                     partition_add(placement.terms.size(), direction.terms.size());
-                constexpr auto tensor_width = std::uint64_t{dim} * dim;
                 const auto held =
                     partition_add(partition_mul(tensor_width, gradients),
                                   partition_add(moments.plane().size(), moments.depth().size()));
-                constexpr auto strain_width = std::uint64_t{polynomials} * strain_slots;
                 math.admit(partition_add(held, 3 * strain_width + reference_live_rationals));
                 const auto elastic = isotropic(law, math);
                 const auto two = math.constant("2");

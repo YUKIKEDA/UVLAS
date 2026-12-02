@@ -101,7 +101,7 @@ std::array<Cartesian, 3> inverse_cell(const PgReferenceFrame& frame, const PgGra
     const auto scale_v = math.div(axis_scale, frame.length_metres);
     const auto scale_z = math.div(math.constant("2"), thickness);
     std::array<Cartesian, 3> inverse;
-    for (unsigned j = 0; j < dimension; ++j) {
+    for (std::size_t j = 0; j < dimension; ++j) {
         inverse[0][j] =
             math.mul(scale_u, math.sub(frame.rotation[3 * j],
                                        math.mul(graph.skew, frame.rotation[3 * j + 1])));
@@ -295,8 +295,10 @@ void canonicalize(std::span<const Tensor> local, const PlanarPowers<gradient_deg
     if (kind == PgFlatGradientKind::Direction)
         return;
     const auto one = math.constant("1");
-    for (unsigned i = 0; i < dimension; ++i)
-        output.front().tensor[4 * i] = math.add(output.front().tensor[4 * i], one);
+    for (std::size_t i = 0; i < dimension; ++i) {
+        auto& diagonal = output.front().tensor[4 * i];
+        diagonal = math.add(diagonal, one);
+    }
 }
 
 struct VolumeDomain {
@@ -681,7 +683,7 @@ PgFlatPlacement::mass_volume(const PgPreparedPatch& patch, core::Index volume, c
                 if (cells_.size() == 0 || kind_ != PgFlatGradientKind::Direction ||
                     density.sign() <= 0 ||
                     moments.plane().size() < triangle_size(2 * placement_degree) ||
-                    moments.depth().size() <= 2 * depth_degree)
+                    moments.depth().size() <= std::size_t{2} * depth_degree)
                     partition_fail(core::FailureCode::InvalidInput);
                 if (partition_take(patch.info()).identity != patch_)
                     partition_fail(core::FailureCode::StaleGeneration);
@@ -699,7 +701,7 @@ PgFlatPlacement::mass_volume(const PgPreparedPatch& patch, core::Index volume, c
                 const auto retained = partition_add(rational_slots(), 1 + moments.plane().size() +
                                                                           moments.depth().size());
                 math.admit(partition_add(partition_add(scratch, retained),
-                                         partition_mul(2 * dimension, count)));
+                                         partition_mul(std::uint64_t{2} * dimension, count)));
                 const auto width = math.sub(domain.layer.upper, domain.layer.lower);
                 const auto measure =
                     math.mul(math.mul(chart_jacobian_, domain.triangle.twice_area), width);
@@ -766,7 +768,8 @@ scatter_pg_flat_gradient(const PgPreparedPatch& patch, const PgFlatVolumeGradien
                 constexpr std::uint64_t scratch =
                     2 * gradient_slots * components + 2 * (gradient_degree + 1) * plane_slots +
                     dimension * placement_slots + reference_live_rationals;
-                math.admit(partition_add(scratch, partition_mul(2 * dimension, count)));
+                math.admit(
+                    partition_add(scratch, partition_mul(std::uint64_t{2} * dimension, count)));
                 const auto axis_scale = index_value(math, 4 * graph.n);
                 const auto powers = planar_volume_powers(domain, axis_scale, math);
                 const auto zeta = layer_powers(domain.layer, math);
@@ -864,7 +867,8 @@ core::Result<PgFlatOriginalBasisVolume> PgFlatOriginalBasisVolume::prepare(
                 constexpr std::uint64_t scratch = 2 * (gradient_degree + 1) * plane_slots +
                                                   dimension * gradient_slots + 9 * gradient_slots +
                                                   reference_live_rationals;
-                math.admit(partition_add(scratch, partition_mul(2 * dimension, slots)));
+                math.admit(
+                    partition_add(scratch, partition_mul(std::uint64_t{2} * dimension, slots)));
                 const auto two = math.constant("2");
                 const auto half = math.div(thickness, two);
                 const auto chart =

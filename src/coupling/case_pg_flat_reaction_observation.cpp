@@ -55,7 +55,7 @@ core::Result<CasePgFlatReactionObservationSample> CasePgFlatReactionObservation:
     const pg::PgReferenceLimits& limits, core::Workspace& workspace,
     core::ResourcePlan& plan) const noexcept {
     auto result = partition_entry([&]() -> core::Result<CasePgFlatReactionObservationSample> {
-        ReferenceArithmetic math{limits, plan};
+        const ReferenceArithmetic math{limits, plan};
         math.cancel();
         const auto source = owner.static_source();
         if (!source || !io::detail::same_identity(*source, source_) ||

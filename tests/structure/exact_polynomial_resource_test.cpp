@@ -250,7 +250,8 @@ TEST_CASE("Exact algebra reports required operand and guarded widths in bits",
     REQUIRE_FALSE(guarded);
     CHECK(guarded.error().code == core::FailureCode::ResourceExceeded);
     const auto& resources = guarded.error().details.resources;
-    REQUIRE(resources);
+    if (!resources)
+        FAIL("A width refusal must report its resource usage");
     CHECK(resources->kind == core::ResourceKind::Bits);
     CHECK(resources->required > resources->observed);
     CHECK(resources->observed == 64);
@@ -259,6 +260,8 @@ TEST_CASE("Exact algebra reports required operand and guarded widths in bits",
     const auto bytes = small->clone(limits(), empty);
     REQUIRE_FALSE(bytes);
     CHECK(bytes.error().code == core::FailureCode::ResourceExceeded);
-    REQUIRE(bytes.error().details.resources);
-    CHECK(bytes.error().details.resources->kind == core::ResourceKind::Bytes);
+    const auto& byte_usage = bytes.error().details.resources;
+    if (!byte_usage)
+        FAIL("A byte refusal must report its resource usage");
+    CHECK(byte_usage->kind == core::ResourceKind::Bytes);
 }

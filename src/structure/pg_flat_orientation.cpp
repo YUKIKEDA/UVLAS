@@ -14,7 +14,9 @@ namespace {
 using R = ExactRational;
 using Coefficients = core::PlannedBuffer<R>;
 struct Term {
-    unsigned u, v, depth;
+    unsigned u = 0;
+    unsigned v = 0;
+    unsigned depth = 0;
     R coefficient;
 };
 
@@ -38,9 +40,9 @@ constexpr unsigned triangular_size(unsigned degree) noexcept {
 }
 
 std::size_t index(Shape degree, unsigned u, unsigned v, unsigned depth) noexcept {
-    const auto total = u + v;
-    return static_cast<std::size_t>(depth * triangular_size(degree.first) +
-                                    total * (total + 1) / 2 + u);
+    const auto total = static_cast<std::size_t>(u) + v;
+    return static_cast<std::size_t>(depth) * triangular_size(degree.first) +
+           total * (total + 1) / 2 + u;
 }
 
 // The largest binomial requested is C(27,13); the three-way products below
@@ -53,7 +55,7 @@ constexpr std::uint64_t choose(unsigned n, unsigned k) noexcept {
 }
 
 R integer(ReferenceArithmetic& arithmetic, std::uint64_t value) {
-    std::array<char, 20> digits;
+    std::array<char, 20> digits{};
     const auto converted = std::to_chars(digits.data(), digits.data() + digits.size(), value);
     return arithmetic.constant(
         {digits.data(), static_cast<std::size_t>(converted.ptr - digits.data())});

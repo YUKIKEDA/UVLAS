@@ -159,9 +159,11 @@ fixture::JsonToken coupon() {
     return input;
 }
 
-const Q height{127, 50'000};
-const Q length{2};
-const Q amplitude{1, 32768};
+constexpr int length = 2;
+
+Q height() {
+    return {127, 50'000};
+}
 
 /// Reconstruct L s ζ² from nodal c hats and the actual selected rank, then invert T.
 std::vector<Q> thickness_mode(const pg::PgPreparedPatch& patch, const pg::PgReferenceLimits& work,
@@ -182,7 +184,7 @@ std::vector<Q> thickness_mode(const pg::PgPreparedPatch& patch, const pg::PgRefe
             target[i] += Q{sources[j].first, subdivisions} * exact(raw);
         }
     }
-    const Q depth_scale = height / (2 * length);
+    const Q depth_scale = height() / (2 * length);
     const Q factor = 2 * length / (depth_scale * depth_scale);
     for (auto& item : target)
         item *= factor;
@@ -224,8 +226,6 @@ Poly multiply(const Poly& a, const Poly& b) {
 struct Layer {
     Q young, poisson, density, lower, upper;
 };
-const std::array layers{Layer{Q{100}, Q{1, 4}, Q{2}, Q{-1}, Q{-1, 3}},
-                        Layer{Q{160}, Q{-1, 8}, Q{5}, Q{-1, 3}, Q{1}}};
 
 Q integrate(const Poly& p, const Layer& layer) {
     Q result;
@@ -234,7 +234,7 @@ Q integrate(const Poly& p, const Layer& layer) {
         result += coefficient * (power(layer.upper, j + 1) - power(layer.lower, j + 1)) /
                   ((i + 1) * (j + 1));
     }
-    return length * length * height * result / 2;
+    return length * length * height() * result / 2;
 }
 
 struct Green {
@@ -245,7 +245,7 @@ struct Green {
 // rectangle integral instead of the product triangle/layer pushforward.
 Green analytical_strain(const Q& a, const Q& b) {
     const Poly u{{{0, 0}, b}, {{0, 2}, a}};
-    const Poly v{{{1, 1}, 4 * length * a / height}};
+    const Poly v{{{1, 1}, 4 * length * a / height()}};
     return {add(u, scale(multiply(u, u), Q{1, 2})), scale(multiply(v, v), Q{1, 2}),
             scale(multiply(add(u, Poly{{{0, 0}, Q{1}}}), v), Q{1, 2})};
 }
@@ -267,7 +267,7 @@ Q geometric(const Q& a, const Layer& layer) {
     const auto sxx = add(scale(e.xx, two_mu), scale(add(e.xx, e.zz), lambda));
     const auto sxz = scale(e.xz, two_mu);
     return integrate(add(multiply(sxx, Poly{{{0, 2}, Q{1}}}),
-                         multiply(sxz, Poly{{{1, 1}, 4 * length / height}})),
+                         multiply(sxz, Poly{{{1, 1}, 4 * length / height()}})),
                      layer);
 }
 
@@ -327,6 +327,9 @@ TEST_CASE("Flat triangle and layer moments cover the complete degree envelope",
 
 TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consistent mass",
           "[FD-10][ST-08][SH-D02][SH-D07][N4-06][verification][negative]") {
+    const Q amplitude{1, 32768};
+    const std::array layers{Layer{Q{100}, Q{1, 4}, Q{2}, Q{-1}, Q{-1, 3}},
+                            Layer{Q{160}, Q{-1, 8}, Q{5}, Q{-1, 3}, Q{1}}};
     core::ResourcePlan memory{fixture::budget};
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     auto work = limits();
@@ -377,7 +380,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         fixture::take(elastic.mass_action(bound, {identity, h.values()}, work, memory));
     REQUIRE(mass.patch == identity);
     CHECK(mass.work.allocated_owned_payload_bytes == memory.allocated_bytes() - mass_before);
-    const auto rho_moment = [](unsigned depth) {
+    const auto rho_moment = [&layers](unsigned depth) {
         Q value;
         for (const auto& layer : layers)
             value += layer.density * integrate(Poly{{{0, depth}, Q{1}}}, layer);
@@ -402,7 +405,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     REQUIRE(normal.size() == q0.size());
     std::vector<pg::PgCartesianExactPosition> odd(normal.size());
     for (std::size_t i = 0; i < normal.size(); ++i)
-        odd[i][0] = own(exact(normal.values()[i]) * 2 * length / height, work, memory);
+        odd[i][0] = own(exact(normal.values()[i]) * 2 * length / height(), work, memory);
     const Q odd_mixed = length * rho_moment(3) / 2;
     REQUIRE(odd_mixed != 0);
     CHECK(pairing(mass.action_kg_metres.values(), odd) == odd_mixed);
@@ -483,6 +486,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK_FALSE(visits.error().details.resources);
 
             low = work;
+            // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
             std::stop_source cancelled;
             cancelled.request_stop();
             low.cancellation = cancelled.get_token();
@@ -887,7 +891,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(no_budget.error().code == core::FailureCode::ResourceExceeded);
         }
     }
-    CHECK(measure == length * length * height);
+    CHECK(measure == length * length * height());
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& layer = layers[i];
         const auto ub = [&](const Q& b) { return energy(amplitude, b, layer); };

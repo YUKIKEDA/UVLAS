@@ -76,6 +76,7 @@ TEST_CASE("Flat Newton line search uses the same exact StVK quartic at each dyad
     CHECK(quarter.value().potential.upper == setup.exact("-431", "2048"));
     CHECK(quarter.value().sufficient_decrease);
     check_failure(search.next(setup.limits, setup.plan), core::FailureCode::NonlinearUnconverged);
+    // NOLINTNEXTLINE(bugprone-use-after-move): moving clears the retained minimum step.
     check_failure(result.value().next(setup.limits, setup.plan),
                   core::FailureCode::StaleGeneration);
 }
@@ -118,6 +119,7 @@ TEST_CASE("Flat Armijo checks upper trial and lower parent and slope bounds",
     auto trial = PgFlatLineSearch::prepare(coefficients, setup.point("-1"), setup.exact("1", "4"),
                                            3, setup.limits, setup.plan);
     REQUIRE(trial);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
     std::stop_source stop;
     REQUIRE(stop.request_stop());
     auto cancelled = setup.limits;

@@ -58,8 +58,10 @@ TEST_CASE("Flat sparse original tangent combines overlapping triangles without l
         {rational("4"), rational("5"), rational("6")},
     }};
     auto moved = std::move(tangent);
+    // NOLINTBEGIN(bugprone-use-after-move): verify that moving leaves an inactive tangent.
     CHECK(tangent.entries().empty());
     const auto stale = tangent.apply({chart, direction}, arithmetic, memory);
+    // NOLINTEND(bugprone-use-after-move)
     REQUIRE_FALSE(stale);
     CHECK(stale.error().code == core::FailureCode::StaleGeneration);
 

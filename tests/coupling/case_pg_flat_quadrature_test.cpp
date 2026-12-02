@@ -239,7 +239,8 @@ TEST_CASE("Case quadrature owns exact positive primary and independent flat-shel
     CHECK(work.allocated_owned_payload_bytes > 0);
 
     const auto source = si(input, memory);
-    const std::stop_source stop;
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
     stop.request_stop();
     auto cancelled = limits();
     cancelled.cancellation = stop.get_token();
@@ -788,7 +789,8 @@ TEST_CASE("Flat Newton Case retains positive physical scales in original free ch
     REQUIRE_FALSE(unallocated);
     CHECK(unallocated.error().code == core::FailureCode::ResourceExceeded);
     CHECK(empty.allocated_bytes() == 0);
-    const std::stop_source stop;
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
     stop.request_stop();
     work.cancellation = stop.get_token();
     const auto cancelled = prepare_case_pg_flat_newton_policy(source, chart, work, memory);
@@ -1485,7 +1487,8 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         REQUIRE_FALSE(wrong_mass_shape);
         CHECK(wrong_mass_shape.error().code == core::FailureCode::InvalidInput);
         auto cancelled_mass = work;
-        const std::stop_source mass_stop;
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+        std::stop_source mass_stop;
         REQUIRE(mass_stop.request_stop());
         cancelled_mass.cancellation = mass_stop.get_token();
         const auto interrupted_mass = accepted->mass_action(
@@ -1585,7 +1588,8 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         REQUIRE_FALSE(wrong_shape);
         CHECK(wrong_shape.error().code == core::FailureCode::InvalidInput);
         auto cancelled = work;
-        const std::stop_source stop;
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+        std::stop_source stop;
         stop.request_stop();
         cancelled.cancellation = stop.get_token();
         const auto stopped_comparison = accepted->compare_observation(
@@ -1871,7 +1875,8 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
            core::FailureCode::StaleGeneration);
     reject(displacement.recover(chart, {id, q.values().first(1)}, work, memory),
            core::FailureCode::InvalidInput);
-    const std::stop_source stop;
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
     REQUIRE(stop.request_stop());
     auto cancelled = work;
     cancelled.cancellation = stop.get_token();

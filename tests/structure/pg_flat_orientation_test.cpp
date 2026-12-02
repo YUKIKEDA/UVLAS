@@ -138,6 +138,7 @@ TEST_CASE("Flat PG orientation keeps exact degrees and boundary signs", "[R-05][
     check_failure(fixture.certify_scalar(maximal, 0, limited, fixture.memory),
                   core::FailureCode::ResourceExceeded);
 
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
     std::stop_source stop;
     REQUIRE(stop.request_stop());
     limited = fixture.limits;

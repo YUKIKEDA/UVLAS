@@ -6,6 +6,8 @@
 #include "structure/pg_flat_orientation.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
 
+#include <cstdint>
+
 namespace uvlas::coupling::detail {
 namespace {
 namespace pg = structure;
@@ -63,7 +65,7 @@ std::uint64_t volume_rationals(const pg::detail::PgFlatVolumeGradient& volume) {
 
 // Isotropic StVK with zero initial strain commutes with reflection in
 // the prepared frame's thickness normal. In local axes S=diag(1,1,-1).
-enum class ReflectionParity { Even, Odd };
+enum class ReflectionParity : std::uint8_t { Even, Odd };
 using Tensor = pg::detail::PgFlatGradientDual;
 
 Tensor local_tensor(const Tensor& world, const Tensor& rotation, ReferenceArithmetic& math) {
