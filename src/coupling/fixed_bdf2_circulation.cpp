@@ -216,7 +216,8 @@ core::Result<FixedBdf2Circulation> FixedBdf2Circulation::prepare_history(
                 owner.source.emplace(std::move(source));
                 owner.parent = parent;
                 owner.twice_step = twice_h;
-                owner.destination.emplace(std::in_place_type<Sample>, std::move(destination));
+                owner.destination.emplace(std::in_place_type<Sample>,
+                                          std::forward<decltype(destination)>(destination));
                 return FixedBdf2Circulation{std::move(data)};
             } catch (const core::Failure& error) {
                 return std::unexpected(error);
@@ -248,7 +249,10 @@ void FixedBdf2Circulation::bind(const a::PreparedTopologyOwner& current,
                                 core::NumericalGeneration generation, std::size_t size,
                                 m::Work& work) const {
     const auto& owner = validate_source(current, generation, size, work);
-    const auto* clock = std::get_if<CaseClockedFlowSample>(&*owner.destination);
+    const auto& destination = owner.destination;
+    if (!destination)
+        reject(InvalidInput);
+    const auto* clock = std::get_if<CaseClockedFlowSample>(&*destination);
     if (clock == nullptr)
         reject(StaleGeneration);
     verify_ambient(*clock, flow, work);
@@ -259,7 +263,10 @@ void FixedBdf2Circulation::bind(const a::PreparedTopologyOwner& current,
                                 core::NumericalGeneration generation, std::size_t size,
                                 m::Work& work) const {
     const auto& owner = validate_source(current, generation, size, work);
-    const auto* clock = std::get_if<CaseClockedKnownFlowSample>(&*owner.destination);
+    const auto& destination = owner.destination;
+    if (!destination)
+        reject(InvalidInput);
+    const auto* clock = std::get_if<CaseClockedKnownFlowSample>(&*destination);
     if (clock == nullptr || owner.parent != parent ||
         !same_identity(clock->source(), read(flow.source.case_identity())) ||
         !same_identity(clock->source(), read(flow.current.case_identity())))

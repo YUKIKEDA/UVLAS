@@ -173,8 +173,7 @@ TEST_CASE("Linux selected directory survives replacement of its original pathnam
     const auto snapshot = read_manifest_file(*opened, {3, 4, 2, 3}, plan, {}, nullptr);
     REQUIRE(snapshot);
     const auto view = snapshot->view();
-    REQUIRE(view);
-    CHECK(view->digest == abc_digest);
+    REQUIRE((view && view->digest == abc_digest));
 }
 
 TEST_CASE("Linux reference lookup rejects symlinks and closes rejected native descriptors",

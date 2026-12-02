@@ -322,8 +322,8 @@ TEST_CASE("Case restart selects the owned relative directory from file or memory
     CHECK(accepted.number == 12);
     CHECK(diagnostic.pointer().empty());
     const auto original_view = accepted.manifest_file.view();
-    REQUIRE(original_view);
-    CHECK(std::ranges::equal(original_view->bytes, reference::bytes_of(fixture::manifest)));
+    REQUIRE((original_view &&
+             std::ranges::equal(original_view->bytes, reference::bytes_of(fixture::manifest))));
 
     // Whitespace preserves the parsed manifest but must fail the source digest before JSON and
     // enumeration limits get a chance to reject the envelope.
@@ -379,8 +379,8 @@ TEST_CASE("Case restart selects the owned relative directory from file or memory
     const auto previous = take(take(accepted.payloads.at(0)).get().decode(plan, {}));
     CHECK(std::get<core::PlannedBuffer<std::uint64_t>>(previous).values().front() == 42);
     const auto retained_view = accepted.manifest_file.view();
-    REQUIRE(retained_view);
-    CHECK(std::ranges::equal(retained_view->bytes, reference::bytes_of(fixture::manifest)));
+    REQUIRE((retained_view &&
+             std::ranges::equal(retained_view->bytes, reference::bytes_of(fixture::manifest))));
 }
 
 TEST_CASE("Case restart rejects invalid relative paths and enforces bounded acquisition",
@@ -410,7 +410,7 @@ TEST_CASE("Case restart rejects invalid relative paths and enforces bounded acqu
         CHECK(diagnostic.stage == stage);
     };
 
-    for (std::string_view path :
+    for (const std::string_view path :
          {"/checkpoint-12", R"(X:checkpoint-12)", R"(X:\checkpoint-12)",
           R"(\\network\share\checkpoint-12)", "run:stream/checkpoint-12", "../checkpoint-12",
           "runs/../../checkpoint-12", "runs/checkpoint-12/", "runs/..", "runs/checkpoint-012",
@@ -420,8 +420,8 @@ TEST_CASE("Case restart rejects invalid relative paths and enforces bounded acqu
         CHECK(diagnostic.pointer() == "/restart/directory");
         CHECK(diagnostic.path);
     }
-    for (std::string_view path : {"missing/checkpoint-12", "regular/checkpoint-12", "checkpoint-16",
-                                  "runs/checkpoint-99"}) {
+    for (const std::string_view path : {"missing/checkpoint-12", "regular/checkpoint-12",
+                                        "checkpoint-16", "runs/checkpoint-99"}) {
         CAPTURE(path);
         expect(acquire(path), case_files, Code::CheckpointCorrupt, Stage::Open);
         CHECK(diagnostic.pointer() == "/restart/directory");
@@ -435,15 +435,15 @@ TEST_CASE("Case restart rejects invalid relative paths and enforces bounded acqu
     fs::create_directory_symlink(parent / "runs", parent / "link");
     fs::create_directory_symlink(parent / "runs" / "checkpoint-12", parent / "checkpoint-12");
 #endif
-    for (std::string_view path : {"link/checkpoint-12", "checkpoint-12"}) {
+    for (const std::string_view path : {"link/checkpoint-12", "checkpoint-12"}) {
         CAPTURE(path);
         expect(acquire(path), case_files, Code::CheckpointCorrupt, Stage::Open);
-        REQUIRE(diagnostic.open);
 #ifdef _WIN32
-        CHECK(diagnostic.open->reason == cp::WindowsReferenceOpenReason::Reparse);
-        CHECK(diagnostic.open->normalized_offset == 0);
+        REQUIRE((diagnostic.open &&
+                 diagnostic.open->reason == cp::WindowsReferenceOpenReason::Reparse));
+        CHECK((diagnostic.open && diagnostic.open->normalized_offset == 0));
 #elif defined(__linux__)
-        CHECK(*diagnostic.open == cp::LinuxReferenceOpenReason::Link);
+        REQUIRE((diagnostic.open && *diagnostic.open == cp::LinuxReferenceOpenReason::Link));
 #endif
     }
 
@@ -451,18 +451,17 @@ TEST_CASE("Case restart rejects invalid relative paths and enforces bounded acqu
     auto caps = case_files;
     caps.path.input_bytes = 20;
     expect(declared, caps, Code::ResourceExceeded, Stage::Path);
-    REQUIRE(diagnostic.path);
-    CHECK(diagnostic.path->reason == cp::ReferencePathReason::InputBytes);
+    REQUIRE((diagnostic.path && diagnostic.path->reason == cp::ReferencePathReason::InputBytes));
     caps = case_files;
     caps.path.normalized_bytes = 17;
     expect(declared, caps, Code::ResourceExceeded, Stage::Path);
-    REQUIRE(diagnostic.path);
-    CHECK(diagnostic.path->reason == cp::ReferencePathReason::NormalizedBytes);
+    REQUIRE(
+        (diagnostic.path && diagnostic.path->reason == cp::ReferencePathReason::NormalizedBytes));
     caps = case_files;
     caps.path.normalized_components = 1;
     expect(declared, caps, Code::ResourceExceeded, Stage::Path);
-    REQUIRE(diagnostic.path);
-    CHECK(diagnostic.path->reason == cp::ReferencePathReason::NormalizedDepth);
+    REQUIRE(
+        (diagnostic.path && diagnostic.path->reason == cp::ReferencePathReason::NormalizedDepth));
     REQUIRE(cp::read_case_checkpoint_directory(declared, input, fixture::fingerprints, limits,
                                                {{21, 18, 2}, files}, plan, {}));
 
@@ -483,6 +482,7 @@ TEST_CASE("Case restart rejects invalid relative paths and enforces bounded acqu
     expect(no_root, case_files, Code::InvalidInput, Stage::Path);
     CHECK(diagnostic.pointer() == "/restart/directory");
 
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 requires mutable request_stop().
     std::stop_source cancellation;
     REQUIRE(cancellation.request_stop());
     core::ResourcePlan no_io{0};

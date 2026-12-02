@@ -1355,6 +1355,7 @@ CQUAD4,701,90,10,20,40,99,0.0)BDF"};
     const auto volume_partition = fixture::take(volume_basis->source());
     const auto volume_count = fixture::take(volume_partition.partition.volumes()).size();
     std::vector<PgOwnedDiscreteVolumePoint> volume_rule;
+    volume_rule.reserve(volume_count);
     for (std::size_t j = 0; j < volume_count; ++j)
         volume_rule.push_back({static_cast<core::Index>(j), oracle.r("1", "3"), oracle.r("1", "3"),
                                oracle.r("1", "2"), oracle.r("1", "2")});

@@ -626,7 +626,13 @@ CasePgShellMaterials::law_for(core::Index layer) const& noexcept {
     if (layer < 0 || static_cast<std::uint64_t>(layer) >= layers_.size())
         return std::unexpected(core::Failure{FailureCode::InvalidInput, operation});
     const auto index = layers_.values()[static_cast<std::size_t>(layer)].law;
-    return std::cref(laws_.values()[index].value());
+    const auto laws = laws_.values();
+    if (index >= laws.size())
+        return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
+    const auto& law = laws[index];
+    if (!law)
+        return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
+    return std::cref(*law);
 }
 
 core::Result<io::schema::Layer>

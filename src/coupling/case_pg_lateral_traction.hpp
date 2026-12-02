@@ -12,6 +12,16 @@ struct CasePgLateralTractionRule {
 
 /// The two work limits in reference cover planning, points, root refinement and assembly.
 struct CasePgLateralTractionLimits {
+    CasePgLateralTractionLimits(const structure::PgReferenceLimits& limits, std::uint64_t loads,
+                                std::uint64_t atoms, std::uint64_t layers, std::uint64_t rule_nodes,
+                                std::uint64_t points) noexcept
+        : reference(limits),
+          maximum_loads(loads),
+          maximum_atoms(atoms),
+          maximum_layers(layers),
+          maximum_rule_nodes(rule_nodes),
+          maximum_points(points) {}
+
     structure::PgReferenceLimits reference;
     std::uint64_t maximum_loads{};
     std::uint64_t maximum_atoms{};

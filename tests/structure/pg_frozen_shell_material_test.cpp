@@ -416,38 +416,46 @@ void compare_composed_rows(const PgPreparedPatch& patch, const PgPreparedPatch& 
     core::ResourcePlan comparison_plan{profile};
     detail::ReferenceArithmetic preparation{limits, comparison_plan};
     const auto cache = detail::PgComposedBasis::prepare(patch.conditioning(), preparation);
-    REQUIRE(cache);
+    if (!cache) {
+        FAIL("Expected a prepared composed basis");
+        return;
+    }
+    const auto& composed = *cache;
     for (const auto& point : rule) {
         CAPTURE(point.point.volume);
         detail::ReferenceArithmetic evaluation{limits, comparison_plan};
-        const auto actual = cache->evaluate(patch.conditioning(), point.point, evaluation);
-        REQUIRE(actual);
+        const auto actual = composed.evaluate(patch.conditioning(), point.point, evaluation);
+        if (!actual) {
+            FAIL("Expected a composed conditioned reference row");
+            return;
+        }
+        const auto& row = *actual;
         const PgReferencePoint query{point.point};
         const auto direct =
             checked(patch.evaluate_reference(std::span{&query, 1}, limits, comparison_plan),
                     "direct conditioned reference row");
-        const auto input = actual->columns.values();
+        const auto input = row.columns.values();
         const auto reference = direct.columns.values();
         REQUIRE(input.size() == reference.size());
         const auto compare = [](const PgReferenceScalar& a, const PgReferenceScalar& b) {
             CHECK(q(a.rational) == q(b.rational));
             CHECK(q(a.radical) == q(b.radical));
         };
-        CHECK(q(actual->points.values().front().g) == q(direct.points.values().front().g));
+        CHECK(q(row.points.values().front().g) == q(direct.points.values().front().g));
         for (std::size_t j = 0; j < input.size(); ++j) {
             compare(input[j].value, reference[j].value);
             for (std::size_t a = 0; a < 3; ++a)
                 compare(input[j].physical_gradient_per_metre[a],
                         reference[j].physical_gradient_per_metre[a]);
         }
-        CHECK(actual->call_info.allocated_owned_payload_bytes <
+        CHECK(row.call_info.allocated_owned_payload_bytes <
               direct.call_info.allocated_owned_payload_bytes);
     }
     const auto small = fixture.r("1", "35184372088833");
     const auto& original = rule.front().point;
     detail::ReferenceArithmetic wide{limits, comparison_plan};
-    CHECK_FALSE(cache->evaluate(patch.conditioning(),
-                                {original.volume, small, original.v, original.depth}, wide));
+    CHECK_FALSE(composed.evaluate(patch.conditioning(),
+                                  {original.volume, small, original.v, original.depth}, wide));
     core::ResourcePlan no_storage{0};
     detail::ReferenceArithmetic rejected{limits, no_storage};
     CHECK_FALSE(detail::PgComposedBasis::prepare(patch.conditioning(), rejected));
@@ -455,7 +463,7 @@ void compare_composed_rows(const PgPreparedPatch& patch, const PgPreparedPatch& 
 
     detail::ReferenceArithmetic different{limits, comparison_plan};
     const auto stale = detail::partition_entry([&]() -> core::Result<void> {
-        static_cast<void>(cache->evaluate(other.conditioning(), original, different));
+        static_cast<void>(composed.evaluate(other.conditioning(), original, different));
         return {};
     });
     REQUIRE_FALSE(stale);
@@ -466,7 +474,7 @@ void compare_composed_rows(const PgPreparedPatch& patch, const PgPreparedPatch& 
     stopped.cancellation = requested_stop_token();
     detail::ReferenceArithmetic cancelled{stopped, comparison_plan};
     const auto failure = detail::partition_entry([&]() -> core::Result<void> {
-        static_cast<void>(cache->evaluate(patch.conditioning(), original, cancelled));
+        static_cast<void>(composed.evaluate(patch.conditioning(), original, cancelled));
         return {};
     });
     REQUIRE_FALSE(failure);

@@ -1081,7 +1081,7 @@ void generic_record_checks(SemanticCheck& check, std::uint64_t node) {
             check.order(values, true);
         }
         if (const auto map = present("edge_pairing")) {
-            c.current = *map;
+            c.current = map;
             check.require(check.tag(check.field(node, "attachment")) != "structural");
         }
     }

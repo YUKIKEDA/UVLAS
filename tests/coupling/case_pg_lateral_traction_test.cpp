@@ -19,9 +19,18 @@ using Q = boost::multiprecision::cpp_rational;
 using Vector = std::array<Q, 3>;
 using Code = core::FailureCode;
 
-const Q thickness{127, 50'000};
-const Q axial_traction{102550048828125LL, 524288};
-const Q tolerance{1, boost::multiprecision::cpp_int{"1000000000000000000"}};
+const Q& thickness() {
+    static const Q value{127, 50'000};
+    return value;
+}
+const Q& axial_traction() {
+    static const Q value{102550048828125LL, 524288};
+    return value;
+}
+const Q& tolerance() {
+    static const Q value{1, boost::multiprecision::cpp_int{"1000000000000000000"}};
+    return value;
+}
 
 Q exact(const pg::ExactRational& value) {
     const auto& backend = pg::detail::ExactFactory::value(value).backend();
@@ -64,7 +73,7 @@ struct Arithmetic {
             io::convert_case_to_si(checked, catalog, request, caps, memory, nullptr));
     }
 
-    CasePgChartLimits chart_limits() const {
+    [[nodiscard]] CasePgChartLimits chart_limits() const {
         constexpr auto profile = std::uint64_t{48} << 30U;
         constexpr std::uint64_t steps = 10'000'000'000'000;
         const CasePgReferenceLimits geometry{{limits.algebra, 4, {}},
@@ -158,7 +167,7 @@ fixture::JsonToken rectangle() {
     return input;
 }
 
-Q power(Q value, core::Index n) {
+Q power(const Q& value, core::Index n) {
     Q product = 1;
     for (core::Index i = 0; i < n; ++i)
         product *= value;
@@ -217,7 +226,7 @@ struct Interval {
         INFO("independent: " << expected << " interval: [" << lower << ", " << upper << ']');
         CHECK(lower <= expected);
         CHECK(expected <= upper);
-        CHECK(upper - lower <= tolerance);
+        CHECK(upper - lower <= tolerance());
     }
 };
 
@@ -235,7 +244,7 @@ IndependentColumns integrate_polynomials(const pg::PgPreparedPatch& patch, Arith
     const auto rows = fixture::take(rank->rows());
     const auto raw = fixture::take(rank->provenance());
     std::vector<Q> integrals(patch.translation().size()), depth(integrals.size());
-    const Q z_scale = thickness / 4;
+    const Q z_scale = thickness() / 4;
     for (std::size_t i = 0; i < integrals.size(); ++i) {
         const pg::PgRankBasisColumn column{static_cast<core::Index>(i)};
         for (const auto k : fixture::take(rank->basis_indices(column))) {
@@ -252,7 +261,7 @@ IndependentColumns integrate_polynomials(const pg::PgPreparedPatch& patch, Arith
             const Q plane_integral{1, 2 * (row.powers.second + 1)};
             const auto coefficient =
                 fixture::take(rank->basis(column, k, a.limits.algebra, a.memory));
-            integrals[i] += exact(coefficient) * thickness * plane_integral * thickness_integral;
+            integrals[i] += exact(coefficient) * thickness() * plane_integral * thickness_integral;
         }
         // The tensor C hats form a partition of unity, so (2/z_scale^2) times
         // their sum in the unconditioned basis is the virtual displacement ζ².
@@ -288,7 +297,7 @@ void check_provenance(std::span<const CasePgLateralTractionPoint> points, const 
     const std::array depth_weights{Q{1, 6}, Q{2, 3}, Q{1, 6}};
     const std::array layer_lower{Q{-1}, Q{-1, 3}};
     const std::array layer_width{Q{2, 3}, Q{4, 3}};
-    REQUIRE(points.size() == 2 * 3 * 2 * edge.rule.size() * depths.size());
+    REQUIRE(points.size() == std::size_t{2} * 3 * 2 * edge.rule.size() * depths.size());
     std::size_t index = 0;
     const auto basis = fixture::take(patch.conditioning().reference_basis());
     for (const auto id : {31U, 17U})
@@ -315,7 +324,7 @@ void check_provenance(std::span<const CasePgLateralTractionPoint> points, const 
                         const Q zeta = layer_lower[layer] + depths[v] * layer_width[layer];
                         CHECK(exact(location.position_metres[0].rational) +
                                   exact(location.position_metres[0].radical) ==
-                              1 + thickness * zeta / 2);
+                              1 + thickness() * zeta / 2);
                         CHECK(exact(location.position_metres[1].rational) +
                                   exact(location.position_metres[1].radical) ==
                               4);
@@ -331,7 +340,7 @@ void check_action(const CasePgLateralTractionForce& force, const pg::PgPreparedP
     const auto polynomial = integrate_polynomials(patch, a);
     const auto rows = force.newtons.values();
     REQUIRE(rows.size() == polynomial.unit_pascals.size());
-    const Vector traction{-16, axial_traction - 6, 10};
+    const Vector traction{-16, axial_traction() - 6, 10};
     const Vector origin{2, 1, 3}, shift{Q{1, 2}, Q{-3, 4}, 1}, rotation{Q{1, 4}, Q{-1, 2}, Q{3, 4}};
     std::array<Interval, 3> sum{}, moment{};
     Interval rigid, affine, square, extension;
@@ -360,7 +369,7 @@ void check_action(const CasePgLateralTractionForce& force, const pg::PgPreparedP
         square.add(rows[i][1], polynomial.depth_direction[i]);
         extension.add(rows[i][1], translation / 512);
     }
-    const Q area = 2 * thickness;
+    const Q area = 2 * thickness();
     const Vector expected_force{area * traction[0], area * traction[1], area * traction[2]};
     const Vector expected_moment = cross(Vector{-1, 3, 1}, expected_force);
     Q expected_rigid;
@@ -369,7 +378,7 @@ void check_action(const CasePgLateralTractionForce& force, const pg::PgPreparedP
         moment[i].check(expected_moment[i]);
         expected_rigid += shift[i] * expected_force[i] + rotation[i] * expected_moment[i];
     }
-    CHECK(area * axial_traction == Q{4167633984375LL, 4194304});
+    CHECK(area * axial_traction() == Q{4167633984375LL, 4194304});
     rigid.check(expected_rigid);
     affine.check(expected_force[1]);
     square.check(expected_force[1] / 3);
@@ -467,7 +476,7 @@ TEST_CASE("Fixed chart gives Case primary and independent lateral rules the same
             CAPTURE(row);
             for (std::size_t axis = 0; axis < 3; ++axis) {
                 const Q expected =
-                    axis == 1 ? axial_traction * exact_oracle.unit_pascals[row] : Q{};
+                    axis == 1 ? axial_traction() * exact_oracle.unit_pascals[row] : Q{};
                 CHECK(exact(force.newtons.values()[row][axis].lower) == expected);
                 CHECK(exact(force.newtons.values()[row][axis].upper) == expected);
             }
@@ -477,7 +486,7 @@ TEST_CASE("Fixed chart gives Case primary and independent lateral rules the same
             for (std::size_t i = 0; i < force.newtons.size(); ++i)
                 observed.add(force.newtons.values()[i][axis],
                              exact(bound.patch().translation()[i]));
-            observed.check(axis == 1 ? Q{2 * thickness * axial_traction} : Q{0});
+            observed.check(axis == 1 ? Q{2 * thickness() * axial_traction()} : Q{0});
         }
     };
     result(primary, 999);
@@ -492,7 +501,7 @@ TEST_CASE("Case edge traction rejects invalid rules and foreign owners",
     const auto owner = fixture::take(a.chart(si));
     const auto bound = fixture::take(owner.point_patch(0));
     const auto zero = a.own(0), half = a.own(Q{1, 2}), one = a.own(1);
-    const auto sixth = a.own(Q{1, 6}), third = a.own(Q{1, 3}), width = a.own(tolerance);
+    const auto sixth = a.own(Q{1, 6}), third = a.own(Q{1, 3}), width = a.own(tolerance());
     const std::array nodes{pg::PgLineQuadratureNode{third, one}};
     const CasePgLateralTractionRule rule{nodes, nodes};
     const CasePgLateralTractionLimits limits{a.limits, 2, 6, 2, 2, 12};
@@ -599,7 +608,7 @@ TEST_CASE("Case edge traction rejects invalid rules and foreign owners",
 
     // Owned partitions reject a named line with incomplete physical coverage
     // or positive self-overlap before a subsequent traction can bind to it.
-    for (std::string_view vertices : {
+    for (const std::string_view vertices : {
              R"([[{"numerator":"1","denominator":"1"},{"numerator":"1","denominator":"1"}],
                  [{"numerator":"3","denominator":"4"},{"numerator":"1","denominator":"5"}]])",
              R"([[{"numerator":"1","denominator":"1"},{"numerator":"1","denominator":"1"}],
@@ -628,6 +637,7 @@ TEST_CASE("Case edge traction rejects invalid rules and foreign owners",
     // The original accepted preparation remains readable after each rejected attempt.
     CHECK(prepared.points().size() == 12);
     const auto saved = std::move(prepared);
+    // NOLINTNEXTLINE(bugprone-use-after-move): this negative control exercises the empty owner.
     check_failure(prepared.evaluate(bound, 0, accuracy, limits, a.memory), Code::StaleGeneration);
     CHECK(saved.points().size() == 12);
 }
@@ -645,7 +655,7 @@ TEST_CASE("Case edge tractions enclose a curved reference finite rule with an ir
     const auto si = a.si(input);
     const auto owner = fixture::take(a.chart(si));
     const auto bound = fixture::take(owner.point_patch(0));
-    const auto third = a.own(Q{1, 3}), one = a.own(1), width = a.own(tolerance);
+    const auto third = a.own(Q{1, 3}), one = a.own(1), width = a.own(tolerance());
     const std::array nodes{pg::PgLineQuadratureNode{third, one}};
     const CasePgLateralTractionLimits limits{a.limits, 1, 3, 2, 2, 6};
     const auto prepared =
@@ -669,8 +679,8 @@ TEST_CASE("Case edge tractions enclose a curved reference finite rule with an ir
         const boost::multiprecision::cpp_int square = numerator(g) * scale * scale / denominator(g);
         const boost::multiprecision::cpp_int low = sqrt(square);
         for (std::size_t j = 0; j < layers.size(); ++j) {
-            const Q factor = axial_traction * thickness * edge_length[i] * layers[j] / 2;
-            const Q curvature = thickness * zeta[j] / (2 * g);
+            const Q factor = axial_traction() * thickness() * edge_length[i] * layers[j] / 2;
+            const Q curvature = thickness() * zeta[j] / (2 * g);
             expected.lower += factor * (2 * Q{low, scale} - curvature);
             expected.upper += factor * (2 * Q{low + 1, scale} - curvature);
         }
@@ -680,7 +690,7 @@ TEST_CASE("Case edge tractions enclose a curved reference finite rule with an ir
         measured.add(force.newtons.values()[i][1], exact(bound.patch().translation()[i]));
     CHECK(measured.lower <= expected.lower);
     CHECK(expected.upper <= measured.upper);
-    CHECK(measured.upper - measured.lower <= tolerance);
+    CHECK(measured.upper - measured.lower <= tolerance());
 }
 
 } // namespace

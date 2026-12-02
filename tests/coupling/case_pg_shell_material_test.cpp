@@ -27,7 +27,7 @@ pg::ExactLimits algebra() {
 io::SiCase materialize(const fixture::JsonToken& input) {
     auto checked = fixture::checked(input);
     core::ResourcePlan memory{budget};
-    std::array<std::uint64_t, static_cast<std::size_t>(io::SiQuota::Count)> quotas;
+    std::array<std::uint64_t, static_cast<std::size_t>(io::SiQuota::Count)> quotas{};
     quotas.fill(budget);
     const io::SiLimits caps{quotas, algebra()};
     const auto catalog = fixture::take(io::make_si_catalog(checked, caps, memory, nullptr));

@@ -274,7 +274,12 @@ struct HarmonicCirculationRhs {
 };
 
 struct HarmonicCirculationResidual {
-    aero::detail::PhysicalFaceId face{0};
+    HarmonicCirculationResidual(aero::detail::PhysicalFaceId owner,
+                                const aero::detail::ScaledEnclosure& real_part,
+                                const aero::detail::ScaledEnclosure& imaginary_part) noexcept
+        : face(owner), real(real_part), imaginary(imaginary_part) {}
+
+    aero::detail::PhysicalFaceId face;
     aero::detail::ScaledEnclosure real;
     aero::detail::ScaledEnclosure imaginary;
 };
