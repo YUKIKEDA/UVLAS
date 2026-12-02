@@ -1116,16 +1116,29 @@ uvlas_add_test(coupling.case_pg_lateral_traction
 target_include_directories(uvlas_test_coupling_case_pg_lateral_traction PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
+# The exact fallback and original-row checks exceed the default 60 s in Debug and ASan.
+set(pg_flat_elastic_timeout 60)
+if(UVLAS_SANITIZERS)
+    set(pg_flat_elastic_timeout 600)
+elseif(WIN32)
+    set(pg_flat_elastic_timeout "$<IF:$<CONFIG:Debug>,900,60>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(pg_flat_elastic_timeout "$<IF:$<CONFIG:Debug>,360,60>")
+endif()
 uvlas_add_test(coupling.case_pg_flat_elastic
     LABELS FD-10 V-LOAD integration negative verification
     SOURCES coupling/case_pg_flat_elastic_test.cpp
-    LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
+    LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json
+    TIMEOUT ${pg_flat_elastic_timeout})
 target_include_directories(uvlas_test_coupling_case_pg_flat_elastic PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
 set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,900,120>")
 if(UVLAS_SANITIZERS)
     set(pg_flat_quadrature_timeout 1800)
+elseif(WIN32)
+    # The Windows Debug runner exceeded 900 s while Linux Debug completed in 340 s.
+    set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,2400,120>")
 endif()
 uvlas_add_test(coupling.case_pg_flat_quadrature
     LABELS FD-10 V-LOAD integration negative verification
