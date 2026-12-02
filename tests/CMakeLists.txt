@@ -806,7 +806,11 @@ target_compile_definitions(uvlas_test_structure_pg_frozen_shell_material PRIVATE
 add_test(NAME structure.pg_frozen_shell_material.composed
     COMMAND uvlas_test_structure_pg_frozen_shell_material "[.composed-vmat]")
 set(pg_frozen_composed_material_timeout "${pg_frozen_material_timeout}")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+if(UVLAS_SANITIZERS)
+    set(pg_frozen_composed_material_timeout 1800)
+elseif(WIN32)
+    set(pg_frozen_composed_material_timeout "$<IF:$<CONFIG:Debug>,2400,180>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(pg_frozen_composed_material_timeout "$<IF:$<CONFIG:Debug>,900,180>")
 endif()
 set_tests_properties(structure.pg_frozen_shell_material.composed PROPERTIES
@@ -1037,7 +1041,8 @@ target_include_directories(uvlas_test_coupling_case_pg_shell_material PRIVATE
 
 set(pg_lateral_traction_timeout 600)
 if(WIN32)
-    set(pg_lateral_traction_timeout "$<IF:$<CONFIG:Debug>,1800,600>")
+    # Windows Debug runners have exceeded 1800 s on the exact lateral rule.
+    set(pg_lateral_traction_timeout "$<IF:$<CONFIG:Debug>,3000,600>")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
     set(pg_lateral_traction_timeout "$<IF:$<CONFIG:Debug>,1200,600>")
 endif()
