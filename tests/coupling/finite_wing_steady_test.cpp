@@ -1599,6 +1599,7 @@ void verify_harmonic_grid(const CaseLattice& grid, const FiniteWingMesh& mesh,
                           a::SingleWord{0}, a::SingleWord{0});
     }
     std::vector<cf::DiscreteWakePanel> wake;
+    wake.reserve(span);
     for (std::size_t i = 0; i < span; ++i)
         wake.emplace_back(mesh.quads[count + i].facets[0], cf::AttachedWakeFront{},
                           cf::SteadyWakeClosure{});
@@ -1837,12 +1838,14 @@ void verify_harmonic_thin_panel() {
         INFO("Operation " << (initial ? -1 : static_cast<int>(initial.error().operation)));
         const auto qualified = take(std::move(initial));
         REQUIRE(qualified.residual.size() == 1);
-        REQUIRE(qualified.residual.values().front());
+        const auto& original_row = qualified.residual.values().front();
+        if (!original_row)
+            FAIL("The harmonic solve must keep its original residual");
         const auto& words = std::get<numerics::TwoWord<std::complex<double>>>(
             qualified.physical_values().storage());
         const auto gamma = words.hi.values().front() + words.lo.values().front();
         CHECK(std::abs(gamma - example.circulation) <= 2e-12 * std::abs(example.circulation));
-        const auto original = unpack(qualified.residual.values().front()->real);
+        const auto original = unpack(original_row->real);
         CHECK(abs(original.center) + original.radius < rational_word(1e-11));
         request.matrix_absolute = 1e-16;
         const auto too_tight = solve();

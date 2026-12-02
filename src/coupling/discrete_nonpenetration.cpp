@@ -2664,7 +2664,7 @@ struct NonpenetrationBuilder {
             }
         }
         work.step();
-        return {geometry.context(), std::move(solved),   std::move(residual),  std::move(totals),
+        return {geometry.context(), std::move(solved),   std::move(residual),  totals,
                 work.used,          std::move(expanded), std::move(breakdown), std::move(matrix)};
     }
 

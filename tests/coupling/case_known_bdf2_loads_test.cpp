@@ -265,7 +265,10 @@ using High = boost::multiprecision::cpp_dec_float_50;
 using Pair = std::array<High, 2>;
 using PlanePoint = std::array<double, 2>;
 
-const High pi = boost::math::constants::pi<High>();
+const High& pi() {
+    static const High value = boost::math::constants::pi<High>();
+    return value;
+}
 constexpr std::array<PlanePoint, 2> collocation{{{.75, .5}, {.625, 2.375}}};
 constexpr std::array<std::array<double, 2>, 3> wall{{{.125, .25}, {.375, -.125}, {.75, .5}}};
 constexpr std::array wall_direction{.125, -.25};
@@ -273,7 +276,7 @@ constexpr double time_direction = .125;
 constexpr double density = 1.25;
 
 High wind(double x, const High& t) {
-    return 1 + sin(pi * (High{x} - t));
+    return 1 + sin(pi() * (High{x} - t));
 }
 
 // Integrate the regularized straight-filament kernel along the unit length segment.
@@ -285,7 +288,7 @@ High influence(PlanePoint query, PlanePoint start, PlanePoint end) {
     const auto integral = [&](const High& endpoint) -> High {
         return endpoint / sqrt(endpoint * endpoint + smooth);
     };
-    return n * (integral(s) - integral(s - 1)) / (4 * pi * smooth);
+    return n * (integral(s) - integral(s - 1)) / (4 * pi() * smooth);
 }
 
 High influence(PlanePoint query, std::size_t panel) {
@@ -502,7 +505,7 @@ TEST_CASE("Case gust and retained BDF2 circulation drive endpoint loads and impl
     for (std::size_t panel = 0; panel < collocation.size(); ++panel) {
         rhs_direction[panel] =
             High{wall_direction[panel]} +
-            pi * cos(pi * (High{collocation[panel][0]} - High{.5})) * time_direction;
+            pi() * cos(pi() * (High{collocation[panel][0]} - High{.5})) * time_direction;
     }
     const auto expected_dgamma = independent_gamma(rhs_direction);
     Pair rate{};
@@ -588,7 +591,7 @@ TEST_CASE("Case gust and retained BDF2 circulation drive endpoint loads and impl
         expect(observed_wall_dual, expected_wall_dual);
         pairing += center(observed_wall_dual) * wall_direction[panel];
         expected_time_dual +=
-            expected_wall_dual * pi * cos(pi * (High{collocation[panel][0]} - High{.5}));
+            expected_wall_dual * pi() * cos(pi() * (High{collocation[panel][0]} - High{.5}));
     }
     expect(pullback_time, expected_time_dual);
     CHECK(abs(pairing - expected_vertical_direction) < High{"1e-11"});

@@ -419,7 +419,8 @@ struct Builder {
         if (records.empty())
             reject(InvalidInput);
         const auto& field = records.front();
-        if (!field.ambient || !current.ambient)
+        const auto& identity = current.case_identity;
+        if (!field.ambient || !current.ambient || !identity)
             reject(InvalidInput);
         match(field.gust, current.gust, limits.maximum_input_bits, work);
         const auto requalify = [&](const a::UniformFlowSnapshot& saved,
@@ -435,9 +436,8 @@ struct Builder {
             amplitude = requalify(*field.amplitude, *current.amplitude);
         }
         auto gust = clone(field.gust, limits.maximum_input_bits, memory, work);
-        return publish(std::move(ambient), std::move(amplitude), std::move(gust),
-                       *current.case_identity, current.free_wake, limits.maximum_input_bits, memory,
-                       work);
+        return publish(std::move(ambient), std::move(amplitude), std::move(gust), *identity,
+                       current.free_wake, limits.maximum_input_bits, memory, work);
     }
 };
 } // namespace known_flow_detail

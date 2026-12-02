@@ -4699,10 +4699,12 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
     };
     reject(solve_ramp(ramp_parent, preceding), core::FailureCode::StaleGeneration);
     const auto ramp_step = take(solve_ramp(ramp_parent, ramp_preceding));
-    REQUIRE(ramp_step.trapezoid);
-    REQUIRE(ramp_step.bdf2);
-    REQUIRE(ramp_step.trapezoid->size() == 2);
-    REQUIRE(ramp_step.bdf2->size() == 2);
+    const auto& trapezoid = ramp_step.trapezoid;
+    const auto& bdf2 = ramp_step.bdf2;
+    if (!trapezoid || !bdf2)
+        FAIL("The ramp step must keep both integration records");
+    REQUIRE(trapezoid->size() == 2);
+    REQUIRE(bdf2->size() == 2);
 
     constexpr double pi = std::numbers::pi;
     // Known component only: the induction and history directions are held fixed.
@@ -4713,14 +4715,16 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
     constexpr auto retained_jvp = -retained_slope * trial_shift;
     WorkEnclosure ramp_forward, ramp_reverse;
     for (std::size_t i = 0; i < 2; ++i) {
-        const auto born_row = take(ramp_step.trapezoid->row(i));
-        const auto kept_row = take(ramp_step.bdf2->row(i));
-        REQUIRE(born_row.direction);
-        REQUIRE(kept_row.direction);
-        near(center((*born_row.direction)[2]), release_jvp);
-        near(center((*kept_row.direction)[2]), retained_jvp);
-        ramp_forward.add(*born_row.direction, trial_seeds[2 * i + 1]);
-        ramp_forward.add(*kept_row.direction, trial_seeds[2 * i]);
+        const auto born_row = take(trapezoid->row(i));
+        const auto kept_row = take(bdf2->row(i));
+        const auto& born_direction = born_row.direction;
+        const auto& kept = kept_row.direction;
+        if (!born_direction || !kept)
+            FAIL("Both transport rows must keep their direction");
+        near(center((*born_direction)[2]), release_jvp);
+        near(center((*kept)[2]), retained_jvp);
+        ramp_forward.add(*born_direction, trial_seeds[2 * i + 1]);
+        ramp_forward.add(*kept, trial_seeds[2 * i]);
     }
     const auto endpoint_time = [&](const cf::DiscreteFreeWakeVelocity& velocity, double truth,
                                    double time_shift) {
@@ -4728,12 +4732,10 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
         near(center(dual), truth);
         ramp_reverse.add(dual, a::SingleWord{time_shift});
     };
-    endpoint_time(take(ramp_step.trapezoid->parent_free_velocity()).get(),
-                  (3. / 16.) * departure_slope, parent_shift);
-    endpoint_time(take(ramp_step.trapezoid->free_velocity()).get(), (3. / 16.) * release_slope,
-                  trial_shift);
-    endpoint_time(take(ramp_step.bdf2->free_velocity()).get(), -(5. / 8.) * retained_slope,
-                  trial_shift);
+    endpoint_time(take(trapezoid->parent_free_velocity()).get(), (3. / 16.) * departure_slope,
+                  parent_shift);
+    endpoint_time(take(trapezoid->free_velocity()).get(), (3. / 16.) * release_slope, trial_shift);
+    endpoint_time(take(bdf2->free_velocity()).get(), -(5. / 8.) * retained_slope, trial_shift);
     CHECK(abs(ramp_forward.value - ramp_reverse.value) <=
           ramp_forward.radius + ramp_reverse.radius + rational_word(1e-15));
     const cf::FreeWakeTrialEndpoint foreign_ramp_parent{
