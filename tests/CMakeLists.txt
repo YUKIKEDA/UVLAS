@@ -231,17 +231,14 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     uvlas_add_test(io.external_shell_cross_format
         LABELS integration negative verification V-USE
         TIMEOUT ${external_shell_cross_format_timeout}
-        SOURCES io/external_shell_cross_format_test.cpp
-        LIBS uvlas_coupling nlohmann_json::nlohmann_json Boost::hash2)
+        SOURCES io/external_shell_cross_format_test.cpp ../src/app/compare_static_observation.cpp
+        LIBS uvlas_coupling nlohmann_json::nlohmann_json Boost::hash2 Boost::multiprecision)
     target_include_directories(uvlas_test_io_external_shell_cross_format PRIVATE
         "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
     option(UVLAS_VERIFY_R05_DEAD_TRACTION
            "Run the full R-05 dead-traction equilibrium and recovery through all Case routes" OFF)
     if(UVLAS_VERIFY_R05_DEAD_TRACTION)
-        target_sources(uvlas_test_io_external_shell_cross_format PRIVATE
-            ../src/app/compare_static_observation.cpp)
-        target_link_libraries(uvlas_test_io_external_shell_cross_format PRIVATE
-            uvlas_app_io Boost::multiprecision)
+        target_link_libraries(uvlas_test_io_external_shell_cross_format PRIVATE uvlas_app_io)
         target_compile_definitions(uvlas_test_io_external_shell_cross_format PRIVATE
             UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1")
         add_test(NAME io.r05_dead_traction.fixture
@@ -1148,6 +1145,11 @@ uvlas_add_test(coupling.case_pg_flat_quadrature
     TIMEOUT ${pg_flat_quadrature_timeout})
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+add_test(NAME coupling.case_pg_flat_equilibrium_owner
+    COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-owner]")
+set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
+    LABELS "FD-09;R-05;integration;negative;verification"
+    TIMEOUT "$<IF:$<CONFIG:Release>,300,${pg_flat_quadrature_timeout}>")
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
     add_test(NAME coupling.case_pg_flat_equilibrium_seed

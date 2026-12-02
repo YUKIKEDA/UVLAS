@@ -97,7 +97,7 @@
 | FD-06 | [case-schema-fields.md:108](../specs/foundation/case-schema-fields.md) | 16 | 7 | 1 |
 | FD-07 | [case-schema-fields.md:136](../specs/foundation/case-schema-fields.md) | 5 | 5 | 0 |
 | FD-08 | [case-schema-fields.md:161](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
-| FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 5 | 0 | 5 |
+| FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 6 | 0 | 5 |
 | FD-10 | [case-schema-fields.md:233](../specs/foundation/case-schema-fields.md) | 15 | 0 | 5 |
 | FD-11 | [case-schema-fields.md:321](../specs/foundation/case-schema-fields.md) | 0 | 0 | 0 |
 | FD-12 | [case-schema-fields.md:335](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
@@ -245,6 +245,6 @@
 | R-02 | [implementation-start-review.md:70](../plans/implementation-start-review.md) | 1 | 3 | 0 |
 | R-03 | [implementation-start-review.md:71](../plans/implementation-start-review.md) | 0 | 1 | 0 |
 | R-04 | [implementation-start-review.md:72](../plans/implementation-start-review.md) | 0 | 0 | 0 |
-| R-05 | [implementation-start-review.md:73](../plans/implementation-start-review.md) | 41 | 24 | 0 |
+| R-05 | [implementation-start-review.md:73](../plans/implementation-start-review.md) | 42 | 24 | 0 |
 | R-06 | [implementation-start-review.md:74](../plans/implementation-start-review.md) | 0 | 14 | 0 |
 | R-07 | [implementation-start-review.md:75](../plans/implementation-start-review.md) | 0 | 0 | 0 |

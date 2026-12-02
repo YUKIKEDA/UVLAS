@@ -4,6 +4,7 @@
 #include "case_pg_flat_displacement.hpp"
 #include "case_pg_flat_trial.hpp"
 
+#include <memory>
 #include <uvlas/numerics/eigen_generalized.hpp>
 #include <uvlas/structure/pg_rigid_support_rows.hpp>
 #include <variant>
@@ -48,6 +49,24 @@ struct CasePgFlatEquilibriumIdentity {
     io::SchemaIdentity source;
     structure::PgSparseChartIdentity chart;
     numerics::linear::Context context;
+
+    /// Match the same published result and its original numerical context.
+    [[nodiscard]] bool same_result(const CasePgFlatEquilibriumIdentity&) const noexcept;
+
+private:
+    friend class CasePgFlatEquilibriumPublisher;
+    using Owner = std::shared_ptr<const core::PlannedBuffer<std::byte>>;
+    CasePgFlatEquilibriumIdentity(const io::SchemaIdentity& source_identity,
+                                  const structure::PgSparseChartIdentity& chart_identity,
+                                  const numerics::linear::Context& numerical_context,
+                                  Owner&& result_owner) noexcept
+        : source(source_identity),
+          chart(chart_identity),
+          context(numerical_context),
+          owner_(std::move(result_owner)) {}
+
+    // Copies keep the token alive so a destroyed result's address cannot be reused.
+    Owner owner_;
 };
 
 struct CasePgFlatEquilibriumMassAction {
@@ -147,7 +166,7 @@ private:
                             structure::ExactRational&& original_residual,
                             CasePgFlatMassGramErrors&& original_mass_gram,
                             CasePgFlatReducedMass&& original_mass) noexcept
-        : identity_(identity),
+        : identity_(std::move(identity)),
           packet_(std::move(packet)),
           original_residual_(std::move(original_residual)),
           original_mass_gram_(std::move(original_mass_gram)),

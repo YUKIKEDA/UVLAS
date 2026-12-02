@@ -239,7 +239,7 @@ TEST_CASE("Case quadrature owns exact positive primary and independent flat-shel
     CHECK(work.allocated_owned_payload_bytes > 0);
 
     const auto source = si(input, memory);
-    std::stop_source stop;
+    const std::stop_source stop;
     stop.request_stop();
     auto cancelled = limits();
     cancelled.cancellation = stop.get_token();
@@ -570,7 +570,8 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     const auto reduced = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
         chart, {id, residual}, tangent, generation, retain_original, workspace, memory));
     const auto original = reduced.original_tangent();
-    REQUIRE(original);
+    if (!original)
+        FAIL("The requested original tangent must be retained");
     CHECK(original->entry_radius.sign() == 0);
     REQUIRE(original->lower_centers.size() == reduced.center().values().size());
     REQUIRE(reduced.chart() == id);
@@ -721,7 +722,8 @@ TEST_CASE("Flat Newton Case retains positive physical scales in original free ch
     CHECK(exact(declared.position[0]) == Q{1, 10});
     CHECK(exact(declared.force[0]) == Q{1, 8});
     const auto& support = policy.constraint_scales();
-    REQUIRE(support);
+    if (!support)
+        FAIL("The case must retain its constraint scales");
     CHECK(exact(support->position[2]) == Q{3, 4});
     CHECK(exact(support->reaction_force[1]) == 5);
     CHECK(exact(support->reaction_moment[2]) == 9);
@@ -786,7 +788,7 @@ TEST_CASE("Flat Newton Case retains positive physical scales in original free ch
     REQUIRE_FALSE(unallocated);
     CHECK(unallocated.error().code == core::FailureCode::ResourceExceeded);
     CHECK(empty.allocated_bytes() == 0);
-    std::stop_source stop;
+    const std::stop_source stop;
     stop.request_stop();
     work.cancellation = stop.get_token();
     const auto cancelled = prepare_case_pg_flat_newton_policy(source, chart, work, memory);
@@ -1003,8 +1005,64 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
 }
 
 namespace {
-void verify_flat_case_trial(bool unloaded) {
+enum class FlatCaseTrialCheck : std::uint8_t { Loaded, Unloaded, ObservationOwners };
+
+void verify_observation_owners(const coupling::detail::CasePgFlatEquilibriumAccepted& first,
+                               const coupling::detail::CasePgFlatEquilibriumAccepted& second,
+                               const pg::PgReferenceLimits& work, core::ResourcePlan& memory) {
     using namespace coupling::detail;
+    const auto& first_id = first.identity();
+    const auto& second_id = second.identity();
+    CHECK(first_id.source.source == second_id.source.source);
+    CHECK(first_id.source.contract_revision == second_id.source.contract_revision);
+    CHECK(first_id.source.representation_revision == second_id.source.representation_revision);
+    CHECK(first_id.chart == second_id.chart);
+    CHECK(first_id.context == second_id.context);
+    CHECK(std::ranges::equal(first.iterate().placement().values,
+                             second.iterate().placement().values));
+    const auto first_observations = first.observations();
+    const auto second_observations = second.observations();
+    REQUIRE(first_observations.size() == second_observations.size());
+    for (std::size_t i = 0; i < first_observations.size(); ++i) {
+        const auto& left = first_observations[i];
+        const auto& right = second_observations[i];
+        CHECK(left.id == right.id);
+        CHECK(left.kind == right.kind);
+        for (std::size_t k = 0; k < left.values.size(); ++k) {
+            CHECK(left.values[k].lower == right.values[k].lower);
+            CHECK(left.values[k].upper == right.values[k].upper);
+        }
+    }
+
+    std::array<std::optional<CasePgFlatObservationReference>, 3> reference;
+    reference[0].emplace();
+    const auto compare = [&](const auto& accepted, const auto& owner) {
+        return accepted.compare_observation(owner, core::ObservationId{1},
+                                            CasePgFlatObservationKind::Displacement, reference,
+                                            work, memory);
+    };
+    for (const auto* accepted : {&first, &second}) {
+        const auto own = fixture::take(compare(*accepted, accepted->identity()));
+        const auto& component = own[0];
+        if (!component)
+            FAIL("The selected displacement must be compared for either owner");
+        CHECK(component->error_upper.sign() == 0);
+        CHECK(component->within_case_tolerance);
+        CHECK(component->within_fixed_tolerance);
+    }
+    const auto assert_crossed = [&](const auto& accepted, const auto& other) {
+        const auto result = compare(accepted, other);
+        CHECK_FALSE(result);
+        if (!result)
+            CHECK(result.error().code == core::FailureCode::StaleGeneration);
+    };
+    assert_crossed(first, second_id);
+    assert_crossed(second, first_id);
+}
+
+void verify_flat_case_trial(FlatCaseTrialCheck check) {
+    using namespace coupling::detail;
+    const bool unloaded = check != FlatCaseTrialCheck::Loaded;
     auto input = case_with_rules();
     input.field("numerics").field("linear").set("backend", fixture::string("sparse_llt"));
     constexpr std::uint64_t maximum_order = 384;
@@ -1115,12 +1173,34 @@ void verify_flat_case_trial(bool unloaded) {
         CHECK(accepted->convergence().exact_zero_correction);
         CHECK(accepted->iterate().placement().identity == id);
         CHECK(std::ranges::equal(accepted->iterate().placement().values, reference));
+        if (check == FlatCaseTrialCheck::ObservationOwners) {
+            core::ResourcePlan second_memory{fixture::budget};
+            core::Workspace second_workspace{core::PlannedBuffer<std::byte>{}};
+            const auto second_source = si(input, second_memory);
+            const auto second_chart =
+                prepare_placement_chart(second_source, work, second_workspace, second_memory);
+            const auto second_rules =
+                fixture::take(CasePgFlatQuadrature::prepare(second_source, work, second_memory));
+            const auto second_patch = fixture::take(CasePgFlatPreparedPatch::prepare(
+                second_source, second_chart, numerics::PatchId{1}, 1, second_rules, work,
+                traction_accuracy, lateral_caps, second_memory));
+            const std::array second_inputs{second_patch.trial_input()};
+            const auto second_solve = fixture::take(
+                solve_case_pg_flat_equilibrium(second_source, second_chart, second_inputs, {},
+                                               linear, run, second_workspace, second_memory));
+            const auto* second = std::get_if<CasePgFlatEquilibriumAccepted>(&second_solve);
+            REQUIRE(second);
+            CHECK(second->convergence().exact_zero_correction);
+            verify_observation_owners(*accepted, *second, work, memory);
+            return;
+        }
         const auto target_shell = numerics::PatchId{1};
         const auto* basis = fixture::take(bound.patch().conditioning().reference_basis());
         const auto ref = fixture::take(basis->source());
         const auto volumes = fixture::take(ref.partition.volumes());
         const auto third = own(Q{1, 3}, work, memory), half = own(Q{1, 2}, work, memory);
         std::vector<pg::PgOwnedDiscreteVolumePoint> material_rule;
+        material_rule.reserve(volumes.size());
         for (std::size_t i = 0; i < volumes.size(); ++i) {
             material_rule.push_back({static_cast<core::Index>(i), own(Q{1, 3}, work, memory),
                                      own(Q{1, 3}, work, memory), own(Q{1, 2}, work, memory),
@@ -1207,7 +1287,7 @@ void verify_flat_case_trial(bool unloaded) {
             {eig_order,
              eig_order,
              {2 * static_cast<std::uint64_t>(eig_order), 0, 0, 1},
-             numerics::linear::EstimateAdmission{128 * 1024 * 1024}},
+             numerics::linear::EstimateAdmission{std::uint64_t{128} * 1024 * 1024}},
             {},
             false};
         const auto check_spectrum = [&](const auto& request) {
@@ -1405,7 +1485,7 @@ void verify_flat_case_trial(bool unloaded) {
         REQUIRE_FALSE(wrong_mass_shape);
         CHECK(wrong_mass_shape.error().code == core::FailureCode::InvalidInput);
         auto cancelled_mass = work;
-        std::stop_source mass_stop;
+        const std::stop_source mass_stop;
         REQUIRE(mass_stop.request_stop());
         cancelled_mass.cancellation = mass_stop.get_token();
         const auto interrupted_mass = accepted->mass_action(
@@ -1434,21 +1514,31 @@ void verify_flat_case_trial(bool unloaded) {
         const auto checked = fixture::take(accepted->compare_observation(
             accepted->identity(), core::ObservationId{1}, CasePgFlatObservationKind::Displacement,
             values, work, memory));
-        REQUIRE(checked[0]);
-        CHECK(exact(checked[0]->error_upper) == Q{1, 8});
-        CHECK(exact(checked[0]->case_tolerance) == Q{1, 8});
-        CHECK(checked[0]->within_case_tolerance);
-        CHECK(checked[0]->within_fixed_tolerance);
+        const auto& compared_x = checked[0];
+        if (!compared_x)
+            FAIL("The selected x displacement must be compared");
+        CHECK(exact(compared_x->error_upper) == Q{1, 8});
+        CHECK(exact(compared_x->case_tolerance) == Q{1, 8});
+        CHECK(compared_x->within_case_tolerance);
+        CHECK(compared_x->within_fixed_tolerance);
         CHECK_FALSE(checked[1]);
-        REQUIRE(checked[2]);
-        CHECK_FALSE(checked[2]->within_case_tolerance);
-        CHECK(checked[2]->within_fixed_tolerance);
-        values[0]->fixed_tolerance = own(Q{1, 16}, work, memory);
+        const auto& compared_z = checked[2];
+        if (!compared_z)
+            FAIL("The selected z displacement must be compared");
+        CHECK_FALSE(compared_z->within_case_tolerance);
+        CHECK(compared_z->within_fixed_tolerance);
+        auto& reference_x = values[0];
+        if (!reference_x)
+            FAIL("The x displacement reference must be present");
+        reference_x->fixed_tolerance = own(Q{1, 16}, work, memory);
         const auto fixed = fixture::take(accepted->compare_observation(
             accepted->identity(), core::ObservationId{1}, CasePgFlatObservationKind::Displacement,
             values, work, memory));
-        CHECK(fixed[0]->within_case_tolerance);
-        CHECK_FALSE(fixed[0]->within_fixed_tolerance);
+        const auto& with_fixed_tolerance = fixed[0];
+        if (!with_fixed_tolerance)
+            FAIL("The x displacement must be compared with the tighter allowance");
+        CHECK(with_fixed_tolerance->within_case_tolerance);
+        CHECK_FALSE(with_fixed_tolerance->within_fixed_tolerance);
         const auto assert_stale = [&](const CasePgFlatEquilibriumIdentity& other) {
             const auto rejected = accepted->compare_observation(
                 other, core::ObservationId{1}, CasePgFlatObservationKind::Displacement, values,
@@ -1483,17 +1573,19 @@ void verify_flat_case_trial(bool unloaded) {
         const auto moment = fixture::take(accepted->compare_observation(
             accepted->identity(), core::ObservationId{2}, CasePgFlatObservationKind::Reaction,
             wrench, work, memory));
-        REQUIRE(moment[3]);
-        CHECK(moment[3]->error_upper.sign() == 0);
-        CHECK(moment[3]->within_case_tolerance);
-        CHECK(moment[3]->within_fixed_tolerance);
+        const auto& compared_moment = moment[3];
+        if (!compared_moment)
+            FAIL("The selected reaction moment must be compared");
+        CHECK(compared_moment->error_upper.sign() == 0);
+        CHECK(compared_moment->within_case_tolerance);
+        CHECK(compared_moment->within_fixed_tolerance);
         const auto wrong_shape = accepted->compare_observation(
             accepted->identity(), core::ObservationId{2}, CasePgFlatObservationKind::Reaction,
             values, work, memory);
         REQUIRE_FALSE(wrong_shape);
         CHECK(wrong_shape.error().code == core::FailureCode::InvalidInput);
         auto cancelled = work;
-        std::stop_source stop;
+        const std::stop_source stop;
         stop.request_stop();
         cancelled.cancellation = stop.get_token();
         const auto stopped_comparison = accepted->compare_observation(
@@ -1677,12 +1769,17 @@ void verify_flat_case_trial(bool unloaded) {
 
 TEST_CASE("Flat Case trial connects admissibility, dead load and original tangent work",
           "[R-05][ST-08][N4-05][FD-10][negative]") {
-    verify_flat_case_trial(false);
+    verify_flat_case_trial(FlatCaseTrialCheck::Loaded);
 }
 
 TEST_CASE("Unloaded flat Case qualifies the physical reference equilibrium",
           "[.flat-equilibrium-reference][R-05][ST-08][N4-05][FD-10][verification]") {
-    verify_flat_case_trial(true);
+    verify_flat_case_trial(FlatCaseTrialCheck::Unloaded);
+}
+
+TEST_CASE("Independent flat Case results cannot authorize one another's observations",
+          "[.flat-equilibrium-owner][R-05][FD-09][negative][verification]") {
+    verify_flat_case_trial(FlatCaseTrialCheck::ObservationOwners);
 }
 
 TEST_CASE("Typed flat Case observes exact physical world displacement in the accepted chart",
@@ -1774,7 +1871,7 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
            core::FailureCode::StaleGeneration);
     reject(displacement.recover(chart, {id, q.values().first(1)}, work, memory),
            core::FailureCode::InvalidInput);
-    std::stop_source stop;
+    const std::stop_source stop;
     REQUIRE(stop.request_stop());
     auto cancelled = work;
     cancelled.cancellation = stop.get_token();

@@ -26,9 +26,7 @@ core::Result<StaticObservationComparison> compare_static_observation(
                 structure::detail::ReferenceArithmetic math{limits, plan};
                 math.cancel();
                 if (!io::detail::same_identity(input.identity, expected.source) ||
-                    !io::detail::same_identity(accepted.identity().source, expected.source) ||
-                    accepted.identity().chart != expected.chart ||
-                    accepted.identity().context != expected.context)
+                    !accepted.identity().same_result(expected))
                     return failure(FailureCode::StaleGeneration);
 
                 const io::detail::ObservationFileRecord* reference = nullptr;

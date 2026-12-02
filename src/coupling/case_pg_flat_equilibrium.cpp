@@ -88,12 +88,18 @@ ls::Context linear_context(const CasePgFlatEquilibriumLinear& linear, std::uint6
 }
 } // namespace
 
+bool CasePgFlatEquilibriumIdentity::same_result(
+    const CasePgFlatEquilibriumIdentity& other) const noexcept {
+    return owner_ && owner_ == other.owner_ && io::detail::same_identity(source, other.source) &&
+           chart == other.chart && context == other.context;
+}
+
 CasePgFlatEquilibriumAccepted::CasePgFlatEquilibriumAccepted(
     CasePgFlatEquilibriumIdentity identity, CasePgFlatIterate&& iterate,
     core::PlannedBuffer<CasePgFlatEquilibriumObservation>&& observations,
     CasePgFlatConvergence&& observation_policy, CasePgFlatConvergenceReport&& convergence,
     pg::detail::PgFlatSparseTangent&& stiffness, pg::detail::PgFlatReducedSystem&& reduced) noexcept
-    : identity_(identity),
+    : identity_(std::move(identity)),
       iterate_(std::move(iterate)),
       observations_(std::move(observations)),
       observation_policy_(std::move(observation_policy)),
@@ -104,12 +110,15 @@ CasePgFlatEquilibriumAccepted::CasePgFlatEquilibriumAccepted(
 class CasePgFlatEquilibriumPublisher {
 public:
     static CasePgFlatEquilibriumAccepted
-    publish(CasePgFlatEquilibriumIdentity identity, CasePgFlatIterate&& iterate,
+    publish(const io::SchemaIdentity& source, const pg::PgSparseChartIdentity& chart,
+            const numerics::linear::Context& context, CasePgFlatIterate&& iterate,
             core::PlannedBuffer<CasePgFlatEquilibriumObservation>&& observations,
             CasePgFlatConvergence&& observation_policy, CasePgFlatConvergenceReport&& convergence,
-            pg::detail::PgFlatSparseTangent&& stiffness,
-            pg::detail::PgFlatReducedSystem&& reduced) noexcept {
-        return {identity,
+            pg::detail::PgFlatSparseTangent&& stiffness, pg::detail::PgFlatReducedSystem&& reduced,
+            core::ResourcePlan& plan) {
+        auto token = partition_take(plan.allocate<std::byte>(1, operation));
+        auto owner = std::make_shared<const core::PlannedBuffer<std::byte>>(std::move(token));
+        return {CasePgFlatEquilibriumIdentity{source, chart, context, std::move(owner)},
                 std::move(iterate),
                 std::move(observations),
                 std::move(observation_policy),
@@ -135,9 +144,7 @@ core::Result<CasePgFlatEquilibriumMassAction> CasePgFlatEquilibriumAccepted::mas
                 const auto source = owner.static_source();
                 const auto& chart = owner.chart();
                 if (!source || !io::detail::same_identity(*source, identity_.source) ||
-                    !io::detail::same_identity(expected.source, identity_.source) ||
-                    expected.chart != identity_.chart || expected.context != identity_.context ||
-                    direction.identity != identity_.chart ||
+                    !identity_.same_result(expected) || direction.identity != identity_.chart ||
                     partition_take(chart.identity()) != identity_.chart)
                     partition_fail(FailureCode::StaleGeneration);
                 const auto original =
@@ -486,8 +493,7 @@ core::Result<CasePgFlatDisplacementSample> CasePgFlatEigenSpectrum::recover_mode
                 const auto source = owner.static_source();
                 const auto& chart = owner.chart();
                 if (!source || !io::detail::same_identity(*source, identity_.source) ||
-                    !io::detail::same_identity(expected.source, identity_.source) ||
-                    expected.chart != identity_.chart || expected.context != identity_.context ||
+                    !identity_.same_result(expected) ||
                     partition_take(chart.identity()) != identity_.chart)
                     partition_fail(FailureCode::StaleGeneration);
                 const auto columns = eigenvalue_count();
@@ -722,9 +728,7 @@ core::Result<CasePgVolumeStress> CasePgFlatEquilibriumAccepted::recover_volume_s
                 const auto owner_source = owner.static_source();
                 const auto placement = iterate_.placement();
                 if (!owner_source || !io::detail::same_identity(*owner_source, identity_.source) ||
-                    !io::detail::same_identity(expected.source, identity_.source) ||
-                    expected.chart != identity_.chart || expected.context != identity_.context ||
-                    placement.identity != identity_.chart ||
+                    !identity_.same_result(expected) || placement.identity != identity_.chart ||
                     partition_take(chart.identity()) != identity_.chart)
                     partition_fail(FailureCode::StaleGeneration);
                 const auto layout = chart.original().layout();
@@ -775,8 +779,7 @@ CasePgFlatEquilibriumAccepted::compare_observation(
             try {
                 pg::detail::ReferenceArithmetic math{limits, plan};
                 math.cancel();
-                if (!io::detail::same_identity(identity_.source, expected.source) ||
-                    identity_.chart != expected.chart || identity_.context != expected.context)
+                if (!identity_.same_result(expected))
                     partition_fail(FailureCode::StaleGeneration);
                 const auto retained = observations();
                 auto observation = retained.end();
@@ -912,10 +915,10 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                             limits.trial.constraint_call, workspace, plan));
                         if (report->converged()) {
                             return CasePgFlatEquilibriumPublisher::publish(
-                                {policy.source(), policy.chart_identity(), context},
+                                policy.source(), policy.chart_identity(), context,
                                 std::move(current), std::move(physical.values),
                                 std::move(convergence), std::move(*report), std::move(pattern),
-                                std::move(reduced));
+                                std::move(reduced), plan);
                         }
                         if (i + 1 == policy.newton().maximum_iterations)
                             break;
