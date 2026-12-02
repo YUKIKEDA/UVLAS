@@ -40,9 +40,9 @@ constexpr std::array<std::uint32_t, 39> nodes_38{
     11676662, 12286989, 12872032, 13427999, 13951284, 14438493, 14886465, 15292297,
     15653356, 15967300, 16232093, 16446018, 16607688, 16716054, 16770413};
 
-constexpr std::array<std::span<const std::uint32_t>, 5> nodes{nodes_8, nodes_9, nodes_36, nodes_37,
-                                                              nodes_38};
-constexpr unsigned maximum_nodes = nodes_38.size();
+constexpr std::array<std::span<const std::uint32_t>, 5> rule_nodes{nodes_8, nodes_9, nodes_36,
+                                                                   nodes_37, nodes_38};
+constexpr auto maximum_nodes = nodes_38.size();
 
 R fraction(std::uint32_t numerator, std::string_view denominator, ReferenceArithmetic& math) {
     // uint32_t uses at most 10 decimal digits.
@@ -178,7 +178,7 @@ CasePgFlatQuadrature::prepare(const io::SiCase& source, const pg::PgReferenceLim
                 math.cancel();
                 const auto identity = validate_case(source);
                 std::uint64_t count = 0;
-                for (const auto line : nodes)
+                for (const auto line : rule_nodes)
                     count += line.size();
                 // All retained coordinates and weights, polynomial + integrals + powers,
                 // and a bounded set of scalar temporaries used by synthetic division.
@@ -188,8 +188,8 @@ CasePgFlatQuadrature::prepare(const io::SiCase& source, const pg::PgReferenceLim
                 std::array<Storage, RuleCount> rules;
                 for (std::size_t i = 0; i < rules.size(); ++i) {
                     rules[i] = partition_take(memory.allocate<CasePgFlatQuadratureView::Node>(
-                        partition_index(nodes[i].size()), operation));
-                    construct(nodes[i], rules[i].values(), math);
+                        partition_index(rule_nodes[i].size()), operation));
+                    construct(rule_nodes[i], rules[i].values(), math);
                 }
                 return CasePgFlatQuadrature{identity, std::move(rules), math.info()};
             } catch (const pg::detail::PartitionAbort& error) {

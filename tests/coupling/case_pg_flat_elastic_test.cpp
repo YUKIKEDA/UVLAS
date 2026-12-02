@@ -461,7 +461,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         const auto fallback =
             fixture::take(elastic.volume_energy_coefficients(bound, f, delta, narrow, memory));
         CHECK_FALSE(wide.projection_fractional_bits);
-        REQUIRE(fallback.projection_fractional_bits == 128);
+        REQUIRE(fallback.projection_fractional_bits == 256);
         CHECK(wide.quartic.lower.denominator_bits() > narrow.algebra.maximum_value_bits);
         CHECK(fallback.work.scalar_operations > 0);
         if (i == 0) {

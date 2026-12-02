@@ -1778,11 +1778,12 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                 match_direction(placement, direction, math);
                 const auto gradients =
                     partition_add(placement.terms.size(), direction.terms.size());
+                constexpr auto tensor_width = std::uint64_t{dim} * dim;
                 const auto held =
-                    partition_add(partition_mul(dim * dim, gradients),
+                    partition_add(partition_mul(tensor_width, gradients),
                                   partition_add(moments.plane().size(), moments.depth().size()));
-                math.admit(
-                    partition_add(held, 3 * polynomials * strain_slots + reference_live_rationals));
+                constexpr auto strain_width = std::uint64_t{polynomials} * strain_slots;
+                math.admit(partition_add(held, 3 * strain_width + reference_live_rationals));
                 const auto elastic = isotropic(law, math);
                 const auto two = math.constant("2");
                 const auto eight = math.constant("8");
@@ -1817,64 +1818,78 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                 // Prefer projecting the gradient coefficients. Forming dyadic products before
                 // combining strains avoids rounding many wide rational strain coefficients.
                 // Propagate the input projection error to every constitutive lane.
-                const auto bits = projection_bits(limits, 256);
-                const auto base_live =
-                    partition_add(held, 6 * polynomials * strain_slots + 6 * polynomials +
-                                            reference_live_rationals);
-                const auto bounded = [&](const ProjectedStrain& projected_green,
-                                         const ProjectedStrain& projected_mixed,
-                                         const ProjectedStrain& projected_gram) {
-                    const auto pair_range = [&](const ProjectedStrain& x,
-                                                const ProjectedStrain& y) {
-                        return pair_estimate(x, y, elastic, moments, two, math);
+                const auto base_live = partition_add(held, 6 * strain_width + 6 * polynomials +
+                                                               reference_live_rationals);
+                const auto project = [&](std::uint32_t bits) {
+                    const auto bounded = [&](const ProjectedStrain& projected_green,
+                                             const ProjectedStrain& projected_mixed,
+                                             const ProjectedStrain& projected_gram) {
+                        const auto pair_range = [&](const ProjectedStrain& x,
+                                                    const ProjectedStrain& y) {
+                            return pair_estimate(x, y, elastic, moments, two, math);
+                        };
+                        auto square = pair_range(projected_mixed, projected_mixed);
+                        const auto mixed_green = pair_range(projected_green, projected_gram);
+                        square.center = math.add(square.center, mixed_green.center);
+                        square.radius = math.add(square.radius, mixed_green.radius);
+                        auto quadratic = energy_enclosure(square, measure, two, bits, math);
+                        auto cubic = energy_enclosure(pair_range(projected_mixed, projected_gram),
+                                                      measure, two, bits, math);
+                        auto quartic = energy_enclosure(pair_range(projected_gram, projected_gram),
+                                                        measure, eight, bits, math);
+                        math.cancel();
+                        return PgFlatElasticEnergyCoefficients{std::move(quadratic),
+                                                               std::move(cubic), std::move(quartic),
+                                                               math.info(), bits};
                     };
-                    auto square = pair_range(projected_mixed, projected_mixed);
-                    const auto mixed_green = pair_range(projected_green, projected_gram);
-                    square.center = math.add(square.center, mixed_green.center);
-                    square.radius = math.add(square.radius, mixed_green.radius);
-                    auto quadratic = energy_enclosure(square, measure, two, bits, math);
-                    auto cubic = energy_enclosure(pair_range(projected_mixed, projected_gram),
-                                                  measure, two, bits, math);
-                    auto quartic = energy_enclosure(pair_range(projected_gram, projected_gram),
-                                                    measure, eight, bits, math);
-                    math.cancel();
-                    return PgFlatElasticEnergyCoefficients{std::move(quadratic), std::move(cubic),
-                                                           std::move(quartic), math.info(), bits};
-                };
-                math.leaf_limits = limits.algebra;
-                math.admit(base_live);
-                math.charge();
-                const auto spacing =
-                    rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
-                bool gradient_admitted = false;
-                try {
                     math.leaf_limits = limits.algebra;
-                    const auto projected_live =
-                        partition_add(partition_mul(dim * dim, partition_add(gradients, 4)), 2);
-                    math.admit(partition_add(base_live, projected_live));
-                    gradient_admitted = true;
-                    const auto f = project_energy_gradient(placement, bits, spacing, math);
-                    const auto h = project_energy_gradient(direction, bits, spacing, math);
-                    const auto projected_green = bounded_gradient_strain(f, f, true, two, math);
-                    const auto projected_mixed = bounded_gradient_strain(f, h, false, two, math);
-                    const auto projected_gram = bounded_gradient_strain(h, h, false, two, math);
+                    math.admit(base_live);
+                    math.charge();
+                    const auto spacing =
+                        rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
+                    bool gradient_admitted = false;
+                    try {
+                        math.leaf_limits = limits.algebra;
+                        const auto projected_live = partition_add(
+                            partition_mul(tensor_width, partition_add(gradients, 4)), 2);
+                        math.admit(partition_add(base_live, projected_live));
+                        gradient_admitted = true;
+                        const auto f = project_energy_gradient(placement, bits, spacing, math);
+                        const auto h = project_energy_gradient(direction, bits, spacing, math);
+                        const auto projected_green = bounded_gradient_strain(f, f, true, two, math);
+                        const auto projected_mixed =
+                            bounded_gradient_strain(f, h, false, two, math);
+                        const auto projected_gram = bounded_gradient_strain(h, h, false, two, math);
+                        return bounded(projected_green, projected_mixed, projected_gram);
+                    } catch (const PartitionAbort& projected) {
+                        const bool exceeds_optional_admission =
+                            !gradient_admitted &&
+                            projected.failure.code == core::FailureCode::ResourceExceeded;
+                        if (!green || !mixed || !gram ||
+                            (!exceeds_optional_admission &&
+                             !exact_width_exceeded(projected.failure)))
+                            throw;
+                        // Wider strain products and additional gradient storage are optional.
+                        // Retry with strain projection within the same work ledger.
+                    }
+                    math.leaf_limits = limits.algebra;
+                    math.admit(base_live);
+                    const auto projected_green = project_strain(*green, bits, spacing, math);
+                    const auto projected_mixed = project_strain(*mixed, bits, spacing, math);
+                    const auto projected_gram = project_strain(*gram, bits, spacing, math);
                     return bounded(projected_green, projected_mixed, projected_gram);
-                } catch (const PartitionAbort& projected) {
-                    const bool exceeds_optional_admission =
-                        !gradient_admitted &&
-                        projected.failure.code == core::FailureCode::ResourceExceeded;
-                    if (!green || !mixed || !gram ||
-                        (!exceeds_optional_admission && !exact_width_exceeded(projected.failure)))
+                };
+                const auto fine = projection_bits(limits, 256);
+                try {
+                    return project(fine);
+                } catch (const PartitionAbort& error) {
+                    const auto coarse = projection_bits(limits);
+                    if (coarse == fine || !exact_width_exceeded(error.failure))
                         throw;
-                    // Wider strain products and additional gradient storage are optional.
-                    // Retry with strain projection within the same work ledger.
+                    // The quartic contraction can require more than four grid widths
+                    // once its material factors are included. Retry on the same ledger.
+                    return project(coarse);
                 }
-                math.leaf_limits = limits.algebra;
-                math.admit(base_live);
-                const auto projected_green = project_strain(*green, bits, spacing, math);
-                const auto projected_mixed = project_strain(*mixed, bits, spacing, math);
-                const auto projected_gram = project_strain(*gram, bits, spacing, math);
-                return bounded(projected_green, projected_mixed, projected_gram);
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }

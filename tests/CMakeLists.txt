@@ -867,7 +867,11 @@ target_compile_definitions(uvlas_test_structure_pg_frozen_shell_material PRIVATE
 add_test(NAME structure.pg_frozen_shell_material.composed
     COMMAND uvlas_test_structure_pg_frozen_shell_material "[.composed-vmat]")
 set(pg_frozen_composed_material_timeout "${pg_frozen_material_timeout}")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+if(UVLAS_SANITIZERS)
+    set(pg_frozen_composed_material_timeout 1800)
+elseif(WIN32)
+    set(pg_frozen_composed_material_timeout "$<IF:$<CONFIG:Debug>,2400,180>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(pg_frozen_composed_material_timeout "$<IF:$<CONFIG:Debug>,900,180>")
 endif()
 set_tests_properties(structure.pg_frozen_shell_material.composed PROPERTIES
@@ -1097,9 +1101,11 @@ target_include_directories(uvlas_test_coupling_case_pg_shell_material PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
 set(pg_lateral_traction_timeout 600)
-if(WIN32)
+if(UVLAS_SANITIZERS)
+    set(pg_lateral_traction_timeout 1800)
+elseif(WIN32)
     set(pg_lateral_traction_timeout "$<IF:$<CONFIG:Debug>,1800,600>")
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(pg_lateral_traction_timeout "$<IF:$<CONFIG:Debug>,1200,600>")
 endif()
 uvlas_add_test(coupling.case_pg_lateral_traction
@@ -1117,11 +1123,15 @@ uvlas_add_test(coupling.case_pg_flat_elastic
 target_include_directories(uvlas_test_coupling_case_pg_flat_elastic PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
+set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,900,120>")
+if(UVLAS_SANITIZERS)
+    set(pg_flat_quadrature_timeout 1800)
+endif()
 uvlas_add_test(coupling.case_pg_flat_quadrature
     LABELS FD-10 V-LOAD integration negative verification
     SOURCES coupling/case_pg_flat_quadrature_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json
-    TIMEOUT "$<IF:$<CONFIG:Debug>,300,120>")
+    TIMEOUT ${pg_flat_quadrature_timeout})
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
