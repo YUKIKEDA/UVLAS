@@ -241,7 +241,7 @@ struct PgShellVolumeSample {
 enum class PgShellReferencePath : std::uint8_t { Direct, Composed };
 
 struct PgShellVolumeResolution {
-    std::uint32_t fractional_bits; ///< Outward dyadic rounding of each SI contribution.
+    std::uint32_t fractional_bits{}; ///< Outward dyadic rounding of each SI contribution.
     const ExactRational& energy_width_joules;
     const ExactRational& force_width_newtons;
     const ExactRational& tangent_width_newtons;
@@ -277,7 +277,7 @@ assemble_pg_shell_elastic_volume(const PgPreparedPatch&, const PgShellPatchState
                                  core::ResourcePlan&) noexcept;
 
 struct PgShellLayerDensity {
-    core::LayerId layer;
+    core::LayerId layer{0};
     const ExactRational& kilograms_per_cubic_metre;
 };
 

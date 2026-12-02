@@ -254,10 +254,10 @@ void share(const Patch& lhs, std::uint64_t lhs_id, const Patch& rhs, std::uint64
            bool reverse, std::span<const CaseWingPoint> points, std::span<std::size_t> point_owners,
            std::span<std::size_t> edge_owners, std::span<bool> internal, Math& m,
            CaseWingDiagnostic& diagnostic) {
-    const Boundary a{*lhs.chart,
-                     lhs.chart->boundary(static_cast<std::size_t>(partition_index(lhs_id)))};
-    const Boundary b{*rhs.chart,
-                     rhs.chart->boundary(static_cast<std::size_t>(partition_index(rhs_id)))};
+    const auto& left = lhs.checked_chart();
+    const auto& right = rhs.checked_chart();
+    const Boundary a{left, left.boundary(static_cast<std::size_t>(partition_index(lhs_id)))};
+    const Boundary b{right, right.boundary(static_cast<std::size_t>(partition_index(rhs_id)))};
     diagnostic.strip.reset();
     diagnostic.other_strip.reset();
     prove_shared_arc(a, b, reverse, m, diagnostic);

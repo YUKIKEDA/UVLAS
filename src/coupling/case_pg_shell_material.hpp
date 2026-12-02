@@ -115,6 +115,11 @@ private:
 };
 
 struct CasePgInterfacePoint {
+    CasePgInterfacePoint(core::Index face, core::LayerId lower, core::LayerId upper,
+                         const structure::ExactRational& chart_u,
+                         const structure::ExactRational& chart_v) noexcept
+        : triangle(face), lower_layer(lower), upper_layer(upper), u(chart_u), v(chart_v) {}
+
     core::Index triangle;
     core::LayerId lower_layer, upper_layer;
     const structure::ExactRational& u;

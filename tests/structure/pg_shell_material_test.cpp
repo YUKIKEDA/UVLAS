@@ -177,6 +177,7 @@ TEST_CASE("Materials reject invalid metrics, unresolved stiffness and resource e
     limits = f.limits;
     limits.algebra.external_memory = ExactEstimateAdmission{0};
     rejected(prepare(limits), core::FailureCode::ResourceExceeded);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 declares request_stop non-const.
     std::stop_source stopped;
     REQUIRE(stopped.request_stop());
     limits = f.limits;

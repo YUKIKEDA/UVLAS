@@ -11,7 +11,7 @@ namespace uvlas::coupling::detail {
 struct CaseWingHarmonicPreparation {
     static CaseHarmonicWake bind(const CaseWingGeometry& owner,
                                  std::array<io::SiEnclosure, 3> velocity) {
-        return CaseHarmonicWake{owner, std::move(velocity)};
+        return CaseHarmonicWake{owner, velocity};
     }
 };
 

@@ -8,6 +8,26 @@
 namespace uvlas::coupling::detail {
 
 struct CaseWingProjection {
+    CaseWingProjection(core::Precision format, const CaseFlowProjectionLimits& projection,
+                       const std::array<CaseFlowComponentBudget, 3>& positions,
+                       const std::array<CaseFlowComponentBudget, 3>& velocities,
+                       const std::array<CaseFlowComponentBudget, 3>& chord,
+                       const std::array<CaseFlowComponentBudget, 3>& span,
+                       const std::array<CaseFlowComponentBudget, 3>& normals,
+                       const std::array<CaseFlowComponentBudget, 24>& pose,
+                       const CaseFlowComponentBudget& radius,
+                       const CaseFlowComponentBudget& clock) noexcept
+        : representation(format),
+          exact(projection),
+          position(positions),
+          velocity(velocities),
+          chord_tangent(chord),
+          span_tangent(span),
+          normal(normals),
+          motion_pose(pose),
+          core_radius(radius),
+          time(clock) {}
+
     core::Precision representation;
     CaseFlowProjectionLimits exact;
     std::array<CaseFlowComponentBudget, 3> position, velocity;
@@ -17,6 +37,17 @@ struct CaseWingProjection {
 };
 
 struct CaseWingLimits {
+    CaseWingLimits(const structure::PgReferenceLimits& chart_limits,
+                   const CaseMotionLimits& motion_limits, const CaseFlowClockLimits& clock_limits,
+                   std::uint64_t event_work, const aero::detail::GeometryLimits& geometry_limits,
+                   const aero::detail::GlobalLimits& global_limits) noexcept
+        : chart(chart_limits),
+          motion(motion_limits),
+          clock(clock_limits),
+          clock_event_work(event_work),
+          geometry(geometry_limits),
+          global(global_limits) {}
+
     structure::PgReferenceLimits chart;
     CaseMotionLimits motion;
     CaseFlowClockLimits clock;
@@ -61,7 +92,7 @@ struct CaseWingSharing {
 
 struct CaseWingTrailingBand {
     std::uint64_t surface{}, source_boundary{}, span{};
-    std::array<std::uint64_t, 2> point_strips;
+    std::array<std::uint64_t, 2> point_strips{};
     aero::detail::TrailingEdgeRow transfer;
     std::array<wing_chart::Rational, 2> original_parameters; ///< Boundary line ordinal + fraction.
 };
