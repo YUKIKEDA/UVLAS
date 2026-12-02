@@ -712,7 +712,8 @@ TEST_CASE("Two-word generalized candidate preserves a sub-Binary64 stiffness ter
     CHECK(with_mass_error->residual >= 0.06249);
     CHECK(with_mass_error->normalization >= 0.03125);
     CHECK(with_mass_error->orthogonality >= 0.03125);
-    const std::stop_source cancelled;
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source cancelled;
     cancelled.request_stop();
     const auto stopped = compare(no_projection_error, no_projection_error, cancelled.get_token());
     REQUIRE_FALSE(stopped);
