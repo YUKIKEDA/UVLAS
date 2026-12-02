@@ -8,11 +8,16 @@ struct Patch {
     std::optional<wing_chart::Chart> chart;
     std::optional<CaseMotionSnapshot> motion;
     std::size_t points{}, cells{}, edges{}, bands{};
+    [[nodiscard]] const wing_chart::Chart& checked_chart() const {
+        if (!chart)
+            structure::detail::partition_fail(core::FailureCode::StaleGeneration);
+        return *chart;
+    }
     [[nodiscard]] std::size_t m() const {
-        return chart->chord.size() - 1;
+        return checked_chart().chord.size() - 1;
     }
     [[nodiscard]] std::size_t n() const {
-        return chart->span.size() - 1;
+        return checked_chart().span.size() - 1;
     }
     [[nodiscard]] std::size_t point(std::size_t i, std::size_t j) const {
         return points + i * (n() + 1) + j;

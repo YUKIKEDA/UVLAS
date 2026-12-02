@@ -227,18 +227,18 @@ using Bound = PgMaterialEnclosure;
 struct MaterialBounds {
     ReferenceArithmetic& math;
 
-    Bound add(const Bound& a, const Bound& b) const {
+    [[nodiscard]] Bound add(const Bound& a, const Bound& b) const {
         return {math.add(a.lower, b.lower), math.add(a.upper, b.upper)};
     }
-    Bound sub(const Bound& a, const Bound& b) const {
+    [[nodiscard]] Bound sub(const Bound& a, const Bound& b) const {
         return {math.sub(a.lower, b.upper), math.sub(a.upper, b.lower)};
     }
-    Bound scale(const Bound& a, const R& factor) const {
+    [[nodiscard]] Bound scale(const Bound& a, const R& factor) const {
         if (factor.sign() < 0)
             return {math.mul(a.upper, factor), math.mul(a.lower, factor)};
         return {math.mul(a.lower, factor), math.mul(a.upper, factor)};
     }
-    Bound multiply(const Bound& a, const Bound& b) const {
+    [[nodiscard]] Bound multiply(const Bound& a, const Bound& b) const {
         if ((a.lower.sign() == 0 && a.upper.sign() == 0) ||
             (b.lower.sign() == 0 && b.upper.sign() == 0))
             return {};
@@ -248,7 +248,7 @@ struct MaterialBounds {
             products, [&](const R& x, const R& y) { return math.compare(x, y) < 0; });
         return {math.copy(*low), math.copy(*high)};
     }
-    Bound square(const Bound& a) const {
+    [[nodiscard]] Bound square(const Bound& a) const {
         auto left = math.square(a.lower), right = math.square(a.upper);
         if (math.compare(left, right) > 0)
             std::swap(left, right);
@@ -256,10 +256,10 @@ struct MaterialBounds {
             left = {};
         return {std::move(left), std::move(right)};
     }
-    Bound divide_positive(const Bound& a, const Bound& b, const R& one) const {
+    [[nodiscard]] Bound divide_positive(const Bound& a, const Bound& b, const R& one) const {
         return multiply(a, {math.div(one, b.upper), math.div(one, b.lower)});
     }
-    Bound root(const R& g) const {
+    [[nodiscard]] Bound root(const R& g) const {
         if (g.sign() <= 0)
             partition_fail(invalid);
         const R zero;
@@ -281,7 +281,7 @@ struct MaterialBounds {
         return {math.add(high, detail::reference_binary64(math, std::nextafter(low, -inf))),
                 math.add(high, detail::reference_binary64(math, std::nextafter(low, inf)))};
     }
-    Bound radical(const PgReferenceScalar& value, const Bound& root) const {
+    [[nodiscard]] Bound radical(const PgReferenceScalar& value, const Bound& root) const {
         if (value.radical.sign() == 0)
             return {math.copy(value.rational), math.copy(value.rational)};
         auto term = scale(root, value.radical);
@@ -519,7 +519,7 @@ Tensor material_axes(const PgShellReferencedAxes& input, const R& one,
     return axes;
 }
 
-enum class RightTensor { AsStored, Transposed };
+enum class RightTensor : std::uint8_t { AsStored, Transposed };
 
 Tensor multiply(const Tensor& a, const Tensor& b, RightTensor right, const MaterialBounds& bounds) {
     Tensor result;
@@ -665,15 +665,16 @@ void require_full_rule(core::Index count, core::Index last) {
 }
 
 template <class T>
-const T& bound_descriptor(const T& descriptor) noexcept {
+const T* bound_descriptor(const T* descriptor) noexcept {
     return descriptor;
 }
 
 template <class T>
-const T& bound_descriptor(const std::optional<T>& descriptor) {
-    if (!descriptor)
+const T* bound_descriptor(const std::optional<T>* descriptor) {
+    const auto& value = *descriptor;
+    if (!value)
         partition_fail(invalid);
-    return *descriptor;
+    return &*value;
 }
 
 PgDiscreteVolumePoint quadrature_view(const PgDiscreteVolumePoint& p) noexcept {
@@ -693,7 +694,7 @@ void validate_samples(const PgPreparedPatch& patch, std::span<const Sample> samp
     const auto count = detail::partition_index(volumes.size());
     core::Index previous = -1;
     for (const auto& slot : samples) {
-        const auto& sample = bound_descriptor(slot);
+        const auto& sample = *bound_descriptor(&slot);
         const auto volume = advance_volume(sample.quadrature, count, previous, math);
         const auto layer = static_cast<std::size_t>(volumes[volume].layer);
         if (sample.layer != layers[layer].id)
@@ -980,7 +981,7 @@ enclose_pg_shell_material_point(const PgShellElasticLaw& law, const PgInitialGre
                                 const PgReferenceLimits& limits,
                                 core::ResourcePlan& plan) noexcept {
     return evaluate([&]() -> core::Result<PgShellMaterialPointResponse> {
-        ReferenceArithmetic math{limits, plan};
+        const ReferenceArithmetic math{limits, plan};
         math.cancel();
         auto point_limits = limits;
         // The reference and shapes remain live for later physical assembly.
@@ -1090,7 +1091,7 @@ assemble_elastic_volume(const PgPreparedPatch& patch, const PgShellPatchState& s
                                   ? detail::PgComposedBasis::prepare(patch.conditioning(), math)
                                   : std::nullopt;
         for (const auto& slot : samples) {
-            const auto& sample = bound_descriptor(slot);
+            const auto& sample = *bound_descriptor(&slot);
             math.visit(1);
             const auto keep_direction = direction ? detail::partition_mul(3, rank) : 0;
             auto point = partition_take(enclose_patch_point(
@@ -1180,7 +1181,7 @@ apply_consistent_mass(const PgPreparedPatch& patch, std::span<const Sample> samp
             partition_fail(invalid);
         for (std::size_t i = 0; i < layers.size(); ++i) {
             math.visit(1);
-            const auto& density = bound_descriptor(densities[i]);
+            const auto& density = *bound_descriptor(&densities[i]);
             if (density.layer != layers[i].id || density.kilograms_per_cubic_metre.sign() <= 0)
                 partition_fail(invalid);
         }
@@ -1206,7 +1207,7 @@ apply_consistent_mass(const PgPreparedPatch& patch, std::span<const Sample> samp
             const auto root = bounds.root(ref.g);
             const auto& volume = volumes[static_cast<std::size_t>(sample.point.volume)];
             const auto layer = static_cast<std::size_t>(volume.layer);
-            const auto& density = bound_descriptor(densities[layer]).kilograms_per_cubic_metre;
+            const auto& density = bound_descriptor(&densities[layer])->kilograms_per_cubic_metre;
             const auto weighted_density =
                 bounds.scale(volume_weight(ref, sample.weight, root, bounds), density);
             sum.add(mass, weighted_density);

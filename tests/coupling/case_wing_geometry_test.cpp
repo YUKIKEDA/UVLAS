@@ -50,7 +50,7 @@ structure::ExactLimits exact() {
             structure::ExactTimingMode::Disabled};
 }
 
-c::CaseWingLimits limits(std::stop_token stop = {}) {
+c::CaseWingLimits limits(const std::stop_token& stop = {}) {
     const p::CurveLimits curve{{256, 100000, capacity, 30000}, metadata};
     return {{exact(), capacity, capacity, stop},
             {{exact(), 100000, c::case_motion_frame_interval_scratch_bytes},
@@ -84,6 +84,13 @@ T take(core::Result<T> result) {
         FAIL("Wing geometry failed with " << static_cast<int>(result.error().code));
     }
     return std::move(*result);
+}
+
+template <class T>
+[[nodiscard]] const T& require_value(const std::optional<T>& value) {
+    if (!value)
+        FAIL("Expected a populated wing geometry result");
+    return *value;
 }
 
 template <class T>
@@ -189,7 +196,7 @@ std::array<double, 3> independent_position(std::uint64_t id, int angle, double x
             (main ? 0.0 : 0.6) + bank * abs_y};
 }
 
-JsonToken rational(std::string numerator, std::string denominator = "1") {
+JsonToken rational(const std::string& numerator, const std::string& denominator = "1") {
     auto token = tokens::parse(R"({"numerator":"0","denominator":"1"})");
     token.set("numerator", tokens::string(numerator));
     token.set("denominator", tokens::string(denominator));
@@ -373,7 +380,7 @@ TEST_CASE("Typed V-MULTI Cases own all frozen vertices, collocations, seams and 
 TEST_CASE("Explicit pairing repairs unequal span ranges and still qualifies the exact domain",
           "[GEO-01][AE-02][UW-D01][verification][negative]") {
     auto input = tokens::root("aerodynamic_steady");
-    const auto qp = [](std::string x, std::string y) {
+    const auto qp = [](const std::string& x, const std::string& y) {
         return coordinate(rational(x, "4"), rational(y, "4"));
     };
     auto& geometry = graph(input);
@@ -437,7 +444,7 @@ TEST_CASE("Exact sharing rejects false numerical matches and foreign provenance"
     auto input = tokens::parse(original);
     Run run;
     SECTION("wrong sharing orientation") {
-        for (unsigned index : {0U, 1U})
+        for (const unsigned index : {0U, 1U})
             surface(input, index)
                 .field("sharing")
                 .elements.at(0)
@@ -449,7 +456,7 @@ TEST_CASE("Exact sharing rejects false numerical matches and foreign provenance"
         reject(run.prepare(read(input.wire())), GeometryInvalid);
     }
     SECTION("same endpoints and seam vertices do not prove a curved seam") {
-        for (unsigned index : {0U, 1U})
+        for (const unsigned index : {0U, 1U})
             surface(input, index).set("chord", tokens::parse("[0,1]"));
         // z(s) = s(s - 3/32)(s - 3/8) on the positive-x wing root.
         // The LE, quarter-chord vertex and TE all have z == 0.
@@ -643,6 +650,7 @@ TEST_CASE("Four Case wing clock stages share a checked reference topology and tr
     reject(staged_closure, Unsupported);
     CHECK(diagnostic.phase == c::CaseWingPhase::TrailingEdge);
     REQUIRE(harmonic.validate_for(harmonic_source, initial_context, {}));
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
     std::stop_source stop;
     REQUIRE(stop.request_stop());
     reject(prepare_at(anchor, source, end, limits(stop.get_token())), Cancelled);
@@ -763,7 +771,7 @@ TEST_CASE("A shared seam requires velocity agreement as well as position agreeme
     const auto prototype = surface(input).field("attachment");
     const auto frozen_input = tokens::parse(frozen(0, 2, 8));
     input.set("model", frozen_input.field("model"));
-    for (unsigned k : {0U, 1U}) {
+    for (const unsigned k : {0U, 1U}) {
         surface(input, k).set("attachment", prototype);
         surface(input, k)
             .field("attachment")
@@ -805,6 +813,7 @@ TEST_CASE("Cancelled and over-budget preparation leaves a prior owner active",
     const auto source = read(frozen(0, 2, 8));
     Run run;
     const auto prepared = take(run.prepare(source));
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
     std::stop_source cancelled;
     cancelled.request_stop();
     reject(run.prepare(source, {}, limits(cancelled.get_token())), Cancelled);
@@ -863,12 +872,12 @@ using ComplexVector = std::array<Complex, 3>;
 namespace ls = numerics::linear;
 
 ls::Context harmonic_context(const a::GeometryContext& geometry) {
-    REQUIRE(geometry.diagnostics.trial);
+    const auto trial = require_value(geometry.diagnostics.trial);
     return {{geometry.fingerprint, geometry.model, geometry.current, core::ChartGeneration{1},
              core::SparsityGeneration{2}, core::NumericalGeneration{3}, core::ScaleGeneration{4},
              geometry.precision, core::Precision::Binary64, core::WakePolicyGeneration{5},
              core::TimeIntervalGeneration{6}, core::BackendGeneration{7}},
-            *geometry.diagnostics.trial,
+            trial,
             core::ScopeId{8},
             core::ScopeId{9},
             geometry.time};
@@ -923,7 +932,7 @@ void compare_load(const ComplexVector& actual, const ComplexVector& expected) {
     CHECK(std::sqrt(difference / scale) < 1e-9L);
 }
 
-enum class HarmonicCore { Baseline, Small };
+enum class HarmonicCore : std::uint8_t { Baseline, Small };
 
 Json harmonic_reference(const char* name, HarmonicCore core = HarmonicCore::Baseline) {
     std::ifstream input{name, std::ios::binary};
@@ -1036,8 +1045,7 @@ void verify_original_loads(const c::CaseWingGeometry& wing, const c::HarmonicLoa
                                      Complex{-.12L, .03L}};
     std::array<Complex, 2> work{};
     for (const auto& maybe : loads_.original.values().first(loads_.original_count)) {
-        REQUIRE(maybe);
-        const auto& term = *maybe;
+        const auto& term = require_value(maybe);
         const auto row = static_cast<std::size_t>(term.face.value() - 1);
         const auto& cell = wing.cells()[row];
         const auto w = static_cast<std::size_t>((cell.surface - 1) / 2);
@@ -1135,7 +1143,7 @@ void verify_original_loads(const c::CaseWingGeometry& wing, const c::HarmonicLoa
 
 void verify_rotated_shared_edge(const c::CaseWingGeometry& prepared,
                                 const c::DiscreteHarmonicCirculation& solved) {
-    const auto& result = *solved.drive_loads.values().front();
+    const auto& result = require_value(solved.drive_loads.values().front());
     const auto& global = take(prepared.global()).get();
     using Key = std::pair<a::EdgeId, a::PointId>;
     struct Pair {
@@ -1145,8 +1153,7 @@ void verify_rotated_shared_edge(const c::CaseWingGeometry& prepared,
     };
     std::map<Key, Pair> matching;
     for (const auto& maybe : result.original.values().first(result.original_count)) {
-        REQUIRE(maybe);
-        const auto& term = *maybe;
+        const auto& term = require_value(maybe);
         if (!term.canonical_edge || term.original_surface > 2)
             continue;
         const auto point =
@@ -1228,14 +1235,14 @@ void run_harmonic(const Json& reference, std::array<int, 3> selected, bool contr
         const auto own = [&](std::string_view numerator, std::string_view denominator) {
             return take(Rational::from_integer_pair(numerator, denominator, exact(), run.memory));
         };
-        const auto wake = prepared.straight_wake();
-        REQUIRE(wake);
+        const auto closure = prepared.straight_wake();
+        const auto& wake = require_value(closure);
         const auto tenth = own("1", "10");
         const auto rounded = take(Rational::from_binary64(0.1, exact(), run.memory));
-        CHECK(wake->displacement_metres[0] == tenth);
-        CHECK_FALSE(wake->displacement_metres[0] == rounded);
-        CHECK(wake->displacement_metres[1].sign() == 0);
-        CHECK(wake->velocity_metres_per_second[0] == own("1", "1"));
+        CHECK(wake.displacement_metres[0] == tenth);
+        CHECK_FALSE(wake.displacement_metres[0] == rounded);
+        CHECK(wake.displacement_metres[1].sign() == 0);
+        CHECK(wake.velocity_metres_per_second[0] == own("1", "1"));
         const auto owned_geometry = take(prepared.global()).get().geometry();
         REQUIRE(owned_geometry);
         const auto& owned = owned_geometry->get();
@@ -1315,9 +1322,9 @@ void run_harmonic(const Json& reference, std::array<int, 3> selected, bool contr
     for (const auto& band : prepared.wake_bands()) {
         const auto patch = contact.uvlm_quad(band.facet, capacity);
         REQUIRE(patch);
-        REQUIRE(patch->attachment);
-        CHECK(patch->attachment->edge == band.trailing_edge);
-        CHECK(patch->attachment->bound_face == band.bound_face);
+        const auto& attachment = require_value(patch->attachment);
+        CHECK(attachment.edge == band.trailing_edge);
+        CHECK(attachment.bound_face == band.bound_face);
         CHECK(patch->corners ==
               std::array{band.front[0], band.front[1], band.terminal[1], band.terminal[0]});
     }
@@ -1397,12 +1404,11 @@ void run_harmonic(const Json& reference, std::array<int, 3> selected, bool contr
         for (std::size_t drive_index = 0; drive_index < drive.size(); ++drive_index) {
             long double residual = 0;
             for (std::size_t i = 0; i < count; ++i) {
-                const auto& row = solved.residual.values()[drive_index * count + i];
-                REQUIRE(row);
-                CHECK(row->face == prepared.cells()[i].face);
+                const auto& row = require_value(solved.residual.values()[drive_index * count + i]);
+                CHECK(row.face == prepared.cells()[i].face);
                 residual +=
-                    std::norm(Complex{std::abs(center(row->real)) + radius(row->real),
-                                      std::abs(center(row->imaginary)) + radius(row->imaginary)});
+                    std::norm(Complex{std::abs(center(row.real)) + radius(row.real),
+                                      std::abs(center(row.imaginary)) + radius(row.imaginary)});
             }
             CHECK(std::sqrt(residual / rhs_squared[drive_index]) < 1e-11L);
         }
@@ -1449,12 +1455,11 @@ void run_harmonic(const Json& reference, std::array<int, 3> selected, bool contr
                 Complex{circulation.hi.values()[row]} + Complex{circulation.lo.values()[row]};
             diff += std::norm(actual - expected);
             scale += std::norm(expected);
-            const auto& value = solved.residual.values()[row];
-            REQUIRE(value);
-            CHECK(value->face == prepared.cells()[i].face);
+            const auto& value = require_value(solved.residual.values()[row]);
+            CHECK(value.face == prepared.cells()[i].face);
             residual +=
-                std::norm(Complex{std::abs(center(value->real)) + radius(value->real),
-                                  std::abs(center(value->imaginary)) + radius(value->imaginary)});
+                std::norm(Complex{std::abs(center(value.real)) + radius(value.real),
+                                  std::abs(center(value.imaginary)) + radius(value.imaginary)});
         }
         const auto circulation_relative = std::sqrt(diff / scale);
         const auto original_relative = std::sqrt(residual / rhs_squared[drive_index]);
@@ -1463,13 +1468,11 @@ void run_harmonic(const Json& reference, std::array<int, 3> selected, bool contr
         Json drive_record{{"circulation_relative", circulation_relative},
                           {"all_rows_residual_relative", original_relative},
                           {"wing_loads", Json::array()}};
-        const auto& load = solved.drive_loads.values()[drive_index];
-        REQUIRE(load);
-        REQUIRE(load->groups.size() == 2);
+        const auto& load = require_value(solved.drive_loads.values()[drive_index]);
+        REQUIRE(load.groups.size() == 2);
         for (std::size_t wing = 0; wing < 2; ++wing) {
-            const auto& got = load->groups.values()[wing];
-            REQUIRE(got);
-            CHECK(got->id == wing);
+            const auto& got = require_value(load.groups.values()[wing]);
+            CHECK(got.id == wing);
             ComplexVector force{}, moment{};
             for (std::size_t i = 0; i < 3; ++i) {
                 force[i] = complex_value(ref.at("dual").at(wing).at(i).at(drive_index));
@@ -1492,19 +1495,18 @@ void run_harmonic(const Json& reference, std::array<int, 3> selected, bool contr
             };
             drive_record["wing_loads"].push_back(
                 {{"force_relative",
-                  compare(got->totals.force_real, got->totals.force_imaginary, force)},
+                  compare(got.totals.force_real, got.totals.force_imaginary, force)},
                  {"moment_relative",
-                  compare(got->totals.moment_real, got->totals.moment_imaginary, moment)},
-                 {"ideal_fz_relative",
-                  compare_ideal_harmonic_load(got->totals.force_real[2],
-                                              got->totals.force_imaginary[2],
-                                              ideal.at(wing).at(0).at(drive_index))},
+                  compare(got.totals.moment_real, got.totals.moment_imaginary, moment)},
+                 {"ideal_fz_relative", compare_ideal_harmonic_load(
+                                           got.totals.force_real[2], got.totals.force_imaginary[2],
+                                           ideal.at(wing).at(0).at(drive_index))},
                  {"ideal_my_relative",
-                  compare_ideal_harmonic_load(got->totals.moment_real[1],
-                                              got->totals.moment_imaginary[1],
+                  compare_ideal_harmonic_load(got.totals.moment_real[1],
+                                              got.totals.moment_imaginary[1],
                                               ideal.at(wing).at(1).at(drive_index))}});
         }
-        verify_original_loads(prepared, *load, ref, reference, drive_index, m, n);
+        verify_original_loads(prepared, load, ref, reference, drive_index, m, n);
         metrics["drives"].push_back(std::move(drive_record));
     }
     std::cout << "V-MULTI " << metrics.dump() << '\n';
