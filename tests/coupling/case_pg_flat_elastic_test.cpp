@@ -750,6 +750,18 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                 }));
             }
             CHECK(native_basis.retained_rational_slots() == owned_slots);
+            core::ResourcePlan no_basis_space{0};
+            const auto refused_basis = pg::detail::PgFlatOriginalBasisVolume::prepare(
+                patch, f, scalar_columns, work, no_basis_space);
+            REQUIRE_FALSE(refused_basis);
+            CHECK(refused_basis.error().code == core::FailureCode::ResourceExceeded);
+            auto cancelled_basis_work = work;
+            cancelled_basis_work.cancellation = partition_test::requested_stop_token();
+            const auto cancelled_basis = pg::detail::PgFlatOriginalBasisVolume::prepare(
+                patch, f, scalar_columns, cancelled_basis_work, no_basis_space);
+            REQUIRE_FALSE(cancelled_basis);
+            CHECK(cancelled_basis.error().code == core::FailureCode::Cancelled);
+            CHECK(no_basis_space.allocated_bytes() == 0);
             const auto sparse =
                 fixture::take(triangle.assemble_native(native_basis, 45, work, memory));
             CHECK(sparse.native_order == static_cast<core::Index>(3 * q0.size()));

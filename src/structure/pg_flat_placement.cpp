@@ -1,10 +1,13 @@
 #include "pg_flat_placement.hpp"
 
+#include "pg_composed_basis.hpp"
 #include "pg_flat_elastic_action.hpp"
 #include "pg_reference_domain.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
+#include <limits>
 #include <utility>
 
 namespace uvlas::structure::detail {
@@ -589,6 +592,120 @@ FlatBasisRow retain_basis_row(std::span<Cartesian> dense, ReferenceArithmetic& m
     return output;
 }
 
+using IntegerGradient = std::array<RankCell, dimension>;
+
+struct BasisGradientGrid {
+    RankCell raw_denominator;
+    RankCell odd_denominator;
+    std::uint64_t fractional_bits;
+};
+
+std::optional<BasisGradientGrid> basis_gradient_grid(const PgConditioningCertificate& conditioning,
+                                                     std::span<const core::Index> columns,
+                                                     std::span<const FlatBasisRow> raw,
+                                                     ReferenceArithmetic& math) {
+    if (sizeof(IntegerGradient) * gradient_slots > math.plan.remaining_bytes())
+        return std::nullopt;
+    const auto cap = std::min<std::uint64_t>(std::numeric_limits<RankCell>::digits,
+                                             math.limits.algebra.maximum_work_bits);
+    RankCell common{1};
+    std::int64_t scale_growth = 0;
+    for (const auto& row : raw)
+        for (const auto& term : row.values()) {
+            math.visit(1);
+            for (const auto& value : term.physical) {
+                if (value.sign() == 0)
+                    continue;
+                if (value.denominator_bits() > cap || value.numerator_bits() > cap)
+                    return std::nullopt;
+                // For D with M bits, D/d has at most M - bits(d) + 1 bits.
+                scale_growth = std::max(
+                    scale_growth, static_cast<std::int64_t>(value.numerator_bits()) -
+                                      static_cast<std::int64_t>(value.denominator_bits()) + 1);
+                math.charge();
+                const auto& d = ExactFactory::value(value).backend().denom();
+                const auto denominator = rank_copy_integer<RankCell>(d);
+                if (common % denominator != 0) {
+                    const RankCell factor = denominator / rank_gcd(math, common, denominator);
+                    if (rank_bits(common) + rank_bits(factor) > cap)
+                        return std::nullopt;
+                    common = rank_product(math, common, factor);
+                }
+            }
+        }
+    const auto common_bits = rank_bits(common);
+    const auto scaled_bits = common_bits + static_cast<std::uint64_t>(scale_growth);
+    std::uint64_t transform_bits = 0;
+    for (const auto index : columns)
+        for (const auto& units : PgComposedBasis::transform_column(conditioning, {index}).units) {
+            math.visit(1);
+            transform_bits = std::max(transform_bits, rank_bits(units));
+        }
+    const auto scale =
+        PgComposedBasis::transform_column(conditioning, {columns.back()}).fractional_bits;
+    // For each lane and monomial there is at most one contribution per raw row.
+    // Sum the magnitude bounds so that cancellation is never needed to stay in range.
+    if (common_bits + scale > cap ||
+        scaled_bits + transform_bits + static_cast<std::uint64_t>(std::bit_width(raw.size() - 1)) >
+            cap)
+        return std::nullopt;
+    const auto trailing = boost::multiprecision::lsb(common);
+    return BasisGradientGrid{common, RankCell{common >> trailing}, std::uint64_t{trailing} + scale};
+}
+
+R materialize_conditioned(const RankCell& units, const BasisGradientGrid& grid,
+                          ReferenceArithmetic& math) {
+    if (units == 0)
+        return {};
+    math.charge(2);
+    const auto magnitude = rank_abs(units);
+    const auto trailing =
+        std::min<std::uint64_t>(grid.fractional_bits, boost::multiprecision::lsb(magnitude));
+    RankCell numerator = magnitude >> trailing;
+    const auto factor = rank_gcd(math, numerator, grid.odd_denominator);
+    numerator /= factor;
+    if (units < 0)
+        numerator = -numerator;
+    RankCell denominator = grid.odd_denominator / factor;
+    denominator <<= grid.fractional_bits - trailing;
+    return rank_exact(RankFraction<RankCell>{std::move(numerator), std::move(denominator)},
+                      math.leaf_limits, math.plan);
+}
+
+void accumulate_conditioned_grid(PgComposedBasis::TransformColumn transform,
+                                 const BasisGradientGrid& grid, std::span<const FlatBasisRow> raw,
+                                 std::span<IntegerGradient> units, std::span<Cartesian> output,
+                                 ReferenceArithmetic& math) {
+    for (std::size_t i = 0; i < transform.units.size(); ++i) {
+        math.visit(1);
+        const auto& factor = transform.units[i];
+        if (factor == 0)
+            continue;
+        for (const auto& term : raw[i].values()) {
+            math.visit(1);
+            auto& sum = units[gradient_key(term.u, term.v, term.depth)];
+            for (unsigned j = 0; j < dimension; ++j) {
+                const auto& value = term.physical[j];
+                if (value.sign() == 0)
+                    continue;
+                math.charge(2);
+                const auto& exact = ExactFactory::value(value).backend();
+                const RankCell quotient =
+                    grid.raw_denominator / rank_copy_integer<RankCell>(exact.denom());
+                const auto scaled =
+                    rank_product(math, quotient, rank_copy_integer<RankCell>(exact.num()));
+                sum[j] += rank_product(math, scaled, factor);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < units.size(); ++i) {
+        math.visit(1);
+        for (unsigned j = 0; j < dimension; ++j)
+            output[i][j] =
+                materialize_conditioned(std::exchange(units[i][j], RankCell{}), grid, math);
+    }
+}
+
 void accumulate_conditioned(const PgConditioningCertificate& conditioning, core::Index column,
                             std::span<const FlatBasisRow> raw, std::span<Cartesian> output,
                             ReferenceArithmetic& math) {
@@ -962,6 +1079,9 @@ core::Result<PgFlatOriginalBasisVolume> PgFlatOriginalBasisVolume::prepare(
                     saved = retain_basis_row(work.values(), math);
                     raw_terms = partition_add(raw_terms, saved.size());
                 }
+                admit_rows(raw_terms);
+                const auto grid = basis_gradient_grid(conditioning, columns, raw.values(), math);
+                auto units = allocate<IntegerGradient>(math, grid ? gradient_slots : 0);
                 auto ids = allocate<core::Index>(math, columns.size());
                 auto output = allocate<FlatBasisRow>(math, columns.size());
                 std::uint64_t output_terms = 0;
@@ -969,9 +1089,15 @@ core::Result<PgFlatOriginalBasisVolume> PgFlatOriginalBasisVolume::prepare(
                     math.visit(1);
                     admit_rows(partition_add(raw_terms, output_terms));
                     const auto column = columns[i];
-                    accumulate_conditioned(conditioning, column,
-                                           raw.values().first(static_cast<std::size_t>(column) + 1),
-                                           work.values(), math);
+                    if (grid)
+                        accumulate_conditioned_grid(
+                            PgComposedBasis::transform_column(conditioning, {column}), *grid,
+                            raw.values(), units.values(), work.values(), math);
+                    else
+                        accumulate_conditioned(
+                            conditioning, column,
+                            raw.values().first(static_cast<std::size_t>(column) + 1), work.values(),
+                            math);
                     ids.values()[i] = column;
                     auto& saved = output.values()[i];
                     saved = retain_basis_row(work.values(), math);

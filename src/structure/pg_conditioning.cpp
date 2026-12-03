@@ -360,6 +360,16 @@ PgConditioningCertificate::transform_coefficient(PgRankBasisColumn row, PgRankBa
     });
 }
 
+detail::PgComposedBasis::TransformColumn
+detail::PgComposedBasis::transform_column(const PgConditioningCertificate& certificate,
+                                          PgRankBasisColumn column) {
+    const auto& accepted = state(certificate.state_);
+    if (column.value < 0 || !std::cmp_less(column.value, accepted.info.rank))
+        fail(core::FailureCode::InvalidInput);
+    const auto j = static_cast<std::size_t>(column.value);
+    return {accepted.transform.values().subspan(packed(0, j), j + 1), accepted.transform_scale};
+}
+
 core::Result<PgReferenceBasisValue>
 PgConditioningCertificate::evaluate(const PgReferencePoint& query, PgRankBasisColumn column,
                                     const PgReferenceLimits& limits,
