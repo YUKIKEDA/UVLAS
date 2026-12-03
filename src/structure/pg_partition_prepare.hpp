@@ -96,10 +96,16 @@ inline PgIntegrationPartition partition_prepare(const PgPartitionRequest& reques
         const core::StageScope phase{trace_timing, core::MeasurementStage::Preparation};
         PgPartitionTopology topology{geometry};
         {
-            auto ranges = partition_allocate<PgPartitionSourceRange>(plan, p.segments);
-            topology.make_edges(ranges.values());
+            auto heights =
+                partition_allocate<PgPartitionHeightTrace>(plan, budget.height_trace_capacity);
+            std::size_t height_count = 0;
+            {
+                auto ranges = partition_allocate<PgPartitionSourceRange>(plan, p.segments);
+                height_count = topology.make_edges(ranges.values(), heights);
+            }
+            scratch.occurrences = {};
+            topology.verify_heights(heights.values().first(height_count));
         }
-        scratch.occurrences = {};
         scratch.merge = {};
         // Edge sorting is finished. Components and contacts use the same buffer.
         scratch.queue = std::move(scratch.order);

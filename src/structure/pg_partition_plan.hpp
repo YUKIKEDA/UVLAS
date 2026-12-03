@@ -7,7 +7,7 @@ struct PgPartitionBudget {
     std::uint64_t original_scalars = 0, input_bits = 1, borrowed = 0;
     std::uint64_t triangles = 0, named_segments = 0, layers = 0, cells = 0;
     std::uint64_t contact_capacity = 0, provenance_capacity = 0, trace_capacity = 0,
-                  scratch_capacity = 0;
+                  height_trace_capacity = 0, scratch_capacity = 0;
     std::uint64_t graph_payload = 0;
 };
 inline void partition_cap(std::uint64_t count, std::uint64_t limit) {
@@ -135,6 +135,11 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
     p.contact_capacity = mul(p.cells, add(pairs, mul(m, m)));
     p.provenance_capacity = mul(u, add(o.segments, p.named_segments));
     p.trace_capacity = mul(u, p.named_segments);
+    const auto thickness_lines = mul(3, p.triangles);
+    // Each admitted line has at most M-1 distinct vertices and M-2 atoms.
+    p.height_trace_capacity = p.triangles == 1 ? 0 : std::min(u, mul(thickness_lines, m - 2));
+    const auto pairs_of_triangles = mul(p.triangles, p.triangles - 1) / 2;
+    const auto height_groups = std::min(p.height_trace_capacity, mul(3, pairs_of_triangles));
     p.scratch_capacity = std::max({u, pairs, m, c});
     const auto b0 = std::max(p.input_bits, add(partition_log(axis), 2));
     const auto h = mul(2, b0), d = add(mul(2, h), 1), k = add(mul(2, d), 1);
@@ -168,7 +173,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
           add(mul(4, mul(m, pairs)), mul(32, m)), mul(7, mul(c, m)), mul(6, c),
           mul(c, add(add(mul(10, o.segments), mul(24, p.triangles)), mul(4, p.cells))), mul(4, u),
           mul(4, o.input_points), mul(4, c), mul(3, p.cells), mul(3, p.layers), std::uint64_t{8},
-          mul(146, u), mul(22, mul(u, p.named_segments)), mul(2, source_search_visits),
+          mul(146, height_groups), mul(22, mul(u, p.named_segments)), mul(2, source_search_visits),
           mul(8, mul(p.cells, add(pairs, u))), sort_ops})
         numeric = add(numeric, term);
     o.numeric_operations = numeric;
@@ -199,6 +204,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
                             atomization,
                             u,
                             source_search_visits,
+                            add(mul(9, p.height_trace_capacity), sort(p.height_trace_capacity)),
                             mul(2, mul(u, u)),
                             mul(p.cells, add(u, pairs)),
                             mul(u, add(add(o.segments, p.named_segments), p.triangles)),
@@ -249,6 +255,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
     charge(mul(mul(2, u), p.layers), sizeof(PgPartitionHorizontalFace));
     charge(mul(u, p.layers), sizeof(PgPartitionLateralFace));
     charge(p.trace_capacity, sizeof(PgPartitionEdgeTrace));
+    charge(p.height_trace_capacity, sizeof(PgPartitionHeightTrace));
     charge(p.contact_capacity, sizeof(PgPartitionContact));
     charge(mul(2, c), sizeof(PgPartitionClipPiece));
     charge(mul(2, v), sizeof(PgPartitionClipEdge));

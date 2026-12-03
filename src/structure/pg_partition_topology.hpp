@@ -17,15 +17,52 @@ struct PgPartitionTopology {
             return g.original(partition_index(d.thickness_offset) + ids[i]);
         };
         const auto denominator = op.orientation(at(0), at(1), at(2));
-        ExactRational result;
-        for (std::size_t i = 0; i < 3; ++i) {
+        const auto contribution = [&](std::size_t i) {
             const auto area = op.orientation(at((i + 1) % 3), at((i + 2) % 3), p);
             const auto weight = op.div(area, denominator);
-            const auto term =
-                op.mul(weight, d.thickness_values.values()[static_cast<std::size_t>(ids[i])]);
-            result = op.add(result, term);
-        }
+            return op.mul(weight, d.thickness_values.values()[static_cast<std::size_t>(ids[i])]);
+        };
+        auto result = contribution(0);
+        for (std::size_t i = 1; i < 3; ++i)
+            result = op.add(result, contribution(i));
         return result;
+    }
+    bool thickness_uses_line(core::Index triangle, core::Index line) {
+        const auto first = d.domain_count + 3 * static_cast<std::size_t>(triangle);
+        for (const auto supporting_line : d.source_lines.values().subspan(first, 3)) {
+            op.visit();
+            if (supporting_line == line)
+                return true;
+        }
+        return false;
+    }
+    void verify_heights(std::span<const PgPartitionHeightTrace> traces) {
+        auto order = s.order.values().first(traces.size());
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            op.visit();
+            order[i] = static_cast<core::Index>(i);
+        }
+        const auto key = [&](core::Index i) {
+            const auto& x = traces[static_cast<std::size_t>(i)];
+            return std::tuple{x.first_triangle, x.second_triangle, x.line};
+        };
+        partition_sort(op, order, s.merge.values(),
+                       [&](core::Index a, core::Index b) { return key(a) < key(b); });
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            op.visit();
+            if (i > 0 && key(order[i - 1]) == key(order[i]))
+                continue;
+            const auto& trace = traces[static_cast<std::size_t>(order[i])];
+            const auto& edge = d.edges.values()[static_cast<std::size_t>(trace.edge)];
+            // The difference of the two affine traces on this line vanishes
+            // everywhere once it vanishes at two distinct points.
+            for (const auto vertex : edge.vertices) {
+                const auto a = height(trace.first_triangle, g.vertex(vertex));
+                const auto b = height(trace.second_triangle, g.vertex(vertex));
+                if (!(a == b))
+                    partition_fail(core::FailureCode::GeometryInvalid);
+            }
+        }
     }
     void locate_sources(std::span<PgPartitionSourceRange> ranges) {
         const auto vertices = d.vertices.values().first(static_cast<std::size_t>(d.vertex_count));
@@ -47,8 +84,10 @@ struct PgPartitionTopology {
             ranges[i] = {first - vertices.begin(), last - vertices.begin()};
         }
     }
-    void make_edges(std::span<PgPartitionSourceRange> ranges) {
+    std::size_t make_edges(std::span<PgPartitionSourceRange> ranges,
+                           core::PlannedBuffer<PgPartitionHeightTrace>& heights) {
         locate_sources(ranges);
+        std::uint64_t height_count = 0;
         auto order = s.order.values().first(static_cast<std::size_t>(d.piece_vertex_count));
         for (std::size_t i = 0; i < order.size(); ++i)
             order[i] = static_cast<core::Index>(i);
@@ -104,17 +143,19 @@ struct PgPartitionTopology {
                     d.pieces.values()[static_cast<std::size_t>(*edge.left)].thickness_triangle;
                 const auto right =
                     d.pieces.values()[static_cast<std::size_t>(*edge.right)].thickness_triangle;
-                if (left != right)
-                    for (const auto vertex : edge.vertices) {
-                        const auto a = height(left, g.vertex(vertex)),
-                                   b = height(right, g.vertex(vertex));
-                        if (!(a == b))
-                            partition_fail(core::FailureCode::GeometryInvalid);
-                    }
+                if (left != right) {
+                    if (!thickness_uses_line(left, first.line) ||
+                        !thickness_uses_line(right, first.line))
+                        partition_fail(core::FailureCode::GeometryInvalid);
+                    op.visit();
+                    g.append(heights, height_count) = {std::min(left, right), std::max(left, right),
+                                                       first.line, partition_index(d.edge_count)};
+                }
             }
             g.append(d.edges, d.edge_count) = edge;
             i = end;
         }
+        return static_cast<std::size_t>(height_count);
     }
     core::Index root(core::Index i) {
         while (s.queue.values()[static_cast<std::size_t>(i)] != i) {

@@ -537,10 +537,10 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
     incidence_fixture(f);
     const auto forecast = take(PgIntegrationPartition::plan(f.request(), limits()));
     // Independent integer substitution of the adopted contract: I=40,N=S=16,
-    // M=66,C=1954,P=2145,U=8712,K=64,T=L=2,Nb=1,text=7.
+    // M=66,C=1954,P=2145,U=8712,K=64,T=L=2,Nb=1,E=384,G=3,text=7.
     CHECK(forecast.clip_vertex_capacity == 8712);
-    CHECK(forecast.numeric_operations == 9631899);
-    CHECK(forecast.topology_visits == 171869047);
+    CHECK(forecast.numeric_operations == 8360385);
+    CHECK(forecast.topology_visits == 171875959);
     constexpr auto practical = 48ULL * 1024ULL * 1024ULL * 1024ULL;
     CHECK(forecast.owned_payload_bytes < practical);
     core::ResourcePlan plan{practical};
@@ -571,6 +571,50 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
             CHECK(determinant(a, b, candidate) != 0);
         }
     }
+}
+
+TEST_CASE("PG partition checks each pair of affine heights on a shared supporting line",
+          "[SH-D07][SH-D03][N4-02][N4-08][property][negative]") {
+    Fixture f;
+    using InputPoint = std::array<int, 3>;
+    constexpr std::array<InputPoint, 8> quarters{{
+        {0, 0, 4},
+        {2, 0, 4},
+        {2, 2, 5},
+        {2, 4, 6},
+        {0, 4, 4},
+        {4, 0, 4},
+        {4, 4, 4},
+        {2, 4, 6},
+    }};
+    f.thickness.clear();
+    f.heights.clear();
+    for (const auto& p : quarters) {
+        f.thickness.push_back({f.r(std::to_string(p[0]), "4"), f.r(std::to_string(p[1]), "4")});
+        f.heights.push_back(f.r(std::to_string(p[2]), "4"));
+    }
+    f.triangles = {{0, 1, 2}, {0, 2, 4}, {2, 3, 4}, {1, 5, 7}, {5, 6, 7}};
+    const auto result = prepare(f);
+    const auto vertices = take(result.vertices());
+    const auto pieces = take(result.pieces());
+    std::set<std::pair<core::Index, core::Index>> seam_pairs;
+    for (const auto& edge : take(result.edges())) {
+        if (!edge.left || !edge.right)
+            continue;
+        const auto& a = vertices[static_cast<std::size_t>(edge.vertices[0])];
+        const auto& b = vertices[static_cast<std::size_t>(edge.vertices[1])];
+        if (actual(a.s) != Oracle{1} / 2 || actual(b.s) != Oracle{1} / 2)
+            continue;
+        const auto left = pieces[static_cast<std::size_t>(*edge.left)].thickness_triangle;
+        const auto right = pieces[static_cast<std::size_t>(*edge.right)].thickness_triangle;
+        seam_pairs.emplace(std::min(left, right), std::max(left, right));
+    }
+    const std::set<std::pair<core::Index, core::Index>> expected{{0, 3}, {2, 3}};
+    CHECK(seam_pairs == expected);
+    // The lower seam still has H(t)=1+t/2 on both sides. The upper
+    // left trace agrees at t=1/2 and differs at t=1.
+    f.heights[3] = f.r("2");
+    require_code(f, core::FailureCode::GeometryInvalid);
 }
 
 TEST_CASE("PG partition preserves bounded provenance for source endpoints outside the square",
