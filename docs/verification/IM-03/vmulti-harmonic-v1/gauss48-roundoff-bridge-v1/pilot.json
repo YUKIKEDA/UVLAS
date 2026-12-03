@@ -1,0 +1,508 @@
+{
+  "grid": [
+    0,
+    32,
+    128
+  ],
+  "original_matrix_sha256": "5bed4574023ffad46005a4c5dcf18cca7cdf2c60dd0390f0fc77cee6631334be",
+  "shared_rule_setup_seconds": 0.7335653160116635,
+  "evaluated_rows": 4,
+  "coefficient_count": 64,
+  "quadrature_nodes_per_edge": 7872,
+  "shared_moving_edge_node_evaluations": 1039104,
+  "mathematical_truncation_radius_upper": "[3.433728978188867969775070575e-38 +/- 2.75e-66]",
+  "max_coefficient_difference_upper": "[4.749771891801228787560501155e-11 +/- 4.42e-39]",
+  "max_coefficient_coordinates": [
+    8111,
+    8111
+  ],
+  "max_selected_row_l1_difference_upper": "[4.768409305419948400265210449e-11 +/- 2.91e-39]",
+  "omitting_rounding_bridge_rejected_coefficients": 64,
+  "counterexample_largest_finite_difference_lower": "[4.749771891522980444889030362e-11 +/- 3.60e-39]",
+  "elapsed_seconds_after_setup": 2.326530527032446,
+  "peak_RSS_KiB": 253656,
+  "rows": [
+    {
+      "row": 7712,
+      "coefficients": [
+        {
+          "column": 8096,
+          "exact_rule_finite_difference_lower": "[3.224439754376735775215422849e-13 +/- 2.83e-41]",
+          "exact_rule_finite_difference_upper": "[3.224439754409120492457389094e-13 +/- 5.55e-42]",
+          "total_coefficient_difference_upper": "[3.224439754409120492472796877e-13 +/- 3.96e-42]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8097,
+          "exact_rule_finite_difference_lower": "[5.032870577537019662737273779e-14 +/- 4.97e-42]",
+          "exact_rule_finite_difference_upper": "[5.032870577564197240492298333e-14 +/- 4.49e-42]",
+          "total_coefficient_difference_upper": "[5.032870577564197240511561066e-14 +/- 2.90e-42]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8098,
+          "exact_rule_finite_difference_lower": "[4.211468851618406051617912938e-14 +/- 1.22e-42]",
+          "exact_rule_finite_difference_upper": "[4.211468851622804551091697755e-14 +/- 3.18e-42]",
+          "total_coefficient_difference_upper": "[4.211468851622804551094108601e-14 +/- 4.63e-42]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8099,
+          "exact_rule_finite_difference_lower": "[2.096161788852803592203454882e-14 +/- 2.62e-42]",
+          "exact_rule_finite_difference_upper": "[2.096161788854764501691567830e-14 +/- 3.51e-42]",
+          "total_coefficient_difference_upper": "[2.096161788854764501692774970e-14 +/- 2.81e-42]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8100,
+          "exact_rule_finite_difference_lower": "[1.571264714859194845696688458e-14 +/- 3.36e-42]",
+          "exact_rule_finite_difference_upper": "[1.571264714860507351888201370e-14 +/- 4.00e-42]",
+          "total_coefficient_difference_upper": "[1.571264714860507351889408510e-14 +/- 4.70e-42]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8101,
+          "exact_rule_finite_difference_lower": "[7.768765611711684744589090863e-15 +/- 8.66e-44]",
+          "exact_rule_finite_difference_upper": "[7.768765611720468042639554997e-15 +/- 1.31e-43]",
+          "total_coefficient_difference_upper": "[7.768765611720468042645607865e-15 +/- 3.55e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8102,
+          "exact_rule_finite_difference_lower": "[5.339166629717246682515597868e-15 +/- 3.73e-43]",
+          "exact_rule_finite_difference_upper": "[5.339166629724230796733353309e-15 +/- 1.10e-43]",
+          "total_coefficient_difference_upper": "[5.339166629724230796739406177e-15 +/- 4.25e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8103,
+          "exact_rule_finite_difference_lower": "[5.096616636201389862707429066e-16 +/- 3.31e-45]",
+          "exact_rule_finite_difference_upper": "[5.096616636265221893772872602e-16 +/- 3.24e-44]",
+          "total_coefficient_difference_upper": "[5.096616636265221893803308631e-16 +/- 4.65e-44]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8104,
+          "exact_rule_finite_difference_lower": "[4.937927126880386179634513071e-15 +/- 3.58e-43]",
+          "exact_rule_finite_difference_upper": "[4.937927126885762033509589187e-15 +/- 2.60e-43]",
+          "total_coefficient_difference_upper": "[4.937927126885762033512632790e-15 +/- 3.55e-44]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8105,
+          "exact_rule_finite_difference_lower": "[3.679291209096525061665359619e-16 +/- 9.55e-45]",
+          "exact_rule_finite_difference_upper": "[3.679291209151766667103138551e-16 +/- 1.05e-44]",
+          "total_coefficient_difference_upper": "[3.679291209151766667133574579e-16 +/- 3.72e-44]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8106,
+          "exact_rule_finite_difference_lower": "[3.397442327708860251522206189e-16 +/- 2.19e-44]",
+          "exact_rule_finite_difference_upper": "[3.397442327756045285872136291e-16 +/- 4.30e-46]",
+          "total_coefficient_difference_upper": "[3.397442327756045285902572319e-16 +/- 2.64e-44]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8107,
+          "exact_rule_finite_difference_lower": "[2.039137530748429021212183486e-15 +/- 2.59e-43]",
+          "exact_rule_finite_difference_upper": "[2.039137530752562686468575728e-15 +/- 7.83e-44]",
+          "total_coefficient_difference_upper": "[2.039137530752562686471619331e-15 +/- 1.01e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8108,
+          "exact_rule_finite_difference_lower": "[2.097805582381544760662756325e-15 +/- 2.11e-44]",
+          "exact_rule_finite_difference_upper": "[2.097805582385407356467449851e-15 +/- 4.51e-44]",
+          "total_coefficient_difference_upper": "[2.097805582385407356470493454e-15 +/- 1.34e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8109,
+          "exact_rule_finite_difference_lower": "[4.927503104829547848844769436e-16 +/- 3.70e-44]",
+          "exact_rule_finite_difference_upper": "[4.927503104867088863627965799e-16 +/- 1.22e-44]",
+          "total_coefficient_difference_upper": "[4.927503104867088863658401827e-16 +/- 9.00e-45]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8110,
+          "exact_rule_finite_difference_lower": "[3.039429722053481864339319463e-16 +/- 2.49e-44]",
+          "exact_rule_finite_difference_upper": "[3.039429722092641346388343793e-16 +/- 4.35e-44]",
+          "total_coefficient_difference_upper": "[3.039429722092641346418779821e-16 +/- 1.67e-44]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8111,
+          "exact_rule_finite_difference_lower": "[1.162740544127176509927305329e-15 +/- 3.49e-43]",
+          "exact_rule_finite_difference_upper": "[1.162740544130521006382463762e-15 +/- 9.17e-44]",
+          "total_coefficient_difference_upper": "[1.162740544130521006385507365e-15 +/- 2.71e-43]",
+          "independent_closed_age_difference_upper": null
+        }
+      ],
+      "l1_difference_upper": "[4.769212060955470140270751500e-13 +/- 4.55e-42]",
+      "elapsed_seconds": 0.30313906603259966
+    },
+    {
+      "row": 7845,
+      "coefficients": [
+        {
+          "column": 8096,
+          "exact_rule_finite_difference_lower": "[1.840230146526603014055817132e-14 +/- 4.50e-42]",
+          "exact_rule_finite_difference_upper": "[1.840230146527439581793726809e-14 +/- 1.12e-42]",
+          "total_coefficient_difference_upper": "[1.840230146527439581794332096e-14 +/- 2.89e-42]",
+          "independent_closed_age_difference_upper": "[1.852789730898469111770865414e-14 +/- 1.73e-44]"
+        },
+        {
+          "column": 8097,
+          "exact_rule_finite_difference_lower": "[1.480139578084411690942456645e-14 +/- 3.89e-42]",
+          "exact_rule_finite_difference_upper": "[1.480139578085663434106816863e-14 +/- 4.46e-42]",
+          "total_coefficient_difference_upper": "[1.480139578085663434107422149e-14 +/- 3.77e-42]",
+          "independent_closed_age_difference_upper": "[1.495478397985009323765265288e-14 +/- 2.25e-42]"
+        },
+        {
+          "column": 8098,
+          "exact_rule_finite_difference_lower": "[3.357463996207455918313336743e-14 +/- 6.89e-43]",
+          "exact_rule_finite_difference_upper": "[3.357463996209423098672682040e-14 +/- 1.33e-42]",
+          "total_coefficient_difference_upper": "[3.357463996209423098673889180e-14 +/- 6.22e-43]",
+          "independent_closed_age_difference_upper": "[3.371789659434512999129640587e-14 +/- 8.51e-43]"
+        },
+        {
+          "column": 8099,
+          "exact_rule_finite_difference_lower": "[2.873102637597115303949214377e-14 +/- 3.16e-42]",
+          "exact_rule_finite_difference_upper": "[2.873102637601990033147024981e-14 +/- 2.17e-42]",
+          "total_coefficient_difference_upper": "[2.873102637601990033149435827e-14 +/- 7.08e-43]",
+          "independent_closed_age_difference_upper": "[2.888887086482521153116276302e-14 +/- 3.42e-42]"
+        },
+        {
+          "column": 8100,
+          "exact_rule_finite_difference_lower": "[5.182436695379297428953140212e-14 +/- 8.70e-43]",
+          "exact_rule_finite_difference_upper": "[5.182436695410167504676281739e-14 +/- 4.87e-42]",
+          "total_coefficient_difference_upper": "[5.182436695410167504695544473e-14 +/- 3.55e-42]",
+          "independent_closed_age_difference_upper": "[5.198733529906276822595001530e-14 +/- 5.26e-43]"
+        },
+        {
+          "column": 8101,
+          "exact_rule_finite_difference_lower": "[8.258669100964647781930227856e-13 +/- 1.35e-41]",
+          "exact_rule_finite_difference_upper": "[8.258669101129356574193181552e-13 +/- 4.61e-41]",
+          "total_coefficient_difference_upper": "[8.258669101129356574316441412e-13 +/- 2.52e-41]",
+          "independent_closed_age_difference_upper": "[8.260548828962371338546777366e-13 +/- 2.19e-41]"
+        },
+        {
+          "column": 8102,
+          "exact_rule_finite_difference_lower": "[2.018249520586992734819024391e-12 +/- 3.56e-40]",
+          "exact_rule_finite_difference_upper": "[2.018249520587332325874012253e-12 +/- 3.71e-40]",
+          "total_coefficient_difference_upper": "[2.018249520587332325874204880e-12 +/- 7.53e-41]",
+          "independent_closed_age_difference_upper": "[2.018422406345693823070952533e-12 +/- 1.84e-40]"
+        },
+        {
+          "column": 8103,
+          "exact_rule_finite_difference_lower": "[2.091670908001491608385294731e-14 +/- 2.28e-42]",
+          "exact_rule_finite_difference_upper": "[2.091670908007524018954908911e-14 +/- 3.65e-42]",
+          "total_coefficient_difference_upper": "[2.091670908007524018959727170e-14 +/- 5.96e-43]",
+          "independent_closed_age_difference_upper": "[2.109447638410865918413839015e-14 +/- 2.45e-42]"
+        },
+        {
+          "column": 8104,
+          "exact_rule_finite_difference_lower": "[4.332350053686518578566193145e-14 +/- 1.67e-42]",
+          "exact_rule_finite_difference_upper": "[4.332350053689268692198761794e-14 +/- 2.78e-42]",
+          "total_coefficient_difference_upper": "[4.332350053689268692201172640e-14 +/- 4.23e-42]",
+          "independent_closed_age_difference_upper": "[4.346629068171497926355295593e-14 +/- 4.82e-42]"
+        },
+        {
+          "column": 8105,
+          "exact_rule_finite_difference_lower": "[5.203234093677254423217642544e-16 +/- 2.18e-44]",
+          "exact_rule_finite_difference_upper": "[5.203234093860231394370268976e-16 +/- 4.87e-45]",
+          "total_coefficient_difference_upper": "[5.203234093860231394490982970e-16 +/- 4.04e-44]",
+          "independent_closed_age_difference_upper": "[7.033540600291357285984593026e-16 +/- 2.60e-44]"
+        },
+        {
+          "column": 8106,
+          "exact_rule_finite_difference_lower": "[2.532697234195478135776397351e-15 +/- 3.10e-43]",
+          "exact_rule_finite_difference_upper": "[2.532697234207581402757694983e-15 +/- 4.97e-43]",
+          "total_coefficient_difference_upper": "[2.532697234207581402763747851e-15 +/- 1.38e-43]",
+          "independent_closed_age_difference_upper": "[2.672299490658431184923575497e-15 +/- 4.63e-43]"
+        },
+        {
+          "column": 8107,
+          "exact_rule_finite_difference_lower": "[7.234176686083756304640723573e-15 +/- 4.68e-43]",
+          "exact_rule_finite_difference_upper": "[7.234176686092998362020613291e-15 +/- 6.99e-44]",
+          "total_coefficient_difference_upper": "[7.234176686092998362026666159e-15 +/- 1.56e-43]",
+          "independent_closed_age_difference_upper": "[7.367742648460691380542936235e-15 +/- 1.88e-43]"
+        },
+        {
+          "column": 8108,
+          "exact_rule_finite_difference_lower": "[6.462840189853107439109903813e-15 +/- 3.98e-43]",
+          "exact_rule_finite_difference_upper": "[6.462840189860822661576267982e-15 +/- 3.05e-43]",
+          "total_coefficient_difference_upper": "[6.462840189860822661582320850e-15 +/- 9.87e-45]",
+          "independent_closed_age_difference_upper": "[6.601171458596110465160897163e-15 +/- 2.61e-43]"
+        },
+        {
+          "column": 8109,
+          "exact_rule_finite_difference_lower": "[1.132380297570882711588599822e-15 +/- 3.78e-43]",
+          "exact_rule_finite_difference_upper": "[1.132380297577596119609118183e-15 +/- 1.01e-43]",
+          "total_coefficient_difference_upper": "[1.132380297577596119615171051e-15 +/- 4.60e-43]",
+          "independent_closed_age_difference_upper": "[1.274564014598662295256210203e-15 +/- 9.06e-44]"
+        },
+        {
+          "column": 8110,
+          "exact_rule_finite_difference_lower": "[4.660962175832193317704722382e-16 +/- 2.16e-44]",
+          "exact_rule_finite_difference_upper": "[4.660962175896650726389833891e-16 +/- 2.83e-44]",
+          "total_coefficient_difference_upper": "[4.660962175896650726420269919e-16 +/- 7.12e-45]",
+          "independent_closed_age_difference_upper": "[6.264622921540548207853388307e-16 +/- 2.43e-44]"
+        },
+        {
+          "column": 8111,
+          "exact_rule_finite_difference_lower": "[2.645951285107715502254921602e-15 +/- 5.48e-44]",
+          "exact_rule_finite_difference_upper": "[2.645951285112964330180698257e-15 +/- 1.69e-43]",
+          "total_coefficient_difference_upper": "[2.645951285112964330183741860e-15 +/- 3.48e-43]",
+          "independent_closed_age_difference_upper": "[2.767972130057322875402309181e-15 +/- 3.26e-43]"
+        }
+      ],
+      "l1_difference_upper": "[3.076684836175410398029927030e-12 +/- 1.15e-40]",
+      "elapsed_seconds": 1.4037135089747608,
+      "comparison_to_prior_closed_continuous_row": {
+        "archived_row_sha256": "46b935ae827a0ed63a2e4b45f748f2fe2c2dc3122ce424995153bae15435f8fd",
+        "proved_direct_coefficients": 16,
+        "prior_whole_row_l1_upper": "[1.493372212179574582170888512e-11 +/- 2.15e-39]",
+        "candidate_subset_l1_upper": "[3.076684836175410398029927030e-12 +/- 1.15e-40]"
+      }
+    },
+    {
+      "row": 7980,
+      "coefficients": [
+        {
+          "column": 8096,
+          "exact_rule_finite_difference_lower": "[5.379984994028589715433029447e-16 +/- 1.24e-44]",
+          "exact_rule_finite_difference_upper": "[5.379984994063538500613082884e-16 +/- 8.99e-45]",
+          "total_coefficient_difference_upper": "[5.379984994063538500643518912e-16 +/- 1.22e-44]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8097,
+          "exact_rule_finite_difference_lower": "[1.599320883351661082906054166e-15 +/- 1.31e-45]",
+          "exact_rule_finite_difference_upper": "[1.599320883355464382662026225e-15 +/- 2.96e-43]",
+          "total_coefficient_difference_upper": "[1.599320883355464382665069828e-15 +/- 1.18e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8098,
+          "exact_rule_finite_difference_lower": "[8.214755662298585695492678755e-16 +/- 2.23e-44]",
+          "exact_rule_finite_difference_upper": "[8.214755662338740125951000655e-16 +/- 2.50e-44]",
+          "total_coefficient_difference_upper": "[8.214755662338740125981436683e-16 +/- 3.78e-45]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8099,
+          "exact_rule_finite_difference_lower": "[3.881530970575097847718656900e-15 +/- 1.44e-43]",
+          "exact_rule_finite_difference_upper": "[3.881530970579619041821592750e-15 +/- 2.52e-43]",
+          "total_coefficient_difference_upper": "[3.881530970579619041824636353e-15 +/- 4.76e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8100,
+          "exact_rule_finite_difference_lower": "[5.708255366529136490062370163e-15 +/- 2.78e-43]",
+          "exact_rule_finite_difference_upper": "[5.708255366534094704789188506e-15 +/- 4.55e-43]",
+          "total_coefficient_difference_upper": "[5.708255366534094704792232108e-15 +/- 3.22e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8101,
+          "exact_rule_finite_difference_lower": "[6.419252927879303807954554119e-16 +/- 1.26e-44]",
+          "exact_rule_finite_difference_upper": "[6.419252927936046374375946605e-16 +/- 1.22e-44]",
+          "total_coefficient_difference_upper": "[6.419252927936046374406382633e-16 +/- 9.06e-45]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8102,
+          "exact_rule_finite_difference_lower": "[1.448712557704201265684973711e-16 +/- 8.50e-46]",
+          "exact_rule_finite_difference_upper": "[1.448712557782590529596369906e-16 +/- 4.30e-44]",
+          "total_coefficient_difference_upper": "[1.448712557782590529656898590e-16 +/- 7.86e-45]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8103,
+          "exact_rule_finite_difference_lower": "[6.352458542592602745526497277e-15 +/- 4.28e-43]",
+          "exact_rule_finite_difference_upper": "[6.352458542602099970279535582e-15 +/- 4.98e-43]",
+          "total_coefficient_difference_upper": "[6.352458542602099970285588451e-15 +/- 1.88e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8104,
+          "exact_rule_finite_difference_lower": "[2.743720352613122968377392082e-14 +/- 1.55e-43]",
+          "exact_rule_finite_difference_upper": "[2.743720352614604197828354225e-14 +/- 4.88e-42]",
+          "total_coefficient_difference_upper": "[2.743720352614604197829561364e-14 +/- 4.43e-42]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8105,
+          "exact_rule_finite_difference_lower": "[1.891922169681211287780173081e-14 +/- 2.76e-42]",
+          "exact_rule_finite_difference_upper": "[1.891922169683977970693609904e-14 +/- 1.79e-42]",
+          "total_coefficient_difference_upper": "[1.891922169683977970696020750e-14 +/- 3.24e-42]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8106,
+          "exact_rule_finite_difference_lower": "[3.317510198112301046254597828e-14 +/- 2.28e-42]",
+          "exact_rule_finite_difference_upper": "[3.317510198118726430166374840e-14 +/- 5.04e-43]",
+          "total_coefficient_difference_upper": "[3.317510198118726430171193099e-14 +/- 4.75e-42]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8107,
+          "exact_rule_finite_difference_lower": "[2.415266900466980552743088649e-13 +/- 8.70e-42]",
+          "exact_rule_finite_difference_upper": "[2.415266900471510126933620699e-13 +/- 4.75e-41]",
+          "total_coefficient_difference_upper": "[2.415266900471510126937472903e-13 +/- 2.87e-41]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8108,
+          "exact_rule_finite_difference_lower": "[2.851403362679127431573065797e-11 +/- 3.00e-39]",
+          "exact_rule_finite_difference_upper": "[2.851403362737989205461364365e-11 +/- 4.03e-39]",
+          "total_coefficient_difference_upper": "[2.851403362737989205500807413e-11 +/- 2.76e-39]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8109,
+          "exact_rule_finite_difference_lower": "[1.383868797980281905413902149e-12 +/- 4.88e-40]",
+          "exact_rule_finite_difference_upper": "[1.383868797980809556798760199e-12 +/- 3.47e-40]",
+          "total_coefficient_difference_upper": "[1.383868797980809556799145419e-12 +/- 3.37e-41]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8110,
+          "exact_rule_finite_difference_lower": "[6.442384606030969573961728338e-14 +/- 3.18e-42]",
+          "exact_rule_finite_difference_upper": "[6.442384606040407869408847425e-14 +/- 2.06e-43]",
+          "total_coefficient_difference_upper": "[6.442384606040407869413665683e-14 +/- 4.84e-42]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8111,
+          "exact_rule_finite_difference_lower": "[1.767390162421532012816583705e-14 +/- 4.30e-42]",
+          "exact_rule_finite_difference_upper": "[1.767390162425416394892475123e-14 +/- 2.80e-43]",
+          "total_coefficient_difference_upper": "[1.767390162425416394894885969e-14 +/- 1.74e-42]",
+          "independent_closed_age_difference_upper": null
+        }
+      ],
+      "l1_difference_upper": "[3.032074622667396732278365646e-11 +/- 2.89e-39]",
+      "elapsed_seconds": 0.3072402260149829
+    },
+    {
+      "row": 8111,
+      "coefficients": [
+        {
+          "column": 8096,
+          "exact_rule_finite_difference_lower": "[2.258714245001118374926104117e-15 +/- 4.66e-43]",
+          "exact_rule_finite_difference_upper": "[2.258714245004256700033029568e-15 +/- 2.58e-43]",
+          "total_coefficient_difference_upper": "[2.258714245004256700034568538e-15 +/- 3.10e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8097,
+          "exact_rule_finite_difference_lower": "[1.059003168583087382666589430e-15 +/- 3.24e-43]",
+          "exact_rule_finite_difference_upper": "[1.059003168586463394305097025e-15 +/- 1.06e-44]",
+          "total_coefficient_difference_upper": "[1.059003168586463394308140628e-15 +/- 1.69e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8098,
+          "exact_rule_finite_difference_lower": "[2.034914737307022262805890860e-15 +/- 1.46e-43]",
+          "exact_rule_finite_difference_upper": "[2.034914737310424839662789863e-15 +/- 4.96e-44]",
+          "total_coefficient_difference_upper": "[2.034914737310424839665833466e-15 +/- 2.29e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8099,
+          "exact_rule_finite_difference_lower": "[5.344730139384836161601806277e-16 +/- 4.41e-44]",
+          "exact_rule_finite_difference_upper": "[5.344730139423738256715643484e-16 +/- 4.06e-45]",
+          "total_coefficient_difference_upper": "[5.344730139423738256746079512e-16 +/- 2.53e-44]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8100,
+          "exact_rule_finite_difference_lower": "[1.795056121597801968747083782e-16 +/- 3.56e-44]",
+          "exact_rule_finite_difference_upper": "[1.795056121641445601068974069e-16 +/- 6.51e-45]",
+          "total_coefficient_difference_upper": "[1.795056121641445601099410097e-16 +/- 2.03e-44]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8101,
+          "exact_rule_finite_difference_lower": "[4.178058822984665853867709351e-15 +/- 2.49e-43]",
+          "exact_rule_finite_difference_upper": "[4.178058822989082841089328195e-15 +/- 2.15e-43]",
+          "total_coefficient_difference_upper": "[4.178058822989082841092371798e-15 +/- 9.16e-45]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8102,
+          "exact_rule_finite_difference_lower": "[5.609706918701291931617080948e-15 +/- 3.61e-43]",
+          "exact_rule_finite_difference_upper": "[5.609706918706198837090546012e-15 +/- 1.78e-43]",
+          "total_coefficient_difference_upper": "[5.609706918706198837093589615e-15 +/- 4.02e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8103,
+          "exact_rule_finite_difference_lower": "[4.160675971251476449750256812e-15 +/- 1.13e-43]",
+          "exact_rule_finite_difference_upper": "[4.160675971256819238188749157e-15 +/- 1.26e-43]",
+          "total_coefficient_difference_upper": "[4.160675971256819238191792760e-15 +/- 3.50e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8104,
+          "exact_rule_finite_difference_lower": "[1.443184047995557028705762077e-15 +/- 2.02e-43]",
+          "exact_rule_finite_difference_upper": "[1.443184048001948082793502352e-15 +/- 4.90e-43]",
+          "total_coefficient_difference_upper": "[1.443184048001948082796545955e-15 +/- 3.11e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8105,
+          "exact_rule_finite_difference_lower": "[6.714728999879471297330822026e-15 +/- 3.58e-43]",
+          "exact_rule_finite_difference_upper": "[6.714728999888193304057105246e-15 +/- 4.74e-43]",
+          "total_coefficient_difference_upper": "[6.714728999888193304063158115e-15 +/- 2.13e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8106,
+          "exact_rule_finite_difference_lower": "[1.077016873727337905626173050e-14 +/- 2.08e-42]",
+          "exact_rule_finite_difference_upper": "[1.077016873728535872572588211e-14 +/- 8.38e-43]",
+          "total_coefficient_difference_upper": "[1.077016873728535872573193498e-14 +/- 9.38e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8107,
+          "exact_rule_finite_difference_lower": "[3.306680698944462311639649542e-16 +/- 5.58e-45]",
+          "exact_rule_finite_difference_upper": "[3.306680699133212791764653795e-16 +/- 2.83e-44]",
+          "total_coefficient_difference_upper": "[3.306680699133212791885367789e-16 +/- 1.28e-44]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8108,
+          "exact_rule_finite_difference_lower": "[5.737972700806075792528416976e-15 +/- 1.45e-43]",
+          "exact_rule_finite_difference_upper": "[5.737972700838205337803891715e-15 +/- 9.23e-44]",
+          "total_coefficient_difference_upper": "[5.737972700838205337828000177e-15 +/- 3.65e-43]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8109,
+          "exact_rule_finite_difference_lower": "[2.781724951163326139238090451e-14 +/- 4.28e-42]",
+          "exact_rule_finite_difference_upper": "[2.781724951171632714357944166e-14 +/- 2.83e-42]",
+          "total_coefficient_difference_upper": "[2.781724951171632714362762424e-14 +/- 2.94e-42]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8110,
+          "exact_rule_finite_difference_lower": "[1.135451116289689240099006815e-13 +/- 1.52e-41]",
+          "exact_rule_finite_difference_upper": "[1.135451116295930089373010752e-13 +/- 4.95e-41]",
+          "total_coefficient_difference_upper": "[1.135451116295930089376862955e-13 +/- 2.42e-41]",
+          "independent_closed_age_difference_upper": null
+        },
+        {
+          "column": 8111,
+          "exact_rule_finite_difference_lower": "[4.749771891522980444889030362e-11 +/- 1.55e-39]",
+          "exact_rule_finite_difference_upper": "[4.749771891801228787402728969e-11 +/- 1.07e-39]",
+          "total_coefficient_difference_upper": "[4.749771891801228787560501154e-11 +/- 4.71e-39]",
+          "independent_closed_age_difference_upper": null
+        }
+      ],
+      "l1_difference_upper": "[4.768409305419948400265210449e-11 +/- 1.51e-39]",
+      "elapsed_seconds": 0.3124377260101028
+    }
+  ]
+}
