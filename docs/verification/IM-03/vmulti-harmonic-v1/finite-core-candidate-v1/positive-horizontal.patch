@@ -1,0 +1,141 @@
+--- a/refine_grid.py
++++ b/refine_grid.py
+@@ -52,7 +52,7 @@
+     return np.linalg.norm(actual-expected,axis=axis) / np.linalg.norm(expected,axis=axis)
+
+
+-def assemble(ref, wing_vertices, points, normals, panels, boundaries):
++def assemble(ref, wing_vertices, points, normals, panels, boundaries, core):
+     count = len(points)
+     span = wing_vertices[0].shape[1] - 1
+     axes = [slice(count//2-span,count//2), slice(count-span,count)]
+@@ -63,9 +63,9 @@
+     for start in range(0, count, BLOCK):
+         rows = slice(start, start+BLOCK)
+         pts, ns = points[rows], normals[rows]
+-        base = ref.ring_projection(pts, ns, panels, 0)
++        base = ref.ring_projection(pts, ns, panels, core)
+         for matrix, partition, (order, _) in zip(matrices, partitions, RULES, strict=True):
+-            wake = ref.additive_wake(pts, ns, wing_vertices, 0, partition, order)
++            wake = ref.additive_wake(pts, ns, wing_vertices, core, partition, order)
+             matrix[rows] = base
+             matrix[rows, axes[0]] += wake[:,:span]
+             matrix[rows, axes[1]] += wake[:,span:]
+@@ -73,10 +73,10 @@
+     return matrices
+
+
+-def solve_grid(ref, frozen, angle, m, n):
++def solve_grid(ref, frozen, angle, m, n, core=0):
+     vertices, points, normals, rhs, panels = ref.received_context(angle,m,n)
+     boundaries = ref.age_partition(points, vertices)
+-    coarse,fine = assemble(ref,vertices,points,normals,panels,boundaries)
++    coarse,fine = assemble(ref,vertices,points,normals,panels,boundaries,core)
+     g_coarse, g_fine = (np.linalg.solve(a,rhs) for a in (coarse,fine))
+     obs_coarse, obs_fine = (observations(ref,vertices,gamma) for gamma in (g_coarse,g_fine))
+     report = dict(rule_max_coefficient_row_relative=float(max(relative(coarse,fine,1))),
+@@ -90,7 +90,7 @@
+     if max(report['original_residual_gauss24']+report['original_residual_gauss48']) >= 1e-11:
+         raise ValueError(f'Original algebraic residual exceeded limit {report}')
+     key = [angle,m,n]
+-    if (m,n)==(8,32):
++    if core == 0 and (m,n)==(8,32):
+         origin = next(x for x in frozen['records'] if x['case']==key)
+         words = np.array(origin['loads'])
+         archived = words[...,0]+1j*words[...,1]
+@@ -100,7 +100,7 @@
+         if freeze_error >= CAP:
+             raise ValueError(f'Frozen reproduction exceeded adopted same-grid tolerance {report}')
+     result = dict(schema='uvlas.vmulti-grid-continuation/1', reference_sha256=REFERENCE_SHA,
+-                  frozen_observations_sha256=FROZEN_SHA, case=key, core_radius_m=0,
++                  frozen_observations_sha256=FROZEN_SHA, case=key, core_radius_m=core,
+                   wake_length_m=ref.LENGTH, flows_mps=ref.FLOW.tolist(), omega_rad_s=ref.OMEGA,
+                   moment_origin_m=ref.ORIGIN.tolist(), motions=ref.MOTIONS, quantities=['Fz','My'],
+                   age_base_panels=len(boundaries)-1, checks=report,
+--- a/horizontal_wake.py
++++ b/horizontal_wake.py
+@@ -6,9 +6,9 @@
+ from refine_grid import CAP, RULES, load_inputs, solve_grid
+
+
+-def projection(head, tail, perpendicular, dz, length):
+-    """Signed normal projection of one ideal segment with horizontal endpoints."""
+-    radius_squared = perpendicular**2 + dz**2
++def projection(head, tail, perpendicular, dz, length, core):
++    """Signed normal projection of one finite-core segment with horizontal endpoints."""
++    radius_squared = perpendicular**2 + dz**2 + core**2
+     first = np.sqrt(head**2 + radius_squared)
+     last = np.sqrt(tail**2 + radius_squared)
+     forward = head * tail > 0
+@@ -27,8 +27,8 @@
+ def reduce_wake(ref):
+     """Pair streamwise edge occurrences and factor the constant terminal edge."""
+     def update(points, normals, wings, core, boundaries, order):
+-        if core != 0 or not np.all(normals == (0,0,1)):
+-            raise ValueError('The scalar reduction needs ideal normal velocity on horizontal wings')
++        if not np.all(normals == (0,0,1)):
++            raise ValueError('The scalar reduction needs vertical normal velocity on horizontal wings')
+         whole = [wing[-1] for wing in wings]
+         left = np.concatenate([row[:-1] for row in whole]); right = np.concatenate([row[1:] for row in whole])
+         te = np.concatenate(whole)
+@@ -50,25 +50,25 @@
+         x_terminal = dx-ref.LENGTH
+         along = x_terminal*ex + dy*ey
+         perpendicular = dy*ex-x_terminal*ey
+-        terminal = projection(along, along-span, perpendicular, np.broadcast_to(dz,along.shape), span)
++        terminal = projection(along, along-span, perpendicular, np.broadcast_to(dz,along.shape), span, core)
+         value = -terminal[:,0,:]*np.sum(weight)
+         for j in range(0,len(ages),14):
+             shift = ages[None,j:j+14,None]*ref.FLOW[0]
+             x = dx-shift
+             along=x*ex + dy*ey
+             perpendicular=dy*ex-x*ey
+-            previous=projection(along,along-span,perpendicular,np.broadcast_to(dz,along.shape), span)
++            previous=projection(along,along-span,perpendicular,np.broadcast_to(dz,along.shape), span, core)
+             head=dx_te-shift
+             tail=np.broadcast_to(dx_te-ref.LENGTH,head.shape)
+             long=projection(head,tail,np.broadcast_to(dy_te,head.shape),
+-                            np.broadcast_to(dz_te,head.shape),ref.LENGTH-shift)
++                            np.broadcast_to(dz_te,head.shape),ref.LENGTH-shift, core)
+             rings=previous + (long[:,:,finishes]-long[:,:,starts])
+             value += np.einsum('qae,a->qe', rings, weight[j:j+shift.shape[1]])
+         return value
+     return update
+
+
+-def verify_sample(ref, m, n):
++def verify_sample(ref, m, n, core):
+     vertices, points, normal, _, _ = ref.received_context(0,m,n)
+     bounds = ref.age_partition(points,vertices)
+     count=len(points)
+@@ -77,8 +77,8 @@
+     reduced=reduce_wake(ref)
+     for order,pieces in RULES:
+         partitions=ref.subdivide(bounds,pieces)
+-        plain=ref.additive_wake(points[selection],normal[selection],vertices,0,partitions,order)
+-        fast=reduced(points[selection],normal[selection],vertices,0,partitions,order)
++        plain=ref.additive_wake(points[selection],normal[selection],vertices,core,partitions,order)
++        fast=reduced(points[selection],normal[selection],vertices,core,partitions,order)
+         row=float(max(np.linalg.norm(fast-plain,axis=1)/np.linalg.norm(plain,axis=1)))
+         maximum=float(np.max(np.abs(plain-fast)))
+         if row >= CAP:
+@@ -93,16 +93,17 @@
+     parser.add_argument('--root',type=Path,required=True)
+     parser.add_argument('--output',type=Path,required=True)
+     parser.add_argument('--sample-only',action='store_true')
++    parser.add_argument('--core', type=float, default=0, choices=(0, 1e-5))
+     parser.add_argument('m',type=int); parser.add_argument('n',type=int)
+     args=parser.parse_args()
+     if args.output.exists(): raise FileExistsError(args.output)
+     ref,frozen = load_inputs(args.root)
+-    sample = verify_sample(ref,args.m,args.n)
++    sample = verify_sample(ref,args.m,args.n,args.core)
+     if args.sample_only:
+         result=dict(case=[0,args.m,args.n],direct_sample=sample)
+     else:
+         ref.additive_wake = reduce_wake(ref)
+-        result=solve_grid(ref,frozen,0,args.m,args.n)
++        result=solve_grid(ref,frozen,0,args.m,args.n,args.core)
+         result['horizontal_reduction_direct_sample']=sample
+     with args.output.open('x',encoding='utf-8') as out:
+         json.dump(result,out,indent=2,allow_nan=False)

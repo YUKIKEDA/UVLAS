@@ -1,0 +1,272 @@
+{
+  "positive_record_sha256": "4ee9d23493afe6ac77eff724fc92f4ed58dde824b3d1b1cae798faa73c5cebdc",
+  "core_model_fixed_fine_grid_numeric": [
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "main-heave",
+      "numerical_complex_relative": 7.053257946765772e-08,
+      "numerical_amplitude_percent": 6.98579807334454e-06,
+      "numerical_phase_degrees": 5.575891666834563e-07,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "main-pitch",
+      "numerical_complex_relative": 7.782885732387431e-08,
+      "numerical_amplitude_percent": 7.577127592028887e-06,
+      "numerical_phase_degrees": 1.018584179805725e-06,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "tail-heave",
+      "numerical_complex_relative": 2.1784845398220848e-07,
+      "numerical_amplitude_percent": 2.1722722887140833e-05,
+      "numerical_phase_degrees": 9.41953508881555e-07,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "tail-pitch",
+      "numerical_complex_relative": 2.219489809192076e-07,
+      "numerical_amplitude_percent": 2.2068204996728014e-05,
+      "numerical_phase_degrees": 1.3568128849796938e-06,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "main-heave",
+      "numerical_complex_relative": 6.26798467007836e-08,
+      "numerical_amplitude_percent": 6.055455847864266e-06,
+      "numerical_phase_degrees": 9.272514575126591e-07,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "main-pitch",
+      "numerical_complex_relative": 7.563231346648996e-08,
+      "numerical_amplitude_percent": 7.035165361379825e-06,
+      "numerical_phase_degrees": 1.5908136225099595e-06,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "tail-heave",
+      "numerical_complex_relative": 2.178300742538387e-07,
+      "numerical_amplitude_percent": 2.165888575156316e-05,
+      "numerical_phase_degrees": 1.3304566970138593e-06,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "tail-pitch",
+      "numerical_complex_relative": 2.2210563824315767e-07,
+      "numerical_amplitude_percent": 2.1999926103077883e-05,
+      "numerical_phase_degrees": 1.7484504341236783e-06,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "main-heave",
+      "numerical_complex_relative": 1.606770124050348e-07,
+      "numerical_amplitude_percent": 1.6064226171508267e-05,
+      "numerical_phase_degrees": 1.9145765795411122e-07,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "main-pitch",
+      "numerical_complex_relative": 1.654216052029153e-07,
+      "numerical_amplitude_percent": 1.6487521481423073e-05,
+      "numerical_phase_degrees": 7.697085133495773e-07,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "tail-heave",
+      "numerical_complex_relative": 1.2269758686776364e-07,
+      "numerical_amplitude_percent": 1.2234972124325338e-05,
+      "numerical_phase_degrees": 5.289971017597647e-07,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "tail-pitch",
+      "numerical_complex_relative": 1.277143933026116e-07,
+      "numerical_amplitude_percent": 1.2631763501858018e-05,
+      "numerical_phase_degrees": 1.0792634290157173e-06,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "main-heave",
+      "numerical_complex_relative": 1.567457445270045e-07,
+      "numerical_amplitude_percent": 1.5671636055536453e-05,
+      "numerical_phase_degrees": 1.7388838065171123e-07,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "main-pitch",
+      "numerical_complex_relative": 1.614591111424963e-07,
+      "numerical_amplitude_percent": 1.6093179278087177e-05,
+      "numerical_phase_degrees": 7.470513271868066e-07,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "tail-heave",
+      "numerical_complex_relative": 1.1842591133603021e-07,
+      "numerical_amplitude_percent": 1.179872468615173e-05,
+      "numerical_phase_degrees": 5.834781863894336e-07,
+      "stored_words_within_1e_6": true
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "tail-pitch",
+      "numerical_complex_relative": 1.2401014629584763e-07,
+      "numerical_amplitude_percent": 1.2227199697179003e-05,
+      "numerical_phase_degrees": 1.1854482332351705e-06,
+      "stored_words_within_1e_6": true
+    }
+  ],
+  "product_M8N32_vs_positive_reference_M16N64": {
+    "amplitude": 14,
+    "phase": 12,
+    "either": 14,
+    "rows": [
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_excluded": false,
+        "phase_excluded": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_excluded": false,
+        "phase_excluded": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_excluded": true,
+        "phase_excluded": true
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_excluded": true,
+        "phase_excluded": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_excluded": true,
+        "phase_excluded": false
+      }
+    ]
+  },
+  "normal_product_log": {
+    "sha256": "86240ca129b4b090c68d5ce2a6e8d387d81fe1a10dd21ecd2adfb12dc6961d68",
+    "printed_max_relative": 5.657555618412695e-08
+  }
+}
