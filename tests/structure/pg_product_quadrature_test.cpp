@@ -170,11 +170,32 @@ TEST_CASE("PG product rules preserve the triangle Jacobian on cut curved volumes
         CHECK(product_entries[i].lower == explicit_entries[i].lower);
         CHECK(product_entries[i].upper == explicit_entries[i].upper);
     }
+    // The fixed sum storage must retain contributions above the width of a
+    // single endpoint, including with an independently expanded point rule.
+    const PgDiscreteGramGrid wide_grid{1450, grid.output_fractional_bits};
+    auto wide_product_basis = make_curve_basis(), wide_explicit_basis = make_curve_basis();
+    core::ResourcePlan wide_product_plan{profile}, wide_explicit_plan{profile};
+    const auto wide_product =
+        take(PgDiscreteGram::prepare_product(std::move(wide_product_basis), {low, low, depth_pair},
+                                             wide_grid, limits, scratch, wide_product_plan));
+    const auto wide_explicit =
+        take(PgDiscreteGram::prepare(std::move(wide_explicit_basis), explicit_points, wide_grid,
+                                     limits, scratch, wide_explicit_plan));
+    const auto wide_product_entries = take(wide_product.enclosure()).upper_triangle;
+    const auto wide_explicit_entries = take(wide_explicit.enclosure()).upper_triangle;
+    REQUIRE(wide_product_entries.size() == product_entries.size());
+    REQUIRE(wide_product_entries.size() == wide_explicit_entries.size());
+    for (std::size_t i = 0; i < wide_product_entries.size(); ++i) {
+        CHECK(wide_product_entries[i].lower == wide_explicit_entries[i].lower);
+        CHECK(wide_product_entries[i].upper == wide_explicit_entries[i].upper);
+        CHECK(q(wide_product_entries[i].lower) >= q(product_entries[i].lower));
+        CHECK(q(wide_product_entries[i].upper) <= q(product_entries[i].upper));
+    }
 
     // Admit mixed powers while excluding the integer powers and scratch used
     // by the common-denominator sum.
     auto axis_limits = limits;
-    const auto held = detail::basis_live_rationals + 16 + 4 * low_gram.rule().size() +
+    const auto held = detail::basis_live_rationals + 17 + 4 * low_gram.rule().size() +
                       2 * product_entries.size() + 3 * size +
                       detail::PgRankMonomialPowers::retained_rationals;
     const auto bytes_per_integer = 4 * (axis_limits.arithmetic.algebra.maximum_work_bits / 8);
@@ -306,7 +327,7 @@ TEST_CASE("PG product rules preserve the triangle Jacobian on cut curved volumes
     const auto points = volumes * midpoint_rule.size() * midpoint_rule.size() * depth_pair.size();
     const auto shared_slots = 4 * points + 2 * product_entries.size();
     const auto serial_slots =
-        shared_slots + detail::basis_live_rationals + 16 + 3 * size + power_slots + 32;
+        shared_slots + detail::basis_live_rationals + 17 + 3 * size + power_slots + 32;
     serial_limits.arithmetic.algebra.external_memory =
         ExactEstimateAdmission{(2 * serial_slots + 1) * bytes_per_integer};
     auto parallel_basis = make_curve_basis(), serial_basis = make_curve_basis();

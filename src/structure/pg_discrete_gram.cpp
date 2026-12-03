@@ -3,6 +3,7 @@
 #include "pg_gram_worker_plan.hpp"
 #include "pg_reference_arithmetic.hpp"
 
+#include <limits>
 #include <new>
 #include <stop_token>
 #include <thread>
@@ -25,10 +26,19 @@ struct IntegerWork {
     }
 };
 
-struct Interval {
-    RankWide lower;
-    RankWide upper;
+constexpr unsigned sample_bits = 1536;
+// A term is the product of three sample endpoints. All partial sums,
+// including merges of disjoint worker ranges, contain at most Index::max terms.
+constexpr unsigned sum_bits = 3 * sample_bits + std::numeric_limits<core::Index>::digits;
+
+template <class Integer>
+struct FixedInterval {
+    Integer lower;
+    Integer upper;
 };
+using Interval = FixedInterval<RankWide>;
+using Sample = FixedInterval<RankCell>;
+using Sum = FixedInterval<RankInteger<sum_bits>>;
 
 [[nodiscard]] RankWide shift_magnitude(IntegerWork& work, const RankWide& value,
                                        std::uint32_t bits) {
@@ -81,8 +91,7 @@ struct Interval {
     return {root, root + (same ? 0 : 1)};
 }
 
-[[nodiscard]] RankWide multiply_endpoint(IntegerWork& work, const RankWide& left,
-                                         const RankWide& right) {
+[[nodiscard]] RankWide multiply_endpoint(IntegerWork& work, const auto& left, const auto& right) {
     using DoubleWord = boost::multiprecision::double_limb_type;
     constexpr auto limb_bits = std::numeric_limits<RankWord>::digits;
     static_assert(std::numeric_limits<DoubleWord>::digits == 2 * limb_bits);
@@ -116,15 +125,13 @@ struct Interval {
 }
 
 /// Multiply an arbitrary interval by a nonnegative interval on the same grids.
-[[nodiscard]] Interval with_positive(IntegerWork& work, const Interval& value,
-                                     const Interval& positive) {
+[[nodiscard]] Interval with_positive(IntegerWork& work, const auto& value, const auto& positive) {
     return {
         multiply_endpoint(work, value.lower, value.lower < 0 ? positive.upper : positive.lower),
         multiply_endpoint(work, value.upper, value.upper < 0 ? positive.lower : positive.upper)};
 }
 
-[[nodiscard]] Interval interval_product(IntegerWork& work, const Interval& left,
-                                        const Interval& right) {
+[[nodiscard]] Interval interval_product(IntegerWork& work, const auto& left, const auto& right) {
     if (right.lower >= 0)
         return with_positive(work, left, right);
     if (left.lower >= 0)
@@ -157,16 +164,19 @@ struct Interval {
 }
 
 void check_slot(const Interval& value) {
-    if (rank_bits(value.lower) > 1536 || rank_bits(value.upper) > 1536)
+    if (rank_bits(value.lower) > sample_bits || rank_bits(value.upper) > sample_bits)
         partition_fail(core::FailureCode::ResourceExceeded);
 }
 
-[[nodiscard]] Interval radical_bounds(IntegerWork& work, const PgReferenceScalar& value,
+[[nodiscard]] Interval radical_bounds(IntegerWork& work, const ExactRational& rational,
+                                      const ExactRational& radical_coefficient,
                                       const Interval& root, std::uint32_t bits) {
-    const auto a = rational_bounds(work, value.rational, bits);
-    const auto b = rational_bounds(work, value.radical, bits);
-    // These limits also bound the intermediate product before reducing it.
+    auto a = rational_bounds(work, rational, bits);
     check_slot(a);
+    if (radical_coefficient.sign() == 0)
+        return a;
+    const auto b = rational_bounds(work, radical_coefficient, bits);
+    // These limits also bound the intermediate product before reducing it.
     check_slot(b);
     auto radical = rescale(work, with_positive(work, b, root), bits);
     radical.lower += a.lower;
@@ -239,8 +249,8 @@ void fill_product(ReferenceArithmetic& math, PgVolumeProductRule input, core::In
     }
 }
 
-void accumulate_sample(IntegerWork& work, std::span<Interval> entries,
-                       std::span<const Interval> values, const Interval& weight) {
+void accumulate_sample(IntegerWork& work, std::span<Sum> entries, std::span<const Sample> values,
+                       const Interval& weight) {
     for (std::size_t j = 0; j < values.size(); ++j) {
         const auto& right = values[j];
         // No rounding occurs on these integer grids. Interval multiplication
@@ -258,8 +268,8 @@ void accumulate_sample(IntegerWork& work, std::span<Interval> entries,
             work.charge(
                 std::max(entry.lower.backend().size(), contribution.lower.backend().size()) +
                 std::max(entry.upper.backend().size(), contribution.upper.backend().size()));
-            entry.lower += contribution.lower;
-            entry.upper += contribution.upper;
+            entry.lower += RankInteger<sum_bits>{contribution.lower};
+            entry.upper += RankInteger<sum_bits>{contribution.upper};
         }
     }
 }
@@ -323,15 +333,15 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                 validate_rule(math, *points, volumes.size());
             const auto entries = packed(0, static_cast<std::size_t>(rank));
             const auto storage =
-                partition_add(partition_mul(entries, sizeof(Interval) + sizeof(PgGramEntry)),
-                              partition_mul(rank, sizeof(Interval)));
+                partition_add(partition_mul(entries, sizeof(Sum) + sizeof(PgGramEntry)),
+                              partition_mul(rank, sizeof(Sample)));
             const auto rule_bytes = partition_mul(size, sizeof(PgOwnedDiscreteVolumePoint));
             if (partition_add(storage, rule_bytes) > plan.remaining_bytes())
                 partition_fail(core::FailureCode::ResourceExceeded);
             // The exact rule and both endpoints of every result entry can coexist.
             const auto held_rationals =
                 partition_add(partition_mul(4, size), partition_mul(2, entries));
-            const auto live_rationals = partition_add(basis_live_rationals + 16, held_rationals);
+            const auto live_rationals = partition_add(basis_live_rationals + 17, held_rationals);
             math.admit(live_rationals);
             if (product != nullptr) {
                 const auto one = math.constant("1");
@@ -352,9 +362,9 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                 fill_product(math, *product, partition_index(volumes.size()), rule.values());
             }
             auto samples =
-                partition_take(plan.allocate<Interval>(partition_index(rank), partition_operation));
-            auto sums = partition_take(
-                plan.allocate<Interval>(partition_index(entries), partition_operation));
+                partition_take(plan.allocate<Sample>(partition_index(rank), partition_operation));
+            auto sums =
+                partition_take(plan.allocate<Sum>(partition_index(entries), partition_operation));
             auto result = partition_take(
                 plan.allocate<PgGramEntry>(partition_index(entries), partition_operation));
             using Numerators = std::array<ExactRational, 3>;
@@ -408,10 +418,11 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
             const auto evaluate_range = [&](std::span<const PgOwnedDiscreteVolumePoint> range,
                                             ReferenceArithmetic& point_math,
                                             IntegerWork& point_work,
-                                            std::span<Interval> point_samples,
+                                            std::span<Sample> point_samples,
                                             std::span<Numerators> point_cache,
-                                            std::span<Interval> output) {
+                                            std::span<Sum> output) {
                 std::size_t depth_slot = 0;
+                ExactRational squared_g;
                 for (const auto& p : range) {
                     point_math.visit(1);
                     const auto located = basis.locate(
@@ -423,18 +434,41 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                     check_slot(root);
                     ReferenceRadicals field{point_math, geometry.g};
                     const auto scale = point_math.div(p.weight, length_cube);
-                    auto measure =
-                        radical_bounds(point_work, field.scale(jacobian, scale), root, bits);
+                    auto measure = [&] {
+                        const auto weighted = field.scale(jacobian, scale);
+                        return radical_bounds(point_work, weighted.rational, weighted.radical, root,
+                                              bits);
+                    }();
                     // The certified Jacobian and the supplied scalar weight are positive.
                     measure.lower = std::max(RankWide{}, measure.lower);
                     const auto z = point_math.div(
                         point_math.mul(geometry.zeta, geometry.full_thickness_metres), two_length);
                     const auto half_z_squared = point_math.div(point_math.square(z), two);
-                    const auto director_radical = point_math.div(z, point_math.square(geometry.g));
+                    // g depends only on the surface point, shared by the exact
+                    // depth factors of a product group.
+                    if (depth_slot == 0)
+                        squared_g = point_math.square(geometry.g);
+                    const auto director_radical = point_math.div(z, squared_g);
                     const auto evaluate = [&](const Numerators& terms) {
-                        auto a = point_math.add(terms[0], point_math.mul(half_z_squared, terms[2]));
-                        auto b = point_math.mul(director_radical, terms[1]);
-                        return radical_bounds(point_work, {std::move(a), std::move(b)}, root, bits);
+                        const auto curvature = terms[2].sign() != 0 && half_z_squared.sign() != 0
+                                                   ? point_math.mul(half_z_squared, terms[2])
+                                                   : ExactRational{};
+                        const auto director = terms[1].sign() != 0 && director_radical.sign() != 0
+                                                  ? point_math.mul(director_radical, terms[1])
+                                                  : ExactRational{};
+                        const auto* rational = &terms[0];
+                        ExactRational sum;
+                        if (curvature.sign() != 0) {
+                            if (rational->sign() == 0) {
+                                rational = &curvature;
+                            } else {
+                                sum = point_math.add(*rational, curvature);
+                                rational = &sum;
+                            }
+                        }
+                        const auto bounded =
+                            radical_bounds(point_work, *rational, director, root, bits);
+                        return Sample{RankCell{bounded.lower}, RankCell{bounded.upper}};
                     };
                     std::optional<PgRankMonomialPowers> monomials;
                     if (depth_slot == 0 && power_reuse &&
@@ -478,7 +512,7 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                 rule.values().size() % depth_group == 0) {
                 const auto suggest = [&]() -> std::optional<Forecast> {
                     try {
-                        return forecast<count, Interval, Numerators>(
+                        return forecast<count, Sum, Sample, Numerators>(
                             basis, source.partition, rule.values(), depth_group, entries, rank,
                             held_rationals, math, limits, work);
                     } catch (const PartitionAbort& failure) {
@@ -493,7 +527,7 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                     if (!reservation.begin(admitted_jobs->sum.bytes))
                         partition_fail(core::FailureCode::ResourceExceeded);
                     struct WorkerResult {
-                        core::PlannedBuffer<Interval> sums;
+                        core::PlannedBuffer<Sum> sums;
                         Budget used;
                         std::optional<core::Failure> failure;
                     };
@@ -518,9 +552,9 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                             local_math.cancel();
                             const auto local_lease = partition_take(local_workspace.acquire());
                             local_math.admit(admitted_jobs->worker_live);
-                            auto child_sums = partition_take(local_plan.allocate<Interval>(
+                            auto child_sums = partition_take(local_plan.allocate<Sum>(
                                 partition_index(entries), partition_operation));
-                            auto child_samples = partition_take(local_plan.allocate<Interval>(
+                            auto child_samples = partition_take(local_plan.allocate<Sample>(
                                 partition_index(rank), partition_operation));
                             auto child_cache = partition_take(local_plan.allocate<Numerators>(
                                 partition_index(rank), partition_operation));
@@ -594,7 +628,9 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
             const auto drop = 3 * bits - grid.output_fractional_bits;
             for (std::size_t i = 0; i < entries; ++i) {
                 work.charge();
-                const auto output = rescale(work, sums.values()[i], drop);
+                const auto& sum = sums.values()[i];
+                const Interval wide{RankWide{sum.lower}, RankWide{sum.upper}};
+                const auto output = rescale(work, wide, drop);
                 check_slot(output);
                 math.charge(2);
                 result.values()[i] = {
