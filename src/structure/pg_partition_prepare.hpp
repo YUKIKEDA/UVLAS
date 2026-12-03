@@ -50,17 +50,9 @@ inline PgIntegrationPartition partition_prepare(const PgPartitionRequest& reques
     d.traces = partition_allocate<PgPartitionEdgeTrace>(plan, budget.trace_capacity);
     d.contacts = partition_allocate<PgPartitionContact>(plan, budget.contact_capacity);
     PgPartitionScratch scratch;
-    scratch.raw_lines = partition_allocate<PgPartitionLine>(plan, p.line_capacity);
-    scratch.raw_vertices = partition_allocate<PgPartitionPoint>(plan, p.intersection_capacity);
-    for (auto& array : scratch.pieces)
-        array = partition_allocate<PgPartitionClipPiece>(plan, p.piece_capacity);
-    for (auto& array : scratch.clip)
-        array = partition_allocate<PgPartitionClipEdge>(plan, p.clip_vertex_capacity);
-    scratch.occurrences = partition_allocate<PgPartitionEdgeOccurrence>(plan, p.edge_capacity);
     scratch.order = partition_allocate<core::Index>(plan, budget.scratch_capacity);
     scratch.merge = partition_allocate<core::Index>(plan, budget.scratch_capacity);
     scratch.remap = partition_allocate<core::Index>(plan, budget.scratch_capacity);
-    scratch.queue = partition_allocate<core::Index>(plan, budget.scratch_capacity);
     PgPartitionAlgebra algebra{limits, budget, plan};
     PgPartitionGeometry geometry{d, scratch, algebra, request};
     const auto measured = limits.algebra.timing == ExactTimingMode::Enabled;
@@ -75,18 +67,36 @@ inline PgIntegrationPartition partition_prepare(const PgPartitionRequest& reques
     }
     {
         const core::StageScope phase{intersection_timing, core::MeasurementStage::Preparation};
+        scratch.raw_lines = partition_allocate<PgPartitionLine>(plan, p.line_capacity);
         geometry.make_lines();
+        scratch.raw_lines = {};
+        scratch.raw_vertices = partition_allocate<PgPartitionPoint>(plan, p.intersection_capacity);
         geometry.make_vertices();
+        scratch.raw_vertices = {};
     }
     {
         const core::StageScope phase{planar_timing, core::MeasurementStage::Preparation};
-        geometry.arrange();
+        for (auto& array : scratch.pieces)
+            array = partition_allocate<PgPartitionClipPiece>(plan, p.piece_capacity);
+        for (auto& array : scratch.clip)
+            array = partition_allocate<PgPartitionClipEdge>(plan, p.clip_vertex_capacity);
+        {
+            auto cut_signs = partition_allocate<std::int8_t>(plan, p.intersection_capacity);
+            geometry.arrange(cut_signs.values());
+        }
         geometry.retain_pieces();
+        scratch.pieces = {};
+        scratch.clip = {};
     }
     {
         const core::StageScope phase{trace_timing, core::MeasurementStage::Preparation};
         PgPartitionTopology topology{geometry};
+        scratch.occurrences = partition_allocate<PgPartitionEdgeOccurrence>(plan, p.edge_capacity);
         topology.make_edges();
+        scratch.occurrences = {};
+        scratch.merge = {};
+        // Edge sorting is finished. Components and contacts use the same buffer.
+        scratch.queue = std::move(scratch.order);
         topology.components();
         topology.make_domains();
         topology.contacts();

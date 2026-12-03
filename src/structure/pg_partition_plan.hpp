@@ -157,14 +157,14 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
         add(add(mul(3, sort(m)), mul(2, sort(pairs))), mul(mul(2, pairs), partition_log(pairs)));
     // The source points are homogenized per source edge instead of cached: 6
     // products supplement the contract's 17 source-line opcodes. Pair admission
-    // includes four closed-square comparisons. Both clipped half-polygons
-    // recompute endpoint signs. Budget all M classification passes, up to r
-    // two-sided clips, and the initial four supporting-line searches.
+    // includes four closed-square comparisons. Each cut classifies at most P
+    // distinct vertices; both half-polygons reuse those signs. Also budget the
+    // initial four supporting-line searches.
     // Contact tests consume both endpoints, hence eight coordinate comparisons.
     auto numeric = add(add(p.original_scalars, 18), add(mul(3, o.input_points), mul(3, m)));
     for (const auto term :
          {mul(23, o.segments), mul(27, pairs), mul(52, mul(o.segments, o.segments)),
-          add(add(mul(4, mul(m, v)), mul(16, mul(r, v))), mul(32, m)), mul(7, mul(c, m)), mul(6, c),
+          add(mul(4, mul(m, pairs)), mul(32, m)), mul(7, mul(c, m)), mul(6, c),
           mul(c, add(add(mul(10, o.segments), mul(24, p.triangles)), mul(4, p.cells))), mul(4, u),
           mul(4, o.input_points), mul(4, c), mul(3, p.cells), mul(3, p.layers), std::uint64_t{8},
           mul(146, u), mul(22, mul(u, add(o.segments, p.named_segments))),
@@ -189,6 +189,8 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
     for (const auto term : {mul(o.segments, o.segments),
                             pairs,
                             mul(m, add(mul(3, v), mul(3, c))),
+                            mul(m, pairs),
+                            mul(2, mul(r, v)),
                             mul(4, add(pairs, m)),
                             mul(mul(2, u), partition_log(m)),
                             mul(c, m),
@@ -233,6 +235,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
     charge(m, sizeof(PgPartitionLine));
     charge(pairs, sizeof(PgPartitionPoint));
     charge(pairs, sizeof(core::Index));
+    charge(pairs, sizeof(std::int8_t));
     charge(p.cells, sizeof(PgPartitionCell));
     charge(c, sizeof(PgPartitionPiece));
     charge(u, sizeof(core::Index));
@@ -247,7 +250,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
     charge(mul(2, c), sizeof(PgPartitionClipPiece));
     charge(mul(2, v), sizeof(PgPartitionClipEdge));
     charge(u, sizeof(PgPartitionEdgeOccurrence));
-    charge(mul(4, p.scratch_capacity), sizeof(core::Index));
+    charge(mul(3, p.scratch_capacity), sizeof(core::Index));
     // Each fresh scalar opcode creates at most one accounted RationalStorage.
     charge(numeric, sizeof(RationalStorage));
     const auto terms = graph.height.terms().size();

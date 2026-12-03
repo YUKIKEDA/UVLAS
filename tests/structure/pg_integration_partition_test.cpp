@@ -511,8 +511,8 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
     // Independent integer substitution of the adopted contract: I=40,N=S=16,
     // M=66,C=1954,P=2145,U=8712,K=64,T=L=2,Nb=1,text=7.
     CHECK(forecast.clip_vertex_capacity == 8712);
-    CHECK(forecast.numeric_operations == 23073715);
-    CHECK(forecast.topology_visits == 170638077);
+    CHECK(forecast.numeric_operations == 12697723);
+    CHECK(forecast.topology_visits == 171859935);
     constexpr auto practical = 48ULL * 1024ULL * 1024ULL * 1024ULL;
     CHECK(forecast.owned_payload_bytes < practical);
     core::ResourcePlan plan{practical};

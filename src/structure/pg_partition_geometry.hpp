@@ -364,18 +364,16 @@ struct PgPartitionGeometry {
         }
         partition_fail(core::FailureCode::GeometryInvalid);
     }
-    void clip_half(std::span<const PgPartitionClipEdge> polygon, core::Index cut, int sign,
+    void clip_half(std::span<const PgPartitionClipEdge> polygon,
+                   std::span<const std::int8_t> cut_signs, core::Index cut, int sign,
                    std::size_t output_side) {
         const auto first = clip_edge_count;
         for (std::size_t i = 0; i < polygon.size(); ++i) {
+            op.visit();
             const auto& a = polygon[i];
             const auto b = polygon[(i + 1) % polygon.size()].vertex;
-            const auto sa = sign * op.line_value(data.lines.values()[static_cast<std::size_t>(cut)],
-                                                 vertex(a.vertex))
-                                       .sign();
-            const auto sb =
-                sign *
-                op.line_value(data.lines.values()[static_cast<std::size_t>(cut)], vertex(b)).sign();
+            const auto sa = sign * cut_signs[static_cast<std::size_t>(a.vertex)];
+            const auto sb = sign * cut_signs[static_cast<std::size_t>(b)];
             if (sa >= 0)
                 append(scratch.clip[output_side],
                        clip_edge_count) = {a.vertex, sa == 0 && sb < 0 ? cut : a.line};
@@ -391,7 +389,9 @@ struct PgPartitionGeometry {
             partition_fail(core::FailureCode::GeometryInvalid);
         append(scratch.pieces[output_side], clip_piece_count) = {first, count};
     }
-    void arrange() {
+    void arrange(std::span<std::int8_t> signs) {
+        const auto cut_signs = signs.first(static_cast<std::size_t>(data.vertex_count));
+        constexpr std::int8_t unknown = 2;
         const std::array corners{find_corner(false, false), find_corner(true, false),
                                  find_corner(true, true), find_corner(false, true)};
         for (std::size_t i = 0; i < 4; ++i)
@@ -400,6 +400,9 @@ struct PgPartitionGeometry {
         clip_piece_count = 1;
         clip_edge_count = 4;
         for (core::Index cut = 0; cut < partition_index(data.line_count); ++cut) {
+            const auto& line = data.lines.values()[static_cast<std::size_t>(cut)];
+            op.visit(cut_signs.size());
+            std::ranges::fill(cut_signs, unknown);
             const auto next = 1 - active_clip;
             const auto old_count = clip_piece_count;
             clip_piece_count = 0;
@@ -412,16 +415,17 @@ struct PgPartitionGeometry {
                 bool positive = false, negative = false;
                 for (const auto& edge : polygon) {
                     op.visit();
-                    const auto value =
-                        op.line_value(data.lines.values()[static_cast<std::size_t>(cut)],
-                                      vertex(edge.vertex))
-                            .sign();
+                    // All polygons use the same immutable arrangement vertices.
+                    auto& value = cut_signs[static_cast<std::size_t>(edge.vertex)];
+                    if (value == unknown)
+                        value = static_cast<std::int8_t>(
+                            op.line_value(line, vertex(edge.vertex)).sign());
                     positive = positive || value > 0;
                     negative = negative || value < 0;
                 }
                 if (positive && negative) {
-                    clip_half(polygon, cut, 1, next);
-                    clip_half(polygon, cut, -1, next);
+                    clip_half(polygon, cut_signs, cut, 1, next);
+                    clip_half(polygon, cut_signs, cut, -1, next);
                 } else {
                     const auto first = clip_edge_count;
                     for (const auto edge : polygon)
