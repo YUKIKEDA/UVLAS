@@ -84,6 +84,10 @@ inline PgIntegrationPartition partition_prepare(const PgPartitionRequest& reques
             auto cut_signs = partition_allocate<std::int8_t>(plan, p.intersection_capacity);
             geometry.arrange(cut_signs.values());
         }
+        const auto inactive = 1 - geometry.active_clip;
+        scratch.pieces[inactive] = {};
+        scratch.clip[inactive] = {};
+        scratch.occurrences = partition_allocate<PgPartitionEdgeOccurrence>(plan, p.edge_capacity);
         geometry.retain_pieces();
         scratch.pieces = {};
         scratch.clip = {};
@@ -91,8 +95,10 @@ inline PgIntegrationPartition partition_prepare(const PgPartitionRequest& reques
     {
         const core::StageScope phase{trace_timing, core::MeasurementStage::Preparation};
         PgPartitionTopology topology{geometry};
-        scratch.occurrences = partition_allocate<PgPartitionEdgeOccurrence>(plan, p.edge_capacity);
-        topology.make_edges();
+        {
+            auto ranges = partition_allocate<PgPartitionSourceRange>(plan, p.segments);
+            topology.make_edges(ranges.values());
+        }
         scratch.occurrences = {};
         scratch.merge = {};
         // Edge sorting is finished. Components and contacts use the same buffer.

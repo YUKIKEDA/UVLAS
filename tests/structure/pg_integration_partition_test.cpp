@@ -113,6 +113,34 @@ void check_topology(const PgIntegrationPartition& result, const std::array<Oracl
     }
 }
 
+void check_source_provenance(const PgIntegrationPartition& result) {
+    const auto vertices = take(result.vertices());
+    const auto points = take(result.source_points());
+    const auto sources = take(result.sources());
+    const auto indices = take(result.edge_source_indices());
+    const auto within = [](const PgPartitionPoint& a, const PgPartitionPoint& b,
+                           const PgPartitionPoint& p) {
+        return determinant(a, b, p) == 0 &&
+               (actual(p.s) - actual(a.s)) * (actual(p.s) - actual(b.s)) <= 0 &&
+               (actual(p.t) - actual(a.t)) * (actual(p.t) - actual(b.t)) <= 0;
+    };
+    for (const auto& edge : take(result.edges())) {
+        const auto& a = vertices[static_cast<std::size_t>(edge.vertices[0])];
+        const auto& b = vertices[static_cast<std::size_t>(edge.vertices[1])];
+        std::vector<core::Index> expected;
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            const auto& ids = sources[i].endpoints;
+            const auto& first = points[static_cast<std::size_t>(ids[0])];
+            const auto& last = points[static_cast<std::size_t>(ids[1])];
+            if (within(first, last, a) && within(first, last, b))
+                expected.push_back(static_cast<core::Index>(i));
+        }
+        const auto recorded = indices.subspan(static_cast<std::size_t>(edge.first_source),
+                                              static_cast<std::size_t>(edge.source_count));
+        CHECK(std::ranges::equal(recorded, expected));
+    }
+}
+
 template <class T>
 concept RvalueVertices = requires(const T&& value) { std::move(value).vertices(); };
 static_assert(!RvalueVertices<PgIntegrationPartition>);
@@ -511,8 +539,8 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
     // Independent integer substitution of the adopted contract: I=40,N=S=16,
     // M=66,C=1954,P=2145,U=8712,K=64,T=L=2,Nb=1,text=7.
     CHECK(forecast.clip_vertex_capacity == 8712);
-    CHECK(forecast.numeric_operations == 12697723);
-    CHECK(forecast.topology_visits == 171859935);
+    CHECK(forecast.numeric_operations == 9631899);
+    CHECK(forecast.topology_visits == 171869047);
     constexpr auto practical = 48ULL * 1024ULL * 1024ULL * 1024ULL;
     CHECK(forecast.owned_payload_bytes < practical);
     core::ResourcePlan plan{practical};
@@ -527,6 +555,7 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
     CHECK(take(result.edges()).size() == 83);
     CHECK(take(result.triangles()).size() == 57);
     CHECK(result.validate_for(f.request()));
+    check_source_provenance(result);
     // Check atomization without using the supporting-line incidence table.
     const auto vertices = take(result.vertices());
     for (const auto& edge : take(result.edges())) {
@@ -542,4 +571,21 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
             CHECK(determinant(a, b, candidate) != 0);
         }
     }
+}
+
+TEST_CASE("PG partition preserves bounded provenance for source endpoints outside the square",
+          "[SH-D07][N4-02][N4-08][property]") {
+    Fixture f;
+    const std::array<PgPartitionPoint, 6> endpoints{{{f.r("1", "2"), f.r("3", "2")},
+                                                     {f.r("1", "2"), f.r("1", "4")},
+                                                     {f.r("1", "2"), f.r("-1", "2")},
+                                                     {f.r("1", "2"), f.r("3", "4")},
+                                                     {f.r("1", "2"), f.r("2")},
+                                                     {f.r("1", "2"), f.r("3")}}};
+    f.refinements.push_back({23, 4, endpoints[0], endpoints[1]});
+    f.refinements.push_back({23, 5, endpoints[2], endpoints[3]});
+    f.refinements.push_back({23, 6, endpoints[4], endpoints[5]});
+    const auto result = prepare(f);
+    check_source_provenance(result);
+    CHECK(result.validate_for(f.request()));
 }

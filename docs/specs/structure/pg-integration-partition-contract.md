@@ -120,19 +120,24 @@ NumericOpcodeは有理add/subtract/multiply/divide/compare/clone、整数gcd/exa
 
 同次crossの入力整数を有理p/1として処理しても、この数に内部gcdを再びopcodeとして足さない。nested整数scratchは外部forecastへ数える。整数原始演算を直接使う場合も上界を狭めず、正規化の生存slotを確認する。
 
-全callのnumeric上限は次のRで計画する。各項は上表のbody数、同次入力点3積、定数/入力clone、centroid6、shoelace各辺4演算と面積/被覆集約、境界の両端包含22に対応する。
+全callのnumeric上限は次のRで計画する。各項は上表のbody数、同次入力点3積、定数/入力clone、centroid6、shoelace各辺4演算と面積/被覆集約、元辺の区間探索、名付き境界のtrace検査に対応する。
 
 $$
 \begin{aligned}
 R={}&I+18+3N+3M+23S+27P+52S^2+4MP+32M+7CM+6C\\
  &+C(10S+24T+4K)+4U+4N+4C+3K+3L+8\\
- &+146U+22U(S+Nb)+8K(P+U)+R_{sort}.
+ &+146U+22UNb+2S[1+2\lceil\log_2(P+1)\rceil]+8K(P+U)+R_{sort}.
 \end{aligned}
 $$
 
 各元辺で両端を同次座標へ変換する6回の積と、各線対交点に対する閉正方形の4回の比較も数える。
 切断段の有理演算は、最大M本の線ごとに、最大P個の頂点を4演算で分類する。
 初期正方形の4辺の支持線検索には別に32M演算を加える。
+原子辺の出現を記録するときに、切断で確定した支持線番号も保持する。
+元辺ごとに両端の辞書順を判定し、整列済み頂点で閉区間の開始位置と終了直後の位置を二分探索する。
+各探索は最大 $\lceil\log_2(P+1)\rceil$ 回比較し、辞書順の比較1回は有理比較2回以下とする。
+元辺の端点が正方形の外にあっても、区間内にある頂点を同じ手順で求められる。
+原子辺が元辺に由来する条件は、支持線番号が等しく、原子辺の両端が元辺の頂点区間に含まれることである。
 セルの接触検査では候補辺の両端を検査する。
 直線・頂点sortは安定merge sort。
 件数xの比較上限をD(x)=x ceil(log2(max(1,x)))とし、Rsort=3D(M)+4D(P)とする。後段のindexだけのsortは数値opcodeに含めず、同じDでtopology側へ追加する。canonical有理scalarを比較するときの内部乗算bitもBへ含める。
@@ -141,12 +146,16 @@ TopologyVisitはloopの1反復、recordの書込/比較、binary-searchの1比�
 切断では、符号表の初期化にMP、両側の辺の訪問に2rVを加える。
 4本の正方形境界では、正方形内にある片が両側に分かれることはない。
 辺の原子化では、片の辺出現を高々V件とし、各辺で最大M−1件を抽出、整列、重複除去する。
-有理演算は行わず、TopologyVisitの上界は $V[2(M-1)+D(M-1)]$ となる。隠れた再帰や予定外の再走査を認めない。bodyの追加はRとbit/slot計画の同時更新を必須にする。実行はopcode/visitを呼ぶ前に残量を検査し、予定上界を超える場合は成功を公開しない。利用者はnumeric/topologyの別quotaを指定し、片方の未使用量を他方へ流用しない。
+有理演算は行わず、TopologyVisitの上界は $V[2(M-1)+D(M-1)]$ となる。
+辺の出現記録に $U$、元辺の端点比較と区間探索に $S[1+2\lceil\log_2(P+1)\rceil]$ を加える。
+隠れた再帰や予定外の再走査を認めない。bodyの追加はRとbit/slot計画の同時更新を必須にする。実行はopcode/visitを呼ぶ前に残量を検査し、予定上界を超える場合は成功を公開しない。利用者はnumeric/topologyの別quotaを指定し、片方の未使用量を他方へ流用しない。
 
 ### 累積payloadと同時scratchを混同しない
 
 所有payloadは実allocateごとのsizeof×容量を全call累積で計上する。計画配列は、元入力snapshot I scalar/全index、線M×3 scalarと由来、交点P×2 scalarと線対、切断用のP個の符号（各1 byte）、片ping-pong 2V index、最終片U index、辺U/出現U、三角形U、体積UL、水平面2UL、側面UL、全cell K、接触K(P+M²)、由来U(S+Nb)、順序・併合・再対応の3配列（各max(U,P,M,C)）である。各arrayはchecked上限で1回確保し、無計画なvector増設をしない。
 未整理の直線と頂点、切断中の片、辺の出現表は、それぞれを使う工程で確保し、最後に読み終えた時点で解放する。
+切断を終えたら非アクティブ側の片と辺を解放し、保持する片の原子辺を出現表に記録する。
+元辺の頂点区間は元辺数S個分を確保し、由来の集約後に解放する。
 符号表は切断中だけ保持し、面片の採用・原子化を始める前に解放する。
 辺の整列に使った順序配列は、整列後に連結成分と接触判定の作業領域へ移す。名付き境界名等の全UTF-8 byte合計をTextPayloadとしてmaximum_text_bytesとchecked比較し、所有byte配列1本と各offset/countを確保前に課金する。元文書/呼出しのstringを借用しない。コピー1byteをTopologyVisit 1回として全量を操作計画へ加える。recordの可変列はoffset/countと共有の所有arrayへ平坦化する。実sizeofはprivate純粋layout accessorで得る。
 

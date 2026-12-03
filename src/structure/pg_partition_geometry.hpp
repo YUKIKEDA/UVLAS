@@ -545,8 +545,15 @@ struct PgPartitionGeometry {
                 // vertex because the next polygon edge starts there.
                 for (std::size_t k = 0; k + 1 < count; ++k) {
                     op.visit();
-                    if (selected[k] != selected[k + 1])
-                        append(data.piece_vertices, data.piece_vertex_count) = selected[k];
+                    if (selected[k] != selected[k + 1]) {
+                        const auto from = selected[k], to = selected[k + 1];
+                        const auto occurrence = data.piece_vertex_count;
+                        append(data.piece_vertices, data.piece_vertex_count) = from;
+                        op.visit();
+                        scratch.occurrences.values()[static_cast<std::size_t>(occurrence)] = {
+                            std::min(from, to), std::max(from, to),
+                            partition_index(data.piece_count), line, from < to};
+                    }
                 }
             }
             result.vertex_count = partition_index(data.piece_vertex_count) - result.first_vertex;

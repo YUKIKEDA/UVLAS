@@ -27,22 +27,29 @@ struct PgPartitionTopology {
         }
         return result;
     }
-    void make_edges() {
-        std::uint64_t count = 0;
-        for (std::size_t i = 0; i < d.piece_count; ++i) {
-            const auto& piece = d.pieces.values()[i];
-            const auto vertices =
-                d.piece_vertices.values().subspan(static_cast<std::size_t>(piece.first_vertex),
-                                                  static_cast<std::size_t>(piece.vertex_count));
-            for (std::size_t j = 0; j < vertices.size(); ++j) {
-                const auto a = vertices[j], b = vertices[(j + 1) % vertices.size()];
-                if (a == b)
-                    partition_fail(core::FailureCode::GeometryInvalid);
-                g.append(s.occurrences, count) = {std::min(a, b), std::max(a, b),
-                                                  static_cast<core::Index>(i), a < b};
-            }
+    void locate_sources(std::span<PgPartitionSourceRange> ranges) {
+        const auto vertices = d.vertices.values().first(static_cast<std::size_t>(d.vertex_count));
+        const auto before = [&](const PgPartitionPoint& a, const PgPartitionPoint& b) {
+            op.visit();
+            return op.point_order(a, b) < 0;
+        };
+        for (std::size_t i = 0; i < ranges.size(); ++i) {
+            const auto& source = d.sources.values()[i];
+            const auto& a = g.original(source.endpoints[0]);
+            const auto& b = g.original(source.endpoints[1]);
+            const auto forward = before(a, b);
+            // A source can extend outside the arrangement square. Its endpoints need
+            // only insertion bounds, not corresponding vertices in the arrangement.
+            const auto first =
+                std::lower_bound(vertices.begin(), vertices.end(), forward ? a : b, before);
+            const auto last =
+                std::upper_bound(vertices.begin(), vertices.end(), forward ? b : a, before);
+            ranges[i] = {first - vertices.begin(), last - vertices.begin()};
         }
-        auto order = s.order.values().first(static_cast<std::size_t>(count));
+    }
+    void make_edges(std::span<PgPartitionSourceRange> ranges) {
+        locate_sources(ranges);
+        auto order = s.order.values().first(static_cast<std::size_t>(d.piece_vertex_count));
         for (std::size_t i = 0; i < order.size(); ++i)
             order[i] = static_cast<core::Index>(i);
         const auto key = [&](core::Index i) {
@@ -63,6 +70,8 @@ struct PgPartitionTopology {
                     s.occurrences.values()[static_cast<std::size_t>(order[end])];
                 if (occurrence.first != first.first || occurrence.second != first.second)
                     break;
+                if (occurrence.line != first.line)
+                    partition_fail(core::FailureCode::GeometryInvalid);
                 auto& side = occurrence.forward ? edge.left : edge.right;
                 if (side)
                     partition_fail(core::FailureCode::GeometryInvalid);
@@ -75,10 +84,11 @@ struct PgPartitionTopology {
             for (std::size_t j = 0; j < d.sources.size(); ++j) {
                 op.visit();
                 const auto& source = d.sources.values()[j];
-                if (op.on_segment(g.original(source.endpoints[0]), g.original(source.endpoints[1]),
-                                  g.vertex(first.first)) &&
-                    op.on_segment(g.original(source.endpoints[0]), g.original(source.endpoints[1]),
-                                  g.vertex(first.second))) {
+                // On a common supporting line, lexicographic vertex order is
+                // segment order, including for vertical lines.
+                const auto& range = ranges[j];
+                if (d.source_lines.values()[j] == first.line && range.first <= first.first &&
+                    first.second < range.past_last) {
                     g.append(d.edge_sources, d.edge_source_count) = static_cast<core::Index>(j);
                     domain = domain ||
                              std::holds_alternative<PgPartitionDomainSource>(source.descriptor);

@@ -155,6 +155,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
     const auto sort = [&](std::uint64_t x) { return mul(x, partition_log(x)); };
     const auto sort_ops =
         add(add(mul(3, sort(m)), mul(2, sort(pairs))), mul(mul(2, pairs), partition_log(pairs)));
+    const auto source_search_visits = mul(o.segments, add(1, mul(2, partition_log(add(pairs, 1)))));
     // The source points are homogenized per source edge instead of cached: 6
     // products supplement the contract's 17 source-line opcodes. Pair admission
     // includes four closed-square comparisons. Each cut classifies at most P
@@ -167,7 +168,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
           add(mul(4, mul(m, pairs)), mul(32, m)), mul(7, mul(c, m)), mul(6, c),
           mul(c, add(add(mul(10, o.segments), mul(24, p.triangles)), mul(4, p.cells))), mul(4, u),
           mul(4, o.input_points), mul(4, c), mul(3, p.cells), mul(3, p.layers), std::uint64_t{8},
-          mul(146, u), mul(22, mul(u, add(o.segments, p.named_segments))),
+          mul(146, u), mul(22, mul(u, p.named_segments)), mul(2, source_search_visits),
           mul(8, mul(p.cells, add(pairs, u))), sort_ops})
         numeric = add(numeric, term);
     o.numeric_operations = numeric;
@@ -196,6 +197,8 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
                             mul(c, m),
                             mul(c, add(add(o.segments, p.triangles), p.cells)),
                             atomization,
+                            u,
+                            source_search_visits,
                             mul(2, mul(u, u)),
                             mul(p.cells, add(u, pairs)),
                             mul(u, add(add(o.segments, p.named_segments), p.triangles)),
@@ -250,6 +253,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
     charge(mul(2, c), sizeof(PgPartitionClipPiece));
     charge(mul(2, v), sizeof(PgPartitionClipEdge));
     charge(u, sizeof(PgPartitionEdgeOccurrence));
+    charge(o.segments, sizeof(PgPartitionSourceRange));
     charge(mul(3, p.scratch_capacity), sizeof(core::Index));
     // Each fresh scalar opcode creates at most one accounted RationalStorage.
     charge(numeric, sizeof(RationalStorage));
