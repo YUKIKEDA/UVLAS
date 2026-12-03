@@ -1,0 +1,48 @@
+{
+  "scope": "Principal submatrix of stored Q48 only.",
+  "matrix_sha256": "5bed4574023ffad46005a4c5dcf18cca7cdf2c60dd0390f0fc77cee6631334be",
+  "original_size": 2048,
+  "block_size": 1024,
+  "negative_and_analytic_controls": {
+    "non_diagonally_dominant_complex_matrix": true,
+    "validated_inverse_bound": "[0.6500000000277764011807265124 +/- 6.81e-30]",
+    "direct_Arb_inverse_norm": "[0.6035533905932737622004221811 +/- 3.16e-29]",
+    "zero_preconditioner_rejected": true,
+    "integer_recombination_cap": 460420808704
+  },
+  "blocks": [
+    {
+      "block": "even",
+      "formation_seconds": 0.4533359589986503,
+      "approximate_inverse_seconds": 0.31569483695784584,
+      "verification_seconds": 1.0196082289912738,
+      "input_integer_quantization_upper": "[1.907348632812500000000000000e-6 +/- 4.82e-35]",
+      "input_projection_roundoff_upper": "[3.357875323975204622900380149e-13 +/- 3.36e-41]",
+      "quantized_preconditioner_norm_inf_upper": "[0.6611914909194638312328606844 +/- 5.17e-30]",
+      "max_exact_integer_recombination_sum_cap": 356410592000000,
+      "exact_quantized_defect_inf_upper": "[4.925472638669249042535075602e-8 +/- 3.57e-36]",
+      "original_defect_inf_upper": "[1.310377634639049515557208604e-6 +/- 2.99e-34]",
+      "inverse_bound_inf_upper": "[0.6611923573311410722307090769 +/- 1.27e-29]"
+    },
+    {
+      "block": "odd",
+      "formation_seconds": 0.22788624797249213,
+      "approximate_inverse_seconds": 0.29564732901053503,
+      "verification_seconds": 1.1245671710348688,
+      "input_integer_quantization_upper": "[1.907348632812500000000000000e-6 +/- 4.82e-35]",
+      "input_projection_roundoff_upper": "[4.039768908149968510221920402e-13 +/- 1.15e-41]",
+      "quantized_preconditioner_norm_inf_upper": "[0.5558724444927065633237361908 +/- 4.11e-30]",
+      "max_exact_integer_recombination_sum_cap": 356301877504000,
+      "exact_quantized_defect_inf_upper": "[4.923562789168178858786223972e-8 +/- 3.79e-36]",
+      "original_defect_inf_upper": "[1.109478399472609763166652885e-6 +/- 2.00e-34]",
+      "inverse_bound_inf_upper": "[0.5558730612218608376939180110 +/- 4.88e-29]"
+    }
+  ],
+  "symmetry_breaking_inf_upper": "[5.638494458296592825987803767e-11 +/- 4.41e-39]",
+  "mirror_average_inverse_norm_upper": "[1.217065418553001909924627088 +/- 2.61e-29]",
+  "mirror_perturbation_contraction_upper": "[6.862416617895524520274089087e-11 +/- 4.41e-39]",
+  "exact_original_Q48_inverse_norm_inf_upper": "[1.217065418636522009463799508 +/- 4.67e-28]",
+  "whole_original_observable": null,
+  "elapsed_seconds": 4.257615959038958,
+  "peak_RSS_KiB": 367456
+}
