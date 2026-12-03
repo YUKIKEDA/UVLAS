@@ -71,11 +71,8 @@ pg::PgPreparedPatch prepare_patch(const io::SiCase& source, const CasePgRuleBind
                         ? std::move(*qualified)
                         : partition_take(prepare_case_pg_reference(
                               source, rule.shell, limits.reference, workspace, plan));
-    const auto owners = partition_take(geometry.source());
-    auto rank = partition_take(pg::PgRankPreparation::prepare(owners.dictionary, owners.partition,
-                                                              limits.rank, workspace, plan));
-    auto basis = partition_take(pg::PgReferenceBasis::prepare(std::move(geometry), std::move(rank),
-                                                              limits.rank, workspace, plan));
+    auto basis = partition_take(
+        pg::PgReferenceBasis::prepare(std::move(geometry), limits.rank, workspace, plan));
     const auto* points = std::get_if<std::span<const pg::PgDiscreteVolumePoint>>(&rule.quadrature);
     auto gram = partition_take(
         points != nullptr

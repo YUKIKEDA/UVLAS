@@ -1723,3 +1723,42 @@ TEST_CASE("PG basis binding rejects stale rank or work limits before moving the 
     CHECK(invalid.error().code == core::FailureCode::InvalidInput);
     CHECK(no_allocations.allocated_bytes() == 0);
 }
+
+TEST_CASE("PG basis from its owned geometry uses one complete rank proof",
+          "[SH-D03][N4-08][negative][verification]") {
+    Fixture f;
+    const Frame frame{f};
+    core::ResourcePlan setup{cap};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto inputs = prepare_inputs(f, setup);
+    auto geometry = take(prepare_candidate(inputs, frame.view(), reference_limits(), setup));
+    auto rank = make_rank(geometry, workspace, setup);
+    const auto original = take(rank.preparation());
+    const auto bound = take(bind_basis(geometry, rank, rank_limits(), workspace, setup));
+
+    Fixture direct_fixture;
+    const Frame direct_frame{direct_fixture};
+    auto direct_inputs = prepare_inputs(direct_fixture, setup);
+    auto direct_geometry =
+        take(prepare_candidate(direct_inputs, direct_frame.view(), reference_limits(), setup));
+    const auto prepare_direct = [&](core::ResourcePlan& plan) {
+        return PgReferenceBasis::prepare(std::move(direct_geometry), rank_limits(), workspace,
+                                         plan);
+    };
+    core::ResourcePlan too_small{original.preflight_bytes - 1};
+    const auto rejected = prepare_direct(too_small);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(too_small.allocated_bytes() == 0);
+    REQUIRE(direct_geometry.source());
+
+    core::ResourcePlan single{original.preflight_bytes};
+    const auto direct = take(prepare_direct(single));
+    CHECK_FALSE(direct_geometry.source());
+    CHECK(single.allocated_bytes() == original.allocated_payload_bytes);
+    CHECK(take(direct.reference_identity()) == take(bound.reference_identity()));
+    const auto* direct_rank = take(direct.rank());
+    const auto* bound_rank = take(bound.rank());
+    CHECK(std::ranges::equal(take(direct_rank->selected()), take(bound_rank->selected())));
+    CHECK(take(direct_rank->preparation()).proof_rows == original.proof_rows);
+}

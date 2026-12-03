@@ -37,6 +37,13 @@ public:
     prepare(PgReferenceGeometry&&, PgRankPreparation&&, const PgRankPreparationLimits&,
             core::Workspace&, core::ResourcePlan&) noexcept;
 
+    /// Prepare and prove the rank directly against this geometry's owned input.
+    /// Consume the geometry only after successful preparation.
+    [[nodiscard]] static core::Result<PgReferenceBasis> prepare(PgReferenceGeometry&&,
+                                                                const PgRankPreparationLimits&,
+                                                                core::Workspace&,
+                                                                core::ResourcePlan&) noexcept;
+
     /// Return exact values for a selected column on the requested partition side.
     [[nodiscard]] core::Result<PgReferenceBasisValue> evaluate(const PgReferencePoint&,
                                                                PgRankBasisColumn,

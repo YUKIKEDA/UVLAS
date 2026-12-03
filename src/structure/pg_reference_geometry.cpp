@@ -370,6 +370,18 @@ core::Result<PgReferenceBasis> PgReferenceBasis::prepare(PgReferenceGeometry&& g
     });
 }
 
+core::Result<PgReferenceBasis> PgReferenceBasis::prepare(PgReferenceGeometry&& geometry,
+                                                         const PgRankPreparationLimits& limits,
+                                                         core::Workspace& workspace,
+                                                         core::ResourcePlan& plan) noexcept {
+    return partition_entry([&]() -> core::Result<PgReferenceBasis> {
+        const auto source = partition_take(geometry.source());
+        auto rank = partition_take(PgRankPreparation::prepare(source.dictionary, source.partition,
+                                                              limits, workspace, plan));
+        return PgReferenceBasis{std::move(geometry), std::move(rank)};
+    });
+}
+
 BasisReferencePoint PgReferenceBasis::locate(ReferenceArithmetic& m,
                                              const PgReferencePoint& query) const {
     const auto graph = partition_take(geometry_.inputs_.graph.view());
