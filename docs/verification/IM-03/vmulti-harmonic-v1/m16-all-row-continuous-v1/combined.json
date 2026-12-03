@@ -1,0 +1,22 @@
+{
+  "raw_matrix_sha256": "01d6d49b1b12b3b4d11c57f34f8c55a2a27401d82ba5163373d1d869f2f4039a",
+  "whole_delta_l1_upper": "[1.604238906174878568440224398e-7 +/- 3.19e-36]",
+  "controlling_original_row": 2121,
+  "stored_inverse_inf_upper": "[5.491452532198983368555528656 +/- 3.72e-28]",
+  "phase": {
+    "rhs_inf_upper": "[29.51779358517681021962321944 +/- 6.03e-28]",
+    "gamma_inf_upper": "[162.0955633922492210031818245 +/- 2.65e-26]",
+    "continuation_inverse_upper": "[5.491457369954258424129495624 +/- 4.98e-28]",
+    "load_circle_upper_Nm": "[0.03404486316908955668293284071 +/- 1.18e-30]",
+    "phase_upper_deg": "[0.0002549876239003339739794117033 +/- 1.85e-32]",
+    "amplitude_relative_percent_upper": "[0.0004450373588883122743015088222 +/- 1.31e-32]"
+  },
+  "three_grid": {
+    "observable": "tail My, main-pitch",
+    "old_increment_upper_deg": "[0.8233210468495894315059889742 +/- 2.08e-29]",
+    "new_increment_lower_deg": "[0.4308697867838692313156520570 +/- 8e-33]",
+    "threshold_upper_deg": "[0.3470704161953959481574334511 +/- 1.92e-29]",
+    "signed_separation_lower_deg": "[0.08379937058847328315821860592 +/- 9.03e-31]",
+    "scope": "Rules out the specified uniform geometric-tail sufficient condition only."
+  }
+}
