@@ -1083,10 +1083,10 @@ core::Result<PgFlatOriginalBasisVolume> PgFlatOriginalBasisVolume::prepare(
                     partition_fail(core::FailureCode::StaleGeneration);
                 const auto& thickness = flat_thickness(source, graph, math);
                 check_support(rank, count, graph.n * 2, math);
-                constexpr std::uint64_t scratch = 2 * (gradient_degree + 1) * plane_slots +
-                                                  dimension * gradient_slots + 9 * gradient_slots +
-                                                  reference_live_rationals;
                 const auto admit_rows = [&](std::uint64_t retained_terms) {
+                    constexpr std::uint64_t scratch = 2 * (gradient_degree + 1) * plane_slots +
+                                                      dimension * gradient_slots +
+                                                      9 * gradient_slots + reference_live_rationals;
                     math.leaf_limits = limits.algebra;
                     math.admit(partition_add(scratch, partition_mul(dimension, retained_terms)));
                 };
