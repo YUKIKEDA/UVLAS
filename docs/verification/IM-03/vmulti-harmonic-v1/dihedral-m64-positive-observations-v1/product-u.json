@@ -1,0 +1,314 @@
+{
+  "case": [
+    5,
+    64,
+    128
+  ],
+  "observations": [
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-heave",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.01160526379339765186481980746 +/- 4.63e-30]",
+        "relative_amplitude_upper": "[4.303744714588015830941428573e-6 +/- 5.83e-35]",
+        "phase_degrees_upper": "[0.0002465864082483895789451244871 +/- 3.73e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.008978086467093248619948115281 +/- 1.18e-31]",
+        "relative_amplitude_upper": "[3.329467937302384473704033052e-6 +/- 2.63e-34]",
+        "phase_degrees_upper": "[0.0001907644608319068622181535643 +/- 4.37e-32]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.02058298487258607893895096477 +/- 2.08e-30]",
+        "relative_amplitude_upper": "[7.633080465282803504410281045e-6 +/- 2.36e-34]",
+        "phase_degrees_upper": "[0.0004373432953487062115943450452 +/- 1.54e-34]"
+      }
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-heave",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.01290675980434240709498497444 +/- 4.84e-30]",
+        "relative_amplitude_upper": "[4.212191275629677040360305393e-6 +/- 7.89e-35]",
+        "phase_degrees_upper": "[0.0002413407825961206042548727044 +/- 3.24e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.01074912250313290954659088734 +/- 4.40e-30]",
+        "relative_amplitude_upper": "[3.508032023771159809854627848e-6 +/- 5.01e-35]",
+        "phase_degrees_upper": "[0.0002009954293592365828019213655 +/- 2.64e-32]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.02365577487852957741190047939 +/- 4.07e-30]",
+        "relative_amplitude_upper": "[7.720190820323297387464876427e-6 +/- 4.01e-35]",
+        "phase_degrees_upper": "[0.0004423343510445597331730966913 +/- 2.65e-32]"
+      }
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-heave",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.007225304174059700396613377788 +/- 5.17e-32]",
+        "relative_amplitude_upper": "[1.424216597532709790350587325e-5 +/- 3.94e-33]",
+        "phase_degrees_upper": "[0.0008160160015386511117493625644 +/- 3.58e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.006015800819951548170475332091 +/- 9.93e-32]",
+        "relative_amplitude_upper": "[1.185802416070978241700901427e-5 +/- 1.61e-33]",
+        "phase_degrees_upper": "[0.0006794147377887531281997704847 +/- 2.87e-32]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.01323984076822408100602283861 +/- 2.72e-30]",
+        "relative_amplitude_upper": "[2.609772615316770015274494593e-5 +/- 4.60e-33]",
+        "phase_degrees_upper": "[0.001495289563634436723575757132 +/- 1.34e-31]"
+      }
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-heave",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.03750670702451404200217551019 +/- 3.89e-30]",
+        "relative_amplitude_upper": "[1.420888803229741227268804922e-5 +/- 3.29e-33]",
+        "phase_degrees_upper": "[0.0008141093158519804052607142249 +/- 3.79e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.03132332330011619944267989089 +/- 8.20e-31]",
+        "relative_amplitude_upper": "[1.186637269579501651180105626e-5 +/- 4.51e-33]",
+        "phase_degrees_upper": "[0.0006798930736142875865530043018 +/- 1.77e-33]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.06880334769446620928315393046 +/- 1.47e-30]",
+        "relative_amplitude_upper": "[2.606517983567407718390734590e-5 +/- 3.02e-33]",
+        "phase_degrees_upper": "[0.001493424797002725081376904685 +/- 1.94e-31]"
+      }
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-pitch",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.03705667973933861203656404949 +/- 3.30e-30]",
+        "relative_amplitude_upper": "[4.213624204453932430417138713e-6 +/- 2.76e-34]",
+        "phase_degrees_upper": "[0.0002414228833700938099564897869 +/- 3.16e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.02732386027411792554574175324 +/- 3.80e-30]",
+        "relative_amplitude_upper": "[3.106925717442986122578834554e-6 +/- 2.85e-34]",
+        "phase_degrees_upper": "[0.0001780137308704248299273963756 +/- 2.40e-32]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.06435898552699063528175426895 +/- 1.58e-30]",
+        "relative_amplitude_upper": "[7.318102460829594327458981474e-6 +/- 4.85e-34]",
+        "phase_degrees_upper": "[0.0004192963850535801316107546860 +/- 4.20e-32]"
+      }
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-pitch",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.04223370515103343579319083644 +/- 6.77e-31]",
+        "relative_amplitude_upper": "[4.022229777071933634008739171e-6 +/- 4.80e-34]",
+        "phase_degrees_upper": "[0.0002304567904586891668091966543 +/- 4.28e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.03263189310985633111062361454 +/- 1.89e-30]",
+        "relative_amplitude_upper": "[3.107775019279970919601187589e-6 +/- 3.46e-34]",
+        "phase_degrees_upper": "[0.0001780623922812170015697947300 +/- 2.16e-32]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.07485098505185758979361184028 +/- 4.14e-30]",
+        "relative_amplitude_upper": "[7.128615873082611209073112626e-6 +/- 3.56e-34]",
+        "phase_degrees_upper": "[0.0004084396033010594077807138953 +/- 8.31e-33]"
+      }
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-pitch",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.02224850258177267043176376442 +/- 2.11e-31]",
+        "relative_amplitude_upper": "[1.419356597322765325234173772e-5 +/- 1.14e-33]",
+        "phase_degrees_upper": "[0.0008132314265337445451134036481 +/- 3.26e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.01844876427706058902680837840 +/- 1.01e-30]",
+        "relative_amplitude_upper": "[1.176947104413307958716780774e-5 +/- 5.52e-34]",
+        "phase_degrees_upper": "[0.0006743410179458240301582641985 +/- 4.95e-32]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.04069699800310446836325573274 +/- 1.12e-30]",
+        "relative_amplitude_upper": "[2.596289453397243775394521445e-5 +/- 3.78e-33]",
+        "phase_degrees_upper": "[0.001487564280907015848204773790 +/- 3.30e-31]"
+      }
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-pitch",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.1152664076314134611333851868 +/- 4.47e-29]",
+        "relative_amplitude_upper": "[1.413116497840836520683024853e-5 +/- 2.46e-33]",
+        "phase_degrees_upper": "[0.0008096561128928230695244330252 +/- 3.69e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.09652625220954674947922109984 +/- 3.64e-30]",
+        "relative_amplitude_upper": "[1.183367424638915862608017741e-5 +/- 3.70e-33]",
+        "phase_degrees_upper": "[0.0006780195904665783353189044859 +/- 1.67e-32]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.2117886159910475057126991745 +/- 4.95e-29]",
+        "relative_amplitude_upper": "[2.596437188090728342696598029e-5 +/- 2.22e-34]",
+        "phase_degrees_upper": "[0.001487648926651287624161249105 +/- 1.07e-31]"
+      }
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-heave",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.007082992138723577517102866046 +/- 3.41e-31]",
+        "relative_amplitude_upper": "[0.0002180611271269850613822253074 +/- 4.82e-32]",
+        "phase_degrees_upper": "[0.01249398235925812601139896640 +/- 1.34e-30]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.006977355157720794097894751549 +/- 4.66e-31]",
+        "relative_amplitude_upper": "[0.0002148082274183883520024187185 +/- 3.78e-32]",
+        "phase_degrees_upper": "[0.01230760493041078769688495448 +/- 4.16e-30]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.01405918230704697632649138586 +/- 1.58e-30]",
+        "relative_amplitude_upper": "[0.0004328341865011457029455127129 +/- 2.59e-32]",
+        "phase_degrees_upper": "[0.02479957288984182440497433678 +/- 2.13e-30]"
+      }
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-heave",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.008459091256516176301838385944 +/- 4.36e-31]",
+        "relative_amplitude_upper": "[0.0002077167096182379858500327388 +/- 1.58e-32]",
+        "phase_degrees_upper": "[0.01190129088105215233583428613 +/- 2.07e-30]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.008329845256431133106313837806 +/- 3.25e-31]",
+        "relative_amplitude_upper": "[0.0002045423681099400401292096040 +/- 4.19e-32]",
+        "phase_degrees_upper": "[0.01171941450602950383778087739 +/- 9.54e-31]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.01678828487802351102498229984 +/- 3.04e-31]",
+        "relative_amplitude_upper": "[0.0004122437256260136416065451823 +/- 2.55e-32]",
+        "phase_degrees_upper": "[0.02361982627813117440980340697 +/- 3.01e-30]"
+      }
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-heave",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.006985752634848770724246251226 +/- 4.43e-31]",
+        "relative_amplitude_upper": "[5.497933504152031608518143875e-6 +/- 9.02e-35]",
+        "phase_degrees_upper": "[0.0003150083858330698418489703734 +/- 2.23e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.004718686327225765658844759781 +/- 2.74e-31]",
+        "relative_amplitude_upper": "[3.713698257225127361168559014e-6 +/- 4.13e-34]",
+        "phase_degrees_upper": "[0.0002127792365245780641337711674 +/- 4.51e-32]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.01169674684117163399461145039 +/- 1.79e-30]",
+        "relative_amplitude_upper": "[9.205584524544809089225547654e-6 +/- 1.34e-34]",
+        "phase_degrees_upper": "[0.0005274411412148116020527685757 +/- 4.18e-32]"
+      }
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-heave",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.03577469448130633166017860621 +/- 4.11e-30]",
+        "relative_amplitude_upper": "[5.411703290858683579738385684e-6 +/- 4.23e-34]",
+        "phase_degrees_upper": "[0.0003100677585447746072344106681 +/- 3.64e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.02457693211072042048006024805 +/- 2.03e-30]",
+        "relative_amplitude_upper": "[3.717791030435103596253875462e-6 +/- 3.98e-34]",
+        "phase_degrees_upper": "[0.0002130137351560155315049902307 +/- 4.40e-32]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.06030941218046215154450011546 +/- 2.76e-30]",
+        "relative_amplitude_upper": "[9.123114791023702055831754127e-6 +/- 1.47e-34]",
+        "phase_degrees_upper": "[0.0005227159735462851756928602740 +/- 1.98e-32]"
+      }
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-pitch",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.02027351487340958716185800756 +/- 6.26e-31]",
+        "relative_amplitude_upper": "[0.0002161216592934166433203092756 +/- 1.53e-32]",
+        "phase_degrees_upper": "[0.01238285903527470964447125164 +/- 4.81e-30]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.01996407073990389231897183972 +/- 4.37e-31]",
+        "relative_amplitude_upper": "[0.0002128221819859594190895214980 +/- 1.18e-32]",
+        "phase_degrees_upper": "[0.01219381290661024492979992127 +/- 4.64e-30]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.04023747090676877234812273015 +/- 3.62e-30]",
+        "relative_amplitude_upper": "[0.0004289433298784921249185427132 +/- 3.20e-32]",
+        "phase_degrees_upper": "[0.02457664320597797380925733767 +/- 1.98e-31]"
+      }
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-pitch",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.02421281179947653729268521893 +/- 2.43e-30]",
+        "relative_amplitude_upper": "[0.0002059451511718059439073171951 +/- 2.45e-33]",
+        "phase_degrees_upper": "[0.01179978805673973373200466123 +/- 2.85e-30]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.02383576524600625341162376331 +/- 4.46e-30]",
+        "relative_amplitude_upper": "[0.0002027374756991871176370159615 +/- 1.47e-32]",
+        "phase_degrees_upper": "[0.01161600178627393242200874499 +/- 4.59e-30]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.04804634769378221289579404634 +/- 3.87e-30]",
+        "relative_amplitude_upper": "[0.0004086643228798006948373290618 +/- 7.67e-33]",
+        "phase_degrees_upper": "[0.02341474159031996019511789491 +/- 4.37e-30]"
+      }
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-pitch",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.02033150749466669298193241437 +/- 1.80e-30]",
+        "relative_amplitude_upper": "[5.535101478140742733435425728e-6 +/- 3.25e-34]",
+        "phase_degrees_upper": "[0.0003171379538757074169063828875 +/- 2.46e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.01356285087335935702382990386 +/- 1.82e-30]",
+        "relative_amplitude_upper": "[3.692378240217365262739946993e-6 +/- 2.41e-34]",
+        "phase_degrees_upper": "[0.0002115576895308777866001633188 +/- 2.40e-32]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.03389361092993240992091823563 +/- 2.60e-30]",
+        "relative_amplitude_upper": "[9.227283122366014909414028943e-6 +/- 1.48e-34]",
+        "phase_degrees_upper": "[0.0005286843792913712611639764582 +/- 4.70e-33]"
+      }
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-pitch",
+      "product_vs_ideal": {
+        "absolute_upper": "[0.1042263151145100593292972868 +/- 3.12e-29]",
+        "relative_amplitude_upper": "[5.448825829351111380073603604e-6 +/- 1.19e-34]",
+        "phase_degrees_upper": "[0.0003121947233252340217120549314 +/- 1.11e-32]"
+      },
+      "product_vs_positive": {
+        "absolute_upper": "[0.07017941481591839547141914510 +/- 1.04e-30]",
+        "relative_amplitude_upper": "[3.668888481748171159152104735e-6 +/- 2.12e-34]",
+        "phase_degrees_upper": "[0.0002102118255088021668581061519 +/- 1.12e-32]"
+      },
+      "positive_vs_ideal": {
+        "absolute_upper": "[0.1743961973595713366840247229 +/- 2.61e-29]",
+        "relative_amplitude_upper": "[9.117222494812684305562107366e-6 +/- 1.89e-34]",
+        "phase_degrees_upper": "[0.0005223783698417388917805732611 +/- 4.63e-32]"
+      }
+    }
+  ],
+  "tail_My_main_pitch_conditional_spatial_ceiling_Nm": "[80.59983595878077875135308396 +/- 2.29e-27]"
+}

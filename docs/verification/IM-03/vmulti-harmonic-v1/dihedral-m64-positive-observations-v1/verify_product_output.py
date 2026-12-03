@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import math
 from pathlib import Path
+from struct import pack
 
 
 def digest(path):
@@ -36,7 +37,7 @@ def read_result(path,m,n):
             if len(words)!=4 or not all(map(math.isfinite,words)):
                 raise ValueError("Invalid high/low representation")
             j=i//n*n+n-1-i%n
-            if words!=gamma[j]:
+            if pack("!4d",*words)!=pack("!4d",*gamma[j]):
                 raise ValueError("Unfolded original circulation lost even symmetry")
         for wing in drive["loads"]:
             if set(wing)!=set(("Fz","My")):

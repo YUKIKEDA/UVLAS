@@ -76,6 +76,72 @@ case "$mode" in
                 --age-starts "$UVLAS_FORMAL_AGES" > "$directory/observations.json"
         fi
         ;;
+    product-corrected|product-corrected-control)
+        product=$(git -C "$4" rev-parse --show-toplevel)
+        build=$(realpath "$5")
+        test "$(git -C "$product" rev-parse HEAD)" = 4d9b4aed9f91c35252727efa6d7ce77ac35633f6
+        git -C "$product" diff --quiet HEAD -- src include tests
+        [[ "$mode" = product-corrected-control ]] || memory_available $((16 * 1024 * 1024))
+        directory="$out/$mode"
+        mkdir "$directory" "$directory/coefficients"
+        mkdir -p "$directory/src/numerics"
+        git -C "$product" show HEAD:src/numerics/dense_solve.cpp > "$directory/src/numerics/dense_solve.cpp"
+        (
+            cd "$directory"
+            patch --batch --forward -s -p1 < "$here/dense-selector.patch"
+            printf '%s\n' \
+                '448b7f2929e0c098e71b9e4f5b98dd2d735a8a5d38201d0cea67120d1f20417e  src/numerics/dense_solve.cpp' \
+                | sha256sum -c -
+        )
+        cp "$here/corrected_case.cpp" "$directory/formal_case.cpp"
+        git -C "$product" show HEAD:src/coupling/discrete_nonpenetration.cpp > "$directory/timed_discrete.cpp"
+        python3 -B "$here/telemetry.py" "$directory/timed_discrete.cpp"
+        python3 -B "$here/prepare_checkpoint_probe.py" "$directory/timed_discrete.cpp"
+        python3 -B "$here/build_probe.py" "$build" "$directory" "$directory/src/numerics/dense_solve.cpp"
+        export UVLAS_FORMAL_MIRRORED_CASE="$out/case/d5-m64-n128-mirror.json"
+        export UVLAS_FORMAL_MIRRORED_CHORD=64 UVLAS_FORMAL_AGES="$out/ages.txt"
+        export UVLAS_FORMAL_OUTPUT="$directory/result.pending.json"
+        export UVLAS_HARMONIC_SAVE="$directory/coefficients"
+        if [[ "$mode" = product-corrected-control ]]; then
+            python3 -B "$prefix/dihedral-m64-product-case-v1/prepare_case.py" "$repo" "$directory/case" --m 2 --n 8
+            export UVLAS_FORMAL_MIRRORED_CASE="$directory/case/d5-m2-n8-mirror.json"
+            export UVLAS_FORMAL_MIRRORED_CHORD=2
+        fi
+        unset UVLAS_HARMONIC_RESTORE
+        {
+            date -Is
+            awk '/MemAvailable|MemTotal|SwapFree/ {print}' /proc/meminfo
+            cat /proc/loadavg
+            sha256sum "$UVLAS_FORMAL_MIRRORED_CASE" "$UVLAS_FORMAL_AGES" "$directory/formal_probe" \
+                "$directory/formal_case.cpp" "$directory/timed_discrete.cpp" "$directory/dense_solve.o"
+        } > "$directory/start.txt"
+        ulimit -Sv 10485760
+        status=0
+        /usr/bin/time -v -o "$directory/time.log" "$directory/formal_probe" \
+            '[.formal-mirrored-admission]' > "$directory/progress.log" 2>&1 || status=$?
+        printf '%s\n' "$status" > "$directory/exit-code"
+        if [[ "$status" -eq 0 ]]; then
+            mv "$directory/result.pending.json" "$directory/result.json"
+        fi
+        (
+            cd "$directory/coefficients"
+            shopt -s nullglob
+            members=(*.bin)
+            if [[ "${#members[@]}" -gt 0 ]]; then
+                sha256sum "$UVLAS_FORMAL_MIRRORED_CASE" "$UVLAS_FORMAL_AGES" "$directory/formal_probe" \
+                    "${members[@]}" > identity.sha256
+                sha256sum -c identity.sha256
+            fi
+        ) > "$directory/checkpoint-check.log"
+        if [[ "$status" -ne 0 ]]; then
+            exit "$status"
+        fi
+        span=128
+        [[ "$mode" = product-corrected ]] || span=8
+        python3 -B "$here/verify_product_output.py" "$directory/result.json" \
+            --m "$UVLAS_FORMAL_MIRRORED_CHORD" --n "$span" --start-record "$directory/start.txt" \
+            --input-case "$UVLAS_FORMAL_MIRRORED_CASE" --age-starts "$UVLAS_FORMAL_AGES" > "$directory/observations.json"
+        ;;
     checkpoint-control)
         product=$(git -C "$4" rev-parse --show-toplevel)
         build=$(realpath "$5")
@@ -129,11 +195,11 @@ case "$mode" in
             "$out/ideal-observations/observations.json"
         ;;
     compare)
-        python3 -B "$here/compare_u.py" "$out/product/result.json" \
+        python3 -B "$here/compare_u.py" "$out/product-corrected/result.json" \
             "$out/positive-observations/observations.json" "$out/ideal-observations/observations.json"
         ;;
     *)
-        printf '%s\n' 'Expected prepare, sample, product, checkpoint-control, archive, proof, ideal, positive, independent-contrast, or compare' >&2
+        printf '%s\n' 'Expected prepare, sample, product, product-corrected, product-corrected-control, checkpoint-control, archive, proof, ideal, positive, independent-contrast, or compare' >&2
         exit 2
         ;;
 esac
