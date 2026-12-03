@@ -1,0 +1,50 @@
+{
+  "case": [
+    5,
+    32,
+    128
+  ],
+  "unknowns": 8192,
+  "release_columns": 256,
+  "archive_npy_bytes": 1073741952,
+  "dense64_block_bytes": 8388608,
+  "legacy_gauss_direct_controls": [
+    {
+      "order": 24,
+      "relative": 7.862480607618049e-14,
+      "reversal_min": 5.543830257127626e-05
+    },
+    {
+      "order": 48,
+      "relative": 7.685704971263654e-14,
+      "reversal_min": 5.5438302571240496e-05
+    }
+  ],
+  "certified_rows": [
+    0,
+    127,
+    4000,
+    4063,
+    4096,
+    4223,
+    8114,
+    8141
+  ],
+  "certified_representatives": [
+    0,
+    4000,
+    4096,
+    8114
+  ],
+  "sample_original_full_rows": 8,
+  "sample_operator_delta_upper": "[1.492755553234990352410259372e-7 +/- 7.05e-36]",
+  "sample_static_coefficients": 65536,
+  "sample_release_coefficients": 2048,
+  "sample_analytic_age_nodes": 698538,
+  "direct_and_closure_seconds": 7.434153592970688,
+  "compact_assembly_seconds": 0.906898612040095,
+  "one_full_64_block_seconds": 7.266951527970377,
+  "one_64_block_worker_peak_rss_kib": 267032,
+  "eight_full_row_bound_seconds": 1.8765351900365204,
+  "parent_aggregate_rss_kib": 123332
+}
