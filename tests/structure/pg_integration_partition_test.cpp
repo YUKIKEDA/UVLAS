@@ -1,4 +1,5 @@
 #include "exact_polynomial_detail.hpp"
+#include "pg_partition_geometry.hpp"
 #include "pg_partition_snapshot.hpp"
 #include "pg_partition_test_support.hpp"
 
@@ -539,8 +540,8 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
     // Independent integer substitution of the adopted contract: I=40,N=S=16,
     // M=66,C=1954,P=2145,U=8712,K=64,T=L=2,Nb=1,E=384,G=3,text=7.
     CHECK(forecast.clip_vertex_capacity == 8712);
-    CHECK(forecast.numeric_operations == 8168725);
-    CHECK(forecast.topology_visits == 172024095);
+    CHECK(forecast.numeric_operations == 7265977);
+    CHECK(forecast.topology_visits == 171903843);
     constexpr auto practical = 48ULL * 1024ULL * 1024ULL * 1024ULL;
     CHECK(forecast.owned_payload_bytes < practical);
     core::ResourcePlan plan{practical};
@@ -571,6 +572,38 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
             CHECK(determinant(a, b, candidate) != 0);
         }
     }
+}
+
+TEST_CASE("PG partition chooses the first noncollinear turn for the exact centroid",
+          "[SH-D07][N4-02][N4-08][property]") {
+    Fixture f;
+    const auto request = f.request();
+    const auto work = limits();
+    core::ResourcePlan plan{cap};
+    detail::PgPartitionData data;
+    detail::PgPartitionScratch scratch;
+    auto budget = detail::partition_budget(request, work);
+    detail::PgPartitionAlgebra op{work, budget, plan};
+    detail::PgPartitionGeometry geometry{data, scratch, op, request};
+    data.vertices = take(plan.allocate<PgPartitionPoint>(5, detail::partition_operation));
+    auto vertices = data.vertices.values();
+    vertices[0] = f.point("0", "0");
+    vertices[1] = f.point("0", "1");
+    vertices[2] = {f.r("1", "2"), f.r("0")};
+    vertices[3] = f.point("1", "0");
+    vertices[4] = f.point("1", "1");
+    constexpr std::array<detail::PgPartitionClipEdge, 5> contour{{
+        {0, 0},
+        {2, 0},
+        {3, 1},
+        {4, 2},
+        {1, 3},
+    }};
+    const auto centroid = geometry.interior(contour);
+    CHECK(determinant(vertices[0], vertices[2], vertices[3]) == 0);
+    CHECK(determinant(vertices[2], vertices[3], vertices[4]) == Oracle{1} / 2);
+    CHECK(actual(centroid.s) == Oracle{5} / 6);
+    CHECK(actual(centroid.t) == Oracle{1} / 3);
 }
 
 TEST_CASE("PG partition requires complete external coverage of each named segment",

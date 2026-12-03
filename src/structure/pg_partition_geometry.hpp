@@ -456,13 +456,19 @@ struct PgPartitionGeometry {
     PgPartitionPoint interior(std::span<const PgPartitionClipEdge> polygon) {
         for (std::size_t i = 0; i < polygon.size(); ++i) {
             op.visit();
-            const auto& a = vertex(polygon[i].vertex);
-            const auto& b = vertex(polygon[(i + 1) % polygon.size()].vertex);
-            const auto& c = vertex(polygon[(i + 2) % polygon.size()].vertex);
-            if (op.orientation(a, b, c).sign() != 0) {
-                const auto ab_s = op.add(a.s, b.s), ab_t = op.add(a.t, b.t);
-                return {op.div(op.add(ab_s, c.s), three), op.div(op.add(ab_t, c.t), three)};
-            }
+            const auto& first = polygon[i];
+            const auto& second = polygon[(i + 1) % polygon.size()];
+            const auto third = polygon[(i + 2) % polygon.size()].vertex;
+            // Each nonzero edge determines its canonical supporting line.
+            // Two consecutive edges on distinct lines meet at a noncollinear triple.
+            if (first.line == second.line || first.vertex == second.vertex ||
+                second.vertex == third)
+                continue;
+            const auto& a = vertex(first.vertex);
+            const auto& b = vertex(second.vertex);
+            const auto& c = vertex(third);
+            const auto ab_s = op.add(a.s, b.s), ab_t = op.add(a.t, b.t);
+            return {op.div(op.add(ab_s, c.s), three), op.div(op.add(ab_t, c.t), three)};
         }
         partition_fail(core::FailureCode::GeometryInvalid);
     }
