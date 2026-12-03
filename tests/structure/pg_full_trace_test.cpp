@@ -289,10 +289,43 @@ TEST_CASE("PG nonconforming full trace owns coefficient rows and the original du
             as.front().edge, as.front().first, split_eta, as.front().along_first, split_along, {}},
         PgTraceEdgeSpan{
             as.front().edge, split_eta, as.front().last, split_along, as.front().along_last, {}}};
-    const auto support =
-        take(PgFullTrace::prepare_support(a, support_spans, info.left, ca, limits, ws, plan));
+    core::ResourcePlan support_budget{profile};
+    const auto support = take(
+        PgFullTrace::prepare_support(a, support_spans, info.left, ca, limits, ws, support_budget));
     const auto fixed = take(support.info());
     REQUIRE(fixed.overlaps == 2);
+    REQUIRE(fixed.nonzeros > 0);
+    auto exact_trace_limits = limits;
+    exact_trace_limits.maximum_nonzeros = fixed.nonzeros - 1;
+    core::ResourcePlan short_nonzeros{profile};
+    check_failure(PgFullTrace::prepare_support(a, support_spans, info.left, ca, exact_trace_limits,
+                                               ws, short_nonzeros),
+                  core::FailureCode::ResourceExceeded);
+    exact_trace_limits.maximum_nonzeros = fixed.nonzeros;
+    core::ResourcePlan replay_budget{support_budget.allocated_bytes()};
+    const auto replay = take(PgFullTrace::prepare_support(a, support_spans, info.left, ca,
+                                                          exact_trace_limits, ws, replay_budget));
+    CHECK(replay_budget.allocated_bytes() == support_budget.allocated_bytes());
+    REQUIRE(replay.original_rows().size() == support.original_rows().size());
+    for (std::size_t i = 0; i < support.original_rows().size(); ++i) {
+        const auto& original = support.original_rows()[i];
+        const auto& row = replay.original_rows()[i];
+        CHECK(row.overlap == original.overlap);
+        CHECK(row.field == original.field);
+        CHECK(row.power == original.power);
+        CHECK(row.unique_row == original.unique_row);
+        CHECK(row.scale == original.scale);
+        CHECK(row.prescribed == original.prescribed);
+    }
+    REQUIRE(take(replay.info()).unique_rows == fixed.unique_rows);
+    for (std::size_t i = 0; i < fixed.unique_rows; ++i) {
+        const auto ordinal = static_cast<core::Index>(i);
+        const auto original = take(support.unique_row(ordinal));
+        const auto row = take(replay.unique_row(ordinal));
+        CHECK(std::ranges::equal(original, row, [](const auto& expected, const auto& actual) {
+            return expected.column == actual.column && expected.coefficient == actual.coefficient;
+        }));
+    }
     const auto bending_slope = [](const PgTraceOriginalRow& row) {
         return row.field == PgCoefficientField::C && row.power == 1;
     };
