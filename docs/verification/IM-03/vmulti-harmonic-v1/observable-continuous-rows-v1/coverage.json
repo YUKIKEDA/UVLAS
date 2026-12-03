@@ -1,0 +1,50 @@
+{
+  "vector_bytes_sha256": "1384db7ee392c273498688e16617d0c81fd147f44a08a0df0c5fcba69c2e8931",
+  "weight_scope": "Absolute mass of the exact binary approximate dual, not the unknown exact dual.",
+  "sets": [
+    {
+      "target_fraction": "5/10",
+      "unpaired_original": {
+        "minimal_rows": 1129,
+        "previous_fraction_upper": "[0.4996984430807278316479625079 +/- 4.55e-29]",
+        "achieved_fraction_lower": "[0.5000049057598028323051785565 +/- 1.89e-29]"
+      },
+      "mirror_representatives": {
+        "minimal_rows": 565,
+        "previous_fraction_upper": "[0.4996984430807278316479624558 +/- 4.66e-29]",
+        "achieved_fraction_lower": "[0.5003113684388778329623947720 +/- 1.78e-29]"
+      },
+      "original_rows_evaluated_via_pairs": 1130,
+      "ordered_representative_rows_sha256": "60663107cf5d4365b9736208ea2631cb63fce5f95f4fba458806299ee4290457",
+      "representative_rows_by_main_and_tail": [
+        78,
+        487
+      ],
+      "static_unique_edge_evaluations": 9437760,
+      "individual_moving_edge_integrals": 290410,
+      "reconstructed_original_coefficients": 9256960
+    },
+    {
+      "target_fraction": "9/10",
+      "unpaired_original": {
+        "minimal_rows": 3308,
+        "previous_fraction_upper": "[0.8999342389145210360665710093 +/- 5.07e-30]",
+        "achieved_fraction_lower": "[0.9000202356132313817768004167 +/- 4.76e-29]"
+      },
+      "mirror_representatives": {
+        "minimal_rows": 1654,
+        "previous_fraction_upper": "[0.8998482422158106903563411871 +/- 3.63e-29]",
+        "achieved_fraction_lower": "[0.9000202356132313817768004744 +/- 4.67e-29]"
+      },
+      "original_rows_evaluated_via_pairs": 3308,
+      "ordered_representative_rows_sha256": "9c90028bf78551fda820ebb353ab9ed5b7aabd3ba79cb1eb1e92090885cf692f",
+      "representative_rows_by_main_and_tail": [
+        574,
+        1080
+      ],
+      "static_unique_edge_evaluations": 27628416,
+      "individual_moving_edge_integrals": 850156,
+      "reconstructed_original_coefficients": 27099136
+    }
+  ]
+}

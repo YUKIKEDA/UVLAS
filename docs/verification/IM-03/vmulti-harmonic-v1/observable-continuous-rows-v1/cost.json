@@ -1,0 +1,221 @@
+{
+  "vector_bytes_sha256": "1384db7ee392c273498688e16617d0c81fd147f44a08a0df0c5fcba69c2e8931",
+  "weight_scope": "Absolute mass of the exact binary approximate dual, not the unknown exact dual.",
+  "sets": [
+    {
+      "target_fraction": "5/10",
+      "unpaired_original": {
+        "minimal_rows": 1129,
+        "previous_fraction_upper": "[0.4996984430807278316479625079 +/- 4.55e-29]",
+        "achieved_fraction_lower": "[0.5000049057598028323051785565 +/- 1.89e-29]"
+      },
+      "mirror_representatives": {
+        "minimal_rows": 565,
+        "previous_fraction_upper": "[0.4996984430807278316479624558 +/- 4.66e-29]",
+        "achieved_fraction_lower": "[0.5003113684388778329623947720 +/- 1.78e-29]"
+      },
+      "original_rows_evaluated_via_pairs": 1130,
+      "ordered_representative_rows_sha256": "60663107cf5d4365b9736208ea2631cb63fce5f95f4fba458806299ee4290457",
+      "representative_rows_by_main_and_tail": [
+        78,
+        487
+      ],
+      "static_unique_edge_evaluations": 9437760,
+      "individual_moving_edge_integrals": 290410,
+      "reconstructed_original_coefficients": 9256960
+    },
+    {
+      "target_fraction": "9/10",
+      "unpaired_original": {
+        "minimal_rows": 3308,
+        "previous_fraction_upper": "[0.8999342389145210360665710093 +/- 5.07e-30]",
+        "achieved_fraction_lower": "[0.9000202356132313817768004167 +/- 4.76e-29]"
+      },
+      "mirror_representatives": {
+        "minimal_rows": 1654,
+        "previous_fraction_upper": "[0.8998482422158106903563411871 +/- 3.63e-29]",
+        "achieved_fraction_lower": "[0.9000202356132313817768004744 +/- 4.67e-29]"
+      },
+      "original_rows_evaluated_via_pairs": 3308,
+      "ordered_representative_rows_sha256": "9c90028bf78551fda820ebb353ab9ed5b7aabd3ba79cb1eb1e92090885cf692f",
+      "representative_rows_by_main_and_tail": [
+        574,
+        1080
+      ],
+      "static_unique_edge_evaluations": 27628416,
+      "individual_moving_edge_integrals": 850156,
+      "reconstructed_original_coefficients": 27099136
+    }
+  ],
+  "cost": {
+    "groups": [
+      {
+        "stage": 0,
+        "wing": 0,
+        "covered_rows": 78,
+        "selected_probes": [
+          {
+            "row": 3499,
+            "static_sample_edges": 522,
+            "wake_sample_strips": 32,
+            "wake_sample_counts": {
+              "closed": 98,
+              "variable": 95266,
+              "integrals": 66,
+              "terminal": 0
+            },
+            "static_sample_seconds": 0.003481383027974516,
+            "wake_sample_seconds": 0.8062561569968238,
+            "linear_forecast_seconds": 6.390429479567419,
+            "allowed": true
+          },
+          {
+            "row": 3762,
+            "static_sample_edges": 522,
+            "wake_sample_strips": 32,
+            "wake_sample_counts": {
+              "closed": 98,
+              "variable": 98247,
+              "integrals": 66,
+              "terminal": 0
+            },
+            "static_sample_seconds": 0.003186829970218241,
+            "wake_sample_seconds": 0.792568952019792,
+            "linear_forecast_seconds": 6.274409488413243,
+            "allowed": true
+          }
+        ]
+      },
+      {
+        "stage": 0,
+        "wing": 1,
+        "covered_rows": 487,
+        "selected_probes": [
+          {
+            "row": 7707,
+            "static_sample_edges": 522,
+            "wake_sample_strips": 32,
+            "wake_sample_counts": {
+              "closed": 98,
+              "variable": 196132,
+              "integrals": 66,
+              "terminal": 0
+            },
+            "static_sample_seconds": 0.0029255300178192556,
+            "wake_sample_seconds": 1.4596506839734502,
+            "linear_forecast_seconds": 11.461199559999812,
+            "allowed": true
+          },
+          {
+            "row": 7317,
+            "static_sample_edges": 522,
+            "wake_sample_strips": 32,
+            "wake_sample_counts": {
+              "closed": 98,
+              "variable": 190643,
+              "integrals": 66,
+              "terminal": 0
+            },
+            "static_sample_seconds": 0.002875615027733147,
+            "wake_sample_seconds": 1.471524954016786,
+            "linear_forecast_seconds": 11.552077656109098,
+            "allowed": true
+          }
+        ]
+      },
+      {
+        "stage": 1,
+        "wing": 0,
+        "covered_rows": 496,
+        "selected_probes": [
+          {
+            "row": 4019,
+            "static_sample_edges": 522,
+            "wake_sample_strips": 32,
+            "wake_sample_counts": {
+              "closed": 98,
+              "variable": 101713,
+              "integrals": 66,
+              "terminal": 0
+            },
+            "static_sample_seconds": 0.0029190279892645776,
+            "wake_sample_seconds": 0.7938225870020688,
+            "linear_forecast_seconds": 6.275602982308941,
+            "allowed": true
+          },
+          {
+            "row": 2358,
+            "static_sample_edges": 522,
+            "wake_sample_strips": 32,
+            "wake_sample_counts": {
+              "closed": 98,
+              "variable": 83623,
+              "integrals": 66,
+              "terminal": 0
+            },
+            "static_sample_seconds": 0.002913386037107557,
+            "wake_sample_seconds": 0.6426521480316296,
+            "linear_forecast_seconds": 5.098125384827709,
+            "allowed": true
+          }
+        ]
+      },
+      {
+        "stage": 1,
+        "wing": 1,
+        "covered_rows": 593,
+        "selected_probes": [
+          {
+            "row": 6294,
+            "static_sample_edges": 522,
+            "wake_sample_strips": 32,
+            "wake_sample_counts": {
+              "closed": 98,
+              "variable": 178567,
+              "integrals": 66,
+              "terminal": 0
+            },
+            "static_sample_seconds": 0.0029271829989738762,
+            "wake_sample_seconds": 1.365542989980895,
+            "linear_forecast_seconds": 10.728353141575953,
+            "allowed": true
+          },
+          {
+            "row": 5418,
+            "static_sample_edges": 522,
+            "wake_sample_strips": 32,
+            "wake_sample_counts": {
+              "closed": 98,
+              "variable": 179432,
+              "integrals": 66,
+              "terminal": 0
+            },
+            "static_sample_seconds": 0.0039543790044263005,
+            "wake_sample_seconds": 1.3980983970104717,
+            "linear_forecast_seconds": 11.01476097758683,
+            "allowed": true
+          }
+        ]
+      }
+    ],
+    "estimates": [
+      {
+        "target_fraction": "5/10",
+        "prior_two_full_rows_scale_seconds": [
+          3224.572652770148,
+          4707.810263488209
+        ],
+        "stratified_preflight_scale_seconds": 6097.661721873766
+      },
+      {
+        "target_fraction": "9/10",
+        "prior_two_full_rows_scale_seconds": [
+          9439.722420675796,
+          13781.802081078757
+        ],
+        "stratified_preflight_scale_seconds": 15365.179693255419
+      }
+    ],
+    "limitation": "Sample-based extrapolation for strict row evaluation only; neither a wall-clock bound nor a validated phase / inverse sensitivity budget."
+  }
+}
