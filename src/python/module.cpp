@@ -783,7 +783,8 @@ PYBIND11_MODULE(_uvlas, module) {
         .value("Bytes", core::ResourceKind::Bytes)
         .value("Iterations", core::ResourceKind::Iterations)
         .value("OperatorApplications", core::ResourceKind::OperatorApplications)
-        .value("Nanoseconds", core::ResourceKind::Nanoseconds);
+        .value("Nanoseconds", core::ResourceKind::Nanoseconds)
+        .value("Bits", core::ResourceKind::Bits);
     py::class_<core::Failure>(module, "Failure",
                               "Owned failure with category, operation and diagnostic context.")
         .def_readonly("code", &core::Failure::code,

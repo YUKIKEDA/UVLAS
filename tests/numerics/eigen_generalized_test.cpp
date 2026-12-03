@@ -1,3 +1,5 @@
+#include "eigen_generalized_two_word.hpp"
+
 #include <boost/multiprecision/cpp_int.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -646,4 +648,92 @@ TEST_CASE("Generalized consumer allocation failures preserve a value failure and
     CHECK(accepted->eigenvalues()[0] == .5);
     CHECK(k.values()[0] == 2);
     CHECK(m.values()[0] == 4);
+}
+
+TEST_CASE("Two-word generalized candidate preserves a sub-Binary64 stiffness term",
+          "[EIG-06][EIG-10][N4-07][negative]") {
+    core::ResourcePlan plan{1'000'000};
+    constexpr double tail = 0x1p-80;
+    constexpr auto k_generation = core::NumericalGeneration{70};
+    constexpr auto m_generation = core::NumericalGeneration{71};
+    constexpr auto result_generation = core::NumericalGeneration{72};
+    auto k = numerics::PrecisionBuffer<double>::two_word(
+        matrix(2, std::array{-2., 0., 0., 3.}, plan), matrix(2, std::array{tail, 0., 0., 0.}, plan),
+        k_generation);
+    auto m = numerics::PrecisionBuffer<double>::two_word(
+        matrix(2, std::array{1., 0., 0., 1.}, plan), matrix(2, std::array{0., 0., 0., 0.}, plan),
+        m_generation);
+    REQUIRE(k);
+    REQUIRE(m);
+    constexpr std::array scales{2., 4.};
+    const auto candidate = [&](const auto& stiffness, numerics::linear::BackendMemoryLimit limit) {
+        return eig::detail::generalized_two_word_candidate(stiffness, *m, scales, 2.,
+                                                           result_generation, limit, plan);
+    };
+    constexpr std::uint64_t sufficient_bytes = 1'000'000;
+    const auto obtained = candidate(*k, numerics::linear::EstimateAdmission{sufficient_bytes});
+    REQUIRE(obtained);
+    CHECK(obtained->eigenvalues.generation() == result_generation);
+    CHECK(obtained->basis.generation() == result_generation);
+    const auto& lambda = std::get<numerics::TwoWord<double>>(obtained->eigenvalues.storage());
+    CHECK(Exact{lambda.hi.values()[0]} + Exact{lambda.lo.values()[0]} == -4 + Exact{2 * tail});
+    CHECK(Exact{lambda.hi.values()[1]} + Exact{lambda.lo.values()[1]} == 6);
+    const auto& phi = std::get<numerics::TwoWord<double>>(obtained->basis.storage());
+    const auto expected_basis = std::array{2., 0., 0., 4.};
+    for (std::size_t i = 0; i < expected_basis.size(); ++i)
+        CHECK(Exact{phi.hi.values()[i]} + Exact{phi.lo.values()[i]} == expected_basis[i]);
+
+    const auto physical_k = numerics::PrecisionBuffer<double>::two_word(
+        matrix(2, std::array{-1., 0., 0., 0.375}, plan),
+        matrix(2, std::array{tail / 2, 0., 0., 0.}, plan), k_generation);
+    const auto physical_m = numerics::PrecisionBuffer<double>::two_word(
+        matrix(2, std::array{0.25, 0., 0., 0.0625}, plan),
+        matrix(2, std::array{0., 0., 0., 0.}, plan), m_generation);
+    REQUIRE(physical_k);
+    REQUIRE(physical_m);
+    constexpr std::array no_projection_error{0., 0.};
+    const auto compare = [&](std::span<const double> stiffness_error,
+                             std::span<const double> mass_error, std::stop_token stop = {}) {
+        return eig::detail::bound_two_word_generalized({*physical_k, stiffness_error},
+                                                       {*physical_m, mass_error}, *obtained, scales,
+                                                       2., 1., std::move(stop), plan);
+    };
+    const auto exact = compare(no_projection_error, no_projection_error);
+    REQUIRE(exact);
+    CHECK(exact->residual == 0.);
+    CHECK(exact->normalization == 0.);
+    CHECK(exact->orthogonality == 0.);
+
+    const auto with_stiffness_error = compare(std::array{0.125, 0.}, no_projection_error);
+    REQUIRE(with_stiffness_error);
+    CHECK(with_stiffness_error->residual >= 0.25);
+    const auto with_mass_error = compare(no_projection_error, std::array{0.0078125, 0.});
+    REQUIRE(with_mass_error);
+    CHECK(with_mass_error->residual >= 0.06249);
+    CHECK(with_mass_error->normalization >= 0.03125);
+    CHECK(with_mass_error->orthogonality >= 0.03125);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    const auto stopped = compare(no_projection_error, no_projection_error, cancelled.get_token());
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code == core::FailureCode::Cancelled);
+
+    const auto denied = candidate(*k, numerics::linear::EstimateAdmission{0});
+    REQUIRE_FALSE(denied);
+    CHECK(denied.error().code == core::FailureCode::ResourceExceeded);
+    const auto no_proof = candidate(*k, numerics::linear::RequireProvenBound{sufficient_bytes});
+    REQUIRE_FALSE(no_proof);
+    CHECK(no_proof.error().code == core::FailureCode::Unsupported);
+
+    auto asymmetric = numerics::PrecisionBuffer<double>::two_word(
+        matrix(2, std::array{-2., 0., 0., 3.}, plan),
+        matrix(2, std::array{tail, 0., tail, 0.}, plan), k_generation);
+    REQUIRE(asymmetric);
+    const auto rejected =
+        candidate(*asymmetric, numerics::linear::EstimateAdmission{sufficient_bytes});
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == core::FailureCode::InvalidInput);
+    CHECK(k->generation() == k_generation);
+    CHECK(m->generation() == m_generation);
 }

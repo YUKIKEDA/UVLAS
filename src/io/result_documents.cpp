@@ -65,7 +65,8 @@ constexpr std::array operation_names{UVLAS_RESULT_NAME(Operation, PrepareModel),
 using Resource = core::ResourceKind;
 constexpr std::array resource_names{
     UVLAS_RESULT_NAME(Resource, Bytes), UVLAS_RESULT_NAME(Resource, Iterations),
-    UVLAS_RESULT_NAME(Resource, OperatorApplications), UVLAS_RESULT_NAME(Resource, Nanoseconds)};
+    UVLAS_RESULT_NAME(Resource, OperatorApplications), UVLAS_RESULT_NAME(Resource, Nanoseconds),
+    UVLAS_RESULT_NAME(Resource, Bits)};
 #undef UVLAS_RESULT_NAME
 
 template <class Enum, std::size_t N>

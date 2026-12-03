@@ -257,6 +257,19 @@ TEST_CASE("The adopted failed exit categories are emitted as numbers", "[IO4-05]
         CHECK(recovered.status().exit_code == number);
         CHECK(recovered.status().failure == Failure{code, Operation::PrepareModel});
     }
+
+    ResourcePlan plan{capacity};
+    FailureDetails details;
+    details.resources = ResourceUsage{ResourceKind::Bits, 2305, 2304};
+    const Failure failure{FailureCode::ResourceExceeded, Operation::EvaluateStructure, details};
+    const auto status = take(ResultStatus::failed(failure, FailedResultExit::Resources));
+    const auto output = take(write_result_documents(status, {}, capacity, plan, {}));
+    CHECK(Json::parse(output.status()).at("failure").at("details").at("resources").at("kind") ==
+          "Bits");
+    ResourcePlan reading{parser_budget};
+    const auto recovered = take(read_result_documents(
+        bytes(output.status()), bytes(output.provenance()), read_limits, reading));
+    CHECK(recovered.status().failure == failure);
 }
 
 TEST_CASE("Result inspection owns historical outcome, build and case identities",

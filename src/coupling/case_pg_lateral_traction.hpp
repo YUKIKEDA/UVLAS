@@ -23,16 +23,22 @@ struct CasePgLateralTractionLimits {
           maximum_points(points) {}
 
     structure::PgReferenceLimits reference;
-    std::uint64_t maximum_loads;
-    std::uint64_t maximum_atoms;
-    std::uint64_t maximum_layers;
-    std::uint64_t maximum_rule_nodes;
-    std::uint64_t maximum_points;
+    std::uint64_t maximum_loads{};
+    std::uint64_t maximum_atoms{};
+    std::uint64_t maximum_layers{};
+    std::uint64_t maximum_rule_nodes{};
+    std::uint64_t maximum_points{};
+};
+
+enum class CasePgLateralTractionSumMode : std::uint8_t {
+    OutwardGrid,
+    ExactFlatWhenRational ///< Fall back to the outward grid for other contributions.
 };
 
 struct CasePgLateralTractionAccuracy {
-    std::uint32_t sum_fraction_bits;
+    std::uint32_t sum_fraction_bits{};
     const structure::ExactRational& maximum_force_width_newtons;
+    CasePgLateralTractionSumMode sum_mode = CasePgLateralTractionSumMode::OutwardGrid;
 };
 
 struct CasePgLateralTractionDiagnostic {
@@ -53,6 +59,7 @@ struct CasePgLateralTractionPoint {
 };
 
 struct CasePgLateralTractionForce {
+    io::SchemaIdentity source; ///< Exact Case supplying the load.
     structure::PgPreparedPatchIdentity patch;
     numerics::PatchId shell;
     /// Positive applied force, original conditioned column by world XYZ. Subtract from residuals.

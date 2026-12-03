@@ -231,10 +231,29 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     uvlas_add_test(io.external_shell_cross_format
         LABELS integration negative verification V-USE
         TIMEOUT ${external_shell_cross_format_timeout}
-        SOURCES io/external_shell_cross_format_test.cpp
-        LIBS uvlas_coupling nlohmann_json::nlohmann_json Boost::hash2)
+        SOURCES io/external_shell_cross_format_test.cpp ../src/app/compare_static_observation.cpp
+        LIBS uvlas_coupling nlohmann_json::nlohmann_json Boost::hash2 Boost::multiprecision)
     target_include_directories(uvlas_test_io_external_shell_cross_format PRIVATE
         "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+    option(UVLAS_VERIFY_R05_DEAD_TRACTION
+           "Run the full R-05 dead-traction equilibrium and recovery through all Case routes" OFF)
+    if(UVLAS_VERIFY_R05_DEAD_TRACTION)
+        target_link_libraries(uvlas_test_io_external_shell_cross_format PRIVATE uvlas_app_io)
+        target_compile_definitions(uvlas_test_io_external_shell_cross_format PRIVATE
+            UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1")
+        add_test(NAME io.r05_dead_traction.fixture
+            COMMAND uvlas_test_io_external_shell_cross_format "[.r05-fixture]")
+        set_tests_properties(io.r05_dead_traction.fixture PROPERTIES
+            LABELS "FD-10;IO4-04;R-05;V-USE;integration;verification"
+            TIMEOUT 60)
+        foreach(route IN ITEMS parametric gmsh nastran)
+            add_test(NAME io.r05_dead_traction.${route}
+                COMMAND uvlas_test_io_external_shell_cross_format "[.r05-${route}]")
+            set_tests_properties(io.r05_dead_traction.${route} PROPERTIES
+                LABELS "FD-10;IO4-04;R-05;V-USE;integration;verification"
+                TIMEOUT 7200)
+        endforeach()
+    endif()
     add_test(NAME io.external_shell_cross_format.exact_sidecar
         COMMAND uvlas_test_io_external_shell_cross_format "[.exact-sidecar]")
     set_tests_properties(io.external_shell_cross_format.exact_sidecar PROPERTIES
@@ -618,9 +637,11 @@ uvlas_add_test(numerics.sparse_solve
     LABELS unit integration verification negative
     SOURCES numerics/sparse_solve_test.cpp
     LIBS uvlas_numerics Boost::multiprecision)
+target_include_directories(uvlas_test_numerics_sparse_solve PRIVATE "${PROJECT_SOURCE_DIR}/src/numerics")
 
 uvlas_add_test(numerics.eigen_generalized LABELS unit negative verification
     SOURCES numerics/eigen_generalized_test.cpp LIBS uvlas_numerics Boost::multiprecision)
+target_include_directories(uvlas_test_numerics_eigen_generalized PRIVATE "${PROJECT_SOURCE_DIR}/src/numerics")
 
 add_test(NAME qa.eigen_generalized
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/qa/results.py" check
@@ -792,6 +813,34 @@ foreach(series IN ITEMS r4-reference r5-integrals r5-sides)
     set_tests_properties(${test_name} PROPERTIES
         LABELS "property;verification;V-PG" TIMEOUT ${pg_reference_timeout})
 endforeach()
+
+uvlas_add_test(structure.pg_flat_sparse_tangent
+    LABELS unit negative verification R-05
+    SOURCES structure/pg_flat_sparse_tangent_test.cpp
+    LIBS uvlas_structure)
+target_include_directories(uvlas_test_structure_pg_flat_sparse_tangent PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/structure")
+
+uvlas_add_test(structure.pg_flat_correction
+    LABELS unit negative verification R-05
+    SOURCES structure/pg_flat_correction_test.cpp
+    LIBS uvlas_structure)
+target_include_directories(uvlas_test_structure_pg_flat_correction PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/structure")
+
+uvlas_add_test(structure.pg_flat_line_search
+    LABELS unit negative verification R-05
+    SOURCES structure/pg_flat_line_search_test.cpp
+    LIBS uvlas_structure)
+target_include_directories(uvlas_test_structure_pg_flat_line_search PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/structure")
+
+uvlas_add_test(structure.pg_flat_orientation
+    LABELS unit negative verification R-05
+    SOURCES structure/pg_flat_orientation_test.cpp
+    LIBS uvlas_structure)
+target_include_directories(uvlas_test_structure_pg_flat_orientation PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/structure")
 
 uvlas_add_test(structure.pg_shell_material
     LABELS unit negative verification V-MAT
@@ -1049,10 +1098,12 @@ target_include_directories(uvlas_test_coupling_case_pg_shell_material PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
 set(pg_lateral_traction_timeout 600)
-if(WIN32)
+if(UVLAS_SANITIZERS)
+    set(pg_lateral_traction_timeout 1800)
+elseif(WIN32)
     # Windows Debug runners have exceeded 1800 s on the exact lateral rule.
     set(pg_lateral_traction_timeout "$<IF:$<CONFIG:Debug>,3000,600>")
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(pg_lateral_traction_timeout "$<IF:$<CONFIG:Debug>,1200,600>")
 endif()
 uvlas_add_test(coupling.case_pg_lateral_traction
@@ -1062,6 +1113,50 @@ uvlas_add_test(coupling.case_pg_lateral_traction
     TIMEOUT ${pg_lateral_traction_timeout})
 target_include_directories(uvlas_test_coupling_case_pg_lateral_traction PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+
+# The exact fallback and original-row checks exceed the default 60 s in Debug and ASan.
+set(pg_flat_elastic_timeout 60)
+if(UVLAS_SANITIZERS)
+    set(pg_flat_elastic_timeout 600)
+elseif(WIN32)
+    set(pg_flat_elastic_timeout "$<IF:$<CONFIG:Debug>,900,60>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(pg_flat_elastic_timeout "$<IF:$<CONFIG:Debug>,360,60>")
+endif()
+uvlas_add_test(coupling.case_pg_flat_elastic
+    LABELS FD-10 V-LOAD integration negative verification
+    SOURCES coupling/case_pg_flat_elastic_test.cpp
+    LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json
+    TIMEOUT ${pg_flat_elastic_timeout})
+target_include_directories(uvlas_test_coupling_case_pg_flat_elastic PRIVATE
+    "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+
+set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,900,120>")
+if(UVLAS_SANITIZERS)
+    set(pg_flat_quadrature_timeout 1800)
+elseif(WIN32)
+    # The Windows Debug runner exceeded 900 s while Linux Debug completed in 340 s.
+    set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,2400,120>")
+endif()
+uvlas_add_test(coupling.case_pg_flat_quadrature
+    LABELS FD-10 V-LOAD integration negative verification
+    SOURCES coupling/case_pg_flat_quadrature_test.cpp
+    LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json
+    TIMEOUT ${pg_flat_quadrature_timeout})
+target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
+    "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+add_test(NAME coupling.case_pg_flat_equilibrium_owner
+    COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-owner]")
+set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
+    LABELS "FD-09;R-05;integration;negative;verification"
+    TIMEOUT "$<IF:$<CONFIG:Release>,300,${pg_flat_quadrature_timeout}>")
+option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
+if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
+    add_test(NAME coupling.case_pg_flat_equilibrium_seed
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-reference]")
+    set_tests_properties(coupling.case_pg_flat_equilibrium_seed PROPERTIES
+        LABELS "FD-10;R-05;integration;verification" TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
+endif()
 
 uvlas_add_test(coupling.case_uniform_flow
     LABELS V-AERO property negative verification

@@ -1,0 +1,74 @@
+#pragma once
+
+#include "pg_flat_elastic_action.hpp"
+#include "pg_flat_reduction.hpp"
+
+namespace uvlas::structure::detail {
+
+/// Owns a symmetric original stiffness center and its entrywise error bound.
+/// Each append merges one verified, sorted element triangle; a failed merge
+/// leaves all previous entries available.
+class PgFlatSparseTangent final : public PgFlatOriginalTangent {
+public:
+    PgFlatSparseTangent(PgFlatSparseTangent&& other) noexcept
+        : chart_(other.chart_),
+          triples_(std::exchange(other.triples_, -1)),
+          entries_(std::move(other.entries_)),
+          staging_(std::move(other.staging_)),
+          used_(std::exchange(other.used_, 0)),
+          entry_radius_(std::move(other.entry_radius_)) {}
+
+    PgFlatSparseTangent& operator=(PgFlatSparseTangent&& other) noexcept {
+        if (this != &other) {
+            chart_ = other.chart_;
+            triples_ = std::exchange(other.triples_, -1);
+            entries_ = std::move(other.entries_);
+            staging_ = std::move(other.staging_);
+            used_ = std::exchange(other.used_, 0);
+            entry_radius_ = std::move(other.entry_radius_);
+        }
+        return *this;
+    }
+
+    [[nodiscard]] static core::Result<PgFlatSparseTangent> prepare(PgSparseChartIdentity,
+                                                                   core::Index original_triples,
+                                                                   std::uint64_t maximum_entries,
+                                                                   core::ResourcePlan&) noexcept;
+
+    /// Place an element triangle at first_triple in the full chart. Element
+    /// entries are unique, sorted (column,row), nonzero and wholly upper.
+    [[nodiscard]] core::Result<PgReferenceCallInfo>
+    append(core::Index first_triple, core::Index patch_triples,
+           std::span<const PgFlatNativeStiffnessEntry>, const PgReferenceLimits&,
+           core::ResourcePlan&, const ExactRational& entry_radius = {}) noexcept;
+
+    [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry> entries() const& noexcept {
+        return entries_.values().first(used_);
+    }
+    [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry> entries() const&& = delete;
+
+    [[nodiscard]] const ExactRational* absolute_entry_radius() const noexcept override {
+        return &entry_radius_;
+    }
+
+    [[nodiscard]] core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
+    apply(PgSparseChartInput, const PgReferenceLimits&,
+          core::ResourcePlan&) const noexcept override;
+
+private:
+    using Entries = core::PlannedBuffer<PgFlatNativeStiffnessEntry>;
+    PgFlatSparseTangent(PgSparseChartIdentity chart, core::Index triples, Entries&& entries,
+                        Entries&& staging) noexcept
+        : chart_(chart),
+          triples_(triples),
+          entries_(std::move(entries)),
+          staging_(std::move(staging)) {}
+
+    PgSparseChartIdentity chart_;
+    core::Index triples_;
+    Entries entries_, staging_;
+    std::size_t used_ = 0;
+    ExactRational entry_radius_;
+};
+
+} // namespace uvlas::structure::detail

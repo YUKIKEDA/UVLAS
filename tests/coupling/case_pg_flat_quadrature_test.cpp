@@ -1,0 +1,2078 @@
+#include "../io/reference_declarations_fixture.hpp"
+#include "../numerics/sparse_test_support.hpp"
+#include "../structure/pg_partition_test_support.hpp"
+#include "coupling/case_pg_flat_convergence.hpp"
+#include "coupling/case_pg_flat_displacement.hpp"
+#include "coupling/case_pg_flat_equilibrium.hpp"
+#include "coupling/case_pg_flat_line_search.hpp"
+#include "coupling/case_pg_flat_newton_policy.hpp"
+#include "coupling/case_pg_flat_quadrature.hpp"
+#include "coupling/case_pg_flat_reaction.hpp"
+#include "coupling/case_pg_flat_reaction_observation.hpp"
+#include "coupling/case_pg_flat_trial.hpp"
+#include "structure/exact_polynomial_detail.hpp"
+#include "structure/pg_flat_orientation.hpp"
+#include "structure/pg_flat_reduction.hpp"
+
+#include <boost/multiprecision/cpp_int.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <tuple>
+
+namespace {
+using namespace uvlas;
+namespace fixture = test::declaration_fixture;
+namespace pg = structure;
+using coupling::detail::CasePgChart;
+using coupling::detail::CasePgChartLimits;
+using coupling::detail::CasePgFlatQuadrature;
+using coupling::detail::CasePgFlatQuadratureView;
+using coupling::detail::CasePgReferenceLimits;
+using coupling::detail::CasePgRuleBinding;
+using Q = boost::multiprecision::cpp_rational;
+using Z = boost::multiprecision::cpp_int;
+
+pg::PgReferenceLimits limits() {
+    auto exact = partition_test::exact_limits();
+    exact.maximum_value_bits = 16'384;
+    exact.maximum_work_bits = 65'536;
+    return {exact, 200'000, 256, {}};
+}
+
+fixture::JsonToken case_with_rules() {
+    auto input = fixture::root("structural_static");
+    input.field("numerics").field("quadrature").set("structure", fixture::json(R"({
+            "kind":"active",
+            "surface_degree":36,
+            "thickness_points":9,
+            "independent_surface_degree":37,
+            "independent_thickness_points":10,
+            "absolute":1e-12,
+            "relative":1e-12,
+            "maximum_subdivisions":10
+        })"));
+    return input;
+}
+
+io::SiCase si(const fixture::JsonToken& input, core::ResourcePlan& memory) {
+    const auto checked = fixture::checked(input);
+    std::array<std::uint64_t, static_cast<std::size_t>(io::SiQuota::Count)> quotas{};
+    quotas.fill(fixture::budget);
+    const io::SiLimits caps{quotas, limits().algebra};
+    const auto catalog = fixture::take(io::make_si_catalog(checked, caps, memory, nullptr));
+    std::vector<io::SiRequirementRow> requirements;
+    for (std::uint64_t i = 0; i < fixture::take(catalog.size()); ++i) {
+        const auto entry = fixture::take(catalog.entry(i));
+        requirements.push_back({entry.key,
+                                {io::SiDecimalInput{"1"}, entry.recipe.dimensions},
+                                io::SiDecimalInput{"1e-25"},
+                                io::SiDecimalInput{"1e-25"}});
+    }
+    const auto request =
+        fixture::take(io::make_si_request(catalog, requirements, caps, memory, nullptr));
+    return fixture::take(io::convert_case_to_si(checked, catalog, request, caps, memory, nullptr));
+}
+
+Q exact(const pg::ExactRational& value) {
+    const auto& backend = pg::detail::ExactFactory::value(value).backend();
+    return {Z{backend.num()}, Z{backend.denom()}};
+}
+
+Q power(const Q& x, unsigned order) {
+    Q product = 1;
+    for (unsigned i = 0; i < order; ++i)
+        product *= x;
+    return product;
+}
+
+Z factorial(unsigned n) {
+    Z product = 1;
+    for (unsigned i = 2; i <= n; ++i)
+        product *= i;
+    return product;
+}
+
+void unit_moments(std::span<const pg::PgLineQuadratureNode> rule, unsigned degree) {
+    REQUIRE(rule.size() == degree + 1);
+    Q previous = 0;
+    for (const auto& node : rule) {
+        const auto position = exact(node.coordinate);
+        CHECK(position > previous);
+        CHECK(position < 1);
+        CHECK(exact(node.weight) > 0);
+        previous = position;
+    }
+    for (unsigned k = 0; k <= degree; ++k) {
+        Q observed = 0;
+        for (const auto& node : rule)
+            observed += exact(node.weight) * power(exact(node.coordinate), k);
+        CAPTURE(k, degree);
+        CHECK(observed == Q{1, k + 1});
+    }
+}
+
+void triangle_moment(const pg::PgVolumeProductRule& volume, unsigned a, unsigned b) {
+    Q radial = 0;
+    Q transverse = 0;
+    for (const auto& u : volume.radial) {
+        const auto x = exact(u.coordinate);
+        const Q side = 1 - x;
+        radial += exact(u.weight) * power(x, a) * power(side, b + 1);
+    }
+    for (const auto& v : volume.transverse)
+        transverse += exact(v.weight) * power(exact(v.coordinate), b);
+    const Q continuous{factorial(a) * factorial(b), factorial(a + b + 2)};
+    CAPTURE(a, b);
+    CHECK(radial * transverse == continuous);
+}
+
+void check_rule(const CasePgFlatQuadratureView& rule, unsigned surface, unsigned depth) {
+    CHECK(rule.surface_degree() == surface);
+    CHECK(rule.thickness_degree() == depth);
+    const auto volume = rule.volume();
+    // The Duffy Jacobian raises the radial degree even when a is zero.
+    triangle_moment(volume, 0, surface);
+    triangle_moment(volume, surface, 0);
+    triangle_moment(volume, surface / 2, surface - surface / 2);
+    unit_moments(volume.radial, surface + 1);
+    unit_moments(volume.transverse, surface);
+    unit_moments(volume.depth, depth);
+    const auto side = rule.lateral();
+    CHECK(side.edge.data() == volume.transverse.data());
+    CHECK(side.depth.data() == volume.depth.data());
+}
+pg::ExactRational own(const Q& value, const pg::PgReferenceLimits& work,
+                      core::ResourcePlan& memory) {
+    return fixture::take(pg::ExactRational::from_integer_pair(
+        numerator(value).str(), denominator(value).str(), work.algebra, memory));
+}
+
+CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
+                                    core::Workspace& workspace, core::ResourcePlan& memory,
+                                    std::uint64_t maximum_sources = 1) {
+    constexpr auto profile = std::uint64_t{48} << 30U;
+    constexpr std::uint64_t steps = 10'000'000'000'000;
+    const CasePgReferenceLimits geometry{{work.algebra, 4, {}},
+                                         {work.algebra, 2000, 20'000'000, 100'000, {}},
+                                         partition_test::limits(),
+                                         work,
+                                         100'000,
+                                         {}};
+    auto factor = work;
+    factor.algebra.maximum_value_bits = 65'536;
+    factor.algebra.maximum_work_bits = 262'144;
+    const CasePgChartLimits limits{
+        geometry,
+        {profile, steps, 128, {}},
+        {768, 704},
+        {factor, steps},
+        {768, 192},
+        {profile, steps, {}},
+        factor,
+        {work.algebra, 10'000, coupling::detail::case_motion_frame_interval_scratch_bytes},
+        {factor, 120'000},
+        {factor, 1, maximum_sources, 500, 120'000},
+        {factor, 512, 960, 140'000},
+        100'000};
+    const auto sixth = own(Q{1, 6}, work, memory), third = own(Q{1, 3}, work, memory);
+    std::array<pg::ExactRational, 6> positions;
+    for (std::size_t i = 0; i < positions.size(); ++i)
+        positions[i] = own(Q{2 * i + 1, 12}, work, memory);
+    const std::array<pg::PgLineQuadratureNode, 6> plane{{{positions[0], sixth},
+                                                         {positions[1], sixth},
+                                                         {positions[2], sixth},
+                                                         {positions[3], sixth},
+                                                         {positions[4], sixth},
+                                                         {positions[5], sixth}}};
+    const auto quarter = own(Q{1, 4}, work, memory), half = own(Q{1, 2}, work, memory),
+               upper = own(Q{3, 4}, work, memory);
+    const std::array depth{pg::PgLineQuadratureNode{quarter, third},
+                           pg::PgLineQuadratureNode{half, third},
+                           pg::PgLineQuadratureNode{upper, third}};
+    const std::array rule{CasePgRuleBinding{1, pg::PgVolumeProductRule{plane, plane, depth}}};
+    return fixture::take(
+        coupling::detail::prepare_case_pg_chart(input, rule, limits, workspace, memory));
+}
+
+fixture::JsonToken placement_case() {
+    auto input = case_with_rules();
+    auto& model = input.field("model");
+    auto& geometry = model.field("geometry").elements.front();
+    geometry.field("frame").set("origin", fixture::json("[1,2,3]"));
+    geometry.field("frame").set("rotation", fixture::json("[[0,0,1],[1,0,0],[0,1,0]]"));
+    geometry.set("reference_length", fixture::json("2"));
+    geometry.set("width", fixture::json(R"({"numerator":"3","denominator":"2"})"));
+    geometry.set("skew", fixture::json(R"({"numerator":"1","denominator":"8"})"));
+    geometry.field("thickness").set("values", fixture::json("[0.00254,0.00254,0.00254,0.00254]"));
+    auto& layers = model.field("shells").elements.front().field("layers").elements;
+    auto upper = layers.front();
+    layers.front().set("interval", fixture::json(R"([
+        {"numerator":"-1","denominator":"1"},{"numerator":"-1","denominator":"3"}
+    ])"));
+    upper.set("id", fixture::string("2"));
+    upper.set("interval", fixture::json(R"([
+        {"numerator":"-1","denominator":"3"},{"numerator":"1","denominator":"1"}
+    ])"));
+    layers.push_back(std::move(upper));
+    return input;
+}
+
+} // namespace
+
+TEST_CASE("Case quadrature owns exact positive primary and independent flat-shell rules",
+          "[FD-10][N4-05][SI-D02][ST-08][verification][negative]") {
+    auto input = case_with_rules();
+    core::ResourcePlan memory{fixture::budget};
+    const auto owning_plan =
+        fixture::take(CasePgFlatQuadrature::prepare(si(input, memory), limits(), memory));
+    const auto primary = fixture::take(owning_plan.primary());
+    const auto independent = fixture::take(owning_plan.independent());
+    check_rule(primary, 36, 8);
+    check_rule(independent, 37, 9);
+    const auto work = owning_plan.work();
+    // Degree 37 supplies both primary radial and independent transverse factors.
+    CHECK(work.partition_visits == 9 + 10 + 37 + 38 + 39);
+    CHECK(work.scalar_operations > 0);
+    CHECK(work.scalar_operations <= limits().maximum_scalar_operations);
+    CHECK(work.allocated_owned_payload_bytes > 0);
+
+    const auto source = si(input, memory);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
+    stop.request_stop();
+    auto cancelled = limits();
+    cancelled.cancellation = stop.get_token();
+    const auto rejected = CasePgFlatQuadrature::prepare(source, cancelled, memory);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == core::FailureCode::Cancelled);
+
+    auto small_cap = limits();
+    small_cap.maximum_scalar_operations = 10;
+    const auto capped = CasePgFlatQuadrature::prepare(source, small_cap, memory);
+    REQUIRE_FALSE(capped);
+    CHECK(capped.error().code == core::FailureCode::ResourceExceeded);
+
+    core::ResourcePlan empty{0};
+    const auto unallocated = CasePgFlatQuadrature::prepare(source, limits(), empty);
+    REQUIRE_FALSE(unallocated);
+    CHECK(unallocated.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(empty.allocated_bytes() == 0);
+
+    const auto field = [&](std::string_view name, std::string_view value) {
+        auto changed = input;
+        changed.field("numerics")
+            .field("quadrature")
+            .field("structure")
+            .set(std::string{name}, fixture::json(value));
+        const auto unchecked = CasePgFlatQuadrature::prepare(si(changed, memory), limits(), memory);
+        REQUIRE_FALSE(unchecked);
+        CHECK(unchecked.error().code == core::FailureCode::PrecisionUnresolved);
+    };
+    field("surface_degree", "35");
+    field("thickness_points", "8");
+    field("independent_surface_degree", "38");
+    field("independent_thickness_points", "11");
+    // Failed requests leave the original owner live, with the same independent rule.
+    CHECK(fixture::take(owning_plan.independent()).surface_degree() == 37);
+}
+
+TEST_CASE("Actual static Case trial gives canonical gradient polynomials on every owned volume",
+          "[FD-10][ST-08][N4-06][verification][negative]") {
+    const auto input = placement_case();
+    core::ResourcePlan memory{fixture::budget};
+    const auto source = si(input, memory);
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    const auto bound = fixture::take(chart.static_point_patch(numerics::PatchId{1}, 1));
+    const auto& patch = bound.patch();
+    const auto& chart_owner = chart.chart();
+    const auto shape_id = fixture::take(patch.info()).identity;
+    const auto published_reference = patch.reference_coordinates();
+    const auto columns = chart_owner.free_columns();
+    REQUIRE(columns.size() > 4);
+    std::vector<pg::PgCartesianExactPosition> r(columns.size());
+    for (std::size_t i = 0; i < r.size(); ++i)
+        for (unsigned axis = 0; axis < 3; ++axis)
+            r[i][axis] = own(exact(published_reference[static_cast<std::size_t>(columns[i])][axis]),
+                             work, memory);
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        const auto i = r.size() - 2 - axis;
+        r[i][axis] = own(exact(r[i][axis]) + Q{axis + 1, 80}, work, memory);
+    }
+    const auto id = fixture::take(chart_owner.identity());
+    const auto coordinates = fixture::take(chart_owner.lift({id, r}, work, workspace, memory));
+    const pg::PgShellPatchState trial{shape_id, coordinates.values()};
+    const auto place =
+        fixture::take(pg::detail::PgFlatPlacement::prepare(patch, trial, work, memory));
+    const auto* basis = fixture::take(patch.conditioning().reference_basis());
+    const auto partition = fixture::take(basis->source());
+    const auto volume = fixture::take(partition.partition.volumes());
+    REQUIRE(volume.size() == 16);
+    const auto layers = fixture::take(partition.partition.layers());
+    const std::array<std::array<Q, 3>, 3> queries{{
+        {Q{0}, Q{0}, Q{0}},
+        {Q{2, 7}, Q{1, 5}, Q{4, 9}},
+        {Q{7, 13}, Q{2, 13}, Q{1}},
+    }};
+    std::size_t nonconstant_terms = 0;
+    for (core::Index i = 0; std::cmp_less(i, volume.size()); ++i) {
+        const auto canonical = fixture::take(place.gradient(patch, i, work, memory));
+        const auto& owned = volume[static_cast<std::size_t>(i)];
+        CHECK(canonical.patch == shape_id);
+        CHECK(canonical.volume == i);
+        CHECK(canonical.triangle == owned.triangle);
+        CHECK(canonical.layer == layers[static_cast<std::size_t>(owned.layer)].id);
+        REQUIRE(canonical.terms.size() == 165);
+        const auto terms = canonical.terms.values();
+        for (std::size_t k = 1; k < terms.size(); ++k) {
+            const auto order = [](const auto& t) { return std::tuple{t.depth, t.u + t.v, t.u}; };
+            CHECK(order(terms[k - 1]) < order(terms[k]));
+            if (std::ranges::any_of(terms[k].tensor, [](const auto& t) { return t.sign() != 0; }))
+                ++nonconstant_terms;
+        }
+        for (const auto& x : queries) {
+            CAPTURE(i, x);
+            std::array<Q, 9> expected{};
+            for (const auto& term : terms) {
+                const Q monomial =
+                    power(x[0], term.u) * power(x[1], term.v) * power(x[2], term.depth);
+                for (unsigned component = 0; component < 9; ++component)
+                    if (term.tensor[component].sign() != 0)
+                        expected[component] += exact(term.tensor[component]) * monomial;
+            }
+            const auto u = own(x[0], work, memory), v = own(x[1], work, memory),
+                       depth = own(x[2], work, memory);
+            const auto observed = fixture::take(pg::enclose_pg_shell_patch_point(
+                patch, trial, pg::PgReferenceVolumePoint{i, u, v, depth}, work, memory));
+            for (unsigned component = 0; component < 9; ++component) {
+                CAPTURE(component);
+                const auto& entry = observed.deformation_gradient[component];
+                CHECK(expected[component] == exact(entry.lower));
+                CHECK(expected[component] == exact(entry.upper));
+            }
+        }
+    }
+    CHECK(nonconstant_terms > 0);
+    // A finite rigid translation has the known deformation gradient I everywhere.
+    std::vector<pg::PgCartesianExactPosition> shifted(published_reference.size());
+    const std::array<Q, 3> shift{Q{2}, Q{-3}, Q{5}};
+    for (std::size_t i = 0; i < shifted.size(); ++i)
+        for (unsigned axis = 0; axis < 3; ++axis)
+            shifted[i][axis] = own(exact(published_reference[i][axis]) +
+                                       shift[axis] * exact(patch.translation()[i]),
+                                   work, memory);
+    const auto translated = fixture::take(pg::detail::PgFlatPlacement::prepare(
+        patch, pg::PgShellPatchState{shape_id, shifted}, work, memory));
+    const auto uniform = fixture::take(translated.gradient(patch, 0, work, memory));
+    for (std::size_t k = 0; k < uniform.terms.size(); ++k)
+        for (unsigned axis = 0; axis < 9; ++axis)
+            CHECK(exact(uniform.terms.values()[k].tensor[axis]) == Q{k == 0 && axis % 4 == 0});
+    // Stretch or reflect world y relative to the fixed trace Y−2=(Z−3)/8.
+    // The exact affine gradient has determinant equal to the stretch.
+    const std::array<Q, 2> stretches{{{1025, 1024}, {-1}}};
+    for (const auto& stretch : stretches) {
+        const Q fixed_part = 1 - stretch;
+        for (std::size_t i = 0; i < r.size(); ++i) {
+            const auto column = static_cast<std::size_t>(columns[i]);
+            const auto& reference = published_reference[column];
+            const Q trace_origin =
+                (13 * exact(patch.translation()[column]) + exact(reference[2])) / 8;
+            r[i][0] = own(exact(reference[0]), work, memory);
+            r[i][1] = own(stretch * exact(reference[1]) + fixed_part * trace_origin, work, memory);
+            r[i][2] = own(exact(reference[2]), work, memory);
+        }
+        const auto lifted = fixture::take(chart_owner.lift({id, r}, work, workspace, memory));
+        const auto affine = fixture::take(
+            pg::detail::PgFlatPlacement::prepare(patch, {shape_id, lifted.values()}, work, memory));
+        const std::array<Q, 9> affine_gradient{Q{1},           Q{0}, Q{0}, Q{0}, stretch,
+                                               fixed_part / 8, Q{0}, Q{0}, Q{1}};
+        for (core::Index i = 0; std::cmp_less(i, volume.size()); ++i) {
+            CAPTURE(stretch, i);
+            const auto result = fixture::take(affine.gradient(patch, i, work, memory));
+            const auto terms = result.terms.values();
+            for (std::size_t component = 0; component < affine_gradient.size(); ++component)
+                CHECK(exact(terms.front().tensor[component]) == affine_gradient[component]);
+            for (const auto& term : terms.subspan(1))
+                CHECK(
+                    std::ranges::all_of(term.tensor, [](const auto& x) { return x.sign() == 0; }));
+            const auto orientation =
+                pg::detail::certify_pg_flat_orientation(terms, 0, work, memory);
+            if (stretch > 0) {
+                REQUIRE(orientation);
+                CHECK(orientation.value().subdivisions == 0);
+            } else {
+                REQUIRE_FALSE(orientation);
+                if (!orientation)
+                    CHECK(orientation.error().code == core::FailureCode::GeometryInvalid);
+            }
+        }
+    }
+    const auto no_volume = place.gradient(patch, -1, work, memory);
+    REQUIRE_FALSE(no_volume);
+    CHECK(no_volume.error().code == core::FailureCode::InvalidInput);
+    auto alien = shape_id;
+    alien.bytes.front() ^= std::byte{1};
+    const auto stale = pg::detail::PgFlatPlacement::prepare(
+        patch, pg::PgShellPatchState{alien, coordinates.values()}, work, memory);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+}
+
+TEST_CASE("Flat Case caps the exact Newton line-search fractions",
+          "[FD-10][N4-05][R-05][negative]") {
+    // Physically derive Π(1+α) = ((1+α)²−1)²/8−α, rather than select a test step.
+    auto input = case_with_rules();
+    auto& policy = input.field("numerics").field("newton");
+    policy.set("maximum_line_searches", fixture::json("5"));
+    policy.set("minimum_step", fixture::json("0.26"));
+    core::ResourcePlan memory{fixture::budget};
+    const auto work = limits();
+    const auto as_point = [&](const Q& q) -> pg::PgMaterialEnclosure {
+        return {own(q, work, memory), own(q, work, memory)};
+    };
+    const std::array coefficients{as_point(Q{0}), as_point(Q{-1}), as_point(Q{1, 2}),
+                                  as_point(Q{1, 2}), as_point(Q{1, 8})};
+    const auto slope = as_point(Q{-1});
+    auto start = [&](const auto& value) {
+        const auto source = si(value, memory);
+        const auto before = memory.allocated_bytes();
+        pg::PgReferenceCallInfo preparation{};
+        auto search = fixture::take(coupling::detail::prepare_case_pg_flat_line_search(
+            source, coefficients, slope, work, memory, &preparation));
+        CHECK(preparation.scalar_operations == search.preparation_work().scalar_operations + 1);
+        CHECK(preparation.allocated_owned_payload_bytes == memory.allocated_bytes() - before);
+        return search;
+    };
+
+    auto search = start(input);
+    const auto before_step = memory.allocated_bytes();
+    const auto full = fixture::take(search.next(work, memory));
+    CHECK(full.work.scalar_operations > 0);
+    CHECK(full.work.allocated_owned_payload_bytes == memory.allocated_bytes() - before_step);
+    const auto half = fixture::take(search.next(work, memory));
+    CHECK(exact(full.step) == 1);
+    CHECK_FALSE(full.sufficient_decrease);
+    CHECK(exact(half.step) == Q{1, 2});
+    CHECK(exact(half.potential.upper) == Q{-39, 128});
+    CHECK(half.sufficient_decrease);
+    const auto below = search.next(work, memory);
+    REQUIRE_FALSE(below);
+    CHECK(below.error().code == core::FailureCode::NonlinearUnconverged);
+
+    policy.set("maximum_line_searches", fixture::json("1"));
+    policy.set("minimum_step", fixture::json("0.125"));
+    auto single = start(input);
+    CHECK(exact(fixture::take(single.next(work, memory)).step) == 1);
+    const auto over = single.next(work, memory);
+    REQUIRE_FALSE(over);
+    CHECK(over.error().code == core::FailureCode::NonlinearUnconverged);
+
+    policy.set("maximum_line_searches", fixture::json("20"));
+    policy.set("minimum_step", fixture::json("0.0000001"));
+    auto global = start(input);
+    Q fraction = 1;
+    for (unsigned candidate = 0; candidate < 12; ++candidate) {
+        CHECK(exact(fixture::take(global.next(work, memory)).step) == fraction);
+        fraction /= 2;
+    }
+    const auto beyond_n4 = global.next(work, memory);
+    REQUIRE_FALSE(beyond_n4);
+    CHECK(beyond_n4.error().code == core::FailureCode::NonlinearUnconverged);
+}
+
+namespace {
+class NativeRankOneTangent final : public pg::detail::PgFlatOriginalTangent {
+public:
+    NativeRankOneTangent(std::size_t pivot, std::size_t free,
+                         const pg::PgSparseChartIdentity& chart, bool asymmetric = false)
+        : pivot_(pivot), free_(free), chart_(chart), asymmetric_(asymmetric) {}
+
+    [[nodiscard]] core::Result<core::PlannedBuffer<pg::PgCartesianExactPosition>>
+    apply(pg::PgSparseChartInput input, const pg::PgReferenceLimits& work,
+          core::ResourcePlan& memory) const override {
+        if (input.identity != chart_)
+            return std::unexpected(core::Failure{core::FailureCode::StaleGeneration,
+                                                 core::Operation::EvaluateStructure});
+        auto storage = fixture::take(memory.allocate<pg::PgCartesianExactPosition>(
+            static_cast<core::Index>(input.values.size()), core::Operation::EvaluateStructure));
+        const Q action = (exact(input.values[pivot_][0]) + 2 * exact(input.values[free_][1])) / 3;
+        for (std::size_t i = 0; i < input.values.size(); ++i) {
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                Q value = exact(input.values[i][axis]);
+                if (i == pivot_ && axis == 0)
+                    value += action;
+                if (i == free_ && axis == 1) {
+                    value += 2 * action;
+                    if (asymmetric_)
+                        value += exact(input.values[free_][0]);
+                }
+                storage.values()[i][axis] = own(value, work, memory);
+            }
+        }
+        return storage;
+    }
+
+private:
+    std::size_t pivot_, free_;
+    pg::PgSparseChartIdentity chart_;
+    bool asymmetric_;
+};
+} // namespace
+
+TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse columns",
+          "[SH-D06][N4-05][R-05][negative]") {
+    core::ResourcePlan memory{fixture::budget};
+    const auto source = si(case_with_rules(), memory);
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto owner = prepare_placement_chart(source, work, workspace, memory);
+    const auto& chart = owner.chart();
+    const auto id = fixture::take(chart.identity());
+    const auto native = static_cast<std::size_t>(fixture::take(chart.original().info()).columns);
+    const auto free = chart.free_columns();
+    REQUIRE_FALSE(free.empty());
+    REQUIRE_FALSE(chart.pivots().empty());
+    const auto first_free = static_cast<std::size_t>(free.front());
+    const auto size = free.size() * 3;
+    // Independent expected identity term is the dot product of original chart
+    // directions. The original rank-one term contributes (J^T w)(J^T w)^T/3.
+    std::vector<std::vector<Q>> basis(free.size(), std::vector<Q>(native));
+    std::vector<pg::PgCartesianExactPosition> direction(free.size());
+    for (std::size_t column = 0; column < free.size(); ++column) {
+        direction[column][0] = own(Q{1}, work, memory);
+        const auto full = fixture::take(chart.tangent({id, direction}, work, workspace, memory));
+        for (std::size_t row = 0; row < native; ++row)
+            basis[column][row] = exact(full.values()[row][0]);
+        direction[column][0] = {};
+    }
+    const auto signed_pivot = std::ranges::find_if(chart.pivots(), [&](const auto& candidate) {
+        const auto native_row = static_cast<std::size_t>(candidate.dependent_column);
+        return std::ranges::any_of(basis,
+                                   [&](const auto& column) { return column[native_row] < 0; });
+    });
+    REQUIRE(signed_pivot != chart.pivots().end());
+    const auto pivot = static_cast<std::size_t>(signed_pivot->dependent_column);
+    std::vector<pg::PgShellCartesianEnclosure> residual(native);
+    residual[pivot][0] = {own(Q{1, 7}, work, memory), own(Q{2, 7}, work, memory)};
+    residual[first_free][1] = {own(Q{-2, 3}, work, memory), own(Q{-1, 3}, work, memory)};
+
+    const NativeRankOneTangent tangent{pivot, first_free, id};
+    const auto plan = pg::detail::PgFlatReductionLimits{work, work, work, size, size * size};
+    const auto generation = core::NumericalGeneration{71};
+    auto retain_original = plan;
+    retain_original.tangent_retention = pg::detail::PgFlatTangentRetention::OriginalEnclosure;
+    const auto reduced = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+        chart, {id, residual}, tangent, generation, retain_original, workspace, memory));
+    const auto original = reduced.original_tangent();
+    if (!original)
+        FAIL("The requested original tangent must be retained");
+    CHECK(original->entry_radius.sign() == 0);
+    REQUIRE(original->lower_centers.size() == reduced.center().values().size());
+    REQUIRE(reduced.chart() == id);
+    REQUIRE(reduced.center().columns() == static_cast<core::Index>(size));
+    REQUIRE(reduced.projected_rhs().precision() == core::Precision::TwoWord);
+    CHECK(reduced.projected_rhs().generation() == generation);
+    const auto& rhs = std::get<numerics::TwoWord<double>>(reduced.projected_rhs().storage());
+
+    auto rank_one = [&](std::size_t row) -> Q {
+        if (row % 3 == 0)
+            return basis[row / 3][pivot];
+        if (row % 3 == 1)
+            return 2 * basis[row / 3][first_free];
+        return {};
+    };
+    const auto offsets = reduced.center().column_offsets();
+    const auto rows = reduced.center().row_indices();
+    const auto centers = reduced.center().values();
+    const auto radii = reduced.tangent_radii();
+    const auto from_word = [&](double x) {
+        return exact(fixture::take(pg::ExactRational::from_binary64(x, work.algebra, memory)));
+    };
+    for (std::size_t column = 0; column < size; ++column) {
+        Q end_a{}, end_b{};
+        if (column % 3 == 0) {
+            end_a = -basis[column / 3][pivot] / 7;
+            end_b = 2 * end_a;
+        } else if (column % 3 == 1) {
+            end_a = basis[column / 3][first_free] / 3;
+            end_b = 2 * end_a;
+        }
+        CHECK(exact(reduced.original_rhs()[column].lower) == std::min(end_a, end_b));
+        CHECK(exact(reduced.original_rhs()[column].upper) == std::max(end_a, end_b));
+        const Q stored = from_word(rhs.hi.values()[column]) + from_word(rhs.lo.values()[column]);
+        CHECK(abs(stored - (end_a + end_b) / 2) <= Q{1, Z{1} << 102});
+        auto slot = static_cast<std::size_t>(offsets[column]);
+        const auto end = static_cast<std::size_t>(offsets[column + 1]);
+        for (std::size_t row = 0; row < size; ++row) {
+            Q expected = rank_one(row) * rank_one(column) / 3;
+            if (row % 3 == column % 3) {
+                for (std::size_t k = 0; k < native; ++k)
+                    expected += basis[row / 3][k] * basis[column / 3][k];
+            }
+            if (expected == 0)
+                continue;
+            REQUIRE(slot < end);
+            REQUIRE(rows[slot] == static_cast<core::Index>(row));
+            const auto center = from_word(centers[slot]);
+            const auto radius = from_word(radii[slot]);
+            CHECK(abs(expected - center) <= radius);
+            if (row >= column)
+                CHECK(exact(original->lower_centers[slot]) == expected);
+            ++slot;
+        }
+        CHECK(slot == end);
+    }
+    const NativeRankOneTangent nonsymmetric{pivot, first_free, id, true};
+    const auto bad = pg::detail::PgFlatReducedSystem::prepare(chart, {id, residual}, nonsymmetric,
+                                                              generation, plan, workspace, memory);
+    REQUIRE_FALSE(bad);
+    if (!bad)
+        CHECK(bad.error().code == core::FailureCode::InvalidInput);
+    auto capped = plan;
+    capped.maximum_nonzeros = 0;
+    const auto small = pg::detail::PgFlatReducedSystem::prepare(
+        chart, {id, residual}, tangent, generation, capped, workspace, memory);
+    REQUIRE_FALSE(small);
+    if (!small)
+        CHECK(small.error().code == core::FailureCode::ResourceExceeded);
+}
+
+TEST_CASE("Flat Newton Case retains positive physical scales in original free chart order",
+          "[FD-10][N4-05][R-05][negative]") {
+    namespace ls = numerics::linear;
+    using coupling::detail::prepare_case_pg_flat_newton_policy;
+    auto input = placement_case();
+    input.field("units").set("mass", fixture::string("t"));
+    auto& numerics_input = input.field("numerics");
+    auto& scales_input = numerics_input.field("scales").elements;
+    scales_input[0].set("targets", fixture::json(R"([{"kind":"shell","id":"1"}])"));
+    scales_input[0].set("values", fixture::json("[0.1,0.25,0.5]"));
+    scales_input[1].set("values", fixture::json("[0.000125,0.002,0.003]"));
+    auto& constraint = scales_input[2].field("constraint");
+    constraint.field("position").set("values", fixture::json("[0.125,0.25,0.75]"));
+    constraint.set("reaction_force", fixture::json("[0.004,0.005,0.006]"));
+    constraint.set("reaction_moment", fixture::json("[0.007,0.008,0.009]"));
+    constraint.set("multiplier_work_scale", fixture::json("0.125"));
+    auto& linear = numerics_input.field("linear");
+    linear.set("backend", fixture::string("sparse_llt"));
+    linear.set("maximum_refinements", fixture::json("2"));
+    linear.field("backend_memory").set("maximum_bytes", fixture::json("1234567"));
+    linear.set("accuracy",
+               fixture::json(R"({"absolute":0.1,"relative":0,"backward":0.125,"norm":"l2"})"));
+    auto& controls = numerics_input.field("newton");
+    controls.set("maximum_iterations", fixture::json("31"));
+    controls.set("maximum_line_searches", fixture::json("13"));
+    controls.set("absolute", fixture::json("1e-12"));
+    controls.set("relative", fixture::json("2e-12"));
+    controls.set("correction", fixture::json("3e-12"));
+    controls.set("minimum_step", fixture::json("0.26"));
+
+    core::ResourcePlan memory{fixture::budget};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    const auto source = si(input, memory);
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    auto policy = fixture::take(prepare_case_pg_flat_newton_policy(source, chart, work, memory));
+    const auto chart_id = fixture::take(chart.chart().identity());
+    const ls::Context context{{core::ModelFingerprint{}, core::ModelGeneration{1},
+                               core::GeometryGeneration{2}, core::ChartGeneration{3},
+                               core::SparsityGeneration{4}, core::NumericalGeneration{5},
+                               core::ScaleGeneration{6}, core::PrecisionGeneration{7},
+                               core::Precision::Binary64, core::WakePolicyGeneration{8},
+                               core::TimeIntervalGeneration{9}, core::BackendGeneration{10}},
+                              core::TrialId{1},
+                              core::ScopeId{11},
+                              core::ScopeId{12},
+                              0};
+    const auto scales = fixture::take(policy.scales(chart_id, context));
+    CHECK(scales.context == context);
+    CHECK(std::ranges::equal(policy.original_layout(), chart.chart().original().layout()));
+    CHECK(std::ranges::equal(policy.free_columns(), chart.chart().free_columns()));
+    REQUIRE(policy.free_columns().size() > 1);
+    CHECK(std::cmp_less(policy.free_columns().size(),
+                        fixture::take(chart.chart().original().info()).columns));
+
+    const auto order = policy.free_columns().size() * 3;
+    REQUIRE(scales.unknown.size() == order);
+    REQUIRE(scales.residual.size() == order);
+    REQUIRE(scales.unknown_units.size() == order);
+    REQUIRE(scales.residual_units.size() == order);
+    // 0.1 rounds up to binary64. The stored lower word is the adjacent value below it.
+    const std::array expected_position{std::nextafter(0.1, 0.0), 0.25, 0.5};
+    const std::array expected_force{0.125, 2.0, 3.0}; // tonne·m/s² to N.
+    for (std::size_t i = 0; i < order; ++i) {
+        CAPTURE(i);
+        CHECK(scales.unknown[i] == expected_position[i % 3]);
+        CHECK(scales.residual[i] == expected_force[i % 3]);
+        CHECK(scales.unknown_units[i] == ls::UnitDimensions{1, 0, 0, 0, 0, 0, 0});
+        CHECK(scales.residual_units[i] == ls::UnitDimensions{1, 1, -2, 0, 0, 0, 0});
+    }
+    REQUIRE(policy.shell_scales().size() == 1);
+    const auto& declared = policy.shell_scales().front();
+    CHECK(declared.position_declaration == 0);
+    CHECK(declared.force_declaration == 1);
+    CHECK(exact(declared.position[0]) == Q{1, 10});
+    CHECK(exact(declared.force[0]) == Q{1, 8});
+    const auto& support = policy.constraint_scales();
+    if (!support)
+        FAIL("The case must retain its constraint scales");
+    CHECK(exact(support->position[2]) == Q{3, 4});
+    CHECK(exact(support->reaction_force[1]) == 5);
+    CHECK(exact(support->reaction_moment[2]) == 9);
+    CHECK(exact(support->multiplier_work) == 125);
+    const auto& nonlinear = policy.newton();
+    CHECK(nonlinear.maximum_iterations == 30);
+    CHECK(nonlinear.maximum_line_searches == 12);
+    CHECK(exact(nonlinear.absolute) == Q{1, 1'000'000'000'000LL});
+    CHECK(exact(nonlinear.relative) == Q{1, 500'000'000'000LL});
+    CHECK(exact(nonlinear.correction) == Q{3, 1'000'000'000'000LL});
+    CHECK(exact(nonlinear.minimum_step) == Q{13, 50});
+    CHECK(exact(nonlinear.force_balance_cap) == Q{1, 10'000'000'000LL});
+    CHECK(exact(nonlinear.constraint_position_cap) == Q{1, 100'000'000'000LL});
+
+    const auto accuracy = policy.linear_accuracy(core::ObservationId{19}, core::ObservationId{23});
+    CHECK(accuracy.norm == ls::Norm::L2);
+    CHECK(accuracy.absolute_tolerance == expected_position[0]);
+    CHECK(accuracy.relative_tolerance == 0);
+    CHECK(accuracy.componentwise_backward_tolerance == 0.125);
+    CHECK(accuracy.residual_observation == core::ObservationId{19});
+    CHECK(accuracy.backward_observation == core::ObservationId{23});
+    const auto linear_limits = policy.linear_limits();
+    CHECK(std::cmp_equal(linear_limits.maximum_order, order));
+    CHECK(linear_limits.maximum_rhs_columns == 1);
+    CHECK(linear_limits.maximum_update_rank == 0);
+    CHECK(linear_limits.maximum_refinements == 2);
+    const auto budget = linear_limits.backend_memory.selection();
+    REQUIRE(std::holds_alternative<ls::EstimateAdmission>(budget));
+    CHECK(std::get<ls::EstimateAdmission>(budget).bytes == 1234567);
+
+    auto alien = chart_id;
+    alien.bytes.front() ^= std::byte{1};
+    const auto stale = policy.scales(alien, context);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    auto second_input = input;
+    second_input.field("numerics")
+        .field("scales")
+        .elements[0]
+        .set("values", fixture::json("[1,2,3]"));
+    const auto second_source = si(second_input, memory);
+    const auto wrong_case = prepare_case_pg_flat_newton_policy(second_source, chart, work, memory);
+    REQUIRE_FALSE(wrong_case);
+    CHECK(wrong_case.error().code == core::FailureCode::StaleGeneration);
+
+    auto unsupported = input;
+    unsupported.field("numerics").field("linear").set("backend", fixture::string("sparse_lu"));
+    const auto incompatible =
+        prepare_case_pg_flat_newton_policy(si(unsupported, memory), chart, work, memory);
+    REQUIRE_FALSE(incompatible);
+    CHECK(incompatible.error().code == core::FailureCode::Unsupported);
+    unsupported = input;
+    unsupported.field("numerics")
+        .field("precision")
+        .set("returned", fixture::string("binary64_projection"));
+    const auto projection =
+        prepare_case_pg_flat_newton_policy(si(unsupported, memory), chart, work, memory);
+    REQUIRE_FALSE(projection);
+    CHECK(projection.error().code == core::FailureCode::Unsupported);
+    core::ResourcePlan empty{0};
+    const auto unallocated = prepare_case_pg_flat_newton_policy(source, chart, work, empty);
+    REQUIRE_FALSE(unallocated);
+    CHECK(unallocated.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(empty.allocated_bytes() == 0);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
+    stop.request_stop();
+    work.cancellation = stop.get_token();
+    const auto cancelled = prepare_case_pg_flat_newton_policy(source, chart, work, memory);
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+
+    auto zero = input;
+    zero.field("numerics").field("scales").elements[1].set("values", fixture::json("[1,0,3]"));
+    CHECK_THROWS(fixture::checked(zero));
+    const auto moved = std::move(policy);
+    CHECK(fixture::take(moved.scales(chart_id, context)).residual.back() == expected_force.back());
+}
+
+TEST_CASE("Fixed Case reactions give world wrench on structure from original interval residual",
+          "[R-05][ST-08][FD-09][FD-10][verification][negative]") {
+    auto input = placement_case();
+    input.field("units").set("length", fixture::string("mm"));
+    auto& model = input.field("model");
+    auto& geometry = model.field("geometry").elements.front();
+    geometry.field("frame").set("origin", fixture::json("[1000,2000,3000]"));
+    geometry.set("reference_length", fixture::json("2000"));
+    geometry.field("thickness").set("values", fixture::json("[2.54,2.54,2.54,2.54]"));
+    model.field("supports").elements.front().set("id", fixture::string("17"));
+    auto& observations = input.field("observations").elements;
+    auto definition = fixture::fragment("Observation.reaction");
+    definition.set("support", fixture::string("17"));
+    const auto observe = [&](std::string_view id, std::string_view origin) -> fixture::JsonToken& {
+        auto example = definition;
+        example.set("id", fixture::string(id));
+        example.set("origin", fixture::json(origin));
+        return observations.emplace_back(std::move(example));
+    };
+    observe("6", "[-1250,4500,2125]");
+    observe("7", "[0,0,0]");
+    observe("9", "[0,0,0]").field("comparison").set("side", fixture::string("left"));
+    observe("10", "[0,0,0]").set("basis", fixture::json(R"({
+        "kind":"explicit", "rotation":[[0,0,1],[1,0,0],[0,1,0]]
+    })"));
+    core::ResourcePlan memory{fixture::budget};
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto source = si(input, memory);
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    const auto& exact_chart = chart.chart();
+    const auto identity = fixture::take(exact_chart.identity());
+    const auto bound = fixture::take(chart.shell_reference(numerics::PatchId{1}, 1));
+    const auto& patch = bound.patch();
+    const auto reference = patch.reference_coordinates();
+    const auto free = exact_chart.free_columns();
+    REQUIRE_FALSE(free.empty());
+    std::vector<pg::PgCartesianExactPosition> independent(free.size());
+    for (std::size_t i = 0; i < free.size(); ++i)
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            independent[i][axis] =
+                own(exact(reference[static_cast<std::size_t>(free[i])][axis]), work, memory);
+    independent.back()[0] = own(exact(independent.back()[0]) + Q{1, 64}, work, memory);
+    const auto accepted =
+        fixture::take(exact_chart.lift({identity, independent}, work, workspace, memory));
+
+    // Independently generate the physical force covector by evaluating the
+    // conditioned basis at a point on the clamped side. No constraint rows or
+    // representative multipliers are used to construct the input or oracle.
+    const auto* basis = fixture::take(patch.conditioning().reference_basis());
+    const auto partition = fixture::take(basis->source());
+    const auto faces = fixture::take(partition.partition.lateral_faces());
+    const auto edges = fixture::take(partition.partition.edge_traces());
+    const auto sources = fixture::take(partition.partition.sources());
+    const auto on_support = [&](const auto& face) {
+        return std::ranges::any_of(edges, [&](const auto& edge) {
+            const auto* named = std::get_if<pg::PgPartitionNamedSource>(
+                &sources[static_cast<std::size_t>(edge.source)].descriptor);
+            return edge.edge == face.edge && named != nullptr && named->boundary == 0;
+        });
+    };
+    const auto face = std::ranges::find_if(faces, on_support);
+    REQUIRE(face != faces.end());
+    const auto three_eighths = own(Q{3, 8}, work, memory);
+    const auto half = own(Q{1, 2}, work, memory);
+    const std::array<pg::PgReferencePoint, 1> query{
+        pg::PgReferenceLateralPoint{face - faces.begin(), three_eighths, half}};
+    const auto evaluated = fixture::take(patch.evaluate_reference(query, work, memory));
+    const auto& p = evaluated.points.values().front();
+    CHECK(exact(p.g) == 1);
+    CHECK(exact(p.s) == 0);
+    const Q t = exact(p.t), zeta = exact(p.zeta);
+    // Geometry of placement_case() in world axes after the exact cyclic rotation.
+    const std::array<Q, 3> point{1 + Q{127, 100'000} * zeta, 2 + t / 4, 3 + 2 * t};
+    const std::array<Q, 3> force{Q{-2}, Q{3}, Q{5}};
+    const std::array<Q, 3> origin{Q{-5, 4}, Q{9, 2}, Q{17, 8}};
+    const auto make_point = [&](const auto& values) {
+        return pg::PgCartesianExactPosition{own(values[0], work, memory),
+                                            own(values[1], work, memory),
+                                            own(values[2], work, memory)};
+    };
+    std::vector<pg::PgShellCartesianEnclosure> residual(reference.size());
+    for (std::size_t i = 0; i < residual.size(); ++i) {
+        const auto& shape = evaluated.columns.values()[i].value;
+        const Q n = exact(shape.rational) + exact(shape.radical);
+        for (unsigned axis = 0; axis < 3; ++axis)
+            residual[i][axis] = {own(n * force[axis], work, memory),
+                                 own(n * force[axis], work, memory)};
+    }
+    // A nonzero and uncertain original free-row residual has no support work.
+    auto& unrelated = residual[static_cast<std::size_t>(free.back())][1];
+    unrelated.lower = own(exact(unrelated.lower) - 101, work, memory);
+    unrelated.upper = own(exact(unrelated.upper) + 37, work, memory);
+
+    using coupling::detail::CasePgFlatReaction;
+    using coupling::detail::CasePgFlatReactionObservation;
+    constexpr pg::PgConstraintId support{17};
+    const pg::PgRigidSupportLimits preparation{work, work, 1'000};
+    const auto chart_input = pg::PgSparseChartInput{identity, accepted.values()};
+    const auto original = pg::detail::PgFlatOriginalResidual{identity, residual};
+    const auto prepare_reaction = [&](std::uint64_t id) {
+        return CasePgFlatReactionObservation::prepare(source, chart, core::ObservationId{id},
+                                                      preparation, workspace, memory);
+    };
+    const auto check_origin = [&](std::uint64_t id, const auto& o) {
+        auto observation = fixture::take(prepare_reaction(id));
+        const auto result = fixture::take(
+            observation.recover(chart, chart_input, original, work, workspace, memory));
+        CHECK(result.id == core::ObservationId{id});
+        REQUIRE(chart.static_source());
+        CHECK(result.source.source == chart.static_source()->source);
+        CHECK(result.chart == identity);
+        CHECK(result.support == support);
+        for (unsigned a = 0; a < 3; ++a) {
+            const auto b = (a + 1) % 3, c = (a + 2) % 3;
+            const Q moment = (point[b] - o[b]) * force[c] - (point[c] - o[c]) * force[b];
+            CHECK(exact(observation.origin_metres()[a]) == o[a]);
+            CHECK(exact(result.values[a].lower) == force[a]);
+            CHECK(exact(result.values[a].upper) == force[a]);
+            CHECK(exact(result.values[a + 3].lower) == moment);
+            CHECK(exact(result.values[a + 3].upper) == moment);
+        }
+        return observation;
+    };
+    const auto observation = check_origin(6, origin);
+    static_cast<void>(check_origin(7, std::array<Q, 3>{}));
+    const auto reject = [](const auto& result, core::FailureCode expected) {
+        REQUIRE_FALSE(result);
+        if (!result)
+            CHECK(result.error().code == expected);
+    };
+    for (const auto invalid : {1U, 9U, 10U})
+        reject(prepare_reaction(invalid), core::FailureCode::Unsupported);
+    reject(prepare_reaction(99), core::FailureCode::InvalidInput);
+    const Q small{63, 64}, large{33, 32};
+    for (std::size_t i = 0; i < residual.size(); ++i) {
+        const auto& shape = evaluated.columns.values()[i].value;
+        const Q n = exact(shape.rational) + exact(shape.radical);
+        for (unsigned a = 0; a < 3; ++a) {
+            const Q f = n * force[a];
+            residual[i][a] = {own(f * (f < 0 ? large : small), work, memory),
+                              own(f * (f < 0 ? small : large), work, memory)};
+        }
+    }
+    const auto uncertain =
+        fixture::take(observation.recover(chart, chart_input, original, work, workspace, memory));
+    for (unsigned a = 0; a < 3; ++a) {
+        const auto b = (a + 1) % 3, c = (a + 2) % 3;
+        const Q moment = (point[b] - origin[b]) * force[c] - (point[c] - origin[c]) * force[b];
+        const auto check = [&](const auto& bounds, const Q& value) {
+            CHECK(exact(bounds.lower) <= value * (value < 0 ? large : small));
+            CHECK(exact(bounds.upper) >= value * (value < 0 ? small : large));
+        };
+        check(uncertain.values[a], force[a]);
+        check(uncertain.values[a + 3], moment);
+    }
+
+    std::vector<pg::PgCartesianExactPosition> invalid(reference.size());
+    const auto moved_support =
+        observation.recover(chart, {identity, invalid}, original, work, workspace, memory);
+    REQUIRE_FALSE(moved_support);
+    CHECK(moved_support.error().code == core::FailureCode::GeometryInvalid);
+    auto stale_id = identity;
+    stale_id.bytes.front() ^= std::byte{1};
+    const auto stale = observation.recover(chart, {stale_id, accepted.values()}, original, work,
+                                           workspace, memory);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    reject(observation.recover(chart, chart_input, {stale_id, residual}, work, workspace, memory),
+           core::FailureCode::StaleGeneration);
+    auto foreign_input = input;
+    foreign_input.field("observations").elements[1].set("origin", fixture::json("[1,2,3]"));
+    const auto foreign = si(foreign_input, memory);
+    reject(CasePgFlatReactionObservation::prepare(foreign, chart, core::ObservationId{6},
+                                                  preparation, workspace, memory),
+           core::FailureCode::StaleGeneration);
+    const auto foreign_chart = prepare_placement_chart(foreign, work, workspace, memory);
+    REQUIRE(fixture::take(foreign_chart.chart().identity()) == identity);
+    reject(observation.recover(foreign_chart, chart_input, original, work, workspace, memory),
+           core::FailureCode::StaleGeneration);
+    auto shifted_time = input;
+    for (auto& item : shifted_time.field("observations").elements)
+        item.field("comparison").set("window", fixture::json("[1,1]"));
+    const auto time_case = si(shifted_time, memory);
+    const auto time_chart = prepare_placement_chart(time_case, work, workspace, memory);
+    reject(CasePgFlatReactionObservation::prepare(time_case, time_chart, core::ObservationId{6},
+                                                  preparation, workspace, memory),
+           core::FailureCode::Unsupported);
+
+    auto& supports = input.field("model").field("supports").elements;
+    auto alias = supports.front();
+    alias.set("id", fixture::string("29"));
+    supports.push_back(std::move(alias));
+    const auto ambiguous = prepare_placement_chart(si(input, memory), work, workspace, memory, 2);
+    const auto rejected = CasePgFlatReaction::prepare(ambiguous, support, make_point(origin),
+                                                      preparation, workspace, memory);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == core::FailureCode::InvalidInput);
+}
+
+namespace {
+enum class FlatCaseTrialCheck : std::uint8_t { Loaded, Unloaded, ObservationOwners };
+
+void verify_observation_owners(const coupling::detail::CasePgFlatEquilibriumAccepted& first,
+                               const coupling::detail::CasePgFlatEquilibriumAccepted& second,
+                               const pg::PgReferenceLimits& work, core::ResourcePlan& memory) {
+    using namespace coupling::detail;
+    const auto& first_id = first.identity();
+    const auto& second_id = second.identity();
+    CHECK(first_id.source.source == second_id.source.source);
+    CHECK(first_id.source.contract_revision == second_id.source.contract_revision);
+    CHECK(first_id.source.representation_revision == second_id.source.representation_revision);
+    CHECK(first_id.chart == second_id.chart);
+    CHECK(first_id.context == second_id.context);
+    CHECK(std::ranges::equal(first.iterate().placement().values,
+                             second.iterate().placement().values));
+    const auto first_observations = first.observations();
+    const auto second_observations = second.observations();
+    REQUIRE(first_observations.size() == second_observations.size());
+    for (std::size_t i = 0; i < first_observations.size(); ++i) {
+        const auto& left = first_observations[i];
+        const auto& right = second_observations[i];
+        CHECK(left.id == right.id);
+        CHECK(left.kind == right.kind);
+        for (std::size_t k = 0; k < left.values.size(); ++k) {
+            CHECK(left.values[k].lower == right.values[k].lower);
+            CHECK(left.values[k].upper == right.values[k].upper);
+        }
+    }
+
+    std::array<std::optional<CasePgFlatObservationReference>, 3> reference;
+    reference[0].emplace();
+    const auto compare = [&](const auto& accepted, const auto& owner) {
+        return accepted.compare_observation(owner, core::ObservationId{1},
+                                            CasePgFlatObservationKind::Displacement, reference,
+                                            work, memory);
+    };
+    for (const auto* accepted : {&first, &second}) {
+        const auto own = fixture::take(compare(*accepted, accepted->identity()));
+        const auto& component = own[0];
+        if (!component)
+            FAIL("The selected displacement must be compared for either owner");
+        CHECK(component->error_upper.sign() == 0);
+        CHECK(component->within_case_tolerance);
+        CHECK(component->within_fixed_tolerance);
+    }
+    const auto assert_crossed = [&](const auto& accepted, const auto& other) {
+        const auto result = compare(accepted, other);
+        CHECK_FALSE(result);
+        if (!result)
+            CHECK(result.error().code == core::FailureCode::StaleGeneration);
+    };
+    assert_crossed(first, second_id);
+    assert_crossed(second, first_id);
+}
+
+void verify_flat_case_trial(FlatCaseTrialCheck check) {
+    using namespace coupling::detail;
+    const bool unloaded = check != FlatCaseTrialCheck::Loaded;
+    auto input = case_with_rules();
+    input.field("numerics").field("linear").set("backend", fixture::string("sparse_llt"));
+    constexpr std::uint64_t maximum_order = 384;
+    if (unloaded) {
+        // Admit the sparse backend's published forecast for any pattern at this order.
+        constexpr auto forecast = 1024 * maximum_order * maximum_order + 512 * maximum_order;
+        input.field("numerics")
+            .field("linear")
+            .field("backend_memory")
+            .set("maximum_bytes", fixture::json(std::to_string(forecast)));
+    }
+    input.field("numerics").field("newton").set("relative", fixture::json("0"));
+    auto& observed_point = input.field("observations").elements.front();
+    observed_point.set("quantity", fixture::string("displacement"));
+    observed_point.field("point").set("coordinates", fixture::json("[0.75,0.25,0.5]"));
+    if (unloaded) {
+        auto& budget = observed_point.field("budget");
+        budget.set("absolute", fixture::json("[0.0625,0.0625,0.0625]"));
+        budget.set("relative", fixture::json("[0.03125,0.03125,0.03125]"));
+        budget.set("scale", fixture::json("[2,2,1]"));
+        auto reaction = fixture::fragment("Observation.reaction");
+        reaction.set("id", fixture::string("2"));
+        reaction.set("origin", fixture::json("[0.125,-0.25,0.5]"));
+        for (auto& group : reaction.field("budget").field("groups").elements) {
+            if (group.field("kind").wire() == R"("newton")") {
+                group = fixture::json(R"({"status":"required","kind":"newton","covers":["newton"],
+                    "absolute":[1e-14,1e-14,1e-14,1e-14,1e-14,1e-14],
+                    "relative":[1e-14,1e-14,1e-14,1e-14,1e-14,1e-14]})");
+            }
+        }
+        input.field("observations").elements.push_back(std::move(reaction));
+    }
+    auto& model = input.field("model");
+    model.field("materials").elements.front().set("young", fixture::json("200"));
+    model.field("materials").elements.front().set("poisson", fixture::json("0"));
+    model.field("materials").elements.front().set("density", fixture::json("5"));
+    model.field("geometry")
+        .elements.front()
+        .field("thickness")
+        .set("values", fixture::json("[0.02,0.02,0.02,0.02]"));
+    auto loads = fixture::json(R"([{
+            "kind":"traction", "id":"1",
+            "region":{"target":{"kind":"shell","id":"1"},"kind":"edge",
+                      "geometry":"1","boundary":1,"side":"interior"},
+            "frame":"world", "area":"reference",
+            "spatial":{"kind":"constant","value":[2,0,0]},
+            "multiplier":{"kind":"constant","value":[1]}
+        }])");
+    if (unloaded)
+        loads.elements.front().field("spatial").set("value", fixture::json("[0,0,0]"));
+    model.field("shells").elements.front().set("loads", std::move(loads));
+    core::ResourcePlan memory{fixture::budget};
+    const auto source = si(input, memory);
+    auto work = limits();
+    work.maximum_scalar_operations = 700'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    const auto& exact_chart = chart.chart();
+    const auto id = fixture::take(exact_chart.identity());
+    const auto rules = fixture::take(CasePgFlatQuadrature::prepare(source, work, memory));
+    const auto lateral_caps = CasePgLateralTractionLimits{work, 4, 64, 64, 64, 4096};
+    const auto width = own(Q{1, 1'000'000'000}, work, memory);
+    const CasePgLateralTractionAccuracy traction_accuracy{
+        128, width, CasePgLateralTractionSumMode::ExactFlatWhenRational};
+    const auto missing =
+        CasePgFlatPreparedPatch::prepare(source, chart, numerics::PatchId{99}, 1, rules, work,
+                                         traction_accuracy, lateral_caps, memory);
+    REQUIRE_FALSE(missing);
+    CHECK(missing.error().code == core::FailureCode::InvalidInput);
+    const auto prepared = fixture::take(
+        CasePgFlatPreparedPatch::prepare(source, chart, numerics::PatchId{1}, 1, rules, work,
+                                         traction_accuracy, lateral_caps, memory));
+    const std::array inputs{prepared.trial_input()};
+    const auto& bound = inputs.front().bound;
+    const auto& elastic = inputs.front().elasticity;
+    const auto& force = inputs.front().force;
+    const auto reference = bound.patch().reference_coordinates();
+    const auto caps = CasePgFlatTrialLimits{work, work, 32, 10};
+    auto context = sparse_test::context();
+    context.time = 0;
+    const sparse_test::Evaluator evaluator;
+    const CasePgFlatEquilibriumLinear linear{context,
+                                             core::RhsGeneration{10},
+                                             core::NumericalGeneration{11},
+                                             core::NumericalGeneration{12},
+                                             core::ObservationId{30},
+                                             core::ObservationId{31},
+                                             evaluator};
+    const auto order = 3 * reference.size();
+    if (unloaded) {
+        REQUIRE(order <= maximum_order);
+        const CasePgFlatEquilibriumLimits run{caps,
+                                              {work, work, 128},
+                                              {work, work, work, order, order * order},
+                                              order * (order + 1) / 2};
+        const auto solved = solve_case_pg_flat_equilibrium(source, chart, inputs, {}, linear, run,
+                                                           workspace, memory);
+        INFO((solved ? -1 : static_cast<int>(solved.error().code)));
+        REQUIRE(solved);
+        const auto* stopped = std::get_if<CasePgFlatEquilibriumUnconverged>(&*solved);
+        INFO((stopped ? static_cast<int>(stopped->failure.code) : -1));
+        INFO((stopped ? static_cast<int>(stopped->stage) : -1));
+        const auto* accepted = std::get_if<CasePgFlatEquilibriumAccepted>(&*solved);
+        REQUIRE(accepted);
+        CHECK(accepted->identity().context.trial == context.trial);
+        CHECK(accepted->convergence().converged());
+        CHECK(accepted->convergence().exact_zero_correction);
+        CHECK(accepted->iterate().placement().identity == id);
+        CHECK(std::ranges::equal(accepted->iterate().placement().values, reference));
+        if (check == FlatCaseTrialCheck::ObservationOwners) {
+            core::ResourcePlan second_memory{fixture::budget};
+            core::Workspace second_workspace{core::PlannedBuffer<std::byte>{}};
+            const auto second_source = si(input, second_memory);
+            const auto second_chart =
+                prepare_placement_chart(second_source, work, second_workspace, second_memory);
+            const auto second_rules =
+                fixture::take(CasePgFlatQuadrature::prepare(second_source, work, second_memory));
+            const auto second_patch = fixture::take(CasePgFlatPreparedPatch::prepare(
+                second_source, second_chart, numerics::PatchId{1}, 1, second_rules, work,
+                traction_accuracy, lateral_caps, second_memory));
+            const std::array second_inputs{second_patch.trial_input()};
+            const auto second_solve = fixture::take(
+                solve_case_pg_flat_equilibrium(second_source, second_chart, second_inputs, {},
+                                               linear, run, second_workspace, second_memory));
+            const auto* second = std::get_if<CasePgFlatEquilibriumAccepted>(&second_solve);
+            REQUIRE(second);
+            CHECK(second->convergence().exact_zero_correction);
+            verify_observation_owners(*accepted, *second, work, memory);
+            return;
+        }
+        const auto target_shell = numerics::PatchId{1};
+        const auto* basis = fixture::take(bound.patch().conditioning().reference_basis());
+        const auto ref = fixture::take(basis->source());
+        const auto volumes = fixture::take(ref.partition.volumes());
+        const auto third = own(Q{1, 3}, work, memory), half = own(Q{1, 2}, work, memory);
+        std::vector<pg::PgOwnedDiscreteVolumePoint> material_rule;
+        material_rule.reserve(volumes.size());
+        for (std::size_t i = 0; i < volumes.size(); ++i) {
+            material_rule.push_back({static_cast<core::Index>(i), own(Q{1, 3}, work, memory),
+                                     own(Q{1, 3}, work, memory), own(Q{1, 2}, work, memory),
+                                     own(Q{1, 8}, work, memory)});
+        }
+        const auto material =
+            fixture::take(CasePgShellVolume::prepare(source, bound, material_rule, work, memory));
+        const auto observed_stress = fixture::take(accepted->recover_volume_stress(
+            accepted->identity(), source, chart, material, target_shell, core::LayerId{1},
+            {0, third, third, half}, work, memory));
+        CHECK(observed_stress.layer == core::LayerId{1});
+        CHECK(observed_stress.patch == fixture::take(bound.patch().info()).identity);
+        for (const auto& cauchy : observed_stress.stress.cauchy_world_pascal) {
+            CHECK(cauchy.lower.sign() == 0);
+            CHECK(cauchy.upper.sign() == 0);
+        }
+        auto wrong_stress_state = accepted->identity();
+        wrong_stress_state.context.trial = core::TrialId{999};
+        const auto stale_stress = accepted->recover_volume_stress(
+            wrong_stress_state, source, chart, material, target_shell, core::LayerId{1},
+            {0, third, third, half}, work, memory);
+        REQUIRE_FALSE(stale_stress);
+        CHECK(stale_stress.error().code == core::FailureCode::StaleGeneration);
+        const auto absent_shell = accepted->recover_volume_stress(
+            accepted->identity(), source, chart, material, numerics::PatchId{999}, core::LayerId{1},
+            {0, third, third, half}, work, memory);
+        REQUIRE_FALSE(absent_shell);
+        CHECK(absent_shell.error().code == core::FailureCode::InvalidInput);
+
+        auto stress_budget = work;
+        stress_budget.maximum_partition_visits = 1;
+        const auto refused_stress = accepted->recover_volume_stress(
+            accepted->identity(), source, chart, material, target_shell, core::LayerId{1},
+            {0, third, third, half}, stress_budget, memory);
+        REQUIRE_FALSE(refused_stress);
+        CHECK(refused_stress.error().code == core::FailureCode::ResourceExceeded);
+        const auto free_columns = exact_chart.free_columns();
+        std::vector<pg::PgCartesianExactPosition> extension(free_columns.size());
+        for (std::size_t i = 0; i < extension.size(); ++i)
+            extension[i][0] =
+                own(exact(reference[static_cast<std::size_t>(free_columns[i])][0]), work, memory);
+        const auto inertia = fixture::take(accepted->mass_action(
+            accepted->identity(), chart, {id, extension}, work, work, workspace, memory));
+        CHECK(inertia.identity.chart == id);
+        CHECK(inertia.identity.context == accepted->identity().context);
+        CHECK(exact(inertia.total_mass_kg) == Q{1, 10});
+        REQUIRE(inertia.reduced_kg_metres.size() == extension.size());
+        Q inertia_work = 0;
+        for (std::size_t i = 0; i < extension.size(); ++i)
+            inertia_work +=
+                exact(extension[i][0]) * exact(inertia.reduced_kg_metres.values()[i][0]);
+        // Exact integral of rho*x*x on the unit-span, constant-thickness rectangle.
+        CHECK(inertia_work == Q{1, 30});
+        const auto free_size = extension.size();
+        const auto entries = free_size * (free_size + 1) / 2;
+        const auto undersized_mass =
+            accepted->reduced_mass(accepted->identity(), chart, static_cast<core::Index>(free_size),
+                                   entries - 1, work, work, workspace, memory);
+        REQUIRE_FALSE(undersized_mass);
+        CHECK(undersized_mass.error().code == core::FailureCode::ResourceExceeded);
+
+        namespace eig = numerics::eigen;
+        const auto spectral_size = 3 * free_size;
+        const std::vector<double> modal_coordinates(spectral_size, 1.);
+        const std::vector<numerics::linear::UnitDimensions> modal_units(spectral_size,
+                                                                        {1, 0, 0, 0, 0, 0, 0});
+        const auto accuracy = [](std::uint64_t id_value) {
+            return eig::MetricRequirement{1e-12, core::ObservationId{id_value},
+                                          core::ScopeId{id_value + 100}};
+        };
+        const auto eig_order = static_cast<core::Index>(spectral_size);
+        const eig::GeneralizedRequest modal_request{
+            {{modal_coordinates, 1e8},
+             .1,
+             modal_units,
+             {0, 0, -2, 0, 0, 0, 0},
+             {2, 1, 0, 0, 0, 0, 0},
+             accepted->identity().context},
+            {accuracy(55), accuracy(56), accuracy(57), eig::NotRequested{}},
+            {core::Precision::Binary64,
+             numerics::linear::RetainedPrecision{core::NumericalGeneration{1001}},
+             {},
+             nullptr},
+            {eig_order,
+             eig_order,
+             {2 * static_cast<std::uint64_t>(eig_order), 0, 0, 1},
+             numerics::linear::EstimateAdmission{std::uint64_t{128} * 1024 * 1024}},
+            {},
+            false};
+        const auto check_spectrum = [&](const auto& request) {
+            return accepted->eigen_spectrum(accepted->identity(), chart,
+                                            core::NumericalGeneration{1000}, entries, request, work,
+                                            work, work, workspace, memory);
+        };
+        auto forbidden_request = modal_request;
+        forbidden_request.require_physical_coverage = true;
+        const auto unsupported_coverage = check_spectrum(forbidden_request);
+        REQUIRE_FALSE(unsupported_coverage);
+        CHECK(unsupported_coverage.error().code == core::FailureCode::EigenCoverageUnresolved);
+        const auto spectrum_result = check_spectrum(modal_request);
+        INFO((spectrum_result ? -1 : static_cast<int>(spectrum_result.error().code)));
+        REQUIRE(spectrum_result);
+        const auto& spectrum = *spectrum_result;
+        const auto& reduced_mass = spectrum.original_mass();
+        CHECK(std::cmp_equal(reduced_mass.scalar_order, free_size));
+        CHECK(exact(reduced_mass.total_mass_kg) == Q{1, 10});
+        REQUIRE(reduced_mass.upper_kg.size() == entries);
+        std::vector<Q> matrix_action(free_size);
+        std::size_t mass_entry = 0;
+        for (std::size_t col = 0; col < free_size; ++col) {
+            for (std::size_t row = 0; row <= col; ++row) {
+                const auto value = exact(reduced_mass.upper_kg.values()[mass_entry++]);
+                matrix_action[row] += value * exact(extension[col][0]);
+                if (row < col)
+                    matrix_action[col] += value * exact(extension[row][0]);
+            }
+        }
+        Q assembled_work{};
+        for (std::size_t row = 0; row < free_size; ++row) {
+            CHECK(matrix_action[row] == exact(inertia.reduced_kg_metres.values()[row][0]));
+            assembled_work += exact(extension[row][0]) * matrix_action[row];
+        }
+        CHECK(assembled_work == Q{1, 30});
+        // A single direct action on unequal signed component probes checks the
+        // Cartesian block structure used to assemble the stored matrix.
+        const std::array<Q, 3> weights{Q{1}, Q{-3, 2}, Q{7, 5}};
+        std::vector<pg::PgCartesianExactPosition> mixed_direction(free_size);
+        for (std::size_t row = 0; row < free_size; ++row)
+            for (std::size_t axis = 0; axis < weights.size(); ++axis)
+                mixed_direction[row][axis] =
+                    own(exact(extension[row][0]) * weights[axis], work, memory);
+        const auto mixed_action = fixture::take(accepted->mass_action(
+            accepted->identity(), chart, {id, mixed_direction}, work, work, workspace, memory));
+        for (std::size_t row = 0; row < free_size; ++row)
+            for (std::size_t axis = 0; axis < weights.size(); ++axis)
+                CHECK(exact(mixed_action.reduced_kg_metres.values()[row][axis]) ==
+                      matrix_action[row] * weights[axis]);
+
+        const auto& packet = std::get<eig::GeneralizedSpectrum>(spectrum.packet());
+        CHECK(packet.eigenvalues().size() == spectral_size);
+        CHECK(packet.mass_context().cache.matrix == core::NumericalGeneration{1000});
+        CHECK(packet.stiffness_context() == accepted->identity().context);
+        CHECK(exact(spectrum.original_residual()) <= Q{1e-12});
+        CHECK(exact(spectrum.original_mass_gram().normalization) <= Q{1e-12});
+        CHECK(exact(spectrum.original_mass_gram().orthogonality) <= Q{1e-12});
+        std::vector<pg::PgCartesianExactPosition> mode_values(free_size), modal_scales(free_size);
+        for (std::size_t row = 0; row < spectral_size; ++row) {
+            mode_values[row / 3][row % 3] = own(Q{packet.basis().values()[row]}, work, memory);
+            modal_scales[row / 3][row % 3] = own(Q{1}, work, memory);
+        }
+        const auto modal_mass = own(Q{.1}, work, memory);
+        const auto modal_lambda = own(Q{1e8}, work, memory);
+        const auto first_eigenvalue = own(Q{packet.eigenvalues().front()}, work, memory);
+        const auto first_residual = fixture::take(accepted->eigen_residual_upper(
+            accepted->identity(), chart, {id, mode_values}, first_eigenvalue,
+            {modal_scales, modal_mass, modal_lambda}, work, work, work, workspace, memory));
+        CHECK(exact(first_residual) <= exact(spectrum.original_residual()));
+        const auto point = fixture::take(
+            CasePgFlatDisplacement::prepare(source, chart, core::ObservationId{1}, work, memory));
+        const auto modal_point = [&](std::size_t column, const auto& identity) {
+            return spectrum.recover_mode_displacement(identity, chart, point, column, work, work,
+                                                      workspace, memory);
+        };
+        const auto outside = modal_point(spectral_size, accepted->identity());
+        REQUIRE_FALSE(outside);
+        CHECK(outside.error().code == core::FailureCode::InvalidInput);
+        auto stale_mode = accepted->identity();
+        stale_mode.context.trial = core::TrialId{999};
+        const auto model_mismatch = modal_point(0, stale_mode);
+        REQUIRE_FALSE(model_mismatch);
+        CHECK(model_mismatch.error().code == core::FailureCode::StaleGeneration);
+
+        // At nu=0, axial motion of this one-metre rectangle is a fixed-free rod
+        // mode. For E=200 Pa and rho=5 kg/m^3, lambda_1=10*pi^2 s^-2.
+        // The specified mass scale equals total mass times (1 m)^2; the
+        // normalized amplitude at the Case's x=0.75 m is sqrt(2)*sin(3*pi/8).
+        constexpr auto axial_lambda = 98.69604401089359;
+        constexpr auto axial_amplitude = 1.3065629648763766;
+        std::size_t associations = 0;
+        const auto lambdas = packet.eigenvalues();
+        for (std::size_t column = 0; column < lambdas.size(); ++column) {
+            if (std::abs(lambdas[column] - axial_lambda) > axial_lambda * .008)
+                continue;
+            const auto sample = fixture::take(modal_point(column, accepted->identity()));
+            const auto& components = sample.displacement_metres;
+            const auto axial = Q(abs(exact(components[0].lower))).convert_to<double>();
+            if (std::abs(axial - axial_amplitude) > axial_amplitude * .005)
+                continue;
+            ++associations;
+            CHECK(sample.id == core::ObservationId{1});
+            CHECK(components[0].lower == components[0].upper);
+            CHECK(components[1].lower == components[1].upper);
+            CHECK(components[2].lower == components[2].upper);
+            CHECK(abs(exact(components[1].lower)) <= Q{1e-7});
+            CHECK(abs(exact(components[2].lower)) <= Q{1e-7});
+        }
+        CHECK(associations == 1);
+
+        std::vector<pg::PgCartesianExactPosition> scales(extension.size());
+        for (auto& scale : scales) {
+            for (std::size_t axis = 0; axis < scale.size(); ++axis)
+                scale[axis] = own(Q{static_cast<unsigned>(axis) + 1}, work, memory);
+        }
+        const auto eigenvalue = own(Q{7}, work, memory);
+        const auto mass_scale = own(Q{3, 5}, work, memory);
+        const auto lambda_scale = own(Q{11}, work, memory);
+        const CasePgFlatEigenResidualScales eigen_scales{scales, mass_scale, lambda_scale};
+        const auto residual_upper = fixture::take(
+            accepted->eigen_residual_upper(accepted->identity(), chart, {id, extension}, eigenvalue,
+                                           eigen_scales, work, work, work, workspace, memory));
+
+        // Independently evaluate in exact Boost rationals, without the product arithmetic.
+        const auto& k = accepted->reduced().center();
+        const auto k_radius = accepted->reduced().tangent_radii();
+        std::vector<Q> centers(3 * extension.size()), radii(centers.size());
+        for (std::size_t col = 0; col < centers.size(); ++col) {
+            const auto v = exact(extension[col / 3][col % 3]);
+            const auto first = k.column_offsets()[col], end = k.column_offsets()[col + 1];
+            for (auto j = first; j < end; ++j) {
+                const auto slot = static_cast<std::size_t>(j);
+                const auto row = static_cast<std::size_t>(k.row_indices()[slot]);
+                centers[row] += Q{k.values()[slot]} * v;
+                radii[row] += Q{k_radius[slot]} * abs(v);
+            }
+        }
+        Q expected_bound = 0, center_only = 0, scaled_mode_norm = 0;
+        for (std::size_t row = 0; row < centers.size(); ++row) {
+            const auto scale = exact(scales[row / 3][row % 3]);
+            const Q mv = exact(inertia.reduced_kg_metres.values()[row / 3][row % 3]);
+            const Q center = abs(centers[row] - 7 * mv);
+            expected_bound = std::max(expected_bound, Q{(center + radii[row]) * scale});
+            center_only = std::max(center_only, Q{center * scale});
+            scaled_mode_norm =
+                std::max(scaled_mode_norm, Q{abs(exact(extension[row / 3][row % 3])) / scale});
+        }
+        CHECK(expected_bound > center_only);
+        CHECK(exact(residual_upper) == expected_bound / (Q{33, 5} * scaled_mode_norm));
+        const std::vector<pg::PgCartesianExactPosition> zero_mode(extension.size());
+        const auto zero_residual =
+            accepted->eigen_residual_upper(accepted->identity(), chart, {id, zero_mode}, eigenvalue,
+                                           eigen_scales, work, work, work, workspace, memory);
+        REQUIRE_FALSE(zero_residual);
+        CHECK(zero_residual.error().code == core::FailureCode::InvalidInput);
+
+        std::vector<pg::PgCartesianExactPosition> another(extension.size());
+        for (std::size_t j = 0; j < another.size(); ++j)
+            another[j][1] = own(exact(extension[j][0]), work, memory);
+        const auto normalization_scale = own(Q{1, 30}, work, memory);
+        const std::array mode_pair{pg::PgSparseChartInput{id, extension},
+                                   pg::PgSparseChartInput{id, another}};
+        const auto gram_errors = [&] {
+            return fixture::take(accepted->mass_gram_errors(accepted->identity(), chart, mode_pair,
+                                                            normalization_scale, work, work, work,
+                                                            workspace, memory));
+        };
+        // The same affine field on perpendicular Cartesian axes is mass orthogonal.
+        const auto orthogonal = gram_errors();
+        CHECK(orthogonal.normalization.sign() == 0);
+        CHECK(orthogonal.orthogonality.sign() == 0);
+        for (std::size_t j = 0; j < another.size(); ++j)
+            another[j][0] = own(exact(extension[j][0]), work, memory);
+        // The analytical normalized Gram is now [[1,1],[1,2]]. The error
+        // infinity norm is the sum in the second row, not the largest entry.
+        const auto mixed = gram_errors();
+        CHECK(exact(mixed.normalization) == 1);
+        CHECK(exact(mixed.orthogonality) == 2);
+        const auto no_modes =
+            accepted->mass_gram_errors(accepted->identity(), chart, {}, normalization_scale, work,
+                                       work, work, workspace, memory);
+        REQUIRE_FALSE(no_modes);
+        CHECK(no_modes.error().code == core::FailureCode::InvalidInput);
+
+        auto foreign_mass = accepted->identity();
+        foreign_mass.context.cache.matrix = core::NumericalGeneration{999};
+        const auto stale_mass = accepted->mass_action(foreign_mass, chart, {id, extension}, work,
+                                                      work, workspace, memory);
+        REQUIRE_FALSE(stale_mass);
+        CHECK(stale_mass.error().code == core::FailureCode::StaleGeneration);
+        const auto wrong_mass_shape =
+            accepted->mass_action(accepted->identity(), chart, {id, std::span{extension}.first(1)},
+                                  work, work, workspace, memory);
+        REQUIRE_FALSE(wrong_mass_shape);
+        CHECK(wrong_mass_shape.error().code == core::FailureCode::InvalidInput);
+        auto cancelled_mass = work;
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+        std::stop_source mass_stop;
+        REQUIRE(mass_stop.request_stop());
+        cancelled_mass.cancellation = mass_stop.get_token();
+        const auto interrupted_mass = accepted->mass_action(
+            accepted->identity(), chart, {id, extension}, work, cancelled_mass, workspace, memory);
+        REQUIRE_FALSE(interrupted_mass);
+        CHECK(interrupted_mass.error().code == core::FailureCode::Cancelled);
+
+        const auto observations = accepted->observations();
+        REQUIRE(observations.size() == 2);
+        CHECK(observations[0].id == core::ObservationId{1});
+        CHECK(observations[0].kind == CasePgFlatObservationKind::Displacement);
+        CHECK(observations[1].id == core::ObservationId{2});
+        CHECK(observations[1].kind == CasePgFlatObservationKind::Reaction);
+        const std::array<std::size_t, 2> components{3, 6};
+        for (std::size_t i = 0; i < observations.size(); ++i) {
+            for (const auto& value : std::span{observations[i].values}.first(components[i])) {
+                CHECK(value.lower.sign() == 0);
+                CHECK(value.upper.sign() == 0);
+            }
+        }
+        std::array<std::optional<CasePgFlatObservationReference>, 3> values;
+        values[0].emplace(CasePgFlatObservationReference{
+            own(Q{1, 16}, work, memory), own(Q{1, 16}, work, memory), own(Q{1, 8}, work, memory)});
+        values[2].emplace(CasePgFlatObservationReference{
+            {}, own(Q{1, 8}, work, memory), own(Q{1, 8}, work, memory)});
+        const auto checked = fixture::take(accepted->compare_observation(
+            accepted->identity(), core::ObservationId{1}, CasePgFlatObservationKind::Displacement,
+            values, work, memory));
+        const auto& compared_x = checked[0];
+        if (!compared_x)
+            FAIL("The selected x displacement must be compared");
+        CHECK(exact(compared_x->error_upper) == Q{1, 8});
+        CHECK(exact(compared_x->case_tolerance) == Q{1, 8});
+        CHECK(compared_x->within_case_tolerance);
+        CHECK(compared_x->within_fixed_tolerance);
+        CHECK_FALSE(checked[1]);
+        const auto& compared_z = checked[2];
+        if (!compared_z)
+            FAIL("The selected z displacement must be compared");
+        CHECK_FALSE(compared_z->within_case_tolerance);
+        CHECK(compared_z->within_fixed_tolerance);
+        auto& reference_x = values[0];
+        if (!reference_x)
+            FAIL("The x displacement reference must be present");
+        reference_x->fixed_tolerance = own(Q{1, 16}, work, memory);
+        const auto fixed = fixture::take(accepted->compare_observation(
+            accepted->identity(), core::ObservationId{1}, CasePgFlatObservationKind::Displacement,
+            values, work, memory));
+        const auto& with_fixed_tolerance = fixed[0];
+        if (!with_fixed_tolerance)
+            FAIL("The x displacement must be compared with the tighter allowance");
+        CHECK(with_fixed_tolerance->within_case_tolerance);
+        CHECK_FALSE(with_fixed_tolerance->within_fixed_tolerance);
+        const auto assert_stale = [&](const CasePgFlatEquilibriumIdentity& other) {
+            const auto rejected = accepted->compare_observation(
+                other, core::ObservationId{1}, CasePgFlatObservationKind::Displacement, values,
+                work, memory);
+            REQUIRE_FALSE(rejected);
+            CHECK(rejected.error().code == core::FailureCode::StaleGeneration);
+        };
+        const auto owned = accepted->identity();
+        auto other = owned;
+        other.source.source.digest.bytes[0] ^= std::byte{1};
+        assert_stale(other);
+        other = owned;
+        other.chart.bytes[0] ^= std::byte{1};
+        assert_stale(other);
+        other = owned;
+        other.context.cache.fingerprint.bytes[0] ^= std::byte{1};
+        assert_stale(other);
+        other = owned;
+        other.context.cache.matrix = core::NumericalGeneration{999};
+        assert_stale(other);
+        other = owned;
+        other.context.trial = core::TrialId{999};
+        assert_stale(other);
+        other = owned;
+        other.context.time = 1.0;
+        assert_stale(other);
+        other = owned;
+        other.context.residual_layout = core::ScopeId{999};
+        assert_stale(other);
+        std::array<std::optional<CasePgFlatObservationReference>, 6> wrench;
+        wrench[3].emplace();
+        const auto moment = fixture::take(accepted->compare_observation(
+            accepted->identity(), core::ObservationId{2}, CasePgFlatObservationKind::Reaction,
+            wrench, work, memory));
+        const auto& compared_moment = moment[3];
+        if (!compared_moment)
+            FAIL("The selected reaction moment must be compared");
+        CHECK(compared_moment->error_upper.sign() == 0);
+        CHECK(compared_moment->within_case_tolerance);
+        CHECK(compared_moment->within_fixed_tolerance);
+        const auto wrong_shape = accepted->compare_observation(
+            accepted->identity(), core::ObservationId{2}, CasePgFlatObservationKind::Reaction,
+            values, work, memory);
+        REQUIRE_FALSE(wrong_shape);
+        CHECK(wrong_shape.error().code == core::FailureCode::InvalidInput);
+        auto cancelled = work;
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+        std::stop_source stop;
+        stop.request_stop();
+        cancelled.cancellation = stop.get_token();
+        const auto stopped_comparison = accepted->compare_observation(
+            accepted->identity(), core::ObservationId{2}, CasePgFlatObservationKind::Reaction,
+            wrench, cancelled, memory);
+        REQUIRE_FALSE(stopped_comparison);
+        CHECK(stopped_comparison.error().code == core::FailureCode::Cancelled);
+        CHECK_FALSE(accepted->original_stiffness().entries().empty());
+        CHECK_FALSE(accepted->reduced().center().values().empty());
+        return;
+    }
+
+    const auto result =
+        CasePgFlatIterate::reference(source, chart, inputs, caps, workspace, memory);
+    INFO((result ? -1 : static_cast<int>(result.error().code)));
+    REQUIRE(result);
+    CHECK(result->accepted_step().sign() == 0);
+    const auto seed = result->placement();
+    CHECK(seed.identity == id);
+    REQUIRE(seed.values.size() == reference.size());
+    CHECK(std::ranges::equal(seed.values, reference));
+    const auto& trial = result->trial();
+    const Q expected_potential{-1, 25};
+    CHECK(exact(trial.potential().lower) <= expected_potential);
+    CHECK(exact(trial.potential().upper) >= expected_potential);
+    const CasePgFlatEquilibriumLimits exhausted{
+        caps, {work, work, 128}, {work, work, work, order, order * order}, 0};
+    const auto unavailable = solve_case_pg_flat_equilibrium(source, chart, inputs, {}, linear,
+                                                            exhausted, workspace, memory);
+    INFO((unavailable ? -1 : static_cast<int>(unavailable.error().code)));
+    REQUIRE(unavailable);
+    const auto* stopped = std::get_if<CasePgFlatEquilibriumUnconverged>(&*unavailable);
+    REQUIRE(stopped);
+    CHECK(stopped->failure.code == core::FailureCode::ResourceExceeded);
+    CHECK(stopped->stage == CasePgFlatEquilibriumStage::AssembleTangent);
+    CHECK(stopped->last_trial == context.trial);
+    CHECK_FALSE(stopped->convergence);
+    CHECK(std::ranges::equal(stopped->last_accepted.placement().values, seed.values));
+    const auto native = trial.residual();
+    REQUIRE(native.chart == id);
+    REQUIRE(native.values.size() == reference.size());
+    for (std::size_t i = 0; i < reference.size(); ++i)
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            CHECK(exact(native.values[i][axis].lower) ==
+                  -exact(force.newtons.values()[i][axis].upper));
+            CHECK(exact(native.values[i][axis].upper) ==
+                  -exact(force.newtons.values()[i][axis].lower));
+        }
+
+    {
+        // Affine extension with a denominator too wide to form exact Green
+        // strain at the reduced value cap. The determinant and original
+        // coordinate transpose still use the exact placement and basis.
+        const Q stretch = Q{5, 4} + Q{1, (Z{1} << 1000) + 1};
+        auto limited = work;
+        limited.algebra.maximum_value_bits = 1536;
+        std::vector<pg::PgCartesianExactPosition> stretched(reference.size());
+        for (std::size_t i = 0; i < reference.size(); ++i)
+            for (unsigned axis = 0; axis < 3; ++axis)
+                stretched[i][axis] =
+                    own(exact(reference[i][axis]) * (axis == 0 ? stretch : Q{1}), work, memory);
+        const auto& patch = bound.patch();
+        const auto patch_id = fixture::take(patch.info()).identity;
+        const auto placed = fixture::take(
+            pg::detail::PgFlatPlacement::prepare(patch, {patch_id, stretched}, work, memory));
+        const auto gradient = fixture::take(placed.gradient(patch, 0, work, memory));
+        const auto enclosed =
+            fixture::take(elastic.volume_actions(bound, gradient, nullptr, limited, memory));
+        REQUIRE(enclosed.force_projection_fractional_bits == 256);
+        const Q green = (stretch * stretch - 1) / 2;
+        const Q volume = exact(gradient.jacobian_cubic_metres) / 2;
+        // StVK with E=200 and nu=0 gives E*green^2/2 and Pxx=E*stretch*green.
+        const Q energy_reference = volume * 100 * green * green;
+        const auto check_containment = [](const Q& lower, const Q& upper, const Q& oracle) {
+            CHECK(lower <= oracle);
+            CHECK(oracle <= upper);
+            CHECK(lower < upper);
+            CHECK((upper - lower) < Q{1, Z{1} << 220});
+        };
+        check_containment(exact(enclosed.energy_joules.lower), exact(enclosed.energy_joules.upper),
+                          energy_reference);
+        REQUIRE(enclosed.original_force.size() == reference.size());
+        Q work_lower{}, work_upper{};
+        for (std::size_t i = 0; i < reference.size(); ++i) {
+            const auto& row = enclosed.original_force.values()[i][0];
+            const Q probe = exact(reference[i][0]);
+            work_lower += probe * exact(probe < 0 ? row.upper : row.lower);
+            work_upper += probe * exact(probe < 0 ? row.lower : row.upper);
+        }
+        check_containment(work_lower, work_upper, volume * 200 * stretch * green);
+    }
+
+    // δx=x meets the fixed leading edge. At F=I, its 1 m virtual extension
+    // yields E times the exact reference volume in second variation.
+    std::vector<pg::PgCartesianExactPosition> direction(reference.size());
+    for (std::size_t i = 0; i < direction.size(); ++i)
+        direction[i][0] = own(exact(reference[i][0]), work, memory);
+    REQUIRE(trial.residual().zero_check != nullptr);
+    std::vector<pg::PgCartesianExactPosition> transverse(direction.size());
+    for (std::size_t i = 0; i < direction.size(); ++i)
+        transverse[i][2] = own(exact(reference[i][0]), work, memory);
+    // For the symmetric placement, delta z = x is odd and the x traction
+    // supplies no work. An in-plane shear has zero applied work but is even.
+    CHECK(
+        fixture::take(trial.certify_zero_virtual_work({id, transverse}, work, memory)).exact_zero);
+    for (auto& entry : transverse)
+        entry[1] = std::move(entry[2]);
+    CHECK_FALSE(
+        fixture::take(trial.certify_zero_virtual_work({id, transverse}, work, memory)).exact_zero);
+    CHECK_FALSE(
+        fixture::take(trial.certify_zero_virtual_work({id, direction}, work, memory)).exact_zero);
+
+    const auto action = fixture::take(trial.apply({id, direction}, work, memory));
+    Q virtual_work = 0;
+    for (std::size_t i = 0; i < direction.size(); ++i)
+        virtual_work += exact(direction[i][0]) * exact(action.values()[i][0]);
+    CHECK(virtual_work == Q{4});
+
+    const auto inertia = fixture::take(trial.original_mass_action({id, direction}, work, memory));
+    CHECK(inertia.chart == id);
+    CHECK(exact(inertia.mass_kg) == Q{1, 10});
+    Q inertial_work = 0;
+    for (std::size_t i = 0; i < direction.size(); ++i)
+        inertial_work += exact(direction[i][0]) * exact(inertia.original_kg_metres.values()[i][0]);
+    // On the unit-span rectangle, the mean square of the affine extension is 1/3.
+    CHECK(inertial_work == Q{1, 30});
+
+    const auto directional =
+        fixture::take(trial.directional_potential({id, direction}, work, memory));
+    const auto& coefficients = directional.coefficients;
+    CHECK(exact(coefficients[1].lower) <= Q{-1, 25});
+    CHECK(exact(coefficients[1].upper) >= Q{-1, 25});
+    CHECK(exact(coefficients[2].lower) == Q{2});
+    CHECK(exact(coefficients[3].lower) == Q{2});
+    CHECK(exact(coefficients[4].lower) == Q{1, 2});
+    for (std::size_t power = 2; power < coefficients.size(); ++power)
+        CHECK(coefficients[power].lower == coefficients[power].upper);
+
+    auto line = fixture::take(
+        prepare_case_pg_flat_line_search(source, coefficients, coefficients[1], work, memory));
+    for (unsigned level = 0; level <= 6; ++level) {
+        auto candidate = fixture::take(line.next(work, memory));
+        const Q alpha{1, Z{1} << level};
+        const Q lambda = 1 + alpha;
+        const Q green = (lambda * lambda - 1) / 2;
+        const Q expected = 2 * green * green - lambda / 25;
+        CAPTURE(level);
+        CHECK(exact(candidate.step) == alpha);
+        CHECK(exact(candidate.potential.lower) <= expected);
+        CHECK(exact(candidate.potential.upper) >= expected);
+        CHECK(candidate.sufficient_decrease == (level == 6));
+        if (candidate.sufficient_decrease) {
+            // Use the same original direction; at the accepted line fraction
+            // re-evaluate the actual Case, including its admissibility check.
+            std::vector<pg::PgCartesianExactPosition> candidate_coordinates(reference.size());
+            for (std::size_t i = 0; i < reference.size(); ++i)
+                for (unsigned axis = 0; axis < 3; ++axis)
+                    candidate_coordinates[i][axis] =
+                        own(exact(reference[i][axis]) + alpha * exact(direction[i][axis]), work,
+                            memory);
+            const auto actual = fixture::take(CasePgFlatTrial::prepare(
+                chart, inputs, {id, candidate_coordinates}, caps, workspace, memory));
+            CHECK(exact(actual.potential().lower) <= expected);
+            CHECK(exact(actual.potential().upper) >= expected);
+        }
+    }
+
+    for (std::size_t i = 0; i < direction.size(); ++i) {
+        direction[i][0] = own(-exact(reference[i][0]), work, memory);
+        direction[i][1] = own(exact(reference[i][1]), work, memory);
+        direction[i][2] = own(exact(reference[i][2]), work, memory);
+    }
+    const auto inverted =
+        CasePgFlatTrial::prepare(chart, inputs, {id, direction}, caps, workspace, memory);
+    REQUIRE_FALSE(inverted);
+    if (!inverted)
+        CHECK(inverted.error().code == core::FailureCode::GeometryInvalid);
+}
+
+} // namespace
+
+TEST_CASE("Flat Case trial connects admissibility, dead load and original tangent work",
+          "[R-05][ST-08][N4-05][FD-10][negative]") {
+    verify_flat_case_trial(FlatCaseTrialCheck::Loaded);
+}
+
+TEST_CASE("Unloaded flat Case qualifies the physical reference equilibrium",
+          "[.flat-equilibrium-reference][R-05][ST-08][N4-05][FD-10][verification]") {
+    verify_flat_case_trial(FlatCaseTrialCheck::Unloaded);
+}
+
+TEST_CASE("Independent flat Case results cannot authorize one another's observations",
+          "[.flat-equilibrium-owner][R-05][FD-09][negative][verification]") {
+    verify_flat_case_trial(FlatCaseTrialCheck::ObservationOwners);
+}
+
+TEST_CASE("Typed flat Case observes exact physical world displacement in the accepted chart",
+          "[R-05][FD-09][ST-08][verification][negative]") {
+    using coupling::detail::CasePgFlatDisplacement;
+    auto input = placement_case();
+    auto& observations = input.field("observations").elements;
+    observations.front().set("quantity", fixture::string("displacement"));
+    observations.front().field("point").set("coordinates", fixture::json("[0.75,0.25,0.5]"));
+    const auto initial = observations.front();
+    const auto add_observation = [&](std::string_view id, std::string_view coordinates,
+                                     std::string_view side) {
+        auto value = initial;
+        value.set("id", fixture::string(id));
+        value.field("point").set("coordinates", fixture::json(coordinates));
+        value.field("point").set("side", fixture::string(side));
+        observations.push_back(std::move(value));
+    };
+    add_observation("2", "[1.125,0.25,0.5]", "interior");
+    add_observation("3", "[0.75,0.25,1]", "upper");
+    add_observation("4", "[0.75,0.25,0.5]", "upper");
+    add_observation("5", "[0.75,0.25,0.5]", "interior");
+    observations.back().set("basis", fixture::json(R"({
+        "kind":"explicit", "rotation":[[0,0,1],[1,0,0],[0,1,0]]
+    })"));
+
+    core::ResourcePlan memory{fixture::budget};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    const auto source = si(input, memory);
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    const auto id = fixture::take(chart.chart().identity());
+    const auto bound = fixture::take(chart.shell_reference(numerics::PatchId{1}, 1));
+    const auto& patch = bound.patch();
+    const auto reference = patch.reference_coordinates();
+    const auto free = chart.chart().free_columns();
+    const std::array<Q, 3> direction{Q{1, 8}, Q{-1, 16}, Q{1, 32}};
+    std::vector<pg::PgCartesianExactPosition> r(free.size());
+    // The skewed clamped edge is the plane Y−2−(Z−3)/8=0.
+    // In this Case Y−2−(Z−3)/8 = 3s with the stated cyclic rotation.
+    // Add the same affine shear in each world direction without moving the support.
+    for (std::size_t j = 0; j < free.size(); ++j) {
+        const auto column = static_cast<std::size_t>(free[j]);
+        const auto& ref = reference[column];
+        const Q offset =
+            exact(ref[1]) - (13 * exact(patch.translation()[column]) + exact(ref[2])) / 8;
+        for (std::size_t a = 0; a < 3; ++a)
+            r[j][a] = own(exact(ref[a]) + direction[a] * offset, work, memory);
+    }
+    const auto q = fixture::take(chart.chart().lift({id, r}, work, workspace, memory));
+    const auto prepare = [&](std::uint64_t observation) {
+        return CasePgFlatDisplacement::prepare(source, chart, core::ObservationId{observation},
+                                               work, memory);
+    };
+    const auto displacement = fixture::take(prepare(1));
+    const auto top = fixture::take(prepare(3));
+    const auto check_sample = [&](const auto& observation, std::uint64_t number) {
+        const auto sample =
+            fixture::take(observation.recover(chart, {id, q.values()}, work, memory));
+        CHECK(sample.id == core::ObservationId{number});
+        for (std::size_t a = 0; a < 3; ++a) {
+            const Q expected = direction[a] * Q{9, 4};
+            CHECK(exact(sample.displacement_metres[a].lower) == expected);
+            CHECK(exact(sample.displacement_metres[a].upper) == expected);
+        }
+    };
+    check_sample(displacement, 1);
+    check_sample(top, 3);
+    const auto seed = fixture::take(displacement.recover(chart, {id, reference}, work, memory));
+    for (const auto& value : seed.displacement_metres) {
+        CHECK(value.lower.sign() == 0);
+        CHECK(value.upper.sign() == 0);
+    }
+    const auto reject = [](const auto& result, core::FailureCode reason) {
+        REQUIRE_FALSE(result);
+        if (!result)
+            CHECK(result.error().code == reason);
+    };
+    reject(prepare(2), core::FailureCode::GeometryInvalid);
+    reject(prepare(4), core::FailureCode::GeometryInvalid);
+    reject(prepare(5), core::FailureCode::Unsupported);
+    reject(prepare(80), core::FailureCode::InvalidInput);
+
+    auto wrong_chart_id = id;
+    wrong_chart_id.bytes.back() ^= std::byte{1};
+    reject(displacement.recover(chart, {wrong_chart_id, q.values()}, work, memory),
+           core::FailureCode::StaleGeneration);
+    reject(displacement.recover(chart, {id, q.values().first(1)}, work, memory),
+           core::FailureCode::InvalidInput);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
+    REQUIRE(stop.request_stop());
+    auto cancelled = work;
+    cancelled.cancellation = stop.get_token();
+    reject(displacement.recover(chart, {id, q.values()}, cancelled, memory),
+           core::FailureCode::Cancelled);
+    auto foreign_input = input;
+    foreign_input.field("observations")
+        .elements.front()
+        .field("point")
+        .set("coordinates", fixture::json("[0.25,0.25,0.5]"));
+    const auto foreign = si(foreign_input, memory);
+    reject(CasePgFlatDisplacement::prepare(foreign, chart, core::ObservationId{1}, work, memory),
+           core::FailureCode::StaleGeneration);
+    const auto foreign_chart = prepare_placement_chart(foreign, work, workspace, memory);
+    REQUIRE(fixture::take(foreign_chart.chart().identity()) == id);
+    reject(displacement.recover(foreign_chart, {id, q.values()}, work, memory),
+           core::FailureCode::StaleGeneration);
+}
+
+TEST_CASE("Flat Case convergence requires every physical bound and exact seed correction",
+          "[FD-09][FD-10][N4-05][R-05][negative]") {
+    namespace c = coupling::detail;
+    namespace ls = numerics::linear;
+    auto input = case_with_rules();
+    auto& numerical = input.field("numerics");
+    numerical.field("linear").set("backend", fixture::string("sparse_llt"));
+    auto& newton = numerical.field("newton");
+    newton.set("absolute", fixture::json("0"));
+    newton.set("relative", fixture::json("1"));
+    newton.set("correction", fixture::json("1e-10"));
+    auto& observations = input.field("observations").elements;
+    auto& point = observations.front();
+    point.set("quantity", fixture::string("displacement"));
+    auto& point_budget = point.field("budget");
+    for (auto& group : point_budget.field("groups").elements) {
+        if (group.field("kind").wire() == R"("newton")")
+            group.set("absolute", fixture::json("[1e-13,1e-13,1e-13]"));
+    }
+    // With a shared Newton/algebra representative, debit the allocation once.
+    auto reaction = fixture::json(R"({
+        "kind":"reaction","id":"2","support":"1","origin":[0,0,0],"basis":{"kind":"world"},
+        "comparison":{"window":[0,0],"statistic":"instantaneous","side":"right",
+                      "reference":{"kind":"none"}}
+    })");
+    auto reaction_budget = point_budget;
+    for (const std::string field : {"absolute", "relative", "scale"}) {
+        auto& values = reaction_budget.field(field).elements;
+        const auto copy = values;
+        values.insert(values.end(), copy.begin(), copy.end());
+    }
+    for (auto& group : reaction_budget.field("groups").elements) {
+        if (group.field("kind").wire() == R"("newton")") {
+            group = fixture::json(
+                R"({"status":"covered_by","kind":"newton","representative":"algebra"})");
+        } else if (group.field("status").wire() == R"("required")") {
+            for (const std::string field : {"absolute", "relative"}) {
+                auto& values = group.field(field).elements;
+                const auto copy = values;
+                values.insert(values.end(), copy.begin(), copy.end());
+            }
+            if (group.field("kind").wire() == R"("algebra")")
+                group.set("covers", fixture::json(R"(["algebra","newton"])"));
+        }
+    }
+    reaction.set("budget", std::move(reaction_budget));
+    observations.push_back(std::move(reaction));
+
+    core::ResourcePlan memory{fixture::budget};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    const auto source = si(input, memory);
+    const auto chart_owner = prepare_placement_chart(source, work, workspace, memory);
+    const auto& chart = chart_owner.chart();
+    const auto policy =
+        fixture::take(c::prepare_case_pg_flat_newton_policy(source, chart_owner, work, memory));
+    const auto convergence =
+        fixture::take(c::CasePgFlatConvergence::prepare(source, policy, work, memory));
+    const auto limits = convergence.observation_limits();
+    REQUIRE(limits.size() == 2);
+    CHECK(limits[0].kind == c::CasePgFlatObservationKind::Displacement);
+    CHECK(limits[1].kind == c::CasePgFlatObservationKind::Reaction);
+    // 5% of (10^-12 m + 10^-12·1 m) less distinct algebra (2·10^-14 m).
+    CHECK(exact(limits[0].tolerance[0]) == Q{8, 100'000'000'000'000LL});
+    // The shared allocation is smaller than the 5% cap and must be preserved.
+    CHECK(exact(limits[1].tolerance[5]) == Q{2, 100'000'000'000'000LL});
+
+    const auto chart_id = fixture::take(chart.identity());
+    const auto free = chart.free_columns();
+    REQUIRE_FALSE(chart.pivots().empty());
+    std::vector<pg::PgCartesianExactPosition> zero_free(free.size());
+    const auto placement =
+        fixture::take(chart.lift({chart_id, zero_free}, work, workspace, memory));
+    const auto pivot = static_cast<std::size_t>(chart.pivots().front().dependent_column);
+    const auto first_free = static_cast<std::size_t>(free.front());
+    const auto n = free.size() * 3;
+    const NativeRankOneTangent tangent{pivot, first_free, chart_id};
+    auto reduce = [&](const Q& free_force, core::NumericalGeneration generation) {
+        std::vector<pg::PgShellCartesianEnclosure> original(placement.size());
+        original[first_free][0] = {own(free_force, work, memory), own(free_force, work, memory)};
+        const pg::detail::PgFlatReductionLimits budget{work, work, work, n, n * n};
+        return fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+            chart, {chart_id, original}, tangent, generation, budget, workspace, memory));
+    };
+    const auto zero = reduce(0, core::NumericalGeneration{40});
+    const Q small_force{1, 50'000'000'000LL};
+    const auto small = reduce(small_force, core::NumericalGeneration{41});
+    const Q large_force{1, 1'000'000'000};
+    const auto large = reduce(large_force, core::NumericalGeneration{42});
+    auto context = sparse_test::context();
+    context.time = 0;
+    const sparse_test::Evaluator no_physical_linear_checks;
+    auto solve = [&](const auto& reduced) {
+        const ls::SparseOperator matrix{reduced.center(), context};
+        const ls::Rhs<double> rhs{reduced.projected_rhs(), context, core::RhsGeneration{41}};
+        const auto scales = fixture::take(policy.scales(chart_id, context));
+        const ls::Precision<double> precision{
+            ls::RetainedPrecision{core::NumericalGeneration{64}}, {}, no_physical_linear_checks};
+        return fixture::take(pg::detail::solve_pg_flat_correction(
+            {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(), scales}, precision,
+            policy.linear_accuracy(core::ObservationId{31}, core::ObservationId{32}),
+            policy.linear_limits(), work, memory));
+    };
+    const auto zero_correction = solve(zero);
+    const auto small_correction = solve(small);
+    const auto large_correction = solve(large);
+    std::array<pg::PgMaterialEnclosure, 3> now_displacement{}, before_displacement{};
+    std::array<pg::PgMaterialEnclosure, 6> now_wrench{}, before_wrench{};
+    const std::array<c::CasePgFlatConvergenceObservation, 2> now{
+        {{core::ObservationId{1}, now_displacement}, {core::ObservationId{2}, now_wrench}}};
+    const std::array<c::CasePgFlatConvergenceObservation, 2> before{
+        {{core::ObservationId{1}, before_displacement}, {core::ObservationId{2}, before_wrench}}};
+    const c::CasePgFlatConvergenceSamples current{policy.source(), chart_id, context.trial, now};
+    const c::CasePgFlatConvergenceSamples previous{policy.source(), chart_id, core::TrialId{9},
+                                                   before};
+    const auto relative_reference = own(Q{1}, work, memory);
+    const pg::ExactRational no_relative_reference;
+    auto evaluate = [&](const auto& reduced, const auto& correction,
+                        const c::CasePgFlatConvergenceSamples* parent,
+                        const pg::ExactRational& force_reference,
+                        pg::PgSparseChartInput positions) {
+        return convergence.evaluate(policy, chart, positions, reduced, force_reference, correction,
+                                    current, parent, work, work, workspace, memory);
+    };
+    const pg::PgSparseChartInput accepted{chart_id, placement.values()};
+    const auto seed =
+        fixture::take(evaluate(zero, zero_correction, nullptr, relative_reference, accepted));
+    CHECK(seed.converged());
+    CHECK(seed.exact_zero_correction);
+    const auto small_seed =
+        fixture::take(evaluate(small, small_correction, nullptr, relative_reference, accepted));
+    CHECK(small_seed.force);
+    CHECK(small_seed.correction);
+    CHECK_FALSE(small_seed.observations);
+    CHECK_FALSE(small_seed.exact_zero_correction);
+    CHECK_FALSE(small_seed.converged());
+    const auto absolute_only = fixture::take(
+        evaluate(small, small_correction, &previous, no_relative_reference, accepted));
+    CHECK_FALSE(absolute_only.force);
+    CHECK(absolute_only.correction);
+    CHECK(absolute_only.constraints);
+    CHECK(exact(absolute_only.scaled_force_upper) == small_force);
+
+    const auto n4_cap =
+        fixture::take(evaluate(large, large_correction, &previous, relative_reference, accepted));
+    CHECK_FALSE(n4_cap.force);
+    CHECK_FALSE(n4_cap.correction);
+    CHECK(n4_cap.observations);
+    CHECK(exact(n4_cap.scaled_force_upper) == large_force);
+
+    // Equal centers can hide a change wider than the total budget.
+    const Q half_width{11, 1'000'000'000'000'000LL};
+    now_wrench[5] = {own(-half_width, work, memory), own(half_width, work, memory)};
+    before_wrench[5] = {own(-half_width, work, memory), own(half_width, work, memory)};
+    const auto wide =
+        fixture::take(evaluate(zero, zero_correction, &previous, relative_reference, accepted));
+    CHECK_FALSE(wide.observations);
+    CHECK(wide.first_failed_observation == core::ObservationId{2});
+    now_wrench[5] = {};
+    before_wrench[5] = {};
+    // A forbidden original constraint displacement is independent of all other checks.
+    std::vector<pg::PgCartesianExactPosition> bad_positions(placement.size());
+    for (std::size_t row = 0; row < bad_positions.size(); ++row)
+        for (unsigned axis = 0; axis < 3; ++axis)
+            bad_positions[row][axis] = own(exact(placement.values()[row][axis]), work, memory);
+    bad_positions[pivot][0] =
+        own(exact(bad_positions[pivot][0]) + Q{1, 100'000'000'000'000LL}, work, memory);
+    const auto unsupported = fixture::take(
+        evaluate(zero, zero_correction, &previous, relative_reference, {chart_id, bad_positions}));
+    CHECK_FALSE(unsupported.constraints);
+    CHECK_FALSE(unsupported.converged());
+    const auto stale = evaluate(small, zero_correction, &previous, relative_reference, accepted);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    const auto replay = evaluate(zero, zero_correction, &current, relative_reference, accepted);
+    REQUIRE_FALSE(replay);
+    CHECK(replay.error().code == core::FailureCode::StaleGeneration);
+}

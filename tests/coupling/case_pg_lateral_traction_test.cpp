@@ -1,5 +1,6 @@
 #include "../io/reference_declarations_fixture.hpp"
 #include "../structure/pg_partition_test_support.hpp"
+#include "coupling/case_pg_flat_quadrature.hpp"
 #include "coupling/case_pg_lateral_traction.hpp"
 #include "structure/exact_polynomial_detail.hpp"
 
@@ -98,7 +99,8 @@ struct Arithmetic {
                 100'000};
     }
 
-    core::Result<CaseComponentPgChart> chart(const io::SiCase& input, bool different_rule = false) {
+    template <bool FullPosition = false>
+    auto chart(const io::SiCase& input, bool different_rule = false) {
         const auto sixth = own(Q{1, 6}), third = own(Q{1, 3});
         // Keep reflection symmetry so the radial triangle rule retains its first moment.
         const auto first_weight = own(different_rule ? Q{1, 8} : Q{1, 6});
@@ -117,7 +119,10 @@ struct Arithmetic {
                                pg::PgLineQuadratureNode{half, third},
                                pg::PgLineQuadratureNode{upper, third}};
         const std::array rules{CasePgRuleBinding{1, pg::PgVolumeProductRule{plane, plane, depth}}};
-        return prepare_case_component_pg_chart(input, rules, chart_limits(), workspace, memory);
+        if constexpr (FullPosition)
+            return prepare_case_pg_chart(input, rules, chart_limits(), workspace, memory);
+        else
+            return prepare_case_component_pg_chart(input, rules, chart_limits(), workspace, memory);
     }
 };
 
@@ -351,7 +356,9 @@ void check_action(const CasePgLateralTractionForce& force, const pg::PgPreparedP
             CAPTURE(axis);
             Interval original;
             original.add(rows[i][axis], 1);
-            original.check(polynomial.unit_pascals[i] * traction[axis]);
+            const Q expected = polynomial.unit_pascals[i] * traction[axis];
+            CHECK(original.lower == expected);
+            CHECK(original.upper == expected);
             sum[axis].add(rows[i][axis], translation);
             const auto j = (axis + 1) % 3, k = (axis + 2) % 3;
             moment[axis].add(rows[i][k], radius[j]);
@@ -402,8 +409,11 @@ TEST_CASE("Case edge tractions integrate the original PG columns over all side l
     REQUIRE(prepared);
     CHECK_FALSE(diagnostic.load);
     check_provenance(prepared->points(), edge, bound.patch(), a);
-    const auto width = a.own(tolerance());
-    const CasePgLateralTractionAccuracy accuracy{160, width};
+    // Rational areas include non-dyadic thickness and split fractions. A zero
+    // width request proves every native finite rule row survives without gridding.
+    const auto width = a.own(0);
+    const CasePgLateralTractionAccuracy accuracy{
+        160, width, CasePgLateralTractionSumMode::ExactFlatWhenRational};
     const auto force = prepared->evaluate(bound, 4.25, accuracy, limits, a.memory, &diagnostic);
     INFO("action status " << (force ? 0 : static_cast<unsigned>(force.error().code)) << ", load "
                           << diagnostic.load.value_or(0) << ", face "
@@ -414,6 +424,73 @@ TEST_CASE("Case edge tractions integrate the original PG columns over all side l
     CHECK(force->shell == numerics::PatchId{1});
     CHECK_FALSE(diagnostic.load);
     check_action(*force, bound.patch(), a);
+}
+
+TEST_CASE("Fixed chart gives Case primary and independent lateral rules the same original patch",
+          "[FD-05][FD-10][BC-01][V-LOAD][integration][verification][negative]") {
+    Arithmetic a;
+    auto input = rectangle();
+    input.field("analysis").set("loads", fixture::array());
+    auto& layers = input.field("model").field("shells").elements.front().field("layers").elements;
+    layers.pop_back();
+    layers.front().set("interval", fixture::json(R"([
+        {"numerator":"-1","denominator":"1"},{"numerator":"1","denominator":"1"}
+    ])"));
+    auto& rules = input.field("numerics").field("quadrature").field("structure");
+    rules.set("surface_degree", fixture::json("36"));
+    rules.set("thickness_points", fixture::json("9"));
+    rules.set("independent_surface_degree", fixture::json("37"));
+    rules.set("independent_thickness_points", fixture::json("10"));
+    const auto si = a.si(input);
+    const auto chart = fixture::take(a.chart<true>(si));
+    const auto shell_id = numerics::PatchId{1};
+    const auto bound = fixture::take(chart.static_point_patch(shell_id, 1));
+    const auto no_visit = chart.static_point_patch(shell_id, 0);
+    REQUIRE_FALSE(no_visit);
+    CHECK(no_visit.error().code == Code::ResourceExceeded);
+    const auto absent = chart.static_point_patch(numerics::PatchId{2}, 1);
+    REQUIRE_FALSE(absent);
+    CHECK(absent.error().code == Code::InvalidInput);
+
+    const auto prepared = fixture::take(CasePgFlatQuadrature::prepare(si, a.limits, a.memory));
+    CHECK(fixture::same_identity(prepared.source(), bound.source()));
+    const auto primary = fixture::take(prepared.primary());
+    const auto independent = fixture::take(prepared.independent());
+    auto work = a.limits;
+    work.maximum_scalar_operations = 1'000'000'000;
+    work.maximum_partition_visits = 300'000'000;
+    const CasePgLateralTractionLimits caps{work, 1, 3, 1, 48, 1140};
+    const auto width = a.own(0);
+    const CasePgLateralTractionAccuracy accuracy{
+        160, width, CasePgLateralTractionSumMode::ExactFlatWhenRational};
+    const auto exact_oracle = integrate_polynomials(bound.patch(), a);
+    const auto result = [&](const CasePgFlatQuadratureView& selected_rule, std::size_t points) {
+        const auto traction = fixture::take(
+            CasePgLateralTraction::prepare(si, bound, selected_rule.lateral(), caps, a.memory));
+        CHECK(traction.points().size() == points);
+        const auto force = fixture::take(traction.evaluate(bound, 0., accuracy, caps, a.memory));
+        CHECK(force.patch == fixture::take(bound.patch().info()).identity);
+        REQUIRE(force.newtons.size() == bound.patch().translation().size());
+        REQUIRE(force.newtons.size() == exact_oracle.unit_pascals.size());
+        for (std::size_t row = 0; row < force.newtons.size(); ++row) {
+            CAPTURE(row);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const Q expected =
+                    axis == 1 ? axial_traction() * exact_oracle.unit_pascals[row] : Q{};
+                CHECK(exact(force.newtons.values()[row][axis].lower) == expected);
+                CHECK(exact(force.newtons.values()[row][axis].upper) == expected);
+            }
+        }
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            Interval observed;
+            for (std::size_t i = 0; i < force.newtons.size(); ++i)
+                observed.add(force.newtons.values()[i][axis],
+                             exact(bound.patch().translation()[i]));
+            observed.check(axis == 1 ? Q{2 * thickness() * axial_traction()} : Q{0});
+        }
+    };
+    result(primary, 999);
+    result(independent, 1140);
 }
 
 TEST_CASE("Case edge traction rejects invalid rules and foreign owners",
@@ -584,7 +661,9 @@ TEST_CASE("Case edge tractions enclose a curved reference finite rule with an ir
     const auto prepared =
         fixture::take(CasePgLateralTraction::prepare(si, bound, {nodes, nodes}, limits, a.memory));
     REQUIRE(prepared.points().size() == 6);
-    const auto force = fixture::take(prepared.evaluate(bound, 0, {160, width}, limits, a.memory));
+    const auto force = fixture::take(prepared.evaluate(
+        bound, 0, {160, width, CasePgLateralTractionSumMode::ExactFlatWhenRational}, limits,
+        a.memory));
 
     // For X = 2(s,t,t²/2) + Hζ n/2 before the rigid frame,
     // n = (0,-t,1)/sqrt(g) with g = 1+t², and n_t = -(0,1,t)/g^(3/2).

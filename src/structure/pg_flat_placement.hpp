@@ -1,0 +1,180 @@
+#pragma once
+
+#include <uvlas/structure/pg_shell_material.hpp>
+
+namespace uvlas::structure::detail {
+
+/// Polynomial coefficients of the world Cartesian F components, in row-major order.
+/// Coordinates are the owning triangle's canonical u,v and the layer fraction depth.
+struct PgFlatGradientTerm {
+    unsigned u{}, v{}, depth{};
+    std::array<ExactRational, 9> tensor;
+};
+
+enum class PgFlatGradientKind : std::uint8_t { Placement, Direction };
+
+struct PgFlatVolumeGradient {
+    PgPreparedPatchIdentity patch;
+    core::Index volume, triangle;
+    core::LayerId layer;
+    PgFlatGradientKind kind;
+    ExactRational jacobian_cubic_metres; ///< dX / d(u,v,depth) on the entire volume.
+    /// Dense in (depth, u+v, u) order within the fixed polynomial bounds.
+    core::PlannedBuffer<PgFlatGradientTerm> terms;
+    PgReferenceCallInfo work;
+};
+
+/// Duals for all canonical gradient monomials in the same tensor order as terms.
+using PgFlatGradientDual = std::array<ExactRational, 9>;
+
+/// Pull a canonical gradient functional back to the original Cartesian rows.
+/// Report spent work on both outcomes so a bounded retry can debit the same call ledger.
+[[nodiscard]] core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
+scatter_pg_flat_gradient(const PgPreparedPatch&, const PgFlatVolumeGradient&,
+                         std::span<const PgFlatGradientDual>, const PgReferenceLimits&,
+                         core::ResourcePlan&, PgReferenceCallInfo& spent) noexcept;
+
+struct PgFlatScalarGradientTerm {
+    unsigned u{}, v{}, depth{};
+    PgCartesianExactPosition physical;
+};
+
+/// Exact canonical gradients for the requested original scalar coefficients,
+/// shared by all three displacement lanes and reusable across trial placements.
+class PgFlatOriginalBasisVolume {
+public:
+    PgFlatOriginalBasisVolume(PgFlatOriginalBasisVolume&&) noexcept = default;
+    PgFlatOriginalBasisVolume& operator=(PgFlatOriginalBasisVolume&&) noexcept = default;
+
+    [[nodiscard]] static core::Result<PgFlatOriginalBasisVolume>
+    prepare(const PgPreparedPatch&, const PgFlatVolumeGradient& placement,
+            std::span<const core::Index> original_columns, const PgReferenceLimits&,
+            core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] PgPreparedPatchIdentity patch() const noexcept {
+        return patch_;
+    }
+    [[nodiscard]] core::Index volume() const noexcept {
+        return volume_;
+    }
+    [[nodiscard]] core::Index triangle() const noexcept {
+        return triangle_;
+    }
+    [[nodiscard]] core::LayerId layer() const noexcept {
+        return layer_;
+    }
+    [[nodiscard]] const ExactRational& measure() const& noexcept {
+        return measure_;
+    }
+    [[nodiscard]] const ExactRational& measure() const&& = delete;
+    [[nodiscard]] core::Index native_order() const noexcept {
+        return native_order_;
+    }
+    [[nodiscard]] std::uint64_t retained_rational_slots() const noexcept {
+        return 1 + 3 * coefficients_.size();
+    }
+    [[nodiscard]] PgReferenceCallInfo work() const noexcept {
+        return work_;
+    }
+    [[nodiscard]] std::span<const core::Index> columns() const& noexcept {
+        return columns_.values();
+    }
+    [[nodiscard]] std::span<const core::Index> columns() const&& = delete;
+    [[nodiscard]] core::Result<std::span<const PgFlatScalarGradientTerm>>
+    gradient(std::size_t column_ordinal) const& noexcept;
+    [[nodiscard]] core::Result<std::span<const PgFlatScalarGradientTerm>>
+    gradient(std::size_t) const&& = delete;
+
+private:
+    PgFlatOriginalBasisVolume(const PgFlatVolumeGradient&, core::Index, ExactRational&&,
+                              core::PlannedBuffer<core::Index>&&,
+                              core::PlannedBuffer<std::size_t>&&,
+                              core::PlannedBuffer<PgFlatScalarGradientTerm>&&,
+                              PgReferenceCallInfo) noexcept;
+
+    PgPreparedPatchIdentity patch_;
+    core::Index volume_, triangle_, native_order_;
+    core::LayerId layer_;
+    ExactRational measure_;
+    core::PlannedBuffer<core::Index> columns_;
+    core::PlannedBuffer<std::size_t> offsets_;
+    core::PlannedBuffer<PgFlatScalarGradientTerm> coefficients_;
+    PgReferenceCallInfo work_;
+};
+
+class PgFlatMoments;
+
+struct PgFlatOriginalMassAction {
+    PgPreparedPatchIdentity patch;
+    ExactRational mass_kg;
+    core::PlannedBuffer<PgCartesianExactPosition> action_kg_metres;
+    PgReferenceCallInfo work;
+};
+
+/// Own the exact displacement coefficients in the selected, unconditioned flat basis.
+/// Reference shape scales are already incorporated into each cell's (u,v,ζ) polynomial.
+/// All later volume queries use the same trial and retained coefficients.
+class PgFlatPlacement {
+public:
+    PgFlatPlacement(PgFlatPlacement&&) noexcept = default;
+    PgFlatPlacement& operator=(PgFlatPlacement&&) noexcept = default;
+
+    [[nodiscard]] static core::Result<PgFlatPlacement> prepare(const PgPreparedPatch&,
+                                                               const PgShellPatchState&,
+                                                               const PgReferenceLimits&,
+                                                               core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] static core::Result<PgFlatPlacement>
+    prepare_direction(const PgPreparedPatch&, const PgShellPatchDirection&,
+                      const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] core::Result<PgFlatVolumeGradient> gradient(const PgPreparedPatch&,
+                                                              core::Index volume,
+                                                              const PgReferenceLimits&,
+                                                              core::ResourcePlan&) const noexcept;
+
+    /// Integrate the consistent reference mass on one owned layer volume using this direction.
+    [[nodiscard]] core::Result<PgFlatOriginalMassAction>
+    mass_volume(const PgPreparedPatch&, core::Index volume, core::LayerId,
+                const ExactRational& density, const PgFlatMoments&, const PgReferenceLimits&,
+                core::ResourcePlan&) const noexcept;
+
+    /// Known scalar storage of this placement, for nested live-budget admission.
+    [[nodiscard]] std::uint64_t rational_slots() const noexcept {
+        return rational_slots_;
+    }
+
+    [[nodiscard]] PgReferenceCallInfo work() const noexcept {
+        return work_;
+    }
+
+private:
+    using Cartesian = PgCartesianExactPosition;
+    PgFlatPlacement(PgPreparedPatchIdentity patch, PgFlatGradientKind kind, core::Index cell_axis,
+                    std::array<Cartesian, 3>&& inverse, ExactRational&& chart_jacobian,
+                    core::PlannedBuffer<Cartesian>&& cells, PgReferenceCallInfo work,
+                    std::uint64_t rational_slots) noexcept
+        : patch_(patch),
+          kind_(kind),
+          cell_axis_(cell_axis),
+          inverse_(std::move(inverse)),
+          chart_jacobian_(std::move(chart_jacobian)),
+          cells_(std::move(cells)),
+          work_(work),
+          rational_slots_(rational_slots) {}
+
+    [[nodiscard]] static core::Result<PgFlatPlacement>
+    prepare_impl(const PgPreparedPatch&, PgPreparedPatchIdentity, std::span<const Cartesian>,
+                 PgFlatGradientKind, const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
+    PgPreparedPatchIdentity patch_;
+    PgFlatGradientKind kind_;
+    core::Index cell_axis_;
+    std::array<Cartesian, 3> inverse_; ///< World gradients of the cell coordinates and ζ.
+    ExactRational chart_jacobian_;     ///< dX / d(s,t,ζ).
+    core::PlannedBuffer<Cartesian> cells_;
+    PgReferenceCallInfo work_;
+    std::uint64_t rational_slots_;
+};
+
+} // namespace uvlas::structure::detail
