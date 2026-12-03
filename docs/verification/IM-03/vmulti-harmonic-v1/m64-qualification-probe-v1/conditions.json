@@ -1,0 +1,50 @@
+{
+  "rhs_inf_upper": "[29.52492996898205904945378171 +/- 8.83e-28]",
+  "phase_load_disk_lower": "[4.770991712726173603399712268 +/- 3.34e-28]",
+  "adopted_each_phase_width_deg": "0.036008",
+  "known_M32_phase_width_upper_deg": "[8.090172068909753200956246312e-5 +/- 2.47e-33]",
+  "observed_first_chord_increment_upper_deg": "[0.8229851575050000000000000000 +/- 7.42e-30]",
+  "observed_second_chord_increment_lower_deg": "[0.4312157928400000000000000000 +/- 6.62e-30]",
+  "conservative_gamma_upper_deg": "[0.8590740592256890975320095625 +/- 9.15e-30]",
+  "conservative_new_lower_deg": "[0.3951268911193109024679904375 +/- 3.64e-30]",
+  "conservative_threshold_upper_deg": "[0.3532681787303879974434990724 +/- 1.44e-29]",
+  "conditional_positive_observation_margin_deg": "[0.04185871238892290502449136512 +/- 2.05e-30]",
+  "phase_requirements_if_Q48_inverse_is_given": [
+    {
+      "conditional_Q48_inverse_upper": 5,
+      "gamma_inf_upper": "[147.6246585699841675316523779 +/- 3.74e-26]",
+      "sufficient_full_operator_row_l1_lower": "[2.479237979974370010595452474e-5 +/- 2.78e-33]",
+      "load_radius_at_one_micro_inv_m": "[0.1925697268416013833045541226 +/- 1.22e-29]"
+    },
+    {
+      "conditional_Q48_inverse_upper": 10,
+      "gamma_inf_upper": "[295.2493171399683350633047559 +/- 2.54e-26]",
+      "sufficient_full_operator_row_l1_lower": "[1.239618951053826091511121318e-5 +/- 4.01e-33]",
+      "load_radius_at_one_micro_inv_m": "[0.3849800927945428542994463145 +/- 1.13e-29]"
+    },
+    {
+      "conditional_Q48_inverse_upper": 25,
+      "gamma_inf_upper": "[738.1232928499208376582618897 +/- 1.68e-26]",
+      "sufficient_full_operator_row_l1_lower": "[4.958475337015055845878586799e-6 +/- 2.09e-34]",
+      "load_radius_at_one_micro_inv_m": "[0.9622228080566875737312967851 +/- 2.01e-29]"
+    },
+    {
+      "conditional_Q48_inverse_upper": 50,
+      "gamma_inf_upper": "[1476.246585699841675316523779 +/- 3.67e-25]",
+      "sufficient_full_operator_row_l1_lower": "[2.479237279174085745289592836e-6 +/- 1.07e-34]",
+      "load_radius_at_one_micro_inv_m": "[1.924332726580694093869240676 +/- 2.34e-29]"
+    },
+    {
+      "conditional_Q48_inverse_upper": 100,
+      "gamma_inf_upper": "[2952.493171399683350633047559 +/- 2.67e-25]",
+      "sufficient_full_operator_row_l1_lower": "[1.239618250253783654111702783e-6 +/- 3.19e-34]",
+      "load_radius_at_one_micro_inv_m": "[3.848697800776801131413538766 +/- 3.81e-30]"
+    },
+    {
+      "conditional_Q48_inverse_upper": 1000,
+      "gamma_inf_upper": "[29524.93171399683350633047559 +/- 2.88e-24]",
+      "sufficient_full_operator_row_l1_lower": "[1.239611242296916255364175319e-7 +/- 1.69e-35]",
+      "load_radius_at_one_micro_inv_m": "[38.52041552460871703785466848 +/- 3.85e-27]"
+    }
+  ]
+}
