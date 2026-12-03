@@ -8,6 +8,7 @@ namespace uvlas::structure {
 namespace detail {
 struct BasisReferencePoint;
 struct BasisReferenceSample;
+struct BasisReferenceVolumeDepth;
 struct PgConditionedVolumeRow;
 class PgComposedBasis;
 } // namespace detail
@@ -66,6 +67,9 @@ private:
     [[nodiscard]] const ExactRational& length_metres() const& noexcept;
     [[nodiscard]] detail::BasisReferencePoint locate(detail::ReferenceArithmetic&,
                                                      const PgReferencePoint&) const;
+    [[nodiscard]] detail::BasisReferenceVolumeDepth
+    locate_volume_depth(detail::ReferenceArithmetic&, const detail::BasisReferencePoint&,
+                        const ExactRational& depth) const;
     [[nodiscard]] std::array<std::array<ExactRational, 3>, 3>
     numerator_jet(detail::ReferenceArithmetic&, PgRankBasisColumn,
                   const detail::BasisReferencePoint&, bool derivatives = true,

@@ -424,13 +424,29 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                                             std::span<Sum> output) {
                 std::size_t depth_slot = 0;
                 ExactRational squared_g;
+                // One full point plus the two depth-dependent tangents fits
+                // in the admitted basis reference work set.
+                std::optional<BasisReferencePoint> surface;
                 for (const auto& p : range) {
                     point_math.visit(1);
-                    const auto located = basis.locate(
-                        point_math, PgReferenceVolumePoint{p.volume, p.u, p.v, p.depth});
+                    std::optional<BasisReferenceVolumeDepth> volume_depth;
+                    if (depth_slot == 0) {
+                        surface.reset();
+                        surface.emplace(basis.locate(
+                            point_math, PgReferenceVolumePoint{p.volume, p.u, p.v, p.depth}));
+                    } else {
+                        // The product rule emits the depths of one volume and surface point
+                        // together.
+                        volume_depth.emplace(
+                            basis.locate_volume_depth(point_math, *surface, p.depth));
+                    }
+                    const auto& located = *surface;
                     const auto& geometry = located.reference;
                     const auto& jacobian =
-                        std::get<PgReferenceVolumeMeasure>(geometry.measure).jacobian;
+                        volume_depth
+                            ? volume_depth->jacobian
+                            : std::get<PgReferenceVolumeMeasure>(geometry.measure).jacobian;
+                    const auto& zeta = volume_depth ? volume_depth->zeta : geometry.zeta;
                     const auto root = root_bounds(point_work, geometry.g, bits);
                     check_slot(root);
                     ReferenceRadicals field{point_math, geometry.g};
@@ -443,7 +459,7 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                     // The certified Jacobian and the supplied scalar weight are positive.
                     measure.lower = std::max(RankWide{}, measure.lower);
                     const auto z = point_math.div(
-                        point_math.mul(geometry.zeta, geometry.full_thickness_metres), two_length);
+                        point_math.mul(zeta, geometry.full_thickness_metres), two_length);
                     const auto half_z_squared = point_math.div(point_math.square(z), two);
                     // g depends only on the surface point, shared by the exact
                     // depth factors of a product group.
