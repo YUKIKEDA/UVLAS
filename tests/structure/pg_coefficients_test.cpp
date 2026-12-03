@@ -33,6 +33,42 @@ void fraction(const ExactRational& value, std::string_view numerator,
     CHECK(b.denom().str(0, std::ios_base::dec) == denominator);
 }
 } // namespace
+TEST_CASE("PG required-map reconstruction compares every exact coefficient",
+          "[SH-D03][SH-D07][N4-02][property][negative]") {
+    constexpr auto operation = core::Operation::PrepareModel;
+    core::ResourcePlan plan{payload_budget};
+    const auto caps = coefficient_limits();
+    PgCoefficientAlgebra op{caps, plan};
+    PgCoefficientData data;
+    data.n = 1;
+    auto records = plan.allocate<PgCoefficientRecord>(2, operation);
+    auto entries = plan.allocate<PgRequiredMapEntry>(2, operation);
+    REQUIRE(records);
+    REQUIRE(entries);
+    data.records = std::move(*records);
+    data.required = std::move(*entries);
+    PgCoefficientGeneration generated{data, op, caps};
+    const auto third = op.number(1, 3), seventh = op.number(1, 7), one = op.number(1),
+               minus_two = op.number(-2);
+    const std::array first{ExactInputTerm{{0, 0}, third}, ExactInputTerm{{1, 0}, one}};
+    const std::array second{ExactInputTerm{{1, 0}, minus_two}, ExactInputTerm{{0, 1}, seventh}};
+    constexpr PgCellIndex cell{0, 0};
+    constexpr auto field = PgCoefficientField::R;
+    generated.record(0, cell, field, op.make(first));
+    generated.record(1, cell, field, op.make(second));
+    generated.sort_records();
+    std::array<ExactRational, 4> scratch;
+    PgCoefficientMapBuilder maps{generated, scratch, 2};
+    maps.add(0, 0, op.number(2));
+    maps.add(1, 0, op.number(1));
+    const auto two_thirds = op.number(2, 3);
+    const std::array expected{ExactInputTerm{{0, 0}, two_thirds}, ExactInputTerm{{0, 1}, seventh}};
+    maps.check_field(0, cell, field, op.make(expected));
+    maps.check_field(0, cell, PgCoefficientField::P, PgPoly{});
+    REQUIRE_THROWS_AS(maps.check_field(0, cell, field, op.constant(two_thirds)),
+                      PgCoefficientAbort);
+}
+
 TEST_CASE("PG quadratic and linear pieces satisfy independent Bernstein literals",
           "[SH-D03][SH-D07][N4-02][verification]") {
     core::ResourcePlan plan{payload_budget};
