@@ -994,12 +994,24 @@ Tensor native_block(std::span<const PgFlatScalarGradientTerm> probe,
     return block;
 }
 
+template <class T>
+struct NativeDualClear {
+    core::PlannedBuffer<T>& storage;
+    ~NativeDualClear() {
+        for (auto& cell : storage.values())
+            cell = {};
+    }
+};
+
 std::size_t assemble_rational_native(std::span<PgFlatNativeStiffnessEntry> output,
                                      const PgFlatOriginalBasisVolume& basis,
-                                     NativeMomentTables entries, ReferenceArithmetic& math) {
+                                     NativeMomentTables entries, ReferenceArithmetic& math,
+                                     core::PlannedBuffer<NativeDual>& response) {
     const auto columns = basis.columns();
     std::size_t used = 0;
-    auto response = allocate<NativeDual>(math, native_slots);
+    if (response.size() == 0)
+        response = allocate<NativeDual>(math, native_slots);
+    const NativeDualClear reset{response};
     NativeProbePowers probe_powers;
     // For fixed right gradient, apply the moment operator only once
     // to each active probe monomial and physical derivative. Then
@@ -1185,7 +1197,8 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
                                                   const PgFlatOriginalBasisVolume& basis,
                                                   NativeMomentTables moments,
                                                   std::uint64_t retained_moments, bool outward_grid,
-                                                  ReferenceArithmetic& math) {
+                                                  ReferenceArithmetic& math,
+                                                  core::PlannedBuffer<ScaledDual>& dual) {
     const auto columns = basis.columns();
     std::uint64_t terms = 0, maximum_terms = 0;
     // Admit aggregate-sized integer work before constructing the shared denominators.
@@ -1226,7 +1239,8 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
         storage.add<std::uint64_t>(partition_add(columns.size(), 1));
         storage.add<core::PlannedBuffer<Integer>>(moments.owned.size());
         storage.add<Integer>(table_slots);
-        storage.add<ScaledDual>(native_slots);
+        if (dual.size() == 0)
+            storage.add<ScaledDual>(native_slots);
         if (storage.bytes > math.plan.remaining_bytes())
             return std::nullopt;
     }
@@ -1243,7 +1257,9 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
     auto scaled_gradients = allocate<ScaledGradient>(math, terms);
     auto offsets = allocate<std::uint64_t>(math, partition_add(columns.size(), 1));
     auto scaled_moments = allocate<core::PlannedBuffer<Integer>>(math, moments.owned.size());
-    auto dual = allocate<ScaledDual>(math, native_slots);
+    if (dual.size() == 0)
+        dual = allocate<ScaledDual>(math, native_slots);
+    const NativeDualClear reset{dual};
     std::uint64_t gradient_bits = 0, moment_bits = 0;
     std::size_t offset = 0;
     for (std::size_t k = 0; k < columns.size(); ++k) {
@@ -1724,11 +1740,76 @@ core::Result<PgFlatTangentContraction> PgFlatTangentMoments::contract(
         });
 }
 
+struct PgFlatNativeTangentWorkspace::State {
+    core::ResourcePlan* memory = nullptr;
+    std::uint64_t maximum_triangle_entries = 0;
+    core::PlannedBuffer<PgFlatNativeStiffnessEntry> triangle;
+    const PgFlatNativeStiffnessEntry* checked_out = nullptr;
+    core::PlannedBuffer<NativeDual> rational;
+    core::PlannedBuffer<ScaledDual> scaled;
+};
+
+PgFlatNativeTangentWorkspace::PgFlatNativeTangentWorkspace(
+    core::PlannedBuffer<State> state) noexcept
+    : state_(std::move(state)) {}
+PgFlatNativeTangentWorkspace::PgFlatNativeTangentWorkspace(
+    PgFlatNativeTangentWorkspace&&) noexcept = default;
+PgFlatNativeTangentWorkspace&
+PgFlatNativeTangentWorkspace::operator=(PgFlatNativeTangentWorkspace&&) noexcept = default;
+PgFlatNativeTangentWorkspace::~PgFlatNativeTangentWorkspace() = default;
+
+core::Result<PgFlatNativeTangentWorkspace>
+PgFlatNativeTangentWorkspace::prepare(std::uint64_t maximum_triangle_entries,
+                                      const PgReferenceLimits& limits,
+                                      core::ResourcePlan& memory) noexcept {
+    return core::guard_entry(operation, core::FailureCode::InvalidInput, {},
+                             [&]() -> core::Result<PgFlatNativeTangentWorkspace> {
+                                 try {
+                                     ReferenceArithmetic math{limits, memory};
+                                     math.cancel();
+                                     auto state = allocate<State>(math, 1);
+
+                                     state.values().front().memory = &memory;
+                                     static_cast<void>(partition_index(maximum_triangle_entries));
+                                     state.values().front().maximum_triangle_entries =
+                                         maximum_triangle_entries;
+                                     math.cancel();
+                                     return PgFlatNativeTangentWorkspace{std::move(state)};
+                                 } catch (const PartitionAbort& error) {
+                                     return std::unexpected(error.failure);
+                                 }
+                             });
+}
+
+core::Result<void>
+PgFlatNativeTangentWorkspace::recycle(PgFlatNativeStiffnessTriangle&& result) noexcept {
+    if (state_.size() != 1)
+        return std::unexpected(core::Failure{core::FailureCode::InvalidInput, operation});
+    auto& state = state_.values().front();
+    if (state.triangle.size() != 0 || state.checked_out != result.storage.values().data() ||
+        state.maximum_triangle_entries != result.storage.size() ||
+        result.used > result.storage.size())
+        return std::unexpected(core::Failure{core::FailureCode::InvalidInput, operation});
+    for (auto& entry : result.storage.values())
+        entry = {};
+    state.triangle = std::move(result.storage);
+    state.checked_out = nullptr;
+    result.used = 0;
+    return {};
+}
+
 core::Result<PgFlatNativeStiffnessTriangle>
 PgFlatTangentMoments::assemble_native(const PgFlatOriginalBasisVolume& basis,
                                       std::uint64_t maximum_entries,
                                       const PgReferenceLimits& limits, core::ResourcePlan& memory,
                                       PgFlatTangentAssembly mode) const noexcept {
+    return assemble_native(basis, maximum_entries, limits, memory, mode, nullptr);
+}
+
+core::Result<PgFlatNativeStiffnessTriangle> PgFlatTangentMoments::assemble_native(
+    const PgFlatOriginalBasisVolume& basis, std::uint64_t maximum_entries,
+    const PgReferenceLimits& limits, core::ResourcePlan& memory, PgFlatTangentAssembly mode,
+    PgFlatNativeTangentWorkspace* workspace) const noexcept {
     return core::guard_entry(
         operation, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<PgFlatNativeStiffnessTriangle> {
@@ -1750,15 +1831,27 @@ PgFlatTangentMoments::assemble_native(const PgFlatOriginalBasisVolume& basis,
                     partition_add(reference_live_rationals + native_dual_slots, possible),
                     partition_add(retained_rational_slots(), basis.retained_rational_slots()));
                 math.admit(live);
-                auto output = allocate<PgFlatNativeStiffnessEntry>(math, possible);
+                if (workspace && (workspace->state_.size() != 1 ||
+                                  workspace->state_.values().front().memory != &memory))
+                    partition_fail(core::FailureCode::InvalidInput);
+                std::optional<PgFlatNativeTangentWorkspace::State> local;
+                auto& state = workspace ? workspace->state_.values().front() : local.emplace();
+                const auto capacity = workspace ? state.maximum_triangle_entries : possible;
+                if (capacity < possible || state.checked_out != nullptr)
+                    partition_fail(core::FailureCode::InvalidInput);
+                auto output = state.triangle.size() == capacity
+                                  ? std::move(state.triangle)
+                                  : allocate<PgFlatNativeStiffnessEntry>(math, capacity);
+                auto local_triangle = output.values().first(possible);
                 const bool outward_grid = mode == PgFlatTangentAssembly::BoundedDyadic &&
                                           limits.algebra.maximum_value_bits > tangent_grid_bits;
                 const NativeMomentTables tables{entries_, entry_indices_};
                 std::optional<std::size_t> scaled;
                 math.leaf_limits = limits.algebra;
                 try {
-                    scaled = assemble_scaled_native(output.values(), basis, tables,
-                                                    retained_rational_slots(), outward_grid, math);
+                    scaled = assemble_scaled_native(local_triangle, basis, tables,
+                                                    retained_rational_slots(), outward_grid, math,
+                                                    state.scaled);
                 } catch (const PartitionAbort& refusal) {
                     if (outward_grid || !exact_width_exceeded(refusal.failure))
                         throw;
@@ -1775,7 +1868,8 @@ PgFlatTangentMoments::assemble_native(const PgFlatOriginalBasisVolume& basis,
                     // when a common denominator exceeds the admitted working width.
                     math.leaf_limits = limits.algebra;
                     math.admit(live);
-                    used = assemble_rational_native(output.values(), basis, tables, math);
+                    used = assemble_rational_native(local_triangle, basis, tables, math,
+                                                    state.rational);
                 }
                 if (projected_volume_error_.sign() != 0) {
                     math.leaf_limits = limits.algebra;
@@ -1788,6 +1882,9 @@ PgFlatTangentMoments::assemble_native(const PgFlatOriginalBasisVolume& basis,
                     math.visit(1);
                     return std::pair{a.column, a.row} < std::pair{b.column, b.row};
                 });
+                math.cancel();
+                if (workspace)
+                    state.checked_out = output.values().data();
                 return PgFlatNativeStiffnessTriangle{patch_, volume_,        basis.native_order(),
                                                      layer_, columns.size(), std::move(output),
                                                      used,   math.info(),    std::move(radius)};

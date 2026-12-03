@@ -1156,6 +1156,11 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-reference]")
     set_tests_properties(coupling.case_pg_flat_equilibrium_seed PROPERTIES
         LABELS "FD-10;R-05;integration;verification" TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
+    add_test(NAME coupling.case_pg_flat_native_merge
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-native-merge]")
+    set_tests_properties(coupling.case_pg_flat_native_merge PROPERTIES
+        LABELS "N4-05;R-05;ST-08;integration;negative;verification"
+        TIMEOUT ${pg_flat_quadrature_timeout})
 endif()
 
 uvlas_add_test(coupling.case_uniform_flow

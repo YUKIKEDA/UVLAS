@@ -44,6 +44,14 @@ public:
            std::span<const PgFlatNativeStiffnessEntry>, const PgReferenceLimits&,
            core::ResourcePlan&, const ExactRational& entry_radius = {}) noexcept;
 
+    /// Install the first triangle by moving coefficients out of the caller's scratch.
+    /// Later triangles are merged with the same rules as a borrowed assembly.
+    [[nodiscard]] core::Result<PgReferenceCallInfo> append_owned(core::Index first_triple,
+                                                                 core::Index patch_triples,
+                                                                 PgFlatNativeStiffnessTriangle&,
+                                                                 const PgReferenceLimits&,
+                                                                 core::ResourcePlan&) noexcept;
+
     [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry> entries() const& noexcept {
         return entries_.values().first(used_);
     }

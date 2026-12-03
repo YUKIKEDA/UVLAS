@@ -603,8 +603,8 @@ struct BasisGradientGrid {
 std::optional<BasisGradientGrid> basis_gradient_grid(const PgConditioningCertificate& conditioning,
                                                      std::span<const core::Index> columns,
                                                      std::span<const FlatBasisRow> raw,
-                                                     ReferenceArithmetic& math) {
-    if (sizeof(IntegerGradient) * gradient_slots > math.plan.remaining_bytes())
+                                                     ReferenceArithmetic& math, bool has_units) {
+    if (!has_units && sizeof(IntegerGradient) * gradient_slots > math.plan.remaining_bytes())
         return std::nullopt;
     const auto cap = std::min<std::uint64_t>(std::numeric_limits<RankCell>::digits,
                                              math.limits.algebra.maximum_work_bits);
@@ -1006,10 +1006,52 @@ PgFlatOriginalBasisVolume::gradient(std::size_t ordinal) const& noexcept {
     return coefficients_.values()[ordinal].values();
 }
 
+struct PgFlatOriginalBasisWorkspace::State {
+    core::ResourcePlan* memory = nullptr;
+    core::PlannedBuffer<Cartesian> work;
+    core::PlannedBuffer<IntegerGradient> units;
+};
+
+PgFlatOriginalBasisWorkspace::PgFlatOriginalBasisWorkspace(
+    core::PlannedBuffer<State> state) noexcept
+    : state_(std::move(state)) {}
+PgFlatOriginalBasisWorkspace::PgFlatOriginalBasisWorkspace(
+    PgFlatOriginalBasisWorkspace&&) noexcept = default;
+PgFlatOriginalBasisWorkspace&
+PgFlatOriginalBasisWorkspace::operator=(PgFlatOriginalBasisWorkspace&&) noexcept = default;
+PgFlatOriginalBasisWorkspace::~PgFlatOriginalBasisWorkspace() = default;
+
+core::Result<PgFlatOriginalBasisWorkspace>
+PgFlatOriginalBasisWorkspace::prepare(const PgReferenceLimits& limits,
+                                      core::ResourcePlan& memory) noexcept {
+    return core::guard_entry(operation, core::FailureCode::InvalidInput, {},
+                             [&]() -> core::Result<PgFlatOriginalBasisWorkspace> {
+                                 try {
+                                     ReferenceArithmetic math{limits, memory};
+                                     math.cancel();
+                                     auto state = allocate<State>(math, 1);
+                                     state.values().front().memory = &memory;
+                                     state.values().front().work =
+                                         allocate<Cartesian>(math, gradient_slots);
+                                     math.cancel();
+                                     return PgFlatOriginalBasisWorkspace{std::move(state)};
+                                 } catch (const PartitionAbort& error) {
+                                     return std::unexpected(error.failure);
+                                 }
+                             });
+}
+
 core::Result<PgFlatOriginalBasisVolume> PgFlatOriginalBasisVolume::prepare(
     const PgPreparedPatch& patch, const PgFlatVolumeGradient& placement,
     std::span<const core::Index> columns, const PgReferenceLimits& limits,
     core::ResourcePlan& memory) noexcept {
+    return prepare(patch, placement, columns, limits, memory, nullptr);
+}
+
+core::Result<PgFlatOriginalBasisVolume> PgFlatOriginalBasisVolume::prepare(
+    const PgPreparedPatch& patch, const PgFlatVolumeGradient& placement,
+    std::span<const core::Index> columns, const PgReferenceLimits& limits,
+    core::ResourcePlan& memory, PgFlatOriginalBasisWorkspace* workspace) noexcept {
     return core::guard_entry(
         operation, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<PgFlatOriginalBasisVolume> {
@@ -1065,7 +1107,23 @@ core::Result<PgFlatOriginalBasisVolume> PgFlatOriginalBasisVolume::prepare(
                 const std::array scale{math.constant("1"), math.copy(depth_scale),
                                        math.div(math.square(depth_scale), two)};
 
-                auto work = allocate<Cartesian>(math, gradient_slots);
+                if (workspace && (workspace->state_.size() != 1 ||
+                                  workspace->state_.values().front().memory != &memory))
+                    partition_fail(core::FailureCode::InvalidInput);
+                std::optional<PgFlatOriginalBasisWorkspace::State> local;
+                auto& state = workspace ? workspace->state_.values().front() : local.emplace();
+                if (!workspace)
+                    state.work = allocate<Cartesian>(math, gradient_slots);
+                struct Reset {
+                    PgFlatOriginalBasisWorkspace::State& state;
+                    ~Reset() {
+                        for (auto& cell : state.work.values())
+                            cell = {};
+                        for (auto& cell : state.units.values())
+                            cell = {};
+                    }
+                };
+                const Reset reset{state};
                 const auto raw_count = partition_add(static_cast<std::uint64_t>(columns.back()), 1);
                 auto raw = allocate<FlatBasisRow>(math, raw_count);
                 std::uint64_t raw_terms = 0;
@@ -1073,15 +1131,17 @@ core::Result<PgFlatOriginalBasisVolume> PgFlatOriginalBasisVolume::prepare(
                     math.visit(1);
                     admit_rows(raw_terms);
                     raw_basis_gradient(rank, {partition_index(i)}, domain.cell, scale, inverse,
-                                       powers.values()[0], powers.values()[1], zeta, work.values(),
-                                       math);
+                                       powers.values()[0], powers.values()[1], zeta,
+                                       state.work.values(), math);
                     auto& saved = raw.values()[i];
-                    saved = retain_basis_row(work.values(), math);
+                    saved = retain_basis_row(state.work.values(), math);
                     raw_terms = partition_add(raw_terms, saved.size());
                 }
                 admit_rows(raw_terms);
-                const auto grid = basis_gradient_grid(conditioning, columns, raw.values(), math);
-                auto units = allocate<IntegerGradient>(math, grid ? gradient_slots : 0);
+                const auto grid = basis_gradient_grid(conditioning, columns, raw.values(), math,
+                                                      state.units.size() != 0);
+                if (grid && state.units.size() == 0)
+                    state.units = allocate<IntegerGradient>(math, gradient_slots);
                 auto ids = allocate<core::Index>(math, columns.size());
                 auto output = allocate<FlatBasisRow>(math, columns.size());
                 std::uint64_t output_terms = 0;
@@ -1092,15 +1152,15 @@ core::Result<PgFlatOriginalBasisVolume> PgFlatOriginalBasisVolume::prepare(
                     if (grid)
                         accumulate_conditioned_grid(
                             PgComposedBasis::transform_column(conditioning, {column}), *grid,
-                            raw.values(), units.values(), work.values(), math);
+                            raw.values(), state.units.values(), state.work.values(), math);
                     else
                         accumulate_conditioned(
                             conditioning, column,
-                            raw.values().first(static_cast<std::size_t>(column) + 1), work.values(),
-                            math);
+                            raw.values().first(static_cast<std::size_t>(column) + 1),
+                            state.work.values(), math);
                     ids.values()[i] = column;
                     auto& saved = output.values()[i];
-                    saved = retain_basis_row(work.values(), math);
+                    saved = retain_basis_row(state.work.values(), math);
                     output_terms = partition_add(output_terms, saved.size());
                 }
                 math.cancel();

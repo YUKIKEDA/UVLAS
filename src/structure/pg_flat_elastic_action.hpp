@@ -111,6 +111,27 @@ struct PgFlatNativeStiffnessTriangle {
     [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry> entries() const&& = delete;
 };
 
+/// Reuses fixed-size exact contraction arrays across sequential volumes.
+class PgFlatNativeTangentWorkspace {
+public:
+    PgFlatNativeTangentWorkspace(PgFlatNativeTangentWorkspace&&) noexcept;
+    PgFlatNativeTangentWorkspace& operator=(PgFlatNativeTangentWorkspace&&) noexcept;
+    ~PgFlatNativeTangentWorkspace();
+
+    [[nodiscard]] static core::Result<PgFlatNativeTangentWorkspace>
+    prepare(std::uint64_t maximum_triangle_entries, const PgReferenceLimits&,
+            core::ResourcePlan&) noexcept;
+
+    /// Return the cleared output array after the Case has consumed this volume.
+    [[nodiscard]] core::Result<void> recycle(PgFlatNativeStiffnessTriangle&&) noexcept;
+
+private:
+    friend class PgFlatTangentMoments;
+    struct State;
+    explicit PgFlatNativeTangentWorkspace(core::PlannedBuffer<State>) noexcept;
+    core::PlannedBuffer<State> state_;
+};
+
 class PgFlatTangentMoments {
 public:
     PgFlatTangentMoments(PgFlatTangentMoments&&) noexcept = default;
@@ -137,6 +158,11 @@ public:
     assemble_native(const PgFlatOriginalBasisVolume&, std::uint64_t maximum_entries,
                     const PgReferenceLimits&, core::ResourcePlan&,
                     PgFlatTangentAssembly = PgFlatTangentAssembly::Exact) const noexcept;
+
+    [[nodiscard]] core::Result<PgFlatNativeStiffnessTriangle>
+    assemble_native(const PgFlatOriginalBasisVolume&, std::uint64_t maximum_entries,
+                    const PgReferenceLimits&, core::ResourcePlan&, PgFlatTangentAssembly,
+                    PgFlatNativeTangentWorkspace*) const noexcept;
 
     [[nodiscard]] std::uint64_t retained_rational_slots() const noexcept;
 

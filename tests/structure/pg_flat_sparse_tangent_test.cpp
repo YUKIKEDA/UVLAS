@@ -1,6 +1,7 @@
 #include "pg_flat_sparse_tangent.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+
 #include <stop_token>
 
 namespace {
@@ -86,5 +87,47 @@ TEST_CASE("Flat sparse original tangent combines overlapping triangles without l
     const std::array expected{"2", "14", "0", "0", "30", "25"};
     for (std::size_t i = 0; i < expected.size(); ++i)
         CHECK(result.values()[i / 3][i % 3] == rational(expected[i]));
+}
+TEST_CASE("The first planned original triangle transfers coefficient storage",
+          "[R-05][N4-05][negative][verification]") {
+    constexpr auto bytes = std::uint64_t{64} << 20;
+    core::ResourcePlan memory{bytes};
+    const PgReferenceLimits arithmetic{{256, 256, 256, 8, 8, 8192, 32768,
+                                        ExactEstimateAdmission{bytes}, ExactTimingMode::Disabled},
+                                       10000,
+                                       1000,
+                                       {}};
+    auto rational = [&](std::string_view text) {
+        return take(ExactRational::from_integer_pair(text, "1", arithmetic.algebra, memory));
+    };
+    using Entry = PgFlatNativeStiffnessEntry;
+    auto storage = take(memory.allocate<Entry>(3, core::Operation::EvaluateStructure));
+    storage.values()[0] = {0, 1, rational("-2")};
+    storage.values()[1] = {1, 1, rational("7")};
+    PgFlatNativeStiffnessTriangle original{{}, 0,  3, core::LayerId{1}, 1, std::move(storage),
+                                           2,  {}, {}};
+    const auto before = memory.allocated_bytes();
+    const PgSparseChartIdentity identity{};
+    auto tangent = take(PgFlatSparseTangent::prepare(identity, 2, 3, memory));
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
+    REQUIRE(stop.request_stop());
+    auto cancelled = arithmetic;
+    cancelled.cancellation = stop.get_token();
+    const auto interrupted = tangent.append_owned(1, 1, original, cancelled, memory);
+    REQUIRE_FALSE(interrupted);
+    CHECK(interrupted.error().code == core::FailureCode::Cancelled);
+    CHECK(tangent.entries().empty());
+    CHECK(original.storage.values()[0].newtons_per_metre.sign() == -1);
+    REQUIRE(tangent.append_owned(1, 1, original, arithmetic, memory));
+    CHECK(memory.allocated_bytes() - before == 2 * sizeof(Entry));
+    REQUIRE(tangent.entries().size() == 2);
+    CHECK(tangent.entries()[0].row == 3);
+    CHECK(tangent.entries()[0].column == 4);
+    CHECK(tangent.entries()[0].newtons_per_metre == rational("-2"));
+    CHECK(tangent.entries()[1].newtons_per_metre == rational("7"));
+    CHECK(original.storage.values()[0].newtons_per_metre.sign() == 0);
+    CHECK(original.storage.size() == 3);
+    CHECK(original.entries().empty());
 }
 } // namespace

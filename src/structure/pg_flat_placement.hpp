@@ -45,6 +45,23 @@ struct PgFlatScalarGradientTerm {
     PgCartesianExactPosition physical;
 };
 
+/// Volume-independent work arrays for one sequential original-basis sweep.
+class PgFlatOriginalBasisWorkspace {
+public:
+    PgFlatOriginalBasisWorkspace(PgFlatOriginalBasisWorkspace&&) noexcept;
+    PgFlatOriginalBasisWorkspace& operator=(PgFlatOriginalBasisWorkspace&&) noexcept;
+    ~PgFlatOriginalBasisWorkspace();
+
+    [[nodiscard]] static core::Result<PgFlatOriginalBasisWorkspace>
+    prepare(const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
+private:
+    friend class PgFlatOriginalBasisVolume;
+    struct State;
+    explicit PgFlatOriginalBasisWorkspace(core::PlannedBuffer<State>) noexcept;
+    core::PlannedBuffer<State> state_;
+};
+
 /// Exact canonical gradients for the requested original scalar coefficients,
 /// shared by all three displacement lanes and reusable across trial placements.
 class PgFlatOriginalBasisVolume {
@@ -56,6 +73,11 @@ public:
     prepare(const PgPreparedPatch&, const PgFlatVolumeGradient& placement,
             std::span<const core::Index> original_columns, const PgReferenceLimits&,
             core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] static core::Result<PgFlatOriginalBasisVolume>
+    prepare(const PgPreparedPatch&, const PgFlatVolumeGradient& placement,
+            std::span<const core::Index> original_columns, const PgReferenceLimits&,
+            core::ResourcePlan&, PgFlatOriginalBasisWorkspace*) noexcept;
 
     [[nodiscard]] PgPreparedPatchIdentity patch() const noexcept {
         return patch_;
