@@ -640,6 +640,23 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
     CHECK(report.pivot_capacity <= chart_limits.maximum_pivots);
     CHECK(report.work_row_capacity <= chart_limits.maximum_row_terms);
     CHECK(report.arithmetic.allocated_owned_payload_bytes > 0);
+    auto actual_limits = chart_limits;
+    const auto factor_terms = report.lower_terms + report.upper_terms;
+    REQUIRE(factor_terms > 0);
+    actual_limits.maximum_factor_terms = factor_terms - 1;
+    check_failure(prepare_chart(just_enough, actual_limits), core::FailureCode::ResourceExceeded);
+    REQUIRE(just_enough.info().has_value());
+    actual_limits.maximum_factor_terms = factor_terms;
+    core::ResourcePlan factor_budget{report.arithmetic.allocated_owned_payload_bytes};
+    const auto budgeted = take(
+        PgSparseChart::prepare(std::move(just_enough), actual_limits, workspace, factor_budget));
+    const auto budgeted_report = take(budgeted.preparation());
+    CHECK(factor_budget.allocated_bytes() == report.arithmetic.allocated_owned_payload_bytes);
+    CHECK(budgeted_report.factor_term_capacity == factor_terms);
+    CHECK(budgeted_report.lower_terms == report.lower_terms);
+    CHECK(budgeted_report.upper_terms == report.upper_terms);
+    CHECK(take(budgeted.identity()) == take(chart.identity()));
+    CHECK(std::ranges::equal(budgeted.free_columns(), chart.free_columns()));
     CHECK(report.timing.value_or(core::StageTiming{}).calls == 1);
     CHECK(report.timing.value_or(core::StageTiming{}).elapsed_nanoseconds > 0);
     CHECK(
