@@ -419,9 +419,11 @@ TEST_CASE("PG rank revalidates equivalence and rejects stale same-shape sources 
     const auto proof =
         take(rank.validate_for(current.dictionary, current.partition, cap, workspace, plan));
     CHECK(proof.steps > saved.steps);
-    CHECK(proof.preflight_bytes == saved.preflight_bytes);
+    CHECK(proof.preflight_bytes < saved.preflight_bytes);
     CHECK(proof.allocated_payload_bytes == plan.allocated_bytes());
-    CHECK(proof.allocated_payload_bytes == saved.allocated_payload_bytes);
+    CHECK(proof.allocated_payload_bytes < saved.allocated_payload_bytes);
+    CHECK(saved.allocated_payload_bytes - proof.allocated_payload_bytes ==
+          saved.preflight_bytes - proof.preflight_bytes);
 
     cap.maximum_steps = proof.steps;
     cap.maximum_payload_bytes = proof.preflight_bytes;

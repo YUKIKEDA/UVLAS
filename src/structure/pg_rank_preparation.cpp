@@ -28,39 +28,44 @@ namespace uvlas::structure {
 namespace {
 using namespace detail;
 
-inline void count_rank_state(RankSizer& size, const RankShape& shape) {
+inline void count_rank_state(RankSizer& size, const RankShape& shape,
+                             std::uint64_t coordinate_count) {
     size.add<PgRankState>(1);
     size.add<PgRankRow>(shape.rows);
     size.add<std::uint32_t>(partition_add(shape.rank_ceiling, shape.candidate_terms));
     size.add<std::uint64_t>(std::uint64_t{shape.rank_ceiling} + 1);
     size.add<RankFraction<RankCell>>(shape.candidate_terms);
     size.add<RankSourceMap>(shape.map_terms);
-    size.add<RankFraction<RankWide>>(partition_mul(shape.rank_ceiling, shape.candidates));
+    size.add<RankFraction<RankWide>>(coordinate_count);
 }
 
-[[nodiscard]] auto rank_state_storage(core::ResourcePlan& plan, const RankShape& shape) {
+[[nodiscard]] auto rank_state_storage(core::ResourcePlan& plan, const RankShape& shape,
+                                      std::uint64_t coordinate_count) {
     auto state = rank_allocate<PgRankState>(plan, 1);
     auto& out = state.values().front();
     out.rows = rank_allocate<PgRankRow>(plan, shape.rows);
     out.selected = rank_allocate<std::uint32_t>(plan, shape.rank_ceiling);
-    out.coordinates = rank_allocate<RankFraction<RankWide>>(
-        plan, partition_mul(shape.rank_ceiling, shape.candidates));
+    out.coordinates = rank_allocate<RankFraction<RankWide>>(plan, coordinate_count);
     out.columns = shape.columns;
     out.originals = shape.originals;
     fill_rank_rows(shape, out.rows.values());
     return state;
 }
 
-void rank_proof_and_coordinates(const RankShape& shape, const RankColumns& columns,
+bool rank_proof_and_coordinates(const RankShape& shape, const RankColumns& columns,
                                 const RankFactor& factor, RankLift& lift, PgRankState& out,
-                                std::uint32_t prime, RankBudget& budget) {
+                                std::uint32_t prime, RankBudget& budget,
+                                const PgRankState* previous) {
     const auto r = factor.rank;
     const auto selected = factor.selected.values().first(r);
     std::copy(selected.begin(), selected.end(), out.selected.values().begin());
     rank_pivot_matrix(columns, factor, lift, budget);
+    const bool compare_columns = previous != nullptr && r == previous->info.rank &&
+                                 shape.candidates == previous->info.candidates;
+    bool coordinates_match = previous == nullptr || compare_columns;
     for (std::uint32_t j = 0; j < shape.candidates; ++j) {
         const auto begin = static_cast<std::size_t>(j) * r;
-        auto to = out.coordinates.values().subspan(begin, r);
+        auto to = out.coordinates.values().subspan(previous == nullptr ? begin : 0, r);
         const auto index = factor.prefix.values()[j];
         budget.charge(r);
         if (index < r && selected[index] == j) {
@@ -74,24 +79,33 @@ void rank_proof_and_coordinates(const RankShape& shape, const RankColumns& colum
                 partition_fail(core::FailureCode::RankUnresolved);
             std::fill(to.begin(), to.end(), RankFraction<RankWide>{});
             to[index].numerator = 1;
-            continue;
-        }
-        rank_lift_column(columns, factor, lift, j, prime, budget);
-        const auto from = lift.recovered.values();
-        for (std::uint32_t k = 0; k < r; ++k) {
-            budget.charge();
-            if (from[k].numerator == 0) {
-                to[k] = {};
-                continue;
+        } else {
+            rank_lift_column(columns, factor, lift, j, prime, budget);
+            const auto from = lift.recovered.values();
+            for (std::uint32_t k = 0; k < r; ++k) {
+                budget.charge();
+                if (from[k].numerator == 0) {
+                    to[k] = {};
+                    continue;
+                }
+                // M_b y = M_j, therefore C_b (e_b/e_j)y = C_j.
+                auto n = rank_product(budget, from[k].numerator,
+                                      RankWide{columns.column_scale.values()[selected[k]]});
+                auto d = rank_product(budget, from[k].denominator,
+                                      RankWide{columns.column_scale.values()[j]});
+                to[k] = normalized_rank_fraction(budget, std::move(n), std::move(d));
             }
-            // M_b y = M_j, therefore C_b (e_b/e_j)y = C_j.
-            auto n = rank_product(budget, from[k].numerator,
-                                  RankWide{columns.column_scale.values()[selected[k]]});
-            auto d = rank_product(budget, from[k].denominator,
-                                  RankWide{columns.column_scale.values()[j]});
-            to[k] = normalized_rank_fraction(budget, std::move(n), std::move(d));
+        }
+        // A replay proves every column, then compares it before reusing this storage.
+        if (compare_columns) {
+            const auto saved = previous->coordinates.values().subspan(begin, r);
+            for (std::size_t k = 0; k < saved.size(); ++k) {
+                if (!rank_equal_fraction(saved[k], to[k], budget))
+                    coordinates_match = false;
+            }
         }
     }
+    return coordinates_match;
 }
 
 [[nodiscard]] RankFraction<RankCell> rank_recipe_value(const RankInputMap& entry,
@@ -246,14 +260,17 @@ prepare_rank_state(const PgCoefficientDictionary& dictionary,
     count_rank_columns(forecast, shape);
     count_rank_factor(forecast, shape);
     count_rank_lift(forecast, shape);
-    count_rank_state(forecast, shape);
+    const auto coordinate_count = previous == nullptr
+                                      ? partition_mul(shape.rank_ceiling, shape.candidates)
+                                      : shape.rank_ceiling;
+    count_rank_state(forecast, shape, coordinate_count);
     count_rank_witness(forecast, domain_count);
     if (forecast.bytes > budget.limits.maximum_payload_bytes ||
         forecast.bytes > plan.remaining_bytes())
         partition_fail(core::FailureCode::ResourceExceeded);
 
     const auto starting = plan.allocated_bytes();
-    auto state = rank_state_storage(plan, shape);
+    auto state = rank_state_storage(plan, shape, coordinate_count);
     auto& out = state.values().front();
     fill_rank_witness(out.witness, dictionary, partition, domain_count, budget, plan);
     auto columns = assemble_rank_columns(dictionary, shape, budget, plan);
@@ -261,14 +278,18 @@ prepare_rank_state(const PgCoefficientDictionary& dictionary,
     auto lift = rank_lift_storage(plan, shape);
     rank_order_rows(shape, columns.values, factor, budget);
     for (const auto prime : rank_primes) {
+        bool coordinates_match = false;
         try {
             rank_discover(shape, columns, factor, prime, budget);
-            rank_proof_and_coordinates(shape, columns, factor, lift, out, prime, budget);
+            coordinates_match = rank_proof_and_coordinates(shape, columns, factor, lift, out, prime,
+                                                           budget, previous);
         } catch (const PartitionAbort& error) {
             if (error.failure.code == core::FailureCode::RankUnresolved)
                 continue;
             throw;
         }
+        if (!coordinates_match)
+            partition_fail(core::FailureCode::RankUnresolved);
         rank_own_basis(shape, columns, factor, out, budget, plan);
         own_rank_recipe(out, columns, dictionary, shape, budget, plan);
         budget.charge();
@@ -310,10 +331,6 @@ void rank_compare_result(const PgRankState& a, const PgRankState& b, RankBudget&
     }
     for (std::size_t i = 0; i < a.basis_values.size(); ++i)
         if (!rank_equal_fraction(a.basis_values.values()[i], b.basis_values.values()[i], budget))
-            partition_fail(core::FailureCode::RankUnresolved);
-    const auto coordinates = r * static_cast<std::size_t>(a.info.candidates);
-    for (std::size_t i = 0; i < coordinates; ++i)
-        if (!rank_equal_fraction(a.coordinates.values()[i], b.coordinates.values()[i], budget))
             partition_fail(core::FailureCode::RankUnresolved);
     // Every source recipe was matched against the current input before replaying.
     // The identical selected ordinals therefore also certify the same T.
