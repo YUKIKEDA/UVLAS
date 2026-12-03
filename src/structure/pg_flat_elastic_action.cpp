@@ -860,6 +860,33 @@ constexpr unsigned packed_key(unsigned first, unsigned second) noexcept {
 
 constexpr std::array<unsigned, 9> symmetric_slot{0, 5, 4, 5, 1, 3, 4, 3, 2};
 
+constexpr unsigned tangent_table_count = packed_key(gradient_lanes - 1, gradient_lanes - 1) + 1;
+
+enum ReferenceTangentTable : std::uint8_t { Lambda, Mu, Normal, Zero };
+
+constexpr auto reference_tangent_indices = [] {
+    std::array<unsigned, tangent_table_count> result{};
+    for (unsigned second = 0; second < gradient_lanes; ++second) {
+        for (unsigned first = 0; first <= second; ++first) {
+            const unsigned i = first / dim, j = first % dim;
+            const unsigned k = second / dim, l = second % dim;
+            auto& slot = result[packed_key(first, second)];
+            if (i == j && k == l)
+                slot = first == second ? Normal : Lambda;
+            else if ((i == l && j == k) || (i == k && j == l))
+                slot = Mu;
+            else
+                slot = Zero;
+        }
+    }
+    return result;
+}();
+
+struct NativeMomentTables {
+    std::span<const core::PlannedBuffer<R>> owned;
+    std::span<const unsigned> indices;
+};
+
 void tangent_polynomial(unsigned first, unsigned second,
                         std::span<const PgFlatGradientTerm* const> gradient, const Stress& s,
                         const IsotropicLaw& law, const R& mu, std::span<R> coefficient,
@@ -920,8 +947,8 @@ struct NativeProbePowers {
 using NativeDual = std::array<std::array<R, dim>, gradient_lanes>;
 
 void native_dual(std::span<NativeDual> destination, const NativeProbePowers& probes,
-                 std::span<const PgFlatScalarGradientTerm> trial,
-                 std::span<const core::PlannedBuffer<R>> entries, ReferenceArithmetic& math) {
+                 std::span<const PgFlatScalarGradientTerm> trial, NativeMomentTables entries,
+                 ReferenceArithmetic& math) {
     for (const auto p : std::span{probes.powers}.first(probes.count)) {
         math.visit(1);
         const auto at = native_key(p);
@@ -939,7 +966,9 @@ void native_dual(std::span<NativeDual> destination, const NativeProbePowers& pro
                         continue;
                     for (unsigned a = 0; a < dim; ++a)
                         for (unsigned b = 0; b < dim; ++b) {
-                            const auto& table = entries[packed_key(a * dim + j, b * dim + l)];
+                            const auto index =
+                                entries.indices[packed_key(a * dim + j, b * dim + l)];
+                            const auto& table = entries.owned[index];
                             if (table.size() != 0)
                                 add_product(response[a * dim + b][j], q.physical[l],
                                             table.values()[key], math);
@@ -967,8 +996,7 @@ Tensor native_block(std::span<const PgFlatScalarGradientTerm> probe,
 
 std::size_t assemble_rational_native(std::span<PgFlatNativeStiffnessEntry> output,
                                      const PgFlatOriginalBasisVolume& basis,
-                                     std::span<const core::PlannedBuffer<R>> entries,
-                                     ReferenceArithmetic& math) {
+                                     NativeMomentTables entries, ReferenceArithmetic& math) {
     const auto columns = basis.columns();
     std::size_t used = 0;
     auto response = allocate<NativeDual>(math, native_slots);
@@ -1155,7 +1183,7 @@ R materialize_scaled_native(const Integer& numerator, const NativeDenominator& s
 
 std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnessEntry> output,
                                                   const PgFlatOriginalBasisVolume& basis,
-                                                  std::span<const core::PlannedBuffer<R>> moments,
+                                                  NativeMomentTables moments,
                                                   std::uint64_t retained_moments, bool outward_grid,
                                                   ReferenceArithmetic& math) {
     const auto columns = basis.columns();
@@ -1179,7 +1207,7 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
         }
     }
     std::uint64_t table_slots = 0;
-    for (const auto& table : moments) {
+    for (const auto& table : moments.owned) {
         table_slots = partition_add(table_slots, table.size());
         for (const auto& value : table.values()) {
             math.visit(1);
@@ -1196,7 +1224,7 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
         RankSizer storage;
         storage.add<ScaledGradient>(terms);
         storage.add<std::uint64_t>(partition_add(columns.size(), 1));
-        storage.add<core::PlannedBuffer<Integer>>(moments.size());
+        storage.add<core::PlannedBuffer<Integer>>(moments.owned.size());
         storage.add<Integer>(table_slots);
         storage.add<ScaledDual>(native_slots);
         if (storage.bytes > math.plan.remaining_bytes())
@@ -1214,7 +1242,7 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
 
     auto scaled_gradients = allocate<ScaledGradient>(math, terms);
     auto offsets = allocate<std::uint64_t>(math, partition_add(columns.size(), 1));
-    auto scaled_moments = allocate<core::PlannedBuffer<Integer>>(math, moments.size());
+    auto scaled_moments = allocate<core::PlannedBuffer<Integer>>(math, moments.owned.size());
     auto dual = allocate<ScaledDual>(math, native_slots);
     std::uint64_t gradient_bits = 0, moment_bits = 0;
     std::size_t offset = 0;
@@ -1231,13 +1259,13 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
         }
     }
     offsets.values().back() = offset;
-    for (std::size_t k = 0; k < moments.size(); ++k) {
-        if (moments[k].size() == 0)
+    for (std::size_t k = 0; k < moments.owned.size(); ++k) {
+        if (moments.owned[k].size() == 0)
             continue;
-        auto table = allocate<Integer>(math, moments[k].size());
+        auto table = allocate<Integer>(math, moments.owned[k].size());
         for (std::size_t j = 0; j < table.size(); ++j) {
             math.visit(1);
-            table.values()[j] = scale_native(dm, moments[k].values()[j], math);
+            table.values()[j] = scale_native(dm, moments.owned[k].values()[j], math);
             moment_bits = std::max(moment_bits, rank_bits(table.values()[j]));
         }
         scaled_moments.values()[k] = std::move(table);
@@ -1282,8 +1310,9 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
                             continue;
                         for (unsigned a = 0; a < dim; ++a)
                             for (unsigned b = 0; b < dim; ++b) {
-                                const auto& table =
-                                    scaled_moments.values()[packed_key(a * dim + j, b * dim + l)];
+                                const auto table_index =
+                                    moments.indices[packed_key(a * dim + j, b * dim + l)];
+                                const auto& table = scaled_moments.values()[table_index];
                                 if (table.size() != 0)
                                     add_native_product(response[a * dim + b][j],
                                                        right_coefficients[index][l],
@@ -1380,6 +1409,30 @@ core::PlannedBuffer<R> integrate_tangent_polynomial(std::span<const R> coefficie
         weighted.values()[g] = math.mul(integral, measure);
     }
     return weighted;
+}
+
+auto integrate_reference_tangent(const PgFlatMoments& moments, const R& measure,
+                                 const IsotropicLaw& material, ReferenceArithmetic& math) {
+    const auto mu = math.div(material.twice_mu, math.constant("2"));
+    const auto normal = math.add(material.lambda, material.twice_mu);
+    const std::array<const R*, 3> coefficients{&material.lambda, &mu, &normal};
+    std::array<core::PlannedBuffer<R>, tangent_table_count> tables;
+    for (std::size_t k = 0; k < coefficients.size(); ++k)
+        if (coefficients[k]->sign() != 0)
+            tables[k] = allocate<R>(math, strain_slots);
+
+    // F=I and zero initial Green strain give S=0 and constant isotropic dP/dF.
+    // The exact identity is representable on every gradient projection grid.
+    for (unsigned key = 0; key < strain_slots; ++key) {
+        math.visit(1);
+        const auto p = all_powers[key];
+        const auto weight =
+            math.mul(moments.plane()[planar_key(p.u, p.v)], moments.depth()[p.depth]);
+        for (std::size_t k = 0; k < coefficients.size(); ++k)
+            if (tables[k].size() != 0)
+                tables[k].values()[key] = math.mul(math.mul(*coefficients[k], weight), measure);
+    }
+    return tables;
 }
 
 void accumulate_line(std::span<const PgLineQuadratureNode> nodes, std::span<R> moments,
@@ -1499,7 +1552,8 @@ core::Result<PgReferenceCallInfo> qualify_pg_flat_isotropic(const PgShellElastic
 }
 
 PgFlatTangentMoments::PgFlatTangentMoments(const PgFlatVolumeGradient& f, R&& measure,
-                                           Entries&& entries, R&& projected_volume_error,
+                                           Entries&& entries, EntryIndices entry_indices,
+                                           R&& projected_volume_error,
                                            PgReferenceCallInfo used) noexcept
     : work(used),
       patch_(f.patch),
@@ -1508,7 +1562,8 @@ PgFlatTangentMoments::PgFlatTangentMoments(const PgFlatVolumeGradient& f, R&& me
       layer_(f.layer),
       measure_(std::move(measure)),
       projected_volume_error_(std::move(projected_volume_error)),
-      entries_(std::move(entries)) {}
+      entries_(std::move(entries)),
+      entry_indices_(entry_indices) {}
 
 core::Result<PgFlatTangentMoments>
 PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElasticLaw& law,
@@ -1525,14 +1580,26 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                     moments.depth().size() != moment_depth + 1)
                     partition_fail(core::FailureCode::InvalidInput);
                 check_terms(f, math);
-                constexpr auto table_slots = packed_key(gradient_lanes - 1, gradient_lanes - 1) + 1;
+                constexpr auto shared_live =
+                    planar_count(moment_plane) + moment_depth + 1 + reference_live_rationals;
+                const auto gradient_slots = partition_mul(gradient_lanes, f.terms.size());
+                if (has_identity_gradient(f, math)) {
+                    math.admit(partition_add(shared_live + std::uint64_t{3} * strain_slots,
+                                             gradient_slots));
+                    const auto material = isotropic(law, math);
+                    auto tables = integrate_reference_tangent(moments, f.jacobian_cubic_metres,
+                                                              material, math);
+                    auto measure = math.copy(f.jacobian_cubic_metres);
+                    math.cancel();
+                    return PgFlatTangentMoments{
+                        f,  std::move(measure), std::move(tables), reference_tangent_indices,
+                        {}, math.info()};
+                }
                 constexpr std::uint64_t live =
-                    (polynomials + mandel_components + table_slots + 1) * strain_slots +
-                    planar_count(moment_plane) + moment_depth + 1 + (strain_depth + 1) +
-                    reference_live_rationals;
+                    (polynomials + mandel_components + tangent_table_count + 1) * strain_slots +
+                    (strain_depth + 1) + shared_live;
                 const bool enclose = mode == PgFlatTangentAssembly::BoundedDyadic &&
                                      limits.algebra.maximum_value_bits > tangent_grid_bits;
-                const auto gradient_slots = partition_mul(gradient_lanes, f.terms.size());
                 const auto gradient_storage = partition_mul(enclose ? 2 : 1, gradient_slots);
                 math.admit(partition_add(live, partition_add(gradient_storage, enclose ? 2 : 0)));
                 const auto material = isotropic(law, math);
@@ -1563,8 +1630,15 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                 }
                 auto measure = math.copy(f.jacobian_cubic_metres);
                 math.cancel();
-                return PgFlatTangentMoments{f, std::move(measure), std::move(entries),
-                                            std::move(projected_error), math.info()};
+                EntryIndices entry_indices;
+                for (unsigned i = 0; i < entry_indices.size(); ++i)
+                    entry_indices[i] = i;
+                return PgFlatTangentMoments{f,
+                                            std::move(measure),
+                                            std::move(entries),
+                                            entry_indices,
+                                            std::move(projected_error),
+                                            math.info()};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }
@@ -1587,7 +1661,7 @@ PgFlatTangentMoments::moment(PgFlatTangentMomentKey key) const& noexcept {
         key.u > strain_plane || key.v > strain_plane || key.u + key.v > strain_plane ||
         key.depth > strain_depth)
         return std::unexpected(core::Failure{core::FailureCode::InvalidInput, operation});
-    const auto& table = entries_[packed_key(key.first, key.second)];
+    const auto& table = entries_[entry_indices_[packed_key(key.first, key.second)]];
     return table.size() == 0 ? std::cref(zero_)
                              : std::cref(table.values()[strain_key({key.u, key.v, key.depth})]);
 }
@@ -1631,7 +1705,7 @@ core::Result<PgFlatTangentContraction> PgFlatTangentMoments::contract(
                             if (x->tensor[i].sign() == 0)
                                 continue;
                             for (unsigned j = 0; j < gradient_lanes; ++j) {
-                                const auto& table = entries_[packed_key(i, j)];
+                                const auto& table = entries_[entry_indices_[packed_key(i, j)]];
                                 if (table.size() == 0 || y->tensor[j].sign() == 0)
                                     continue;
                                 const auto& weight = table.values()[key];
@@ -1679,10 +1753,11 @@ PgFlatTangentMoments::assemble_native(const PgFlatOriginalBasisVolume& basis,
                 auto output = allocate<PgFlatNativeStiffnessEntry>(math, possible);
                 const bool outward_grid = mode == PgFlatTangentAssembly::BoundedDyadic &&
                                           limits.algebra.maximum_value_bits > tangent_grid_bits;
+                const NativeMomentTables tables{entries_, entry_indices_};
                 std::optional<std::size_t> scaled;
                 math.leaf_limits = limits.algebra;
                 try {
-                    scaled = assemble_scaled_native(output.values(), basis, entries_,
+                    scaled = assemble_scaled_native(output.values(), basis, tables,
                                                     retained_rational_slots(), outward_grid, math);
                 } catch (const PartitionAbort& refusal) {
                     if (outward_grid || !exact_width_exceeded(refusal.failure))
@@ -1700,7 +1775,7 @@ PgFlatTangentMoments::assemble_native(const PgFlatOriginalBasisVolume& basis,
                     // when a common denominator exceeds the admitted working width.
                     math.leaf_limits = limits.algebra;
                     math.admit(live);
-                    used = assemble_rational_native(output.values(), basis, entries_, math);
+                    used = assemble_rational_native(output.values(), basis, tables, math);
                 }
                 if (projected_volume_error_.sign() != 0) {
                     math.leaf_limits = limits.algebra;

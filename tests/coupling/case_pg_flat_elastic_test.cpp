@@ -912,21 +912,79 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(zero_force.energy_joules.lower.sign() == 0);
             CHECK(zero_force.energy_joules.upper.sign() == 0);
             CHECK_FALSE(zero_force.original_tangent_action);
-            const auto first_material =
-                fixture::take(elastic.volume_tangent_moments(bound, zero_strain, work, memory));
-            const auto scale = exact(zero_strain.jacobian_cubic_metres) / 2;
-            // At F=I, the unrotated lower-layer Lamé values are λ=μ=40 Pa.
-            for (unsigned a = 0; a < 9; ++a)
-                for (unsigned b = a; b < 9; ++b) {
-                    const auto row_axis = a / 3, row_derivative = a % 3;
-                    const auto col_axis = b / 3, col_derivative = b % 3;
-                    const auto multiplicity =
-                        (row_axis == row_derivative && col_axis == col_derivative) +
-                        (row_axis == col_derivative && col_axis == row_derivative) +
-                        (row_axis == col_axis && row_derivative == col_derivative);
-                    CHECK(exact(fixture::take(first_material.moment({a, b, 0, 0, 0})).get()) ==
-                          40 * multiplicity * scale);
+            core::ResourcePlan reference_moment_budget{std::uint64_t{1} << 20};
+            const auto first_material = fixture::take(
+                elastic.volume_tangent_moments(bound, zero_strain, work, reference_moment_budget));
+            core::ResourcePlan reference_grid_budget{std::uint64_t{1} << 20};
+            const auto reference_grid = fixture::take(
+                elastic.volume_tangent_moments(bound, zero_strain, work, reference_grid_budget,
+                                               pg::detail::PgFlatTangentAssembly::BoundedDyadic));
+            std::array<Z, 21> factorial;
+            factorial[0] = 1;
+            for (std::size_t k = 1; k < factorial.size(); ++k)
+                factorial[k] = factorial[k - 1] * k;
+            const auto volume_measure = exact(zero_strain.jacobian_cubic_metres);
+            for (unsigned degree = 0; degree <= 18; ++degree) {
+                for (unsigned u = 0; u <= degree; ++u) {
+                    const auto transverse_power = degree - u;
+                    const Q plane{factorial[u] * factorial[transverse_power],
+                                  factorial[degree + 2]};
+                    for (unsigned depth = 0; depth <= 4; ++depth) {
+                        const Q physical = volume_measure * plane / (depth + 1);
+                        // Lower layer: λ=μ=40 Pa in the unrotated Cartesian frame.
+                        for (unsigned a = 0; a < 9; ++a) {
+                            for (unsigned b = a; b < 9; ++b) {
+                                const auto first_axis = a / 3, first_derivative = a % 3;
+                                const auto second_axis = b / 3, second_derivative = b % 3;
+                                const auto multiplicity = (first_axis == first_derivative &&
+                                                           second_axis == second_derivative) +
+                                                          (first_axis == second_derivative &&
+                                                           first_derivative == second_axis) +
+                                                          (first_axis == second_axis &&
+                                                           first_derivative == second_derivative);
+                                const auto& value =
+                                    fixture::take(
+                                        first_material.moment({a, b, u, transverse_power, depth}))
+                                        .get();
+                                CHECK(exact(value) == 40 * multiplicity * physical);
+                                const auto& grid_value =
+                                    fixture::take(
+                                        reference_grid.moment({b, a, u, transverse_power, depth}))
+                                        .get();
+                                CHECK(value == grid_value);
+                            }
+                        }
+                    }
                 }
+            }
+            CHECK(first_material.retained_rational_slots() == 3 * 950 + 2);
+            CHECK(reference_grid.retained_rational_slots() ==
+                  first_material.retained_rational_slots());
+            const auto reference_action =
+                fixture::take(elastic.volume_work(zero_strain, vv, &hv, work, memory));
+            REQUIRE(reference_action.tangent);
+            CHECK(reference_action.tangent->geometric_joules.sign() == 0);
+            const auto contracted = fixture::take(first_material.contract(vv, hv, work, memory));
+            CHECK(contracted.joules == reference_action.tangent->material_joules);
+
+            const auto second_side =
+                std::ranges::find_if(volumes, [](const auto& volume) { return volume.layer == 1; });
+            REQUIRE(second_side != volumes.end());
+            const auto upper_reference = fixture::take(reference.gradient(
+                patch, static_cast<core::Index>(second_side - volumes.begin()), work, memory));
+            const auto upper_moments =
+                fixture::take(elastic.volume_tangent_moments(bound, upper_reference, work, memory));
+            const auto& upper_layer = layers[1];
+            const Q twice_mu = upper_layer.young / (1 + upper_layer.poisson);
+            const Q lambda = twice_mu * upper_layer.poisson / (1 - 2 * upper_layer.poisson);
+            REQUIRE(lambda < 0);
+            const Q upper_measure = exact(upper_reference.jacobian_cubic_metres) / 2;
+            const auto lambda_moment = fixture::take(upper_moments.moment({0, 4, 0, 0, 0}));
+            const auto mu_moment = fixture::take(upper_moments.moment({1, 3, 0, 0, 0}));
+            const auto normal_moment = fixture::take(upper_moments.moment({0, 0, 0, 0, 0}));
+            CHECK(exact(lambda_moment.get()) == lambda * upper_measure);
+            CHECK(exact(mu_moment.get()) == twice_mu * upper_measure / 2);
+            CHECK(exact(normal_moment.get()) == (lambda + twice_mu) * upper_measure);
             for (const auto& row : zero_force.original_force.values())
                 for (const auto& coefficient : row) {
                     CHECK(coefficient.lower.sign() == 0);

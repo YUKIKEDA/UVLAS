@@ -116,6 +116,7 @@ public:
     PgFlatTangentMoments(PgFlatTangentMoments&&) noexcept = default;
     PgFlatTangentMoments& operator=(PgFlatTangentMoments&&) noexcept = default;
 
+    /// Exact isotropic StVK with zero initial Green strain.
     [[nodiscard]] static core::Result<PgFlatTangentMoments>
     prepare(const PgFlatMoments&, const PgShellElasticLaw&, const PgFlatVolumeGradient&,
             const PgReferenceLimits&, core::ResourcePlan&,
@@ -143,7 +144,8 @@ public:
 
 private:
     using Entries = std::array<core::PlannedBuffer<ExactRational>, 45>;
-    PgFlatTangentMoments(const PgFlatVolumeGradient&, ExactRational&&, Entries&&,
+    using EntryIndices = std::array<unsigned, 45>;
+    PgFlatTangentMoments(const PgFlatVolumeGradient&, ExactRational&&, Entries&&, EntryIndices,
                          ExactRational&& projected_volume_error, PgReferenceCallInfo) noexcept;
 
     PgPreparedPatchIdentity patch_;
@@ -151,6 +153,7 @@ private:
     core::LayerId layer_;
     ExactRational measure_, zero_, projected_volume_error_;
     Entries entries_;
+    EntryIndices entry_indices_;
 };
 
 struct PgFlatOriginalElasticVolumeAction {
