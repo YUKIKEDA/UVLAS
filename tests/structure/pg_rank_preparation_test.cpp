@@ -204,6 +204,14 @@ TEST_CASE("PG rank preparation rejects short budgets without changing sources",
                                              inputs.workspace, cancelled),
                   core::FailureCode::Cancelled);
     CHECK(cancelled.allocated_bytes() == 0);
+    cap = limits();
+    for (const auto digits : {0U, 129U}) {
+        cap.maximum_digits = digits;
+        check_failure(PgRankPreparation::prepare(inputs.dictionary, inputs.partition, cap,
+                                                 inputs.workspace, cancelled),
+                      core::FailureCode::ResourceExceeded);
+        CHECK(cancelled.allocated_bytes() == 0);
+    }
     const auto lease = take(inputs.workspace.acquire());
     check_failure(PgRankPreparation::prepare(inputs.dictionary, inputs.partition, limits(),
                                              inputs.workspace, cancelled),
@@ -271,6 +279,9 @@ TEST_CASE("PG bounded rank retries a prime dividing a real input denominator",
     CHECK(info.prime == 2147483629);
     CHECK(info.rank == 109);
     CHECK(info.proof_rows == info.active_rows * info.candidates);
+    core::ResourcePlan replay_budget{info.preflight_bytes};
+    CHECK(rank.validate_for(inputs.dictionary, inputs.partition, limits(), inputs.workspace,
+                            replay_budget));
 }
 
 TEST_CASE("PG bounded rank retains tiny nonzero curvature and rejects insufficient lifting",
@@ -433,7 +444,9 @@ TEST_CASE("PG rank revalidates equivalence and rejects stale same-shape sources 
     CHECK(proof.preflight_bytes < saved.preflight_bytes);
     CHECK(proof.allocated_payload_bytes == plan.allocated_bytes());
     CHECK(proof.allocated_payload_bytes < saved.allocated_payload_bytes);
-    CHECK(saved.allocated_payload_bytes - proof.allocated_payload_bytes ==
+    // Both calls forecast all non-coordinate ownership from the same source.
+    // Sparse storage skips unneeded entries in the saved coordinate bound.
+    CHECK(saved.allocated_payload_bytes - proof.allocated_payload_bytes <
           saved.preflight_bytes - proof.preflight_bytes);
 
     cap.maximum_steps = proof.steps;
