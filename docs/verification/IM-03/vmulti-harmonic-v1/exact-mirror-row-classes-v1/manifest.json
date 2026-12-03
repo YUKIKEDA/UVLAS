@@ -1,0 +1,111 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-horizontal-exact-mirror-row-classes-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "2226d3f6f472e47b04c6732fc3c1404edb4e9a79",
+  "scope": "Exact geometry classification and saved-Q48 mirror row differences; sampled-row reflection only, not a global phase bound.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "python_flint": "0.8.0",
+    "arb_precision_bits": 96,
+    "openblas_threads": 1
+  },
+  "verification": {
+    "grid": [
+      0,
+      32,
+      128
+    ],
+    "original_rows": 8192,
+    "exact_mirror_orbits": 4096,
+    "distinct_local_configs_after_mirror": 4096,
+    "archived_bit_identical_rows": 0,
+    "known_rows_with_mirrors": 16,
+    "remaining_representatives": 4088,
+    "no_phase_or_global_continuous_operator_verification": true
+  },
+  "sources": [
+    {
+      "id": "vmulti-frozen-model",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/reference.py",
+      "sha256": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332"
+    },
+    {
+      "id": "vmulti-verified-geometry",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/continuous-age-phase-pilot-v1/certify_phase.py",
+      "sha256": "42cb5eb9a50edf7d3a91b75c297de6b11a79ad76920464d365eab42e5eb4e8ba"
+    },
+    {
+      "id": "vmulti-verified-archived-mirror-arithmetic",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/stored-inverse-defect-v1/verified_inverse_bound.py",
+      "sha256": "12585d2c3c13fed3abdfc1f3fe17756be55935cb15125c862a5efa2cdce7f0fa"
+    },
+    {
+      "id": "vmulti-near-far-eight-rows",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/near-far-original-rows-v1/eight.json",
+      "sha256": "ad0b1ac6040e29ba7d17e55a367d2197ce7b54e78d5daea475fe1e6356dfb268"
+    },
+    {
+      "id": "vmulti-near-far-eight-rows-index",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/near-far-original-rows-v1/manifest.json",
+      "sha256": "e90885f3a401fd0dd81a03cacba01b87893073bb70d0244718e2b3a79f97b754"
+    },
+    {
+      "id": "vmulti-original-m32-grid-index",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/manifest.json",
+      "sha256": "be69f9fefb4844f5f44f05597d4b6ec2f375421da99370b45aaf9646de3017dd"
+    }
+  ],
+  "external_matrices": [
+    {
+      "id": "vmulti-horizontal-m32-n128-original-gauss48-matrix",
+      "shape": [
+        8192,
+        8192
+      ],
+      "dtype": "complex128",
+      "bytes": 1073741952,
+      "sha256": "5bed4574023ffad46005a4c5dcf18cca7cdf2c60dd0390f0fc77cee6631334be",
+      "regeneration_hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/verification.md"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-exact-row-classes-check_replay",
+      "file": "check_replay.py",
+      "sha256": "2785b9e6c7ca3fee2c2edaa1e7a715a213edadde26239bbed11cb76dc779fa48"
+    },
+    {
+      "id": "vmulti-exact-row-classes-detailed",
+      "file": "detailed.json",
+      "sha256": "fddec9a3bae3e2b89ce3bbaf3b8f2de36aa6bd7a60ec06ebabb0b06ce94e203e"
+    },
+    {
+      "id": "vmulti-exact-row-classes-exact_row_classes",
+      "file": "exact_row_classes.py",
+      "sha256": "d71709ad618d34e23d3692bac511f00c39435c0ea835a445741dc7a0e8765600"
+    },
+    {
+      "id": "vmulti-exact-row-classes-plan",
+      "file": "plan.md",
+      "sha256": "3237b09bd1602b891ee552ea9b4ff48a49ba525fa5bcaa6bd5b9acd4c4382e75"
+    },
+    {
+      "id": "vmulti-exact-row-classes-replay",
+      "file": "replay.sh",
+      "sha256": "746519e6f5119366baec96ea5e56405ea90b672896d6387c049ab06ae7937804"
+    },
+    {
+      "id": "vmulti-exact-row-classes-verification",
+      "file": "verification.md",
+      "sha256": "9ccb429008e2bdac65665e3c4efdcadaeb5559d6851e1a2e95c0d1a4ca6ae53b"
+    }
+  ]
+}
