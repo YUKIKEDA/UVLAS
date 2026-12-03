@@ -1,0 +1,105 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-horizontal-individual-age-roots-pilot-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "3a7ae85143ac5d408d3ce48f9409c3a012e442cc",
+  "scope": "80 previously unresolved mathematical age quadrature coefficients. No coefficient evaluations, archive-roundoff bridge, or large inverse/phase verification.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "python_flint": "0.8.0",
+    "arb_precision_bits": 96,
+    "openblas_threads": 1
+  },
+  "verification": {
+    "grid": [
+      0,
+      32,
+      128
+    ],
+    "individual_coefficients": 80,
+    "negative_age_release_real_poles": 40,
+    "certified_coefficient_panels": 13120,
+    "additional_panels_at_1e_minus_12": 0,
+    "controls": [
+      "analytic real pole",
+      "analytic interior longitudinal root",
+      "omit actual release roots"
+    ]
+  },
+  "sources": [
+    {
+      "id": "vmulti-independent-age-reference",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/continuous-age-phase-pilot-v1/certify_phase.py",
+      "sha256": "42cb5eb9a50edf7d3a91b75c297de6b11a79ad76920464d365eab42e5eb4e8ba"
+    },
+    {
+      "id": "vmulti-frozen-independent-model",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/reference.py",
+      "sha256": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332"
+    },
+    {
+      "id": "vmulti-original-age-grid",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/refine_grid.py",
+      "sha256": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17"
+    },
+    {
+      "id": "vmulti-original-horizontal-wake",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/horizontal_wake.py",
+      "sha256": "5bfda7238f6308449dff0238929e8d803d41dd2ae7973c1a2e1ef0824080407e"
+    },
+    {
+      "id": "vmulti-n128-group-coordinate-probe",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grouped-age-remainder-pilot-v1/geometry_probe.py",
+      "sha256": "3e5d3c0fccfae1de5f849b3eda9a1eab40ad31cb5c887d7b23588672108831f1"
+    },
+    {
+      "id": "vmulti-n128-group-refinement-probe",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grouped-age-remainder-pilot-v1/refine_failed_groups.py",
+      "sha256": "50b29cea034ae30aa6c96e6062f86d9429a0258563cf2281e6e1c4d3a575ce82"
+    },
+    {
+      "id": "vmulti-n128-group-refinement-result",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grouped-age-remainder-pilot-v1/n128-refinement.json",
+      "sha256": "bb9696e2ffcfdb516d5bc9cd6d8684de2a9514189afd4a6440e319b76bcceb86"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-individual-age-roots-check_replay",
+      "file": "check_replay.py",
+      "sha256": "50fe92977dec646a009bbddd04ea1c0485796d33629529a67b40f5fad51dc1c6"
+    },
+    {
+      "id": "vmulti-individual-age-roots-detailed",
+      "file": "detailed.json",
+      "sha256": "98b3cd94ec31b28889815a34a50c315081862e7d13062f60d445e14e0b31f574"
+    },
+    {
+      "id": "vmulti-individual-age-roots-individual_root_probe",
+      "file": "individual_root_probe.py",
+      "sha256": "1f502889c9ae162307a829d6f6f657a8a913dc568f44754e7c5beba4d75edb4d"
+    },
+    {
+      "id": "vmulti-individual-age-roots-plan",
+      "file": "plan.md",
+      "sha256": "7dee4f53d21bcf1c0117a847e314e0703fc319dc4eaf9b17c34a737505df3dac"
+    },
+    {
+      "id": "vmulti-individual-age-roots-replay",
+      "file": "replay.sh",
+      "sha256": "a581fd66df5aec9ef21862ea06cc13a7e2702219433466f57fba459db15d3d13"
+    },
+    {
+      "id": "vmulti-individual-age-roots-verification",
+      "file": "verification.md",
+      "sha256": "3273df1df3d7c4e8104b5aa3ad18765c40bea76a4f7251b2910ec60df2d27d53"
+    }
+  ]
+}

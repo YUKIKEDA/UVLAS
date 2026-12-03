@@ -1,0 +1,3304 @@
+{
+  "grid": [
+    0,
+    32,
+    128
+  ],
+  "source_tail_boxes": [
+    [
+      29,
+      32,
+      32,
+      139
+    ],
+    [
+      29,
+      34,
+      34,
+      141
+    ],
+    [
+      29,
+      36,
+      36,
+      144
+    ],
+    [
+      29,
+      38,
+      38,
+      150
+    ],
+    [
+      30,
+      32,
+      32,
+      127
+    ],
+    [
+      30,
+      34,
+      34,
+      128
+    ],
+    [
+      30,
+      36,
+      36,
+      128
+    ],
+    [
+      30,
+      38,
+      38,
+      129
+    ],
+    [
+      30,
+      40,
+      40,
+      130
+    ],
+    [
+      30,
+      42,
+      42,
+      131
+    ],
+    [
+      30,
+      44,
+      44,
+      132
+    ],
+    [
+      30,
+      46,
+      46,
+      133
+    ],
+    [
+      31,
+      32,
+      32,
+      125
+    ],
+    [
+      31,
+      34,
+      34,
+      125
+    ],
+    [
+      31,
+      36,
+      36,
+      126
+    ],
+    [
+      31,
+      38,
+      38,
+      126
+    ],
+    [
+      31,
+      40,
+      40,
+      126
+    ],
+    [
+      31,
+      42,
+      42,
+      127
+    ],
+    [
+      31,
+      44,
+      44,
+      127
+    ],
+    [
+      31,
+      46,
+      46,
+      128
+    ]
+  ],
+  "selection_seconds": 0.38164433697238564,
+  "individual_bounds_seconds": 0.50481477600988,
+  "real_pole_omission_negative_control_panels": 2419,
+  "unresolved_set_index_sha256": "a03353c28171f9d260202b155f5d56a6b2960a5acce611639ed5edb8e328a90a",
+  "diagnosed_coefficients": 80,
+  "old_time_panels_per_coefficient": 164,
+  "coefficients_with_negative_real_release_pole": 40,
+  "fixed_rule_completed_coefficients": 80,
+  "fixed_rule_uncertified_coefficient_time_panels": 0,
+  "minimum_root_distance_over_old_panels_lower": "[2.186793661977212375337618931e-5 +/- 4.29e-33]",
+  "real_pole_closest_to_integration_start": "[-2.128832793111938413478272580e-5 +/- 8.36e-34]",
+  "longitudinal_root_distance_over_old_panels_lower": "[0.001110870120829667957596810439 +/- 4.97e-31]",
+  "controls": {
+    "real_release_root": "[-0.05000000000000000000000000000 +/- 1.43e-30]",
+    "closest_longitudinal_root_distance": "[0.0995037190209989135665273754 +/- 3.08e-29]",
+    "both_cases_verified": true
+  },
+  "coefficient_records": [
+    {
+      "original_row": 7840,
+      "original_column": 8096,
+      "real_release_pole": "[-0.0004452116968729435422639871 +/- 6.01e-29]",
+      "min_old_panel_root_distance_lower": "[0.0004425708208165565488059367580 +/- 3.61e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0004425708208165565488059367580 +/- 3.61e-32]",
+        "[0.001660050500782891221532500055 +/- 3.53e-31]",
+        "[0.001554566067050774323510653699 +/- 7.42e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335427643814507239186451056e-38 +/- 3.66e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335427643814507239186451056e-38 +/- 3.66e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335427643814507239186451056e-38 +/- 3.66e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335427643814507239186451056e-38 +/- 3.66e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7840,
+      "original_column": 8097,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001554566067050774323510653699 +/- 7.42e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001554566067050774323510653751 +/- 4.29e-31]",
+        "[0.001554566067050774323510653699 +/- 7.42e-32]",
+        "[0.004592709305299324016041992373 +/- 2.11e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336532749435873270807166426e-38 +/- 4.18e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336532749435873270807166426e-38 +/- 4.18e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336532749435873270807166426e-38 +/- 4.18e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336532749435873270807166426e-38 +/- 4.18e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7841,
+      "original_column": 8096,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001660035943479773205857874130 +/- 6.30e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001660035943479773205857874234 +/- 1.31e-31]",
+        "[0.004709308048383815822742229187 +/- 3.30e-31]",
+        "[0.001660035943479773205857874130 +/- 6.30e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.334274856092445662139247041e-38 +/- 3.47e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334274856092445662139247041e-38 +/- 3.47e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334274856092445662139247041e-38 +/- 3.47e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334274856092445662139247041e-38 +/- 3.47e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7841,
+      "original_column": 8097,
+      "real_release_pole": "[-0.000454465478832076986864330 +/- 4.01e-28]",
+      "min_old_panel_root_distance_lower": "[0.0004517543031276481726823307594 +/- 3.28e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0004517543031276481726823307594 +/- 3.28e-32]",
+        "[0.001660035943479773205857874130 +/- 6.30e-32]",
+        "[0.001552554319149805090502686193 +/- 4.35e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335398440377202922344106043e-38 +/- 3.89e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335398440377202922344106043e-38 +/- 3.89e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335398440377202922344106043e-38 +/- 3.89e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335398440377202922344106043e-38 +/- 3.89e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7842,
+      "original_column": 8098,
+      "real_release_pole": "[-0.0004636858075915548100871745 +/- 8.27e-29]",
+      "min_old_panel_root_distance_lower": "[0.0004609045863782212381390748686 +/- 1.12e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0004609045863782212381390748686 +/- 1.12e-32]",
+        "[0.001656496031372311407210557998 +/- 1.31e-31]",
+        "[0.001547058557523123231907294394 +/- 1.93e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335367342590110297169665570e-38 +/- 3.46e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335367342590110297169665570e-38 +/- 3.46e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335367342590110297169665570e-38 +/- 3.46e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335367342590110297169665570e-38 +/- 3.46e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 7842,
+      "original_column": 8099,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001547058557523123231907294394 +/- 1.93e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001547058557523123231907294434 +/- 2.41e-31]",
+        "[0.001547058557523123231907294394 +/- 1.93e-31]",
+        "[0.004544783790955739143952710645 +/- 3.40e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336457851028495428480992100e-38 +/- 4.26e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336457851028495428480992100e-38 +/- 4.26e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336457851028495428480992100e-38 +/- 4.26e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336457851028495428480992100e-38 +/- 4.26e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 7843,
+      "original_column": 8098,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001649458388301237689431363388 +/- 1.88e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001649458388301237689431363501 +/- 4.63e-31]",
+        "[0.004672667014181560431785704874 +/- 1.15e-32]",
+        "[0.001649458388301237689431363388 +/- 1.88e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.334225791782379211909242643e-38 +/- 4.38e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334225791782379211909242643e-38 +/- 4.38e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334225791782379211909242643e-38 +/- 4.38e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334225791782379211909242643e-38 +/- 4.38e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7843,
+      "original_column": 8099,
+      "real_release_pole": "[-0.0004728504705717900128487252 +/- 9.17e-29]",
+      "min_old_panel_root_distance_lower": "[0.0004699996267344549596281299783 +/- 3.07e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0004699996267344549596281299783 +/- 3.07e-32]",
+        "[0.001649458388301237689431363388 +/- 1.88e-31]",
+        "[0.001538115766694285938163427960 +/- 1.56e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335334425276353525944359508e-38 +/- 2.48e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335334425276353525944359508e-38 +/- 2.48e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335334425276353525944359508e-38 +/- 2.48e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335334425276353525944359508e-38 +/- 2.48e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7844,
+      "original_column": 8100,
+      "real_release_pole": "[-0.0004819373892969335379489905 +/- 9.21e-29]",
+      "min_old_panel_root_distance_lower": "[0.0004790175134474997211493132026 +/- 1.76e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0004790175134474997211493132026 +/- 1.76e-32]",
+        "[0.001638961471368293025382034115 +/- 1.17e-31]",
+        "[0.001525774413248740883214437116 +/- 1.73e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335299767565066308402264970e-38 +/- 4.37e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335299767565066308402264970e-38 +/- 4.37e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335299767565066308402264970e-38 +/- 4.37e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335299767565066308402264970e-38 +/- 4.37e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 7844,
+      "original_column": 8101,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001525774413248740883214437116 +/- 1.73e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001525774413248740883214437167 +/- 3.01e-31]",
+        "[0.001525774413248740883214437116 +/- 1.73e-31]",
+        "[0.004453089931300810336408878070 +/- 1.11e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336365257955377396110759449e-38 +/- 3.67e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336365257955377396110759449e-38 +/- 3.67e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336365257955377396110759449e-38 +/- 3.67e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336365257955377396110759449e-38 +/- 3.67e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7845,
+      "original_column": 8100,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001625054779425965249446696861 +/- 4.01e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001625054779425965249446696976 +/- 1.04e-31]",
+        "[0.004592096345663686570416143494 +/- 2.45e-31]",
+        "[0.001625054779425965249446696861 +/- 4.01e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.334180531484949729432194897e-38 +/- 4.33e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334180531484949729432194897e-38 +/- 4.33e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334180531484949729432194897e-38 +/- 4.33e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334180531484949729432194897e-38 +/- 4.33e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7845,
+      "original_column": 8101,
+      "real_release_pole": "[-0.0004909246725838564365378584 +/- 8.72e-29]",
+      "min_old_panel_root_distance_lower": "[0.0004879365216383902099124733158 +/- 4.87e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0004879365216383902099124733158 +/- 4.87e-32]",
+        "[0.001625054779425965249446696861 +/- 4.01e-31]",
+        "[0.001510094767591993267845202970 +/- 7.84e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335263452702427557755810162e-38 +/- 3.78e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335263452702427557755810162e-38 +/- 3.78e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335263452702427557755810162e-38 +/- 3.78e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335263452702427557755810162e-38 +/- 3.78e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7846,
+      "original_column": 8102,
+      "real_release_pole": "[-0.0004997906692799274669353803 +/- 6.19e-29]",
+      "min_old_panel_root_distance_lower": "[0.0004967351646351817184341521291 +/- 4.62e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0004967351646351817184341521291 +/- 4.62e-32]",
+        "[0.001607799100180968254028381024 +/- 2.56e-31]",
+        "[0.001491149294883530519799710388 +/- 4.68e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 60,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335225567853508036777657723e-38 +/- 2.04e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335225567853508036777657723e-38 +/- 2.04e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335225567853508036777657723e-38 +/- 2.04e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335225567853508036777657723e-38 +/- 2.04e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 7846,
+      "original_column": 8103,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001491149294883530519799710388 +/- 4.68e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001491149294883530519799710423 +/- 2.78e-31]",
+        "[0.001491149294883530519799710388 +/- 4.68e-31]",
+        "[0.004318510456276209557793988988 +/- 1.30e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336255851178284501468289240e-38 +/- 2.16e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336255851178284501468289240e-38 +/- 2.16e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336255851178284501468289240e-38 +/- 2.16e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336255851178284501468289240e-38 +/- 2.16e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7847,
+      "original_column": 8102,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001587266808163694409520336023 +/- 3.98e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001587266808163694409520336123 +/- 5.92e-32]",
+        "[0.004468451346653034928054295058 +/- 3.06e-31]",
+        "[0.001587266808163694409520336023 +/- 3.98e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.334139497879994500380576610e-38 +/- 3.25e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334139497879994500380576610e-38 +/- 3.25e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334139497879994500380576610e-38 +/- 3.25e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.334139497879994500380576610e-38 +/- 3.25e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7847,
+      "original_column": 8103,
+      "real_release_pole": "[-0.0005085140204225362002869461 +/- 5.39e-29]",
+      "min_old_panel_root_distance_lower": "[0.0005053922457362248695252577258 +/- 8.82e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0005053922457362248695252577258 +/- 8.82e-33]",
+        "[0.001587266808163694409520336023 +/- 3.98e-31]",
+        "[0.001469023135055844911971254815 +/- 2.97e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 60,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335186203895381997681700694e-38 +/- 1.93e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335186203895381997681700694e-38 +/- 1.93e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335186203895381997681700694e-38 +/- 1.93e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335186203895381997681700694e-38 +/- 1.93e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7968,
+      "original_column": 8096,
+      "real_release_pole": "[-0.0001488132772824751985181538 +/- 4.79e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001484240973076882349578319896 +/- 9.93e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001484240973076882349578319896 +/- 9.93e-33]",
+        "[0.001570532100983513366699144747 +/- 1.01e-31]",
+        "[0.001533364849451867515342342625 +/- 8.61e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336299313388047005684321475e-38 +/- 1.53e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336299313388047005684321475e-38 +/- 1.53e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336299313388047005684321475e-38 +/- 1.53e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336299313388047005684321475e-38 +/- 1.53e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7968,
+      "original_column": 8097,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001533364849451867515342342625 +/- 8.61e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001533364849451867515342342625 +/- 8.61e-32]",
+        "[0.001533364849451867515342342625 +/- 8.61e-32]",
+        "[0.004592713134711725484661560270 +/- 1.99e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337405108299281081378381046e-38 +/- 1.22e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337405108299281081378381046e-38 +/- 1.22e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337405108299281081378381046e-38 +/- 1.22e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337405108299281081378381046e-38 +/- 1.22e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7969,
+      "original_column": 8096,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001567499030510106859060443771 +/- 1.50e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001567499030510106859060443828 +/- 4.90e-31]",
+        "[0.004652833588630907140966530668 +/- 4.01e-31]",
+        "[0.001567499030510106859060443771 +/- 1.50e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335163910613426190964764234e-38 +/- 3.77e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335163910613426190964764234e-38 +/- 3.77e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335163910613426190964764234e-38 +/- 3.77e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335163910613426190964764234e-38 +/- 3.77e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7969,
+      "original_column": 8097,
+      "real_release_pole": "[-0.0001519063802495993766900506 +/- 8.50e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001514937024172979160733902951 +/- 2.96e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001514937024172979160733902951 +/- 2.96e-32]",
+        "[0.001567499030510106859060443771 +/- 1.50e-31]",
+        "[0.001529671193721440737368684105 +/- 8.14e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336288215444278950749177800e-38 +/- 3.36e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336288215444278950749177800e-38 +/- 3.36e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336288215444278950749177800e-38 +/- 3.36e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336288215444278950749177800e-38 +/- 3.36e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7970,
+      "original_column": 8098,
+      "real_release_pole": "[-0.0001549883013894910176376842 +/- 6.40e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001545522106464052058978159428 +/- 3.84e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001545522106464052058978159428 +/- 3.84e-32]",
+        "[0.001560775661949947802733586309 +/- 8.93e-32]",
+        "[0.001522292319868994612409177471 +/- 7.48e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336275156503914359423004874e-38 +/- 3.88e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336275156503914359423004874e-38 +/- 3.88e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336275156503914359423004874e-38 +/- 3.88e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336275156503914359423004874e-38 +/- 3.88e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7970,
+      "original_column": 8099,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001522292319868994612409177471 +/- 7.48e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001522293309010328358670550763 +/- 1.13e-31]",
+        "[0.001522292319868994612409177471 +/- 7.48e-32]",
+        "[0.004544794039980650973360616151 +/- 3.81e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337366374581691647768361854e-38 +/- 4.19e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337366374581691647768361854e-38 +/- 4.19e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337366374581691647768361854e-38 +/- 4.19e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337366374581691647768361854e-38 +/- 4.19e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 7971,
+      "original_column": 8098,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001550380803768071633467364851 +/- 3.94e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001550380803768071633467364904 +/- 4.42e-31]",
+        "[0.004612932989605909004270444082 +/- 2.30e-31]",
+        "[0.001550380803768071633467364851 +/- 3.94e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335150793462862839287762423e-38 +/- 2.26e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335150793462862839287762423e-38 +/- 2.26e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335150793462862839287762423e-38 +/- 2.26e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335150793462862839287762423e-38 +/- 2.26e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7971,
+      "original_column": 8099,
+      "real_release_pole": "[-0.0001580516160841797123564070 +/- 6.42e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001575922537807925037114879167 +/- 1.91e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001575922537807925037114879167 +/- 1.91e-32]",
+        "[0.001550380803768071633467364851 +/- 3.94e-31]",
+        "[0.001511245806263413835357924826 +/- 4.69e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336260167898686292536221292e-38 +/- 4.31e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336260167898686292536221292e-38 +/- 4.31e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336260167898686292536221292e-38 +/- 4.31e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336260167898686292536221292e-38 +/- 4.31e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7972,
+      "original_column": 8100,
+      "real_release_pole": "[-0.0001610889445402512778591317 +/- 8.00e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001606065080902727405355675595 +/- 9.83e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001606065080902727405355675595 +/- 9.83e-33]",
+        "[0.001536342472609936256059665980 +/- 2.79e-31]",
+        "[0.001496558274275600139141413812 +/- 4.77e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336243285535891780206980172e-38 +/- 1.33e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336243285535891780206980172e-38 +/- 1.33e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336243285535891780206980172e-38 +/- 1.33e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336243285535891780206980172e-38 +/- 1.33e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7972,
+      "original_column": 8101,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001496558274275600139141413812 +/- 4.77e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001496558460086715641263682739 +/- 6.53e-32]",
+        "[0.001496558274275600139141413812 +/- 4.77e-31]",
+        "[0.004453089228164927525819523747 +/- 1.82e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337309497897141050657003544e-38 +/- 4.85e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337309497897141050657003544e-38 +/- 4.85e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337309497897141050657003544e-38 +/- 4.85e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337309497897141050657003544e-38 +/- 4.85e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7973,
+      "original_column": 8100,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001518697880446263890321044585 +/- 2.82e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001518697880446263890321044651 +/- 2.26e-31]",
+        "[0.004528845601376473332505296048 +/- 4.33e-31]",
+        "[0.001518697880446263890321044585 +/- 2.82e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335140875912500273236520142e-38 +/- 1.96e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335140875912500273236520142e-38 +/- 1.96e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335140875912500273236520142e-38 +/- 1.96e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335140875912500273236520142e-38 +/- 1.96e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7973,
+      "original_column": 8101,
+      "real_release_pole": "[-0.0001640929695674164855038502 +/- 6.22e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001635877119721968827831386037 +/- 1.17e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001635877119721968827831386037 +/- 1.17e-32]",
+        "[0.001518697880446263890321044585 +/- 2.82e-31]",
+        "[0.001478265766616800795083170927 +/- 1.48e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336224549813834991035924270e-38 +/- 3.56e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336224549813834991035924270e-38 +/- 3.56e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336224549813834991035924270e-38 +/- 3.56e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336224549813834991035924270e-38 +/- 3.56e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 7974,
+      "original_column": 8102,
+      "real_release_pole": "[-0.0001670564542062633779200052 +/- 5.70e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001665286834452907550534519974 +/- 3.68e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001665286834452907550534519974 +/- 3.68e-32]",
+        "[0.001497493412847944979348529703 +/- 3.48e-31]",
+        "[0.001456411790432134742466268486 +/- 3.16e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336204005527137574893644462e-38 +/- 4.88e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336204005527137574893644462e-38 +/- 4.88e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336204005527137574893644462e-38 +/- 4.88e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336204005527137574893644462e-38 +/- 4.88e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 7974,
+      "original_column": 8103,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001456411790432134742466268486 +/- 3.16e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001456411790432134742466268486 +/- 2.66e-31]",
+        "[0.001456411790432134742466268486 +/- 3.16e-31]",
+        "[0.004318520596210675090388978046 +/- 4.57e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337235014251067251154464797e-38 +/- 3.32e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337235014251067251154464797e-38 +/- 3.32e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337235014251067251154464797e-38 +/- 3.32e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337235014251067251154464797e-38 +/- 3.32e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7975,
+      "original_column": 8102,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001472784601808721685427191469 +/- 1.44e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001472784601808721685427191541 +/- 2.68e-31]",
+        "[0.004401390556374339497360611662 +/- 3.62e-31]",
+        "[0.001472784601808721685427191469 +/- 1.44e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335134240852887544141222786e-38 +/- 4.33e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335134240852887544141222786e-38 +/- 4.33e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335134240852887544141222786e-38 +/- 4.33e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335134240852887544141222786e-38 +/- 4.33e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7975,
+      "original_column": 8103,
+      "real_release_pole": "[-0.0001699722591627263751934909 +/- 5.54e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001694223374516769968840288969 +/- 3.22e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001694223374516769968840288969 +/- 3.22e-32]",
+        "[0.001472784601808721685427191469 +/- 1.44e-31]",
+        "[0.001431049382858677658190117620 +/- 1.77e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336181701762118798019009441e-38 +/- 1.25e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336181701762118798019009441e-38 +/- 1.25e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336181701762118798019009441e-38 +/- 1.25e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336181701762118798019009441e-38 +/- 1.25e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7976,
+      "original_column": 8104,
+      "real_release_pole": "[-0.0001728333600072710071543461 +/- 6.36e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001722617029254000670886680708 +/- 3.57e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001722617029254000670886680708 +/- 3.57e-32]",
+        "[0.001444636097677985512769001230 +/- 1.08e-31]",
+        "[0.001402239431578975772333043577 +/- 6.46e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336157691782465639071835924e-38 +/- 2.52e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336157691782465639071835924e-38 +/- 2.52e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336157691782465639071835924e-38 +/- 2.52e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336157691782465639071835924e-38 +/- 2.52e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7976,
+      "original_column": 8105,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001402239431578975772333043577 +/- 6.46e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001402239431578975772333043577 +/- 8.93e-32]",
+        "[0.001402239431578975772333043577 +/- 6.46e-32]",
+        "[0.004142357016780233401507687815 +/- 3.14e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337143623756970468752449373e-38 +/- 3.85e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337143623756970468752449373e-38 +/- 3.85e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337143623756970468752449373e-38 +/- 3.85e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337143623756970468752449373e-38 +/- 3.85e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7977,
+      "original_column": 8104,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001413121646318137334617284333 +/- 2.17e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001413121646318137334617284406 +/- 2.11e-31]",
+        "[0.004231807616456380489774916640 +/- 4.61e-31]",
+        "[0.001413121646318137334617284333 +/- 2.17e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335130933830400190705806387e-38 +/- 3.36e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335130933830400190705806387e-38 +/- 3.36e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335130933830400190705806387e-38 +/- 3.36e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335130933830400190705806387e-38 +/- 3.36e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7977,
+      "original_column": 8105,
+      "real_release_pole": "[-0.0001756328640973599292763963 +/- 6.42e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001750399395863347239196873133 +/- 1.38e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001750399395863347239196873133 +/- 1.38e-32]",
+        "[0.001413121646318137334617284333 +/- 2.17e-31]",
+        "[0.001370066938244003955476684287 +/- 3.31e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 60,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336132032905430344306505547e-38 +/- 3.85e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336132032905430344306505547e-38 +/- 3.85e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336132032905430344306505547e-38 +/- 3.85e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336132032905430344306505547e-38 +/- 3.85e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7978,
+      "original_column": 8106,
+      "real_release_pole": "[-0.000178364027182432519323581 +/- 9.60e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001777503544190199845530346308 +/- 4.86e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001777503544190199845530346308 +/- 4.86e-32]",
+        "[0.001378324079742827329869288762 +/- 1.47e-31]",
+        "[0.001334632688273741159410883719 +/- 1.21e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 60,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336104786368810065894641880e-38 +/- 7.49e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336104786368810065894641880e-38 +/- 7.49e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336104786368810065894641880e-38 +/- 7.49e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336104786368810065894641880e-38 +/- 7.49e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 7978,
+      "original_column": 8107,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001334632688273741159410883719 +/- 1.21e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001334632688273741159410883721 +/- 4.69e-31]",
+        "[0.001334632688273741159410883719 +/- 1.21e-31]",
+        "[0.003926284139656254479772486257 +/- 4.86e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337036184560825033571200222e-38 +/- 1.87e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337036184560825033571200222e-38 +/- 1.87e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337036184560825033571200222e-38 +/- 1.87e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337036184560825033571200222e-38 +/- 1.87e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7979,
+      "original_column": 8106,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001340335331497804125969628735 +/- 2.92e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001340335331497804125969628791 +/- 4.83e-31]",
+        "[0.004021746479006247362599199360 +/- 2.93e-31]",
+        "[0.001340335331497804125969628735 +/- 2.92e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335130963310409165510884620e-38 +/- 1.13e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335130963310409165510884620e-38 +/- 1.13e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335130963310409165510884620e-38 +/- 1.13e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335130963310409165510884620e-38 +/- 1.13e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7979,
+      "original_column": 8107,
+      "real_release_pole": "[-0.0001810202696513952044702060 +/- 8.69e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001803864177967196095124846266 +/- 4.33e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001803864177967196095124846266 +/- 4.33e-32]",
+        "[0.001340335331497804125969628735 +/- 2.92e-31]",
+        "[0.001296031111098688313597272618 +/- 3.48e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 60,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336076017188980143239839390e-38 +/- 1.11e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336076017188980143239839390e-38 +/- 1.11e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336076017188980143239839390e-38 +/- 1.11e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336076017188980143239839390e-38 +/- 1.11e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7980,
+      "original_column": 8108,
+      "real_release_pole": "[-0.0001835951923834808915850119 +/- 8.74e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001829417792118648380250438217 +/- 2.86e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001829417792118648380250438217 +/- 2.86e-32]",
+        "[0.001299256492333120761351186206 +/- 1.09e-31]",
+        "[0.001254365973765268841258299229 +/- 4.19e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 59,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336045794010269342823283544e-38 +/- 1.19e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336045794010269342823283544e-38 +/- 1.19e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336045794010269342823283544e-38 +/- 1.19e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336045794010269342823283544e-38 +/- 1.19e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 7980,
+      "original_column": 8109,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001254365973765268841258299229 +/- 4.19e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001254365973765268841258299235 +/- 3.39e-32]",
+        "[0.001254365973765268841258299229 +/- 4.19e-31]",
+        "[0.003672415558000801730253692976 +/- 1.67e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336913705428459882927413540e-38 +/- 6.91e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336913705428459882927413540e-38 +/- 6.91e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336913705428459882927413540e-38 +/- 6.91e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336913705428459882927413540e-38 +/- 6.91e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 7981,
+      "original_column": 8108,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001255197927933362510163445358 +/- 1.69e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001255197927933362510163445403 +/- 4.75e-31]",
+        "[0.003773252905629323417162708171 +/- 4.82e-31]",
+        "[0.001255197927933362510163445358 +/- 1.69e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335134301489930021354230275e-38 +/- 3.55e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335134301489930021354230275e-38 +/- 3.55e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335134301489930021354230275e-38 +/- 3.55e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335134301489930021354230275e-38 +/- 3.55e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7981,
+      "original_column": 8109,
+      "real_release_pole": "[-0.0001860825921642913919401941 +/- 9.11e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001854102825749833599340380491 +/- 1.53e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001854102825749833599340380491 +/- 1.53e-32]",
+        "[0.001255197927933362510163445358 +/- 1.69e-31]",
+        "[0.001209750567021751985014871790 +/- 1.51e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 59,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336014188945981953424460194e-38 +/- 4.17e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336014188945981953424460194e-38 +/- 4.17e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336014188945981953424460194e-38 +/- 4.17e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336014188945981953424460194e-38 +/- 4.17e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7982,
+      "original_column": 8110,
+      "real_release_pole": "[-0.0001884764766298842438584071 +/- 7.62e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001877859810452580642486295985 +/- 2.28e-34]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001877859810452580642486295985 +/- 2.28e-34]",
+        "[0.001208279489648057568345003980 +/- 4.76e-31]",
+        "[0.001162308012928653451004893205 +/- 3.86e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 59,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335981277411388041549984534e-38 +/- 3.35e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335981277411388041549984534e-38 +/- 3.35e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335981277411388041549984534e-38 +/- 3.35e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335981277411388041549984534e-38 +/- 3.35e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7982,
+      "original_column": 8111,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001162308012928653451004893205 +/- 3.86e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001162308012928653451004893212 +/- 3.11e-31]",
+        "[0.001162308012928653451004893205 +/- 3.86e-31]",
+        "[0.003383166376900516138200117266 +/- 4.11e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336777337034001970911594466e-38 +/- 2.23e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336777337034001970911594466e-38 +/- 2.23e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336777337034001970911594466e-38 +/- 2.23e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336777337034001970911594466e-38 +/- 2.23e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7983,
+      "original_column": 8110,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001158630862952397727958988634 +/- 1.04e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001158630862952397727958988681 +/- 2.29e-31]",
+        "[0.003488752411608381170554543999 +/- 4.37e-31]",
+        "[0.001158630862952397727958988634 +/- 1.04e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335140885617950527435780712e-38 +/- 2.15e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335140885617950527435780712e-38 +/- 2.15e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335140885617950527435780712e-38 +/- 2.15e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335140885617950527435780712e-38 +/- 2.15e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 7983,
+      "original_column": 8111,
+      "real_release_pole": "[-0.0001907710787029023191945858 +/- 6.71e-29]",
+      "min_old_panel_root_distance_lower": "[0.0001900631513569874493009808112 +/- 8.16e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.0001900631513569874493009808112 +/- 8.16e-33]",
+        "[0.001158630862952397727958988634 +/- 1.04e-31]",
+        "[0.001112171752154853652662249121 +/- 1.89e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 58,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335947137949019402601171643e-38 +/- 4.68e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335947137949019402601171643e-38 +/- 4.68e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335947137949019402601171643e-38 +/- 4.68e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335947137949019402601171643e-38 +/- 4.68e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8096,
+      "original_column": 8096,
+      "real_release_pole": "[-2.12883279311193841347828e-5 +/- 7.42e-29]",
+      "min_old_panel_root_distance_lower": "[2.186793661977212375337618931e-5 +/- 3.52e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.186793661977212375337618931e-5 +/- 3.52e-33]",
+        "[0.001547968189255772841564511366 +/- 3.26e-31]",
+        "[0.001533365274382983895211656139 +/- 3.81e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 62,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336674515585847826555964785e-38 +/- 2.82e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336674515585847826555964785e-38 +/- 2.82e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336674515585847826555964785e-38 +/- 2.82e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336674515585847826555964785e-38 +/- 2.82e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8096,
+      "original_column": 8097,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001533365274382983895211656139 +/- 3.81e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001533366218275343532986064952 +/- 4.66e-31]",
+        "[0.001533365274382983895211656139 +/- 3.81e-31]",
+        "[0.004592715592618845856078228226 +/- 4.18e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337780607252554096256723446e-38 +/- 5.00e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337780607252554096256723446e-38 +/- 5.00e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337780607252554096256723446e-38 +/- 5.00e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337780607252554096256723446e-38 +/- 5.00e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8097,
+      "original_column": 8096,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001544306986518941632672328505 +/- 4.41e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001544306986518941632672328531 +/- 1.13e-31]",
+        "[0.004634405046234102013882929749 +/- 1.62e-31]",
+        "[0.001544306986518941632672328505 +/- 4.41e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335546599496848475316050962e-38 +/- 1.47e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335546599496848475316050962e-38 +/- 1.47e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335546599496848475316050962e-38 +/- 1.47e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335546599496848475316050962e-38 +/- 1.47e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8097,
+      "original_column": 8097,
+      "real_release_pole": "[-2.17308085450223229504576e-5 +/- 7.12e-29]",
+      "min_old_panel_root_distance_lower": "[2.230705577221421588868528766e-5 +/- 2.64e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.230705577221421588868528766e-5 +/- 2.64e-33]",
+        "[0.001544306986518941632672328505 +/- 4.41e-31]",
+        "[0.001529671048123417853822285407 +/- 4.62e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 62,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336671214545340077443269395e-38 +/- 2.32e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336671214545340077443269395e-38 +/- 2.32e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336671214545340077443269395e-38 +/- 2.32e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336671214545340077443269395e-38 +/- 2.32e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8098,
+      "original_column": 8098,
+      "real_release_pole": "[-2.21716895543110610794215e-5 +/- 7.25e-29]",
+      "min_old_panel_root_distance_lower": "[2.274458747200785290916765734e-5 +/- 2.70e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.274458747200785290916765734e-5 +/- 2.70e-33]",
+        "[0.001536932805472963220456530196 +/- 1.75e-32]",
+        "[0.001522291702959106338742502552 +/- 2.34e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 62,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336665923951920912308445524e-38 +/- 4.40e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336665923951920912308445524e-38 +/- 4.40e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336665923951920912308445524e-38 +/- 4.40e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336665923951920912308445524e-38 +/- 4.40e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8098,
+      "original_column": 8099,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001522291702959106338742502552 +/- 2.34e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001522291702959106338742502552 +/- 2.09e-31]",
+        "[0.001522291702959106338742502552 +/- 2.34e-31]",
+        "[0.004544786390927539372774213342 +/- 3.67e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337757447554364276488910067e-38 +/- 3.34e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337757447554364276488910067e-38 +/- 3.34e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337757447554364276488910067e-38 +/- 3.34e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337757447554364276488910067e-38 +/- 3.34e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8099,
+      "original_column": 8098,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001525863469333130086315545646 +/- 4.44e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001525863469333130086315545676 +/- 4.92e-31]",
+        "[0.004593635579787680266198461401 +/- 3.54e-31]",
+        "[0.001525863469333130086315545646 +/- 4.44e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335548962962773756153733423e-38 +/- 3.83e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335548962962773756153733423e-38 +/- 3.83e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335548962962773756153733423e-38 +/- 3.83e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335548962962773756153733423e-38 +/- 3.83e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8099,
+      "original_column": 8099,
+      "real_release_pole": "[-2.26099088380176063572694e-5 +/- 5.55e-29]",
+      "min_old_panel_root_distance_lower": "[2.317947766696498121287134587e-5 +/- 2.27e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.317947766696498121287134587e-5 +/- 2.27e-33]",
+        "[0.001525863469333130086315545646 +/- 4.44e-31]",
+        "[0.001511246553068547082346091302 +/- 1.84e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336658656405864839295415445e-38 +/- 1.65e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336658656405864839295415445e-38 +/- 1.65e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336658656405864839295415445e-38 +/- 1.65e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336658656405864839295415445e-38 +/- 1.65e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8100,
+      "original_column": 8100,
+      "real_release_pole": "[-2.30444106875040337481946e-5 +/- 7.49e-29]",
+      "min_old_panel_root_distance_lower": "[2.361067866851406684522051054e-5 +/- 1.45e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.361067866851406684522051054e-5 +/- 1.45e-33]",
+        "[0.001511125711626974931709668896 +/- 1.14e-31]",
+        "[0.001496561003648780848547153812 +/- 2.29e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336649429197731302494114587e-38 +/- 4.63e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336649429197731302494114587e-38 +/- 4.63e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336649429197731302494114587e-38 +/- 4.63e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336649429197731302494114587e-38 +/- 4.63e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8100,
+      "original_column": 8101,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001496561003648780848547153812 +/- 2.29e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001496564094404321825717995039 +/- 3.28e-31]",
+        "[0.001496561003648780848547153812 +/- 2.29e-31]",
+        "[0.004453091596559566672952265436 +/- 3.84e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337715952401124483297513750e-38 +/- 1.54e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337715952401124483297513750e-38 +/- 1.54e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337715952401124483297513750e-38 +/- 1.54e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337715952401124483297513750e-38 +/- 1.54e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8101,
+      "original_column": 8100,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001492755113082461877199564568 +/- 4.41e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001492755113082461877199564595 +/- 3.69e-31]",
+        "[0.004508654097913132738097193152 +/- 1.29e-31]",
+        "[0.001492755113082461877199564568 +/- 4.41e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335554266296150307715036013e-38 +/- 1.55e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335554266296150307715036013e-38 +/- 1.55e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335554266296150307715036013e-38 +/- 1.55e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335554266296150307715036013e-38 +/- 1.55e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 8101,
+      "original_column": 8101,
+      "real_release_pole": "[-2.34741483497570632620031e-5 +/- 6.88e-29]",
+      "min_old_panel_root_distance_lower": "[2.403715167567363100506497804e-5 +/- 1.47e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.403715167567363100506497804e-5 +/- 1.47e-33]",
+        "[0.001492755113082461877199564568 +/- 4.41e-32]",
+        "[0.001478267828815269351196004235 +/- 3.92e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336638264268808789544172654e-38 +/- 2.21e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336638264268808789544172654e-38 +/- 2.21e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336638264268808789544172654e-38 +/- 2.21e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336638264268808789544172654e-38 +/- 2.21e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8102,
+      "original_column": 8102,
+      "real_release_pole": "[-2.38980865491077536811377e-5 +/- 4.12e-29]",
+      "min_old_panel_root_distance_lower": "[2.445786927761480264691641216e-5 +/- 1.28e-34]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.445786927761480264691641216e-5 +/- 1.28e-34]",
+        "[0.001470796017525300064916001194 +/- 3.52e-31]",
+        "[0.001456413295218523132637284001 +/- 3.03e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336625188161032378248193800e-38 +/- 1.13e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336625188161032378248193800e-38 +/- 1.13e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336625188161032378248193800e-38 +/- 1.13e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336625188161032378248193800e-38 +/- 1.13e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8102,
+      "original_column": 8103,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001456413295218523132637284001 +/- 3.03e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001456428274387305498851933836 +/- 4.16e-31]",
+        "[0.001456413295218523132637284001 +/- 3.03e-31]",
+        "[0.004318533226290270100781336240 +/- 4.45e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337656509211316613500716396e-38 +/- 1.97e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337656509211316613500716396e-38 +/- 1.97e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337656509211316613500716396e-38 +/- 1.97e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337656509211316613500716396e-38 +/- 1.97e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8103,
+      "original_column": 8102,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001445301427072873173918104088 +/- 1.26e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001445301427072873173918104115 +/- 4.60e-31]",
+        "[0.004380279219648483951565086824 +/- 3.67e-31]",
+        "[0.001445301427072873173918104088 +/- 1.26e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335562446015967512437708534e-38 +/- 9.22e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335562446015967512437708534e-38 +/- 9.22e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335562446015967512437708534e-38 +/- 9.22e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335562446015967512437708534e-38 +/- 9.22e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 8103,
+      "original_column": 8103,
+      "real_release_pole": "[-2.43152039813012684789658e-5 +/- 8.98e-29]",
+      "min_old_panel_root_distance_lower": "[2.487181792878399579156145173e-5 +/- 2.04e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.487181792878399579156145173e-5 +/- 2.04e-33]",
+        "[0.001445301427072873173918104088 +/- 1.26e-31]",
+        "[0.001431050061929112223750148151 +/- 1.29e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336610231956468560215093256e-38 +/- 4.94e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336610231956468560215093256e-38 +/- 4.94e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336610231956468560215093256e-38 +/- 4.94e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336610231956468560215093256e-38 +/- 4.94e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 8104,
+      "original_column": 8104,
+      "real_release_pole": "[-2.47244957739082814085227e-5 +/- 5.66e-29]",
+      "min_old_panel_root_distance_lower": "[2.527800039062292422026853626e-5 +/- 4.35e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.527800039062292422026853626e-5 +/- 4.35e-33]",
+        "[0.001416332876991718366210718931 +/- 2.22e-31]",
+        "[0.001402239538924185895791214438 +/- 1.49e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336593431206480033012161312e-38 +/- 4.61e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336593431206480033012161312e-38 +/- 4.61e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336593431206480033012161312e-38 +/- 4.61e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336593431206480033012161312e-38 +/- 4.61e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8104,
+      "original_column": 8105,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001402239538924185895791214438 +/- 1.49e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001402239538924185895791214438 +/- 7.47e-32]",
+        "[0.001402239538924185895791214438 +/- 1.49e-31]",
+        "[0.004142349380968981519468236607 +/- 1.87e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337579672843321161602858218e-38 +/- 3.94e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337579672843321161602858218e-38 +/- 3.94e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337579672843321161602858218e-38 +/- 3.94e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337579672843321161602858218e-38 +/- 3.94e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8105,
+      "original_column": 8104,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001383960290675498353184713865 +/- 7.52e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001383960290675498353184713908 +/- 1.05e-31]",
+        "[0.004209747531136087045281224104 +/- 4.24e-31]",
+        "[0.001383960290675498353184713865 +/- 7.52e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335573405188062118997385622e-38 +/- 4.65e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335573405188062118997385622e-38 +/- 4.65e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335573405188062118997385622e-38 +/- 4.65e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335573405188062118997385622e-38 +/- 4.65e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8105,
+      "original_column": 8105,
+      "real_release_pole": "[-2.51249759071506751790592e-5 +/- 7.94e-29]",
+      "min_old_panel_root_distance_lower": "[2.567543813400363616777575098e-5 +/- 4.97e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.567543813400363616777575098e-5 +/- 4.97e-33]",
+        "[0.001383960290675498353184713865 +/- 7.52e-32]",
+        "[0.001370053898261794452312248909 +/- 5.21e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 61,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336574825850702055005454693e-38 +/- 1.16e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336574825850702055005454693e-38 +/- 1.16e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336574825850702055005454693e-38 +/- 1.16e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336574825850702055005454693e-38 +/- 1.16e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8106,
+      "original_column": 8106,
+      "real_release_pole": "[-2.5515679589309552072996e-5 +/- 4.96e-28]",
+      "min_old_panel_root_distance_lower": "[2.606317369659089258702805252e-5 +/- 3.85e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.606317369659089258702805252e-5 +/- 3.85e-33]",
+        "[0.001348261815306115159187891775 +/- 3.36e-31]",
+        "[0.001334564209175775230606339556 +/- 3.50e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 60,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336554460125980921116868636e-38 +/- 4.89e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336554460125980921116868636e-38 +/- 4.89e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336554460125980921116868636e-38 +/- 4.89e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336554460125980921116868636e-38 +/- 4.89e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8106,
+      "original_column": 8107,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001334564209175775230606339556 +/- 3.50e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001334582322021911902934208436 +/- 2.05e-32]",
+        "[0.001334564209175775230606339556 +/- 3.50e-31]",
+        "[0.003926300193224652421927928145 +/- 4.53e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337486160934047239954707865e-38 +/- 7.50e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337486160934047239954707865e-38 +/- 7.50e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337486160934047239954707865e-38 +/- 7.50e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337486160934047239954707865e-38 +/- 7.50e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 8107,
+      "original_column": 8106,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001309323638889930068606291587 +/- 3.65e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001309323638889930068606291621 +/- 2.97e-31]",
+        "[0.003998701703955296780727852168 +/- 3.68e-31]",
+        "[0.001309323638889930068606291587 +/- 3.65e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335587015052683780513018311e-38 +/- 1.37e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335587015052683780513018311e-38 +/- 1.37e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335587015052683780513018311e-38 +/- 1.37e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335587015052683780513018311e-38 +/- 1.37e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8107,
+      "original_column": 8107,
+      "real_release_pole": "[-2.58956655809929905445352e-5 +/- 5.90e-29]",
+      "min_old_panel_root_distance_lower": "[2.644027298945279653586617657e-5 +/- 2.82e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.644027298945279653586617657e-5 +/- 2.82e-33]",
+        "[0.001309323638889930068606291587 +/- 3.65e-31]",
+        "[0.001295859415020815386898719576 +/- 3.69e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 60,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336532382465444151388810184e-38 +/- 1.91e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336532382465444151388810184e-38 +/- 1.91e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336532382465444151388810184e-38 +/- 1.91e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336532382465444151388810184e-38 +/- 1.91e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8108,
+      "original_column": 8108,
+      "real_release_pole": "[-2.62640184626641831924812e-5 +/- 6.45e-29]",
+      "min_old_panel_root_distance_lower": "[2.680582754736284664424487027e-5 +/- 4.78e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.680582754736284664424487027e-5 +/- 4.78e-33]",
+        "[0.001267239789526404492979048683 +/- 3.30e-31]",
+        "[0.001254035552421733752262852302 +/- 1.37e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 60,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336508645387891091406777155e-38 +/- 3.37e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336508645387891091406777155e-38 +/- 3.37e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336508645387891091406777155e-38 +/- 3.37e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336508645387891091406777155e-38 +/- 3.37e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8108,
+      "original_column": 8109,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001254035552421733752262852302 +/- 1.37e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001254038368187655879330647950 +/- 3.19e-31]",
+        "[0.001254035552421733752262852302 +/- 1.37e-31]",
+        "[0.003672407265712327618515967863 +/- 3.93e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337376847852549020699824098e-38 +/- 1.55e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337376847852549020699824098e-38 +/- 1.55e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337376847852549020699824098e-38 +/- 1.55e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337376847852549020699824098e-38 +/- 1.55e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 8109,
+      "original_column": 8108,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001222111917987705714565436331 +/- 9.67e-32]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001222111917987705714565436356 +/- 1.98e-32]",
+        "[0.003749174719697309431149217907 +/- 2.19e-31]",
+        "[0.001222111917987705714565436331 +/- 9.67e-32]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335603117152123943619897455e-38 +/- 4.17e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335603117152123943619897455e-38 +/- 4.17e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335603117152123943619897455e-38 +/- 4.17e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335603117152123943619897455e-38 +/- 4.17e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8109,
+      "original_column": 8109,
+      "real_release_pole": "[-2.66198508399672822108713e-5 +/- 9.24e-29]",
+      "min_old_panel_root_distance_lower": "[2.715895671737223991199703348e-5 +/- 1.30e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.715895671737223991199703348e-5 +/- 1.30e-33]",
+        "[0.001222111917987705714565436331 +/- 9.67e-32]",
+        "[0.001209187743597267306184717075 +/- 3.93e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 59,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336483305377711803294710446e-38 +/- 9.15e-67]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336483305377711803294710446e-38 +/- 9.15e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336483305377711803294710446e-38 +/- 9.15e-67]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336483305377711803294710446e-38 +/- 9.15e-67]"
+        }
+      ]
+    },
+    {
+      "original_row": 8110,
+      "original_column": 8110,
+      "real_release_pole": "[-2.69623054815381291920110e-5 +/- 6.79e-29]",
+      "min_old_panel_root_distance_lower": "[2.749880978037996146341045065e-5 +/- 3.28e-33]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.749880978037996146341045065e-5 +/- 3.28e-33]",
+        "[0.001174049064997264463200228570 +/- 1.63e-31]",
+        "[0.001161428174115141306837573339 +/- 3.29e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 59,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336456422755561371867915588e-38 +/- 2.05e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336456422755561371867915588e-38 +/- 2.05e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336456422755561371867915588e-38 +/- 2.05e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336456422755561371867915588e-38 +/- 2.05e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8110,
+      "original_column": 8111,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001161428174115141306837573339 +/- 3.29e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001161428174115141306837573339 +/- 4.77e-31]",
+        "[0.001161428174115141306837573339 +/- 3.29e-31]",
+        "[0.003383167128257108965848427696 +/- 3.64e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.337252757293080417137401075e-38 +/- 2.99e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337252757293080417137401075e-38 +/- 2.99e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337252757293080417137401075e-38 +/- 2.99e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.337252757293080417137401075e-38 +/- 2.99e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8111,
+      "original_column": 8110,
+      "real_release_pole": null,
+      "min_old_panel_root_distance_lower": "[0.001123167415046796434366652863 +/- 1.72e-31]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[0.001123167415046796434366652888 +/- 1.22e-31]",
+        "[0.003463570366229023451650277215 +/- 1.17e-31]",
+        "[0.001123167415046796434366652863 +/- 1.72e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 0,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.335621525904211151134083098e-38 +/- 2.19e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335621525904211151134083098e-38 +/- 2.19e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335621525904211151134083098e-38 +/- 2.19e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.335621525904211151134083098e-38 +/- 2.19e-66]"
+        }
+      ]
+    },
+    {
+      "original_row": 8111,
+      "original_column": 8111,
+      "real_release_pole": "[-2.72905573841496959837028e-5 +/- 8.78e-29]",
+      "min_old_panel_root_distance_lower": "[2.782456800058961308480576460e-5 +/- 5.98e-34]",
+      "release_and_two_longitudinal_minimum_root_lower": [
+        "[2.782456800058961308480576460e-5 +/- 5.98e-34]",
+        "[0.001123167415046796434366652863 +/- 1.72e-31]",
+        "[0.001110870120829667957596810439 +/- 4.48e-31]"
+      ],
+      "real_pole_would_be_missed_using_only_longitudinal_distances_panels": 58,
+      "old_panel_count": 164,
+      "certified_old_panel_count": 164,
+      "nearest_root_old_max_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+      "fixed_mathematical_Gauss48_remainder_upper": "[2.336428061540036050625519761e-38 +/- 4.93e-66]",
+      "refinements": [
+        {
+          "target_coefficient_remainder": "1e-8",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336428061540036050625519761e-38 +/- 4.93e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-10",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336428061540036050625519761e-38 +/- 4.93e-66]"
+        },
+        {
+          "target_coefficient_remainder": "1e-12",
+          "panels_after_refinement": 164,
+          "old_panels_split": 0,
+          "max_level": 0,
+          "whole_remainder_upper": "[2.336428061540036050625519761e-38 +/- 4.93e-66]"
+        }
+      ]
+    }
+  ],
+  "elapsed_seconds": 0.8869208950200118,
+  "diagnostic_work": [
+    {
+      "target": "1e-8",
+      "all_coefficients": 80,
+      "coefficient_panels_after": 13120,
+      "coefficients_requiring_subdivision": 0,
+      "original_coefficient_panels_split": 0,
+      "max_depth": 0,
+      "count_mathematical_nodes": 629760,
+      "added_nodes": 0,
+      "remainder_bound_max": "[2.337780607252554096256723447e-38 +/- 4.72e-66]"
+    },
+    {
+      "target": "1e-10",
+      "all_coefficients": 80,
+      "coefficient_panels_after": 13120,
+      "coefficients_requiring_subdivision": 0,
+      "original_coefficient_panels_split": 0,
+      "max_depth": 0,
+      "count_mathematical_nodes": 629760,
+      "added_nodes": 0,
+      "remainder_bound_max": "[2.337780607252554096256723447e-38 +/- 4.72e-66]"
+    },
+    {
+      "target": "1e-12",
+      "all_coefficients": 80,
+      "coefficient_panels_after": 13120,
+      "coefficients_requiring_subdivision": 0,
+      "original_coefficient_panels_split": 0,
+      "max_depth": 0,
+      "count_mathematical_nodes": 629760,
+      "added_nodes": 0,
+      "remainder_bound_max": "[2.337780607252554096256723447e-38 +/- 4.72e-66]"
+    }
+  ]
+}
