@@ -222,7 +222,7 @@ fixture::JsonToken placement_case() {
 } // namespace
 
 TEST_CASE("Case quadrature owns exact positive primary and independent flat-shell rules",
-          "[FD-10][N4-05][SI-D02][ST-08][verification][negative]") {
+          "[flat-rule][FD-10][N4-05][SI-D02][ST-08][verification][negative]") {
     auto input = case_with_rules();
     core::ResourcePlan memory{fixture::budget};
     const auto owning_plan =
@@ -279,7 +279,7 @@ TEST_CASE("Case quadrature owns exact positive primary and independent flat-shel
 }
 
 TEST_CASE("Actual static Case trial gives canonical gradient polynomials on every owned volume",
-          "[FD-10][ST-08][N4-06][verification][negative]") {
+          "[flat-gradient][FD-10][ST-08][N4-06][verification][negative]") {
     const auto input = placement_case();
     core::ResourcePlan memory{fixture::budget};
     const auto source = si(input, memory);
@@ -424,7 +424,7 @@ TEST_CASE("Actual static Case trial gives canonical gradient polynomials on ever
 }
 
 TEST_CASE("Flat Case caps the exact Newton line-search fractions",
-          "[FD-10][N4-05][R-05][negative]") {
+          "[flat-line-search][FD-10][N4-05][R-05][negative]") {
     // Physically derive Π(1+α) = ((1+α)²−1)²/8−α, rather than select a test step.
     auto input = case_with_rules();
     auto& policy = input.field("numerics").field("newton");
@@ -525,7 +525,7 @@ private:
 } // namespace
 
 TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse columns",
-          "[SH-D06][N4-05][R-05][negative]") {
+          "[flat-reduction][SH-D06][N4-05][R-05][negative]") {
     core::ResourcePlan memory{fixture::budget};
     const auto source = si(case_with_rules(), memory);
     auto work = limits();
@@ -645,7 +645,7 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
 }
 
 TEST_CASE("Flat Newton Case retains positive physical scales in original free chart order",
-          "[FD-10][N4-05][R-05][negative]") {
+          "[flat-newton-scales][FD-10][N4-05][R-05][negative]") {
     namespace ls = numerics::linear;
     using coupling::detail::prepare_case_pg_flat_newton_policy;
     auto input = placement_case();
@@ -805,7 +805,7 @@ TEST_CASE("Flat Newton Case retains positive physical scales in original free ch
 }
 
 TEST_CASE("Fixed Case reactions give world wrench on structure from original interval residual",
-          "[R-05][ST-08][FD-09][FD-10][verification][negative]") {
+          "[flat-reaction][R-05][ST-08][FD-09][FD-10][verification][negative]") {
     auto input = placement_case();
     input.field("units").set("length", fixture::string("mm"));
     auto& model = input.field("model");
@@ -1113,7 +1113,9 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
             "spatial":{"kind":"constant","value":[2,0,0]},
             "multiplier":{"kind":"constant","value":[1]}
         }])");
-    if (unloaded)
+    if (check == FlatCaseTrialCheck::ObservationOwners)
+        loads = fixture::json("[]");
+    else if (unloaded)
         loads.elements.front().field("spatial").set("value", fixture::json("[0,0,0]"));
     model.field("shells").elements.front().set("loads", std::move(loads));
     core::ResourcePlan memory{fixture::budget};
@@ -1772,7 +1774,7 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
 } // namespace
 
 TEST_CASE("Flat Case trial connects admissibility, dead load and original tangent work",
-          "[R-05][ST-08][N4-05][FD-10][negative]") {
+          "[flat-loaded-trial][R-05][ST-08][N4-05][FD-10][negative]") {
     verify_flat_case_trial(FlatCaseTrialCheck::Loaded);
 }
 
@@ -1787,7 +1789,7 @@ TEST_CASE("Independent flat Case results cannot authorize one another's observat
 }
 
 TEST_CASE("Typed flat Case observes exact physical world displacement in the accepted chart",
-          "[R-05][FD-09][ST-08][verification][negative]") {
+          "[flat-displacement][R-05][FD-09][ST-08][verification][negative]") {
     using coupling::detail::CasePgFlatDisplacement;
     auto input = placement_case();
     auto& observations = input.field("observations").elements;
@@ -1897,7 +1899,7 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
 }
 
 TEST_CASE("Flat Case convergence requires every physical bound and exact seed correction",
-          "[FD-09][FD-10][N4-05][R-05][negative]") {
+          "[flat-convergence][FD-09][FD-10][N4-05][R-05][negative]") {
     namespace c = coupling::detail;
     namespace ls = numerics::linear;
     auto input = case_with_rules();
