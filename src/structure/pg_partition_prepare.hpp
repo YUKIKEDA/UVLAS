@@ -13,8 +13,13 @@ inline PgIntegrationPartition partition_prepare(const PgPartitionRequest& reques
     auto lease = partition_take(workspace.acquire());
     const auto before = plan.allocated_bytes();
     auto budget = partition_budget(request, limits);
-    if (budget.report.owned_payload_bytes > plan.remaining_bytes())
-        partition_fail(core::FailureCode::ResourceExceeded);
+    const auto remaining = plan.remaining_bytes();
+    if (budget.report.owned_payload_bytes > remaining) {
+        core::FailureDetails details;
+        details.resources = core::ResourceUsage{core::ResourceKind::Bytes,
+                                                budget.report.owned_payload_bytes, remaining};
+        throw PartitionAbort{{core::FailureCode::ResourceExceeded, partition_operation, details}};
+    }
     auto storage = partition_allocate<PgPartitionData>(plan, 1);
     partition_cancel(limits);
     auto& d = storage.values()[0];
