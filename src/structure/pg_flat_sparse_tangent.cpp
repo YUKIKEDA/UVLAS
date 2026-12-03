@@ -2,6 +2,8 @@
 
 #include "pg_reference_arithmetic.hpp"
 
+#include <algorithm>
+
 namespace uvlas::structure::detail {
 namespace {
 using Entry = PgFlatNativeStiffnessEntry;
@@ -15,6 +17,25 @@ auto key(const Entry& x, core::Index offset = 0) {
 
 core::Failure failure(const PartitionAbort& error) noexcept {
     return {error.failure.code, operation, error.failure.details};
+}
+
+std::uint64_t merge_capacity(std::span<const Entry> base, std::span<const Entry> addend,
+                             core::Index offset, std::uint64_t limit, ReferenceArithmetic& math) {
+    auto count = partition_add(base.size(), addend.size());
+    std::size_t a = 0, b = 0;
+    while (a < base.size() && b < addend.size()) {
+        math.visit(1);
+        const auto x = key(base[a]), y = key(addend[b], offset);
+        if (x == y)
+            --count;
+        if (x <= y)
+            ++a;
+        if (y <= x)
+            ++b;
+    }
+    // The sum can vanish where both inputs have the same key. Admission
+    // uses the caller's cap, and merge_entries counts only nonzero results.
+    return std::min(count, limit);
 }
 
 std::size_t merge_entries(std::span<const Entry> base, std::span<const Entry> addend,
@@ -51,9 +72,10 @@ std::size_t merge_entries(std::span<const Entry> base, std::span<const Entry> ad
 }
 } // namespace
 
-core::Result<PgFlatSparseTangent>
-PgFlatSparseTangent::prepare(PgSparseChartIdentity chart, core::Index triples,
-                             std::uint64_t maximum_entries, core::ResourcePlan& memory) noexcept {
+core::Result<PgFlatSparseTangent> PgFlatSparseTangent::prepare(PgSparseChartIdentity chart,
+                                                               core::Index triples,
+                                                               std::uint64_t maximum_entries,
+                                                               core::ResourcePlan&) noexcept {
     return core::guard_entry(
         operation, FailureCode::InvalidInput, {}, [&]() -> core::Result<PgFlatSparseTangent> {
             try {
@@ -61,10 +83,8 @@ PgFlatSparseTangent::prepare(PgSparseChartIdentity chart, core::Index triples,
                     partition_fail(FailureCode::InvalidInput);
                 static_cast<void>(partition_index(
                     partition_mul(dimensions, static_cast<std::uint64_t>(triples))));
-                const auto cap = partition_index(maximum_entries);
-                auto entries = partition_take(memory.allocate<Entry>(cap, operation));
-                auto staging = partition_take(memory.allocate<Entry>(cap, operation));
-                return PgFlatSparseTangent{chart, triples, std::move(entries), std::move(staging)};
+                static_cast<void>(partition_index(maximum_entries));
+                return PgFlatSparseTangent{chart, triples, maximum_entries};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(failure(error));
             }
@@ -86,9 +106,6 @@ PgFlatSparseTangent::append(core::Index first, core::Index triples, std::span<co
                 if (first < 0 || triples < 0 || first > triples_ || triples > triples_ - first ||
                     entry_radius.sign() < 0)
                     partition_fail(FailureCode::InvalidInput);
-                math.admit(
-                    partition_add(reference_live_rationals,
-                                  partition_add(partition_mul(2, entries_.size()), addend.size())));
                 const auto patch_order =
                     partition_index(partition_mul(dimensions, static_cast<std::uint64_t>(triples)));
                 std::pair<core::Index, core::Index> last{-1, -1};
@@ -101,6 +118,18 @@ PgFlatSparseTangent::append(core::Index first, core::Index triples, std::span<co
                 }
                 const auto offset =
                     partition_index(partition_mul(dimensions, static_cast<std::uint64_t>(first)));
+                const auto capacity =
+                    merge_capacity(entries(), addend, offset, maximum_entries_, math);
+                const auto scratch = std::max<std::uint64_t>(capacity, staging_.size());
+                math.admit(partition_add(
+                    reference_live_rationals,
+                    partition_add(partition_add(entries_.size(), scratch), addend.size())));
+                if (capacity > staging_.size()) {
+                    // Only the private scratch is discarded if allocating a larger merge fails.
+                    staging_ = {};
+                    staging_ = partition_take(
+                        memory.allocate<Entry>(partition_index(capacity), operation));
+                }
                 auto radius = math.add(entry_radius_, entry_radius);
                 const auto size = merge_entries(entries(), addend, offset, staging_.values(), math);
                 math.cancel();
@@ -128,9 +157,9 @@ PgFlatSparseTangent::apply(PgSparseChartInput direction, const PgReferenceLimits
                 if (!std::cmp_equal(direction.values.size(), triples_))
                     partition_fail(FailureCode::InvalidInput);
                 const auto vectors = partition_mul(2 * dimensions, direction.values.size());
-                math.admit(
-                    partition_add(reference_live_rationals,
-                                  partition_add(partition_mul(2, entries_.size()), vectors)));
+                math.admit(partition_add(
+                    reference_live_rationals,
+                    partition_add(partition_add(entries_.size(), staging_.size()), vectors)));
                 auto output =
                     partition_take(memory.allocate<PgCartesianExactPosition>(triples_, operation));
                 for (const auto& entry : entries()) {

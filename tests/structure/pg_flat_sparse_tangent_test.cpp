@@ -1,6 +1,7 @@
 #include "pg_flat_sparse_tangent.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <stop_token>
 
 namespace {
 using namespace uvlas;
@@ -27,14 +28,21 @@ TEST_CASE("Flat sparse original tangent combines overlapping triangles without l
     };
 
     const PgSparseChartIdentity chart{};
-    auto tangent = take(PgFlatSparseTangent::prepare(chart, 2, 3, memory));
+    core::ResourcePlan no_storage{0};
+    auto tangent = take(PgFlatSparseTangent::prepare(chart, 2, 3, no_storage));
+    CHECK(no_storage.allocated_bytes() == 0);
     const std::array first{PgFlatNativeStiffnessEntry{0, 0, rational("2")},
                            PgFlatNativeStiffnessEntry{0, 1, rational("1")},
                            PgFlatNativeStiffnessEntry{1, 1, rational("3")}};
     const std::array overlap{PgFlatNativeStiffnessEntry{0, 1, rational("-1")},
                              PgFlatNativeStiffnessEntry{1, 1, rational("4")}};
     const std::array second{PgFlatNativeStiffnessEntry{1, 2, rational("5")}};
-    REQUIRE(tangent.append(0, 1, first, arithmetic, memory));
+    const auto no_space = tangent.append(0, 1, first, arithmetic, no_storage);
+    REQUIRE_FALSE(no_space);
+    CHECK(no_space.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(tangent.entries().empty());
+    const auto radius = rational("2");
+    REQUIRE(tangent.append(0, 1, first, arithmetic, memory, radius));
     REQUIRE(tangent.append(0, 1, overlap, arithmetic, memory));
     REQUIRE(tangent.append(1, 1, second, arithmetic, memory));
     REQUIRE(tangent.entries().size() == 3);
@@ -44,7 +52,7 @@ TEST_CASE("Flat sparse original tangent combines overlapping triangles without l
 
     // An append that would require a fourth entry must leave the old owner unchanged.
     const std::array excess{PgFlatNativeStiffnessEntry{0, 5, rational("9")}};
-    const auto over = tangent.append(0, 2, excess, arithmetic, memory);
+    const auto over = tangent.append(0, 2, excess, arithmetic, memory, radius);
     REQUIRE_FALSE(over);
     CHECK(over.error().code == core::FailureCode::ResourceExceeded);
     const std::array unsorted{PgFlatNativeStiffnessEntry{1, 2, rational("3")},
@@ -52,6 +60,15 @@ TEST_CASE("Flat sparse original tangent combines overlapping triangles without l
     const auto invalid = tangent.append(0, 1, unsorted, arithmetic, memory);
     REQUIRE_FALSE(invalid);
     CHECK(invalid.error().code == core::FailureCode::InvalidInput);
+    const std::stop_source stop;
+    static_cast<void>(stop.request_stop());
+    auto cancelled_limits = arithmetic;
+    cancelled_limits.cancellation = stop.get_token();
+    const auto cancelled = tangent.append(0, 1, first, cancelled_limits, memory, radius);
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+    REQUIRE(tangent.entries().size() == 3);
+    CHECK(*tangent.absolute_entry_radius() == radius);
 
     const std::array<PgCartesianExactPosition, 2> direction{{
         {rational("1"), rational("2"), rational("3")},

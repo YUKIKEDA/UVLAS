@@ -596,8 +596,6 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                     partition_fail(FailureCode::StaleGeneration);
                 if (maximum_entries == 0)
                     partition_fail(FailureCode::ResourceExceeded);
-                const auto live =
-                    partition_add(retained_rationals_, partition_mul(2, maximum_entries));
                 auto tangent = partition_take(Tangent::prepare(
                     chart_, partition_index(residual_.size()), maximum_entries, plan));
                 for (const auto& saved : patches_.values()) {
@@ -615,6 +613,8 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                     for (const auto& gradient : saved.volumes.values()) {
                         if (!gradient)
                             partition_fail(FailureCode::StaleGeneration);
+                        const auto live =
+                            partition_add(retained_rationals_, tangent.retained_rational_slots());
                         const auto triangle = [&] {
                             auto basis =
                                 partition_take(pg::detail::PgFlatOriginalBasisVolume::prepare(

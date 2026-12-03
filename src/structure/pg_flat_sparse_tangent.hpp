@@ -13,6 +13,7 @@ public:
     PgFlatSparseTangent(PgFlatSparseTangent&& other) noexcept
         : chart_(other.chart_),
           triples_(std::exchange(other.triples_, -1)),
+          maximum_entries_(other.maximum_entries_),
           entries_(std::move(other.entries_)),
           staging_(std::move(other.staging_)),
           used_(std::exchange(other.used_, 0)),
@@ -22,6 +23,7 @@ public:
         if (this != &other) {
             chart_ = other.chart_;
             triples_ = std::exchange(other.triples_, -1);
+            maximum_entries_ = other.maximum_entries_;
             entries_ = std::move(other.entries_);
             staging_ = std::move(other.staging_);
             used_ = std::exchange(other.used_, 0);
@@ -47,6 +49,10 @@ public:
     }
     [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry> entries() const&& = delete;
 
+    [[nodiscard]] std::uint64_t retained_rational_slots() const noexcept {
+        return std::uint64_t{1} + entries_.size() + staging_.size();
+    }
+
     [[nodiscard]] const ExactRational* absolute_entry_radius() const noexcept override {
         return &entry_radius_;
     }
@@ -57,15 +63,13 @@ public:
 
 private:
     using Entries = core::PlannedBuffer<PgFlatNativeStiffnessEntry>;
-    PgFlatSparseTangent(PgSparseChartIdentity chart, core::Index triples, Entries&& entries,
-                        Entries&& staging) noexcept
-        : chart_(chart),
-          triples_(triples),
-          entries_(std::move(entries)),
-          staging_(std::move(staging)) {}
+    PgFlatSparseTangent(PgSparseChartIdentity chart, core::Index triples,
+                        std::uint64_t maximum_entries) noexcept
+        : chart_(chart), triples_(triples), maximum_entries_(maximum_entries) {}
 
     PgSparseChartIdentity chart_;
     core::Index triples_;
+    std::uint64_t maximum_entries_ = 0;
     Entries entries_, staging_;
     std::size_t used_ = 0;
     ExactRational entry_radius_;
