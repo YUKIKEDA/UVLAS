@@ -61,8 +61,9 @@ TEST_CASE("Flat sparse original tangent combines overlapping triangles without l
     const auto invalid = tangent.append(0, 1, unsorted, arithmetic, memory);
     REQUIRE_FALSE(invalid);
     CHECK(invalid.error().code == core::FailureCode::InvalidInput);
-    const std::stop_source stop;
-    static_cast<void>(stop.request_stop());
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop is non-const.
+    std::stop_source stop;
+    REQUIRE(stop.request_stop());
     auto cancelled_limits = arithmetic;
     cancelled_limits.cancellation = stop.get_token();
     const auto cancelled = tangent.append(0, 1, first, cancelled_limits, memory, radius);
