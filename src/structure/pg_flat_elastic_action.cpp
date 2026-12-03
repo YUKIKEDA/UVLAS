@@ -965,6 +965,41 @@ Tensor native_block(std::span<const PgFlatScalarGradientTerm> probe,
     return block;
 }
 
+std::size_t assemble_rational_native(std::span<PgFlatNativeStiffnessEntry> output,
+                                     const PgFlatOriginalBasisVolume& basis,
+                                     std::span<const core::PlannedBuffer<R>> entries,
+                                     ReferenceArithmetic& math) {
+    const auto columns = basis.columns();
+    std::size_t used = 0;
+    auto response = allocate<NativeDual>(math, native_slots);
+    NativeProbePowers probe_powers;
+    // For fixed right gradient, apply the moment operator only once
+    // to each active probe monomial and physical derivative. Then
+    // dot that dual with each left basis gradient. All operations
+    // remain exact, including cancellations across probe terms.
+    for (std::size_t right = 0; right < columns.size(); ++right) {
+        math.visit(1);
+        const auto trial = partition_take(basis.gradient(right));
+        probe_powers.include(trial, math);
+        if (trial.empty())
+            continue;
+        native_dual(response.values(), probe_powers, trial, entries, math);
+        for (std::size_t left = 0; left <= right; ++left) {
+            math.visit(1);
+            const auto probe = partition_take(basis.gradient(left));
+            auto block = native_block(probe, response.values(), left == right, math);
+            for (unsigned b = 0; b < dim; ++b)
+                for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a) {
+                    auto& coefficient = block[a * dim + b];
+                    if (coefficient.sign() != 0)
+                        output[used++] = {columns[left] * dim + a, columns[right] * dim + b,
+                                          std::move(coefficient)};
+                }
+        }
+    }
+    return used;
+}
+
 // The coefficient l1 norm bounds the Frobenius norm everywhere on the
 // canonical triangle and layer. Include the full positive physical measure.
 PgFlatVolumeGradient project_tangent_gradient(const PgFlatVolumeGradient& f,
@@ -1038,6 +1073,7 @@ void include_denominator(Integer& common, const R& value, ReferenceArithmetic& m
     if (value.sign() == 0)
         return;
     math.charge(3);
+    check_native_width(value.denominator_bits(), math.limits.algebra.maximum_work_bits);
     const auto d = rank_copy_integer<Integer>(ExactFactory::value(value).backend().denom());
     if (common % d == 0)
         return;
@@ -1067,10 +1103,61 @@ void add_native_product(Integer& sum, const Integer& a, const Integer& b,
     sum += product;
 }
 
-std::size_t assemble_scaled_native(std::span<PgFlatNativeStiffnessEntry> output,
-                                   const PgFlatOriginalBasisVolume& basis,
-                                   std::span<const core::PlannedBuffer<R>> moments,
-                                   std::uint64_t retained_moments, ReferenceArithmetic& math) {
+struct NativeDenominator {
+    Integer full;
+    Integer odd;
+    std::uint64_t twos = 0;
+};
+
+R materialize_scaled_native(const Integer& numerator, const NativeDenominator& scale,
+                            bool outward_grid, ReferenceArithmetic& math) {
+    if (!outward_grid) {
+        // All entries share the denominator. Remove its power of two before
+        // computing the remaining GCD, which only needs the odd component.
+        math.charge(2);
+        const auto magnitude = rank_abs(numerator);
+        const auto shift =
+            std::min<std::uint64_t>(scale.twos, boost::multiprecision::lsb(magnitude));
+        Integer n = magnitude >> shift;
+        const auto divisor = rank_gcd(math, n, scale.odd);
+        math.charge(partition_mul(divisor.backend().size(),
+                                  partition_add(n.backend().size(), scale.odd.backend().size())));
+        n /= divisor;
+        if (numerator < 0)
+            n = -n;
+        Integer d = scale.odd / divisor;
+        d <<= scale.twos - shift;
+        return rank_exact(RankFraction<Integer>{std::move(n), std::move(d)}, math.leaf_limits,
+                          math.plan);
+    }
+
+    // The lower endpoint has error at most one grid spacing,
+    // including when it is zero and omitted from storage.
+    constexpr auto grid = tangent_grid_bits;
+    check_native_width(partition_add(rank_bits(numerator), grid + 1),
+                       math.limits.algebra.maximum_work_bits);
+    math.charge(4);
+    Integer scaled = rank_abs(numerator);
+    scaled <<= grid;
+    Integer units, remainder;
+    boost::multiprecision::divide_qr(scaled, scale.full, units, remainder);
+    if (numerator < 0) {
+        if (remainder != 0)
+            ++units;
+        units = -units;
+    }
+    using Fixed = RankInteger<32768>;
+    check_native_width(rank_bits(units),
+                       std::min<std::uint64_t>(32768, math.limits.algebra.maximum_work_bits));
+    return rank_materialize_dyadic(rank_copy_integer<Fixed>(units.backend()), grid,
+                                   math.leaf_limits, math.plan);
+}
+
+std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnessEntry> output,
+                                                  const PgFlatOriginalBasisVolume& basis,
+                                                  std::span<const core::PlannedBuffer<R>> moments,
+                                                  std::uint64_t retained_moments, bool outward_grid,
+                                                  ReferenceArithmetic& math) {
     const auto columns = basis.columns();
     std::uint64_t terms = 0, maximum_terms = 0;
     // Admit aggregate-sized integer work before constructing the shared denominators.
@@ -1079,7 +1166,7 @@ std::size_t assemble_scaled_native(std::span<PgFlatNativeStiffnessEntry> output,
         partition_add(output.size(),
                       partition_add(retained_moments, basis.retained_rational_slots()))));
     // A common denominator for gradients and another for moments make both
-    // contractions exact integer sums. Only the final native entry is rounded.
+    // contractions exact integer sums. Only publication depends on the mode.
     Integer dg{1}, dm{1};
     for (std::size_t k = 0; k < columns.size(); ++k) {
         const auto gradient = partition_take(basis.gradient(k));
@@ -1105,8 +1192,25 @@ std::size_t assemble_scaled_native(std::span<PgFlatNativeStiffnessEntry> output,
         partition_add(partition_add(reference_live_rationals, integer_slots),
                       partition_add(output.size(), partition_add(retained_moments,
                                                                  basis.retained_rational_slots())));
+    if (!outward_grid) {
+        RankSizer storage;
+        storage.add<ScaledGradient>(terms);
+        storage.add<std::uint64_t>(partition_add(columns.size(), 1));
+        storage.add<core::PlannedBuffer<Integer>>(moments.size());
+        storage.add<Integer>(table_slots);
+        storage.add<ScaledDual>(native_slots);
+        if (storage.bytes > math.plan.remaining_bytes())
+            return std::nullopt;
+    }
     math.leaf_limits = math.limits.algebra;
-    math.admit(live);
+    try {
+        math.admit(live);
+    } catch (const PartitionAbort& refusal) {
+        if (outward_grid || refusal.failure.code != core::FailureCode::ResourceExceeded)
+            throw;
+        // The rational route can use a smaller simultaneous working set.
+        return std::nullopt;
+    }
 
     auto scaled_gradients = allocate<ScaledGradient>(math, terms);
     auto offsets = allocate<std::uint64_t>(math, partition_add(columns.size(), 1));
@@ -1146,6 +1250,9 @@ std::size_t assemble_scaled_native(std::span<PgFlatNativeStiffnessEntry> output,
     math.charge(2);
     Integer denominator = dg * dg;
     denominator *= dm;
+    const std::uint64_t twos = outward_grid ? 0U : boost::multiprecision::lsb(denominator);
+    auto odd = outward_grid ? Integer{1} : Integer{denominator >> twos};
+    const NativeDenominator scale{std::move(denominator), std::move(odd), twos};
 
     NativeProbePowers probes;
     std::size_t used = 0;
@@ -1207,27 +1314,7 @@ std::size_t assemble_scaled_native(std::span<PgFlatNativeStiffnessEntry> output,
                     const auto& numerator = block[a * dim + b];
                     if (numerator == 0)
                         continue;
-                    // The lower endpoint has error at most one grid spacing,
-                    // including when it is zero and omitted from storage.
-                    constexpr auto grid = tangent_grid_bits;
-                    check_native_width(partition_add(rank_bits(numerator), grid + 1),
-                                       math.limits.algebra.maximum_work_bits);
-                    math.charge(4);
-                    Integer scaled = rank_abs(numerator);
-                    scaled <<= grid;
-                    Integer units, remainder;
-                    boost::multiprecision::divide_qr(scaled, denominator, units, remainder);
-                    if (numerator < 0) {
-                        if (remainder != 0)
-                            ++units;
-                        units = -units;
-                    }
-                    using Fixed = RankInteger<32768>;
-                    check_native_width(
-                        rank_bits(units),
-                        std::min<std::uint64_t>(32768, math.limits.algebra.maximum_work_bits));
-                    auto lower = rank_materialize_dyadic(rank_copy_integer<Fixed>(units.backend()),
-                                                         grid, math.leaf_limits, math.plan);
+                    auto lower = materialize_scaled_native(numerator, scale, outward_grid, math);
                     if (lower.sign() != 0)
                         output[used++] = {columns[left] * dim + a, columns[right] * dim + b,
                                           std::move(lower)};
@@ -1590,44 +1677,30 @@ PgFlatTangentMoments::assemble_native(const PgFlatOriginalBasisVolume& basis,
                     partition_add(retained_rational_slots(), basis.retained_rational_slots()));
                 math.admit(live);
                 auto output = allocate<PgFlatNativeStiffnessEntry>(math, possible);
+                const bool outward_grid = mode == PgFlatTangentAssembly::BoundedDyadic &&
+                                          limits.algebra.maximum_value_bits > tangent_grid_bits;
+                std::optional<std::size_t> scaled;
+                math.leaf_limits = limits.algebra;
+                try {
+                    scaled = assemble_scaled_native(output.values(), basis, entries_,
+                                                    retained_rational_slots(), outward_grid, math);
+                } catch (const PartitionAbort& refusal) {
+                    if (outward_grid || !exact_width_exceeded(refusal.failure))
+                        throw;
+                }
                 std::size_t used = 0;
                 ExactRational radius;
-                if (mode == PgFlatTangentAssembly::BoundedDyadic &&
-                    limits.algebra.maximum_value_bits > tangent_grid_bits) {
-                    math.leaf_limits = limits.algebra;
-                    used = assemble_scaled_native(output.values(), basis, entries_,
-                                                  retained_rational_slots(), math);
-                    radius = rank_materialize_dyadic(RankWide{1}, tangent_grid_bits,
-                                                     math.leaf_limits, math.plan);
+                if (scaled) {
+                    used = *scaled;
+                    if (outward_grid)
+                        radius = rank_materialize_dyadic(RankWide{1}, tangent_grid_bits,
+                                                         math.leaf_limits, math.plan);
                 } else {
-                    auto response = allocate<NativeDual>(math, native_slots);
-                    NativeProbePowers probe_powers;
-                    // For fixed right gradient, apply the moment operator only once
-                    // to each active probe monomial and physical derivative. Then
-                    // dot that dual with each left basis gradient. All operations
-                    // remain exact, including cancellations across probe terms.
-                    for (std::size_t right = 0; right < columns.size(); ++right) {
-                        math.visit(1);
-                        const auto trial = partition_take(basis.gradient(right));
-                        probe_powers.include(trial, math);
-                        if (trial.empty())
-                            continue;
-                        native_dual(response.values(), probe_powers, trial, entries_, math);
-                        for (std::size_t left = 0; left <= right; ++left) {
-                            math.visit(1);
-                            const auto probe = partition_take(basis.gradient(left));
-                            auto block =
-                                native_block(probe, response.values(), left == right, math);
-                            for (unsigned b = 0; b < dim; ++b)
-                                for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a) {
-                                    auto& coefficient = block[a * dim + b];
-                                    if (coefficient.sign() != 0)
-                                        output.values()[used++] = {columns[left] * dim + a,
-                                                                   columns[right] * dim + b,
-                                                                   std::move(coefficient)};
-                                }
-                        }
-                    }
+                    // Exact rational products can fit after local cancellations even
+                    // when a common denominator exceeds the admitted working width.
+                    math.leaf_limits = limits.algebra;
+                    math.admit(live);
+                    used = assemble_rational_native(output.values(), basis, entries_, math);
                 }
                 if (projected_volume_error_.sign() != 0) {
                     math.leaf_limits = limits.algebra;

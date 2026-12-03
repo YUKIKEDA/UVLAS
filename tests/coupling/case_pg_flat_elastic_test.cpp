@@ -755,6 +755,11 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                 const auto& item = sparse.entries()[entry];
                 CHECK(item.row <= item.column);
                 CHECK(item.newtons_per_metre.sign() != 0);
+                const auto canonical = exact(item.newtons_per_metre);
+                const auto& stored =
+                    pg::detail::ExactFactory::value(item.newtons_per_metre).backend();
+                CHECK(Z{stored.num()} == numerator(canonical));
+                CHECK(Z{stored.denom()} == denominator(canonical));
                 if (entry != 0)
                     CHECK(less(sparse.entries()[entry - 1], item));
             }
@@ -773,11 +778,23 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             const auto cap = triangle.assemble_native(native_basis, 44, work, memory);
             REQUIRE_FALSE(cap);
             CHECK(cap.error().code == core::FailureCode::ResourceExceeded);
+            core::ResourcePlan empty_native{0};
+            const auto no_space = triangle.assemble_native(native_basis, 45, work, empty_native);
+            REQUIRE_FALSE(no_space);
+            CHECK(no_space.error().code == core::FailureCode::ResourceExceeded);
+            auto stopped = work;
+            stopped.cancellation = partition_test::requested_stop_token();
+            const auto cancelled =
+                triangle.assemble_native(native_basis, 45, stopped, empty_native);
+            REQUIRE_FALSE(cancelled);
+            CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+            CHECK(empty_native.allocated_bytes() == 0);
             const auto bounded = fixture::take(triangle.assemble_native(
                 native_basis, 45, work, memory, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
             CHECK(sparse.entry_radius.sign() == 0);
             const auto radius = exact(bounded.entry_radius);
-            CHECK(radius == Q{1, Z{1} << 128});
+            const Z grid = Z{1} << 128;
+            CHECK(radius == Q{1, grid});
             const auto projected_moments = fixture::take(elastic.volume_tangent_moments(
                 bound, f, work, memory, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
             const auto projected = fixture::take(projected_moments.assemble_native(
@@ -836,6 +853,11 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                                 matrix_at(bounded, 3 * target + b, native_column);
                             CHECK(bounded_center <= expected);
                             CHECK(expected <= bounded_center + radius);
+                            const Q units = expected * grid;
+                            Z lower_units = numerator(units) / denominator(units);
+                            if (units < lower_units)
+                                --lower_units;
+                            CHECK(bounded_center == Q{lower_units, grid});
                             const auto projected_center =
                                 matrix_at(projected, 3 * target + b, native_column);
                             CHECK(abs(projected_center - expected) <= projection_radius);
