@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <map>
+#include <tuple>
 
 namespace {
 using namespace uvlas;
@@ -737,8 +738,17 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             const auto native_basis = fixture::take(pg::detail::PgFlatOriginalBasisVolume::prepare(
                 patch, f, scalar_columns, work, memory));
             std::uint64_t owned_slots = 1;
-            for (std::size_t j = 0; j < scalar_columns.size(); ++j)
-                owned_slots += 3 * fixture::take(native_basis.gradient(j)).size();
+            for (std::size_t j = 0; j < scalar_columns.size(); ++j) {
+                const auto row = fixture::take(native_basis.gradient(j));
+                owned_slots += 3 * row.size();
+                CHECK(std::ranges::is_sorted(row, {}, [](const auto& term) {
+                    return std::tuple{term.depth, term.u + term.v, term.u};
+                }));
+                CHECK(std::ranges::all_of(row, [](const auto& term) {
+                    return std::ranges::any_of(term.physical,
+                                               [](const auto& value) { return value.sign() != 0; });
+                }));
+            }
             CHECK(native_basis.retained_rational_slots() == owned_slots);
             const auto sparse =
                 fixture::take(triangle.assemble_native(native_basis, 45, work, memory));
