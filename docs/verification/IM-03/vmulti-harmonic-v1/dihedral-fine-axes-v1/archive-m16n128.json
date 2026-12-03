@@ -1,0 +1,42 @@
+{
+  "mode": "full",
+  "rows": 4096,
+  "core_m": 0.0,
+  "raw_sha256": "125c624fae8e233fd14425e3e806eef1b6f0ce337a87d07d0dc11d1ca899fbca",
+  "bytes": 268435584,
+  "original_batch": 64,
+  "elapsed_seconds": 212.5756477320101,
+  "sum_work_seconds": 845.1365837080521,
+  "aggregate_sample_rss_kib": 791524,
+  "worker_peak_rss_kib": 104360,
+  "case": [
+    5,
+    16,
+    128
+  ],
+  "direct_rows": [
+    0,
+    127,
+    1023,
+    1920,
+    2047,
+    2048,
+    3071,
+    3968,
+    4095
+  ],
+  "checks": [
+    {
+      "order": 24,
+      "direct_relative": 3.704970269032916e-16,
+      "reversed_terminal_relative": 3.295425878911586e-08,
+      "rule_relative": 3.705235448650196e-16
+    },
+    {
+      "order": 48,
+      "direct_relative": 3.8267525509576885e-16,
+      "reversed_terminal_relative": 3.29542587891357e-08,
+      "rule_relative": 3.8267505104023877e-16
+    }
+  ]
+}
