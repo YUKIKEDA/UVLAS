@@ -71,16 +71,16 @@ public:
             }
             std::size_t transpose_slot = 0;
             if (row < column) {
+                const auto start = static_cast<std::size_t>(offsets[row]);
                 const auto prior =
-                    rows.subspan(static_cast<std::size_t>(offsets[row]),
-                                 static_cast<std::size_t>(offsets[row + 1] - offsets[row]));
+                    rows.subspan(start, static_cast<std::size_t>(offsets[row + 1]) - start);
                 const auto i = std::lower_bound(prior.begin(), prior.end(), partition_index(column),
                                                 [&](auto a, auto b) {
                                                     arithmetic.charge();
                                                     return a < b;
                                                 });
                 if (i != prior.end() && *i == partition_index(column)) {
-                    transpose_slot = static_cast<std::size_t>(i - rows.begin());
+                    transpose_slot = start + static_cast<std::size_t>(i - prior.begin());
                     if (arithmetic.compare(lower[transpose_slot], value) != 0)
                         partition_fail(FailureCode::InvalidInput);
                 } else if (value.sign() != 0 || uniform_radius.sign() != 0) {
