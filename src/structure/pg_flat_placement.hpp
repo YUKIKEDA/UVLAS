@@ -24,6 +24,12 @@ struct PgFlatVolumeGradient {
     PgReferenceCallInfo work;
 };
 
+struct ReferenceArithmetic;
+
+/// Check the original patch, triangle, material side and exact volume measure.
+void verify_pg_flat_gradient_domain(const PgPreparedPatch&, const PgFlatVolumeGradient&,
+                                    ReferenceArithmetic&);
+
 /// Duals for all canonical gradient monomials in the same tensor order as terms.
 using PgFlatGradientDual = std::array<ExactRational, 9>;
 

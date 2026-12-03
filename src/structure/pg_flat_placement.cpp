@@ -326,6 +326,55 @@ VolumeDomain volume_domain(const PgIntegrationPartition& partition, core::Index 
             reference_at(vertices, triangle.vertices[2])};
 }
 
+struct PlacementDomain {
+    PlacementDomain(const PgRankPreparation& selected, PgGraphView chart, PgReferenceFrame axes,
+                    VolumeDomain region, const R& full_thickness, std::size_t count) noexcept
+        : rank(selected),
+          graph(chart),
+          frame(axes),
+          volume(region),
+          thickness(full_thickness),
+          columns(count) {}
+
+    const PgRankPreparation& rank;
+    PgGraphView graph;
+    PgReferenceFrame frame;
+    VolumeDomain volume;
+    const R& thickness;
+    std::size_t columns;
+};
+
+PlacementDomain placement_domain(const PgPreparedPatch& patch, const PgFlatVolumeGradient& gradient,
+                                 ReferenceArithmetic& math) {
+    if (gradient.kind != PgFlatGradientKind::Placement)
+        partition_fail(core::FailureCode::InvalidInput);
+    if (partition_take(patch.info()).identity != gradient.patch)
+        partition_fail(core::FailureCode::StaleGeneration);
+    const auto& basis = *partition_take(patch.conditioning().reference_basis());
+    const auto& rank = *partition_take(basis.rank());
+    const auto source = partition_take(basis.source());
+    const auto graph = partition_take(source.graph.view());
+    const auto frame = partition_take(basis.frame());
+    const auto volume = volume_domain(source.partition, gradient.volume);
+    if (volume.entry.triangle != gradient.triangle || volume.layer.id != gradient.layer)
+        partition_fail(core::FailureCode::StaleGeneration);
+    const auto& thickness = flat_thickness(source, graph, math);
+    const auto columns = patch.reference_coordinates().size();
+    check_support(rank, columns, graph.n * 2, math);
+    return {rank, graph, frame, volume, thickness, columns};
+}
+
+void require_measure(const PlacementDomain& domain, const PgFlatVolumeGradient& gradient,
+                     const R& two, ReferenceArithmetic& math) {
+    const auto chart_jacobian =
+        math.mul(math.mul(math.square(domain.frame.length_metres), domain.graph.width),
+                 math.div(domain.thickness, two));
+    const auto measure = math.mul(math.mul(chart_jacobian, domain.volume.triangle.twice_area),
+                                  math.sub(domain.volume.layer.upper, domain.volume.layer.lower));
+    if (measure != gradient.jacobian_cubic_metres)
+        partition_fail(core::FailureCode::StaleGeneration);
+}
+
 template <unsigned Degree = gradient_degree>
 auto planar_volume_powers(const VolumeDomain& domain, const R& axis_scale,
                           ReferenceArithmetic& math) {
@@ -739,6 +788,13 @@ PgFlatPlacement::mass_volume(const PgPreparedPatch& patch, core::Index volume, c
         });
 }
 
+void verify_pg_flat_gradient_domain(const PgPreparedPatch& patch,
+                                    const PgFlatVolumeGradient& gradient,
+                                    ReferenceArithmetic& math) {
+    const auto domain = placement_domain(patch, gradient, math);
+    require_measure(domain, gradient, math.constant("2"), math);
+}
+
 core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
 scatter_pg_flat_gradient(const PgPreparedPatch& patch, const PgFlatVolumeGradient& gradient,
                          std::span<const PgFlatGradientDual> dual, const PgReferenceLimits& limits,
@@ -749,22 +805,10 @@ scatter_pg_flat_gradient(const PgPreparedPatch& patch, const PgFlatVolumeGradien
         [&]() -> core::Result<core::PlannedBuffer<PgCartesianExactPosition>> {
             try {
                 math.cancel();
-                if (dual.size() != gradient_slots || gradient.kind != PgFlatGradientKind::Placement)
+                if (dual.size() != gradient_slots)
                     partition_fail(core::FailureCode::InvalidInput);
-                const auto info = partition_take(patch.info());
-                if (info.identity != gradient.patch)
-                    partition_fail(core::FailureCode::StaleGeneration);
-                const auto& basis = *partition_take(patch.conditioning().reference_basis());
-                const auto& rank = *partition_take(basis.rank());
-                const auto source = partition_take(basis.source());
-                const auto graph = partition_take(source.graph.view());
-                const auto frame = partition_take(basis.frame());
-                const auto domain = volume_domain(source.partition, gradient.volume);
-                if (domain.entry.triangle != gradient.triangle || domain.layer.id != gradient.layer)
-                    partition_fail(core::FailureCode::StaleGeneration);
-                const auto& thickness = flat_thickness(source, graph, math);
-                const auto count = patch.reference_coordinates().size();
-                check_support(rank, count, graph.n * 2, math);
+                const auto owned_domain = placement_domain(patch, gradient, math);
+                const auto& [rank, graph, frame, domain, thickness, count] = owned_domain;
                 constexpr std::uint64_t scratch =
                     2 * gradient_slots * components + 2 * (gradient_degree + 1) * plane_slots +
                     dimension * placement_slots + reference_live_rationals;
@@ -778,13 +822,7 @@ scatter_pg_flat_gradient(const PgPreparedPatch& patch, const PgFlatVolumeGradien
                                math);
 
                 const auto two = math.constant("2");
-                const auto chart_jacobian =
-                    math.mul(math.mul(math.square(frame.length_metres), graph.width),
-                             math.div(thickness, two));
-                const auto measure = math.mul(math.mul(chart_jacobian, domain.triangle.twice_area),
-                                              math.sub(domain.layer.upper, domain.layer.lower));
-                if (measure != gradient.jacobian_cubic_metres)
-                    partition_fail(core::FailureCode::StaleGeneration);
+                require_measure(owned_domain, gradient, two, math);
                 const auto h = math.div(thickness, math.mul(two, frame.length_metres));
                 const std::array scales{math.constant("1"), math.copy(h),
                                         math.div(math.square(h), two)};

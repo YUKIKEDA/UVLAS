@@ -106,6 +106,28 @@ void check_terms(const PgFlatVolumeGradient& gradient, ReferenceArithmetic& math
     }
 }
 
+bool has_identity_gradient(const PgFlatVolumeGradient& gradient, ReferenceArithmetic& math) {
+    const auto terms = gradient.terms.values();
+    const auto& constant = terms.front();
+    if (constant.u != 0 || constant.v != 0 || constant.depth != 0)
+        return false;
+    for (std::size_t i = 0; i < constant.tensor.size(); ++i) {
+        math.visit(1);
+        const auto& value = constant.tensor[i];
+        const bool matches = i % (dim + 1) == 0 ? value.sign() > 0 && value.numerator_bits() == 1 &&
+                                                      value.denominator_bits() == 1
+                                                : value.sign() == 0;
+        if (!matches)
+            return false;
+    }
+    return std::ranges::all_of(terms.subspan(1), [&](const auto& term) {
+        return std::ranges::all_of(term.tensor, [&](const R& value) {
+            math.visit(1);
+            return value.sign() == 0;
+        });
+    });
+}
+
 void match_direction(const PgFlatVolumeGradient& placement, const PgFlatVolumeGradient& direction,
                      ReferenceArithmetic& math) {
     if (direction.kind != PgFlatGradientKind::Direction)
@@ -1651,6 +1673,19 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                 const auto input_live =
                     tensor_width * (f.terms.size() + (h == nullptr ? 0 : h->terms.size())) +
                     moments.plane().size() + moments.depth().size();
+                if (h == nullptr && has_identity_gradient(f, math)) {
+                    // F = I gives E = S = P = 0 for the qualified zero-initial-strain law.
+                    // The tangent is not zero and continues through the general path.
+                    const auto rows = patch.reference_coordinates().size();
+                    math.admit(partition_add(input_live + reference_live_rationals,
+                                             partition_mul(std::uint64_t{2} * dim, rows)));
+                    static_cast<void>(isotropic(law, math));
+                    verify_pg_flat_gradient_domain(patch, f, math);
+                    auto force = allocate<PgShellCartesianEnclosure>(math, rows);
+                    math.cancel();
+                    return PgFlatOriginalElasticVolumeAction{
+                        f.patch, f.volume, f.layer, {}, std::move(force), {}, math.info(), {}};
+                }
                 constexpr std::uint64_t constitutive_live =
                     2 * (strain_width + stress_width) + tensor_width * cubic_slots;
                 const auto active_live =

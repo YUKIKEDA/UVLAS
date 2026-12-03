@@ -846,8 +846,25 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             const auto reference = fixture::take(pg::detail::PgFlatPlacement::prepare(
                 patch, pg::PgShellPatchState{identity, q0}, work, memory));
             const auto zero_strain = fixture::take(reference.gradient(patch, i, work, memory));
-            const auto zero_force =
-                fixture::take(elastic.volume_actions(bound, zero_strain, nullptr, work, memory));
+            core::ResourcePlan zero_force_budget{std::uint64_t{128} * 1024};
+            const auto zero_force = fixture::take(
+                elastic.volume_actions(bound, zero_strain, nullptr, work, zero_force_budget));
+            CHECK(zero_force.work.allocated_owned_payload_bytes ==
+                  zero_force_budget.allocated_bytes());
+            auto wrong_reference = fixture::take(reference.gradient(patch, i, work, memory));
+            wrong_reference.jacobian_cubic_metres = own(Q{1}, work, memory);
+            const auto wrong_reference_force =
+                elastic.volume_actions(bound, wrong_reference, nullptr, work, zero_force_budget);
+            REQUIRE_FALSE(wrong_reference_force);
+            CHECK(wrong_reference_force.error().code == core::FailureCode::StaleGeneration);
+            const auto zero_strain_tangent =
+                fixture::take(elastic.volume_actions(bound, zero_strain, &hv, work, memory));
+            REQUIRE(zero_strain_tangent.original_tangent_action);
+            CHECK(std::ranges::any_of(
+                zero_strain_tangent.original_tangent_action->values(), [](const auto& row) {
+                    return std::ranges::any_of(row,
+                                               [](const auto& value) { return value.sign() != 0; });
+                }));
             CHECK(zero_force.energy_joules.lower.sign() == 0);
             CHECK(zero_force.energy_joules.upper.sign() == 0);
             CHECK_FALSE(zero_force.original_tangent_action);
