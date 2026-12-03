@@ -381,6 +381,8 @@ TEST_CASE("Owned PG rank recipes reproduce dictionary G and full-background J",
 
     const auto originals = take(current.dictionary.original_columns());
     const auto raw_c = take(current.dictionary.anchor_c_map());
+    const auto basis_size = take(rank.selected()).size();
+    std::size_t aliases = 0;
     for (core::Index ordinal = 0; ordinal < originals; ++ordinal) {
         const auto target = PgRankAnchorColumn{ordinal};
         const auto unit = take(rank.recipe(target, 0, algebra, reads));
@@ -402,7 +404,17 @@ TEST_CASE("Owned PG rank recipes reproduce dictionary G and full-background J",
             CHECK(actual.coefficient == take(f.r("0").subtract(entry.coefficient, algebra, reads)));
         }
         CHECK(take(rank.recipe_terms(target)) == static_cast<std::uint64_t>(term));
+        if (term == 1) {
+            ++aliases;
+            for (std::size_t i = 0; i < basis_size; ++i) {
+                const PgRankBasisColumn basis{static_cast<core::Index>(i)};
+                CHECK(take(rank.anchor(basis, target, algebra, reads)) ==
+                      take(rank.original(basis, {ordinal}, algebra, reads)));
+            }
+        }
     }
+    CHECK(aliases > 0);
+    CHECK(aliases < static_cast<std::size_t>(originals));
 }
 
 TEST_CASE("PG rank revalidates equivalence and rejects stale same-shape sources under limits",
