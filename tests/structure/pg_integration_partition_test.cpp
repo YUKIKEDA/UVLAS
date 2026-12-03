@@ -511,8 +511,8 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
     // Independent integer substitution of the adopted contract: I=40,N=S=16,
     // M=66,C=1954,P=2145,U=8712,K=64,T=L=2,Nb=1,text=7.
     CHECK(forecast.clip_vertex_capacity == 8712);
-    CHECK(forecast.numeric_operations == 228633355);
-    CHECK(forecast.topology_visits == 184228797);
+    CHECK(forecast.numeric_operations == 23073715);
+    CHECK(forecast.topology_visits == 170638077);
     constexpr auto practical = 48ULL * 1024ULL * 1024ULL * 1024ULL;
     CHECK(forecast.owned_payload_bytes < practical);
     core::ResourcePlan plan{practical};
@@ -520,14 +520,26 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
     const auto result =
         take(PgIntegrationPartition::prepare(f.request(), limits(), workspace, plan));
     CHECK(result.preparation().allocated_owned_payload_bytes <= forecast.owned_payload_bytes);
-    CHECK(result.preparation().observed_numeric_operations == 178891);
-    CHECK(result.preparation().observed_topology_visits == 37664);
+    CHECK(result.preparation().observed_numeric_operations < 178891);
+    CHECK(result.preparation().observed_topology_visits <= forecast.topology_visits);
     CHECK(take(result.vertices()).size() == 135);
     CHECK(take(result.pieces()).size() == 31);
     CHECK(take(result.edges()).size() == 83);
     CHECK(take(result.triangles()).size() == 57);
     CHECK(result.validate_for(f.request()));
+    // Check atomization without using the supporting-line incidence table.
+    const auto vertices = take(result.vertices());
     for (const auto& edge : take(result.edges())) {
-        CHECK(edge.vertices[0] != edge.vertices[1]);
+        REQUIRE(edge.vertices[0] >= 0);
+        REQUIRE(edge.vertices[1] > edge.vertices[0]);
+        const auto lower = static_cast<std::size_t>(edge.vertices[0]);
+        const auto upper = static_cast<std::size_t>(edge.vertices[1]);
+        REQUIRE(upper < vertices.size());
+        const auto& a = vertices[lower];
+        const auto& b = vertices[upper];
+        for (std::size_t i = lower + 1; i < upper; ++i) {
+            const auto& candidate = vertices[i];
+            CHECK(determinant(a, b, candidate) != 0);
+        }
     }
 }

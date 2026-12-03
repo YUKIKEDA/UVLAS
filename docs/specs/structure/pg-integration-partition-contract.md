@@ -79,10 +79,18 @@ InvalidInputはshape/index/未知tag/範囲/非正値、GeometryInvalidは自己
 以下は保守上界の導出でありRSSの実測ではない。入力segment数S、元点数N、厚さ三角形数T、名付き境界segment数Nb、層数L、全入力有理scalar数Iを数える。Sはdomain辺・3T・Nb・RefinementSegments数の合計。元点Nは重複を含む入力の総数。追加の明示分割線分もS/Nへ含める。r=S+2N+4n−2、M=r+4を重複除去前の直線上限とする。
 
 $$
-C=1+r(r+1)/2,\quad V=CM,\quad P=M(M-1)/2,\quad U=2M^2,\quad K=4n^2.
+C=1+r(r+1)/2,\quad P=M(M-1)/2,\quad U=2M^2,\quad V=U,\quad K=4n^2.
 $$
 
-Cは正方形をr本で切る正面積片数、Vはclip中の片頂点出現数、Pは全直線対/候補交点数。各直線上の交点は他の直線の本数以下なので、全原子辺はM²以下、両側の辺出現/最終片頂点出現はU以下である。原子化passは候補交点を全て照合してよいが、その候補数VPを実出力数としない。各片のfan三角形もU以下、体積cellはUL、水平faceは2UL、側面はUL以下。全接触記録はK(P+M²)、由来対応はU(S+Nb)以下。全積/和をuint64でchecked評価し、Index/size_tへの変換前にも検査する。
+Cは正方形をr本で切る正面積片数の上限、Pは全直線対の数である。
+各直線上の交点は他の直線の本数以下なので、全原子辺はM²以下、左右の面ごとに数えた辺の出現と最終片の頂点出現はU以下となる。
+切断途中の片の辺も、最終配置の同じ側にある原子辺を一つ以上含む。
+同じ側にある異なる途中の辺は内部が重ならないため、途中の辺出現もV=Uで囲う。
+各辺の原子化には、辺の支持線と他の直線の交点を使う。
+支持線上に他の2直線の交点があるとき、その2直線は互いに平行でないため、少なくとも一方は支持線と平行でない。
+したがって、支持線を含む線対の表から、その線上の全交点を取得できる。
+同一直線上では辞書式の頂点番号が線上の順序を保つため、両端の番号で候補を絞り、辺の向きに整列する。
+3本以上の直線が同じ点で交わる場合は、同じ頂点番号を1件にまとめる。各片のfan三角形もU以下、体積cellはUL、水平faceは2UL、側面はUL以下。全接触記録はK(P+M²)、由来対応はU(S+Nb)以下。全積/和をuint64でchecked評価し、Index/size_tへの変換前にも検査する。
 
 入力有理数の分子/分母最大bitをbとし、b0=max(b,ceil(log2(2n))+2)、h=2b0、d=2h+1、k=2d+1と置く。入力点の同次成分はh、支持線はd、交点同次成分はk bit以内。交点の有理座標も分子/分母ともk以内。元線対から交点を作る理由は、この上限を繰返しclip数へ依存させないためである。
 
@@ -113,15 +121,21 @@ NumericOpcodeは有理add/subtract/multiply/divide/compare/clone、整数gcd/exa
 
 $$
 \begin{aligned}
-R={}&I+18+3N+3M+17S+23P+52S^2+5rV+7CM+6C\\
+R={}&I+18+3N+3M+23S+27P+52S^2+4MV+16rV+32M+7CM+6C\\
  &+C(10S+24T+4K)+4U+4N+4C+3K+3L+8\\
- &+11VP+146U+22U(S+Nb)+4K(P+U)+R_{sort}.
+ &+146U+22U(S+Nb)+8K(P+U)+R_{sort}.
 \end{aligned}
 $$
 
-直線・頂点sortは安定merge sort。件数xの比較上限をD(x)=x ceil(log2(max(1,x)))とし、Rsort=3D(M)+2D(P)+2P ceil(log2(max(1,P)))とする。後段のindexだけのsortは数値opcodeに含めず、同じDでtopology側へ追加する。canonical有理scalarを比較するときの内部乗算bitもBへ含める。
+各元辺で両端を同次座標へ変換する6回の積と、各線対交点に対する閉正方形の4回の比較も数える。
+切断段では直線と片頂点の分類、両側の切断、初期正方形の支持線検索に必要な最大回数を数える。
+セルの接触検査では候補辺の両端を検査する。
+直線・頂点sortは安定merge sort。
+件数xの比較上限をD(x)=x ceil(log2(max(1,x)))とし、Rsort=3D(M)+4D(P)とする。後段のindexだけのsortは数値opcodeに含めず、同じDでtopology側へ追加する。canonical有理scalarを比較するときの内部乗算bitもBへ含める。
 
-TopologyVisitはloopの1反復、recordの書込/比較、binary-searchの1比較を各1回とする。上限は各実arrayの全走査回数を保持する計画表から合算する。固定したloop形はS²、P、rV、CM、C(S+T+K)、VP、U²、K(U+P)、U(S+Nb+T)、U(L+1)である。配列構築は実record数、sortはD(件数)を加える。隠れた再帰や予定外の再走査を認めない。bodyの追加はRとbit/slot計画の同時更新を必須にする。実行はopcode/visitを呼ぶ前に残量を検査し、予定上界を超える場合は成功を公開しない。利用者はnumeric/topologyの別quotaを指定し、片方の未使用量を他方へ流用しない。
+TopologyVisitはloopの1反復、recordの書込/比較、binary-searchの1比較を各1回とする。上限は各実arrayの全走査回数を保持する計画表から合算する。固定したloop形はS²、P、rV、CM、C(S+T+K)、辺の原子化、U²、K(U+P)、U(S+Nb+T)、U(L+1)である。配列構築は実record数、sortはD(件数)を加える。
+辺の原子化では、片の辺出現を高々V件とし、各辺で最大M−1件を抽出、整列、重複除去する。
+有理演算は行わず、TopologyVisitの上界は $V[2(M-1)+D(M-1)]$ となる。隠れた再帰や予定外の再走査を認めない。bodyの追加はRとbit/slot計画の同時更新を必須にする。実行はopcode/visitを呼ぶ前に残量を検査し、予定上界を超える場合は成功を公開しない。利用者はnumeric/topologyの別quotaを指定し、片方の未使用量を他方へ流用しない。
 
 ### 累積payloadと同時scratchを混同しない
 

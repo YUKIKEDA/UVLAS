@@ -167,7 +167,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
           add(add(mul(4, mul(m, v)), mul(16, mul(r, v))), mul(32, m)), mul(7, mul(c, m)), mul(6, c),
           mul(c, add(add(mul(10, o.segments), mul(24, p.triangles)), mul(4, p.cells))), mul(4, u),
           mul(4, o.input_points), mul(4, c), mul(3, p.cells), mul(3, p.layers), std::uint64_t{8},
-          mul(11, mul(v, pairs)), mul(146, u), mul(22, mul(u, add(o.segments, p.named_segments))),
+          mul(146, u), mul(22, mul(u, add(o.segments, p.named_segments))),
           mul(8, mul(p.cells, add(pairs, u))), sort_ops})
         numeric = add(numeric, term);
     o.numeric_operations = numeric;
@@ -184,6 +184,8 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
     topology = add(topology, add(mul(p.layers, p.layers),
                                  mul(request.boundaries.size(), request.boundaries.size())));
     topology = add(topology, mul(p.cells, p.provenance_capacity));
+    const auto edge_intersections = m - 1;
+    const auto atomization = mul(v, add(mul(2, edge_intersections), sort(edge_intersections)));
     for (const auto term : {mul(o.segments, o.segments),
                             pairs,
                             mul(m, add(mul(3, v), mul(3, c))),
@@ -191,7 +193,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
                             mul(mul(2, u), partition_log(m)),
                             mul(c, m),
                             mul(c, add(add(o.segments, p.triangles), p.cells)),
-                            mul(v, pairs),
+                            atomization,
                             mul(2, mul(u, u)),
                             mul(p.cells, add(u, pairs)),
                             mul(u, add(add(o.segments, p.named_segments), p.triangles)),

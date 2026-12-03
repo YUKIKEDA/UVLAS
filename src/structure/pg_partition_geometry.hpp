@@ -516,20 +516,34 @@ struct PgPartitionGeometry {
             result.first_vertex = partition_index(data.piece_vertex_count);
             for (std::size_t j = 0; j < polygon.size(); ++j) {
                 const auto a = polygon[j].vertex, b = polygon[(j + 1) % polygon.size()].vertex;
+                const auto line = polygon[j].line;
+                const auto [lower, upper] = std::minmax(a, b);
+                if (a == b)
+                    partition_fail(core::FailureCode::GeometryInvalid);
                 auto order = scratch.order.values();
                 std::size_t count = 0;
-                for (std::size_t k = 0; k < data.vertex_count; ++k) {
+                // Every arrangement vertex on this line occurs in at least one of its
+                // pairs. Canonical vertex indices order the collinear points along it.
+                for (core::Index k = 0; k < partition_index(data.line_count); ++k) {
+                    if (k == line)
+                        continue;
                     op.visit();
-                    if (op.on_segment(vertex(a), vertex(b), data.vertices.values()[k]))
-                        order[count++] = static_cast<core::Index>(k);
+                    const auto candidate = data.pairs.values()[pair_index(line, k)];
+                    if (candidate >= lower && candidate <= upper)
+                        order[count++] = candidate;
                 }
                 auto selected = order.first(count);
                 partition_sort(op, selected, scratch.merge.values(),
                                [&](core::Index x, core::Index y) { return a < b ? x < y : y < x; });
                 if (count < 2 || selected.front() != a || selected.back() != b)
                     partition_fail(core::FailureCode::GeometryInvalid);
-                for (std::size_t k = 0; k + 1 < count; ++k)
-                    append(data.piece_vertices, data.piece_vertex_count) = selected[k];
+                // Concurrent lines can produce the same vertex. Omit the last distinct
+                // vertex because the next polygon edge starts there.
+                for (std::size_t k = 0; k + 1 < count; ++k) {
+                    op.visit();
+                    if (selected[k] != selected[k + 1])
+                        append(data.piece_vertices, data.piece_vertex_count) = selected[k];
+                }
             }
             result.vertex_count = partition_index(data.piece_vertex_count) - result.first_vertex;
             auto indices =
