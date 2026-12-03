@@ -97,7 +97,7 @@
 | FD-06 | [case-schema-fields.md:108](../specs/foundation/case-schema-fields.md) | 16 | 7 | 1 |
 | FD-07 | [case-schema-fields.md:136](../specs/foundation/case-schema-fields.md) | 5 | 5 | 0 |
 | FD-08 | [case-schema-fields.md:161](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
-| FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 6 | 0 | 5 |
+| FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 7 | 0 | 5 |
 | FD-10 | [case-schema-fields.md:233](../specs/foundation/case-schema-fields.md) | 15 | 0 | 5 |
 | FD-11 | [case-schema-fields.md:321](../specs/foundation/case-schema-fields.md) | 0 | 0 | 0 |
 | FD-12 | [case-schema-fields.md:335](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
@@ -137,7 +137,7 @@
 | N4-05 | [numerical-foundation-adoption-specification.md:57](../specs/foundation/numerical-foundation-adoption-specification.md) | 125 | 27 | 3 |
 | N4-06 | [numerical-foundation-adoption-specification.md:75](../specs/foundation/numerical-foundation-adoption-specification.md) | 224 | 94 | 0 |
 | N4-07 | [numerical-foundation-adoption-specification.md:85](../specs/foundation/numerical-foundation-adoption-specification.md) | 99 | 7 | 1 |
-| N4-08 | [numerical-foundation-adoption-specification.md:100](../specs/foundation/numerical-foundation-adoption-specification.md) | 204 | 88 | 1 |
+| N4-08 | [numerical-foundation-adoption-specification.md:100](../specs/foundation/numerical-foundation-adoption-specification.md) | 205 | 88 | 1 |
 | N4-09 | [numerical-foundation-adoption-specification.md:120](../specs/foundation/numerical-foundation-adoption-specification.md) | 89 | 49 | 1 |
 | N4-10 | [numerical-foundation-adoption-specification.md:130](../specs/foundation/numerical-foundation-adoption-specification.md) | 11 | 7 | 0 |
 | QA-01 | [quality-plan.md:13](../quality/quality-plan.md) | 0 | 0 | 0 |

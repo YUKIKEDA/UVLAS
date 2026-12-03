@@ -700,6 +700,8 @@ Builder::prepare(const io::SiCase& source, std::span<const CasePgRuleBinding> ru
                 input.step();
                 const auto& typed_case = partition_take(source.source_case()).get();
                 const auto root = partition_take(typed_case.root());
+                limits.gram.maximum_workers = std::min(
+                    limits.gram.maximum_workers, root.resources.record().threads.unsigned_value());
                 const auto model = root.model.record();
                 const auto source_count = partition_add(model.joints.size(), model.supports.size());
                 if (rules.empty() || rules.size() != model.shells.size())

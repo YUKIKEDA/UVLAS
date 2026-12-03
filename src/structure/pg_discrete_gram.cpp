@@ -3,6 +3,7 @@
 #include "pg_gram_worker_plan.hpp"
 #include "pg_reference_arithmetic.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <new>
 #include <stop_token>
@@ -277,9 +278,9 @@ void accumulate_sample(IntegerWork& work, std::span<Sum> entries, std::span<cons
 } // namespace
 
 PgFixedDiscreteGramCertificate::PgFixedDiscreteGramCertificate(
-    PgConditioningCertificate&& conditioning,
-    core::PlannedBuffer<PgOwnedDiscreteVolumePoint> rule) noexcept
-    : conditioning_(std::move(conditioning)), rule_(std::move(rule)) {}
+    PgConditioningCertificate&& conditioning, core::PlannedBuffer<PgOwnedDiscreteVolumePoint> rule,
+    std::uint32_t worker_count) noexcept
+    : conditioning_(std::move(conditioning)), rule_(std::move(rule)), worker_count_(worker_count) {}
 
 PgDiscreteGram::PgDiscreteGram(PgReferenceBasis&& basis, core::PlannedBuffer<PgGramEntry> entries,
                                std::uint32_t bits,
@@ -317,7 +318,7 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
             const auto lease = partition_take(workspace.acquire());
             static_cast<void>(lease);
             const auto bits = grid.working_fractional_bits;
-            if (bits > 1535 || grid.output_fractional_bits > bits)
+            if (bits > 1535 || grid.output_fractional_bits > bits || limits.maximum_workers == 0)
                 partition_fail(core::FailureCode::InvalidInput);
             const auto rank = partition_take(basis.size());
             if (rank == 0 || rank > rank_max_columns)
@@ -501,8 +502,8 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
             };
             using namespace detail::parallel_gram;
             constexpr std::size_t count = 4;
-            const auto concurrency =
-                std::min<std::size_t>(count, std::thread::hardware_concurrency());
+            const auto concurrency = static_cast<std::size_t>(std::min<std::uint64_t>(
+                {count, std::thread::hardware_concurrency(), limits.maximum_workers}));
             bool merged = false;
             // The recorded crossover control contains 192 points per fixed task.
             constexpr std::size_t minimum_points_per_task = 192;
@@ -644,7 +645,8 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                                   std::move(result),
                                   grid.output_fractional_bits,
                                   std::move(rule),
-                                  {math.info(), work.steps, static_cast<std::size_t>(point_count)}};
+                                  {math.info(), work.steps, static_cast<std::size_t>(point_count),
+                                   merged ? static_cast<std::uint32_t>(concurrency) : 1U}};
         } catch (const std::overflow_error&) {
             partition_fail(core::FailureCode::ResourceExceeded);
         }
@@ -670,7 +672,8 @@ PgDiscreteGram::generate_and_certify(PgConditioningGeneration generation,
     if (!accepted)
         return std::unexpected(accepted.error());
     entries_ = {};
-    return PgFixedDiscreteGramCertificate{std::move(*accepted), std::move(rule_)};
+    return PgFixedDiscreteGramCertificate{std::move(*accepted), std::move(rule_),
+                                          info_.worker_count};
 }
 
 } // namespace uvlas::structure

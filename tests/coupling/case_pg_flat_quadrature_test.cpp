@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <thread>
 #include <tuple>
 
 namespace {
@@ -151,7 +153,8 @@ pg::ExactRational own(const Q& value, const pg::PgReferenceLimits& work,
 
 CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
                                     core::Workspace& workspace, core::ResourcePlan& memory,
-                                    std::uint64_t maximum_sources = 1) {
+                                    std::uint64_t maximum_sources = 1,
+                                    std::optional<std::uint64_t> maximum_gram_workers = {}) {
     constexpr auto profile = std::uint64_t{48} << 30U;
     constexpr std::uint64_t steps = 10'000'000'000'000;
     const CasePgReferenceLimits geometry{{work.algebra, 4, {}},
@@ -163,7 +166,7 @@ CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferen
     auto factor = work;
     factor.algebra.maximum_value_bits = 65'536;
     factor.algebra.maximum_work_bits = 262'144;
-    const CasePgChartLimits limits{
+    CasePgChartLimits limits{
         geometry,
         {profile, steps, 128, {}},
         {768, 704},
@@ -176,6 +179,8 @@ CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferen
         {factor, 1, maximum_sources, 500, 120'000},
         {factor, 512, 960, 140'000},
         100'000};
+    if (maximum_gram_workers)
+        limits.gram.maximum_workers = *maximum_gram_workers;
     const auto sixth = own(Q{1, 6}, work, memory), third = own(Q{1, 3}, work, memory);
     std::array<pg::ExactRational, 6> positions;
     for (std::size_t i = 0; i < positions.size(); ++i)
@@ -220,6 +225,34 @@ fixture::JsonToken placement_case() {
 }
 
 } // namespace
+
+TEST_CASE("Case chart preparation caps finite Gram workers at both requested limits",
+          "[FD-09][N4-08][verification]") {
+    const auto run = [](std::string_view case_workers,
+                        std::optional<std::uint64_t> caller_workers) {
+        auto input = placement_case();
+        input.field("resources").set("threads", fixture::json(std::string{case_workers}));
+        core::ResourcePlan memory{fixture::budget};
+        core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+        auto work = limits();
+        work.maximum_scalar_operations = 700'000'000;
+        work.maximum_partition_visits = 24'000'000;
+        const auto source = si(input, memory);
+        const auto chart =
+            prepare_placement_chart(source, work, workspace, memory, 1, caller_workers);
+        const auto* patch = fixture::take(chart.patch(0));
+        const auto rule = patch->fixed_rule();
+        REQUIRE(rule);
+        REQUIRE(rule->size() >= 4 * 192);
+        const auto info = fixture::take(patch->info());
+        REQUIRE(info.fixed_rule_workers);
+        return *info.fixed_rule_workers;
+    };
+    const auto available = std::max(1U, std::thread::hardware_concurrency());
+    CHECK(run("1", std::nullopt) == 1);
+    CHECK(run("2", 4) == std::min(2U, available));
+    CHECK(run("4", 2) == std::min(2U, available));
+}
 
 TEST_CASE("Case quadrature owns exact positive primary and independent flat-shell rules",
           "[FD-10][N4-05][SI-D02][ST-08][verification][negative]") {
