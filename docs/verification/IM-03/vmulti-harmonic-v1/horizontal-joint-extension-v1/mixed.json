@@ -1,0 +1,141 @@
+{
+  "corners": [
+    [
+      16,
+      64
+    ],
+    [
+      32,
+      64
+    ],
+    [
+      16,
+      128
+    ],
+    [
+      32,
+      128
+    ]
+  ],
+  "sha256": [
+    "10d2352283c209e42d20f0a74c9125ee1632bd2114697c70ddb1c65382deb2d4",
+    "1428b07b1f2f2da25752202ac891ab3668c1395ef66118e6a656cc254fc207d9",
+    "17316dd1cd770010bb54f327c4766ea07caa4aa6155122cf5228fe12dc8aaa39",
+    "8026aa60fac00a1075a2095956d063e35fa81224dc5dba20c535afbfe78e464b"
+  ],
+  "mixed_relative_max": 0.0002115545492984037,
+  "observations": [
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "motion": "main-heave",
+      "mixed_relative_squared": "4240960578603564283894544/453234922694169429282010053547437",
+      "mixed_relative": 9.673205962193693e-05
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "motion": "main-pitch",
+      "mixed_relative_squared": "113978273412337934665693/18832019869774948704349151418953",
+      "mixed_relative": 7.77969525215708e-05
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "motion": "tail-heave",
+      "mixed_relative_squared": "843428587310684843234489/40195865528116612445940695138354",
+      "mixed_relative": 0.0001448549918944254
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "motion": "tail-pitch",
+      "mixed_relative_squared": "432814595925304062361385/20953157578650477796125886762877",
+      "mixed_relative": 0.00014372297870769783
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "motion": "main-heave",
+      "mixed_relative_squared": "12196388182310708766800260/732612687500629316956450757784977",
+      "mixed_relative": 0.00012902634693265298
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "motion": "main-pitch",
+      "mixed_relative_squared": "1824984223767266109785801/134467187497097637709504133317556",
+      "mixed_relative": 0.00011649878516117582
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "motion": "tail-heave",
+      "mixed_relative_squared": "1117615356971486516269477/24971672059496605757974167845930",
+      "mixed_relative": 0.0002115545492984037
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "motion": "tail-pitch",
+      "mixed_relative_squared": "1254926245114428789290029/28907733205857017030820151097385",
+      "mixed_relative": 0.00020835411494785883
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "motion": "main-heave",
+      "mixed_relative_squared": "2185746452973799325001149/69902669656903195297690911814525",
+      "mixed_relative": 0.0001768288041986989
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "motion": "main-pitch",
+      "mixed_relative_squared": "3350949263546350654249/248860903664784558053626516129",
+      "mixed_relative": 0.00011603943064241069
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "motion": "tail-heave",
+      "mixed_relative_squared": "14042290405100553323907457/8006813191922042674155637498784000",
+      "mixed_relative": 4.187830804686817e-05
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "motion": "tail-pitch",
+      "mixed_relative_squared": "346762094319525383224949/209105389434246836387514203390429",
+      "mixed_relative": 4.072238405523508e-05
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "motion": "main-heave",
+      "mixed_relative_squared": "15058775291652540294497545/472379323444957208496782946907969",
+      "mixed_relative": 0.00017854569635549167
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "motion": "main-pitch",
+      "mixed_relative_squared": "15783568843186627477300937/1120723886373111052441655747259817",
+      "mixed_relative": 0.00011867337408889721
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "motion": "tail-heave",
+      "mixed_relative_squared": "6697222449984359046192033/3386569011205100114909536573362724",
+      "mixed_relative": 4.447002741318404e-05
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "motion": "tail-pitch",
+      "mixed_relative_squared": "834531330282675193385009/443045894978976076054018921363897",
+      "mixed_relative": 4.340072300361646e-05
+    }
+  ]
+}
