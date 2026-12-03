@@ -52,6 +52,36 @@ inline void count_rank_state(RankSizer& size, const RankShape& shape,
     return state;
 }
 
+struct RankCoordinateColumn {
+    std::span<const RankFraction<RankWide>> dependent;
+    std::optional<std::size_t> unit;
+
+    [[nodiscard]] const RankFraction<RankWide>& at(std::size_t row) const noexcept {
+        static const RankFraction<RankWide> zero;
+        static const RankFraction<RankWide> one{RankWide{1}, RankWide{1}};
+        if (unit)
+            return row == *unit ? one : zero;
+        return dependent[row];
+    }
+};
+
+[[nodiscard]] RankCoordinateColumn rank_coordinate_column(const PgRankState& state,
+                                                          std::size_t candidate,
+                                                          RankBudget* budget = nullptr) {
+    const auto selected = state.selected.values().first(state.info.rank);
+    const auto found = std::lower_bound(selected.begin(), selected.end(), candidate,
+                                        [budget](auto ordinal, auto target) {
+                                            if (budget != nullptr)
+                                                budget->charge();
+                                            return ordinal < target;
+                                        });
+    const auto prefix = static_cast<std::size_t>(found - selected.begin());
+    if (found != selected.end() && *found == candidate)
+        return {{}, prefix};
+    const auto start = (candidate - prefix) * selected.size();
+    return {state.coordinates.values().subspan(start, selected.size()), std::nullopt};
+}
+
 bool rank_proof_and_coordinates(const RankShape& shape, const RankColumns& columns,
                                 const RankFactor& factor, RankLift& lift, PgRankState& out,
                                 std::uint32_t prime, RankBudget& budget,
@@ -64,11 +94,13 @@ bool rank_proof_and_coordinates(const RankShape& shape, const RankColumns& colum
                                  shape.candidates == previous->info.candidates;
     bool coordinates_match = previous == nullptr || compare_columns;
     for (std::uint32_t j = 0; j < shape.candidates; ++j) {
-        const auto begin = static_cast<std::size_t>(j) * r;
-        auto to = out.coordinates.values().subspan(previous == nullptr ? begin : 0, r);
         const auto index = factor.prefix.values()[j];
+        const bool basis_column = index < r && selected[index] == j;
+        const auto start = previous == nullptr ? static_cast<std::size_t>(j - index) * r : 0;
+        auto to =
+            out.coordinates.values().subspan(start, previous == nullptr && basis_column ? 0 : r);
         budget.charge(r);
-        if (index < r && selected[index] == j) {
+        if (basis_column) {
             // This column is the actual basis column. Check the same full-row
             // identity through the general source proof, including zeros.
             auto scaled = lift.scaled.values().first(r);
@@ -77,8 +109,10 @@ bool rank_proof_and_coordinates(const RankShape& shape, const RankColumns& colum
             if (!rank_prove(columns, factor, lift, j, RankWide{1}, lift.residual.values(), false,
                             budget))
                 partition_fail(core::FailureCode::RankUnresolved);
-            std::fill(to.begin(), to.end(), RankFraction<RankWide>{});
-            to[index].numerator = 1;
+            if (previous != nullptr) {
+                std::fill(to.begin(), to.end(), RankFraction<RankWide>{});
+                to[index].numerator = 1;
+            }
         } else {
             rank_lift_column(columns, factor, lift, j, prime, budget);
             const auto from = lift.recovered.values();
@@ -98,9 +132,9 @@ bool rank_proof_and_coordinates(const RankShape& shape, const RankColumns& colum
         }
         // A replay proves every column, then compares it before reusing this storage.
         if (compare_columns) {
-            const auto saved = previous->coordinates.values().subspan(begin, r);
-            for (std::size_t k = 0; k < saved.size(); ++k) {
-                if (!rank_equal_fraction(saved[k], to[k], budget))
+            const auto saved = rank_coordinate_column(*previous, j, &budget);
+            for (std::size_t k = 0; k < to.size(); ++k) {
+                if (!rank_equal_fraction(saved.at(k), to[k], budget))
                     coordinates_match = false;
             }
         }
@@ -242,7 +276,7 @@ void rank_own_basis(const RankShape& shape, const RankColumns& columns, const Ra
                                                  std::size_t candidate, const ExactLimits& limits,
                                                  core::ResourcePlan& plan) {
     const auto k = rank_index(basis.value, state.info.rank);
-    return rank_exact(state.coordinates.values()[candidate * state.info.rank + k], limits, plan);
+    return rank_exact(rank_coordinate_column(state, candidate).at(k), limits, plan);
 }
 
 [[nodiscard]] core::PlannedBuffer<PgRankState>
@@ -260,8 +294,11 @@ prepare_rank_state(const PgCoefficientDictionary& dictionary,
     count_rank_columns(forecast, shape);
     count_rank_factor(forecast, shape);
     count_rank_lift(forecast, shape);
+    // A proved basis column is a unit vector. For any rank r, only the r*(N-r)
+    // entries of the dependent columns need storage, even if a prime is retried.
+    const auto largest = std::min(shape.rank_ceiling, shape.candidates / 2);
     const auto coordinate_count = previous == nullptr
-                                      ? partition_mul(shape.rank_ceiling, shape.candidates)
+                                      ? partition_mul(largest, shape.candidates - largest)
                                       : shape.rank_ceiling;
     count_rank_state(forecast, shape, coordinate_count);
     count_rank_witness(forecast, domain_count);

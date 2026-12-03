@@ -84,19 +84,18 @@ TEST_CASE("PG local rank owns the full unconditioned basis and source maps",
         if (k != 0)
             REQUIRE(selected[k - 1] < selected[k]);
         const auto j = static_cast<core::Index>(selected[k]);
-        if (j < 33) {
-            CHECK(take(rank.required(basis, {j}, algebra, reads)) == one);
-        } else {
-            const auto source = PgRankOriginalColumn{j - 33};
-            CHECK(take(rank.original(basis, source, algebra, reads)) == one);
-            CHECK(take(rank.source_map(basis, source, algebra, reads)) == one);
+        if (j >= 33)
+            CHECK(take(rank.source_map(basis, {j - 33}, algebra, reads)) == one);
+        // Selected source coordinates are the complete unit column, including
+        // rows that are neither the selected row nor its immediate neighbor.
+        for (std::size_t i = 0; i < selected.size(); ++i) {
+            const auto row = PgRankBasisColumn{static_cast<core::Index>(i)};
+            const auto& expected = i == k ? one : zero;
+            if (j < 33)
+                CHECK(take(rank.required(row, {j}, algebra, reads)) == expected);
+            else
+                CHECK(take(rank.original(row, {j - 33}, algebra, reads)) == expected);
         }
-        const auto neighbor =
-            PgRankBasisColumn{static_cast<core::Index>((k + 1) % selected.size())};
-        if (j < 33)
-            CHECK(take(rank.required(neighbor, {j}, algebra, reads)) == zero);
-        else
-            CHECK(take(rank.original(neighbor, {j - 33}, algebra, reads)) == zero);
     }
     REQUIRE(selected[0] == 0);
     const auto quarter = literal.r("1", "4");
