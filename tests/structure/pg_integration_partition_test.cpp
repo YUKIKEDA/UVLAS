@@ -539,8 +539,8 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
     // Independent integer substitution of the adopted contract: I=40,N=S=16,
     // M=66,C=1954,P=2145,U=8712,K=64,T=L=2,Nb=1,E=384,G=3,text=7.
     CHECK(forecast.clip_vertex_capacity == 8712);
-    CHECK(forecast.numeric_operations == 8360385);
-    CHECK(forecast.topology_visits == 171875959);
+    CHECK(forecast.numeric_operations == 8168725);
+    CHECK(forecast.topology_visits == 172024095);
     constexpr auto practical = 48ULL * 1024ULL * 1024ULL * 1024ULL;
     CHECK(forecast.owned_payload_bytes < practical);
     core::ResourcePlan plan{practical};
@@ -570,6 +570,60 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
             const auto& candidate = vertices[i];
             CHECK(determinant(a, b, candidate) != 0);
         }
+    }
+}
+
+TEST_CASE("PG partition requires complete external coverage of each named segment",
+          "[SH-D07][N4-02][N4-08][property][negative]") {
+    Fixture f{4};
+    incidence_fixture(f);
+    f.names.clear();
+    const auto right = [&](std::string_view numerator) {
+        return PgPartitionPoint{f.r("1"), f.r(numerator, "8")};
+    };
+    SECTION("two separate segments preserve length and orientation") {
+        const std::array lower{right("0"), right("1")};
+        const std::array upper{right("4"), right("3")};
+        f.names.push_back({"lower", lower});
+        f.names.push_back({"upper", upper});
+        const auto result = prepare(f);
+        const auto vertices = take(result.vertices());
+        const auto edges = take(result.edges());
+        const auto sources = take(result.sources());
+        std::array<Oracle, 2> lengths{};
+        for (const auto& trace : take(result.edge_traces())) {
+            const auto& source = sources[static_cast<std::size_t>(trace.source)];
+            const auto& named = std::get<PgPartitionNamedSource>(source.descriptor);
+            REQUIRE(named.boundary >= 0);
+            REQUIRE(named.boundary < 2);
+            CHECK(trace.canonical_direction == (named.boundary == 0));
+            const auto& edge = edges[static_cast<std::size_t>(trace.edge)];
+            const auto& p = vertices[static_cast<std::size_t>(edge.vertices[0])];
+            const auto& q = vertices[static_cast<std::size_t>(edge.vertices[1])];
+            CHECK(edge.external);
+            CHECK(actual(p.s) == 1);
+            CHECK(actual(q.s) == 1);
+            if (named.boundary == 0) {
+                CHECK(actual(p.t) >= 0);
+                CHECK(actual(q.t) <= Oracle{1} / 8);
+            } else {
+                CHECK(actual(p.t) >= Oracle{3} / 8);
+                CHECK(actual(q.t) <= Oracle{1} / 2);
+            }
+            lengths[static_cast<std::size_t>(named.boundary)] += actual(q.t) - actual(p.t);
+        }
+        CHECK(lengths[0] == Oracle{1} / 8);
+        CHECK(lengths[1] == Oracle{1} / 8);
+    }
+    SECTION("missing interior subsegment") {
+        const std::array across_notch{right("0"), right("4")};
+        f.names.push_back({"gapped", across_notch});
+        require_code(f, core::FailureCode::GeometryInvalid);
+    }
+    SECTION("endpoint outside the square") {
+        const std::array cropped{right("-1"), right("1")};
+        f.names.push_back({"cropped", cropped});
+        require_code(f, core::FailureCode::GeometryInvalid);
     }
 }
 

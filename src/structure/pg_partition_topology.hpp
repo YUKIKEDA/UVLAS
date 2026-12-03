@@ -1,6 +1,7 @@
 #pragma once
 #include "pg_partition_geometry.hpp"
 
+#include <iterator>
 #include <tuple>
 
 namespace uvlas::structure::detail {
@@ -75,13 +76,16 @@ struct PgPartitionTopology {
             const auto& a = g.original(source.endpoints[0]);
             const auto& b = g.original(source.endpoints[1]);
             const auto forward = before(a, b);
-            // A source can extend outside the arrangement square. Its endpoints need
-            // only insertion bounds, not corresponding vertices in the arrangement.
-            const auto first =
-                std::lower_bound(vertices.begin(), vertices.end(), forward ? a : b, before);
-            const auto last =
-                std::upper_bound(vertices.begin(), vertices.end(), forward ? b : a, before);
-            ranges[i] = {first - vertices.begin(), last - vertices.begin()};
+            const auto& lower = forward ? a : b;
+            const auto& upper = forward ? b : a;
+            // Even endpoints outside the arrangement square have insertion bounds.
+            const auto first = std::lower_bound(vertices.begin(), vertices.end(), lower, before);
+            const auto last = std::upper_bound(vertices.begin(), vertices.end(), upper, before);
+            if (std::holds_alternative<PgPartitionNamedSource>(source.descriptor) &&
+                (first == last || op.point_order(*first, lower) != 0 ||
+                 op.point_order(*std::prev(last), upper) != 0))
+                partition_fail(core::FailureCode::GeometryInvalid);
+            ranges[i] = {first - vertices.begin(), last - vertices.begin(), forward};
         }
     }
     std::size_t make_edges(std::span<PgPartitionSourceRange> ranges,
@@ -199,7 +203,12 @@ struct PgPartitionTopology {
             piece.component = component;
         }
     }
-    void make_domains() {
+    void make_domains(std::span<const PgPartitionSourceRange> ranges) {
+        auto next = s.remap.values().first(ranges.size());
+        for (std::size_t i = 0; i < ranges.size(); ++i) {
+            op.visit();
+            next[i] = ranges[i].first;
+        }
         for (std::size_t i = 0; i < d.piece_count; ++i) {
             const auto& p = d.pieces.values()[i];
             const auto vertices = d.piece_vertices.values().subspan(
@@ -246,41 +255,25 @@ struct PgPartitionTopology {
             const auto provenance =
                 d.edge_sources.values().subspan(static_cast<std::size_t>(edge.first_source),
                                                 static_cast<std::size_t>(edge.source_count));
-            for (const auto source : provenance)
-                if (std::holds_alternative<PgPartitionNamedSource>(
-                        d.sources.values()[static_cast<std::size_t>(source)].descriptor)) {
-                    const auto& original = d.sources.values()[static_cast<std::size_t>(source)];
-                    const auto forward = op.point_order(g.original(original.endpoints[0]),
-                                                        g.original(original.endpoints[1])) < 0;
-                    g.append(d.traces, d.trace_count) = {static_cast<core::Index>(i), source,
-                                                         adjacent_piece, forward};
-                }
+            for (const auto source : provenance) {
+                op.visit();
+                const auto j = static_cast<std::size_t>(source);
+                if (!std::holds_alternative<PgPartitionNamedSource>(
+                        d.sources.values()[j].descriptor))
+                    continue;
+                // Edges are sorted by canonical endpoints, so each named source
+                // must form a continuous chain from its lower to its upper endpoint.
+                if (next[j] != edge.vertices[0])
+                    partition_fail(core::FailureCode::GeometryInvalid);
+                next[j] = edge.vertices[1];
+                g.append(d.traces, d.trace_count) = {static_cast<core::Index>(i), source,
+                                                     adjacent_piece, ranges[j].forward};
+            }
         }
-        for (std::size_t i = 0; i < d.sources.size(); ++i) {
-            const auto& source = d.sources.values()[i];
-            if (!std::holds_alternative<PgPartitionNamedSource>(source.descriptor))
-                continue;
-            const auto& a = g.original(source.endpoints[0]);
-            const auto& b = g.original(source.endpoints[1]);
-            const auto vertical = a.s == b.s;
-            const auto& x = vertical ? a.t : a.s;
-            const auto& y = vertical ? b.t : b.s;
-            auto expected = op.sub(x, y);
-            if (expected.sign() < 0)
-                expected = op.sub(g.zero, expected);
-            ExactRational total;
-            for (std::size_t j = 0; j < d.trace_count; ++j)
-                if (d.traces.values()[j].source == static_cast<core::Index>(i)) {
-                    const auto& edge =
-                        d.edges.values()[static_cast<std::size_t>(d.traces.values()[j].edge)];
-                    const auto& e = g.vertex(edge.vertices[0]);
-                    const auto& f = g.vertex(edge.vertices[1]);
-                    auto length = op.sub(vertical ? e.t : e.s, vertical ? f.t : f.s);
-                    if (length.sign() < 0)
-                        length = op.sub(g.zero, length);
-                    total = op.add(total, length);
-                }
-            if (!(total == expected))
+        for (std::size_t i = 0; i < ranges.size(); ++i) {
+            op.visit();
+            if (std::holds_alternative<PgPartitionNamedSource>(d.sources.values()[i].descriptor) &&
+                next[i] != ranges[i].past_last - 1)
                 partition_fail(core::FailureCode::GeometryInvalid);
         }
     }

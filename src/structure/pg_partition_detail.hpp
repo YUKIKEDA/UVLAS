@@ -21,6 +21,7 @@ struct PgPartitionEdgeOccurrence {
 };
 struct PgPartitionSourceRange {
     core::Index first = 0, past_last = 0;
+    bool forward = true;
 };
 struct PgPartitionHeightTrace {
     core::Index first_triangle = 0, second_triangle = 0, line = 0, edge = 0;

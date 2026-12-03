@@ -173,7 +173,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
           add(mul(4, mul(m, pairs)), mul(32, m)), mul(7, mul(c, m)), mul(6, c),
           mul(c, add(add(mul(10, o.segments), mul(24, p.triangles)), mul(4, p.cells))), mul(4, u),
           mul(4, o.input_points), mul(4, c), mul(3, p.cells), mul(3, p.layers), std::uint64_t{8},
-          mul(146, height_groups), mul(22, mul(u, p.named_segments)), mul(2, source_search_visits),
+          mul(146, height_groups), mul(4, p.named_segments), mul(2, source_search_visits),
           mul(8, mul(p.cells, add(pairs, u))), sort_ops})
         numeric = add(numeric, term);
     o.numeric_operations = numeric;
@@ -204,6 +204,7 @@ inline PgPartitionBudget partition_budget(const PgPartitionRequest& request,
                             atomization,
                             u,
                             source_search_visits,
+                            add(mul(2, o.segments), p.provenance_capacity),
                             add(mul(9, p.height_trace_capacity), sort(p.height_trace_capacity)),
                             mul(2, mul(u, u)),
                             mul(p.cells, add(u, pairs)),
