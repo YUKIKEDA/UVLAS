@@ -105,26 +105,30 @@ TEST_CASE("PG product rules preserve the triangle Jacobian on cut curved volumes
     const std::array duplicate{PgLineQuadratureNode{half, half}, PgLineQuadratureNode{half, half}};
     const std::array zero_weight{PgLineQuadratureNode{half, zero}};
     const auto prepare = [&](PgReferenceBasis& basis, PgVolumeProductRule input,
-                             core::ResourcePlan& plan) {
-        return PgDiscreteGram::prepare_product(std::move(basis), input, grid, limits, scratch,
-                                               plan);
+                             const PgDiscreteGramLimits& caps, core::ResourcePlan& plan) {
+        return PgDiscreteGram::prepare_product(std::move(basis), input, grid, caps, scratch, plan);
     };
     core::ResourcePlan rejected{profile};
     for (const auto& input : std::array{PgVolumeProductRule{wrong_moment, low, depth},
                                         PgVolumeProductRule{low, duplicate, depth},
                                         PgVolumeProductRule{low, low, zero_weight},
                                         PgVolumeProductRule{low, low, {}}}) {
-        check_failure(prepare(low_basis, input, rejected), core::FailureCode::InvalidInput);
+        check_failure(prepare(low_basis, input, limits, rejected), core::FailureCode::InvalidInput);
         CHECK(take(low_basis.size()) == size);
     }
+    auto no_workers = limits;
+    no_workers.maximum_workers = 0;
+    check_failure(prepare(low_basis, {low, low, depth}, no_workers, rejected),
+                  core::FailureCode::InvalidInput);
+    CHECK(take(low_basis.size()) == size);
     core::ResourcePlan no_storage{0};
-    check_failure(prepare(low_basis, {low, low, depth_pair}, no_storage),
+    check_failure(prepare(low_basis, {low, low, depth_pair}, limits, no_storage),
                   core::FailureCode::ResourceExceeded);
     // Payload admission precedes exact verification of the radial moment.
-    check_failure(prepare(low_basis, {wrong_moment, low, depth}, no_storage),
+    check_failure(prepare(low_basis, {wrong_moment, low, depth}, limits, no_storage),
                   core::FailureCode::ResourceExceeded);
     CHECK(no_storage.allocated_bytes() == 0);
-    auto low_gram = take(prepare(low_basis, {low, low, depth_pair}, low_plan));
+    auto low_gram = take(prepare(low_basis, {low, low, depth_pair}, limits, low_plan));
     REQUIRE(low_gram.rule().size() == 8 * volumes);
     CHECK(low_gram.info().points == low_gram.rule().size());
     const std::array<Q, 4> u{Q("1/4"), Q("1/4"), Q("3/4"), Q("3/4")};
@@ -170,11 +174,32 @@ TEST_CASE("PG product rules preserve the triangle Jacobian on cut curved volumes
         CHECK(product_entries[i].lower == explicit_entries[i].lower);
         CHECK(product_entries[i].upper == explicit_entries[i].upper);
     }
+    // The fixed sum storage must retain contributions above the width of a
+    // single endpoint, including with an independently expanded point rule.
+    const PgDiscreteGramGrid wide_grid{1450, grid.output_fractional_bits};
+    auto wide_product_basis = make_curve_basis(), wide_explicit_basis = make_curve_basis();
+    core::ResourcePlan wide_product_plan{profile}, wide_explicit_plan{profile};
+    const auto wide_product =
+        take(PgDiscreteGram::prepare_product(std::move(wide_product_basis), {low, low, depth_pair},
+                                             wide_grid, limits, scratch, wide_product_plan));
+    const auto wide_explicit =
+        take(PgDiscreteGram::prepare(std::move(wide_explicit_basis), explicit_points, wide_grid,
+                                     limits, scratch, wide_explicit_plan));
+    const auto wide_product_entries = take(wide_product.enclosure()).upper_triangle;
+    const auto wide_explicit_entries = take(wide_explicit.enclosure()).upper_triangle;
+    REQUIRE(wide_product_entries.size() == product_entries.size());
+    REQUIRE(wide_product_entries.size() == wide_explicit_entries.size());
+    for (std::size_t i = 0; i < wide_product_entries.size(); ++i) {
+        CHECK(wide_product_entries[i].lower == wide_explicit_entries[i].lower);
+        CHECK(wide_product_entries[i].upper == wide_explicit_entries[i].upper);
+        CHECK(q(wide_product_entries[i].lower) >= q(product_entries[i].lower));
+        CHECK(q(wide_product_entries[i].upper) <= q(product_entries[i].upper));
+    }
 
     // Admit mixed powers while excluding the integer powers and scratch used
     // by the common-denominator sum.
     auto axis_limits = limits;
-    const auto held = detail::basis_live_rationals + 16 + 4 * low_gram.rule().size() +
+    const auto held = detail::basis_live_rationals + 17 + 4 * low_gram.rule().size() +
                       2 * product_entries.size() + 3 * size +
                       detail::PgRankMonomialPowers::retained_rationals;
     const auto bytes_per_integer = 4 * (axis_limits.arithmetic.algebra.maximum_work_bits / 8);
@@ -246,7 +271,7 @@ TEST_CASE("PG product rules preserve the triangle Jacobian on cut curved volumes
     const std::array high{PgLineQuadratureNode{x1, a}, PgLineQuadratureNode{x2, b},
                           PgLineQuadratureNode{half, c}, PgLineQuadratureNode{x4, b},
                           PgLineQuadratureNode{x5, a}};
-    auto high_gram = take(prepare(high_basis, {high, high, depth}, high_plan));
+    auto high_gram = take(prepare(high_basis, {high, high, depth}, limits, high_plan));
     REQUIRE(high_gram.rule().size() == 25 * volumes);
     CHECK(high_gram.info().points == high_gram.rule().size());
 
@@ -306,7 +331,7 @@ TEST_CASE("PG product rules preserve the triangle Jacobian on cut curved volumes
     const auto points = volumes * midpoint_rule.size() * midpoint_rule.size() * depth_pair.size();
     const auto shared_slots = 4 * points + 2 * product_entries.size();
     const auto serial_slots =
-        shared_slots + detail::basis_live_rationals + 16 + 3 * size + power_slots + 32;
+        shared_slots + detail::basis_live_rationals + 17 + 3 * size + power_slots + 32;
     serial_limits.arithmetic.algebra.external_memory =
         ExactEstimateAdmission{(2 * serial_slots + 1) * bytes_per_integer};
     auto parallel_basis = make_curve_basis(), serial_basis = make_curve_basis();
@@ -316,15 +341,27 @@ TEST_CASE("PG product rules preserve the triangle Jacobian on cut curved volumes
     const auto serial_gram = take(PgDiscreteGram::prepare_product(
         std::move(serial_basis), many_points, grid, serial_limits, scratch, serial_plan));
     REQUIRE(parallel_gram.rule().size() == points);
-    if (std::thread::hardware_concurrency() > 1) {
+    const auto expected_workers = std::clamp(std::thread::hardware_concurrency(), 1U, 4U);
+    CHECK(parallel_gram.info().worker_count == expected_workers);
+    CHECK(serial_gram.info().worker_count == 1);
+    if (expected_workers > 1) {
         CHECK(parallel_plan.allocated_bytes() > serial_plan.allocated_bytes());
     }
+    core::ResourcePlan fallback_plan{serial_plan.allocated_bytes() + 4096};
+    auto fallback_basis = make_curve_basis();
+    const auto fallback_gram = take(PgDiscreteGram::prepare_product(
+        std::move(fallback_basis), many_points, grid, parallel_limits, scratch, fallback_plan));
+    CHECK(fallback_gram.info().worker_count == 1);
     const auto parallel_entries = take(parallel_gram.enclosure()).upper_triangle;
     const auto serial_entries = take(serial_gram.enclosure()).upper_triangle;
+    const auto fallback_entries = take(fallback_gram.enclosure()).upper_triangle;
     REQUIRE(parallel_entries.size() == serial_entries.size());
+    REQUIRE(serial_entries.size() == fallback_entries.size());
     for (std::size_t i = 0; i < serial_entries.size(); ++i) {
         CHECK(parallel_entries[i].lower == serial_entries[i].lower);
         CHECK(parallel_entries[i].upper == serial_entries[i].upper);
+        CHECK(fallback_entries[i].lower == serial_entries[i].lower);
+        CHECK(fallback_entries[i].upper == serial_entries[i].upper);
     }
 }
 

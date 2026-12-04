@@ -123,6 +123,15 @@ column_at(ReferenceArithmetic& m, const PgCoefficientDictionary& dictionary,
     return result;
 }
 
+void validate_determinant(ReferenceRadicals& field, const PgReferenceScalar& determinant,
+                          const R* bound) {
+    if (field.sign(determinant) <= 0)
+        partition_fail(core::FailureCode::GeometryInvalid);
+    if (bound != nullptr && field.sign({field.math.sub(determinant.rational, *bound),
+                                        field.math.copy(determinant.radical)}) < 0)
+        partition_fail(core::FailureCode::PrecisionUnresolved);
+}
+
 [[nodiscard]] PgReferenceValue
 evaluate_reference(ReferenceArithmetic& m, const PgGraphView& graph, const PgReferenceInputs& input,
                    const PgReferenceFrame& frame, const PgReferencePoint& query,
@@ -211,12 +220,7 @@ evaluate_reference(ReferenceArithmetic& m, const PgGraphView& graph, const PgRef
     const auto& j = out.jacobian_columns_metres;
     auto chart_area = field.cross(j[0], j[1]);
     out.determinant_metres_cubed = field.dot(chart_area, j[2]);
-    if (field.sign(out.determinant_metres_cubed) <= 0)
-        partition_fail(core::FailureCode::GeometryInvalid);
-    if (determinant_bound != nullptr &&
-        field.sign({m.sub(out.determinant_metres_cubed.rational, *determinant_bound),
-                    m.copy(out.determinant_metres_cubed.radical)}) < 0)
-        partition_fail(core::FailureCode::PrecisionUnresolved);
+    validate_determinant(field, out.determinant_metres_cubed, determinant_bound);
 
     if (std::holds_alternative<PgReferenceVolumePoint>(query)) {
         out.measure =
@@ -366,6 +370,18 @@ core::Result<PgReferenceBasis> PgReferenceBasis::prepare(PgReferenceGeometry&& g
     });
 }
 
+core::Result<PgReferenceBasis> PgReferenceBasis::prepare(PgReferenceGeometry&& geometry,
+                                                         const PgRankPreparationLimits& limits,
+                                                         core::Workspace& workspace,
+                                                         core::ResourcePlan& plan) noexcept {
+    return partition_entry([&]() -> core::Result<PgReferenceBasis> {
+        const auto source = partition_take(geometry.source());
+        auto rank = partition_take(PgRankPreparation::prepare(source.dictionary, source.partition,
+                                                              limits, workspace, plan));
+        return PgReferenceBasis{std::move(geometry), std::move(rank)};
+    });
+}
+
 BasisReferencePoint PgReferenceBasis::locate(ReferenceArithmetic& m,
                                              const PgReferencePoint& query) const {
     const auto graph = partition_take(geometry_.inputs_.graph.view());
@@ -378,6 +394,41 @@ BasisReferencePoint PgReferenceBasis::locate(ReferenceArithmetic& m,
     auto u = m.sub(m.mul(axis, point.s), index_value(m, 2 * point.cell.first + 1));
     auto v = m.sub(m.mul(axis, point.t), index_value(m, 2 * point.cell.second + 1));
     return {std::move(point), std::move(g_gradient), std::move(axis), std::move(u), std::move(v)};
+}
+
+BasisReferenceVolumeDepth PgReferenceBasis::locate_volume_depth(ReferenceArithmetic& m,
+                                                                const BasisReferencePoint& surface,
+                                                                const R& depth) const {
+    m.visit(1);
+    const auto one = m.constant("1");
+    check_fraction(m, depth, one);
+    const auto& reference = surface.reference;
+    const auto& partition = geometry_.inputs_.partition;
+    const auto& volume =
+        reference_at(partition_take(partition.volumes()), reference.partition_record);
+    const auto& layer = reference_at(partition_take(partition.layers()), volume.layer);
+    const auto& triangle = reference_at(partition_take(partition.triangles()), volume.triangle);
+    auto zeta = interpolate(m, layer.lower, layer.upper, depth);
+    const auto scale = m.mul(triangle.twice_area, m.sub(layer.upper, layer.lower));
+    const auto two = m.constant("2");
+    const auto half_zeta = m.div(zeta, two);
+    const auto half_h = m.div(reference.full_thickness_metres, two);
+    const auto z = m.mul(half_h, zeta);
+    std::array<PgReferenceVector, 2> tangents;
+    for (std::size_t d = 0; d < tangents.size(); ++d)
+        for (std::size_t i = 0; i < tangents[d].size(); ++i) {
+            const auto& normal_b = reference.normal[i].radical;
+            const auto& normal_b_gradient = reference.normal_chart_derivatives[d][i].radical;
+            tangents[d][i] = {
+                m.copy(reference.jacobian_columns_metres[d][i].rational),
+                m.add(m.mul(m.mul(half_zeta, reference.thickness_gradient_metres[d]), normal_b),
+                      m.mul(z, normal_b_gradient))};
+        }
+    ReferenceRadicals field{m, reference.g};
+    const auto determinant =
+        field.dot(field.cross(tangents[0], tangents[1]), reference.jacobian_columns_metres[2]);
+    validate_determinant(field, determinant, &geometry_.determinant_bound_);
+    return {std::move(zeta), field.scale(determinant, scale)};
 }
 
 std::array<std::array<ExactRational, 3>, 3>

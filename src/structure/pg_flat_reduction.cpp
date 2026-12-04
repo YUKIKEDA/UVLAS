@@ -80,7 +80,8 @@ public:
                                                     return a < b;
                                                 });
                 if (i != prior.end() && *i == partition_index(column)) {
-                    transpose_slot = static_cast<std::size_t>(i - rows.begin());
+                    transpose_slot = static_cast<std::size_t>(offsets[row]) +
+                                     static_cast<std::size_t>(i - prior.begin());
                     if (arithmetic.compare(lower[transpose_slot], value) != 0)
                         partition_fail(FailureCode::InvalidInput);
                 } else if (value.sign() != 0 || uniform_radius.sign() != 0) {

@@ -71,11 +71,8 @@ pg::PgPreparedPatch prepare_patch(const io::SiCase& source, const CasePgRuleBind
                         ? std::move(*qualified)
                         : partition_take(prepare_case_pg_reference(
                               source, rule.shell, limits.reference, workspace, plan));
-    const auto owners = partition_take(geometry.source());
-    auto rank = partition_take(pg::PgRankPreparation::prepare(owners.dictionary, owners.partition,
-                                                              limits.rank, workspace, plan));
-    auto basis = partition_take(pg::PgReferenceBasis::prepare(std::move(geometry), std::move(rank),
-                                                              limits.rank, workspace, plan));
+    auto basis = partition_take(
+        pg::PgReferenceBasis::prepare(std::move(geometry), limits.rank, workspace, plan));
     const auto* points = std::get_if<std::span<const pg::PgDiscreteVolumePoint>>(&rule.quadrature);
     auto gram = partition_take(
         points != nullptr
@@ -700,6 +697,8 @@ Builder::prepare(const io::SiCase& source, std::span<const CasePgRuleBinding> ru
                 input.step();
                 const auto& typed_case = partition_take(source.source_case()).get();
                 const auto root = partition_take(typed_case.root());
+                limits.gram.maximum_workers = std::min(
+                    limits.gram.maximum_workers, root.resources.record().threads.unsigned_value());
                 const auto model = root.model.record();
                 const auto source_count = partition_add(model.joints.size(), model.supports.size());
                 if (rules.empty() || rules.size() != model.shells.size())

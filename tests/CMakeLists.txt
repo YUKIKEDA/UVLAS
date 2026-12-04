@@ -225,7 +225,10 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
     set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,300,60>")
-    if(WIN32)
+    if(MSVC)
+        # The cross-format, SPCADD and material recovery cases all prepare exact PG data.
+        set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,1200,60>")
+    elseif(WIN32)
         set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,450,60>")
     endif()
     uvlas_add_test(io.external_shell_cross_format
@@ -261,9 +264,14 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         TIMEOUT "$<IF:$<CONFIG:Debug>,300,60>")
     add_test(NAME io.external_case_chart
         COMMAND uvlas_test_io_external_shell_cross_format "[.external-case-chart]")
+    set(external_case_chart_timeout "$<IF:$<CONFIG:Debug>,300,120>")
+    if(MSVC)
+        # Both authenticated chart routes exercise component or joint preparation.
+        set(external_case_chart_timeout "$<IF:$<CONFIG:Debug>,1200,120>")
+    endif()
     set_tests_properties(io.external_case_chart PROPERTIES
         LABELS "V-USE;V-PG;integration;negative;verification"
-        TIMEOUT "$<IF:$<CONFIG:Debug>,300,120>")
+        TIMEOUT ${external_case_chart_timeout})
 endif()
 
 if(WIN32)
@@ -922,9 +930,9 @@ target_include_directories(uvlas_test_structure_pg_product_quadrature
 if(UVLAS_SANITIZERS AND NOT MSVC)
     set_tests_properties(structure.pg_product_quadrature PROPERTIES TIMEOUT 420)
 elseif(MSVC)
-    # Debug evaluates the powered, explicit and narrow-limit curved Gram paths.
+    # Debug evaluates the curved Gram paths and all three worker admission cases.
     set_tests_properties(structure.pg_product_quadrature PROPERTIES
-        TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
+        TIMEOUT "$<IF:$<CONFIG:Debug>,1800,300>")
 endif()
 
 uvlas_add_test(structure.pg_prepared_patch
@@ -1156,6 +1164,11 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-reference]")
     set_tests_properties(coupling.case_pg_flat_equilibrium_seed PROPERTIES
         LABELS "FD-10;R-05;integration;verification" TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
+    add_test(NAME coupling.case_pg_flat_native_merge
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-native-merge]")
+    set_tests_properties(coupling.case_pg_flat_native_merge PROPERTIES
+        LABELS "N4-05;R-05;ST-08;integration;negative;verification"
+        TIMEOUT ${pg_flat_quadrature_timeout})
 endif()
 
 uvlas_add_test(coupling.case_uniform_flow

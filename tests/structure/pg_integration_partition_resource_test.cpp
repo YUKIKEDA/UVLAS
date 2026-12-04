@@ -263,7 +263,11 @@ TEST_CASE("PG partition admits exact caps and rejects every one-less cap before 
         CHECK(attempts.load(std::memory_order_relaxed) == 0);
     }
     {
-        core::ResourcePlan plan{forecast.owned_payload_bytes - 1};
+        constexpr std::uint64_t already_charged = 64;
+        core::ResourcePlan plan{forecast.owned_payload_bytes + already_charged - 1};
+        const auto preceding =
+            take(plan.allocate<std::byte>(already_charged, core::Operation::PrepareModel));
+        REQUIRE(preceding.size() == already_charged);
         const auto result = [&] {
             const FaultScope fault{0};
             return PgIntegrationPartition::prepare(request, bounded, workspace, plan);
@@ -271,7 +275,10 @@ TEST_CASE("PG partition admits exact caps and rejects every one-less cap before 
         REQUIRE_FALSE(result);
         CHECK(result.error().code == core::FailureCode::ResourceExceeded);
         CHECK(attempts.load(std::memory_order_relaxed) == 0);
-        CHECK(plan.allocated_bytes() == 0);
+        const core::ResourceUsage expected{core::ResourceKind::Bytes, forecast.owned_payload_bytes,
+                                           forecast.owned_payload_bytes - 1};
+        CHECK(result.error().details.resources == expected);
+        CHECK(plan.allocated_bytes() == already_charged);
     }
     {
         auto changed = bounded;

@@ -101,6 +101,7 @@ core::Result<PgPreparedPatch> PgPreparedPatch::prepare(PgFixedDiscreteGramCertif
                                                        core::ResourcePlan& plan) noexcept {
     return partition_entry([&]() -> core::Result<PgPreparedPatch> {
         auto coordinates = derive(source.conditioning(), source.rule(), limits, workspace, plan);
+        coordinates.info.fixed_rule_workers = source.worker_count();
         return PgPreparedPatch{std::move(source), std::move(coordinates)};
     });
 }

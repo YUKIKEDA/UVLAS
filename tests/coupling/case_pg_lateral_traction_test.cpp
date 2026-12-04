@@ -634,6 +634,42 @@ TEST_CASE("Case edge traction rejects invalid rules and foreign owners",
     CHECK(diagnostic.layer == core::LayerId{11});
     REQUIRE(prepared.evaluate(bound, -0.75, accuracy, limits, a.memory));
 
+    // The off-center one-node rule does not integrate a quadratic exactly.
+    // Its force must use the retained finite rule, including reversed sides
+    // and both displaced physical layers.
+    const auto rational_force = fixture::take(prepared.evaluate(
+        bound, 0, {160, zero, CasePgLateralTractionSumMode::ExactFlatWhenRational}, limits,
+        a.memory));
+    std::vector<std::array<Q, 3>> pointwise(rational_force.newtons.size());
+    for (const auto& point : prepared.points()) {
+        const pg::PgReferencePoint query =
+            pg::PgReferenceLateralPoint{point.face, point.face_along, point.depth};
+        const auto sample = fixture::take(
+            bound.patch().evaluate_reference(std::span{&query, 1}, a.limits, a.memory));
+        const auto& location = sample.points.values().front();
+        REQUIRE(exact(location.g) == 1);
+        const auto& area = std::get<pg::PgReferenceLateralMeasure>(location.measure).area;
+        const Q squared = exact(area.squared_norm.rational) + exact(area.squared_norm.radical);
+        const Q measure{sqrt(numerator(squared)), sqrt(denominator(squared))};
+        REQUIRE(measure * measure == squared);
+        const std::array<Q, 3> pressure = point.load == 31
+                                              ? std::array<Q, 3>{0, axial_traction(), 0}
+                                              : std::array<Q, 3>{-16, -6, 10};
+        for (std::size_t column = 0; column < pointwise.size(); ++column) {
+            const auto& shape = sample.columns.values()[column].value;
+            const Q shape_weight =
+                (exact(shape.rational) + exact(shape.radical)) * measure * exact(point.weight);
+            for (std::size_t axis = 0; axis < pressure.size(); ++axis)
+                pointwise[column][axis] += shape_weight * pressure[axis];
+        }
+    }
+    for (std::size_t column = 0; column < pointwise.size(); ++column)
+        for (std::size_t axis = 0; axis < pointwise[column].size(); ++axis) {
+            const auto& component = rational_force.newtons.values()[column][axis];
+            CHECK(exact(component.lower) == pointwise[column][axis]);
+            CHECK(exact(component.upper) == pointwise[column][axis]);
+        }
+
     // The original accepted preparation remains readable after each rejected attempt.
     CHECK(prepared.points().size() == 12);
     const auto saved = std::move(prepared);

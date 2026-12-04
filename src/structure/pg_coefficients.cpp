@@ -206,7 +206,11 @@ PgCoefficientDictionary::prepare(const PgGraph& graph_value, const PgCoefficient
                 }
                 {
                     const core::StageScope phase{verification, core::MeasurementStage::Preparation};
-                    PgCoefficientMapBuilder maps{generated};
+                    auto reconstruction = pg_take(plan.allocate<ExactRational>(
+                        static_cast<core::Index>(forecast.reconstruction_slots), operation));
+                    PgCoefficientMapBuilder maps{
+                        generated, reconstruction.values(),
+                        static_cast<std::size_t>(forecast.reconstruction_stride)};
                     maps.required(view);
                     maps.verify_basic(view);
                     maps.verify_curvatures(view, inverse, scale);

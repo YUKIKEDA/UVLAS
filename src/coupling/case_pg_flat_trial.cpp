@@ -596,10 +596,25 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                     partition_fail(FailureCode::StaleGeneration);
                 if (maximum_entries == 0)
                     partition_fail(FailureCode::ResourceExceeded);
-                const auto live =
-                    partition_add(retained_rationals_, partition_mul(2, maximum_entries));
                 auto tangent = partition_take(Tangent::prepare(
                     chart_, partition_index(residual_.size()), maximum_entries, plan));
+                auto basis_workspace =
+                    partition_take(pg::detail::PgFlatOriginalBasisWorkspace::prepare(limits, plan));
+                std::uint64_t maximum_triangle = 0;
+                for (const auto& saved : patches_.values()) {
+                    math.visit(1);
+                    if (saved.layout.count <= 0)
+                        partition_fail(FailureCode::StaleGeneration);
+                    const auto order =
+                        partition_mul(components, static_cast<std::uint64_t>(saved.layout.count));
+                    maximum_triangle = std::max(maximum_triangle,
+                                                partition_mul(order, partition_add(order, 1)) / 2);
+                }
+                if (maximum_triangle > maximum_entries)
+                    partition_fail(FailureCode::ResourceExceeded);
+                auto tangent_workspace =
+                    partition_take(pg::detail::PgFlatNativeTangentWorkspace::prepare(
+                        maximum_triangle, limits, plan));
                 for (const auto& saved : patches_.values()) {
                     if (!saved.bound || saved.elasticity == nullptr || saved.layout.count <= 0)
                         partition_fail(FailureCode::StaleGeneration);
@@ -615,11 +630,13 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                     for (const auto& gradient : saved.volumes.values()) {
                         if (!gradient)
                             partition_fail(FailureCode::StaleGeneration);
-                        const auto triangle = [&] {
+                        const auto live =
+                            partition_add(retained_rationals_, tangent.retained_rational_slots());
+                        auto triangle = [&] {
                             auto basis =
                                 partition_take(pg::detail::PgFlatOriginalBasisVolume::prepare(
-                                    patch, *gradient, columns.values(), remaining(math, live),
-                                    plan));
+                                    patch, *gradient, columns.values(), remaining(math, live), plan,
+                                    &basis_workspace));
                             account(math, basis.work());
                             auto moments = partition_take(saved.elasticity->volume_tangent_moments(
                                 bound, *gradient,
@@ -629,7 +646,8 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                             account(math, moments.work);
                             // assemble_native already admits the basis and moment owners.
                             return partition_take(moments.assemble_native(
-                                basis, maximum_entries, remaining(math, live), plan, mode));
+                                basis, maximum_entries, remaining(math, live), plan, mode,
+                                &tangent_workspace));
                         }();
                         account(math, triangle.work);
                         if (triangle.patch != saved.layout.basis ||
@@ -639,10 +657,11 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                             triangle.scalar_columns != columns.size())
                             partition_fail(FailureCode::StaleGeneration);
                         // append admits its own storage and the input triangle.
-                        const auto merged = partition_take(tangent.append(
-                            saved.layout.first, saved.layout.count, triangle.entries(),
-                            remaining(math, retained_rationals_), plan, triangle.entry_radius));
+                        const auto merged = partition_take(
+                            tangent.append_owned(saved.layout.first, saved.layout.count, triangle,
+                                                 remaining(math, retained_rationals_), plan));
                         account(math, merged);
+                        partition_take(tangent_workspace.recycle(std::move(triangle)));
                     }
                 }
                 math.cancel();

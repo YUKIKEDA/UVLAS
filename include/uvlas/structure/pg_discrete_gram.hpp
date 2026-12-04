@@ -45,14 +45,19 @@ public:
         return rule_.values();
     }
     [[nodiscard]] std::span<const PgOwnedDiscreteVolumePoint> rule() const&& = delete;
+    [[nodiscard]] std::uint32_t worker_count() const noexcept {
+        return worker_count_;
+    }
 
 private:
     friend class PgDiscreteGram;
     PgFixedDiscreteGramCertificate(PgConditioningCertificate&&,
-                                   core::PlannedBuffer<PgOwnedDiscreteVolumePoint>) noexcept;
+                                   core::PlannedBuffer<PgOwnedDiscreteVolumePoint>,
+                                   std::uint32_t worker_count) noexcept;
 
     PgConditioningCertificate conditioning_;
     core::PlannedBuffer<PgOwnedDiscreteVolumePoint> rule_;
+    std::uint32_t worker_count_;
 };
 
 struct PgDiscreteGramGrid {
@@ -63,12 +68,14 @@ struct PgDiscreteGramGrid {
 struct PgDiscreteGramLimits {
     PgReferenceLimits arithmetic;
     std::uint64_t maximum_integer_steps = 0;
+    std::uint64_t maximum_workers = 4; ///< Positive worker cap for the finite rule.
 };
 
 struct PgDiscreteGramInfo {
     PgReferenceCallInfo arithmetic;
     std::uint64_t integer_steps;
     std::size_t points;
+    std::uint32_t worker_count = 1; ///< Actual workers. One denotes serial evaluation.
 };
 
 /// Encloses the density-one inner product for an explicit finite quadrature rule.

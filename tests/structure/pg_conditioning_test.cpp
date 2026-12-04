@@ -1804,6 +1804,24 @@ TEST_CASE("PG generated factor certifies the original interval and uses one budg
     CHECK(q(take(accepted.transform_coefficient({1}, {1}, exact, setup))) == 2);
     CHECK(take(accepted.transform_coefficient({1}, {0}, exact, setup)).sign() == 0);
 
+    auto independent_basis = flat_basis(workspace, setup);
+    std::vector<ExactRational> expected(gram.size());
+    for (std::size_t j = 0; j < rank; ++j)
+        expected[slot(j, j)] = f.r("1");
+    expected[0] = f.r("1", "2");
+    expected[1] = f.r("-3", "4");
+    expected[2] = f.r("2");
+    core::ResourcePlan external_budget{profile};
+    const auto external =
+        take(PgConditioningCertificate::certify(std::move(independent_basis), {gram, 16},
+                                                {expected, 16}, full, workspace, external_budget));
+    CHECK(take(external.congruence_bound(exact, setup)).sign() == 0);
+    CHECK(take(external.info()).protected_rank == used.protected_rank);
+    // Retaining separate Gram and factor arrays costs at least one additional
+    // 3072-bit factor per upper-triangular entry.
+    constexpr std::uint64_t factor_bytes = 3072 / 8;
+    CHECK(used.payload_bytes < external_budget.allocated_bytes() + gram.size() * factor_bytes);
+
     basis = flat_basis(workspace, setup);
     core::ResourcePlan one_byte_short{used.payload_bytes - 1};
     check_failure(certify(grids, {used.payload_bytes, used.steps, {}}, one_byte_short, gram),
