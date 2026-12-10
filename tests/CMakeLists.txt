@@ -227,7 +227,7 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,300,60>")
     if(MSVC)
         # The cross-format, SPCADD and material recovery cases all prepare exact PG data.
-        set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,1200,60>")
+        set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,1200,300>")
     elseif(WIN32)
         set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,450,60>")
     endif()
@@ -1142,8 +1142,10 @@ target_include_directories(uvlas_test_coupling_case_pg_flat_elastic PRIVATE
 set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,900,120>")
 if(UVLAS_SANITIZERS)
     set(pg_flat_quadrature_timeout 1800)
+elseif(MSVC)
+    # The full exact quadrature passed in 2141 s in MSVC Debug and exceeded 120 s in Release.
+    set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,2400,600>")
 elseif(WIN32)
-    # The Windows Debug runner exceeded 900 s while Linux Debug completed in 340 s.
     set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,2400,120>")
 endif()
 uvlas_add_test(coupling.case_pg_flat_quadrature
