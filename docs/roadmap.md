@@ -129,6 +129,7 @@ flowchart LR
 | IM06-4 | Feat | 全caseの所有typed schemaとexact値・参照・資源検査 | #126 | Done |
 | IM06-5 | Design | SI変換・入力精度・所有と変換予算の開始契約 | #135 | Done |
 | IM06-6 | Feat | 所有SI入力・元exact値と成分別精度変換 | #148 | Done |
+| IM06-7 | Design | 可視化で出力する変形後のシェル全厚 | #442 | In progress |
 
 ## 残リスクと止める位置
 
