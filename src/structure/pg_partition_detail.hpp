@@ -16,8 +16,15 @@ struct PgPartitionClipEdge {
     core::Index line = 0;
 };
 struct PgPartitionEdgeOccurrence {
-    core::Index first = 0, second = 0, piece = 0;
+    core::Index first = 0, second = 0, piece = 0, line = 0;
     bool forward = true;
+};
+struct PgPartitionSourceRange {
+    core::Index first = 0, past_last = 0;
+    bool forward = true;
+};
+struct PgPartitionHeightTrace {
+    core::Index first_triangle = 0, second_triangle = 0, line = 0, edge = 0;
 };
 struct PgPartitionData {
     std::optional<PgGraph> graph;

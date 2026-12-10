@@ -13,8 +13,13 @@ inline PgIntegrationPartition partition_prepare(const PgPartitionRequest& reques
     auto lease = partition_take(workspace.acquire());
     const auto before = plan.allocated_bytes();
     auto budget = partition_budget(request, limits);
-    if (budget.report.owned_payload_bytes > plan.remaining_bytes())
-        partition_fail(core::FailureCode::ResourceExceeded);
+    const auto remaining = plan.remaining_bytes();
+    if (budget.report.owned_payload_bytes > remaining) {
+        core::FailureDetails details;
+        details.resources = core::ResourceUsage{core::ResourceKind::Bytes,
+                                                budget.report.owned_payload_bytes, remaining};
+        throw PartitionAbort{{core::FailureCode::ResourceExceeded, partition_operation, details}};
+    }
     auto storage = partition_allocate<PgPartitionData>(plan, 1);
     partition_cancel(limits);
     auto& d = storage.values()[0];
@@ -45,17 +50,9 @@ inline PgIntegrationPartition partition_prepare(const PgPartitionRequest& reques
     d.traces = partition_allocate<PgPartitionEdgeTrace>(plan, budget.trace_capacity);
     d.contacts = partition_allocate<PgPartitionContact>(plan, budget.contact_capacity);
     PgPartitionScratch scratch;
-    scratch.raw_lines = partition_allocate<PgPartitionLine>(plan, p.line_capacity);
-    scratch.raw_vertices = partition_allocate<PgPartitionPoint>(plan, p.intersection_capacity);
-    for (auto& array : scratch.pieces)
-        array = partition_allocate<PgPartitionClipPiece>(plan, p.piece_capacity);
-    for (auto& array : scratch.clip)
-        array = partition_allocate<PgPartitionClipEdge>(plan, p.clip_vertex_capacity);
-    scratch.occurrences = partition_allocate<PgPartitionEdgeOccurrence>(plan, p.edge_capacity);
     scratch.order = partition_allocate<core::Index>(plan, budget.scratch_capacity);
     scratch.merge = partition_allocate<core::Index>(plan, budget.scratch_capacity);
     scratch.remap = partition_allocate<core::Index>(plan, budget.scratch_capacity);
-    scratch.queue = partition_allocate<core::Index>(plan, budget.scratch_capacity);
     PgPartitionAlgebra algebra{limits, budget, plan};
     PgPartitionGeometry geometry{d, scratch, algebra, request};
     const auto measured = limits.algebra.timing == ExactTimingMode::Enabled;
@@ -70,20 +67,48 @@ inline PgIntegrationPartition partition_prepare(const PgPartitionRequest& reques
     }
     {
         const core::StageScope phase{intersection_timing, core::MeasurementStage::Preparation};
+        scratch.raw_lines = partition_allocate<PgPartitionLine>(plan, p.line_capacity);
         geometry.make_lines();
+        scratch.raw_lines = {};
+        scratch.raw_vertices = partition_allocate<PgPartitionPoint>(plan, p.intersection_capacity);
         geometry.make_vertices();
+        scratch.raw_vertices = {};
     }
     {
         const core::StageScope phase{planar_timing, core::MeasurementStage::Preparation};
-        geometry.arrange();
+        for (auto& array : scratch.pieces)
+            array = partition_allocate<PgPartitionClipPiece>(plan, p.piece_capacity);
+        for (auto& array : scratch.clip)
+            array = partition_allocate<PgPartitionClipEdge>(plan, p.clip_vertex_capacity);
+        {
+            auto cut_signs = partition_allocate<std::int8_t>(plan, p.intersection_capacity);
+            geometry.arrange(cut_signs.values());
+        }
+        const auto inactive = 1 - geometry.active_clip;
+        scratch.pieces[inactive] = {};
+        scratch.clip[inactive] = {};
+        scratch.occurrences = partition_allocate<PgPartitionEdgeOccurrence>(plan, p.edge_capacity);
         geometry.retain_pieces();
+        scratch.pieces = {};
+        scratch.clip = {};
     }
     {
         const core::StageScope phase{trace_timing, core::MeasurementStage::Preparation};
         PgPartitionTopology topology{geometry};
-        topology.make_edges();
+        auto ranges = partition_allocate<PgPartitionSourceRange>(plan, p.segments);
+        {
+            auto heights =
+                partition_allocate<PgPartitionHeightTrace>(plan, budget.height_trace_capacity);
+            const auto height_count = topology.make_edges(ranges.values(), heights);
+            scratch.occurrences = {};
+            topology.verify_heights(heights.values().first(height_count));
+        }
+        scratch.merge = {};
+        // Edge sorting is finished. Components and contacts use the same buffer.
+        scratch.queue = std::move(scratch.order);
         topology.components();
-        topology.make_domains();
+        topology.make_domains(ranges.values());
+        ranges = {};
         topology.contacts();
         PgPartitionHash content{algebra, {}};
         content(d);

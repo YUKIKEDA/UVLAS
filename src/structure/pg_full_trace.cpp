@@ -257,11 +257,13 @@ void fill_trace_columns(ReferenceArithmetic& math, const TracePatch& side,
     }
 }
 
+using TraceRow = core::PlannedBuffer<PgTraceSparseEntry>;
+
 struct TraceStorage {
     std::span<PgTraceOriginalRow> rows;
-    std::span<std::size_t> offsets;
-    std::span<PgTraceSparseEntry> terms;
+    std::span<TraceRow> unique_rows;
     std::span<PgTraceSparseEntry> scratch;
+    std::uint64_t maximum_nonzeros = 0;
     std::size_t row_count = 0, unique_count = 0, entry_count = 0;
 };
 
@@ -308,8 +310,7 @@ void retain_trace_row(ReferenceArithmetic& math, TraceStorage& storage, PgTraceO
         std::size_t unique = 0;
         for (; unique < storage.unique_count; ++unique) {
             math.visit(1);
-            const auto first = storage.offsets[unique];
-            const auto prior = storage.terms.subspan(first, storage.offsets[unique + 1] - first);
+            const auto prior = storage.unique_rows[unique].values();
             const auto same = [&](const auto& x, const auto& y) {
                 math.visit(1);
                 return x.column == y.column && math.compare(x.coefficient, y.coefficient) == 0;
@@ -318,13 +319,17 @@ void retain_trace_row(ReferenceArithmetic& math, TraceStorage& storage, PgTraceO
                 break;
         }
         if (unique == storage.unique_count) {
-            if (terms.size() > storage.terms.size() - storage.entry_count)
+            if (terms.size() > storage.maximum_nonzeros - storage.entry_count)
                 partition_fail(core::FailureCode::ResourceExceeded);
+            auto retained = partition_take(math.plan.allocate<PgTraceSparseEntry>(
+                partition_index(terms.size()), partition_operation));
+            auto output = retained.values().begin();
             for (auto& term : terms) {
                 math.visit(1);
-                storage.terms[storage.entry_count++] = std::move(term);
+                *output++ = std::move(term);
             }
-            storage.offsets[++storage.unique_count] = storage.entry_count;
+            storage.unique_rows[storage.unique_count++] = std::move(retained);
+            storage.entry_count += terms.size();
         }
         row.unique_row = partition_index(unique);
     }
@@ -353,38 +358,35 @@ struct TraceCapacity {
 struct TraceBuffers {
     core::PlannedBuffer<PgTraceOverlap> overlaps;
     core::PlannedBuffer<PgTraceOriginalRow> rows;
-    core::PlannedBuffer<std::size_t> offsets;
-    core::PlannedBuffer<PgTraceSparseEntry> terms, scratch;
+    core::PlannedBuffer<TraceRow> unique_rows;
+    core::PlannedBuffer<PgTraceSparseEntry> scratch;
     core::PlannedBuffer<ExactRational> table;
 };
 
 [[nodiscard]] TraceBuffers allocate_trace(ReferenceArithmetic& math, const TraceCapacity& shape) {
     auto& plan = math.plan;
-    const auto [max_overlaps, columns, rows_count, term_cap, table_count] = shape;
-    const auto offset_count = partition_add(rows_count, 1);
+    const auto max_overlaps = shape.overlaps, columns = shape.columns, rows_count = shape.rows,
+               table_count = shape.table;
     auto bytes = partition_add(partition_mul(max_overlaps, sizeof(PgTraceOverlap)),
                                partition_mul(rows_count, sizeof(PgTraceOriginalRow)));
-    bytes = partition_add(bytes, partition_mul(offset_count, sizeof(std::size_t)));
-    bytes = partition_add(
-        bytes, partition_mul(partition_add(columns, term_cap), sizeof(PgTraceSparseEntry)));
+    bytes = partition_add(bytes, partition_mul(rows_count, sizeof(TraceRow)));
+    bytes = partition_add(bytes, partition_mul(columns, sizeof(PgTraceSparseEntry)));
     bytes = partition_add(bytes, partition_mul(table_count, sizeof(ExactRational)));
     if (bytes > plan.remaining_bytes())
         partition_fail(core::FailureCode::ResourceExceeded);
-    math.visit(partition_add(table_count, partition_add(term_cap, offset_count)));
+    math.visit(partition_add(table_count, rows_count));
     auto overlaps = partition_take(
         plan.allocate<PgTraceOverlap>(partition_index(max_overlaps), partition_operation));
     auto rows = partition_take(
         plan.allocate<PgTraceOriginalRow>(partition_index(rows_count), partition_operation));
-    auto offsets = partition_take(
-        plan.allocate<std::size_t>(partition_index(offset_count), partition_operation));
-    auto terms = partition_take(
-        plan.allocate<PgTraceSparseEntry>(partition_index(term_cap), partition_operation));
+    auto unique_rows =
+        partition_take(plan.allocate<TraceRow>(partition_index(rows_count), partition_operation));
     auto scratch = partition_take(
         plan.allocate<PgTraceSparseEntry>(partition_index(columns), partition_operation));
     auto table = partition_take(
         plan.allocate<ExactRational>(partition_index(table_count), partition_operation));
-    return {std::move(overlaps), std::move(rows),    std::move(offsets),
-            std::move(terms),    std::move(scratch), std::move(table)};
+    return {std::move(overlaps), std::move(rows), std::move(unique_rows), std::move(scratch),
+            std::move(table)};
 }
 
 void retain_overlap_rows(ReferenceArithmetic& math, TraceStorage& store,
@@ -410,12 +412,10 @@ void retain_overlap_rows(ReferenceArithmetic& math, TraceStorage& store,
 
 PgFullTrace::PgFullTrace(core::PlannedBuffer<PgTraceOverlap> overlaps,
                          core::PlannedBuffer<PgTraceOriginalRow> rows,
-                         core::PlannedBuffer<std::size_t> offsets,
-                         core::PlannedBuffer<PgTraceSparseEntry> terms, PgTraceInfo info) noexcept
+                         core::PlannedBuffer<TraceRow> coefficients, PgTraceInfo info) noexcept
     : overlaps_(std::move(overlaps)),
       rows_(std::move(rows)),
-      offsets_(std::move(offsets)),
-      coefficients_(std::move(terms)),
+      coefficients_(std::move(coefficients)),
       info_(info) {}
 
 core::Result<PgFullTrace>
@@ -441,8 +441,8 @@ PgFullTrace::prepare(const PgPreparedPatch& left, std::span<const PgTraceEdgeSpa
             partition_fail(core::FailureCode::InvalidInput);
 
         auto buffers = allocate_trace(math, shape);
-        TraceStorage store{buffers.rows.values(), buffers.offsets.values(), buffers.terms.values(),
-                           buffers.scratch.values()};
+        TraceStorage store{buffers.rows.values(), buffers.unique_rows.values(),
+                           buffers.scratch.values(), shape.terms};
         std::size_t l = 0, r = 0, n = 0;
         while (l < left_spans.size() && r < right_spans.size()) {
             math.visit(1);
@@ -489,8 +489,7 @@ PgFullTrace::prepare(const PgPreparedPatch& left, std::span<const PgTraceEdgeSpa
         math.cancel();
         return PgFullTrace{std::move(buffers.overlaps),
                            std::move(buffers.rows),
-                           std::move(buffers.offsets),
-                           std::move(buffers.terms),
+                           std::move(buffers.unique_rows),
                            {PgTraceKind::Connection, left_info.identity, right_info.identity,
                             partition_index(a.columns), partition_index(b.columns), n,
                             store.row_count, store.unique_count, store.entry_count, math.info()}};
@@ -515,8 +514,8 @@ core::Result<PgFullTrace> PgFullTrace::prepare_support(
         const auto shape = admit_trace(math, a.columns, spans.size(), limits.maximum_nonzeros);
         validate_spans(math, spans);
         auto buffers = allocate_trace(math, shape);
-        TraceStorage store{buffers.rows.values(), buffers.offsets.values(), buffers.terms.values(),
-                           buffers.scratch.values()};
+        TraceStorage store{buffers.rows.values(), buffers.unique_rows.values(),
+                           buffers.scratch.values(), shape.terms};
         PgTracePolynomial cleared;
         cleared.coefficients[0] = math.constant("1");
         for (std::size_t i = 0; i < spans.size(); ++i) {
@@ -539,8 +538,7 @@ core::Result<PgFullTrace> PgFullTrace::prepare_support(
         math.cancel();
         return PgFullTrace{std::move(buffers.overlaps),
                            std::move(buffers.rows),
-                           std::move(buffers.offsets),
-                           std::move(buffers.terms),
+                           std::move(buffers.unique_rows),
                            {PgTraceKind::Support,
                             identity,
                             {},
@@ -555,19 +553,19 @@ core::Result<PgFullTrace> PgFullTrace::prepare_support(
 }
 
 core::Result<PgTraceInfo> PgFullTrace::info() const noexcept {
-    if (offsets_.size() == 0)
+    if (overlaps_.size() == 0)
         return std::unexpected(core::Failure{core::FailureCode::InvalidInput, partition_operation});
     return info_;
 }
 
 std::span<const PgTraceOverlap> PgFullTrace::overlaps() const& noexcept {
-    return offsets_.size() == 0 ? std::span<const PgTraceOverlap>{}
-                                : overlaps_.values().first(info_.overlaps);
+    return overlaps_.size() == 0 ? std::span<const PgTraceOverlap>{}
+                                 : overlaps_.values().first(info_.overlaps);
 }
 
 std::span<const PgTraceOriginalRow> PgFullTrace::original_rows() const& noexcept {
-    return offsets_.size() == 0 ? std::span<const PgTraceOriginalRow>{}
-                                : rows_.values().first(info_.original_rows);
+    return overlaps_.size() == 0 ? std::span<const PgTraceOriginalRow>{}
+                                 : rows_.values().first(info_.original_rows);
 }
 
 core::Result<std::span<const PgTraceSparseEntry>>
@@ -577,8 +575,7 @@ PgFullTrace::unique_row(core::Index row) const& noexcept {
         if (row < 0 || static_cast<std::uint64_t>(row) >= current.unique_rows)
             partition_fail(core::FailureCode::InvalidInput);
         const auto i = static_cast<std::size_t>(row);
-        const auto offsets = offsets_.values();
-        return coefficients_.values().subspan(offsets[i], offsets[i + 1] - offsets[i]);
+        return coefficients_.values()[i].values();
     });
 }
 

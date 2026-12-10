@@ -34,6 +34,7 @@ struct PgCoefficientPlan {
     std::uint64_t record_capacity = 0;
     std::uint64_t map_capacity = 0;
     std::uint64_t c_map_capacity = 0;
+    std::uint64_t reconstruction_slots = 0, reconstruction_stride = 0;
 };
 // Source/planner audit units (not independent caps or dummy reservations):
 // packet: one Data, full-column provenance, sparse record-capacity metadata,

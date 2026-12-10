@@ -111,11 +111,33 @@ struct PgFlatNativeStiffnessTriangle {
     [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry> entries() const&& = delete;
 };
 
+/// Reuses fixed-size exact contraction arrays across sequential volumes.
+class PgFlatNativeTangentWorkspace {
+public:
+    PgFlatNativeTangentWorkspace(PgFlatNativeTangentWorkspace&&) noexcept;
+    PgFlatNativeTangentWorkspace& operator=(PgFlatNativeTangentWorkspace&&) noexcept;
+    ~PgFlatNativeTangentWorkspace();
+
+    [[nodiscard]] static core::Result<PgFlatNativeTangentWorkspace>
+    prepare(std::uint64_t maximum_triangle_entries, const PgReferenceLimits&,
+            core::ResourcePlan&) noexcept;
+
+    /// Return the cleared output array after the Case has consumed this volume.
+    [[nodiscard]] core::Result<void> recycle(PgFlatNativeStiffnessTriangle&&) noexcept;
+
+private:
+    friend class PgFlatTangentMoments;
+    struct State;
+    explicit PgFlatNativeTangentWorkspace(core::PlannedBuffer<State>) noexcept;
+    core::PlannedBuffer<State> state_;
+};
+
 class PgFlatTangentMoments {
 public:
     PgFlatTangentMoments(PgFlatTangentMoments&&) noexcept = default;
     PgFlatTangentMoments& operator=(PgFlatTangentMoments&&) noexcept = default;
 
+    /// Exact isotropic StVK with zero initial Green strain.
     [[nodiscard]] static core::Result<PgFlatTangentMoments>
     prepare(const PgFlatMoments&, const PgShellElasticLaw&, const PgFlatVolumeGradient&,
             const PgReferenceLimits&, core::ResourcePlan&,
@@ -137,13 +159,19 @@ public:
                     const PgReferenceLimits&, core::ResourcePlan&,
                     PgFlatTangentAssembly = PgFlatTangentAssembly::Exact) const noexcept;
 
+    [[nodiscard]] core::Result<PgFlatNativeStiffnessTriangle>
+    assemble_native(const PgFlatOriginalBasisVolume&, std::uint64_t maximum_entries,
+                    const PgReferenceLimits&, core::ResourcePlan&, PgFlatTangentAssembly,
+                    PgFlatNativeTangentWorkspace*) const noexcept;
+
     [[nodiscard]] std::uint64_t retained_rational_slots() const noexcept;
 
     PgReferenceCallInfo work;
 
 private:
     using Entries = std::array<core::PlannedBuffer<ExactRational>, 45>;
-    PgFlatTangentMoments(const PgFlatVolumeGradient&, ExactRational&&, Entries&&,
+    using EntryIndices = std::array<unsigned, 45>;
+    PgFlatTangentMoments(const PgFlatVolumeGradient&, ExactRational&&, Entries&&, EntryIndices,
                          ExactRational&& projected_volume_error, PgReferenceCallInfo) noexcept;
 
     PgPreparedPatchIdentity patch_;
@@ -151,6 +179,7 @@ private:
     core::LayerId layer_;
     ExactRational measure_, zero_, projected_volume_error_;
     Entries entries_;
+    EntryIndices entry_indices_;
 };
 
 struct PgFlatOriginalElasticVolumeAction {

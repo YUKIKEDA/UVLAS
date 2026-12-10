@@ -786,20 +786,32 @@ inline PgCoefficientPlan pg_coefficient_plan(const PgGraphView& graph,
     map_scalar.first = 0;
     map_scalar.second = 0;
     map_scalar.degree = 0;
-    PgBudgetPolynomial worst;
+    auto worst = pg_budget_union(pg_budget_union(r_tensor, d_tensor), geometry.f);
     for (std::size_t j = 0; j < 3; ++j) {
         worst = pg_budget_union(worst, maximum_p[j]);
         worst = pg_budget_union(worst, maximum_v[j]);
     }
     worst.terms = std::min(pg_monomials(worst.degree),
                            pg_mul(pg_add(worst.first, 1), pg_add(worst.second, 1)));
+    result.reconstruction_stride = pg_add(worst.second, 1);
+    result.reconstruction_slots = pg_mul(pg_add(worst.first, 1), result.reconstruction_stride);
+    b.canonical_terms = std::max(b.canonical_terms, worst.terms);
+    const auto saved_charging = b.charging;
+    b.charging = false;
     const auto weighted = b.s(worst, map_scalar);
+    b.charging = saved_charging;
     auto partial_sum = weighted;
     // Partial sums include every tensor-basis or interval-curvature entry.
     partial_sum.l1 = pg_add(partial_sum.l1, pg_log(std::max((n + 2) * (n + 2), 8 * axis)));
-    partial_sum.storage = std::max(partial_sum.storage, b.value_bits(partial_sum));
-    b.repeat = 3 * result.map_capacity * cells;
-    (void)b.a(partial_sum, b.s(worst, map_scalar));
+    const auto reconstruction_value = std::max({b.value_bits(worst), b.value_bits(map_scalar),
+                                                b.value_bits(weighted), b.value_bits(partial_sum)});
+    partial_sum.storage = pg_add(pg_mul(2, reconstruction_value), 1);
+    b.retain(partial_sum, 1);
+    // Each term of a referenced polynomial contributes at most one rational
+    // product and one rational addition, with no intermediate polynomial storage.
+    const auto reconstruction_terms = pg_mul(pg_mul(3, result.map_capacity), cells);
+    pg_budget_native_payload(b, pg_mul(pg_mul(2, reconstruction_terms), worst.terms),
+                             reconstruction_value);
     for (std::uint64_t degree = 0; degree < 8; ++degree) {
         const auto saved = b.charging;
         b.charging = false;
@@ -855,6 +867,7 @@ inline PgCoefficientPlan pg_coefficient_plan(const PgGraphView& graph,
     baseline = pg_add(baseline, pg_mul(result.map_capacity, sizeof(PgRequiredMapEntry)));
     baseline = pg_add(baseline, pg_mul(result.c_map_capacity, sizeof(PgAnchorCMapEntry)));
     baseline = pg_add(baseline, pg_mul(cells, sizeof(PgCoefficientCellCache)));
+    baseline = pg_add(baseline, pg_mul(result.reconstruction_slots, sizeof(ExactRational)));
     baseline = pg_add(baseline, graph_clone);
     result.report.planned_owned_payload_upper_bytes = pg_add(baseline, b.payload);
     result.report.planned_column_capacity = result.full_columns;
