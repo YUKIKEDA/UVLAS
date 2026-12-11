@@ -428,8 +428,8 @@ read_mesh_sidecar(const AcquiredRootSnapshot& snapshot, const MeshSidecarLimits&
                     reader.fail(Reason::Snapshot);
                 }
                 std::optional<InputDiagnostic> json;
-                auto doc =
-                    read_json_object(file.bytes, snapshot.location.source, limits.json, plan, json);
+                auto doc = read_json_object(file.bytes, snapshot.location.source, limits.json, plan,
+                                            json, stop);
                 reader.step();
                 if (!doc) {
                     if (diagnostic) {

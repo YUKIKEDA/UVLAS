@@ -5,7 +5,6 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <bit>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -22,6 +21,33 @@ using Json = nlohmann::json;
 struct Rejection {
     core::Failure failure;
 };
+
+constexpr std::size_t cancellation_interval = 4096;
+
+void check_cancellation(const std::stop_token& stop, const core::FailureDetails& details) {
+    if (stop.stop_requested())
+        throw Rejection{core::Failure{core::FailureCode::Cancelled, operation, details}};
+}
+
+// Poll within JSON tokens as well as between them. SAX events alone do not
+// interrupt a long string or a run of whitespace.
+struct CancellableJsonInput {
+    using char_type = char;
+
+    std::span<const char> bytes;
+    const std::stop_token& stop;
+    const core::FailureDetails& details;
+    std::size_t cursor{};
+
+    std::char_traits<char>::int_type get_character() {
+        if (cursor % cancellation_interval == 0)
+            check_cancellation(stop, details);
+        if (cursor == bytes.size())
+            return std::char_traits<char>::eof();
+        return std::char_traits<char>::to_int_type(bytes[cursor++]);
+    }
+};
+
 struct Context {
     SourceId source;
     std::optional<InputDiagnostic>& diagnostic;
@@ -729,14 +755,15 @@ void root_envelope(InputDocumentData& data, Context& context, bool require_case)
 core::Result<InputDocument> read_document(std::span<const std::byte> bytes, SourceId source,
                                           const InputLimits& limits, core::ResourcePlan& resources,
                                           std::optional<InputDiagnostic>& diagnostic,
-                                          core::FailureDetails details,
-                                          bool require_case) noexcept {
+                                          core::FailureDetails details, bool require_case,
+                                          const std::stop_token& stop) noexcept {
     diagnostic.reset();
     Context context{source,       diagnostic,   details,     std::nullopt,
                     std::nullopt, std::nullopt, std::nullopt};
     auto result = core::guard_entry(
         operation, core::FailureCode::InvalidInput, details, [&]() -> core::Result<InputDocument> {
             try {
+                check_cancellation(stop, details);
                 const auto n = static_cast<std::uint64_t>(bytes.size());
                 if (n > limits.maximum_source_bytes)
                     context.quota(InputQuota::SourceBytes, limits.maximum_source_bytes, n);
@@ -789,9 +816,16 @@ core::Result<InputDocument> read_document(std::span<const std::byte> bytes, Sour
                 data.parser_plan = context.plan;
                 data.source =
                     take(resources.allocate<char>(as_index(n, context), operation), context);
-                for (std::size_t i = 0; i < bytes.size(); ++i)
-                    data.source.values()[i] = std::bit_cast<char>(bytes[i]);
-                context.digest = detail::source_digest(std::as_bytes(data.source.values()));
+                const auto owned_source = data.source.values();
+                boost::hash2::sha2_256 source_hash;
+                for (std::size_t i = 0; i < bytes.size();) {
+                    check_cancellation(stop, details);
+                    const auto count = std::min(cancellation_interval, bytes.size() - i);
+                    std::memcpy(owned_source.data() + i, bytes.data() + i, count);
+                    source_hash.update(owned_source.data() + i, count);
+                    i += count;
+                }
+                context.digest = detail::finish_source_digest(source_hash);
                 data.identity = SourceIdentity{source, n, *context.digest};
                 if (bytes.empty())
                     context.reject(core::FailureCode::InvalidInput,
@@ -803,12 +837,19 @@ core::Result<InputDocument> read_document(std::span<const std::byte> bytes, Sour
                     context.reject(core::FailureCode::InvalidInput,
                                    InputDiagnosticReason::ByteOrderMark);
                 }
-                for (std::size_t i = 0; i < source_bytes.size(); ++i)
-                    if (source_bytes[i] == std::byte{0}) {
-                        context.position = i;
+                for (std::size_t i = 0; i < source_bytes.size();) {
+                    check_cancellation(stop, details);
+                    const auto count = std::min(cancellation_interval, source_bytes.size() - i);
+                    const auto block = source_bytes.subspan(i, count);
+                    const auto null_byte = std::ranges::find(block, std::byte{0});
+                    if (null_byte != block.end()) {
+                        context.position =
+                            i + static_cast<std::uint64_t>(null_byte - block.begin());
                         context.reject(core::FailureCode::InvalidInput,
                                        InputDiagnosticReason::RawNull);
                     }
+                    i += count;
+                }
                 data.nodes =
                     take(resources.allocate<detail::InputNode>(as_index(nodes, context), operation),
                          context);
@@ -827,21 +868,28 @@ core::Result<InputDocument> read_document(std::span<const std::byte> bytes, Sour
                     resources.allocate<detail::BuildFrame>(as_index(depth, context), operation),
                     context);
                 DocumentSax sax{data, frames, limits, context};
-                auto adapter = nlohmann::detail::input_adapter(data.source.values().begin(),
-                                                               data.source.values().end());
-                nlohmann::detail::parser<Json, decltype(adapter)> parser(decltype(adapter){adapter},
-                                                                         nullptr, true, false);
-                if (!parser.sax_parse(&sax, true))
+                const auto parse = [&sax](auto adapter) {
+                    nlohmann::detail::parser<Json, decltype(adapter)> parser(std::move(adapter),
+                                                                             nullptr, true, false);
+                    return parser.sax_parse(&sax, true);
+                };
+                const bool parsed = stop.stop_possible()
+                                        ? parse(CancellableJsonInput{owned_source, stop, details})
+                                        : parse(nlohmann::detail::input_adapter(
+                                              owned_source.begin(), owned_source.end()));
+                check_cancellation(stop, details);
+                if (!parsed)
                     context.reject(core::FailureCode::InvalidInput,
                                    InputDiagnosticReason::JsonSyntax);
                 root_envelope(data, context, require_case);
+                check_cancellation(stop, details);
                 diagnostic.reset();
                 return InputDocumentFactory::document(std::move(owner));
             } catch (const Rejection& rejection) {
                 return std::unexpected(rejection.failure);
             }
         });
-    if (!result && !diagnostic) {
+    if (!result && !diagnostic && result.error().code != core::FailureCode::Cancelled) {
         context.describe(result.error().code == core::FailureCode::ResourceExceeded
                              ? InputDiagnosticReason::Allocation
                              : InputDiagnosticReason::UnexpectedException);
@@ -855,13 +903,14 @@ core::Result<InputDocument> read_input_document(std::span<const std::byte> bytes
                                                 core::ResourcePlan& resources,
                                                 std::optional<InputDiagnostic>& diagnostic,
                                                 core::FailureDetails details) noexcept {
-    return read_document(bytes, source, limits, resources, diagnostic, details, true);
+    return read_document(bytes, source, limits, resources, diagnostic, details, true, {});
 }
 
-core::Result<InputDocument>
-detail::read_json_object(std::span<const std::byte> bytes, SourceId source,
-                         const InputLimits& limits, core::ResourcePlan& resources,
-                         std::optional<InputDiagnostic>& diagnostic) noexcept {
-    return read_document(bytes, source, limits, resources, diagnostic, {}, false);
+core::Result<InputDocument> detail::read_json_object(std::span<const std::byte> bytes,
+                                                     SourceId source, const InputLimits& limits,
+                                                     core::ResourcePlan& resources,
+                                                     std::optional<InputDiagnostic>& diagnostic,
+                                                     const std::stop_token& stop) noexcept {
+    return read_document(bytes, source, limits, resources, diagnostic, {}, false, stop);
 }
 } // namespace uvlas::io
