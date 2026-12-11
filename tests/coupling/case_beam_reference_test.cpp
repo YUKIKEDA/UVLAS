@@ -5,6 +5,7 @@
 #include "coupling/case_beam_j1_rows.hpp"
 #include "coupling/case_beam_mass_action.hpp"
 #include "coupling/case_beam_uniform_translation.hpp"
+#include "coupling/case_pg_interval_private.hpp"
 #include "coupling/enclosed_linear_private.hpp"
 #include "io/case_schema_test_adapter.hpp"
 
@@ -2291,8 +2292,10 @@ TEST_CASE("A loaded free beam qualifies its second BDF2 endpoint from two accept
     check_loaded_beam_endpoints(true);
 }
 
-TEST_CASE("A supported loaded beam commits its original right-limit balance and reaction",
-          "[V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification][negative]") {
+namespace {
+enum class SupportedBeamStep { Initial, First, Second };
+
+void check_supported_beam(SupportedBeamStep requested) {
     namespace linear = numerics::linear;
     namespace enclosed_linear = coupling::detail::enclosed_linear;
     namespace m = aero::detail::p1;
@@ -2300,6 +2303,21 @@ TEST_CASE("A supported loaded beam commits its original right-limit balance and 
     std::ifstream fixture(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(fixture.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture}, {}});
+    if (requested == SupportedBeamStep::Second) {
+        input.field("analysis")
+            .field("intervals")
+            .elements.front()
+            .set("end", a::parse("0.00390625"));
+        auto& observations = input.field("observations").elements;
+        auto second = observations.front();
+        second.set("id", a::string("2"));
+        second.field("comparison").set("window", a::parse("[0.00390625,0.00390625]"));
+        observations.push_back(std::move(second));
+        input.field("output")
+            .field("observations")
+            .field("observations")
+            .elements.push_back(a::string("2"));
+    }
     auto& model_input = input.field("model");
     model_input.field("beams").elements.front().field("section").set("center", a::parse("[0,0,0]"));
     model_input.set("supports", a::parse(R"([{"id":"2","kind":"constraint",
@@ -2330,29 +2348,31 @@ TEST_CASE("A supported loaded beam commits its original right-limit balance and 
     bool invalid_state_accuracy = false;
     bool require_free_beam = false;
     SECTION("the exact axial reference") {}
-    SECTION("position outside the original support tolerance") {
-        nodes.elements[0].set("position", a::parse("[0.000001,0,0]"));
-        expected_error = core::FailureCode::LinearUnconverged;
-    }
-    SECTION("velocity outside the original support tolerance") {
-        nodes.elements[0].set("linear_velocity", a::parse("[0.000001,0,0]"));
-        expected_error = core::FailureCode::LinearUnconverged;
-    }
-    SECTION("reaction scale exceeds the Case declaration") {
-        invalid_reaction_scale = true;
-        expected_error = core::FailureCode::InvalidInput;
-    }
-    SECTION("support acceleration units are wrong") {
-        invalid_support_units = true;
-        expected_error = core::FailureCode::InvalidInput;
-    }
-    SECTION("initial support tolerance exceeds the Case declaration") {
-        invalid_state_accuracy = true;
-        expected_error = core::FailureCode::InvalidInput;
-    }
-    SECTION("support accuracy is missing") {
-        require_free_beam = true;
-        expected_error = core::FailureCode::Unsupported;
+    if (requested == SupportedBeamStep::Initial) {
+        SECTION("position outside the original support tolerance") {
+            nodes.elements[0].set("position", a::parse("[0.000001,0,0]"));
+            expected_error = core::FailureCode::LinearUnconverged;
+        }
+        SECTION("velocity outside the original support tolerance") {
+            nodes.elements[0].set("linear_velocity", a::parse("[0.000001,0,0]"));
+            expected_error = core::FailureCode::LinearUnconverged;
+        }
+        SECTION("reaction scale exceeds the Case declaration") {
+            invalid_reaction_scale = true;
+            expected_error = core::FailureCode::InvalidInput;
+        }
+        SECTION("support acceleration units are wrong") {
+            invalid_support_units = true;
+            expected_error = core::FailureCode::InvalidInput;
+        }
+        SECTION("initial support tolerance exceeds the Case declaration") {
+            invalid_state_accuracy = true;
+            expected_error = core::FailureCode::InvalidInput;
+        }
+        SECTION("support accuracy is missing") {
+            require_free_beam = true;
+            expected_error = core::FailureCode::Unsupported;
+        }
     }
 
     const auto source = checked_case_root(input);
@@ -2472,4 +2492,153 @@ TEST_CASE("A supported loaded beam commits its original right-limit balance and 
     const auto lambda = physical.physical.original_multipliers.values().front();
     near(enclosed_linear::word_enclosure(aero::detail::DoubleWord{lambda[0], lambda[1]}, work),
          m::divide(m::integer(-7), m::integer(2), work));
+
+    if (requested == SupportedBeamStep::Initial)
+        return;
+
+    const auto bytes = initial->state().accepted().payload();
+    const std::vector<std::byte> parent_payload{bytes.begin(), bytes.end()};
+    auto correction = recovery;
+    std::array<linear::UnitDimensions, 12> placement_units{};
+    for (std::size_t i = 0; i < placement_units.size(); ++i)
+        placement_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
+    correction.scales = {std::span{unknown_scale}.first(12), std::span{residual_scale}.first(12),
+                         placement_units, std::span{residual_units}.first(12), context};
+    if (requested == SupportedBeamStep::First) {
+        auto wrong_recovery_scale = recovery;
+        auto inflated = unknown_scale;
+        inflated.back() = 2.;
+        wrong_recovery_scale.scales.unknown = inflated;
+        const auto rejected = c::advance_case_beam_first_newton(
+            source, beam, law, clock, generations, *initial, core::TrialId{2},
+            core::NumericalGeneration{2}, clock_limits, log, limits, mass, correction,
+            wrong_recovery_scale, workspace, plan);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == core::FailureCode::InvalidInput);
+        CHECK(std::ranges::equal(initial->state().accepted().payload(), parent_payload));
+    }
+    const auto terminal = take(c::advance_case_beam_first_newton(
+        source, beam, law, clock, generations, *initial, core::TrialId{2},
+        core::NumericalGeneration{2}, clock_limits, log, limits, mass, correction, recovery,
+        workspace, plan));
+    CHECK(std::ranges::equal(initial->state().accepted().payload(), parent_payload));
+    CHECK(terminal.state.accepted().id().value() == 2);
+    CHECK(terminal.state.history().velocity.predecessor ==
+          initial->state().history().velocity.accepted);
+    CHECK(terminal.endpoint.physical.supports.target == terminal.state.placement().target);
+    REQUIRE(terminal.endpoint.physical.supports.rows.size() == 1);
+    if (requested == SupportedBeamStep::First)
+        CHECK(terminal.endpoint.physical.supports.time.address.side == pchip::RequestedSide::Left);
+    near(terminal.endpoint.physical.supports.rows.values().front().position, m::integer(0));
+    near(terminal.endpoint.physical.supports.rows.values().front().velocity, m::integer(0));
+    REQUIRE(terminal.endpoint.physical.physical.original_residual.size() == 13);
+    for (const auto& row : terminal.endpoint.physical.physical.original_residual.values()) {
+        REQUIRE(row);
+        near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
+    }
+    for (const auto& row : terminal.endpoint.algorithmic_original_momentum)
+        near(row, m::integer(0));
+    for (const auto bound : terminal.qualification_upper)
+        CHECK(bound <= 1.);
+
+    // A constant 7 N tip force with K=EA/L, consistent axial mass, and
+    // the first BDF2 Taylor starter gives (K + 9*m/(4*h^2)) q = 7 + m*a0/2.
+    const auto ratio = [&](int numerator, int denominator) {
+        return m::divide(m::integer(numerator), m::integer(denominator), work);
+    };
+    const auto h = ratio(1, 512), mass_tip = ratio(7, 6), stiffness = ratio(200, 7);
+    const auto rate = m::divide(ratio(3, 2), h, work);
+    const auto denominator =
+        m::add(stiffness, m::multiply(mass_tip, m::multiply(rate, rate, work), work), work);
+    const auto q_tip = m::divide(ratio(21, 2), denominator, work);
+    const auto elastic = m::multiply(stiffness, q_tip, work);
+    const auto a_tip = m::divide(m::subtract(m::integer(7), elastic, work), mass_tip, work);
+    const auto velocity = c::case_pg_intervals::rational(
+        terminal.state.velocity().ends[1].translation_metres_per_second[0].lower,
+        limits.algebra.maximum_value_bits, work);
+    near(velocity, m::multiply(rate, q_tip, work));
+    const auto reaction = m::subtract(m::multiply(ratio(7, 12), a_tip, work), elastic, work);
+    near(terminal.endpoint.algorithmic_support_force_newtons[0][0], reaction);
+    near(terminal.endpoint.physical.support_force_newtons[0][0], reaction);
+    near(terminal.endpoint.algorithmic[1].translation_metres_per_second_squared[0], a_tip);
+    near(terminal.endpoint.physical.physical_world[1].translation_metres_per_second_squared[0],
+         a_tip);
+    const auto tip =
+        c::case_pg_intervals::rational(terminal.state.placement().ends[1].origin_metres[0],
+                                       limits.algebra.maximum_value_bits, work);
+    near(tip, m::add(ratio(7, 4), q_tip, work));
+    REQUIRE(terminal.observations.size() == (requested == SupportedBeamStep::Second ? 2 : 1));
+    REQUIRE(terminal.observations.values().front().has_value());
+    if (requested != SupportedBeamStep::Second)
+        return;
+
+    const auto second = take(c::advance_case_beam_second_newton(
+        source, beam, law, clock, generations, *initial, terminal, core::TrialId{30},
+        core::NumericalGeneration{30}, clock_limits, log, limits, mass, correction, recovery,
+        workspace, plan));
+    CHECK(initial->state().accepted().id().value() == 1);
+    CHECK(terminal.state.accepted().id().value() == 2);
+    CHECK(second.state.accepted().id().value() == 3);
+    CHECK(second.state.history().velocity.predecessor ==
+          terminal.state.history().velocity.accepted);
+    CHECK(second.endpoint.supports.target == second.state.placement().target);
+    CHECK(second.endpoint.algorithmic.target == second.state.placement().target);
+    REQUIRE(second.endpoint.supports.rows.size() == 1);
+    CHECK(second.endpoint.supports.time.address.side == pchip::RequestedSide::Left);
+    near(second.endpoint.supports.rows.values().front().position, m::integer(0));
+    near(second.endpoint.supports.rows.values().front().velocity, m::integer(0));
+    REQUIRE(second.endpoint.physical.original_residual.size() == 13);
+    for (const auto& row : second.endpoint.physical.original_residual.values()) {
+        REQUIRE(row);
+        near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
+    }
+    for (const auto& row : second.endpoint.algorithmic_original_momentum)
+        near(row, m::integer(0));
+    for (const auto bound : second.qualification_upper)
+        CHECK(bound <= 1.);
+
+    // D_h q2 = (3*q2 - 4*q1 + q0)/(2*h), with q0=u0=0. The
+    // independent expected values use q1 from the closed form above.
+    const auto two_over_h = m::divide(m::integer(2), h, work);
+    const auto u1 = m::multiply(rate, q_tip, work);
+    const auto rhs_rate =
+        m::multiply(two_over_h, m::add(m::multiply(rate, q_tip, work), u1, work), work);
+    const auto q2 = m::divide(m::add(m::integer(7), m::multiply(mass_tip, rhs_rate, work), work),
+                              denominator, work);
+    const auto u2 =
+        m::subtract(m::multiply(rate, q2, work), m::multiply(two_over_h, q_tip, work), work);
+    const auto elastic2 = m::multiply(stiffness, q2, work);
+    const auto a2 = m::divide(m::subtract(m::integer(7), elastic2, work), mass_tip, work);
+    const auto reaction2 = m::subtract(m::multiply(ratio(7, 12), a2, work), elastic2, work);
+    near(second.endpoint.algorithmic_support_force_newtons[0][0], reaction2);
+    near(second.endpoint.physical_support_force_newtons[0][0], reaction2);
+    near(second.endpoint.physical_world[1].translation_metres_per_second_squared[0], a2);
+    const auto interval = [&](const R& exact) {
+        return c::case_pg_intervals::rational(exact, limits.algebra.maximum_value_bits, work);
+    };
+    const auto& algorithmic =
+        second.endpoint.algorithmic.ends[1].translation_metres_per_second_squared[0];
+    near({interval(algorithmic.lower).lower, interval(algorithmic.upper).upper}, a2);
+    near(interval(second.state.placement().ends[1].origin_metres[0]),
+         m::add(ratio(7, 4), q2, work));
+    near(interval(second.state.velocity().ends[1].translation_metres_per_second[0].lower), u2);
+    REQUIRE(second.observations.size() == 2);
+    REQUIRE(second.observations.values()[1].has_value());
+}
+} // namespace
+
+TEST_CASE("A supported loaded beam commits its original right-limit balance and reaction",
+          "[V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification][negative]") {
+    check_supported_beam(SupportedBeamStep::Initial);
+}
+
+TEST_CASE(
+    "A supported loaded beam commits its first physical time step",
+    "[.beam-supported-first][V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification][negative]") {
+    check_supported_beam(SupportedBeamStep::First);
+}
+
+TEST_CASE("A supported loaded beam commits its second BDF2 time step",
+          "[.beam-supported-second][V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification]") {
+    check_supported_beam(SupportedBeamStep::Second);
 }

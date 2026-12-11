@@ -62,13 +62,13 @@
 | BM-D03 | [beam-adopted-specification.md:11](../specs/structure/beam-adopted-specification.md) | 1 | 0 | 0 |
 | BM-D04 | [beam-adopted-specification.md:12](../specs/structure/beam-adopted-specification.md) | 0 | 0 | 0 |
 | BM-D05 | [beam-adopted-specification.md:13](../specs/structure/beam-adopted-specification.md) | 4 | 0 | 0 |
-| BM-D06 | [beam-adopted-specification.md:14](../specs/structure/beam-adopted-specification.md) | 3 | 0 | 0 |
+| BM-D06 | [beam-adopted-specification.md:14](../specs/structure/beam-adopted-specification.md) | 5 | 0 | 0 |
 | BM-D07 | [beam-adopted-specification.md:15](../specs/structure/beam-adopted-specification.md) | 3 | 0 | 0 |
 | BM-D08 | [beam-adopted-specification.md:16](../specs/structure/beam-adopted-specification.md) | 0 | 0 | 0 |
 | BM-D09 | [beam-adopted-specification.md:17](../specs/structure/beam-adopted-specification.md) | 4 | 0 | 0 |
 | CN-D01 | [connection-adopted-specification.md:9](../specs/structure/connection-adopted-specification.md) | 0 | 2 | 0 |
 | CN-D02 | [connection-adopted-specification.md:10](../specs/structure/connection-adopted-specification.md) | 1 | 0 | 0 |
-| CN-D03 | [connection-adopted-specification.md:11](../specs/structure/connection-adopted-specification.md) | 7 | 1 | 0 |
+| CN-D03 | [connection-adopted-specification.md:11](../specs/structure/connection-adopted-specification.md) | 9 | 1 | 0 |
 | CN-D04 | [connection-adopted-specification.md:12](../specs/structure/connection-adopted-specification.md) | 1 | 0 | 0 |
 | CN-D05 | [connection-adopted-specification.md:13](../specs/structure/connection-adopted-specification.md) | 0 | 0 | 0 |
 | CN-D06 | [connection-adopted-specification.md:14](../specs/structure/connection-adopted-specification.md) | 0 | 0 | 0 |
@@ -110,7 +110,7 @@
 | IO4-07 | [io-execution-adoption-specification.md:82](../specs/foundation/io-execution-adoption-specification.md) | 1 | 8 | 0 |
 | J1-D01 | [j1-discrete-equilibrium-and-chart-contract.md:5](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 7 | 3 | 0 |
 | J1-D02 | [j1-discrete-equilibrium-and-chart-contract.md:10](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 0 | 0 | 0 |
-| J1-D03 | [j1-discrete-equilibrium-and-chart-contract.md:11](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 5 | 0 | 0 |
+| J1-D03 | [j1-discrete-equilibrium-and-chart-contract.md:11](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 7 | 0 | 0 |
 | J1-D04 | [j1-discrete-equilibrium-and-chart-contract.md:12](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 0 | 0 | 0 |
 | J1-D05 | [j1-discrete-equilibrium-and-chart-contract.md:13](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 0 | 0 | 0 |
 | J1-D06 | [j1-discrete-equilibrium-and-chart-contract.md:14](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 3 | 0 | 0 |
@@ -134,7 +134,7 @@
 | N4-02 | [numerical-foundation-adoption-specification.md:19](../specs/foundation/numerical-foundation-adoption-specification.md) | 291 | 120 | 4 |
 | N4-03 | [numerical-foundation-adoption-specification.md:37](../specs/foundation/numerical-foundation-adoption-specification.md) | 156 | 69 | 2 |
 | N4-04 | [numerical-foundation-adoption-specification.md:47](../specs/foundation/numerical-foundation-adoption-specification.md) | 8 | 14 | 0 |
-| N4-05 | [numerical-foundation-adoption-specification.md:57](../specs/foundation/numerical-foundation-adoption-specification.md) | 130 | 27 | 6 |
+| N4-05 | [numerical-foundation-adoption-specification.md:57](../specs/foundation/numerical-foundation-adoption-specification.md) | 132 | 27 | 6 |
 | N4-06 | [numerical-foundation-adoption-specification.md:75](../specs/foundation/numerical-foundation-adoption-specification.md) | 224 | 94 | 0 |
 | N4-07 | [numerical-foundation-adoption-specification.md:85](../specs/foundation/numerical-foundation-adoption-specification.md) | 99 | 7 | 1 |
 | N4-08 | [numerical-foundation-adoption-specification.md:100](../specs/foundation/numerical-foundation-adoption-specification.md) | 200 | 88 | 1 |
@@ -206,7 +206,7 @@
 | P-CURVED-BOX | [practical-acceptance-plan.md:65](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | PERF-FL-01 | [case-status.md:29](../quality/case-status.md) | 0 | 0 | 0 |
 | V-AERO | [practical-acceptance-plan.md:36](../requirements/practical-acceptance-plan.md) | 16 | 10 | 0 |
-| V-BEAM | [practical-acceptance-plan.md:32](../requirements/practical-acceptance-plan.md) | 15 | 0 | 0 |
+| V-BEAM | [practical-acceptance-plan.md:32](../requirements/practical-acceptance-plan.md) | 17 | 0 | 0 |
 | V-J1 | [practical-acceptance-plan.md:38](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | V-JOINT | [practical-acceptance-plan.md:33](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | V-LOAD | [practical-acceptance-plan.md:34](../requirements/practical-acceptance-plan.md) | 4 | 1 | 0 |

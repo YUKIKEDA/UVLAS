@@ -192,11 +192,16 @@ struct CaseBeamEndpointBalance {
     CaseBeamBdf2Acceleration algorithmic;
     std::array<CaseBeamMassRow, 2> original_residual_at_zero_acceleration;
     std::array<CaseBeamWorldAccelerationBounds, 2> physical_world, physical_minus_bdf2;
+    std::array<std::array<BeamMassInterval, 3>, 2> physical_support_force_newtons;
+    std::array<std::array<BeamMassInterval, 3>, 2> algorithmic_support_force_newtons;
+    std::array<BeamMassInterval, 12> algorithmic_original_momentum;
 };
 
 struct CaseBeamFirstEndpointBalance {
     CaseBeamInitialAccelerationBalance physical;
     std::array<CaseBeamWorldAccelerationBounds, 2> algorithmic, physical_minus_algorithmic;
+    std::array<std::array<BeamMassInterval, 3>, 2> algorithmic_support_force_newtons;
+    std::array<BeamMassInterval, 12> algorithmic_original_momentum;
 };
 
 struct CaseBeamInitialScales {
@@ -353,9 +358,8 @@ public:
         const CaseBeamMassLimits&, const CaseBeamEndpointBalanceRequest&, CaseBeamInertiaWorkspace&,
         core::ResourcePlan&) const noexcept;
 
-    /// Recover the physical acceleration of a free beam on the same endpoint
-    /// as the BDF2 trial, using its prescribed loads. Case models with joints or
-    /// attached masses, and beam support rows, are outside this balance scope.
+    /// Recover physical acceleration on the BDF2 trial's endpoint from actual loads.
+    /// Fixed Cartesian supports must satisfy the original endpoint rows exactly.
     [[nodiscard]] static core::Result<CaseBeamEndpointBalance> recover_endpoint(
         const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,
         const CaseBeamCurrentPlacement&, CaseBeamMassGenerations, const case_clock_detail::Grid&,
@@ -410,7 +414,8 @@ private:
         const core::TrialState&, const CaseBeamProjectedWorldVelocity&, const CaseFlowClockLimits&,
         const structure::detail::BeamLogPrecision&, structure::PgReferenceLimits&,
         const CaseBeamMassLimits&, const CaseBeamEndpointBalanceRequest&, CaseBeamInertiaWorkspace&,
-        core::ResourcePlan&, const CaseBeamInitialStateAccuracy* = nullptr) noexcept;
+        core::ResourcePlan&, const CaseBeamInitialStateAccuracy* = nullptr,
+        bool fixed_endpoint = false) noexcept;
 
     [[nodiscard]] static core::Result<CaseBeamInitialStructureResult> evaluate_acceleration_balance(
         const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,
