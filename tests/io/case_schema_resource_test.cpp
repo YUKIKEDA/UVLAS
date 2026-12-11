@@ -25,12 +25,14 @@ namespace {
 // Process-local injection belongs only to this dedicated test executable.
 constinit std::atomic<std::int64_t> remaining{-1};
 constinit std::atomic<std::uint64_t> attempts{0};
-thread_local const std::stop_source* cancel_on_allocation = nullptr;
+// NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+thread_local std::stop_source* cancel_on_allocation = nullptr;
 // Replacement new injects only its standard allocation failure. Throwing
 // arbitrary exceptions here can violate standard-library noexcept contracts;
 // core/failure_test.cpp tests guard_entry's arbitrary-exception guarantee.
 void allocation_attempt() {
-    if (const auto* stop = std::exchange(cancel_on_allocation, nullptr))
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    if (auto* stop = std::exchange(cancel_on_allocation, nullptr))
         static_cast<void>(stop->request_stop());
     const auto next = remaining.load(std::memory_order_relaxed);
     if (next != -1) {
@@ -257,7 +259,8 @@ TEST_CASE("Case acquisition can cancel during typed schema lowering",
     const SchemaLimits request{generous_quotas()};
     SchemaDiagnostic diagnostic;
     core::ResourcePlan stopped_plan{schema_budget};
-    const std::stop_source stop;
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
     cancel_on_allocation = &stop;
     const auto interrupted = io::detail::validate_case_schema_cancellable(
         *document, request, stopped_plan, &diagnostic, stop.get_token());

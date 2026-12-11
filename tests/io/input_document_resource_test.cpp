@@ -28,7 +28,8 @@ constinit std::atomic<std::int64_t> remaining{-1};
 constinit std::atomic<std::uint64_t> attempts{0};
 
 struct ParserCancellation {
-    const std::stop_source& stop;
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source& stop;
     const uvlas::core::ResourcePlan& plan;
     std::uint64_t owned_payload{};
     std::size_t largest_parser_allocation{};
@@ -223,7 +224,8 @@ TEST_CASE("JSON object reading observes cancellation within a long token",
 
     const auto verify_interruption = [&](const auto& read) {
         core::ResourcePlan interrupted{budget};
-        const std::stop_source stop;
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+        std::stop_source stop;
         ParserCancellation capture{stop, interrupted, completed.allocated_bytes()};
         parser_cancellation = &capture;
         const auto cancelled = read(interrupted, stop.get_token());
