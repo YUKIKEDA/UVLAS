@@ -303,6 +303,13 @@ private:
 /// Directional actions neither read retained payloads again nor allocate after
 /// stage and workspace preparation.
 class CaseBeamStepState;
+class CaseBeamLoadedInitial;
+
+/// Immutable original row-major matrices in endpoint XYZ translation and right-chart rotation.
+struct CaseBeamRestOperators {
+    core::EvaluationTarget target;
+    core::PlannedBuffer<BeamMassInterval> stiffness, mass;
+};
 
 class CaseBeamInertiaNewton {
 public:
@@ -313,6 +320,14 @@ public:
             const CaseFlowClockLimits&, const structure::detail::BeamLogPrecision&,
             const structure::PgReferenceLimits&, const CaseBeamMassLimits&, core::ResourcePlan&,
             const io::SiCase* load_source = nullptr) noexcept;
+
+    /// Original tangent and consistent mass of an unloaded, stationary accepted beam.
+    [[nodiscard]] static core::Result<CaseBeamRestOperators>
+    linearize_rest(const io::SiCase&, const CaseBeamLoadedInitial&, const CaseBeamReference&,
+                   const CaseBeamConstitutiveReference&, CaseBeamMassGenerations,
+                   const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
+                   const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&,
+                   core::ResourcePlan&) noexcept;
 
     /// Evaluate the first BDF2 stage using the adopted algorithmic Taylor
     /// starter from an actually committed initial state and its physical acceleration.

@@ -4,6 +4,7 @@
 #include "coupling/case_beam_inertia_newton.hpp"
 #include "coupling/case_beam_j1_rows.hpp"
 #include "coupling/case_beam_mass_action.hpp"
+#include "coupling/case_beam_modal.hpp"
 #include "coupling/case_beam_uniform_translation.hpp"
 #include "coupling/case_pg_interval_private.hpp"
 #include "coupling/enclosed_linear_private.hpp"
@@ -2293,7 +2294,7 @@ TEST_CASE("A loaded free beam qualifies its second BDF2 endpoint from two accept
 }
 
 namespace {
-enum class SupportedBeamStep { Initial, First, Second };
+enum class SupportedBeamStep { Initial, First, Second, Modes, LoadedModes };
 
 void check_supported_beam(SupportedBeamStep requested) {
     namespace linear = numerics::linear;
@@ -2327,6 +2328,8 @@ void check_supported_beam(SupportedBeamStep requested) {
     input.field("analysis").set("loads", a::parse(R"([{"id":"1","kind":"point_force",
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[1.75,0,0],"side":"interior"},
       "frame":"world","series":{"kind":"constant","value":[7,0,0]}}])"));
+    if (requested == SupportedBeamStep::Modes)
+        input.field("analysis").set("loads", a::array());
     auto& nodes =
         input.field("initial").field("state").field("beams").elements.front().field("nodes");
     for (auto& node : nodes.elements) {
@@ -2471,6 +2474,102 @@ void check_supported_beam(SupportedBeamStep requested) {
     REQUIRE(physical.qualified_initial_support);
     near(physical.qualified_initial_support->maximum_position_fraction, m::integer(0));
     near(physical.qualified_initial_support->maximum_velocity_fraction, m::integer(0));
+    if (requested == SupportedBeamStep::Modes || requested == SupportedBeamStep::LoadedModes) {
+        namespace eig = numerics::eigen;
+        auto modal_context = context;
+        modal_context.cache.representation = core::Precision::TwoWord;
+        std::array<double, 11> components;
+        components.fill(1.);
+        const auto modal_units = std::span{unknown_units}.subspan(1, 11);
+        std::array<linear::UnitDimensions, 11> position;
+        for (std::size_t index = 0; index < position.size(); ++index)
+            position[index] = {modal_units[index][0], 0, 0, 0, 0, 0, 0};
+        const eig::GeneralizedRequest request{
+            {{components, 1.},
+             1.,
+             position,
+             {0, 0, -2, 0, 0, 0, 0},
+             {2, 1, 0, 0, 0, 0, 0},
+             modal_context},
+            {{1e-12, core::ObservationId{20}, core::ScopeId{21}},
+             {1e-12, core::ObservationId{22}, core::ScopeId{23}},
+             {1e-12, core::ObservationId{24}, core::ScopeId{25}},
+             eig::NotRequested{}},
+            {core::Precision::TwoWord,
+             linear::RetainedPrecision{core::NumericalGeneration{52}},
+             {},
+             nullptr},
+            {11, 11, {11, 0, 0, 1}, linear::EstimateAdmission{1U << 20U}},
+            {},
+            false};
+        const auto solve_modes = [&](const eig::GeneralizedRequest& policy) {
+            return c::solve_case_beam_rest_modes(source, *initial, beam, law, generations, policy,
+                                                 log, limits, mass, 100'000, workspace, plan);
+        };
+        if (requested == SupportedBeamStep::LoadedModes) {
+            const auto rejected = solve_modes(request);
+            REQUIRE_FALSE(rejected);
+            CHECK(rejected.error().code == core::FailureCode::Unsupported);
+            return;
+        }
+        const auto spectrum_result = solve_modes(request);
+        if (!spectrum_result)
+            FAIL("Rest generalized spectrum failure "
+                 << static_cast<int>(spectrum_result.error().code));
+        const auto& spectrum = *spectrum_result;
+        CHECK(spectrum.original.target == initial->state().placement().target);
+        REQUIRE(spectrum.original.stiffness.size() == 144);
+        REQUIRE(spectrum.original.mass.size() == 144);
+        REQUIRE(spectrum.free_coordinates.size() == 11);
+        CHECK(spectrum.residual_upper <= request.accuracy.residual.budget);
+        CHECK(spectrum.normalization_upper <= request.accuracy.normalization.budget);
+        CHECK(spectrum.orthogonality_upper <= request.accuracy.orthogonality.budget);
+        for (std::size_t index = 0; index < 11; ++index)
+            CHECK(spectrum.free_coordinates.values()[index] == index + 1);
+        const auto& eigenvalues =
+            std::get<numerics::TwoWord<double>>(spectrum.eigenvalues.storage());
+        REQUIRE(eigenvalues.hi.values().size() == 11);
+        const auto eigenvalue = [&](std::size_t i) {
+            return enclosed_linear::word_enclosure(
+                aero::detail::DoubleWord{eigenvalues.hi.values()[i], eigenvalues.lo.values()[i]},
+                work);
+        };
+        for (std::size_t index = 0; index < 5; ++index)
+            near(eigenvalue(index), m::integer(0));
+        // These are the discrete stationary element's modes. Independently integrate the
+        // linear axial/torsional shape functions and the quadratic transverse shape from
+        // constant shear strain, then solve the two exact rank-two bending pencils.
+        constexpr std::array reference_eigenvalues{
+            "24.48979591836734693877551020408163",  "78.04217122533660767211448894910661",
+            "146.17743470445172887807972930104684", "158.77551020408163265306122448979592",
+            "178.36734693877551020408163265306122", "391.83673469387755102040816326530612"};
+        for (std::size_t index = 0; index < reference_eigenvalues.size(); ++index) {
+            const auto expected =
+                take(R::from_decimal(reference_eigenvalues[index], exact_limits, plan));
+            near(eigenvalue(index + 5),
+                 c::case_pg_intervals::rational(expected, limits.algebra.maximum_value_bits, work));
+        }
+        near(spectrum.original.stiffness.values()[6 * 12 + 6],
+             m::divide(m::integer(200), m::integer(7), work));
+        near(spectrum.original.mass.values()[6 * 12 + 6],
+             m::divide(m::integer(7), m::integer(6), work));
+        auto stale = request;
+        stale.scales.context.trial = core::TrialId{53};
+        const auto mismatched = solve_modes(stale);
+        REQUIRE_FALSE(mismatched);
+        CHECK(mismatched.error().code == core::FailureCode::StaleGeneration);
+        auto coverage = request;
+        coverage.require_physical_coverage = true;
+        const auto unqualified = solve_modes(coverage);
+        REQUIRE_FALSE(unqualified);
+        CHECK(unqualified.error().code == core::FailureCode::EigenCoverageUnresolved);
+        auto insufficient = request;
+        insufficient.limits.maximum_results = 10;
+        const auto capacity_failure = solve_modes(insufficient);
+        REQUIRE_FALSE(capacity_failure);
+        CHECK(capacity_failure.error().code == core::FailureCode::ResourceExceeded);
+        return;
+    }
     near(support.position, m::integer(0));
     near(support.velocity, m::integer(0));
     // Consistent axial mass is (rho*L/6)*[[2,1],[1,2]], with rho*L=7/2 kg.
@@ -2641,4 +2740,14 @@ TEST_CASE(
 TEST_CASE("A supported loaded beam commits its second BDF2 time step",
           "[.beam-supported-second][V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification]") {
     check_supported_beam(SupportedBeamStep::Second);
+}
+
+TEST_CASE("A fixed supported rest beam exposes its full original generalized spectrum",
+          "[V-BEAM][BM-D01][BM-D03][EIG-03][N4-05][verification][negative]") {
+    SECTION("unloaded stationary Case") {
+        check_supported_beam(SupportedBeamStep::Modes);
+    }
+    SECTION("loaded Case is outside the rest linearization") {
+        check_supported_beam(SupportedBeamStep::LoadedModes);
+    }
 }
