@@ -125,6 +125,15 @@ PgPreparedPatch::fixed_rule() const& noexcept {
     return std::nullopt;
 }
 
+std::optional<PgDiscreteGramExecution> PgPreparedPatch::fixed_gram_execution() const noexcept {
+    if (const auto* fixed = std::get_if<PgFixedDiscreteGramCertificate>(&conditioning_)) {
+        auto execution = fixed->execution();
+        if (!execution.tasks().empty())
+            return execution;
+    }
+    return std::nullopt;
+}
+
 core::Result<PgConditionedReferenceBatch>
 PgPreparedPatch::evaluate_reference(std::span<const PgReferencePoint> queries,
                                     const PgReferenceLimits& limits,

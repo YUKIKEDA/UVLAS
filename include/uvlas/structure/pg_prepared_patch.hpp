@@ -147,6 +147,9 @@ public:
     [[nodiscard]] std::optional<std::span<const PgOwnedDiscreteVolumePoint>>
     fixed_rule() const&& = delete;
 
+    /// Owned execution record for a patch qualified with an actual finite Gram.
+    [[nodiscard]] std::optional<PgDiscreteGramExecution> fixed_gram_execution() const noexcept;
+
     [[nodiscard]] core::Result<PgConditionedReferenceBatch>
     evaluate_reference(std::span<const PgReferencePoint>, const PgReferenceLimits&,
                        core::ResourcePlan&) const noexcept;
