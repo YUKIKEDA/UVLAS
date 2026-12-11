@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
@@ -40,7 +40,8 @@ def expected_dictionary_source(value):
     if isinstance(value, list):
         return "[" + ",".join(map(expected_dictionary_source, value)) + "]"
     if isinstance(value, Decimal):
-        return str(value)
+        spelling = str(value).lower()
+        return spelling if "." in spelling or "e" in spelling else spelling + ".0"
     if isinstance(value, float):
         number = Decimal(value)
         sign, digits, exponent = number.as_tuple()
@@ -242,6 +243,18 @@ class CaseFileOperations(unittest.TestCase):
                     output = cli("validate", path)
                     self.assertEqual(output.returncode, 0, output.stderr)
                     self.assertTrue(uvlas.load_case(path).ok)
+                    exact = json.loads(path.read_bytes(), parse_float=Decimal)
+                    exact_bytes = expected_dictionary_source(exact).encode("utf-8")
+                    self.assertEqual(
+                        condition_digest(read_reference(exact_bytes)), reference["condition_sha256"]
+                    )
+                    loaded_exact = uvlas.case_from_dict(exact, reference_root=root)
+                    self.assertTrue(loaded_exact.ok)
+                    self.assertEqual(
+                        loaded_exact.value.source_sha256, hashlib.sha256(exact_bytes).digest()
+                    )
+                    self.assertEqual(loaded_exact.value.source_byte_count, len(exact_bytes))
+                    self.assert_failure(uvlas.case_from_dict(exact), uvlas.FailureCode.InvalidInput)
 
                     dictionary_condition = condition_digest(
                         read_reference(expected_dictionary_source(case))
@@ -255,6 +268,14 @@ class CaseFileOperations(unittest.TestCase):
                     publish(case, reference)
                     self.assertTrue(uvlas.case_from_dict(case, reference_root=root).ok)
                     reference_path.write_bytes(reference_path.read_bytes() + b" ")
+                    self.assert_failure(
+                        uvlas.case_from_dict(exact, reference_root=root),
+                        uvlas.FailureCode.InvalidInput,
+                    )
+                    exact.clear()
+                    self.assertEqual(
+                        loaded_exact.value.source_sha256, hashlib.sha256(exact_bytes).digest()
+                    )
                     self.assert_failure(
                         uvlas.case_from_dict(case, reference_root=root),
                         uvlas.FailureCode.InvalidInput,
@@ -341,6 +362,37 @@ class CaseFileOperations(unittest.TestCase):
             self.assertEqual(rejected.returncode, 2, rejected.stderr)
             self.assertIn(b"/observations/1/comparison/reference/source", rejected.stderr)
             self.assertIn(b"reference node", rejected.stderr)
+
+    def test_decimal_number_category_limits_and_context(self):
+        case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
+        case["observations"][0]["comparison"]["window"] = [Decimal("-0"), Decimal("0e-20")]
+        expected = expected_dictionary_source(case).encode("utf-8")
+        for capitals in (0, 1):
+            with localcontext() as context:
+                context.capitals = capitals
+                context.prec = 1
+                result = uvlas.case_from_dict(case)
+                self.assertTrue(result.ok)
+                self.assertEqual(result.value.source_sha256, hashlib.sha256(expected).digest())
+
+        case["resources"]["threads"] = Decimal(1)
+        self.assert_failure(uvlas.case_from_dict(case), uvlas.FailureCode.InvalidInput)
+
+        class UntrustedDecimal(Decimal):
+            def __str__(self):
+                raise AssertionError("custom conversion must not be called")
+
+        for value in (Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity"), UntrustedDecimal(1)):
+            with self.subTest(kind=type(value).__name__):
+                self.assert_failure(
+                    uvlas.case_from_dict({"x": value}), uvlas.FailureCode.InvalidInput
+                )
+        for length in (1025, 10_000):
+            with self.subTest(digits=length):
+                self.assert_failure(
+                    uvlas.case_from_dict({"x": Decimal("1" * length)}),
+                    uvlas.FailureCode.ResourceExceeded,
+                )
 
     def test_dictionary_checks_schema_and_owns_the_copied_input(self):
         case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
