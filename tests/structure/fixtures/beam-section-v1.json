@@ -1,0 +1,231 @@
+{
+  "schema": "uvlas.diagnostic-beam-section/1",
+  "reference_record": "rd/structure/beam/records/beam-section-interface-result.json",
+  "reference_sha256": "bc74e3e92fd299d38ade1c4d20f0d9eb6ba3f67f9983b7e70d5f0c642736f796",
+  "sources": {
+    "rd/structure/beam/experiments/check_beam_section_and_interface.py": "04b9dafc3775dc7dabcb00c3ad117bd8d84c8f75c0a068fd79fefac7cc647f1e",
+    "rd/structure/beam/experiments/beam_se3_v2.py": "3c71924e347b844353523727510041f529a8b62cd3c31fec6f7b3f70120ada48",
+    "rd/structure/beam/experiments/beam_se3_high_precision.py": "094efaf6b130b92de6fbdcc611ac0ff9bae27385f02ab42f297b8f28097a5782",
+    "rd/structure/beam/experiments/beam_jet2_decimal.py": "21a60956a1710c7fdb9e93d9f328bebb3bb942fafc89fab0f1a9fb389e184b2a",
+    "rd/structure/beam/experiments/beam_section_input.py": "a26932cb4d1027863ea84812956a511a005edf53665ffc6e3571f21ce3159609",
+    "rd/structure/beam/experiments/beam_decimal_reference.py": "1f3d19351dc89f9e7c5bb1bd2026bb9254a5068dab13c4b44b6c9fe357162457",
+    "rd/structure/beam/experiments/check_beam_se3_physical_v4.py": "a24423ab75e512c7db1ed24426e13c0e65ac94b83505d9061364e247a6d14cef"
+  },
+  "thresholds": {
+    "directional_relative": 1e-08,
+    "transfer_power_absolute": 1e-10,
+    "rigid_wrench_relative": 1e-10
+  },
+  "data": {
+    "section_request": {
+      "units": "SI",
+      "order": "gamma_x_gamma_y_gamma_z_kappa_x_kappa_y_kappa_z",
+      "source_id": "synthetic-rectangle-free-SV",
+      "reference_scale": 1.0,
+      "warping": "saint_venant_free",
+      "K": [
+        [
+          20000.000000000004,
+          0.0,
+          0.0,
+          0.0,
+          -420.0000000000001,
+          -700.0000000000002
+        ],
+        [
+          0.0,
+          6410.256410256412,
+          0.0,
+          134.61538461538467,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          6410.256410256412,
+          224.35897435897445,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          134.61538461538467,
+          224.35897435897445,
+          28.27038541949267,
+          0.0,
+          0.0
+        ],
+        [
+          -420.0000000000001,
+          0.0,
+          0.0,
+          0.0,
+          75.48666666666671,
+          14.700000000000005
+        ],
+        [
+          -700.0000000000002,
+          0.0,
+          0.0,
+          0.0,
+          14.700000000000006,
+          41.166666666666686
+        ]
+      ],
+      "initial_generalized_strain": [
+        0.001,
+        -0.002,
+        0.001,
+        0.003,
+        -0.001,
+        0.002
+      ],
+      "mass_per_length": 0.046000000000000006,
+      "centroid": [
+        0.0,
+        0.035,
+        -0.021
+      ],
+      "centroid_inertia_per_length": [
+        [
+          0.00019166666666666673,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0001533333333333334,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          3.833333333333334e-05
+        ]
+      ]
+    },
+    "directional_input": {
+      "positions": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.8124620340721672,
+          -0.03179275953460768,
+          -0.05666325637396068
+        ]
+      ],
+      "orientations": [
+        [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        [
+          [
+            0.9854022965338819,
+            0.11238452123681397,
+            0.12787506939244847
+          ],
+          [
+            -0.09396209197171299,
+            0.9854022965338819,
+            -0.14196280941870215
+          ],
+          [
+            -0.14196280941870215,
+            0.12787506939244847,
+            0.981577570734899
+          ]
+        ]
+      ],
+      "length_m": 0.8,
+      "reference_strain": [
+        1.0,
+        0.02,
+        -0.01,
+        0.1,
+        0.2,
+        -0.15
+      ],
+      "direction": [
+        -0.03665494316663924,
+        -0.12371462520094127,
+        -0.20147943612440303,
+        0.16190948772313346,
+        0.28822815048697575,
+        0.13195070663336836,
+        -0.2163976191319254,
+        -0.4349877050417236,
+        -0.5303272199174838,
+        0.47684943905505167,
+        0.0640696246335494,
+        -0.2593771538247695
+      ]
+    },
+    "directional_expected": {
+      "first_derivative": -45.28549887739623,
+      "second_derivative": 1269.5427757836433
+    },
+    "transfer_input": {
+      "fraction": 0.43,
+      "offset_m": [
+        0.0,
+        0.03,
+        -0.02
+      ],
+      "world_force_N": [
+        0.7,
+        -0.4,
+        0.2
+      ],
+      "body_moment_Nm": [
+        0.3,
+        0.5,
+        -0.2
+      ],
+      "direction": [
+        0.15274131060412852,
+        1.1194066580892206,
+        1.7235053144971384,
+        1.0161301991662797,
+        0.08289268428708249,
+        -0.03830014133303817,
+        0.0542658784697752,
+        1.2008057914113326,
+        -1.7881008837891739,
+        1.653045579199011,
+        0.2537642259233169,
+        1.238281234603248
+      ]
+    },
+    "transfer_expected": {
+      "world_resultant_N": [
+        0.7,
+        -0.4,
+        0.2
+      ],
+      "world_moment_Nm": [
+        0.30492351190572486,
+        0.4075567434304007,
+        -0.34787630023423244
+      ],
+      "virtual_work": 0.11777992141874485
+    }
+  }
+}

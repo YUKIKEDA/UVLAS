@@ -76,7 +76,8 @@ set(UVLAS_STRUCTURE_SOURCES src/structure/exact_polynomial.cpp src/structure/pg_
     src/structure/pg_flat_line_search.cpp src/structure/pg_flat_correction.cpp
     src/structure/pg_flat_elastic_action.cpp src/structure/pg_flat_reduction.cpp
     src/structure/pg_flat_sparse_tangent.cpp
-    src/structure/pg_shell_material.cpp)
+    src/structure/pg_shell_material.cpp src/structure/beam_section.cpp
+    src/structure/beam_reference_log.cpp)
 find_package(Threads REQUIRED)
 add_library(uvlas_structure STATIC ${UVLAS_STRUCTURE_SOURCES})
 uvlas_configure_target(uvlas_structure)
@@ -197,6 +198,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
     src/coupling/case_motion.cpp src/coupling/case_pg_support_motion.cpp
     src/coupling/case_external_pg.cpp
     src/coupling/case_pg_chart.cpp
+    src/coupling/case_beam_reference.cpp
     src/coupling/case_gmsh_support_boundary.cpp
     src/coupling/case_nastran_static_point_support.cpp
     src/coupling/case_nastran_reference_inputs.cpp
