@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <compare>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -400,8 +401,8 @@ R exact_decimal(std::string_view digits) {
 
 void contains(const BeamLogInterval& interval, std::string_view low, std::string_view high) {
     core::ResourcePlan plan{budget};
-    CHECK(take(interval.lower.compare(exact_decimal(low), exact_limits, plan)) <= 0);
-    CHECK(take(interval.upper.compare(exact_decimal(high), exact_limits, plan)) >= 0);
+    CHECK(std::is_lteq(take(interval.lower.compare(exact_decimal(low), exact_limits, plan))));
+    CHECK(std::is_gteq(take(interval.upper.compare(exact_decimal(high), exact_limits, plan))));
 }
 
 void exact_interval(const BeamLogInterval& interval, const R& target) {
