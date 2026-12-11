@@ -906,6 +906,14 @@ core::Result<InputDocument> read_input_document(std::span<const std::byte> bytes
     return read_document(bytes, source, limits, resources, diagnostic, details, true, {});
 }
 
+core::Result<InputDocument>
+detail::read_case_json_document(std::span<const std::byte> bytes, SourceId source,
+                                const InputLimits& limits, core::ResourcePlan& resources,
+                                std::optional<InputDiagnostic>& diagnostic,
+                                const std::stop_token& stop) noexcept {
+    return read_document(bytes, source, limits, resources, diagnostic, {}, true, stop);
+}
+
 core::Result<InputDocument> detail::read_json_object(std::span<const std::byte> bytes,
                                                      SourceId source, const InputLimits& limits,
                                                      core::ResourcePlan& resources,

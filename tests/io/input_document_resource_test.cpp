@@ -208,7 +208,9 @@ core::Result<InputDocument> read(const InputLimits& request, core::ResourcePlan&
 TEST_CASE("JSON object reading observes cancellation within a long token",
           "[unit][negative][N4-02][N4-08]") {
     constexpr std::size_t token_bytes = 65'536;
-    const std::string wire = "{\"text\":\"" + std::string(token_bytes, 'x') + "\"}";
+    const std::string wire =
+        R"({"schema":"uvlas.case/1","units":null,"model":")" + std::string(token_bytes, 'x') +
+        R"(","flow":null,"analysis":null,"observations":null,"numerics":null,"resources":null,"output":null})";
     const auto bytes = std::as_bytes(std::span{wire.data(), wire.size()});
     auto request = limits();
     request.maximum_decoded_string_bytes = token_bytes;
@@ -238,6 +240,15 @@ TEST_CASE("JSON object reading observes cancellation within a long token",
         const auto operation = verify_interruption([&](auto& plan, const auto& stop) {
             return io::detail::read_json_object(bytes, SourceId{7}, request, plan, diagnostic,
                                                 stop);
+        });
+        CHECK(operation == core::Operation::PrepareModel);
+        CHECK_FALSE(diagnostic);
+    }
+
+    SECTION("Case JSON reader") {
+        const auto operation = verify_interruption([&](auto& plan, const auto& stop) {
+            return io::detail::read_case_json_document(bytes, SourceId{7}, request, plan,
+                                                       diagnostic, stop);
         });
         CHECK(operation == core::Operation::PrepareModel);
         CHECK_FALSE(diagnostic);
