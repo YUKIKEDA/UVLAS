@@ -433,7 +433,7 @@ void poll_read(const std::stop_token& stop) {
                                         const std::stop_token& stop) {
     poll_read(stop);
     std::optional<InputDiagnostic> diagnostic;
-    auto result = read_json_object(bytes, id, limits, plan, diagnostic);
+    auto result = read_json_object(bytes, id, limits, plan, diagnostic, stop);
     poll_read(stop);
     if (!result) {
         const auto& error = result.error();

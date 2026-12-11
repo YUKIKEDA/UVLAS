@@ -1,4 +1,6 @@
+#include "checkpoint_manifest.hpp"
 #include "input_document_detail.hpp"
+#include "json_object_reader.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -13,6 +15,8 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <stop_token>
+#include <string>
 #include <string_view>
 #if defined(_WIN32)
 #include <malloc.h>
@@ -22,10 +26,26 @@ namespace {
 // Process-local injection belongs only to this dedicated test executable.
 constinit std::atomic<std::int64_t> remaining{-1};
 constinit std::atomic<std::uint64_t> attempts{0};
+
+struct ParserCancellation {
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source& stop;
+    const uvlas::core::ResourcePlan& plan;
+    std::uint64_t owned_payload{};
+    std::size_t largest_parser_allocation{};
+    bool requested{};
+};
+thread_local ParserCancellation* parser_cancellation = nullptr;
 // Replacement new injects only its standard allocation failure. Throwing
 // arbitrary exceptions here can violate standard-library noexcept contracts;
 // core/failure_test.cpp tests guard_entry's arbitrary-exception guarantee.
-void allocation_attempt() {
+void allocation_attempt(std::size_t bytes) {
+    if (auto* probe = parser_cancellation;
+        probe && probe->plan.allocated_bytes() == probe->owned_payload) {
+        probe->largest_parser_allocation = std::max(probe->largest_parser_allocation, bytes);
+        if (!probe->requested && bytes >= 4096)
+            probe->requested = probe->stop.request_stop();
+    }
     const auto next = remaining.load(std::memory_order_relaxed);
     if (next != -1) {
         attempts.fetch_add(1, std::memory_order_relaxed);
@@ -39,7 +59,7 @@ void allocation_attempt() {
     }
 }
 void* allocate(std::size_t count) {
-    allocation_attempt();
+    allocation_attempt(count);
     // NOLINTNEXTLINE(misc-const-correctness): operator new must return writable pointee storage.
     void* const value = std::malloc(count == 0 ? 1 : count);
     if (value == nullptr)
@@ -47,7 +67,7 @@ void* allocate(std::size_t count) {
     return value;
 }
 void* allocate_aligned(std::size_t count, std::size_t alignment) {
-    allocation_attempt();
+    allocation_attempt(count);
     count = count == 0 ? 1 : count;
 #if defined(_WIN32)
     // NOLINTNEXTLINE(misc-const-correctness): operator new must return writable storage.
@@ -185,6 +205,66 @@ core::Result<InputDocument> read(const InputLimits& request, core::ResourcePlan&
                                request, resources, diagnostic, details);
 }
 } // namespace
+
+TEST_CASE("JSON object reading observes cancellation within a long token",
+          "[unit][negative][N4-02][N4-08]") {
+    constexpr std::size_t token_bytes = 65'536;
+    const std::string wire =
+        R"({"schema":"uvlas.case/1","units":null,"model":")" + std::string(token_bytes, 'x') +
+        R"(","flow":null,"analysis":null,"observations":null,"numerics":null,"resources":null,"output":null})";
+    const auto bytes = std::as_bytes(std::span{wire.data(), wire.size()});
+    auto request = limits();
+    request.maximum_decoded_string_bytes = token_bytes;
+    std::optional<InputDiagnostic> diagnostic;
+    core::ResourcePlan completed{budget};
+    const auto parsed =
+        io::detail::read_json_object(bytes, SourceId{7}, request, completed, diagnostic);
+    REQUIRE(parsed);
+    CHECK_FALSE(diagnostic);
+
+    const auto verify_interruption = [&](const auto& read) {
+        core::ResourcePlan interrupted{budget};
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+        std::stop_source stop;
+        ParserCancellation capture{stop, interrupted, completed.allocated_bytes()};
+        parser_cancellation = &capture;
+        const auto cancelled = read(interrupted, stop.get_token());
+        parser_cancellation = nullptr;
+        REQUIRE(capture.requested);
+        REQUIRE_FALSE(cancelled);
+        CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+        CHECK(capture.largest_parser_allocation < token_bytes);
+        CHECK(interrupted.allocated_bytes() == completed.allocated_bytes());
+        return cancelled.error().operation;
+    };
+
+    SECTION("strict JSON reader") {
+        const auto operation = verify_interruption([&](auto& plan, const auto& stop) {
+            return io::detail::read_json_object(bytes, SourceId{7}, request, plan, diagnostic,
+                                                stop);
+        });
+        CHECK(operation == core::Operation::PrepareModel);
+        CHECK_FALSE(diagnostic);
+    }
+
+    SECTION("Case JSON reader") {
+        const auto operation = verify_interruption([&](auto& plan, const auto& stop) {
+            return io::detail::read_case_json_document(bytes, SourceId{7}, request, plan,
+                                                       diagnostic, stop);
+        });
+        CHECK(operation == core::Operation::PrepareModel);
+        CHECK_FALSE(diagnostic);
+    }
+
+    SECTION("checkpoint manifest") {
+        const io::detail::CheckpointManifestLimits checkpoint_limits{request, {}, 8, budget};
+        const auto operation = verify_interruption([&](auto& plan, const auto& stop) {
+            return io::detail::CheckpointManifest::read(bytes, SourceId{7}, {}, checkpoint_limits,
+                                                        plan, stop);
+        });
+        CHECK(operation == core::Operation::Recover);
+    }
+}
 
 TEST_CASE("Document fault allocator covers matching allocation and deallocation forms",
           "[unit][negative][N4-02][N4-08]") {

@@ -1,6 +1,8 @@
 #include "reference_input.hpp"
 
+#include "case_schema_payload.hpp"
 #include "case_schema_storage.hpp"
+#include "json_object_reader.hpp"
 #include "utf8.hpp"
 
 #include <algorithm>
@@ -48,8 +50,8 @@ read_document(std::span<const std::byte> bytes, SourceId source, const InputLimi
               ReferenceInputDiagnostic* diagnostic) noexcept {
     mark(diagnostic, ReferenceInputStage::Document);
     std::optional<InputDiagnostic> local;
-    auto document =
-        read_input_document(bytes, source, limits, plan, diagnostic ? diagnostic->document : local);
+    auto document = read_case_json_document(bytes, source, limits, plan,
+                                            diagnostic ? diagnostic->document : local, stop);
     if (cancelled(stop, diagnostic)) {
         return fail(core::FailureCode::Cancelled);
     }
@@ -60,8 +62,8 @@ read_document(std::span<const std::byte> bytes, SourceId source, const InputLimi
 read_case(const InputDocument& document, const SchemaLimits& limits, core::ResourcePlan& plan,
           const std::stop_token& stop, ReferenceInputDiagnostic* diagnostic) noexcept {
     mark(diagnostic, ReferenceInputStage::Schema);
-    auto schema =
-        validate_case_schema(document, limits, plan, diagnostic ? &diagnostic->schema : nullptr);
+    auto schema = validate_case_schema_cancellable(
+        document, limits, plan, diagnostic ? &diagnostic->schema : nullptr, stop);
     if (cancelled(stop, diagnostic)) {
         return fail(core::FailureCode::Cancelled);
     }
