@@ -1,0 +1,15 @@
+    Start  27: io.checkpoint_pg_gram_process
+    Start  26: io.checkpoint_directory
+26: All tests passed (349 assertions in 5 test cases)
+1/4 Test  #26: io.checkpoint_directory ..........   Passed    0.08 sec
+    Start  28: io.checkpoint_runtime_process
+27: -- Saved 4 actual Gram tasks on 4 lanes and 11990 exact endpoints
+2/4 Test  #28: io.checkpoint_runtime_process ....   Passed    0.37 sec
+    Start 136: structure.pg_discrete_gram
+27: -- Parallel Gram replay and authenticated FTZ and range rejections passed
+27: -- Identical Gram endpoints with a different actual task layout rejected
+3/4 Test  #27: io.checkpoint_pg_gram_process ....   Passed    1.31 sec
+136: All tests passed (34140 assertions in 2 test cases)
+4/4 Test #136: structure.pg_discrete_gram .......   Passed   15.51 sec
+The following tests passed:
+100% tests passed, 0 tests failed out of 4
