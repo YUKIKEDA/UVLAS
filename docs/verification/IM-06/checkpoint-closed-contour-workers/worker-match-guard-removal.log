@@ -1,0 +1,5 @@
+Worker mismatch guard removal build and link exit 0; replay exit 1
+Saved three closed-contour stages, four workers and 314 physical words
+Closed-contour checkpoint parallel: 42 Filters:
+REQUIRE_FALSE( status )
+assertions: 282 | 281 passed | 1 failed

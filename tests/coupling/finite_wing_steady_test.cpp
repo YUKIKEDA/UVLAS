@@ -1,6 +1,7 @@
 #include "aero/closed_contour.hpp"
 #include "aero/geometry_snapshot_fixture.hpp"
 #include "aero/p1_shared_action.hpp"
+#include "checkpoint_closed_contour_test_support.hpp"
 #include "coupling/case_reference_graph.hpp"
 #include "coupling/case_uniform_flow.hpp"
 #include "coupling/case_uniform_flow_projection.hpp"
@@ -1855,7 +1856,8 @@ void verify_harmonic_thin_panel() {
 }
 
 void run_refined_drag(const nlohmann::json& wing, const nlohmann::json& polar,
-                      const nlohmann::json& oracle, double length, double radius) {
+                      const nlohmann::json& oracle, double length, double radius,
+                      const contour_checkpoint_test::Replay* checkpoint = nullptr) {
     const auto m = oracle.at("chord_panels").get<core::Index>();
     const auto n = oracle.at("span_panels").get<core::Index>();
     CAPTURE(m, n);
@@ -2001,7 +2003,7 @@ void run_refined_drag(const nlohmann::json& wing, const nlohmann::json& polar,
         1e-11,
         0.};
     constexpr a::P1ActionStamp trial{815, 6};
-    if (count == 8 && wing.at("dihedral_degrees").get<int>() == 0) {
+    if (checkpoint == nullptr && count == 8 && wing.at("dihedral_degrees").get<int>() == 0) {
         verify_harmonic_grid(grid, mesh, input_geometry, geometry_caps, contact_caps, caps,
                              request);
         verify_harmonic_thin_panel();
@@ -2013,7 +2015,7 @@ void run_refined_drag(const nlohmann::json& wing, const nlohmann::json& polar,
     a::SharedP1Workspace shared;
     auto local = take(a::LocalPacketWorkspace::create(memory));
     auto kernel = take(a::P1Workspace::create(memory));
-    if (count == 8) {
+    if (checkpoint == nullptr && count == 8) {
         core::ResourcePlan contour_test{UINT64_C(2000000000)};
         verify_prepared_contour(mesh, geometry, contact, queries, transfers, midpoint.front().edge,
                                 caps, contact_caps, *geometry_work, *global, shared, *local,
@@ -2070,7 +2072,10 @@ void run_refined_drag(const nlohmann::json& wing, const nlohmann::json& polar,
         // the fixture's existing induction ceiling for the positive contour run.
         if (selected.certified_closed_contour)
             selected_caps.action_steps = caps.induction.steps;
-        if (count == 8 && selected.certified_closed_contour) {
+        if (checkpoint != nullptr) {
+            REQUIRE(selected.certified_closed_contour);
+            selected.contour_workers = checkpoint->workers;
+        } else if (count == 8 && selected.certified_closed_contour) {
             auto limited = selected_caps;
             limited.action_steps = 1;
             core::ResourcePlan denied_memory{UINT64_C(2000000000)};
@@ -2083,6 +2088,16 @@ void run_refined_drag(const nlohmann::json& wing, const nlohmann::json& polar,
         const auto loads = take(cf::solve_discrete_circulation_loads(
             input, write_loads, std::move(flow), selected_caps, selected, *geometry_work, shared,
             *local, *kernel, memory));
+        if (checkpoint != nullptr) {
+            const auto tolerance = rational_word(2e-10);
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto expected = sin[sample] * rational_word(gamma_prime->at(i).get<double>());
+                CHECK(abs(exact_word(words(loads.primal().solution(), i)) - expected) <= tolerance);
+                check_within(unpack(take(loads.primal().row(i)).original_residual), 0, tolerance);
+            }
+            checkpoint->verify(loads);
+            return;
+        }
         if (formal_product) {
 #ifdef UVLAS_FINITE_WING_FORMAL_PRODUCT
             std::ifstream archive(UVLAS_FINITE_WING_COMMON_LIMIT);
@@ -2282,7 +2297,7 @@ void run_refined_drag(const nlohmann::json& wing, const nlohmann::json& polar,
 }
 #endif
 
-void verify_selected_wing() {
+void verify_selected_wing(const contour_checkpoint_test::Replay* checkpoint = nullptr) {
     std::ifstream source{UVLAS_FINITE_WING_CASE_FIXTURE};
     std::ifstream observations{UVLAS_FINITE_WING_STEADY_FIXTURE};
     REQUIRE(source);
@@ -2344,7 +2359,7 @@ void verify_selected_wing() {
             2 * static_cast<std::size_t>(UVLAS_FINITE_WING_REFINEMENT_LEVEL) + wing_index);
         REQUIRE(fixture.at("dihedral_degrees") == wing.at("dihedral_degrees"));
         run_refined_drag(wing, polar, fixture, reference.at("closure_m").get<double>(),
-                         reference.at("core_m").get<double>());
+                         reference.at("core_m").get<double>(), checkpoint);
 #endif
     } else {
         std::ifstream sensitivity_file{UVLAS_FINITE_WING_SENSITIVITY_FIXTURE};
@@ -2649,6 +2664,14 @@ TEST_CASE("Formal harmonic wing k=0.2", "[.formal-harmonic][k020][V-AERO][verifi
 TEST_CASE("Formal harmonic wing k=0.8", "[.formal-harmonic][k080][V-AERO][verification]") {
     verify_formal_harmonic(.8, true);
     verify_formal_harmonic(.8, false);
+}
+#endif
+
+#ifdef UVLAS_CONTOUR_WORKER_CHECKPOINT_PROBE
+TEST_CASE("Closed-contour checkpoint process",
+          "[.contour-worker-checkpoint][IO4-06][N4-06][QA-06][V-AERO][verification]") {
+    const auto replay = contour_checkpoint_test::read_request();
+    verify_selected_wing(&replay);
 }
 #endif
 

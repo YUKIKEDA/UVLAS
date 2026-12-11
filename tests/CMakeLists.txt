@@ -1318,6 +1318,16 @@ foreach(wing_index RANGE 0 1)
             UVLAS_FINITE_WING_SPAN_LINES_FIXTURE="${PROJECT_SOURCE_DIR}/tests/aero/fixtures/finite-wing-span-lines-v1.json"
             UVLAS_FINITE_WING_REFINEMENT_FIXTURE="${refinement_fixture}"
             UVLAS_HARMONIC_M2N4_FIXTURE="${PROJECT_SOURCE_DIR}/tests/aero/fixtures/finite-wing-harmonic-m2n4-v1.json")
+        if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND wing_index EQUAL 0 AND
+           grid STREQUAL "m2n4")
+            target_sources(${target} PRIVATE coupling/checkpoint_closed_contour_test_support.cpp)
+            target_compile_definitions(${target} PRIVATE UVLAS_CONTOUR_WORKER_CHECKPOINT_PROBE)
+            add_test(NAME io.checkpoint_closed_contour_process COMMAND "${CMAKE_COMMAND}"
+                "-DPROBE=$<TARGET_FILE:${target}>" "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/io/check_checkpoint_closed_contour.cmake")
+            set_tests_properties(io.checkpoint_closed_contour_process PROPERTIES
+                LABELS "IO4-06;N4-06;QA-06;V-AERO;integration;negative;verification" TIMEOUT 720)
+        endif()
         if(UVLAS_FORMAL_HARMONIC_FIXTURE AND wing_index EQUAL 0 AND grid STREQUAL "m2n4")
             target_compile_definitions(${target} PRIVATE
                 UVLAS_FORMAL_HARMONIC_FIXTURE="${formal_harmonic_fixture}")

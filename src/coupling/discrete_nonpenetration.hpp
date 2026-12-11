@@ -4,6 +4,7 @@
 #include "case_known_flow.hpp"
 
 #include <complex>
+#include <uvlas/core/floating_point_environment.hpp>
 #include <uvlas/numerics/linear_solve.hpp>
 
 namespace uvlas::coupling::detail {
@@ -386,6 +387,36 @@ struct CirculationResidualRow {
     bool includes_wake_quadrature{};
 };
 
+/// Range of canonical rows or edges handled by an actual contour worker.
+struct ClosedContourWorker {
+    std::size_t first{}, after_last{};
+    core::FloatingPointEnvironment controls{};
+};
+
+/// Workers are in contiguous-range order, independent of completion order.
+class ClosedContourStageExecution {
+public:
+    static constexpr std::size_t capacity = 4;
+
+    [[nodiscard]] std::span<const ClosedContourWorker> workers() const& noexcept {
+        return std::span{workers_}.first(count_);
+    }
+    [[nodiscard]] std::span<const ClosedContourWorker> workers() const&& = delete;
+
+private:
+    friend struct NonpenetrationBuilder;
+    std::array<ClosedContourWorker, capacity> workers_{};
+    std::size_t count_{};
+};
+
+/// Assembly and native residual use the canonical collocation order.
+/// Midpoint induction uses canonical load-edge order and is absent in a circulation-only solve.
+struct ClosedContourExecution {
+    ClosedContourStageExecution assembly;
+    ClosedContourStageExecution native_residual;
+    ClosedContourStageExecution midpoint_induction;
+};
+
 struct NativeCirculationRows;
 
 /// Own both the LU-qualified retained words and the independent native residual
@@ -414,18 +445,24 @@ public:
         return steps_;
     }
 
+    [[nodiscard]] ClosedContourExecution closed_contour_execution() const noexcept {
+        return rows_.size() == 0 ? ClosedContourExecution{} : closed_contour_execution_;
+    }
+
 private:
     friend struct NonpenetrationBuilder;
     DiscreteCirculation(numerics::linear::Solution<double>, ProjectedCaseUniformFlow&&,
                         core::PlannedBuffer<std::optional<CirculationResidualRow>>,
                         core::PlannedBuffer<NativeCirculationRows>,
-                        aero::detail::PreparedTopologyOwner, std::uint64_t) noexcept;
+                        aero::detail::PreparedTopologyOwner, std::uint64_t,
+                        const ClosedContourExecution&) noexcept;
     numerics::linear::Solution<double> solution_;
     ProjectedCaseUniformFlow flow_;
     core::PlannedBuffer<std::optional<CirculationResidualRow>> rows_;
     core::PlannedBuffer<NativeCirculationRows> operator_rows_;
     aero::detail::PreparedTopologyOwner source_;
     std::uint64_t steps_;
+    ClosedContourExecution closed_contour_execution_;
 };
 
 /// Synchronous replay witness for a qualified real operator. The P1 route compares
