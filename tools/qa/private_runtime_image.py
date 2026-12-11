@@ -153,6 +153,41 @@ def venv_python(venv: Path) -> Path:
     return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
+def copy_case_validation_suite(script: Path, examples: Path, work: Path) -> tuple[Path, Path]:
+    copied_examples = work / "case-examples.json"
+    shutil.copyfile(examples, copied_examples)
+    if (script.parent.parent.name, script.parent.name, script.name) != (
+        "tests",
+        "python",
+        "test_case_file_operations.py",
+    ):
+        copied_script = work / "case-validation.py"
+        shutil.copyfile(script, copied_script)
+        return copied_script, copied_examples
+
+    # The repository suite verifies frozen observations independently of UVLAS.
+    # Preserve its fixture layout outside the installed runtime and venv.
+    source_root = script.parents[2]
+    copied_root = work / "case-validation"
+    verification = Path("docs/verification/IM-06")
+    fixtures = Path("tests/python/fixtures/static-observation")
+    script_path = script.relative_to(source_root)
+    for path in (
+        script_path,
+        verification / "check-static-observation-example.py",
+        verification / "static-observation-case.json",
+        verification / "parametric-observations.json",
+        fixtures / "plate.bdf",
+        fixtures / "plate.msh",
+        fixtures / "plate-gmsh.json",
+        fixtures / "plate-nastran.json",
+    ):
+        destination = copied_root / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source_root / path, destination)
+    return copied_root / script_path, copied_examples
+
+
 def rehearse(
     image: Path,
     work: Path,
@@ -241,11 +276,7 @@ def rehearse(
         **runtime_info,
     }
     if case_validation_suite is not None:
-        case_script, examples = case_validation_suite
-        copied_script = work / "case-validation.py"
-        copied_examples = work / "case-examples.json"
-        shutil.copyfile(case_script, copied_script)
-        shutil.copyfile(examples, copied_examples)
+        copied_script, copied_examples = copy_case_validation_suite(*case_validation_suite, work)
         result = run(
             [
                 python,
