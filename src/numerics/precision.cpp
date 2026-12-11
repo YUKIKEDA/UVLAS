@@ -3,11 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cfenv>
 #include <cmath>
 #include <cstdint>
-#include <limits>
 #include <type_traits>
+#include <uvlas/core/floating_point_environment.hpp>
 #include <uvlas/numerics/precision.hpp>
 
 namespace uvlas::numerics {
@@ -29,20 +28,6 @@ bool finite(std::complex<double> value) noexcept {
 }
 bool same_shape(DenseShape a, DenseShape b) noexcept {
     return a.rows == b.rows && a.columns == b.columns && a.leading_dimension == b.leading_dimension;
-}
-bool supported_environment() noexcept {
-    if (std::fegetround() != FE_TONEAREST) {
-        return false;
-    }
-    // Volatile probes cover flush-to-zero results and denormal-as-zero inputs.
-    const volatile double normal = std::numeric_limits<double>::min();
-    const volatile double half = 0.5;
-    const volatile double subnormal = std::numeric_limits<double>::denorm_min();
-    const volatile double one = 1.0;
-    const double produced = normal * half;
-    const double consumed = subnormal * one;
-    return std::bit_cast<std::uint64_t>(produced) == 0x0008000000000000ULL &&
-           std::bit_cast<std::uint64_t>(consumed) == 1ULL;
 }
 int lowest_bit(double value) noexcept {
     // For a nonzero finite value this is the exponent of its least significant 1.
@@ -134,7 +119,7 @@ Result<TwoWordValue> two_sum(double a, double b) noexcept {
     if (!finite(a) || !finite(b)) {
         return fail(FailureCode::Nonfinite);
     }
-    if (!supported_environment()) {
+    if (!core::current_floating_point_environment().supports_error_free_arithmetic()) {
         return fail(FailureCode::PrecisionUnsupported);
     }
     return sum_finite(a, b);
@@ -143,16 +128,17 @@ Result<TwoWordValue> two_product(double a, double b) noexcept {
     if (!finite(a) || !finite(b)) {
         return fail(FailureCode::Nonfinite);
     }
-    if (!supported_environment()) {
+    if (!core::current_floating_point_environment().supports_error_free_arithmetic()) {
         return fail(FailureCode::PrecisionUnsupported);
     }
     return product_finite(a, b);
 }
 
 Result<detail::CheckedEft> detail::CheckedEft::prepare() noexcept {
-    if (!supported_environment())
+    const auto environment = core::current_floating_point_environment();
+    if (!environment.supports_error_free_arithmetic())
         return fail(FailureCode::PrecisionUnsupported);
-    return CheckedEft{};
+    return CheckedEft{environment};
 }
 Result<TwoWordValue> detail::CheckedEft::sum(double a, double b) const noexcept {
     if (!finite(a) || !finite(b))

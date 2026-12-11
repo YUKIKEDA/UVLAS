@@ -392,7 +392,7 @@ core::Result<Solution<Scalar>> SolutionFactory::finalize(
                             context.condition,
                             context.orientation};
     return Solution<Scalar>{projected ? std::move(*projected) : std::move(retained),
-                            std::move(certificate)};
+                            std::move(certificate), context.dense_residual_execution};
 }
 
 template core::Result<Solution<double>>
