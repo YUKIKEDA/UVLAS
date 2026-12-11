@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include <limits>
+#include <uvlas/core/floating_point_environment.hpp>
 #include <uvlas/numerics/precision.hpp>
 
 namespace uvlas::numerics::detail {
@@ -24,11 +25,16 @@ public:
     CheckedEft& operator=(CheckedEft&&) = delete;
     CheckedEft& operator=(const CheckedEft&) = delete;
     [[nodiscard]] static Result<CheckedEft> prepare() noexcept;
+    [[nodiscard]] core::FloatingPointEnvironment environment() const noexcept {
+        return environment_;
+    }
     [[nodiscard]] Result<TwoWordValue> sum(double a, double b) const noexcept;
     [[nodiscard]] Result<TwoWordValue> product(double a, double b) const noexcept;
 
 private:
-    CheckedEft() = default;
+    explicit CheckedEft(core::FloatingPointEnvironment environment) noexcept
+        : environment_(environment) {}
+    core::FloatingPointEnvironment environment_;
 };
 
 // Shared fixed-order compensated accumulation with an absolute enclosure of every
