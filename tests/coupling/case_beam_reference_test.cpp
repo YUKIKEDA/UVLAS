@@ -1071,10 +1071,10 @@ TEST_CASE(
     const auto span_cap = exact_decimal("1e-48");
     auto check = [&](const auto& obtained, const a::JsonToken& known) {
         const auto ref = interval_pair(known);
-        CHECK(take(obtained.lower.compare(ref.lower, exact_limits, plan)) <= 0);
-        CHECK(take(obtained.upper.compare(ref.upper, exact_limits, plan)) >= 0);
+        CHECK(std::is_lteq(take(obtained.lower.compare(ref.lower, exact_limits, plan))));
+        CHECK(std::is_gteq(take(obtained.upper.compare(ref.upper, exact_limits, plan))));
         const auto width = take(obtained.upper.subtract(obtained.lower, exact_limits, plan));
-        CHECK(take(width.compare(span_cap, exact_limits, plan)) < 0);
+        CHECK(std::is_lt(take(width.compare(span_cap, exact_limits, plan))));
     };
     for (std::size_t node = 0; node < good.ends.size(); ++node)
         for (std::size_t i = 0; i < 3; ++i) {
