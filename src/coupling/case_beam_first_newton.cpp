@@ -105,10 +105,40 @@ const p::Interval& force_row(const std::array<CaseBeamMassRow, 2>& rows, std::si
                      : rows[i / 6].right_chart_newton_metres[i % 6 - 3];
 }
 
+struct FreeBeamRows {
+    std::array<bool, original_rows> fixed{};
+    std::array<std::size_t, original_rows> indices{};
+    std::size_t size{};
+};
+
+FreeBeamRows free_beam_rows(const CaseBeamLoadedInitial& initial) {
+    FreeBeamRows layout;
+    for (const auto& support : initial.physical().supports.rows.values()) {
+        if (!initial.physical().qualified_initial_support || support.endpoint >= 2 ||
+            support.component >= 3 || !p::exact_zero(support.position) ||
+            !p::exact_zero(support.velocity) || !p::exact_zero(support.acceleration_rhs))
+            partition_fail(FailureCode::Unsupported);
+        const auto i = 6 * static_cast<std::size_t>(support.endpoint) + support.component;
+        if (layout.fixed[i])
+            partition_fail(FailureCode::RankUnresolved);
+        layout.fixed[i] = true;
+        for (std::size_t j = 0; j < original_rows; ++j) {
+            const auto expected = p::integer(i == j ? 1 : 0);
+            if (p::compare(support.chart_gradient[j].lower, expected.lower) != 0 ||
+                p::compare(support.chart_gradient[j].upper, expected.upper) != 0)
+                partition_fail(FailureCode::Unsupported);
+        }
+    }
+    for (std::size_t i = 0; i < original_rows; ++i)
+        if (!layout.fixed[i])
+            layout.indices[layout.size++] = i;
+    return layout;
+}
+
 p::Interval effective_merit(const CaseBeamStructuralAction& action, const Scales& scales,
-                            p::Work& work) {
+                            const FreeBeamRows& layout, p::Work& work) {
     p::Interval merit;
-    for (std::size_t i = 0; i < original_rows; ++i) {
+    for (const auto i : std::span{layout.indices}.first(layout.size)) {
         const auto norm = p::divide(force_row(action.ends, i), scales.force[i], work);
         merit = p::add(merit, p::multiply(norm, norm, work), work);
     }
@@ -117,7 +147,7 @@ p::Interval effective_merit(const CaseBeamStructuralAction& action, const Scales
 
 bool original_converged(const CaseBeamStructuralAction& action,
                         const CaseBeamBdf2Kinematics& kinematic, const Scales& scales,
-                        const p::Interval& newton, p::Work& work) {
+                        const p::Interval& newton, const FreeBeamRows& layout, p::Work& work) {
     const auto cap = en::finite_word(case_beam_force_balance_fraction);
     const auto lower = p::compare(newton.lower, cap.lower) <= 0 ? newton.lower : cap.lower;
     const p::Interval force_tolerance{lower, lower};
@@ -127,8 +157,9 @@ bool original_converged(const CaseBeamStructuralAction& action,
                                     : v.right_chart_radians_per_second[i % 6 - 3];
         if (p::compare(p::absolute(row).upper,
                        p::multiply(scales.velocity[i], newton, work).lower) > 0 ||
-            p::compare(p::absolute(force_row(action.ends, i)).upper,
-                       p::multiply(scales.force[i], force_tolerance, work).lower) > 0)
+            (!layout.fixed[i] &&
+             p::compare(p::absolute(force_row(action.ends, i)).upper,
+                        p::multiply(scales.force[i], force_tolerance, work).lower) > 0))
             return false;
     }
     return true;
@@ -326,6 +357,13 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                 const auto resources = root.resources.record();
                 const auto& parent = first ? first->state : initial.state();
                 const auto step = first ? std::uint64_t{2} : std::uint64_t{1};
+                const auto layout = free_beam_rows(initial);
+                const auto free = std::span{layout.indices}.first(layout.size);
+                if (correction.scales.unknown.size() != original_rows ||
+                    correction.scales.residual.size() != original_rows ||
+                    correction.scales.unknown_units.size() != original_rows ||
+                    correction.scales.residual_units.size() != original_rows)
+                    partition_fail(FailureCode::InvalidInput);
                 if (!initial.state().accepted().active() || !parent.accepted().active() ||
                     clock.intervals.size() == 0 || clock.intervals.values()[0].steps < step)
                     partition_fail(FailureCode::StaleGeneration);
@@ -433,7 +471,10 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                                 rep, rounding, math);
                         };
                         coordinates[n].translation_metres[axis] =
-                            predictor(interval(velocity.translation_metres_per_second[axis].lower),
+                            layout.fixed[6 * n + axis]
+                                ? math.constant("0")
+                                : predictor(
+                                      interval(velocity.translation_metres_per_second[axis].lower),
                                       accel.world_metres_per_second_squared[axis]);
                         coordinates[n].right_increment_radians[axis] = predictor(body, body_accel);
                     }
@@ -495,31 +536,47 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                 for (std::uint64_t iteration = 0; iteration < iterations; ++iteration) {
                     check_budget();
                     using Slot = std::optional<a::ScaledEnclosure>;
-                    auto jacobian = partition_take(
-                        plan.allocate<Slot>(original_rows * original_rows, operation));
-                    auto rhs = partition_take(plan.allocate<Slot>(original_rows, operation));
+                    auto jacobian = partition_take(plan.allocate<Slot>(
+                        sd::partition_index(free.size() * free.size()), operation));
+                    auto rhs = partition_take(
+                        plan.allocate<Slot>(sd::partition_index(free.size()), operation));
                     const auto hold = [&](const p::Interval& value) {
                         return a::enclose_p1_value(value, core::Precision::TwoWord, rounding);
                     };
-                    for (std::size_t i = 0; i < original_rows; ++i)
+                    for (std::size_t i = 0; i < free.size(); ++i)
                         rhs.values()[i].emplace(
-                            hold(p::negate(force_row(iterate.momentum.ends, i), work)));
-                    for (std::size_t column = 0; column < original_rows; ++column) {
+                            hold(p::negate(force_row(iterate.momentum.ends, free[i]), work)));
+                    for (std::size_t column = 0; column < free.size(); ++column) {
                         check_budget();
                         std::array<p::Interval, original_rows> basis{};
-                        basis[column] = p::integer(1);
+                        basis[free[column]] = p::integer(1);
                         const auto action =
                             eliminated_action(iterate.stage, iterate.trial.trial(), generations,
                                               law, basis, slope, mass, workspace, work);
-                        for (std::size_t row = 0; row < original_rows; ++row)
-                            jacobian.values()[row * original_rows + column].emplace(
-                                hold(force_row(action.direction, row)));
+                        for (std::size_t row = 0; row < free.size(); ++row)
+                            jacobian.values()[row * free.size() + column].emplace(
+                                hold(force_row(action.direction, free[row])));
                     }
                     J1InitialRows system;
-                    system.layout = {original_rows, 0, 0};
+                    system.layout = {free.size(), 0, 0};
                     system.mass = jacobian.values();
                     system.force = rhs.values();
                     auto policy = correction;
+                    std::array<double, original_rows> unknown_scale, residual_scale;
+                    std::array<numerics::linear::UnitDimensions, original_rows> unknown_units,
+                        residual_units;
+                    for (std::size_t i = 0; i < free.size(); ++i) {
+                        const auto row = free[i];
+                        unknown_scale[i] = correction.scales.unknown[row];
+                        residual_scale[i] = correction.scales.residual[row];
+                        unknown_units[i] = correction.scales.unknown_units[row];
+                        residual_units[i] = correction.scales.residual_units[row];
+                    }
+                    policy.scales = {std::span{unknown_scale}.first(free.size()),
+                                     std::span{residual_scale}.first(free.size()),
+                                     std::span{unknown_units}.first(free.size()),
+                                     std::span{residual_units}.first(free.size()),
+                                     correction.scales.context};
                     policy.original.matrix_projection =
                         std::min(policy.original.matrix_projection, declared_absolute);
                     policy.original.rhs_projection =
@@ -538,16 +595,16 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                         plan, mass.cancellation, policy.refinement,
                         {declared_relative, declared_relative}));
                     work.used += solved.interval_steps;
-                    std::array<p::Interval, original_rows> delta;
+                    std::array<p::Interval, original_rows> delta{};
                     std::visit(
                         [&](const auto& values) {
-                            for (std::size_t i = 0; i < original_rows; ++i)
+                            for (std::size_t i = 0; i < free.size(); ++i)
                                 if constexpr (requires { values.lo; })
-                                    delta[i] = en::word_enclosure(
+                                    delta[free[i]] = en::word_enclosure(
                                         a::DoubleWord{values.hi.values()[i], values.lo.values()[i]},
                                         work);
                                 else
-                                    delta[i] = en::finite_word(values.values.values()[i]);
+                                    delta[free[i]] = en::finite_word(values.values.values()[i]);
                         },
                         solved.acceleration_and_multipliers.values().storage());
                     double correction_upper{};
@@ -560,7 +617,7 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                     }
                     if (correction_upper <= 1. &&
                         original_converged(iterate.momentum, iterate.kinematic, scales, tolerance,
-                                           work)) {
+                                           layout, work)) {
                         auto observed = assess_first_points(source, root, beam_input, time.seconds,
                                                             iterate.trial, preceding_positions,
                                                             correction_upper == 0., rep, geometry,
@@ -576,12 +633,12 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                                 std::move(observed.points)};
                     }
 
-                    const auto old_merit = effective_merit(iterate.momentum, scales, work);
+                    const auto old_merit = effective_merit(iterate.momentum, scales, layout, work);
                     const auto tangent =
                         eliminated_action(iterate.stage, iterate.trial.trial(), generations, law,
                                           delta, slope, mass, workspace, work);
                     p::Interval descent;
-                    for (std::size_t i = 0; i < original_rows; ++i)
+                    for (const auto i : free)
                         descent = p::add(descent,
                                          p::multiply(p::divide(force_row(iterate.momentum.ends, i),
                                                                scales.force[i], work),
@@ -619,8 +676,9 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                                        p::multiply(p::multiply(en::finite_word(1e-4), alpha, work),
                                                    descent, work),
                                        work);
-                            if (p::compare(effective_merit(candidate.momentum, scales, work).upper,
-                                           armijo.lower) > 0)
+                            if (p::compare(
+                                    effective_merit(candidate.momentum, scales, layout, work).upper,
+                                    armijo.lower) > 0)
                                 continue;
                             preceding_positions.emplace();
                             for (std::size_t n = 0; n < preceding_positions->size(); ++n)
@@ -757,8 +815,29 @@ core::Result<Result> advance_loaded_beam_step(
                     else
                         return recovered.physical.physical.original_residual.values();
                 }();
-                if (physical_rows.size() != original_rows)
+                const auto layout = free_beam_rows(initial);
+                const auto& endpoint_supports = [&]() -> const CaseBeamFixedSupportRows& {
+                    if constexpr (std::same_as<Result, CaseBeamLoadedSecond>)
+                        return recovered.supports;
+                    else
+                        return recovered.physical.supports;
+                }();
+                if (endpoint_supports.target != target ||
+                    endpoint_supports.rows.size() != original_rows - layout.size ||
+                    physical_rows.size() != original_rows + endpoint_supports.rows.size() ||
+                    physical_policy.scales.residual.size() != physical_rows.size())
                     partition_fail(FailureCode::StaleGeneration);
+                for (std::size_t j = original_rows; j < physical_rows.size(); ++j) {
+                    if (!physical_rows[j])
+                        partition_fail(FailureCode::PrecisionUnresolved);
+                    upper[1] = std::max(
+                        upper[1],
+                        normalize(
+                            en::physical_enclosure(*physical_rows[j], work),
+                            p::multiply(en::finite_word(physical_policy.scales.residual[j]),
+                                        en::finite_word(physical_policy.original.original_absolute),
+                                        work)));
+                }
                 for (std::size_t i = 0; i < original_rows; ++i) {
                     const auto& v = converged.kinematic.ends[i / 6];
                     const auto& row = i % 6 < 3 ? v.world_metres_per_second[i % 6]
@@ -766,15 +845,38 @@ core::Result<Result> advance_loaded_beam_step(
                     if (!physical_rows[i])
                         partition_fail(FailureCode::PrecisionUnresolved);
                     const auto force_limit = p::multiply(scales.force[i], force_tolerance, work);
+                    auto momentum = force_row(converged.momentum.ends, i);
+                    // The original Cartesian gradient is an exact unit row.
+                    if (layout.fixed[i]) {
+                        const auto end = i / 6;
+                        const auto axis = i % 6;
+                        recovered.algorithmic_support_force_newtons[end][axis] = momentum;
+                        momentum = p::subtract(
+                            momentum, recovered.algorithmic_support_force_newtons[end][axis], work);
+                        const auto acceleration = [&]() {
+                            if constexpr (std::same_as<Result, CaseBeamLoadedSecond>) {
+                                const auto& retained =
+                                    recovered.algorithmic.ends[end]
+                                        .translation_metres_per_second_squared[axis];
+                                return p::Interval{exact_interval(retained.lower).lower,
+                                                   exact_interval(retained.upper).upper};
+                            } else {
+                                return recovered.algorithmic[end]
+                                    .translation_metres_per_second_squared[axis];
+                            }
+                        }();
+                        if (!p::exact_zero(acceleration))
+                            partition_fail(FailureCode::LinearUnconverged);
+                    }
+                    recovered.algorithmic_original_momentum[i] = momentum;
                     upper[0] = std::max(
-                        {upper[0], normalize(force_row(converged.momentum.ends, i), force_limit),
+                        {upper[0], normalize(momentum, force_limit),
                          normalize(en::physical_enclosure(*physical_rows[i], work), force_limit)});
                     upper[2] = std::max(
                         upper[2], normalize(row, p::multiply(scales.velocity[i], absolute, work)));
                 }
                 // The step geometry and both endpoint charts have already been
-                // qualified by the stage. This free-member scope has no support
-                // rows. Time and retained correction checks follow the original
+                // qualified by the stage. Time and retained correction checks follow the original
                 // J1 endpoint assessment categories, separate from a grid study.
 
                 const auto certify = [&](std::size_t i) {

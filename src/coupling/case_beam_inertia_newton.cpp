@@ -3175,10 +3175,10 @@ core::Result<CaseBeamFirstEndpointBalance> CaseBeamInertiaNewton::recover_first_
         auto geometry = exact_limits;
         auto physical = take(recover_physical_balance(
             source, owner, constitutive, placement, generations, clock, trial, current,
-            clock_limits, precision, geometry, limits, request, workspace, plan));
+            clock_limits, precision, geometry, limits, request, workspace, plan, nullptr, true));
         p1::Work work{physical.physical.interval_steps, request.maximum_interval_steps,
                       limits.cancellation};
-        CaseBeamFirstEndpointBalance result{std::move(physical), {}, {}};
+        CaseBeamFirstEndpointBalance result{std::move(physical), {}, {}, {}, {}};
         for (std::size_t n = 0; n < result.algorithmic.size(); ++n)
             for (std::size_t axis = 0; axis < 3; ++axis) {
                 auto& algorithmic = result.algorithmic[n];
@@ -3219,12 +3219,15 @@ core::Result<CaseBeamEndpointBalance> CaseBeamInertiaNewton::recover_endpoint(
         geometry.maximum_partition_visits -= algorithmic.work.partition_visits;
         auto recovered = take(recover_physical_balance(
             source, owner, constitutive, placement, generations, clock, trial, current,
-            clock_limits, precision, geometry, limits, request, workspace, plan));
+            clock_limits, precision, geometry, limits, request, workspace, plan, nullptr, true));
         CaseBeamEndpointBalance result{std::move(recovered.supports),
                                        std::move(recovered.physical),
                                        std::move(algorithmic),
                                        std::move(recovered.original_residual_at_zero_acceleration),
                                        std::move(recovered.physical_world),
+                                       {},
+                                       std::move(recovered.support_force_newtons),
+                                       {},
                                        {}};
         Counter counter{limits.cancellation, limits.maximum_scalar_work};
         const Math math(counter);
@@ -3259,7 +3262,8 @@ core::Result<CaseBeamInitialAccelerationBalance> CaseBeamInertiaNewton::recover_
     const CaseFlowClockLimits& clock_limits, const sd::BeamLogPrecision& precision,
     structure::PgReferenceLimits& geometry, const CaseBeamMassLimits& limits,
     const CaseBeamEndpointBalanceRequest& request, CaseBeamInertiaWorkspace& workspace,
-    core::ResourcePlan& plan, const CaseBeamInitialStateAccuracy* state_accuracy) noexcept {
+    core::ResourcePlan& plan, const CaseBeamInitialStateAccuracy* state_accuracy,
+    bool fixed_endpoint) noexcept {
     return guarded([&]() -> core::Result<CaseBeamInitialAccelerationBalance> {
         namespace a = aero::detail;
         namespace en = enclosed_linear;
@@ -3273,7 +3277,7 @@ core::Result<CaseBeamInitialAccelerationBalance> CaseBeamInertiaNewton::recover_
             context.cache.chart != generations.chart ||
             context.cache.precision != generations.precision)
             throw ArithmeticStop{FailureCode::StaleGeneration};
-        const bool admit_supports = state_accuracy != nullptr;
+        const bool admit_supports = state_accuracy != nullptr || fixed_endpoint;
         if (state_accuracy != nullptr && !std::holds_alternative<CaseBeamCaseTranslationRateScales>(
                                              state_accuracy->support_rate_scales))
             throw ArithmeticStop{FailureCode::InvalidInput};
@@ -3329,9 +3333,8 @@ core::Result<CaseBeamInitialAccelerationBalance> CaseBeamInertiaNewton::recover_
         constexpr numerics::linear::UnitDimensions reaction_force{1, 1, -2, 0, 0, 0, 0};
         constexpr numerics::linear::UnitDimensions support_acceleration{1, 0, -2, 0, 0, 0, 0};
         for (std::size_t i = 0; i < constraint_count; ++i) {
-            if (state_accuracy != nullptr &&
-                (request.scales.unknown_units[n + i] != reaction_force ||
-                 request.scales.residual_units[n + i] != support_acceleration))
+            if (admit_supports && (request.scales.unknown_units[n + i] != reaction_force ||
+                                   request.scales.residual_units[n + i] != support_acceleration))
                 throw ArithmeticStop{FailureCode::InvalidInput};
             constraint_scales[i] = en::finite_word(request.scales.residual[n + i]);
         }
@@ -3359,6 +3362,10 @@ core::Result<CaseBeamInitialAccelerationBalance> CaseBeamInertiaNewton::recover_
                 const auto component = supported[i].component;
                 if (component >= 3)
                     throw ArithmeticStop{FailureCode::Unsupported};
+                if (fixed_endpoint && (!zero(to_grid(supported[i].position, m.s)) ||
+                                       !zero(to_grid(supported[i].velocity, m.s)) ||
+                                       !zero(to_grid(supported[i].acceleration_rhs, m.s))))
+                    throw ArithmeticStop{FailureCode::LinearUnconverged};
                 const auto reaction = to_grid(en::finite_word(request.scales.unknown[n + i]), m.s);
                 const auto acceleration_limit =
                     m.s.quotient(scale.constraint[component], step_squared);

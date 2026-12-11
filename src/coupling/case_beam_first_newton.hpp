@@ -19,7 +19,8 @@ struct CaseBeamFirstNewtonResult {
     core::PlannedBuffer<std::optional<CaseBeamFirstPoint>> observations;
 };
 
-/// Solve the fixed-chart first endpoint of a loaded free beam. The true initial
+/// Solve the fixed-chart first endpoint of a loaded beam with optional fixed
+/// Cartesian translation rows. The true initial
 /// state stays unchanged. The result retains its physical trial and original
 /// residuals for the Case's endpoint recovery and observation qualification.
 [[nodiscard]] core::Result<CaseBeamFirstNewtonResult> solve_case_beam_first_newton(
@@ -38,7 +39,7 @@ struct CaseBeamLoadedFirst {
     std::uint64_t iterations;
 };
 
-/// Evaluate and commit a converged first endpoint of a free structural beam.
+/// Evaluate and commit a converged first endpoint of a structural beam.
 /// The Case's world endpoint position observations are evaluated on the retained
 /// candidate. Their iteration changes are checked under the declared Newton budgets.
 [[nodiscard]] core::Result<CaseBeamLoadedFirst> advance_case_beam_first_newton(
