@@ -249,33 +249,39 @@ class CaseFileOperations(unittest.TestCase):
                         condition_digest(read_reference(exact_bytes)), reference["condition_sha256"]
                     )
                     loaded_exact = uvlas.case_from_dict(exact, reference_root=root)
-                    self.assertTrue(loaded_exact.ok)
-                    self.assertEqual(
-                        loaded_exact.value.source_sha256, hashlib.sha256(exact_bytes).digest()
-                    )
-                    self.assertEqual(loaded_exact.value.source_byte_count, len(exact_bytes))
-                    self.assert_failure(uvlas.case_from_dict(exact), uvlas.FailureCode.InvalidInput)
-
-                    dictionary_condition = condition_digest(
-                        read_reference(expected_dictionary_source(case))
-                    )
-                    if dictionary_condition != reference["condition_sha256"]:
+                    try:
+                        self.assertTrue(loaded_exact.ok)
+                        self.assertEqual(
+                            loaded_exact.value.source_sha256, hashlib.sha256(exact_bytes).digest()
+                        )
+                        self.assertEqual(loaded_exact.value.source_byte_count, len(exact_bytes))
                         self.assert_failure(
-                            uvlas.case_from_dict(case, reference_root=root),
+                            uvlas.case_from_dict(exact), uvlas.FailureCode.InvalidInput
+                        )
+
+                        dictionary_condition = condition_digest(
+                            read_reference(expected_dictionary_source(case))
+                        )
+                        if dictionary_condition != reference["condition_sha256"]:
+                            self.assert_failure(
+                                uvlas.case_from_dict(case, reference_root=root),
+                                uvlas.FailureCode.InvalidInput,
+                            )
+                        reference["condition_sha256"] = dictionary_condition
+                        publish(case, reference)
+                        self.assertTrue(uvlas.case_from_dict(case, reference_root=root).ok)
+                        reference_path.write_bytes(reference_path.read_bytes() + b" ")
+                        self.assert_failure(
+                            uvlas.case_from_dict(exact, reference_root=root),
                             uvlas.FailureCode.InvalidInput,
                         )
-                    reference["condition_sha256"] = dictionary_condition
-                    publish(case, reference)
-                    self.assertTrue(uvlas.case_from_dict(case, reference_root=root).ok)
-                    reference_path.write_bytes(reference_path.read_bytes() + b" ")
-                    self.assert_failure(
-                        uvlas.case_from_dict(exact, reference_root=root),
-                        uvlas.FailureCode.InvalidInput,
-                    )
-                    exact.clear()
-                    self.assertEqual(
-                        loaded_exact.value.source_sha256, hashlib.sha256(exact_bytes).digest()
-                    )
+                        exact.clear()
+                        self.assertEqual(
+                            loaded_exact.value.source_sha256, hashlib.sha256(exact_bytes).digest()
+                        )
+                    finally:
+                        # The checked Case holds the reference root open on Windows.
+                        del loaded_exact
                     self.assert_failure(
                         uvlas.case_from_dict(case, reference_root=root),
                         uvlas.FailureCode.InvalidInput,
