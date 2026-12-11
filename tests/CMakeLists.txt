@@ -1341,15 +1341,56 @@ uvlas_add_test(coupling.case_structural_pg_support
 target_include_directories(uvlas_test_coupling_case_structural_pg_support PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/tests")
 
+set(beam_bdf2_reference "Physical beam BDF2 uses the committed Case history and its exact clock")
 uvlas_add_test(coupling.case_beam_reference
     LABELS V-BEAM property negative verification
+    TEST_SPEC "~${beam_bdf2_reference}"
     SOURCES coupling/case_beam_reference_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_beam_reference PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
 target_compile_definitions(uvlas_test_coupling_case_beam_reference PRIVATE
     UVLAS_BEAM_SECTION_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-section-v1.json"
-    UVLAS_BEAM_LOG_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-reference-log-v1.json")
+    UVLAS_BEAM_LOG_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-reference-log-v1.json"
+    UVLAS_BEAM_REFERENCE_MASS_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-reference-mass-v1.json"
+    UVLAS_BEAM_CURRENT_MASS_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-current-mass-v1.json"
+    UVLAS_BEAM_CURRENT_INERTIA_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-current-inertia-v1.json"
+    UVLAS_BEAM_CURRENT_NEWTON_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-current-newton-v1.json"
+    UVLAS_BEAM_CURRENT_STRUCTURE_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-current-structure-v1.json"
+    UVLAS_BEAM_CURRENT_LOADS_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-current-loads-v1.json"
+    UVLAS_BEAM_FIXED_SUPPORT_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-fixed-support-v1.json"
+    UVLAS_BEAM_INITIAL_STRUCTURE_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-initial-structure-v1.json"
+    UVLAS_BEAM_INITIAL_BLOCK_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-initial-block-v1.json"
+    UVLAS_BEAM_DENSE_INITIAL_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-dense-initial-v1.json"
+    UVLAS_BEAM_BDF2_WORLD_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-bdf2-world-v1.json"
+    UVLAS_BEAM_UNIFORM_TRANSIENT_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-uniform-transient-v1.json"
+    UVLAS_BEAM_LOADED_FIRST_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-loaded-first-v1.json")
+function(uvlas_add_beam_bdf2_reference suffix)
+    set(name "coupling.case_beam_reference_bdf2_${suffix}")
+    add_test(NAME "${name}" COMMAND uvlas_test_coupling_case_beam_reference
+        "${beam_bdf2_reference}" ${ARGN})
+    set_tests_properties("${name}" PROPERTIES
+        LABELS "V-BEAM;property;negative;verification" TIMEOUT 60)
+endfunction()
+uvlas_add_beam_bdf2_reference(centred --section "Centred section")
+uvlas_add_beam_bdf2_reference(eccentric_unloaded
+    --section "Thin section with eccentric anisotropic inertia" --section "Unloaded")
+uvlas_add_beam_bdf2_reference(eccentric_member_loads
+    --section "Thin section with eccentric anisotropic inertia" --section "With prescribed loads")
+uvlas_add_beam_bdf2_reference(eccentric_analysis_loads
+    --section "Thin section with eccentric anisotropic inertia"
+    --section "With Analysis loads only and a force owned by another beam")
+uvlas_add_beam_bdf2_reference(eccentric_mixed_loads
+    --section "Thin section with eccentric anisotropic inertia"
+    --section "With independent declarations in both scopes")
+add_test(NAME coupling.case_beam_loaded_first
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-startup]")
+set_tests_properties(coupling.case_beam_loaded_first PROPERTIES
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT 360)
+add_test(NAME coupling.case_beam_loaded_second
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-second]")
+set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT 480)
 
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
