@@ -201,6 +201,20 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         LIBS uvlas_io nlohmann_json::nlohmann_json)
     target_include_directories(uvlas_test_io_checkpoint_directory PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
+    add_executable(uvlas_checkpoint_pg_gram_probe io/checkpoint_pg_gram_process.cpp)
+    uvlas_configure_target(uvlas_checkpoint_pg_gram_probe)
+    target_include_directories(uvlas_checkpoint_pg_gram_probe PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure")
+    target_link_libraries(uvlas_checkpoint_pg_gram_probe PRIVATE
+        uvlas_io Catch2::Catch2 Boost::headers Boost::hash2 Threads::Threads)
+    add_test(NAME io.checkpoint_pg_gram_process COMMAND "${CMAKE_COMMAND}"
+        "-DPROBE=$<TARGET_FILE:uvlas_checkpoint_pg_gram_probe>"
+        "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/io/check_checkpoint_pg_gram_process.cmake")
+    set_tests_properties(io.checkpoint_pg_gram_process PROPERTIES
+        LABELS "IO4-06;N4-06;QA-06;integration;negative;verification" TIMEOUT 600
+        SKIP_REGULAR_EXPRESSION "Actual parallel Gram work is unavailable on this host")
+
     foreach(variant IN ITEMS A B)
         set(probe "uvlas_checkpoint_runtime_probe_${variant}")
         if(WIN32 AND MSVC)

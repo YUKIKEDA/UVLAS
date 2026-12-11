@@ -267,18 +267,19 @@ void accumulate_sample(IntegerWork& work, std::span<Interval> entries,
 } // namespace
 
 PgFixedDiscreteGramCertificate::PgFixedDiscreteGramCertificate(
-    PgConditioningCertificate&& conditioning,
-    core::PlannedBuffer<PgOwnedDiscreteVolumePoint> rule) noexcept
-    : conditioning_(std::move(conditioning)), rule_(std::move(rule)) {}
+    PgConditioningCertificate&& conditioning, core::PlannedBuffer<PgOwnedDiscreteVolumePoint> rule,
+    PgDiscreteGramExecution execution) noexcept
+    : conditioning_(std::move(conditioning)), rule_(std::move(rule)), execution_(execution) {}
 
 PgDiscreteGram::PgDiscreteGram(PgReferenceBasis&& basis, core::PlannedBuffer<PgGramEntry> entries,
                                std::uint32_t bits,
                                core::PlannedBuffer<PgOwnedDiscreteVolumePoint> rule,
-                               PgDiscreteGramInfo info) noexcept
+                               PgDiscreteGramExecution execution, PgDiscreteGramInfo info) noexcept
     : basis_(std::move(basis)),
       entries_(std::move(entries)),
       fractional_bits_(bits),
       rule_(std::move(rule)),
+      execution_(execution),
       info_(info) {}
 
 core::Result<PgDiscreteGram>
@@ -466,7 +467,8 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                 }
             };
             using namespace detail::parallel_gram;
-            constexpr std::size_t count = 4;
+            constexpr auto count = PgDiscreteGramExecution::capacity;
+            PgDiscreteGramExecution execution;
             const auto concurrency =
                 std::min<std::size_t>(count, std::thread::hardware_concurrency());
             bool merged = false;
@@ -501,7 +503,7 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                     std::stop_source stop_source;
                     const std::stop_callback caller_stop{limits.arithmetic.cancellation,
                                                          [&] { stop_source.request_stop(); }};
-                    const auto worker = [&](std::size_t i) {
+                    const auto worker = [&](std::size_t i, std::size_t lane) {
                         const auto& job = admitted_jobs->jobs[i];
                         auto& child = children[i];
                         core::ResourcePlan local_plan{job.cap.bytes};
@@ -524,6 +526,9 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                                 partition_index(rank), partition_operation));
                             auto child_cache = partition_take(local_plan.allocate<Numerators>(
                                 partition_index(rank), partition_operation));
+                            execution.tasks_[i] = {partition_index(job.first),
+                                                   partition_index(job.first + job.points), lane,
+                                                   core::current_floating_point_environment()};
                             evaluate_range(rule.values().subspan(job.first, job.points), local_math,
                                            local_work, child_samples.values(), child_cache.values(),
                                            child_sums.values());
@@ -551,7 +556,7 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                             for (std::size_t i = 0; i < concurrency; ++i) {
                                 threads[i] = std::jthread([&, i] {
                                     for (std::size_t id = i; id < count; id += concurrency)
-                                        worker(id);
+                                        worker(id, i);
                                 });
                             }
                         } catch (...) {
@@ -584,10 +589,16 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                             dst.lower += src.lower;
                             dst.upper += src.upper;
                         }
+                    execution.count_ = count;
+                    execution.lanes_ = concurrency;
                     merged = true;
                 }
             }
             if (!merged) {
+                execution.tasks_.front() = {0, partition_index(rule.size()), 0,
+                                            core::current_floating_point_environment()};
+                execution.count_ = 1;
+                execution.lanes_ = 1;
                 evaluate_range(rule.values(), math, work, samples.values(), cached.values(),
                                sums.values());
             }
@@ -608,6 +619,7 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                                   std::move(result),
                                   grid.output_fractional_bits,
                                   std::move(rule),
+                                  execution,
                                   {math.info(), work.steps, static_cast<std::size_t>(point_count)}};
         } catch (const std::overflow_error&) {
             partition_fail(core::FailureCode::ResourceExceeded);
@@ -634,7 +646,7 @@ PgDiscreteGram::generate_and_certify(PgConditioningGeneration generation,
     if (!accepted)
         return std::unexpected(accepted.error());
     entries_ = {};
-    return PgFixedDiscreteGramCertificate{std::move(*accepted), std::move(rule_)};
+    return PgFixedDiscreteGramCertificate{std::move(*accepted), std::move(rule_), execution_};
 }
 
 } // namespace uvlas::structure
