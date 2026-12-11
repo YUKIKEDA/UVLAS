@@ -1,0 +1,931 @@
+{
+  "schema": "uvlas.case/1",
+  "units": {
+    "length": "m",
+    "mass": "kg",
+    "time": "s",
+    "angle": "rad"
+  },
+  "model": {
+    "geometry": [],
+    "materials": [
+      {
+        "kind": "isotropic",
+        "id": "1",
+        "young": 1,
+        "poisson": 0,
+        "density": 1,
+        "provenance": {
+          "description": "設計検査用の合成値",
+          "references": [],
+          "assumptions": []
+        },
+        "applicability": {
+          "kind": "unevaluated"
+        }
+      }
+    ],
+    "shells": [],
+    "beams": [
+      {
+        "id": "1",
+        "nodes": [
+          {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                1,
+                0
+              ],
+              [
+                0,
+                0,
+                1
+              ]
+            ]
+          },
+          {
+            "origin": [
+              1.75,
+              0,
+              0
+            ],
+            "rotation": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                1,
+                0
+              ],
+              [
+                0,
+                0,
+                1
+              ]
+            ]
+          }
+        ],
+        "coordinate": {
+          "kind": "arclength",
+          "length": 1.75
+        },
+        "section": {
+          "kind": "matrix",
+          "stiffness": [
+            [
+              50,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              40,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              30,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              20,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              15,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              0,
+              10
+            ]
+          ],
+          "line_density": 2,
+          "center": [
+            0,
+            0.05,
+            0.03
+          ],
+          "inertia": [
+            [
+              0.2,
+              0,
+              0
+            ],
+            [
+              0,
+              0.3,
+              0
+            ],
+            [
+              0,
+              0,
+              0.4
+            ]
+          ],
+          "envelope": [
+            0.0625,
+            0.0625
+          ],
+          "warping": "free",
+          "recovery": "unavailable",
+          "source": "independent-moderate-eccentric-beam"
+        },
+        "initial_strain": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "residual_energy": 0,
+        "viscosity": [
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "loads": []
+      }
+    ],
+    "joints": [],
+    "supports": [],
+    "masses": [],
+    "aero_surfaces": []
+  },
+  "flow": {
+    "kind": "none"
+  },
+  "analysis": {
+    "kind": "transient",
+    "branch": {
+      "id": "1",
+      "seed": {
+        "kind": "reference"
+      },
+      "continuation": {
+        "kind": "fixed"
+      }
+    },
+    "wake": {
+      "kind": "none"
+    },
+    "loads": [
+      {
+        "kind": "point_force",
+        "id": "1",
+        "target": {
+          "target": {
+            "kind": "beam",
+            "id": "1"
+          },
+          "coordinates": [
+            0,
+            0,
+            0
+          ],
+          "side": "interior"
+        },
+        "frame": "world",
+        "series": {
+          "kind": "constant",
+          "value": [
+            0.125,
+            -0.25,
+            0.25
+          ]
+        }
+      },
+      {
+        "kind": "couple",
+        "id": "2",
+        "target": {
+          "target": {
+            "kind": "beam",
+            "id": "1"
+          },
+          "coordinates": [
+            0,
+            0,
+            0
+          ],
+          "side": "interior"
+        },
+        "frame": "body",
+        "series": {
+          "kind": "constant",
+          "value": [
+            0.0625,
+            0.125,
+            -0.0625
+          ]
+        }
+      },
+      {
+        "kind": "point_force",
+        "id": "3",
+        "target": {
+          "target": {
+            "kind": "beam",
+            "id": "1"
+          },
+          "coordinates": [
+            1.75,
+            0,
+            0
+          ],
+          "side": "interior"
+        },
+        "frame": "world",
+        "series": {
+          "kind": "constant",
+          "value": [
+            -0.25,
+            0.125,
+            -0.25
+          ]
+        }
+      },
+      {
+        "kind": "couple",
+        "id": "4",
+        "target": {
+          "target": {
+            "kind": "beam",
+            "id": "1"
+          },
+          "coordinates": [
+            1.75,
+            0,
+            0
+          ],
+          "side": "interior"
+        },
+        "frame": "body",
+        "series": {
+          "kind": "constant",
+          "value": [
+            0.125,
+            -0.125,
+            0.25
+          ]
+        }
+      }
+    ],
+    "physics": "structural",
+    "intervals": [
+      {
+        "start": 0,
+        "end": 0.001953125,
+        "step": 0.001953125,
+        "restart": "initial"
+      }
+    ]
+  },
+  "observations": [
+    {
+      "id": "1",
+      "basis": {
+        "kind": "world"
+      },
+      "comparison": {
+        "window": [
+          0.001953125,
+          0.001953125
+        ],
+        "statistic": "instantaneous",
+        "side": "left",
+        "reference": {
+          "kind": "none"
+        }
+      },
+      "budget": {
+        "absolute": [
+          1e-12,
+          1e-12,
+          1e-12
+        ],
+        "relative": [
+          1e-12,
+          1e-12,
+          1e-12
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ],
+        "groups": [
+          {
+            "status": "required",
+            "kind": "geometry",
+            "covers": [
+              "geometry"
+            ],
+            "absolute": [
+              1e-14,
+              1e-14,
+              1e-14
+            ],
+            "relative": [
+              1e-14,
+              1e-14,
+              1e-14
+            ]
+          },
+          {
+            "status": "required",
+            "kind": "structure_grid",
+            "covers": [
+              "structure_grid"
+            ],
+            "absolute": [
+              1e-14,
+              1e-14,
+              1e-14
+            ],
+            "relative": [
+              1e-14,
+              1e-14,
+              1e-14
+            ]
+          },
+          {
+            "status": "not_applicable",
+            "kind": "aero_grid",
+            "reason": "この解析の物理量を消費しない"
+          },
+          {
+            "status": "not_applicable",
+            "kind": "time_wake_age",
+            "reason": "この解析の物理量を消費しない"
+          },
+          {
+            "status": "not_applicable",
+            "kind": "wake_length",
+            "reason": "この解析の物理量を消費しない"
+          },
+          {
+            "status": "not_applicable",
+            "kind": "core",
+            "reason": "この解析の物理量を消費しない"
+          },
+          {
+            "status": "required",
+            "kind": "quadrature",
+            "covers": [
+              "quadrature"
+            ],
+            "absolute": [
+              1e-14,
+              1e-14,
+              1e-14
+            ],
+            "relative": [
+              1e-14,
+              1e-14,
+              1e-14
+            ]
+          },
+          {
+            "status": "required",
+            "kind": "algebra",
+            "covers": [
+              "algebra"
+            ],
+            "absolute": [
+              1e-14,
+              1e-14,
+              1e-14
+            ],
+            "relative": [
+              1e-14,
+              1e-14,
+              1e-14
+            ]
+          },
+          {
+            "status": "required",
+            "kind": "newton",
+            "covers": [
+              "newton"
+            ],
+            "absolute": [
+              1e-14,
+              1e-14,
+              1e-14
+            ],
+            "relative": [
+              1e-14,
+              1e-14,
+              1e-14
+            ]
+          },
+          {
+            "status": "not_applicable",
+            "kind": "eigen_range",
+            "reason": "この解析の物理量を消費しない"
+          },
+          {
+            "status": "not_applicable",
+            "kind": "search_width",
+            "reason": "この解析の物理量を消費しない"
+          },
+          {
+            "status": "required",
+            "kind": "load_mapping",
+            "covers": [
+              "load_mapping"
+            ],
+            "absolute": [
+              1e-14,
+              1e-14,
+              1e-14
+            ],
+            "relative": [
+              1e-14,
+              1e-14,
+              1e-14
+            ]
+          }
+        ]
+      },
+      "kind": "point",
+      "point": {
+        "target": {
+          "kind": "beam",
+          "id": "1"
+        },
+        "coordinates": [
+          1.75,
+          0,
+          0
+        ],
+        "side": "interior"
+      },
+      "quantity": "position"
+    }
+  ],
+  "numerics": {
+    "patch": {
+      "kind": "none"
+    },
+    "quadrature": {
+      "structure": {
+        "surface_degree": 7,
+        "thickness_points": 7,
+        "independent_surface_degree": 9,
+        "independent_thickness_points": 9,
+        "absolute": 1e-12,
+        "relative": 1e-12,
+        "maximum_subdivisions": 10,
+        "kind": "active"
+      },
+      "aero": {
+        "kind": "none"
+      }
+    },
+    "linear": {
+      "backend": "dense_lu",
+      "accuracy": {
+        "absolute": 1e-12,
+        "relative": 1e-12,
+        "backward": 1e-12,
+        "norm": "infinity"
+      },
+      "maximum_refinements": 5,
+      "backend_memory": {
+        "admission": "estimate",
+        "maximum_bytes": 16777216
+      }
+    },
+    "newton": {
+      "maximum_iterations": 20,
+      "maximum_line_searches": 10,
+      "absolute": 1e-12,
+      "relative": 1e-12,
+      "correction": 1e-12,
+      "minimum_step": 0.001
+    },
+    "precision": {
+      "input": "preserve",
+      "retained": "adaptive_binary64_two_word",
+      "returned": "retained",
+      "projection_absolute": 1e-12,
+      "projection_relative": 1e-12
+    },
+    "eigen": {
+      "kind": "none"
+    },
+    "wake_rows": {
+      "kind": "none"
+    },
+    "scales": [
+      {
+        "kind": "uniform_components",
+        "field": "shell_position",
+        "targets": [],
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      {
+        "kind": "uniform_components",
+        "field": "force_balance",
+        "targets": [],
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      {
+        "kind": "physical_layout_policy",
+        "field": "mixed_blocks",
+        "constraint": {
+          "kind": "none"
+        }
+      },
+      {
+        "kind": "uniform_components",
+        "field": "beam_translation",
+        "targets": [],
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      {
+        "kind": "uniform_components",
+        "field": "beam_rotation",
+        "targets": [],
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      {
+        "kind": "uniform_components",
+        "field": "moment_balance",
+        "targets": [],
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      {
+        "kind": "uniform_components",
+        "field": "structural_velocity",
+        "targets": [],
+        "values": [
+          1,
+          1,
+          1
+        ]
+      },
+      {
+        "kind": "uniform_components",
+        "field": "structural_angular_velocity",
+        "targets": [],
+        "values": [
+          1,
+          1,
+          1
+        ]
+      }
+    ],
+    "error_groups": [
+      {
+        "status": "required",
+        "kind": "geometry",
+        "covers": [
+          "geometry"
+        ],
+        "absolute": [
+          1e-14
+        ],
+        "relative": [
+          1e-14
+        ]
+      },
+      {
+        "status": "required",
+        "kind": "structure_grid",
+        "covers": [
+          "structure_grid"
+        ],
+        "absolute": [
+          1e-14
+        ],
+        "relative": [
+          1e-14
+        ]
+      },
+      {
+        "status": "not_applicable",
+        "kind": "aero_grid",
+        "reason": "この解析の物理量を消費しない"
+      },
+      {
+        "status": "not_applicable",
+        "kind": "time_wake_age",
+        "reason": "この解析の物理量を消費しない"
+      },
+      {
+        "status": "not_applicable",
+        "kind": "wake_length",
+        "reason": "この解析の物理量を消費しない"
+      },
+      {
+        "status": "not_applicable",
+        "kind": "core",
+        "reason": "この解析の物理量を消費しない"
+      },
+      {
+        "status": "required",
+        "kind": "quadrature",
+        "covers": [
+          "quadrature"
+        ],
+        "absolute": [
+          1e-14
+        ],
+        "relative": [
+          1e-14
+        ]
+      },
+      {
+        "status": "required",
+        "kind": "algebra",
+        "covers": [
+          "algebra"
+        ],
+        "absolute": [
+          1e-14
+        ],
+        "relative": [
+          1e-14
+        ]
+      },
+      {
+        "status": "required",
+        "kind": "newton",
+        "covers": [
+          "newton"
+        ],
+        "absolute": [
+          1e-14
+        ],
+        "relative": [
+          1e-14
+        ]
+      },
+      {
+        "status": "not_applicable",
+        "kind": "eigen_range",
+        "reason": "この解析の物理量を消費しない"
+      },
+      {
+        "status": "not_applicable",
+        "kind": "search_width",
+        "reason": "この解析の物理量を消費しない"
+      },
+      {
+        "status": "required",
+        "kind": "load_mapping",
+        "covers": [
+          "load_mapping"
+        ],
+        "absolute": [
+          1e-14
+        ],
+        "relative": [
+          1e-14
+        ]
+      }
+    ]
+  },
+  "resources": {
+    "profile": "custom",
+    "threads": 1,
+    "maximum_memory_bytes": 67108864,
+    "maximum_wall_seconds": 300,
+    "maximum_steps": 10,
+    "maximum_total_iterations": 1000,
+    "checkpoint_temporary_bytes": 1048576,
+    "input": {
+      "maximum_source_bytes": 1000000,
+      "maximum_depth": 1000000,
+      "maximum_nodes": 1000000,
+      "maximum_members": 1000000,
+      "maximum_decoded_string_bytes": 1000000,
+      "maximum_decimal_token_bytes": 1000000,
+      "maximum_total_text_bytes": 1000000,
+      "maximum_typed_bytes": 1000000,
+      "maximum_entities": 1000000,
+      "maximum_references": 1000000,
+      "maximum_scalars": 1000000,
+      "maximum_polynomial_terms": 1000000,
+      "maximum_table_samples": 1000000,
+      "maximum_diagnostic_path_bytes": 1000000,
+      "maximum_expression_nodes": 1000000,
+      "maximum_expression_edges": 1000000,
+      "maximum_expression_depth": 1000000,
+      "maximum_expression_power": 1000000,
+      "maximum_expression_points": 1000000
+    }
+  },
+  "output": {
+    "directory": "results",
+    "observations": {
+      "every_steps": 1,
+      "observations": [
+        "1"
+      ]
+    },
+    "visualization": {
+      "enabled": false,
+      "every_steps": 1,
+      "layers": [],
+      "interfaces": "both",
+      "reference_geometry": false,
+      "current_geometry": false
+    },
+    "checkpoint": {
+      "kind": "off"
+    },
+    "overwrite": "reject_existing",
+    "resume": "explicit_only"
+  },
+  "initial": {
+    "kind": "cold_start",
+    "state": {
+      "shells": [],
+      "rigids": [],
+      "beams": [
+        {
+          "beam": "1",
+          "nodes": [
+            {
+              "position": [
+                0,
+                0,
+                0
+              ],
+              "rotation": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  1
+                ]
+              ],
+              "linear_velocity": [
+                0.015625,
+                0,
+                0
+              ],
+              "angular_velocity": [
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "position": [
+                1.765625,
+                0.03125,
+                0.015625
+              ],
+              "rotation": [
+                [
+                  0.96,
+                  -0.28,
+                  0
+                ],
+                [
+                  0.28,
+                  0.96,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  1
+                ]
+              ],
+              "linear_velocity": [
+                0,
+                0.03125,
+                -0.015625
+              ],
+              "angular_velocity": [
+                0.03125,
+                0.015625,
+                -0.03125
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "circulation": [],
+    "wake": {
+      "surfaces": []
+    }
+  }
+}
