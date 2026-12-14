@@ -228,7 +228,7 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(uvlas_app_recovery STATIC src/app/recover_flat_rhs.cpp)
     uvlas_configure_target(uvlas_app_recovery)
     target_include_directories(uvlas_app_recovery PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(uvlas_app_recovery PUBLIC uvlas_app_io uvlas_coupling)
+    target_link_libraries(uvlas_app_recovery PUBLIC uvlas_app_io uvlas_coupling Boost::multiprecision)
 endif()
 uvlas_configure_target(uvlas_app_io)
 target_include_directories(uvlas_app_io PUBLIC

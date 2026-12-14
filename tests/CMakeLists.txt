@@ -1223,7 +1223,7 @@ uvlas_add_test(coupling.case_pg_flat_quadrature
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 if(TARGET uvlas_app_recovery)
-    target_link_libraries(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE uvlas_app_recovery)
+    target_link_libraries(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE uvlas_app_recovery Boost::hash2)
     target_compile_definitions(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE UVLAS_FLAT_RHS_CHECKPOINT)
     add_test(NAME coupling.case_pg_flat_quadrature.recovery
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-recovery]")
