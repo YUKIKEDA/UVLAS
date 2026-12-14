@@ -45,7 +45,8 @@ public:
            core::ResourcePlan&, const ExactRational& entry_radius = {}) noexcept;
 
     /// Install the first triangle by moving coefficients out of the caller's scratch.
-    /// Later triangles are merged with the same rules as a borrowed assembly.
+    /// A full patch can consume later scratch inputs (used becomes zero)
+    /// even on arithmetic failure. Only success changes the published matrix.
     [[nodiscard]] core::Result<PgReferenceCallInfo> append_owned(core::Index first_triple,
                                                                  core::Index patch_triples,
                                                                  PgFlatNativeStiffnessTriangle&,
@@ -70,6 +71,14 @@ public:
           core::ResourcePlan&) const noexcept override;
 
 private:
+    [[nodiscard]] std::uint64_t column_rationals() const noexcept override {
+        // One denominator and one integer pair per native Cartesian component.
+        return triples_ > 0 ? static_cast<std::uint64_t>(triples_) * 3 + 1 : 0;
+    }
+    [[nodiscard]] core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
+    apply_column(PgSparseChartInput, const PgReferenceLimits&, core::ResourcePlan&,
+                 PgFlatColumnScratch*) const noexcept override;
+
     using Entries = core::PlannedBuffer<PgFlatNativeStiffnessEntry>;
     PgFlatSparseTangent(PgSparseChartIdentity chart, core::Index triples,
                         std::uint64_t maximum_entries) noexcept

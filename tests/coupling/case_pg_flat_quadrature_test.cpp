@@ -673,6 +673,37 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
         }
         CHECK(slot == end);
     }
+    // Construct the same operator as one upper triangle, independently of
+    // the rank-one action above. Every column must survive reuse, including
+    // basis directions orthogonal to both selected components.
+    const auto component_a = 3 * pivot;
+    const auto component_b = 3 * first_free + 1;
+    std::vector<pg::detail::PgFlatNativeStiffnessEntry> triangle;
+    for (std::size_t j = 0; j < 3 * native; ++j) {
+        const auto column = static_cast<core::Index>(j);
+        if (j == std::max(component_a, component_b))
+            triangle.push_back({static_cast<core::Index>(std::min(component_a, component_b)),
+                                column, own(Q{2, 3}, work, memory)});
+        const Q diagonal = j == component_a ? Q{4, 3} : (j == component_b ? Q{7, 3} : Q{1});
+        triangle.push_back({column, column, own(diagonal, work, memory)});
+    }
+    const auto triples = static_cast<core::Index>(native);
+    auto sparse = fixture::take(
+        pg::detail::PgFlatSparseTangent::prepare(id, triples, triangle.size(), memory));
+    REQUIRE(sparse.append(0, triples, triangle, work, memory));
+    const auto scaled = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+        chart, {id, residual}, sparse, generation, retain_original, workspace, memory));
+    CHECK(std::ranges::equal(scaled.center().column_offsets(), offsets));
+    CHECK(std::ranges::equal(scaled.center().row_indices(), rows));
+    CHECK(std::ranges::equal(scaled.center().values(), centers));
+    CHECK(std::ranges::equal(scaled.tangent_radii(), radii));
+    const auto canonical = scaled.original_tangent();
+    if (!canonical)
+        FAIL("Missing original sparse column centers");
+    CHECK(std::ranges::equal(canonical->lower_centers, original->lower_centers));
+    const auto& same_rhs = std::get<numerics::TwoWord<double>>(scaled.projected_rhs().storage());
+    CHECK(std::ranges::equal(rhs.hi.values(), same_rhs.hi.values()));
+    CHECK(std::ranges::equal(rhs.lo.values(), same_rhs.lo.values()));
     const NativeRankOneTangent nonsymmetric{pivot, first_free, id, true};
     const auto bad = pg::detail::PgFlatReducedSystem::prepare(chart, {id, residual}, nonsymmetric,
                                                               generation, plan, workspace, memory);
