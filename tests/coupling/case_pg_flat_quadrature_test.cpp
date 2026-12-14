@@ -2419,6 +2419,57 @@ core::Result<io::SiRequest> recovery_si_request(const app::ValidatedCase&,
     return fixture_si_request(catalog, caps, memory, diagnostic);
 }
 
+nlohmann::json initial_flat_request(const std::filesystem::path& path) {
+    const auto checked = app::validate_case_file(path);
+    REQUIRE(checked);
+    const auto inventory = fixture::take(app::si_catalog_preview(*checked));
+    auto request = nlohmann::json::parse(inventory.values());
+    request["schema"] = "uvlas.si-requirements/1";
+    for (auto& row : request.at("quantities")) {
+        row["si_scale"] = "1";
+        row["absolute"] = "1e-25";
+        row["relative"] = "1e-25";
+    }
+    return request;
+}
+
+TEST_CASE("Initial flat saves reject missing budget or invalid requirements before assembly",
+          "[.flat-recovery-wall-budget][FD-11][IO4-06][negative][verification]") {
+    namespace files = test::reference_file_fixture;
+    namespace fs = std::filesystem;
+    using Code = core::FailureCode;
+    const files::Tree tree;
+    const auto path = tree.root / "case.json";
+    const auto requirements = tree.root / "requirements.json";
+    const auto checkpoint = tree.root / "checkpoint-9";
+    auto input = flat_trial_document(FlatCaseTrialCheck::Unloaded);
+    input.field("resources")
+        .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
+    input.field("resources").set("maximum_wall_seconds", fixture::json("7200"));
+    for (const auto field : {"maximum_total_iterations", "checkpoint_temporary_bytes"}) {
+        auto denied = input;
+        denied.field("resources")
+            .set(field,
+                 fixture::json(std::string_view{field} == "maximum_total_iterations" ? "0" : "31"));
+        files::write_file(path, denied.wire());
+        auto request = initial_flat_request(path);
+        files::write_file(requirements, request.dump());
+        const auto refusal = app::save_initial_flat_case(checkpoint, path, requirements);
+        REQUIRE_FALSE(refusal);
+        CHECK(refusal.error().failure.code == Code::ResourceExceeded);
+        CHECK(refusal.error().failure.operation == core::Operation::SaveCheckpoint);
+        CHECK_FALSE(fs::exists(checkpoint));
+        request["source_sha256"] = std::string(64, '0');
+        files::write_file(requirements, request.dump());
+        const auto changed = app::save_initial_flat_case(checkpoint, path, requirements);
+        REQUIRE_FALSE(changed);
+        CHECK(changed.error().failure.code == Code::InvalidInput);
+        CHECK(changed.error().stage == "SI requirements");
+        CHECK_FALSE(fs::exists(checkpoint));
+        CHECK(std::distance(fs::directory_iterator(tree.root), fs::directory_iterator{}) == 2);
+    }
+}
+
 TEST_CASE("Standalone recovery consumes the authenticated first system in the equilibrium loop",
           "[.flat-resume-equilibrium][FD-08][IO4-06][R-05][negative][verification]") {
     namespace files = test::reference_file_fixture;
@@ -2452,19 +2503,7 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
     const auto requirements = tree.root / "requirements.json";
     const auto checkpoint = tree.root / "checkpoint-7";
     const auto destination = tree.root / "results";
-    auto document = [&] {
-        const auto checked = app::validate_case_file(path);
-        REQUIRE(checked);
-        const auto inventory = fixture::take(app::si_catalog_preview(*checked));
-        auto request = nlohmann::json::parse(inventory.values());
-        request["schema"] = "uvlas.si-requirements/1";
-        for (auto& row : request.at("quantities")) {
-            row["si_scale"] = "1";
-            row["absolute"] = "1e-25";
-            row["relative"] = "1e-25";
-        }
-        return request;
-    }();
+    auto document = initial_flat_request(path);
     const auto original_request = document.dump();
     files::write_file(requirements, original_request);
     const auto cancelled = app::save_initial_flat_case(checkpoint, path, requirements,

@@ -308,6 +308,18 @@ core::Result<void> save_initial_flat_rhs(const StaticCaseRecoveryLaunch& run,
     const auto policy = clock.resume_limits();
     if (!policy)
         return std::unexpected(policy.error());
+    // Reject provably impossible saves before the expensive primary-rule preparation.
+    // The complete manifest and all chunk sizes are still checked at publication.
+    const auto input = run.validated.input.view();
+    if (!input)
+        return std::unexpected(input.error());
+    const auto schema = input->schema.root();
+    if (!schema)
+        return std::unexpected(schema.error());
+    if (policy->iterations == 0 ||
+        schema->resources.record().checkpoint_temporary_bytes.unsigned_value() <
+            io::detail::checkpoint_resume_budget_bytes)
+        return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation});
     auto budget = ResumeBudget::restore({policy->wall_ns, 0, policy->iterations, 0}, {0, false},
                                         *policy, clock.elapsed_ns(), stop);
     if (!budget)

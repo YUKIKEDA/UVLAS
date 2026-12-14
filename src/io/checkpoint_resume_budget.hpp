@@ -6,6 +6,8 @@ namespace uvlas::io::detail {
 
 inline constexpr std::string_view checkpoint_resume_budget_name = "resume-budget-v1";
 
+inline constexpr std::uint64_t checkpoint_resume_budget_bytes = 4 * sizeof(std::uint64_t);
+
 struct CheckpointResumeBudget {
     std::uint64_t wall_limit_ns;
     std::uint64_t elapsed_ns;
