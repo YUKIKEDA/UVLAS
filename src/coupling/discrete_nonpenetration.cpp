@@ -1024,6 +1024,7 @@ struct DiscreteFreeWakeRun {
 };
 
 struct KnownLoadRun {
+    std::optional<DiscreteLoadSource> source;
     std::optional<DiscreteKnownCirculation> circulation;
     std::optional<LoadValues> values;
     core::PlannedBuffer<std::optional<CaseKnownFlowJet>> midpoints;
@@ -4657,6 +4658,8 @@ struct NonpenetrationBuilder {
         circulation.case_identity = require(flow.source.case_identity());
         circulation.primal.emplace(std::move(computed.primal));
         result.circulation.emplace(DiscreteKnownCirculation{std::move(nominal)});
+        const auto& geometry = require(input.contact.geometry()).get();
+        result.source.emplace(geometry.context(), require(geometry.identity()), input.trial_stamp);
         result.values.emplace(std::move(computed.values));
         return DiscreteKnownLoads{std::move(owner)};
     }
@@ -5635,6 +5638,13 @@ core::Result<DiscreteCirculatoryLoad> DiscreteKnownLoads::edge(std::size_t i) co
     if (!values)
         return std::unexpected(absent());
     return known_load_item(values->edges, i);
+}
+
+core::Result<DiscreteLoadSource> DiscreteKnownLoads::source() const noexcept {
+    const auto records = data_.values();
+    if (records.empty() || !records.front().source)
+        return std::unexpected(absent());
+    return *records.front().source;
 }
 
 std::size_t DiscreteKnownLoads::original_count() const noexcept {

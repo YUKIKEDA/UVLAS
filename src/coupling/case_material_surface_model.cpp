@@ -376,7 +376,28 @@ core::Result<CaseMaterialOriginalEnclosedForce> CaseMaterialSurfaceModel::pullba
     const auto load = loads.original(index);
     if (!load)
         return std::unexpected(load.error());
-    const auto* route = find(load->facet, load->local_vertex);
+    return pullback_original(loads.source(), *load, patch, projection, prep, apply, plan);
+}
+
+core::Result<CaseMaterialOriginalEnclosedForce> CaseMaterialSurfaceModel::pullback(
+    const DiscreteKnownLoads& loads, std::size_t index, const s::PgPreparedPatch& patch,
+    const s::PgPreparedReferenceProjection& projection, const s::PgReferenceLimits& prep,
+    const s::PgVolumePositionLimits& apply, core::ResourcePlan& plan) const noexcept {
+    const auto load = loads.original(index);
+    if (!load)
+        return std::unexpected(load.error());
+    const auto source = loads.source();
+    if (!source)
+        return std::unexpected(source.error());
+    return pullback_original(*source, *load, patch, projection, prep, apply, plan);
+}
+
+core::Result<CaseMaterialOriginalEnclosedForce> CaseMaterialSurfaceModel::pullback_original(
+    const DiscreteLoadSource& source, const DiscreteOriginalLoadContribution& load,
+    const s::PgPreparedPatch& patch, const s::PgPreparedReferenceProjection& projection,
+    const s::PgReferenceLimits& prep, const s::PgVolumePositionLimits& apply,
+    core::ResourcePlan& plan) const noexcept {
+    const auto* route = find(load.facet, load.local_vertex);
     constexpr auto operation = core::Operation::EvaluateStep;
     if (!route || route->surface >= surfaces_.size())
         return std::unexpected(core::Failure{FailureCode::InvalidInput, operation});
@@ -386,8 +407,8 @@ core::Result<CaseMaterialOriginalEnclosedForce> CaseMaterialSurfaceModel::pullba
     const auto identity = patch.info();
     if (!identity || identity->identity != owner->patch)
         return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
-    return owner->layout.pullback(loads, index, owner->chart, owner->thin, patch, projection, prep,
-                                  apply, plan);
+    return owner->layout.pullback_original(source, load, owner->chart, owner->thin, patch,
+                                           projection, prep, apply, plan);
 }
 
 } // namespace uvlas::coupling::detail
