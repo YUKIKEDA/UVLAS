@@ -108,4 +108,18 @@ struct CaseBeamWeldRest {
              const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
              const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&) noexcept;
 };
+
+/// A fresh axial equilibrium and its original blocks in CaseBeamWeldRest
+/// order. Rotations use the common right chart. Fixed rows are retained.
+/// No self-adjoint modal reduction or stability assumption is made.
+struct CaseBeamWeldPreload {
+    CaseBeamChainEquilibrium state;
+    core::PlannedBuffer<CaseBeamWeldRest::Block> stiffness, mass, damping;
+    std::uint64_t scalar_work{};
+    [[nodiscard]] static core::Result<CaseBeamWeldPreload>
+    solve(const io::SiCase&, std::span<const CaseBeamWeldMember>, CaseBeamMassGenerations,
+          const case_clock_detail::Grid&, const CaseFlowClockLimits&,
+          const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
+          const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&) noexcept;
+};
 } // namespace uvlas::coupling::detail

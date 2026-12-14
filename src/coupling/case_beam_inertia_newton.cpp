@@ -2871,7 +2871,8 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::stationary_member(
     const CaseBeamConstitutiveReference& constitutive, CaseBeamMassGenerations generations,
     const sd::BeamLogPrecision& precision, const structure::PgReferenceLimits& exact_limits,
     const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan,
-    std::uint64_t& used, const CaseBeamRestOperators* repeated) noexcept {
+    std::uint64_t& used, const CaseBeamRestOperators* repeated,
+    const core::EvaluationTarget* balanced) noexcept {
     return guarded([&]() -> core::Result<CaseBeamRestOperators> {
         const auto& reference = take(owner.view()).get();
         const auto& schema = take(source.source_case()).get();
@@ -2886,7 +2887,11 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::stationary_member(
         if (!law.binds(reference.case_source, reference.beam, reference.section_symmetry_policy,
                        generations))
             throw ArithmeticStop{FailureCode::StaleGeneration};
-        if (reference.applicable_load_count != 0)
+        // A cut of a loaded chain need not be in balance separately. The
+        // caller has checked the assembled residual on these exact trials.
+        if (balanced && (*balanced != placement.target || repeated))
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        if (!balanced && reference.applicable_load_count != 0)
             throw ArithmeticStop{FailureCode::Unsupported};
         for (std::size_t n = 0; n < velocity.ends.size(); ++n)
             for (std::size_t axis = 0; axis < 3; ++axis) {
@@ -2936,7 +2941,7 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::stationary_member(
             const auto permitted = m.s.product(scales.force[i % 6], {tolerance, tolerance});
             if (permitted.low <= 0)
                 throw ArithmeticStop{FailureCode::InvalidInput};
-            if (force.high > permitted.low || -force.low > permitted.low)
+            if (!balanced && (force.high > permitted.low || -force.low > permitted.low))
                 throw ArithmeticStop{FailureCode::LinearUnconverged};
         }
         if (repeated) {
