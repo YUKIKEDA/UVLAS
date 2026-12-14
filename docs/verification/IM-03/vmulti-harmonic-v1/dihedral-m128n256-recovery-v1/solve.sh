@@ -3,11 +3,12 @@
 # check MATRIX uses only the first 512 committed representative rows.
 # run MATRIX PROOF OUTPUT --panels 512 --slabs 256 requires both final seals.
 # Repeating run validates committed files and resumes unfinished stages.
-# This produces numerical columns; it does not certify the all-entry defect.
+# check-defect tests the integer oracle and rejection controls.
+# defect MATRIX PROOF EVEN OUTPUT --groups 128 certifies all completed columns.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
-mode=${1:?choose check or run}
+mode=${1:?choose check, run, check-defect or defect}
 shift
 prefix=$(dirname "$here")
 legacy="$prefix/dihedral-m64-even-chord-v1/input-SHA256SUMS"
@@ -17,7 +18,9 @@ source "$prefix/positive-core-observable-m32-v1/environment.sh" "$repo"
 export PYTHONPATH="$prefix/dihedral-m16n64-continuous-v1:$prefix/positive-core-observable-m32-v1:$PYTHONPATH"
 export OPENBLAS_NUM_THREADS=1
 case "$mode" in
+    check-defect) exec python3 -B "$here/check_defect.py" "$repo" ;;
+    defect) exec python3 -B "$here/inverse_defect.py" "$repo" "$@" ;;
     check) exec python3 -B "$here/check_lu.py" "$repo" "$@" ;;
     run) exec python3 -B "$here/formal_lu.py" "$repo" "$@" ;;
-    *) echo "Expected check or run" >&2; exit 2 ;;
+    *) echo "Expected check, run, check-defect or defect" >&2; exit 2 ;;
 esac
