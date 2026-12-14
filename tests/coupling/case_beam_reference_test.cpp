@@ -5903,7 +5903,7 @@ TEST_CASE(
     reject(recover(law, generations, short_work, plan), core::FailureCode::ResourceExceeded);
     core::ResourcePlan empty{0};
     reject(recover(law, generations, mass, empty), core::FailureCode::ResourceExceeded);
-    cut.normal = static_cast<Normal>(99);
+    cut.normal = Normal::Unspecified;
     reject(recover(law, generations, mass, plan), core::FailureCode::InvalidInput);
     cut.normal = Normal::Increasing;
     cut.world_origin_metres[2] = {m::integer(1).lower, m::integer(0).upper};
