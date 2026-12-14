@@ -2,7 +2,10 @@
 
 #include "checkpoint_directory_name.hpp"
 #if defined(_WIN32) || defined(__linux__)
+#include "coupling/case_pg_flat_observation_csv.hpp"
+#include "flat_replay_profile.hpp"
 #include "recover_flat_rhs.hpp"
+#include "result_publication.hpp"
 #endif
 #include "si_case_file.hpp"
 #include "si_host_limits.hpp"
@@ -18,6 +21,127 @@ using core::FailureCode;
 std::unexpected<CaseValidationFailure> reject(FailureCode code, std::string_view stage) noexcept {
     return std::unexpected(CaseValidationFailure{{code, operation}, stage, {}, {}});
 }
+using End = io::detail::FailedResultExit;
+End failure_exit(FailureCode code) noexcept {
+    switch (code) {
+    case FailureCode::GeometryInvalid:
+    case FailureCode::RankUnresolved:
+    case FailureCode::ChartSingular:
+        return End::Geometry;
+    case FailureCode::PrecisionUnresolved:
+    case FailureCode::Nonfinite:
+    case FailureCode::FactorizationFailed:
+    case FailureCode::LinearUnconverged:
+    case FailureCode::NonlinearUnconverged:
+    case FailureCode::EigenCoverageUnresolved:
+        return End::Numerical;
+    case FailureCode::ResourceExceeded:
+        return End::Resources;
+    case FailureCode::Cancelled:
+        return End::Interrupted;
+    case FailureCode::CheckpointCorrupt:
+    case FailureCode::CheckpointIncompatible:
+    case FailureCode::StaleGeneration:
+        return End::Persistence;
+    default:
+        return End::Input;
+    }
+}
+
+#if defined(_WIN32) || defined(__linux__)
+using Report = std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>;
+
+core::Result<std::filesystem::path> destination_path(const std::filesystem::path& original,
+                                                     std::string_view raw, core::ResourcePlan& plan,
+                                                     const std::stop_token& stop) noexcept {
+    return core::guard_entry(
+        core::Operation::WriteResults, FailureCode::InvalidInput, {},
+        [&]() -> core::Result<std::filesystem::path> {
+            const auto clean = io::detail::normalize_reference_path(
+                raw, {si_host_path_bytes, si_host_path_bytes, 128}, plan, stop, nullptr);
+            if (!clean)
+                return std::unexpected(clean.error());
+            const auto normalized = clean->text();
+            const auto relative = std::filesystem::path{std::u8string_view{
+                reinterpret_cast<const char8_t*>(normalized.data()), normalized.size()}};
+            return original.parent_path() / relative;
+        });
+}
+
+Report finish_resume(StandaloneStaticLaunch& receiving, PendingFlatRhs&& pending,
+                     const std::filesystem::path& original,
+                     const CaseCheckpointEnvelopeLimits& limits,
+                     const std::stop_token& stop) noexcept {
+    namespace cp = io::detail;
+    namespace flat = coupling::detail;
+    auto& run = receiving.launch;
+    auto& memory = *run.memory;
+    const auto& source = run.prepared.source;
+    const auto root = run.validated.input.view();
+    if (!root)
+        return reject(FailureCode::StaleGeneration, "Case source");
+    const auto schema = root->schema.root();
+    if (!schema)
+        return reject(FailureCode::StaleGeneration, "Case root");
+    const auto output = schema->output.record();
+    if (output.overwrite.text() != "reject_existing" || output.resume.text() != "explicit_only" ||
+        output.visualization.record().enabled.boolean() ||
+        !std::holds_alternative<io::schema::CheckpointOutputOff>(output.checkpoint.record()))
+        return reject(FailureCode::Unsupported, "static output policy");
+    const auto destination = destination_path(original, output.directory.text(), memory, stop);
+    if (!destination)
+        return reject(destination.error().code, "output directory");
+    flat::CasePgFlatReplay replay;
+    bool authenticated = false;
+    const auto ceiling = pending.execution_limit_ns;
+    const auto solved =
+        resume_flat_equilibrium(run, std::move(pending), limits, replay, stop, &authenticated);
+    const auto failure = [](core::Failure value, std::string_view stage) {
+        return std::unexpected(CaseValidationFailure{value, stage, {}, {}});
+    };
+    // No result is emitted for a failed compatibility check.
+    if (!solved && (!authenticated || solved.error().code == FailureCode::CheckpointIncompatible ||
+                    solved.error().code == FailureCode::CheckpointCorrupt ||
+                    solved.error().code == FailureCode::StaleGeneration))
+        return failure(solved.error(), "checkpoint recovery");
+    std::optional<core::Failure> error;
+    std::optional<std::string_view> csv;
+    core::PlannedBuffer<char> encoded;
+    if (!solved)
+        error = solved.error();
+    else {
+        auto observation = flat::encode_flat_observations(
+            source, solved->accepted, solved->checkpoint_number,
+            flat_replay_trial_limits(memory, stop).arithmetic, memory);
+        if (!observation)
+            error = observation.error();
+        else {
+            encoded = std::move(*observation);
+            csv.emplace(encoded.values().data(), encoded.size());
+        }
+    }
+    // The explicit checkpoint holds an in-flight RHS, not a committed core::AcceptedState.
+    const auto status = error ? cp::ResultStatus::failed(*error, failure_exit(error->code))
+                              : cp::ResultStatus::completed();
+    if (!status)
+        return failure(status.error(), "result status");
+    auto bundle = cp::write_resolved_result_documents(
+        source, *status, {case_manifest_max_nodes, si_host_bytes, 1ULL << 46U},
+        case_manifest_max_bytes, memory, stop);
+    if (!bundle)
+        return failure(bundle.error(), "result documents");
+    if (!error) {
+        if (const auto admitted = run.prepared.clock.admit(ceiling); !admitted)
+            return failure(admitted.error(), "result deadline");
+    }
+    if (const auto wrote = cp::publish_result_directory(*destination, *bundle, memory, stop, csv);
+        !wrote)
+        return failure(wrote.error(), "result publication");
+    if (error)
+        return failure(*error, "flat equilibrium");
+    return std::move(*bundle);
+}
+#endif
 } // namespace
 
 std::expected<StandaloneResumeInput, CaseValidationFailure>
@@ -88,10 +212,9 @@ convert_resume_case(const ValidatedCase& original, const std::filesystem::path& 
     return std::move(*converted);
 }
 
-std::expected<void, CaseValidationFailure> resume_case(const std::filesystem::path& checkpoint,
-                                                       const std::filesystem::path& original,
-                                                       const std::filesystem::path& requirements,
-                                                       const std::stop_token& stop) noexcept {
+std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
+resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
+            const std::filesystem::path& requirements, const std::stop_token& stop) noexcept {
 #if defined(_WIN32) || defined(__linux__)
     const auto si = si_host_limits(stop);
     const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
@@ -116,12 +239,11 @@ std::expected<void, CaseValidationFailure> resume_case(const std::filesystem::pa
           16}}};
     auto& run = receiving->launch;
     auto pending =
-        admit_standalone_flat_rhs(run, receiving->checkpoint, io::SourceId{91}, limits, stop);
+        admit_standalone_flat_rhs(run, receiving->checkpoint, io::SourceId{1}, limits, stop);
     if (!pending)
         return std::unexpected(
             CaseValidationFailure{pending.error(), "checkpoint admission", {}, {}});
-    // Admission alone cannot publish a completed solve.
-    return reject(FailureCode::Unsupported, "physical continuation");
+    return finish_resume(*receiving, std::move(*pending), original, limits, stop);
 #else
     (void)checkpoint;
     (void)original;
@@ -147,18 +269,10 @@ int resume(const std::filesystem::path& checkpoint, const std::filesystem::path&
         return 0;
     const auto& error = result.error();
     std::cerr << "resume: " << resume_diagnostic(error) << '\n';
-    switch (error.failure.code) {
-    case FailureCode::PrecisionUnresolved:
-        return 4;
-    case FailureCode::Cancelled:
-        return 130;
-    case FailureCode::ResourceExceeded:
-        return 5;
-    case FailureCode::CheckpointIncompatible:
-    case FailureCode::CheckpointCorrupt:
-        return 6;
-    default:
-        return 2;
-    }
+    if (error.stage == "result publication" &&
+        error.failure.code != FailureCode::ResourceExceeded &&
+        error.failure.code != FailureCode::Cancelled)
+        return static_cast<int>(End::Persistence);
+    return static_cast<int>(failure_exit(error.failure.code));
 }
 } // namespace uvlas::app

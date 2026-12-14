@@ -290,8 +290,10 @@ core::Result<void> save_standalone_flat_rhs(
 core::Result<ResumedFlatEquilibrium>
 resume_flat_equilibrium(const StaticCaseRecoveryLaunch& run, PendingFlatRhs&& pending,
                         const CaseCheckpointEnvelopeLimits& limits,
-                        coupling::detail::CasePgFlatReplay& replay,
-                        const std::stop_token& stop) noexcept {
+                        coupling::detail::CasePgFlatReplay& replay, const std::stop_token& stop,
+                        bool* authenticated) noexcept {
+    if (authenticated)
+        *authenticated = false;
     namespace flat = coupling::detail;
     using Code = core::FailureCode;
     constexpr auto operation = core::Operation::Recover;
@@ -325,6 +327,8 @@ resume_flat_equilibrium(const StaticCaseRecoveryLaunch& run, PendingFlatRhs&& pe
         return std::unexpected(restored.error());
     if (const auto bound = state->restore_rhs(std::move(restored->projection), stop); !bound)
         return std::unexpected(bound.error());
+    if (authenticated)
+        *authenticated = true;
     account.budget = &restored->budget;
     const flat::CasePgFlatReplayAdmission admission{
         &account, [](void* pointer, bool next) noexcept -> core::Result<void> {

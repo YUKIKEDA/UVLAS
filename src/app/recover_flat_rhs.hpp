@@ -70,6 +70,6 @@ struct ResumedFlatEquilibrium {
 [[nodiscard]] core::Result<ResumedFlatEquilibrium>
 resume_flat_equilibrium(const StaticCaseRecoveryLaunch&, PendingFlatRhs&&,
                         const CaseCheckpointEnvelopeLimits&, coupling::detail::CasePgFlatReplay&,
-                        const std::stop_token&) noexcept;
+                        const std::stop_token&, bool* authenticated = nullptr) noexcept;
 
 } // namespace uvlas::app

@@ -945,12 +945,13 @@ PYBIND11_MODULE(_uvlas, module) {
                     failure.diagnostic = uvlas::app::resume_diagnostic(result.error());
                     return failure;
                 }
-                return Reply{py::none()};
+                const auto status = result->result.status();
+                return Reply{py::bytes(status.data(), status.size())};
             });
         },
         py::arg("checkpoint_dir").none(false), py::kw_only(), py::arg("case").none(false),
         py::arg("si_requirements").none(false),
-        "Validate one checkpoint selection, the original Case and its explicit SI requirements.");
+        "Resume one static checkpoint and return its published status as owned UTF-8 bytes.");
     module.def(
         "si_catalog",
         [](const uvlas::app::ValidatedCase& input) {

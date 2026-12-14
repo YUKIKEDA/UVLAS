@@ -18,6 +18,8 @@
 #include "../io/reference_file_test_fixture.hpp"
 #include "app/flat_replay_profile.hpp"
 #include "app/recover_flat_rhs.hpp"
+#include "app/si_catalog_preview.hpp"
+#include "app/standalone_resume.hpp"
 #include "coupling/case_pg_flat_replay.hpp"
 #include "coupling/checkpoint_execution_environment.hpp"
 #include "coupling/checkpoint_flat_projected_rhs.hpp"
@@ -25,6 +27,8 @@
 #include "source_digest.hpp"
 #include "structure/pg_flat_correction.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <bit>
 #include <uvlas/core/build_info.hpp>
@@ -2392,6 +2396,41 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
     for (std::size_t axis = 0; axis < 3; ++axis) {
         CHECK(observations.front().values[axis].lower.sign() == 0);
         CHECK(observations.front().values[axis].upper.sign() == 0);
+    }
+
+    // Match equal SI requirements by value across a different order and spelling.
+    const auto inventory = fixture::take(app::si_catalog_preview(run.validated));
+    auto document = nlohmann::json::parse(inventory.values());
+    document["schema"] = "uvlas.si-requirements/1";
+    auto& rows = document.at("quantities").get_ref<nlohmann::json::array_t&>();
+    std::ranges::reverse(rows);
+    for (auto& row : rows) {
+        row["si_scale"] = {{"numerator", "3"}, {"denominator", "3"}};
+        row["absolute"] = "1e-25";
+        row["relative"] = "1e-25";
+    }
+    const auto requirements = tree.root / "requirements.json";
+    const auto destination = tree.root / "results";
+    files::write_file(requirements, document.dump());
+    const auto published = app::resume_case(tree.root / "checkpoint-7", path, requirements);
+    if (!published) {
+        INFO(app::resume_diagnostic(published.error()));
+        FAIL(static_cast<int>(published.error().failure.code));
+    }
+    const auto read = [&](const char* name) {
+        std::ifstream file(destination / name, std::ios::binary);
+        REQUIRE(file.good());
+        return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    };
+    CHECK(read("resolved-case.json") == published->resolved_case.text());
+    CHECK(read("status.json") == published->result.status());
+    CHECK(read("provenance.json") == published->result.provenance());
+    const auto csv = read("observations.csv");
+    CHECK(std::ranges::count(csv, '\n') == 4);
+    for (int axis = 0; axis < 3; ++axis) {
+        CHECK(
+            csv.contains("0,0,7,0,1," + std::to_string(axis) +
+                         ",displacement,m,world,/observations/0/point,,none,two_word,0,0,0,0\r\n"));
     }
 }
 
