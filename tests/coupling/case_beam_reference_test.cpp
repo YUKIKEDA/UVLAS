@@ -4245,6 +4245,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 const auto reduced = extract(insufficient, solved);
                 REQUIRE_FALSE(reduced);
                 CHECK(reduced.error().code == core::FailureCode::ResourceExceeded);
+                const auto start_bytes = plan.allocated_bytes();
                 const auto modes = extract(request, solved);
                 if (!modes)
                     FAIL("loaded modes failure " << static_cast<int>(modes.error().code));
@@ -4261,16 +4262,57 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                     std::get<numerics::TwoWord<double>>(modes->eigenvalues.storage());
                 REQUIRE(values.hi.values().size() == 24);
                 using Rat = test::preload::Q;
+                const auto& basis = std::get<numerics::TwoWord<double>>(modes->basis.storage());
+                REQUIRE(basis.hi.values().size() == 24 * 24);
+                REQUIRE(basis.lo.values().size() == 24 * 24);
+                REQUIRE(modes->clamp_reactions.size() == 24);
+                const auto charged = plan.allocated_bytes() - start_bytes;
+                REQUIRE(charged >= 24 * sizeof(c::CaseBeamWeldTangent));
+                core::ResourcePlan short_plan{charged - 1};
+                const auto short_result =
+                    c::solve_case_weld_preload_modes(source, *loaded, solved, generations, request,
+                                                     chain_limits, mass, 5000000, short_plan);
+                REQUIRE_FALSE(short_result);
+                CHECK(short_result.error().code == core::FailureCode::ResourceExceeded);
+                CHECK(short_plan.remaining_bytes() == 24 * sizeof(c::CaseBeamWeldTangent) - 1);
+                std::vector<test::preload::Column> expanded(24);
+                for (std::size_t row = 0; row < 24; ++row) {
+                    const auto dof = modes->free_coordinates.values()[row];
+                    REQUIRE(dof == row + 6);
+                    for (std::size_t col = 0; col < 24; ++col) {
+                        const auto slot = col * 24 + row;
+                        expanded[col][dof] =
+                            Rat{basis.hi.values()[slot]} + Rat{basis.lo.values()[slot]};
+                    }
+                }
+                const Rat tolerance = Rat{1} / 100000000;
                 const auto negative = test::preload::below(*expected, Rat{0});
                 CHECK(negative == (stronger ? 1U : 0U));
                 for (std::size_t i = 0; i < 24; ++i) {
-                    CHECK(modes->free_coordinates.values()[i] == 6 + i);
                     const Rat lambda = Rat{values.hi.values()[i]} + Rat{values.lo.values()[i]};
                     const Rat delta = abs(lambda) / 100000000;
                     CAPTURE(i, values.hi.values()[i], values.lo.values()[i]);
                     CHECK((lambda < 0) == (i < negative));
                     CHECK(test::preload::below(*expected, lambda - delta) == i);
                     CHECK(test::preload::below(*expected, lambda + delta) == i + 1);
+                    const auto audit = test::preload::inspect(*expected, expanded, i, lambda);
+                    CAPTURE(charged, audit.residual.convert_to<double>(),
+                            audit.normalization.convert_to<double>(),
+                            audit.gram_row.convert_to<double>());
+                    CHECK(audit.residual <= tolerance);
+                    CHECK(audit.normalization <= tolerance);
+                    CHECK(audit.gram_row <= tolerance);
+                    const auto& clamp = modes->clamp_reactions.values()[i];
+                    for (std::size_t j = 0; j < 6; ++j) {
+                        const auto& entry = audit.reaction[j];
+                        const auto exact =
+                            from(q(numerator(entry).str(), denominator(entry).str()));
+                        const auto& value =
+                            j < 3 ? clamp.force_newtons[j] : clamp.moment_newton_metres[j - 3];
+                        const auto diff = m::absolute(m::subtract(value, exact, work));
+                        CAPTURE(j, c::enclosed_linear::outward_word(diff.upper));
+                        CHECK(m::compare(diff.upper, threshold.lower) < 0);
+                    }
                 }
             }
             for (std::size_t i = 0; i < solved.size(); ++i) {

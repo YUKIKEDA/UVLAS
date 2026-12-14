@@ -28,7 +28,11 @@ struct CaseBeamPreloadSnapshot {
     core::PlannedBuffer<CaseBeamWeldRest::Block> stiffness, mass;
     core::PlannedBuffer<std::optional<core::EvaluationTarget>> targets;
 };
-using CaseBeamPreloadSpectrum = BeamRestSpectrum<CaseBeamPreloadSnapshot>;
+struct CaseBeamPreloadSpectrum : BeamRestSpectrum<CaseBeamPreloadSnapshot> {
+    // World wrench on the beam per returned modal column. Encloses the
+    // original fixed rows for the retained words, not the exact eigensolution.
+    core::PlannedBuffer<CaseBeamWeldTangent> clamp_reactions;
+};
 
 [[nodiscard]] core::Result<CaseBeamPreloadSpectrum>
 solve_case_weld_preload_modes(const io::SiCase&, const CaseBeamWeldPreload&,

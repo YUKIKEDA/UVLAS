@@ -2,6 +2,7 @@
 
 #include <boost/multiprecision/cpp_int.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <stdexcept>
@@ -95,6 +96,51 @@ inline void follow(Reference& out) {
         out.stiffness[6 * i][6 * i + 5] += forces[i];
         out.stiffness[6 * i + 2][6 * i + 4] += forces[i];
     }
+}
+
+struct ModalAudit {
+    std::array<Q, 6> reaction{};
+    Q residual{}, normalization{}, gram_row{};
+};
+
+// Full physical rows in independently assembled matrices. The first six
+// entries of each expanded vector stay zero at the clamp. D alternates in
+// groups of three (1 metre, 2 radians), m0 = 1 and s_lambda = 4.
+using Column = std::array<Q, 30>;
+inline ModalAudit inspect(const Reference& ref, const std::vector<Column>& phi, std::size_t mode,
+                          const Q& lambda) {
+    ModalAudit result;
+    const auto& x = phi.at(mode);
+    Q norm{};
+    for (std::size_t i = 6; i < 30; ++i)
+        norm = std::max(norm, Q{abs(x[i]) / (i % 6 < 3 ? 1 : 2)});
+    if (norm == 0)
+        throw std::runtime_error("empty modal column");
+    Column mx{};
+    for (std::size_t i = 0; i < 30; ++i) {
+        Q kx{};
+        for (std::size_t j = 0; j < 30; ++j) {
+            kx += ref.stiffness[i][j] * x[j];
+            mx[i] += ref.mass[i][j] * x[j];
+        }
+        const Q row = kx - lambda * mx[i];
+        if (i < 6)
+            result.reaction[i] = row;
+        else
+            result.residual =
+                std::max(result.residual, Q{abs(row) * (i % 6 < 3 ? 1 : 2) / (4 * norm)});
+    }
+    for (std::size_t j = 0; j < phi.size(); ++j) {
+        Q entry{};
+        for (std::size_t i = 0; i < 30; ++i)
+            entry += phi[j][i] * mx[i];
+        if (j == mode) {
+            entry -= 1;
+            result.normalization = abs(entry);
+        }
+        result.gram_row += abs(entry);
+    }
+    return result;
 }
 
 // The fixed start is not a mode. Count negative pivots of the remaining
