@@ -341,7 +341,9 @@ TEST_CASE("SI conversion retains the beam side and weld endpoint after the Case 
         CHECK(weld->first_end.has_value() == !reverse);
         CHECK(weld->second_end.has_value() == reverse);
         const auto& endpoint = reverse ? weld->second_end : weld->first_end;
-        REQUIRE(endpoint);
-        CHECK(endpoint->text() == "start");
+        if (endpoint)
+            CHECK(endpoint->text() == "start");
+        else
+            FAIL("Missing beam endpoint in the retained SI Case");
     }
 }

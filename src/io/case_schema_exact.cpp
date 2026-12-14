@@ -1046,7 +1046,7 @@ void generic_record_checks(SemanticCheck& check, std::uint64_t node) {
             if (beam == end.has_value())
                 return;
             if (end) {
-                c.current = *end;
+                c.current = end;
                 c.reject(SchemaReason::UnknownField);
             }
             c.current = node;
