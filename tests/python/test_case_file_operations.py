@@ -128,7 +128,9 @@ class CaseFileOperations(unittest.TestCase):
                                 else uvlas.FailureCode.ResourceExceeded
                             )
                             self.assert_failure(checked, expected)
-                            self.assertEqual(checked.failure.operation, uvlas.Operation.PrepareModel)
+                            self.assertEqual(
+                                checked.failure.operation, uvlas.Operation.PrepareModel
+                            )
                     del checked
                     self.assertEqual(path.read_bytes(), wire)
                     self.assert_failure(uvlas.case_from_dict(case), uvlas.FailureCode.InvalidInput)
