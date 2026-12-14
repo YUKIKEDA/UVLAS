@@ -121,11 +121,11 @@ class CaseFileOperations(unittest.TestCase):
                 requirements.write_bytes(data)
                 output = cli(
                     "resume",
-                    checkpoint,
+                    checkpoint.name,
                     "--case",
-                    path,
+                    path.relative_to(root) if path.is_relative_to(root) else path,
                     "--si-requirements",
-                    requirements,
+                    requirements.name,
                     directory=root,
                 )
                 self.assertEqual(output.returncode, exit_code, output.stderr)

@@ -222,34 +222,53 @@ std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
 resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
             const std::filesystem::path& requirements, const std::stop_token& stop) noexcept {
 #if defined(_WIN32) || defined(__linux__)
-    const auto si = si_host_limits(stop);
-    const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
-    auto receiving = prepare_standalone_static_case(checkpoint, original, requirements, {}, wall);
-    if (!receiving)
-        return std::unexpected(std::move(receiving.error()));
-    const CaseCheckpointEnvelopeLimits limits{
-        {11, si_host_bytes},
-        {{case_manifest_max_bytes,
-          case_manifest_max_depth,
-          case_manifest_max_nodes,
-          case_manifest_max_nodes,
-          case_manifest_max_string_bytes,
-          case_manifest_max_number_bytes,
-          case_manifest_max_bytes,
-          {io::ParserAllocationMode::EstimateAdmission, si_host_bytes}},
-         {4, case_manifest_max_bytes},
-         8,
-         si_host_bytes},
-        {{si_host_path_bytes, si_host_path_bytes, 128},
-         {{case_manifest_max_bytes, case_manifest_max_bytes + 1, 4096, case_manifest_max_bytes},
-          16}}};
-    auto& run = receiving->launch;
-    auto pending =
-        admit_standalone_flat_rhs(run, receiving->checkpoint, io::SourceId{1}, limits, stop);
-    if (!pending)
-        return std::unexpected(
-            CaseValidationFailure{pending.error(), "checkpoint admission", {}, {}});
-    return finish_resume(*receiving, std::move(*pending), original, limits, stop);
+    if (stop.stop_requested())
+        return reject(FailureCode::Cancelled, "cancelled");
+    try {
+        // Python releases the GIL during preparation. Bind every host path to one
+        // working directory before the first file access, including the output parent.
+        const auto cwd =
+            checkpoint.is_relative() || original.is_relative() || requirements.is_relative()
+                ? std::filesystem::current_path()
+                : std::filesystem::path{};
+        const auto anchor = [&](const std::filesystem::path& path) {
+            return path.empty() || path.is_absolute() ? path : cwd / path;
+        };
+        const auto case_file = anchor(original);
+        const auto si = si_host_limits(stop);
+        const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
+        auto receiving = prepare_standalone_static_case(anchor(checkpoint), case_file,
+                                                        anchor(requirements), {}, wall);
+        if (!receiving)
+            return std::unexpected(std::move(receiving.error()));
+        const CaseCheckpointEnvelopeLimits limits{
+            {11, si_host_bytes},
+            {{case_manifest_max_bytes,
+              case_manifest_max_depth,
+              case_manifest_max_nodes,
+              case_manifest_max_nodes,
+              case_manifest_max_string_bytes,
+              case_manifest_max_number_bytes,
+              case_manifest_max_bytes,
+              {io::ParserAllocationMode::EstimateAdmission, si_host_bytes}},
+             {4, case_manifest_max_bytes},
+             8,
+             si_host_bytes},
+            {{si_host_path_bytes, si_host_path_bytes, 128},
+             {{case_manifest_max_bytes, case_manifest_max_bytes + 1, 4096, case_manifest_max_bytes},
+              16}}};
+        auto& run = receiving->launch;
+        auto pending =
+            admit_standalone_flat_rhs(run, receiving->checkpoint, io::SourceId{1}, limits, stop);
+        if (!pending)
+            return std::unexpected(
+                CaseValidationFailure{pending.error(), "checkpoint admission", {}, {}});
+        return finish_resume(*receiving, std::move(*pending), case_file, limits, stop);
+    } catch (const std::bad_alloc&) {
+        return reject(FailureCode::ResourceExceeded, "host paths");
+    } catch (...) {
+        return reject(FailureCode::InvalidInput, "host paths");
+    }
 #else
     (void)checkpoint;
     (void)original;
