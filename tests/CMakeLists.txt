@@ -1139,27 +1139,47 @@ uvlas_add_test(coupling.case_pg_flat_elastic
 target_include_directories(uvlas_test_coupling_case_pg_flat_elastic PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
-set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,900,120>")
+# Each flat-shell check has its own CTest entry so a timeout identifies the
+# operation and cannot prevent the remaining Catch cases from running.
+set(pg_flat_case_timeout "$<IF:$<CONFIG:Debug>,900,120>")
 if(UVLAS_SANITIZERS)
-    set(pg_flat_quadrature_timeout 1800)
+    set(pg_flat_case_timeout 1800)
 elseif(MSVC)
     # The full exact quadrature passed in 2141 s in MSVC Debug and exceeded 120 s in Release.
-    set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,2400,600>")
+    set(pg_flat_case_timeout "$<IF:$<CONFIG:Debug>,2400,600>")
 elseif(WIN32)
-    set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,2400,120>")
+    set(pg_flat_case_timeout "$<IF:$<CONFIG:Debug>,2400,120>")
 endif()
 uvlas_add_test(coupling.case_pg_flat_quadrature
     LABELS FD-10 V-LOAD integration negative verification
     SOURCES coupling/case_pg_flat_quadrature_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json
-    TIMEOUT ${pg_flat_quadrature_timeout})
+    TEST_SPEC "[flat-rule]"
+    TIMEOUT ${pg_flat_case_timeout})
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+add_test(NAME coupling.case_pg_flat_quadrature.gram-workers
+    COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-gram-workers]")
+set_tests_properties(coupling.case_pg_flat_quadrature.gram-workers PROPERTIES
+    LABELS "FD-09;N4-08;integration;verification"
+    TIMEOUT ${pg_flat_case_timeout})
+foreach(check gradient line-search reduction newton-scales reaction loaded-trial displacement convergence)
+    add_test(NAME coupling.case_pg_flat_quadrature.${check}
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-${check}]")
+    set_tests_properties(coupling.case_pg_flat_quadrature.${check} PROPERTIES
+        LABELS "FD-10;V-LOAD;integration;negative;verification"
+        TIMEOUT ${pg_flat_case_timeout})
+endforeach()
 add_test(NAME coupling.case_pg_flat_equilibrium_owner
     COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-owner]")
+set(pg_flat_owner_timeout "$<IF:$<CONFIG:Release>,300,${pg_flat_case_timeout}>")
+if(WIN32 AND NOT UVLAS_SANITIZERS)
+    # The owner check includes two complete, independently prepared solves.
+    set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,5400,300>")
+endif()
 set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
     LABELS "FD-09;R-05;integration;negative;verification"
-    TIMEOUT "$<IF:$<CONFIG:Release>,300,${pg_flat_quadrature_timeout}>")
+    TIMEOUT ${pg_flat_owner_timeout})
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
     add_test(NAME coupling.case_pg_flat_equilibrium_seed
@@ -1170,7 +1190,7 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-native-merge]")
     set_tests_properties(coupling.case_pg_flat_native_merge PROPERTIES
         LABELS "N4-05;R-05;ST-08;integration;negative;verification"
-        TIMEOUT ${pg_flat_quadrature_timeout})
+        TIMEOUT ${pg_flat_case_timeout})
 endif()
 
 uvlas_add_test(coupling.case_uniform_flow
