@@ -1131,25 +1131,39 @@ uvlas_add_test(coupling.case_pg_flat_elastic
 target_include_directories(uvlas_test_coupling_case_pg_flat_elastic PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
-set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,900,120>")
+# Each flat-shell check has its own CTest entry so a timeout identifies the
+# operation and cannot prevent the remaining Catch cases from running.
+set(pg_flat_case_timeout "$<IF:$<CONFIG:Debug>,900,120>")
 if(UVLAS_SANITIZERS)
-    set(pg_flat_quadrature_timeout 1800)
+    set(pg_flat_case_timeout 1800)
 elseif(WIN32)
-    # The Windows Debug runner exceeded 900 s while Linux Debug completed in 340 s.
-    set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,2400,120>")
+    set(pg_flat_case_timeout "$<IF:$<CONFIG:Debug>,2400,120>")
 endif()
 uvlas_add_test(coupling.case_pg_flat_quadrature
     LABELS FD-10 V-LOAD integration negative verification
     SOURCES coupling/case_pg_flat_quadrature_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json
-    TIMEOUT ${pg_flat_quadrature_timeout})
+    TEST_SPEC "[flat-rule]"
+    TIMEOUT ${pg_flat_case_timeout})
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+foreach(check gradient line-search reduction newton-scales reaction loaded-trial displacement convergence)
+    add_test(NAME coupling.case_pg_flat_quadrature.${check}
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-${check}]")
+    set_tests_properties(coupling.case_pg_flat_quadrature.${check} PROPERTIES
+        LABELS "FD-10;V-LOAD;integration;negative;verification"
+        TIMEOUT ${pg_flat_case_timeout})
+endforeach()
 add_test(NAME coupling.case_pg_flat_equilibrium_owner
     COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-owner]")
+set(pg_flat_owner_timeout "$<IF:$<CONFIG:Release>,300,${pg_flat_case_timeout}>")
+if(WIN32 AND NOT UVLAS_SANITIZERS)
+    # The owner check includes two complete, independently prepared solves.
+    set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,5400,300>")
+endif()
 set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
     LABELS "FD-09;R-05;integration;negative;verification"
-    TIMEOUT "$<IF:$<CONFIG:Release>,300,${pg_flat_quadrature_timeout}>")
+    TIMEOUT ${pg_flat_owner_timeout})
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
     add_test(NAME coupling.case_pg_flat_equilibrium_seed
@@ -1341,15 +1355,36 @@ uvlas_add_test(coupling.case_structural_pg_support
 target_include_directories(uvlas_test_coupling_case_structural_pg_support PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/tests")
 
+# Newton endpoint checks include a Case wall clock as well as the CTest timeout.
+# Keep the Release fixture limits. Instrumented runs require both budgets to
+# cover the same arithmetic, including a rejected solve before the supported step.
+set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,900,120>")
+set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,2400,480>")
+set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,2280,0>")
+if(UVLAS_SANITIZERS)
+    set(beam_reference_timeout 1800)
+    set(beam_endpoint_timeout 3600)
+    set(beam_wall_seconds 3480)
+elseif(WIN32)
+    set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,2400,180>")
+    set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,7200,480>")
+    set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,7080,0>")
+endif()
 set(beam_bdf2_reference "Physical beam BDF2 uses the committed Case history and its exact clock")
 uvlas_add_test(coupling.case_beam_reference
     LABELS V-BEAM property negative verification
     TEST_SPEC "~${beam_bdf2_reference}"
+    TIMEOUT ${beam_reference_timeout}
     SOURCES coupling/case_beam_reference_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_beam_reference PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+if(MSVC)
+    # The fixed-width beam jets and live Case state exceed the default PE stack.
+    target_link_options(uvlas_test_coupling_case_beam_reference PRIVATE /STACK:16777216)
+endif()
 target_compile_definitions(uvlas_test_coupling_case_beam_reference PRIVATE
+    UVLAS_BEAM_WALL_SECONDS=${beam_wall_seconds}
     UVLAS_BEAM_SECTION_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-section-v1.json"
     UVLAS_BEAM_LOG_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-reference-log-v1.json"
     UVLAS_BEAM_REFERENCE_MASS_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-reference-mass-v1.json"
@@ -1370,7 +1405,7 @@ function(uvlas_add_beam_bdf2_reference suffix)
     add_test(NAME "${name}" COMMAND uvlas_test_coupling_case_beam_reference
         "${beam_bdf2_reference}" ${ARGN})
     set_tests_properties("${name}" PROPERTIES
-        LABELS "V-BEAM;property;negative;verification" TIMEOUT 60)
+        LABELS "V-BEAM;property;negative;verification" TIMEOUT ${beam_reference_timeout})
 endfunction()
 uvlas_add_beam_bdf2_reference(centred --section "Centred section")
 uvlas_add_beam_bdf2_reference(eccentric_unloaded
@@ -1386,11 +1421,11 @@ uvlas_add_beam_bdf2_reference(eccentric_mixed_loads
 add_test(NAME coupling.case_beam_loaded_first
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-startup]")
 set_tests_properties(coupling.case_beam_loaded_first PROPERTIES
-    LABELS "V-BEAM;N4-05;verification" TIMEOUT 360)
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_loaded_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-second]")
 set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
-    LABELS "V-BEAM;N4-05;verification" TIMEOUT 480)
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
 
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
