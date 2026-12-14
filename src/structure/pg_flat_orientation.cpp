@@ -1,9 +1,11 @@
 #include "pg_flat_orientation.hpp"
 
+#include "pg_flat_scaled_integer.hpp"
 #include "pg_reference_arithmetic.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <ranges>
 #include <tuple>
@@ -353,6 +355,69 @@ bool has_positive_determinant_coefficients(std::span<const PgFlatGradientTerm> g
     return true;
 }
 
+// At surface degree <= 9 and depth degree <= 2 every monomial-to-Bernstein
+// denominator divides 9! 2!. Keep one scalar net at a time, in common units.
+// This proves the same product bound at triple degree even when large
+// monomial coefficients cancel inside a control ordinate.
+bool bounded_gradient_net(Shape degree, std::span<const PgFlatGradientTerm> gradient,
+                          std::uint64_t borrowed, ReferenceArithmetic& math) {
+    constexpr unsigned unit = 362880U * 2;
+    static_assert(maximum_surface == 27 && maximum_depth == 6);
+    const auto [surface, thickness] = degree;
+    const auto count = triangular_size(surface) * (thickness + 1);
+    math.admit(partition_add(borrowed, reference_live_rationals + count));
+    auto net =
+        partition_take(math.plan.allocate<Integer>(partition_index(count), orientation_operation));
+    const auto cap = math.limits.algebra.maximum_work_bits - 2 * IntegerBackend::limb_bits;
+    const auto extra = std::bit_width(unit) + partition_log(gradient.size()) + 3;
+    for (std::size_t lane = 0; lane < 9; ++lane) {
+        Integer common{1};
+        for (const auto& term : gradient) {
+            math.charge();
+            const auto& value = term.tensor[lane];
+            check_native_width(partition_bits(value), math.leaf_limits.maximum_value_bits);
+            include_denominator(common, value, math);
+        }
+        check_native_width(partition_add(rank_bits(common), extra), cap);
+        math.charge(count);
+        for (auto& entry : net.values())
+            entry = 0;
+        for (const auto& term : gradient) {
+            math.charge();
+            if (term.tensor[lane].sign() == 0)
+                continue;
+            auto scaled = scale_native(common, term.tensor[lane], math);
+            // Each numerator weight is at most its denominator. The extra
+            // bits cover the unit, the sum of all terms and both comparisons.
+            check_native_width(partition_add(rank_bits(scaled), extra), cap);
+            const auto denominator = choose(surface, term.u) * choose(surface - term.u, term.v) *
+                                     choose(thickness, term.depth);
+            math.charge(2);
+            scaled *= unit / denominator;
+            for (auto u = term.u; u <= surface - term.v; ++u) {
+                for (auto v = term.v; v <= surface - u; ++v) {
+                    const auto weight = choose(u, term.u) * choose(v, term.v);
+                    for (auto z = term.depth; z <= thickness; ++z) {
+                        math.charge(2);
+                        net.values()[index(degree, u, v, z)] +=
+                            scaled * (weight * choose(z, term.depth));
+                    }
+                }
+            }
+        }
+        math.charge(3);
+        const Integer lower = common * (lane % 4 == 0 ? 3 : -1) * unit;
+        const Integer upper = common * (lane % 4 == 0 ? 5 : 1) * unit;
+        for (const auto& entry : net.values()) {
+            math.charge(3);
+            const Integer four = entry * 4;
+            if (four < lower || four > upper)
+                return false;
+        }
+    }
+    return true;
+}
+
 PgFlatOrientationCertificate certify_gradient(std::span<const PgFlatGradientTerm> gradient,
                                               std::uint64_t maximum_subdivisions,
                                               ReferenceArithmetic& arithmetic) {
@@ -368,10 +433,13 @@ PgFlatOrientationCertificate certify_gradient(std::span<const PgFlatGradientTerm
     try {
         if (has_positive_determinant_coefficients(gradient, borrowed, arithmetic))
             return {0, arithmetic.info()};
+        arithmetic.leaf_limits = arithmetic.limits.algebra;
+        if (!gradient.empty() && bounded_gradient_net(degree, gradient, borrowed, arithmetic))
+            return {0, arithmetic.info()};
     } catch (const PartitionAbort& early_bound) {
         if (early_bound.failure.code != core::FailureCode::ResourceExceeded)
             throw;
-        // The optional entrywise sum may use a wider intermediate than the
+        // The optional entrywise bound may use a wider intermediate than the
         // determinant. Continue within the same spent-work limits.
     }
     arithmetic.leaf_limits = arithmetic.limits.algebra;

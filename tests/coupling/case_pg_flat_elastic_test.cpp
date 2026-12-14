@@ -642,6 +642,21 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(response.cubic.upper.sign() == 0);
             CHECK(exact(response.quartic.lower) == quartic);
             CHECK(exact(response.quartic.upper) == quartic);
+
+            // Add the shear to the placement. With a=1+t^8/3, b=t^9/5,
+            // P_xx=(lambda+2 mu) a (a^2-1+b^2)/2. Pair with the affine
+            // x displacement and integrate each power of t independently.
+            for (std::size_t k = 0; k < stretch_terms.size(); ++k)
+                stretch_terms[k].tensor[1] = std::move(shear_step.terms.values()[k].tensor[1]);
+            const auto combined =
+                fixture::take(elastic.volume_actions(bound, stretch, nullptr, work, memory));
+            CHECK_FALSE(combined.force_projection_fractional_bits);
+            const auto paired = enclosed_pairing(combined.original_force.values(), v.values());
+            const Q integral = 2 * moment(8) / 3 + moment(16) / 3 + moment(24) / 27 +
+                               moment(18) / 25 + moment(26) / 75;
+            const Q expected_work = jacobian * (two_mu + lambda) * integral / 2;
+            CHECK(paired[0] == expected_work);
+            CHECK(paired[1] == expected_work);
         }
 
         // H_xx = (1-u-v)^5 (1-c*z)/3 has 42 terms. Integrate powers
