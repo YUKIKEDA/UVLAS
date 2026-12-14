@@ -290,6 +290,65 @@ class CaseFileOperations(unittest.TestCase):
             path.write_bytes(json_bytes(old))
             check(path, document, invalid, b"/restart")
 
+    def test_si_requirement_diagnostics_follow_source_rows(self):
+        # IO4-01, IO4-02, FD-10: the rows are deliberately out of catalog order.
+        case = (
+            Path(__file__).resolve().parents[1]
+            / "io/fixtures/r05-dead-traction-v1/parametric/case.json"
+        )
+        source = case.read_bytes()
+        request = json.loads(uvlas.si_catalog(uvlas.load_case(case).value).value)
+        request["schema"] = "uvlas.si-requirements/1"
+        request["quantities"].reverse()
+        for row in request["quantities"]:
+            row.update(si_scale="1", absolute="1e-25", relative="1e-25")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            requirements = root / "requirements.json"
+            checkpoint = root / "checkpoint-1"
+            checkpoint.mkdir()
+
+            def reject(document, location):
+                wire = json_bytes(document)
+                requirements.write_bytes(wire)
+                diagnostic = "SI requirements at " + location
+                for action in ("prepare", "run", "resume"):
+                    with self.subTest(action=action, location=location):
+                        args = [checkpoint, "--case", case] if action == "resume" else [case]
+                        result = cli(action, *args, "--si-requirements", requirements)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertEqual(result.stderr.rstrip(), f"{action}: {diagnostic}".encode())
+                        if action == "resume":
+                            reply = uvlas.resume(
+                                checkpoint, case=case, si_requirements=requirements
+                            )
+                        else:
+                            reply = getattr(uvlas, action)(case, si_requirements=requirements)
+                        self.assert_failure(reply, uvlas.FailureCode.InvalidInput)
+                        self.assertEqual(reply.diagnostic, diagnostic)
+                self.assertEqual(requirements.read_bytes(), wire)
+                self.assertEqual(case.read_bytes(), source)
+                self.assertEqual(list(checkpoint.iterdir()), [])
+
+            expected = request["quantities"][2]["path"]
+            for key in ("path", "dimension", "si_scale", "absolute", "relative"):
+                malformed = copy.deepcopy(request)
+                del malformed["quantities"][2][key]
+                suffix = "" if key == "path" else " Case " + expected
+                reject(malformed, f"/quantities/2/{key}" + suffix)
+            malformed = copy.deepcopy(request)
+            malformed["quantities"][2]["unknown"] = 0
+            reject(malformed, "/quantities/2 Case " + expected)
+            malformed = copy.deepcopy(request)
+            malformed["quantities"][2]["path"] = "/unknown"
+            reject(malformed, "/quantities/2/path Case " + expected)
+            malformed["quantities"][4]["path"] = "/another"
+            reject(malformed, "/quantities/2/path")
+            malformed = copy.deepcopy(request)
+            duplicate = request["quantities"][0]["path"]
+            malformed["quantities"][2]["path"] = duplicate
+            reject(malformed, "/quantities/2/path Case " + duplicate)
+
     def test_si_catalog_agrees_with_independent_r05_declarations(self):
         # IO4-01, FD-10. No product code supplies the expected dimensions.
         project = Path(__file__).resolve().parents[2]
