@@ -34,7 +34,8 @@ public:
                     return static_cast<const StaticCaseRecoveryClock*>(clock)->admit(limit);
                 }};
     }
-    io::detail::PublicationDeadline publication_deadline(std::uint64_t) const&& = delete;
+    [[nodiscard]] io::detail::PublicationDeadline
+    publication_deadline(std::uint64_t) const&& = delete;
     [[nodiscard]] bool ready_for(const io::SchemaIdentity&, const std::stop_token&) const noexcept;
 
 private:
