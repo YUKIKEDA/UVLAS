@@ -91,12 +91,21 @@ struct CaseBeamLoadedBdf2 {
 using CaseBeamLoadedStep = std::variant<CaseBeamLoadedFirst, CaseBeamLoadedBdf2>;
 
 /// Same physical time, distinct accepted targets and recovered accelerations.
-struct CaseBeamLoadedBoundary {
+struct CaseBeamPhysicalRestart {
     CaseBeamLoadedStep left;
     CaseBeamLoadedInitial right;
 };
 
-/// Last interval in chronological order, retaining at most its last three steps.
+/// A chart change keeps the last two physical states. The next chart is
+/// anchored at the accepted parent, without a duplicate state at the boundary.
+struct CaseBeamChartChange {
+    core::ParentIdentity older, parent;
+    core::ChartGeneration chart;
+};
+
+using CaseBeamLoadedBoundary = std::variant<CaseBeamPhysicalRestart, CaseBeamChartChange>;
+
+/// Last three steps since the latest physical restart, in chronological order.
 /// Each requested point is also retained once in Case declaration order.
 struct CaseBeamLoadedInterval {
     core::PlannedBuffer<std::optional<CaseBeamLoadedBoundary>> boundaries;
@@ -104,7 +113,7 @@ struct CaseBeamLoadedInterval {
     core::PlannedBuffer<std::optional<CaseBeamFirstPoint>> observations;
 };
 
-/// Run fixed-step intervals separated by declared events or step changes.
+/// Run fixed-step intervals with declared events, step changes or chart changes.
 /// Return no partial series on cancellation, missed samples, or an exhausted budget.
 [[nodiscard]] core::Result<CaseBeamLoadedInterval> run_case_beam_loaded_interval(
     const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,

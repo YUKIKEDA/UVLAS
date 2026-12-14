@@ -1453,6 +1453,10 @@ add_test(NAME coupling.case_beam_supported_event
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-event]")
 set_tests_properties(coupling.case_beam_supported_event PROPERTIES
     LABELS "V-BEAM;N4-05;verification;negative" TIMEOUT ${beam_free_series_timeout})
+add_test(NAME coupling.case_beam_loaded_chart
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-chart]")
+set_tests_properties(coupling.case_beam_loaded_chart PROPERTIES
+    LABELS "V-BEAM;N4-05;verification;negative" TIMEOUT ${beam_free_series_timeout})
 add_test(NAME coupling.case_beam_loaded_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-second]")
 set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
@@ -1464,6 +1468,7 @@ set_tests_properties(
     coupling.case_beam_loaded_first coupling.case_beam_supported_first
     coupling.case_beam_loaded_second coupling.case_beam_supported_second
     coupling.case_beam_supported_restart coupling.case_beam_supported_event
+    coupling.case_beam_loaded_chart
     PROPERTIES RESOURCE_LOCK beam_newton)
 
 uvlas_add_test(coupling.case_pg_support_motion

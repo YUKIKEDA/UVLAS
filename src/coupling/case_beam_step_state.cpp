@@ -191,7 +191,7 @@ CaseBeamStepTrial::make(const core::Model& model, const CaseBeamStepState* paren
                         CaseBeamMassGenerations generations, CaseFlowClockQuery clock,
                         std::array<CaseBeamPhysicalNode, 2>&& ends, core::Precision representation,
                         const structure::PgReferenceLimits& limits, core::ResourcePlan& plan,
-                        bool restart) noexcept {
+                        bool restart, const case_clock_detail::Grid* grid) noexcept {
     return core::guard_entry(
         operation, FailureCode::InvalidInput, {}, [&]() -> core::Result<CaseBeamStepTrial> {
             try {
@@ -207,9 +207,7 @@ CaseBeamStepTrial::make(const core::Model& model, const CaseBeamStepState* paren
                 if (parent) {
                     const auto& previous = parent->velocity().time;
                     using Side = aero::detail::pchip::RequestedSide;
-                    const bool valid_step = clock.interval == previous.interval &&
-                                            clock.step > previous.step &&
-                                            clock.step - previous.step == 1;
+                    const bool valid_step = case_beam_consecutive(grid, previous, clock);
                     const bool valid_restart = previous.side == Side::Left &&
                                                clock.interval > previous.interval &&
                                                clock.interval - previous.interval == 1 &&
@@ -274,13 +272,15 @@ core::Result<CaseBeamStepTrial> CaseBeamStepTrial::initial(
                 representation, limits, plan);
 }
 
-core::Result<CaseBeamStepTrial> CaseBeamStepTrial::begin(
-    const CaseBeamStepState& parent, core::TrialId id, core::NumericalGeneration numerical,
-    const CaseBeamReference& owner, CaseBeamMassGenerations generations, CaseFlowClockQuery clock,
-    std::array<CaseBeamPhysicalNode, 2>&& ends, core::Precision representation,
-    const structure::PgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
+core::Result<CaseBeamStepTrial>
+CaseBeamStepTrial::begin(const CaseBeamStepState& parent, core::TrialId id,
+                         core::NumericalGeneration numerical, const CaseBeamReference& owner,
+                         CaseBeamMassGenerations generations, CaseFlowClockQuery clock,
+                         std::array<CaseBeamPhysicalNode, 2>&& ends, core::Precision representation,
+                         const structure::PgReferenceLimits& limits, core::ResourcePlan& plan,
+                         const case_clock_detail::Grid* grid) noexcept {
     return make(parent.accepted().model(), &parent, id, numerical, owner, generations, clock,
-                std::move(ends), representation, limits, plan);
+                std::move(ends), representation, limits, plan, false, grid);
 }
 
 core::Result<CaseBeamStepState>

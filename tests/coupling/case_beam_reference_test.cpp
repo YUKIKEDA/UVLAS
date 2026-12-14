@@ -2204,6 +2204,80 @@ void verify_free_beam_history(const c::CaseBeamStepState& oldest, const c::CaseB
         const auto& y = last.velocity().ends[node];
         const auto& z = oldest.velocity().ends[node];
         const auto& acceleration = current.endpoint.algorithmic.ends[node];
+        // Independently invert the skew part of R_parent^T R instead of
+        // using the solver's quaternion logarithm. These small motions stay
+        // inside the principal branch. For sin²(a)<1e-4 the omitted tail of
+        // asin(s)/s is below 1.1e-20, before multiplication by |s|<0.01.
+        using Vector = std::array<m::Interval, 3>;
+        const auto add = [&](auto x0, auto x1) { return m::add(x0, x1, work); };
+        const auto mul = [&](auto x0, auto x1) { return m::multiply(x0, x1, work); };
+        const auto ratio = [&](int num, int den) {
+            return m::divide(m::integer(num), m::integer(den), work);
+        };
+        const auto square = [&](const Vector& v) {
+            return add(add(mul(v[0], v[0]), mul(v[1], v[1])), mul(v[2], v[2]));
+        };
+        const auto& anchor = last.placement().ends[node].rotation;
+        const auto local = [&](const c::CaseBeamStepState& physical) {
+            const auto& matrix = physical.placement().ends[node].rotation;
+            const auto element = [&](std::size_t row, std::size_t col) {
+                m::Interval result{};
+                for (std::size_t k = 0; k < 3; ++k)
+                    result = add(result,
+                                 mul(interval(anchor[3 * k + row]), interval(matrix[3 * k + col])));
+                return result;
+            };
+            Vector skew{};
+            for (std::size_t i = 0; i < 3; ++i) {
+                const auto j = (i + 1) % 3, k = (i + 2) % 3;
+                CHECK(m::compare(element(i, i).lower, ratio(99, 100).upper) > 0);
+                skew[i] = m::scale(m::subtract(element(k, j), element(j, k), work), -1);
+            }
+            const auto s = square(skew);
+            CHECK(m::compare(s.upper, ratio(1, 10000).lower) < 0);
+            const auto factor =
+                add(m::integer(1),
+                    mul(s, add(ratio(1, 6),
+                               mul(s, add(ratio(3, 40),
+                                          mul(s, add(ratio(5, 112), mul(s, ratio(35, 1152)))))))));
+            for (auto& component : skew)
+                component = mul(component, factor);
+            return skew;
+        };
+        const auto theta = local(current.state), old_theta = local(oldest);
+        Vector rate{};
+        for (std::size_t i = 0; i < 3; ++i)
+            rate[i] = derivative(theta[i], m::integer(0), old_theta[i]);
+        const auto cross = [&](const Vector& v) {
+            Vector output{};
+            for (std::size_t i = 0; i < 3; ++i) {
+                const auto j = (i + 1) % 3, k = (i + 2) % 3;
+                output[i] = m::subtract(mul(theta[j], v[k]), mul(theta[k], v[j]), work);
+            }
+            return output;
+        };
+        const auto first_cross = cross(rate), second_cross = cross(first_cross);
+        // J_l through |theta|^6. For |theta|² < 2e-4 each discarded
+        // coefficient tail is below 5e-22.
+        const auto angle = square(theta);
+        CHECK(m::compare(angle.upper, ratio(1, 5000).lower) < 0);
+        const auto c1 =
+            add(ratio(1, 2),
+                mul(angle, add(ratio(-1, 24),
+                               mul(angle, add(ratio(1, 720), mul(angle, ratio(-1, 40320)))))));
+        const auto c2 =
+            add(ratio(1, 6),
+                mul(angle, add(ratio(-1, 120),
+                               mul(angle, add(ratio(1, 5040), mul(angle, ratio(-1, 362880)))))));
+        for (std::size_t i = 0; i < 3; ++i) {
+            m::Interval omega{};
+            for (std::size_t j = 0; j < 3; ++j)
+                omega =
+                    add(omega,
+                        mul(interval(anchor[3 * i + j]),
+                            add(rate[j], add(mul(c1, first_cross[j]), mul(c2, second_cross[j])))));
+            near(hull(x.spatial_rotation_radians_per_second[i]), omega);
+        }
         for (std::size_t axis = 0; axis < 3; ++axis) {
             CAPTURE(node, axis, current.state.velocity().time.step);
             const auto position =
@@ -2231,7 +2305,11 @@ void verify_free_beam_history(const c::CaseBeamStepState& oldest, const c::CaseB
     }
 }
 
-void check_loaded_beam_endpoints(bool continue_series) {
+enum class FreeSeries { First, Continuous, Chart, UnequalChart };
+
+void check_loaded_beam_endpoints(FreeSeries series) {
+    const bool continue_series = series != FreeSeries::First;
+    const bool chart = series == FreeSeries::Chart || series == FreeSeries::UnequalChart;
     namespace linear = numerics::linear;
     namespace pchip = aero::detail::pchip;
     const BeamAlgebraicConsumer consumer;
@@ -2243,6 +2321,15 @@ void check_loaded_beam_endpoints(bool continue_series) {
         // Release interval uses the same 210 s per step in its aggregate budget.
         input.field("resources").set("maximum_wall_seconds", a::parse("630"));
         extend_beam_observations(input, {"0.00390625", "0.005859375"});
+        if (chart) {
+            auto spans = a::parse(R"([
+              {"start":0,"end":0.001953125,"step":0.001953125,"restart":"initial"},
+              {"start":0.001953125,"end":0.00390625,"step":0.001953125,"restart":"chart_change"},
+              {"start":0.00390625,"end":0.005859375,"step":0.001953125,"restart":"chart_change"}])");
+            if (series == FreeSeries::UnequalChart)
+                spans.elements.back().set("step", a::parse("0.0009765625"));
+            input.field("analysis").set("intervals", std::move(spans));
+        }
     }
     configure_beam_wall_budget(input);
     const auto source = checked_case_root(input);
@@ -2262,7 +2349,7 @@ void check_loaded_beam_endpoints(bool continue_series) {
     const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
     const c::CaseFlowClockLimits clock_limits{
         {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
-        1,
+        chart ? 3U : 1U,
         3};
     const auto clock =
         take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
@@ -2318,8 +2405,15 @@ void check_loaded_beam_endpoints(bool continue_series) {
     };
     const auto original = initial.state().accepted().payload();
     const std::vector<std::byte> unchanged{original.begin(), original.end()};
+    if (series == FreeSeries::UnequalChart) {
+        const auto invalid = run(clock_limits);
+        REQUIRE_FALSE(invalid);
+        CHECK(invalid.error().code == core::FailureCode::InvalidInput);
+        CHECK(std::ranges::equal(initial.state().accepted().payload(), unchanged));
+        return;
+    }
     auto insufficient = clock_limits;
-    insufficient.maximum_steps_per_interval = continue_series ? 2 : 0;
+    insufficient.maximum_steps_per_interval = series == FreeSeries::Continuous ? 2 : 0;
     const auto rejected = run(insufficient);
     REQUIRE_FALSE(rejected);
     CHECK(rejected.error().code == core::FailureCode::ResourceExceeded);
@@ -2355,7 +2449,8 @@ void check_loaded_beam_endpoints(bool continue_series) {
         }
         const auto& local = std::visit(
             [&](const auto& step) -> const auto& {
-                CHECK(step.state.velocity().time.step == i + 1);
+                CHECK(step.state.velocity().time.step == (chart ? 1 : i + 1));
+                CHECK(step.state.velocity().time.interval == (chart ? i : 0));
                 return step.observations.values()[i];
             },
             *slot);
@@ -2436,6 +2531,25 @@ void check_loaded_beam_endpoints(bool continue_series) {
     }
     for (const auto upper : third.qualification_upper)
         CHECK(upper <= 1.);
+    if (chart) {
+        REQUIRE(interval.boundaries.size() == 2);
+        const std::array states{&initial.state(), &result.state, &second.state, &third.state};
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto& change = interval.boundaries.values()[i];
+            REQUIRE(change.has_value());
+            const auto& record = std::get<c::CaseBeamChartChange>(*change);
+            CHECK(record.older == states[i]->history().velocity.accepted);
+            CHECK(record.parent == states[i + 1]->history().velocity.accepted);
+            CHECK(record.chart.value() == generations.chart.value() + i + 1);
+            const auto& next = states[i + 2]->placement();
+            CHECK(next.generations.chart == record.chart);
+            for (std::size_t node = 0; node < 2; ++node) {
+                const auto& anchor = states[i + 1]->placement().ends[node].rotation;
+                CHECK(anchor != states[i]->placement().ends[node].rotation);
+                CHECK(next.chart_anchors[node] == anchor);
+            }
+        }
+    }
     verify_free_beam_history(initial.state(), result.state, second, *second_point);
     verify_free_beam_history(result.state, second.state, third, *third_point);
 }
@@ -2443,12 +2557,18 @@ void check_loaded_beam_endpoints(bool continue_series) {
 
 TEST_CASE("A loaded free beam qualifies its actual first Newton endpoint",
           "[.beam-loaded-startup][V-BEAM][J1-D01][J1-D03][J1-D06][J1-D08][N4-05][verification]") {
-    check_loaded_beam_endpoints(false);
+    check_loaded_beam_endpoints(FreeSeries::First);
 }
 
 TEST_CASE("An eccentric loaded free beam advances with world velocity and spin histories",
           "[.beam-loaded-second][V-BEAM][J1-D01][J1-D06][J1-D08][N4-05][verification]") {
-    check_loaded_beam_endpoints(true);
+    check_loaded_beam_endpoints(FreeSeries::Continuous);
+}
+
+TEST_CASE("A rotating eccentric beam retains both physical histories across chart changes",
+          "[.beam-loaded-chart][V-BEAM][J1-D01][J1-D06][J1-D08][N4-05][verification][negative]") {
+    check_loaded_beam_endpoints(FreeSeries::UnequalChart);
+    check_loaded_beam_endpoints(FreeSeries::Chart);
 }
 
 namespace {
@@ -2862,8 +2982,9 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
             FAIL("missing accepted interval boundary");
             return;
         }
-        const auto& left = std::get<c::CaseBeamLoadedFirst>(boundary->left);
-        const auto& right = boundary->right;
+        const auto& restart_state = std::get<c::CaseBeamPhysicalRestart>(*boundary);
+        const auto& left = std::get<c::CaseBeamLoadedFirst>(restart_state.left);
+        const auto& right = restart_state.right;
         const auto& first = std::get<c::CaseBeamLoadedFirst>(*start);
         const auto& second = std::get<c::CaseBeamLoadedBdf2>(*end);
         CHECK(left.state.velocity().time.side == pchip::RequestedSide::Left);
