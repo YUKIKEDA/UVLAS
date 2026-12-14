@@ -831,6 +831,13 @@ case_beam_force_scales(const io::SiCase& source, const io::schema::Case& root, s
     return case_scales(source, root, beam, math, work).force;
 }
 
+std::array<BeamMassInterval, 12>
+case_beam_placement_scales(const io::SiCase& source, const io::schema::Case& root,
+                           std::uint64_t beam, structure::detail::ReferenceArithmetic& math,
+                           aero::detail::p1::Work& work) {
+    return case_scales(source, root, beam, math, work).placement;
+}
+
 core::Result<CaseBeamFirstNewtonResult> solve_case_beam_first_newton(
     const io::SiCase& source, const CaseBeamReference& reference,
     const CaseBeamConstitutiveReference& law, const case_clock_detail::Grid& clock,

@@ -2,6 +2,7 @@
 
 #include "aero/certified_trigonometry_private.hpp"
 #include "case_beam_first_newton.hpp"
+#include "case_beam_planar.hpp"
 #include "case_pg_interval_private.hpp"
 #include "enclosed_linear_private.hpp"
 #include "io/si_case_detail.hpp"
@@ -364,11 +365,10 @@ R quantity(const io::SiCase& source, Field field, io::SchemaDimension expected,
 
 // Only a straight, initially unstrained prismatic member has the selected
 // invariant subspace. The stiffness may vary from member to member.
-void require_uncoupled(std::size_t mode, const CaseBeamWeldMember& member,
+void require_uncoupled(std::size_t diagonal, const CaseBeamWeldMember& member,
                        const q::BeamMatrix3& axes, q::ReferenceArithmetic& math) {
     const auto& ref = reference(member);
     const auto& stiffness = ref.section.stiffness;
-    const auto diagonal = mode == 0 ? 0 : 3 + mode;
     if (stiffness[7 * diagonal].times_pi || stiffness[7 * diagonal].rational.sign() <= 0 ||
         std::ranges::any_of(ref.initial_strain, [](const auto& v) { return v.sign() != 0; }))
         partition_fail(FailureCode::Unsupported);
@@ -437,9 +437,10 @@ void gather_loads(const io::SiCase& source, CaseBeamLoadList list, Chain chain,
                 component = math.add(component, math.mul(axes[3 * k + axis], value[k]));
             if (component.sign() == 0)
                 continue;
-            if ((force && axis != 0) || (couple && axis == 0) || (mode && *mode != axis))
+            const auto direction = force ? axis : 3 + axis;
+            if ((couple && axis == 0) || (mode && *mode != direction))
                 partition_fail(FailureCode::Unsupported);
-            mode = axis;
+            mode = direction;
             loads[index] = math.add(loads[index], component);
         }
     }
@@ -479,12 +480,20 @@ CaseBeamStepTrial shifted(const CaseBeamWeldMember& member, const R& left, const
 // Accumulate exact rational rigid transforms. The Cayley parameter is only
 // a candidate: re-evaluate the original SE(3) balances before returning it.
 struct BendState {
-    R angle, linear_transverse;
+    R angle, linear_transverse, moment;
     const CaseBeamReferenceEndpoint* last{};
 };
 
+R candidate(const m::Interval& x, q::ReferenceArithmetic& math) {
+    constexpr int digits = 144;
+    math.charge();
+    return q::rank_materialize_dyadic(m::at_power(x.lower, -digits, false), digits,
+                                      math.leaf_limits, math.plan);
+}
+
 CaseBeamStepTrial bent(const CaseBeamWeldMember& member, std::size_t axis, const R& moment,
-                       BendState& state, CaseBeamMassGenerations generations, core::TrialId id,
+                       const beam_planar::Row* transverse_load, BendState& state,
+                       CaseBeamMassGenerations generations, core::TrialId id,
                        std::span<CaseBeamWeldStep> step, q::ReferenceArithmetic& math,
                        m::Work& work) {
     const auto& ref = reference(member);
@@ -496,41 +505,51 @@ CaseBeamStepTrial bent(const CaseBeamWeldMember& member, std::size_t axis, const
     };
     const auto curvature = math.div(moment, ref.section.stiffness[7 * (3 + axis)].rational);
     const auto theta = math.mul(curvature, ref.material_length_metres);
-    const auto phase = from(theta);
-    const auto pi = m::pi_constant(work);
-    const auto bound = m::subtract(pi, m::divide(m::integer(1), m::integer(10000), work), work);
-    if (m::compare(m::absolute(phase).upper, bound.lower) >= 0)
-        partition_fail(FailureCode::ChartSingular);
     const auto length = math.mul(ref.material_length_metres, ref.arc_scale);
     const auto average = math.add(state.angle, math.div(theta, math.constant("2")));
-    // The end-to-end chord is tangent to the circular arc at its midpoint.
-    // Use sinc(theta/2), avoiding cancellation in 1-cos(theta).
-    const auto half = m::scale(phase, -1);
-    const auto sinc =
-        theta.sign() == 0
-            ? m::integer(1)
-            : m::divide(m::sine_cosine(half, m::PhaseUnits::Radians, pi, work).sine, half, work);
-    const auto chord = m::multiply(from(length), sinc, work);
-    const auto middle = m::sine_cosine(from(average), m::PhaseUnits::Radians, pi, work);
-    const auto along = m::multiply(chord, middle.cosine, work);
-    const auto offset = m::multiply(chord, middle.sine, work);
+    const auto pi = m::pi_constant(work);
     state.linear_transverse =
         math.add(state.linear_transverse, oriented(math.mul(length, average)));
     state.angle = math.add(state.angle, theta);
+    m::Interval along, offset, angle;
+    if (transverse_load) {
+        along = transverse_load->along;
+        offset = axis == 1 ? m::negate(transverse_load->lateral, work) : transverse_load->lateral;
+        angle = axis == 1 ? m::negate(transverse_load->angle, work) : transverse_load->angle;
+        const auto& shear = ref.section.stiffness[7 * transverse].rational;
+        state.linear_transverse =
+            math.add(state.linear_transverse,
+                     math.div(math.mul(ref.material_length_metres, transverse_load->cut), shear));
+    } else {
+        const auto phase = from(theta);
+
+        const auto bound = m::subtract(pi, m::divide(m::integer(1), m::integer(10000), work), work);
+        if (m::compare(m::absolute(phase).upper, bound.lower) >= 0)
+            partition_fail(FailureCode::ChartSingular);
+
+        // The end-to-end chord is tangent to the circular arc at its midpoint.
+        // Use sinc(theta/2), avoiding cancellation in 1-cos(theta).
+        const auto half = m::scale(phase, -1);
+        const auto sinc =
+            theta.sign() == 0
+                ? m::integer(1)
+                : m::divide(m::sine_cosine(half, m::PhaseUnits::Radians, pi, work).sine, half,
+                            work);
+        const auto chord = m::multiply(from(length), sinc, work);
+        const auto middle = m::sine_cosine(from(average), m::PhaseUnits::Radians, pi, work);
+        along = m::multiply(chord, middle.cosine, work);
+        offset = m::multiply(chord, middle.sine, work);
+
+        angle = from(state.angle);
+    }
     // Use the same 144 fractional bits as the beam balance evaluator.
     // Form each rotation directly from the accumulated angle. Choosing
     // tan or cot avoids a singular coordinate when the full arc crosses pi.
-    const auto candidate = [&](const m::Interval& x) {
-        constexpr int digits = 144;
-        math.charge();
-        return q::rank_materialize_dyadic(m::at_power(x.lower, -digits, false), digits,
-                                          math.leaf_limits, math.plan);
-    };
-    const auto end =
-        m::sine_cosine(m::scale(from(state.angle), -1), m::PhaseUnits::Radians, pi, work);
+    const auto end = m::sine_cosine(m::scale(angle, -1), m::PhaseUnits::Radians, pi, work);
     const bool invert = m::compare(m::absolute(end.sine).lower, m::absolute(end.cosine).lower) > 0;
     const auto u = candidate(invert ? m::divide(end.cosine, end.sine, work)
-                                    : m::divide(end.sine, end.cosine, work));
+                                    : m::divide(end.sine, end.cosine, work),
+                             math);
     const auto square = math.mul(u, u), one = math.constant("1");
     const auto den = math.add(one, square);
     const auto cosine = math.div(invert ? math.sub(square, one) : math.sub(one, square), den);
@@ -545,7 +564,11 @@ CaseBeamStepTrial bent(const CaseBeamWeldMember& member, std::size_t axis, const
         const auto delta =
             m::add(m::multiply(from(x), along, work),
                    m::multiply(from(y), axis == 1 ? m::negate(offset, work) : offset, work), work);
-        right.origin_metres[k] = math.add(left.origin_metres[k], candidate(delta));
+        const auto displacement = candidate(delta, math);
+        if (transverse_load)
+            state.moment =
+                math.add(state.moment, math.mul(transverse_load->cut, math.mul(x, displacement)));
+        right.origin_metres[k] = math.add(left.origin_metres[k], displacement);
         right.rotation[3 * k] = math.add(math.mul(x, cosine), math.mul(y, sine));
         right.rotation[3 * k + transverse] = math.sub(math.mul(y, cosine), math.mul(x, sine));
         right.rotation[3 * k + axis] = math.copy(left.rotation[3 * k + axis]);
@@ -569,8 +592,8 @@ CaseBeamStepTrial bent(const CaseBeamWeldMember& member, std::size_t axis, const
 }
 
 void verify_equilibrium(const io::SiCase& source, const io::schema::Case& root,
-                        const CaseBeamChainEquilibrium& result, q::ReferenceArithmetic& math,
-                        m::Work& work) {
+                        const CaseBeamChainEquilibrium& result, const q::BeamVector& linear_moment,
+                        q::ReferenceArithmetic& math, m::Work& work) {
     const auto from = [&](const R& x) {
         return case_pg_intervals::rational(x, math.limits.algebra.maximum_value_bits, work);
     };
@@ -603,7 +626,7 @@ void verify_equilibrium(const io::SiCase& source, const io::schema::Case& root,
                   k);
             check(m::subtract(m::add(initial.moment_newton_metres[k],
                                      initial.tangent->moment_newton_metres[k], work),
-                              couple, work),
+                              i == 0 ? from(linear_moment[k]) : m::integer(0), work),
                   k + 3);
         }
     }
@@ -661,11 +684,16 @@ solve_case_beam_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerat
         // Backward nodal equilibrium gives the section force on each cut.
         for (std::size_t n = chain.size(); n > 0; --n)
             values[n - 1] = math.add(values[n - 1], values[n]);
-        const auto axis = mode.value_or(0);
+        // Use the same ordering as the section law: three forces, then three couples.
+        const auto component = mode.value_or(0);
+        const auto load_axis = component % 3;
+        const bool transverse = component == 1 || component == 2;
+        const auto axis = transverse ? 3 - load_axis : load_axis;
         CaseBeamChainEquilibrium out{};
-        auto& reaction = axis == 0 ? out.reaction_newtons : out.reaction_newton_metres;
+        auto& reaction =
+            axis == 0 || transverse ? out.reaction_newtons : out.reaction_newton_metres;
         for (std::size_t k = 0; k < 3; ++k)
-            reaction[k] = math.sub(R{}, math.mul(axes[3 * k + axis], values[0]));
+            reaction[k] = math.sub(R{}, math.mul(axes[3 * k + load_axis], values[0]));
         out.trials = partition_take(plan.allocate<std::optional<CaseBeamStepTrial>>(
             partition_index(chain.size()), operation));
         auto step = partition_take(plan.allocate<CaseBeamWeldStep>(
@@ -688,22 +716,87 @@ solve_case_beam_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerat
                 if (m::compare(m::integer(elapsed).upper, wall.lower) >= 0)
                     partition_fail(FailureCode::ResourceExceeded);
             };
+            core::PlannedBuffer<beam_planar::Row> planar;
+            q::BeamVector initial_moment{};
+            if (transverse) {
+                planar = partition_take(
+                    plan.allocate<beam_planar::Row>(partition_index(chain.size()), operation));
+                const auto from = [&](const R& x) {
+                    return case_pg_intervals::rational(x, geometry.algebra.maximum_value_bits,
+                                                       work);
+                };
+                R initial;
+                for (auto n = chain.size(); n > 0; --n) {
+                    const auto& member = chain[n - 1];
+                    const auto& ref = reference(member);
+                    require_uncoupled(0, member, axes, math);
+                    require_uncoupled(load_axis, member, axes, math);
+                    require_uncoupled(3 + axis, member, axes, math);
+                    const auto& stiffness = ref.section.stiffness;
+                    auto& row = planar.values()[n - 1];
+                    row.length = from(ref.material_length_metres);
+                    row.scale = from(ref.arc_scale);
+                    row.axial = from(stiffness[0].rational);
+                    row.shear = from(stiffness[7 * load_axis].rational);
+                    row.bending = from(stiffness[7 * (3 + axis)].rational);
+                    row.cut = std::move(values[n]);
+                    row.force = from(row.cut);
+                    const auto scales =
+                        case_beam_placement_scales(source, root, ref.beam, math, work);
+                    const auto smallest = [&](std::size_t j) {
+                        auto result_scale = scales[j];
+                        for (std::size_t k = 1; k < 3; ++k)
+                            if (m::compare(scales[j + k].lower, result_scale.lower) < 0)
+                                result_scale = scales[j + k];
+                        return result_scale;
+                    };
+                    row.position_scale = smallest(0);
+                    row.angle_scale = smallest(3);
+                    const auto arm = math.mul(ref.material_length_metres, ref.arc_scale);
+                    const auto change = math.mul(arm, row.cut);
+                    auto midpoint = math.add(initial, math.div(change, math.constant("2")));
+                    values[n] = axis == 1 ? math.sub(R{}, midpoint) : std::move(midpoint);
+                    initial = math.add(initial, change);
+                }
+                const auto settings = root.numerics.record().newton.record();
+                const auto parameter = [&](const auto& field) {
+                    return from(quantity(source, field, {}, math));
+                };
+                const beam_planar::Policy policy{
+                    std::min(settings.maximum_iterations.unsigned_value(),
+                             resources.maximum_total_iterations.unsigned_value()),
+                    settings.maximum_line_searches.unsigned_value(),
+                    parameter(settings.minimum_step), parameter(settings.correction)};
+                check_time();
+                beam_planar::Chain(planar.values(), work).run(policy);
+                check_time();
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto& direction = axes[3 * k + axis];
+                    initial_moment[k] = math.mul(direction, axis == 1 ? math.copy(initial)
+                                                                      : math.sub(R{}, initial));
+                }
+            } else {
+                for (std::size_t k = 0; k < 3; ++k)
+                    initial_moment[k] = math.copy(out.reaction_newton_metres[k]);
+            }
             R left;
             BendState bend;
             for (std::size_t i = 0; i < chain.size(); ++i) {
                 math.visit(1);
                 const auto& member = chain[i];
                 const auto& ref = reference(member);
-                require_uncoupled(axis, member, axes, math);
+                if (!transverse)
+                    require_uncoupled(component, member, axes, math);
                 if (i > 0 && reference(chain[i - 1]).endpoints[1].origin_metres !=
                                  ref.endpoints[0].origin_metres)
                     partition_fail(FailureCode::Unsupported);
                 if (axis != 0) {
                     id = q::partition_add(id, 1);
                     auto& trial = out.trials.values()[i];
-                    trial.emplace(bent(member, axis, values[i + 1], bend, generations,
-                                       core::TrialId{id}, step.values().subspan(2 * i, 2), math,
-                                       work));
+                    trial.emplace(bent(member, axis, values[i + 1],
+                                       transverse ? &planar.values()[i] : nullptr, bend,
+                                       generations, core::TrialId{id},
+                                       step.values().subspan(2 * i, 2), math, work));
                     bend.last = &trial->placement().ends[1];
                     continue;
                 }
@@ -720,6 +813,12 @@ solve_case_beam_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerat
                             step.values().subspan(2 * i, 2), math, work));
                 left = std::move(right);
             }
+            if (transverse) {
+                for (std::size_t k = 0; k < 3; ++k)
+                    out.reaction_newton_metres[k] =
+                        math.mul(axes[3 * k + axis],
+                                 axis == 1 ? math.copy(bend.moment) : math.sub(R{}, bend.moment));
+            }
             const auto evaluate = [&](Members members, std::span<const CaseBeamWeldStep> seed) {
                 check_time();
                 auto remaining = limits;
@@ -734,7 +833,7 @@ solve_case_beam_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerat
             };
             out.linearization = evaluate({chain, {}}, step.values());
             out.equilibrium = evaluate({chain, out.trials.values()}, {});
-            verify_equilibrium(source, root, out, math, work);
+            verify_equilibrium(source, root, out, initial_moment, math, work);
             check_time();
             out.scalar_work = work.used;
         } catch (const m::ArithmeticFailure& failure) {

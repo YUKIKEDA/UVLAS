@@ -11,6 +11,11 @@ namespace uvlas::coupling::detail {
 case_beam_force_scales(const io::SiCase&, const io::schema::Case&, std::uint64_t,
                        structure::detail::ReferenceArithmetic&, aero::detail::p1::Work&);
 
+/// Position and rotation correction scales in original endpoint order.
+[[nodiscard]] std::array<BeamMassInterval, 12>
+case_beam_placement_scales(const io::SiCase&, const io::schema::Case&, std::uint64_t,
+                           structure::detail::ReferenceArithmetic&, aero::detail::p1::Work&);
+
 enum class CaseBeamPointQuantity : std::uint8_t { Position, Velocity, Acceleration };
 
 struct CaseBeamFirstPoint {
