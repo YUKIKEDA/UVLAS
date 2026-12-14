@@ -149,7 +149,7 @@ inline void verify(const auto& local, std::size_t elements) {
         const auto bounds = checked(
             eig::bound_two_word_generalized(stiffness, mass, solution, scales, 1., 1., {}, plan));
         CAPTURE(bounds.residual, bounds.orthogonality, bounds.normalization);
-        CHECK(bounds.residual <= 1e-8);
+        CHECK(bounds.residual <= 1e-10);
         CHECK(bounds.orthogonality <= 1e-8);
         CHECK(bounds.normalization <= 1e-8);
         const auto& eigenvalues =
