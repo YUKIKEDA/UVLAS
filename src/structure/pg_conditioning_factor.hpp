@@ -57,21 +57,20 @@ template <class Work>
     return root;
 }
 
-template <class Work, class Interval>
-void conditioning_factor(Work& work, std::span<const Interval> gram, std::uint32_t gram_bits,
-                         std::uint32_t factor_bits, std::size_t count,
-                         std::span<PgConditioningFactor> factor) {
+template <class Work, class Cell>
+void conditioning_factor(Work& work, std::uint32_t gram_bits, std::uint32_t factor_bits,
+                         std::size_t count, std::span<Cell> cells) {
     for (std::size_t j = 0; j < count; ++j)
         for (std::size_t i = 0; i <= j; ++i) {
             work.charge();
             const auto index = packed(i, j);
-            const auto& interval = gram[index];
+            const auto& interval = cells[index].bounds();
             auto residual = conditioning_rescale(work, RankWide{interval.lower} + interval.upper,
                                                  gram_bits + 1, 2 * factor_bits);
             for (std::size_t k = 0; k < i; ++k) {
                 work.charge();
-                const auto& left = factor[packed(k, i)];
-                const auto& right = factor[packed(k, j)];
+                const auto& left = cells[packed(k, i)].factor();
+                const auto& right = cells[packed(k, j)].factor();
                 if (left != 0 && right != 0)
                     residual -= rank_product(work, RankWide{left}, RankWide{right});
             }
@@ -79,19 +78,19 @@ void conditioning_factor(Work& work, std::span<const Interval> gram, std::uint32
                 if (residual <= 0)
                     throw PartitionAbort{
                         {core::FailureCode::PrecisionUnresolved, core::Operation::CertifyError}};
-                factor[index] = PgConditioningFactor{conditioning_root(work, residual)};
+                cells[index].store_factor(PgConditioningFactor{conditioning_root(work, residual)});
             } else {
-                const auto diagonal = RankWide{factor[packed(i, i)]};
-                factor[index] =
-                    PgConditioningFactor{conditioning_nearest(work, residual, diagonal)};
+                const auto diagonal = RankWide{cells[packed(i, i)].factor()};
+                cells[index].store_factor(
+                    PgConditioningFactor{conditioning_nearest(work, residual, diagonal)});
             }
         }
 }
 
-template <class Work>
-void conditioning_inverse(Work& work, std::span<const PgConditioningFactor> factor,
-                          std::uint32_t factor_bits, std::uint32_t candidate_bits,
-                          std::span<PgConditioningFactor> column, std::span<RankCell> candidate) {
+template <class Work, class Cell>
+void conditioning_inverse(Work& work, std::span<const Cell> cells, std::uint32_t factor_bits,
+                          std::uint32_t candidate_bits, std::span<PgConditioningFactor> column,
+                          std::span<RankCell> candidate) {
     const auto one = RankWide{1} << (2 * factor_bits);
     for (std::size_t j = 0; j < column.size(); ++j)
         for (std::size_t rows = j + 1; rows > 0; --rows) {
@@ -100,12 +99,12 @@ void conditioning_inverse(Work& work, std::span<const PgConditioningFactor> fact
             auto residual = i == j ? one : RankWide{};
             for (std::size_t k = i + 1; k <= j; ++k) {
                 work.charge();
-                const auto& coefficient = factor[packed(i, k)];
+                const auto& coefficient = cells[packed(i, k)].factor();
                 if (coefficient != 0 && column[k] != 0)
                     residual -= rank_product(work, RankWide{coefficient}, RankWide{column[k]});
             }
             column[i] = PgConditioningFactor{
-                conditioning_nearest(work, residual, RankWide{factor[packed(i, i)]})};
+                conditioning_nearest(work, residual, RankWide{cells[packed(i, i)].factor()})};
             candidate[packed(i, j)] = RankCell{
                 conditioning_rescale(work, RankWide{column[i]}, factor_bits, candidate_bits)};
         }

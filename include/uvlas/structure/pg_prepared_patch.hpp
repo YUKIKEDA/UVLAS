@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <uvlas/structure/pg_boundary_position.hpp>
 #include <uvlas/structure/pg_discrete_gram.hpp>
@@ -20,6 +21,7 @@ struct PgPreparedPatchInfo {
     PgReferenceIdentity geometry;
     PgConditioningInfo basis;
     PgReferenceCallInfo preparation;
+    std::optional<std::uint32_t> fixed_rule_workers{}; ///< Finite Gram workers, when retained.
 };
 
 using PgCartesianExactPosition = std::array<ExactRational, 3>;
@@ -146,6 +148,9 @@ public:
     fixed_rule() const& noexcept;
     [[nodiscard]] std::optional<std::span<const PgOwnedDiscreteVolumePoint>>
     fixed_rule() const&& = delete;
+
+    /// Owned execution record for a patch qualified with an actual finite Gram.
+    [[nodiscard]] std::optional<PgDiscreteGramExecution> fixed_gram_execution() const noexcept;
 
     [[nodiscard]] core::Result<PgConditionedReferenceBatch>
     evaluate_reference(std::span<const PgReferencePoint>, const PgReferenceLimits&,
