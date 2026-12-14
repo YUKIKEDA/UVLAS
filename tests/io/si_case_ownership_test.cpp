@@ -1,3 +1,6 @@
+#include <uvlas/io/case_schema.hpp>
+
+// The frozen fragment adapter expects SchemaDimension from the public Case header.
 #include "case_schema_test_adapter.hpp"
 #include "si_case_fragment_context.hpp"
 #include "si_case_ownership_snapshot.hpp"
