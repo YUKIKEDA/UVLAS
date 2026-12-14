@@ -37,6 +37,45 @@ std::string_view point_label(PointLabel& storage, std::uint64_t index, Kind kind
 
 namespace flat_observation_budget {
 using namespace structure::detail;
+core::PlannedBuffer<std::size_t> selected_indices(const schema::Case& root,
+                                                  ReferenceArithmetic& math) {
+    const auto cadence = root.output.record().observations.record();
+    if (cadence.every_steps.unsigned_value() != 1)
+        partition_fail(FailureCode::Unsupported);
+    const auto wanted = cadence.observations;
+    if (wanted.size() == 0)
+        return {};
+    struct Location {
+        std::uint64_t id{};
+        std::size_t index{};
+    };
+    auto locations = partition_take(
+        math.plan.allocate<Location>(partition_index(root.observations.size()), operation));
+    auto lookup = locations.values();
+    for (std::size_t i = 0; i < lookup.size(); ++i) {
+        math.visit(1);
+        const auto declaration = partition_take(root.observations.at(partition_index(i))).record();
+        lookup[i] = {
+            std::visit([](const auto& row) { return row.id.unsigned_value(); }, declaration), i};
+    }
+    const auto key = [&](const Location& item) {
+        math.visit(1);
+        return item.id;
+    };
+    std::ranges::sort(lookup, {}, key);
+    auto result =
+        partition_take(math.plan.allocate<std::size_t>(partition_index(wanted.size()), operation));
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        math.visit(1);
+        const auto id = partition_take(wanted.at(partition_index(i))).unsigned_value();
+        const auto found = std::ranges::lower_bound(lookup, id, {}, key);
+        if (found == lookup.end() || found->id != id)
+            partition_fail(FailureCode::InvalidInput);
+        result.values()[i] = found->index;
+    }
+    return result;
+}
+
 // Compute the smallest outward binary64 radius about the actual two retained words.
 // Rounding the midpoint can move the farther endpoint to either side.
 io::ScaledTwoWord enclose(const structure::PgMaterialEnclosure& interval, const R& allowance,
@@ -125,9 +164,13 @@ encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAc
                 if (precision != decltype(precision)::ItemRetained ||
                     root.observations.size() != rows.size() || rows.empty())
                     partition_fail(FailureCode::Unsupported);
+                const auto selected = selected_indices(root, math);
+                if (selected.size() == 0)
+                    return core::PlannedBuffer<char>{};
                 math.admit();
                 std::uint64_t count = 0;
-                for (const auto& row : rows) {
+                for (const auto index : selected.values()) {
+                    const auto& row = rows[index];
                     math.visit(1);
                     count = partition_add(count, row.kind == Kind::Displacement ? 3 : 6);
                 }
@@ -136,9 +179,10 @@ encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAc
                 auto values = partition_take(
                     plan.allocate<io::SiEnclosure>(partition_index(count), operation));
                 auto labels = partition_take(
-                    plan.allocate<PointLabel>(partition_index(rows.size()), operation));
+                    plan.allocate<PointLabel>(partition_index(selected.size()), operation));
                 std::size_t offset = 0;
-                for (std::size_t i = 0; i < rows.size(); ++i) {
+                for (std::size_t slot = 0; slot < selected.size(); ++slot) {
+                    const auto i = selected.values()[slot];
                     math.visit(1);
                     const auto& row = rows[i];
                     const auto definition =
@@ -147,7 +191,7 @@ encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAc
                         if (row.id.value() != observation.id.unsigned_value() || row.kind != kind)
                             partition_fail(FailureCode::StaleGeneration);
                         append_observation(source, observation.budget.record(), row,
-                                           point_label(labels.values()[i], i, kind),
+                                           point_label(labels.values()[slot], i, kind),
                                            columns.values().subspan(offset, width),
                                            values.values().subspan(offset, width), math);
                         offset += width;
