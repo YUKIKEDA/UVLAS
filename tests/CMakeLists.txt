@@ -1505,6 +1505,16 @@ add_test(NAME coupling.case_beam_weld_bend_time
 set_tests_properties(coupling.case_beam_weld_bend_time PROPERTIES
     LABELS "V-BEAM;BM-D01;BM-D05;BM-D06;N4-05;CN-D04;FD-05;J1-D01;verification;negative"
     TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_particle_bend
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-particle-bend]")
+set_tests_properties(coupling.case_beam_particle_bend PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D05;BM-D06;N4-05;CN-D04;CN-D05;CN-D06;FD-05;J1-D01;verification;negative"
+    TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_particle_time
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-particle-time]")
+set_tests_properties(coupling.case_beam_particle_time PROPERTIES
+    LABELS "V-BEAM;BM-D05;BM-D06;N4-05;CN-D04;CN-D05;CN-D06;FD-05;J1-D01;verification;negative"
+    TIMEOUT ${beam_free_series_timeout})
 add_test(NAME coupling.case_beam_weld_time
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-time]")
 set_tests_properties(coupling.case_beam_weld_time PROPERTIES
@@ -1673,6 +1683,7 @@ set_tests_properties(
     coupling.case_beam_supported_restart coupling.case_beam_supported_event
     coupling.case_beam_loaded_chart coupling.case_beam_material
     coupling.case_beam_transverse coupling.case_beam_initial_weld coupling.case_beam_weld_time
+    coupling.case_beam_particle_time coupling.case_beam_particle_bend
     coupling.case_beam_weld_bend_time
     PROPERTIES RESOURCE_LOCK beam_newton)
 

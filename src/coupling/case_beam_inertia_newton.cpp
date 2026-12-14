@@ -4,6 +4,7 @@
 #include "aero/p1_shared_kernel.hpp"
 #include "case_beam_j1_rows.hpp"
 #include "case_beam_loaded_startup.hpp"
+#include "case_beam_weld.hpp"
 #include "enclosed_linear_private.hpp"
 #include "io/si_case_detail.hpp"
 #include "structure/pg_rank_storage.hpp"
@@ -46,8 +47,9 @@ constexpr std::size_t virtual_work_columns = 6 * degree + 1;
 constexpr std::size_t material_pose_intervals = std::size_t{12} * 8 * pose_columns;
 constexpr std::size_t material_twist_intervals = 12 * twist_columns;
 constexpr std::size_t material_wrench_intervals = 12 * wrench_columns;
-constexpr std::size_t working_intervals =
-    material_wrench_intervals + material_pose_intervals + 3 * material_twist_intervals;
+// Centreline acceleration and its variation persist across virtual columns.
+constexpr std::size_t working_intervals = 6 * pose_columns + material_wrench_intervals +
+                                          material_pose_intervals + 3 * material_twist_intervals;
 static_assert(working_intervals >= material_wrench_intervals + material_pose_intervals +
                                        material_twist_intervals + virtual_work_columns);
 
@@ -862,7 +864,16 @@ struct PointLoad {
     bool couple{}, body{};
 };
 
+struct Particle {
+    Interval coordinate, mass;
+};
+
 struct PrescribedLoads {
+    core::PlannedBuffer<Particle> particles;
+    std::size_t particle_count{};
+    [[nodiscard]] std::span<const Particle> attached() const noexcept {
+        return particles.values().first(particle_count);
+    }
     core::PlannedBuffer<PointLoad> points;
     std::size_t point_count{};
     LoadVector gravity{}, centre{};
@@ -1021,6 +1032,10 @@ ElementAction solve(const FiniteStage& step, const Section& mass, Polynomials& o
     const auto& m = ops.math;
     const bool trial_direction = differentiated == ElementDirection::Trial;
     auto force = ops.two(wrench_columns);
+    const auto particles = loads ? loads->attached() : std::span<const Particle>{};
+    B6 acceleration{};
+    if (!particles.empty())
+        acceleration = ops.vector(pose_columns);
     std::optional<SectionResponse> material_response;
     {
         const Rewind lifetime{ops.pool};
@@ -1029,6 +1044,12 @@ ElementAction solve(const FiniteStage& step, const Section& mass, Polynomials& o
             material_response.emplace(
                 section_response(*constitutive, material, ops.material_length, m.s));
         const auto poly = pose(material, ops);
+        if (!particles.empty())
+            for (unsigned i = 0; i < 6; ++i) {
+                const auto a = poly.at(i % 3, 3, time_a | time_b | (i < 3 ? 0U : direction));
+                std::ranges::copy(a.coefficients, acceleration[i].coefficients.begin());
+                acceleration[i].tail = a.tail;
+            }
         auto speed = ops.two(twist_columns), rate = ops.two(twist_columns);
         auto momentum = ops.two(twist_columns);
         for (unsigned k = 0; k < 2; ++k) {
@@ -1067,6 +1088,31 @@ ElementAction solve(const FiniteStage& step, const Section& mass, Polynomials& o
                 add_work(derivative, column[1], force[0], ops);
             answer.derivative[row] = ops.integrated(derivative.view());
         }
+        Interval particle_force{};
+        // Work of centreline point inertia in world coordinates. A physical
+        // acceleration direction holds the configuration (and hence J) fixed.
+        if (loads)
+            for (const auto& point : particles)
+                for (unsigned i = 0; i < 3; ++i) {
+                    const auto at = [&](const Polynomial& p) {
+                        return at_point(p, point.coordinate, m.s);
+                    };
+                    const auto J = at(poly.at(i, 3, time_a));
+                    const auto da = at(acceleration[i + 3].view());
+                    auto variation = m.s.product(J, da);
+                    const auto a = at(acceleration[i].view());
+                    const auto relative =
+                        material_response ? m.s.subtract(a, loads->gravity[i]) : a;
+                    if (material_response)
+                        particle_force = m.s.add(particle_force,
+                                                 m.s.product(point.mass, m.s.product(J, relative)));
+                    if (trial_direction)
+                        variation =
+                            m.s.add(variation,
+                                    m.s.product(at(poly.at(i, 3, time_a | direction)), relative));
+                    answer.derivative[row] =
+                        m.s.add(answer.derivative[row], m.s.product(point.mass, variation));
+                }
         if (material_response) {
             auto residual = ops.pool.take(virtual_work_columns);
             add_work(residual, column[0], force[0], ops);
@@ -1086,7 +1132,7 @@ ElementAction solve(const FiniteStage& step, const Section& mass, Polynomials& o
                     if (trial_direction)
                         derivative = m.s.add(derivative, work[time_a | direction]);
                 }
-                answer.force[row] = m.s.subtract(answer.force[row], value);
+                answer.force[row] = m.s.add(m.s.subtract(answer.force[row], value), particle_force);
                 if (trial_direction)
                     answer.derivative[row] = m.s.subtract(answer.derivative[row], derivative);
             }
@@ -1099,7 +1145,7 @@ constexpr std::size_t original_beam_columns = 12;
 
 std::array<Interval, original_beam_columns * original_beam_columns>
 assemble_mass_columns(const FiniteStage& step, const Section& mass, Polynomials& ops,
-                      core::ResourcePlan& plan) {
+                      core::ResourcePlan& plan, std::span<const Particle> particles = {}) {
     auto storage =
         take(plan.allocate<Interval>(original_beam_columns * 6 * twist_columns, operation));
     std::array<B6, original_beam_columns> columns;
@@ -1125,6 +1171,22 @@ assemble_mass_columns(const FiniteStage& step, const Section& mass, Polynomials&
             add_work(work, columns[i], momentum, ops);
             result[i * original_beam_columns + j] = ops.integrated(work.view());
         }
+    }
+    // The first three body-twist entries are R^T J. Orthogonality
+    // removes R in the translational point mass product.
+    for (const auto& point : particles) {
+        std::array<LoadVector, original_beam_columns> J{};
+        for (std::size_t i = 0; i < columns.size(); ++i)
+            for (std::size_t k = 0; k < 3; ++k)
+                J[i][k] = at_point(columns[i][k].view(), point.coordinate, m.s);
+        for (std::size_t i = 0; i < columns.size(); ++i)
+            for (std::size_t j = 0; j < columns.size(); ++j) {
+                Interval dot{};
+                for (std::size_t k = 0; k < 3; ++k)
+                    dot = m.s.add(dot, m.s.product(J[i][k], J[j][k]));
+                auto& entry = result[i * original_beam_columns + j];
+                entry = m.s.add(entry, m.s.product(point.mass, dot));
+            }
     }
     // Both contractions enclose the same bilinear form because the prepared
     // section mass is symmetric. Intersect their independent roundoff bounds.
@@ -1410,22 +1472,17 @@ PrescribedLoads qualify_loads(const io::SiCase& source, const CaseBeamReferenceD
         // The checked Case owns one LoadId namespace across both declarations.
         add_list(beam.loads, false);
         add_list(case_beam_analysis_loads(root), true);
+        if (ref.has_case_masses) {
+            const auto ledger = take(case_beam_member_particles(source, model, ref, a));
+            result.particles =
+                take(a.plan.allocate<Particle>(sd::partition_index(ledger.size()), operation));
+            for (const auto& row : ledger.values())
+                if (row.beam == ref.beam)
+                    result.particles.values()[result.particle_count++] = {
+                        from_case(a.div(row.station_metres, ref.material_length_metres), m),
+                        from_case(row.mass_kg, m)};
+        }
         if (has_gravity) {
-            for (std::size_t k = 0; k < model.masses.size(); ++k) {
-                a.visit(1);
-                const auto mass = take(model.masses.at(sd::partition_index(k))).record();
-                if (std::visit(
-                        [&](const auto& entry) {
-                            const auto owns = [&](const auto& ledger) {
-                                return case_beam_matches_target(ledger.owner.record(), ref.beam);
-                            };
-                            return case_beam_matches_target(entry.target.record().target.record(),
-                                                            ref.beam) ||
-                                   std::visit(owns, entry.ledger.record());
-                        },
-                        mass))
-                    throw ArithmeticStop{FailureCode::Unsupported};
-            }
             for (std::size_t j = 0; j < result.centre.size(); ++j)
                 result.centre[j] = from_case(ref.section.center[j], m);
         }
@@ -3144,7 +3201,9 @@ core::Result<CaseBeamInertiaNewton> CaseBeamInertiaNewton::prepare_at_accelerati
         data.bdf_slope = m.s.quotient(m.s.scalar(3, 2), dt);
 
         data.section = projected_section(reference.section.spatial_inertia, limits, m.s);
-        data.has_loads = reference.applicable_load_count != 0;
+        data.has_loads = reference.applicable_load_count != 0 || reference.has_case_masses;
+        if (reference.has_case_masses && !load_source)
+            throw ArithmeticStop{FailureCode::Unsupported};
         if (data.has_loads && load_source != nullptr) {
             const auto time = take(evaluate_case_reference_clock(
                 clock, clock, current.time, clock_limits, plan, limits.cancellation));
@@ -3290,7 +3349,7 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acc
         }();
         const auto mass = projected_section(reference.section.spatial_inertia, limits, m.s);
         std::optional<PrescribedLoads> loads;
-        if (reference.applicable_load_count != 0)
+        if (reference.applicable_load_count != 0 || reference.has_case_masses)
             loads.emplace(qualify_loads(source, reference, result.constraints.time,
                                         clock.intervals.values()[current.time.interval],
                                         clock_limits.fields, exact, m.s));
@@ -3308,7 +3367,9 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acc
             result.mass_action = original_rows(original.derivative);
         result.residual_at_zero_acceleration = original_rows(original.force);
         if (result.dense_mass) {
-            const auto matrix = assemble_mass_columns(stage, mass, polynomials, plan);
+            const auto matrix =
+                assemble_mass_columns(stage, mass, polynomials, plan,
+                                      loads ? loads->attached() : std::span<const Particle>{});
             auto coefficients = take(
                 plan.allocate<BeamMassInterval>(sd::partition_index(matrix.size()), operation));
             std::ranges::transform(matrix, coefficients.values().begin(), from_grid);
