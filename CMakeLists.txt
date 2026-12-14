@@ -76,7 +76,8 @@ set(UVLAS_STRUCTURE_SOURCES src/structure/exact_polynomial.cpp src/structure/pg_
     src/structure/pg_flat_line_search.cpp src/structure/pg_flat_correction.cpp
     src/structure/pg_flat_elastic_action.cpp src/structure/pg_flat_reduction.cpp
     src/structure/pg_flat_sparse_tangent.cpp
-    src/structure/pg_shell_material.cpp)
+    src/structure/pg_shell_material.cpp src/structure/beam_section.cpp
+    src/structure/beam_reference_log.cpp)
 find_package(Threads REQUIRED)
 add_library(uvlas_structure STATIC ${UVLAS_STRUCTURE_SOURCES})
 uvlas_configure_target(uvlas_structure)
@@ -153,14 +154,21 @@ uvlas_configure_target(uvlas_io)
 target_include_directories(uvlas_io PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(uvlas_io PUBLIC uvlas_core uvlas_structure PRIVATE nlohmann_json::nlohmann_json Boost::headers Boost::hash2)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_sources(uvlas_io PRIVATE src/io/checkpoint_directory.cpp)
+    target_sources(uvlas_io PRIVATE src/io/checkpoint_directory.cpp
+        src/io/checkpoint_environment_record.cpp src/io/checkpoint_thread_controls.cpp
+        src/io/checkpoint_runtime_images.cpp src/io/checkpoint_pe_image.cpp
+        src/io/checkpoint_dense_residual_execution.cpp src/io/checkpoint_pg_gram_execution.cpp)
 endif()
 if(WIN32)
     # Native OS allocations are outside the instrumented numerical libraries.
-    target_sources(uvlas_io PRIVATE src/io/windows_reference_root.cpp src/io/checkpoint_publication.cpp)
+    target_sources(uvlas_io PRIVATE src/io/windows_reference_root.cpp src/io/checkpoint_publication.cpp
+        src/io/checkpoint_windows_images.cpp)
     target_link_libraries(uvlas_io PRIVATE ntdll)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(uvlas_io PRIVATE src/io/linux_reference_root.cpp src/io/checkpoint_publication.cpp)
+    target_link_libraries(uvlas_io PRIVATE ${CMAKE_DL_LIBS})
+    # Resolve runtime anchors through the GOT even when the executable is non-PIE.
+    set_property(SOURCE src/io/checkpoint_runtime_images.cpp APPEND PROPERTY COMPILE_OPTIONS -fPIC)
 endif()
 
 add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
@@ -197,6 +205,16 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
     src/coupling/case_motion.cpp src/coupling/case_pg_support_motion.cpp
     src/coupling/case_external_pg.cpp
     src/coupling/case_pg_chart.cpp
+    src/coupling/j1_initial_system.cpp
+    src/coupling/case_beam_reference.cpp
+    src/coupling/case_beam_bdf2.cpp
+    src/coupling/case_beam_mass_action.cpp
+    src/coupling/case_beam_reference_velocity.cpp
+    src/coupling/case_beam_inertia_newton.cpp
+    src/coupling/case_beam_step_state.cpp
+    src/coupling/case_beam_loaded_startup.cpp
+    src/coupling/case_beam_first_newton.cpp
+    src/coupling/case_beam_uniform_translation.cpp
     src/coupling/case_gmsh_support_boundary.cpp
     src/coupling/case_nastran_static_point_support.cpp
     src/coupling/case_nastran_reference_inputs.cpp
@@ -204,6 +222,9 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
     src/coupling/case_motion_time_series.cpp
     src/coupling/case_uniform_flow.cpp
     src/coupling/case_uniform_flow_projection.cpp src/coupling/discrete_nonpenetration.cpp)
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(uvlas_coupling PRIVATE src/coupling/checkpoint_closed_contour_execution.cpp)
+endif()
 uvlas_configure_target(uvlas_coupling)
 target_include_directories(uvlas_coupling PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(uvlas_coupling PUBLIC uvlas_io uvlas_aero

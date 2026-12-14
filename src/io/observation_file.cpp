@@ -228,7 +228,7 @@ read_observation_file(const AcquiredRootSnapshot& snapshot, const SchemaIdentity
                 std::optional<InputDiagnostic> syntax;
                 read.step(file->bytes.size());
                 const auto document = read_json_object(file->bytes, snapshot.location.source,
-                                                       limits.json, plan, syntax);
+                                                       limits.json, plan, syntax, stop);
                 read.step(1);
                 if (!document) {
                     if (syntax)
