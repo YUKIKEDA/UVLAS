@@ -2302,7 +2302,7 @@ TEST_CASE("A loaded free beam qualifies its second BDF2 endpoint from two accept
 }
 
 namespace {
-enum class SupportedBeamStep { Initial, First, Second, Modes, LoadedModes, ShortRest, FixedFree };
+enum class SupportedBeamStep { Initial, First, Series, Modes, LoadedModes, ShortRest, FixedFree };
 
 void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0) {
     namespace linear = numerics::linear;
@@ -2312,20 +2312,23 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     std::ifstream fixture(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(fixture.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture}, {}});
-    if (requested == SupportedBeamStep::Second) {
+    if (requested == SupportedBeamStep::Series) {
         input.field("analysis")
             .field("intervals")
             .elements.front()
-            .set("end", a::parse("0.00390625"));
+            .set("end", a::parse("0.0078125"));
         auto& observations = input.field("observations").elements;
-        auto second = observations.front();
-        second.set("id", a::string("2"));
-        second.field("comparison").set("window", a::parse("[0.00390625,0.00390625]"));
-        observations.push_back(std::move(second));
-        input.field("output")
-            .field("observations")
-            .field("observations")
-            .elements.push_back(a::string("2"));
+        for (const std::string time : {"0.00390625", "0.005859375", "0.0078125"}) {
+            auto point = observations.front();
+            const auto id = a::string(std::to_string(observations.size() + 1));
+            point.set("id", id);
+            point.field("comparison").set("window", a::parse("[" + time + "," + time + "]"));
+            observations.push_back(std::move(point));
+            input.field("output")
+                .field("observations")
+                .field("observations")
+                .elements.push_back(id);
+        }
     }
     auto& model_input = input.field("model");
     model_input.field("beams").elements.front().field("section").set("center", a::parse("[0,0,0]"));
@@ -2424,7 +2427,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     const c::CaseFlowClockLimits clock_limits{
         {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
         1,
-        2};
+        4};
     const auto clock =
         take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
     const auto width = take(R::from_decimal("1e-35", exact_limits, plan));
@@ -2713,12 +2716,12 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         c::case_pg_intervals::rational(terminal.state.placement().ends[1].origin_metres[0],
                                        limits.algebra.maximum_value_bits, work);
     near(tip, m::add(ratio(7, 4), q_tip, work));
-    REQUIRE(terminal.observations.size() == (requested == SupportedBeamStep::Second ? 2 : 1));
+    REQUIRE(terminal.observations.size() == (requested == SupportedBeamStep::Series ? 4 : 1));
     REQUIRE(terminal.observations.values().front().has_value());
-    if (requested != SupportedBeamStep::Second)
+    if (requested != SupportedBeamStep::Series)
         return;
 
-    const auto second = take(c::advance_case_beam_second_newton(
+    auto second = take(c::advance_case_beam_second_newton(
         source, beam, law, clock, generations, *initial, terminal, core::TrialId{30},
         core::NumericalGeneration{30}, clock_limits, log, limits, mass, correction, recovery,
         workspace, plan));
@@ -2730,7 +2733,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     CHECK(second.endpoint.supports.target == second.state.placement().target);
     CHECK(second.endpoint.algorithmic.target == second.state.placement().target);
     REQUIRE(second.endpoint.supports.rows.size() == 1);
-    CHECK(second.endpoint.supports.time.address.side == pchip::RequestedSide::Left);
+    CHECK(second.state.velocity().time.side == pchip::RequestedSide::Automatic);
     near(second.endpoint.supports.rows.values().front().position, m::integer(0));
     near(second.endpoint.supports.rows.values().front().velocity, m::integer(0));
     REQUIRE(second.endpoint.physical.original_residual.size() == 13);
@@ -2768,8 +2771,104 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     near(interval(second.state.placement().ends[1].origin_metres[0]),
          m::add(ratio(7, 4), q2, work));
     near(interval(second.state.velocity().ends[1].translation_metres_per_second[0].lower), u2);
-    REQUIRE(second.observations.size() == 2);
+    REQUIRE(second.observations.size() == 4);
     REQUIRE(second.observations.values()[1].has_value());
+    CHECK(second.total_iterations == terminal.iterations + second.iterations);
+
+    const auto next = [&](const c::CaseBeamStepState& older, const c::CaseBeamLoadedBdf2& current) {
+        const auto target = current.state.placement().target;
+        return c::advance_case_beam_next_newton(
+            source, beam, law, clock, generations, *initial, older, current,
+            core::TrialId{target.trial.value() + 1},
+            core::NumericalGeneration{target.numerical_generation.value() + 1}, clock_limits, log,
+            limits, mass, correction, recovery, workspace, plan);
+    };
+    const auto original_bytes = second.state.accepted().payload();
+    const std::vector<std::byte> original_copy{original_bytes.begin(), original_bytes.end()};
+    const auto stale = next(initial->state(), second);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    const auto spent = second.total_iterations;
+    second.total_iterations = 1000;
+    const auto exhausted = next(terminal.state, second);
+    REQUIRE_FALSE(exhausted);
+    CHECK(exhausted.error().code == core::FailureCode::ResourceExceeded);
+    second.total_iterations = spent;
+    CHECK(std::ranges::equal(second.state.accepted().payload(), original_copy));
+
+    // Independent one-coordinate balance with D_h q = u and m D_h u + k q = 7.
+    // Both historical displacements and velocities are now nonzero.
+    auto q_old = q_tip, q_last = q2, u_old = u1, u_last = u2;
+    const auto verify_next = [&](const c::CaseBeamStepState& older,
+                                 const c::CaseBeamLoadedBdf2& current, std::size_t index) {
+        CAPTURE(index, plan.allocated_bytes());
+        auto advanced = next(older, current);
+        if (!advanced)
+            FAIL("Beam continuation failure " << static_cast<int>(advanced.error().code));
+        auto actual = take(std::move(advanced));
+        const auto history_term = [&](const auto& last, const auto& old) {
+            return m::divide(m::subtract(m::multiply(m::integer(4), last, work), old, work),
+                             m::scale(h, 1), work);
+        };
+        const auto dq = history_term(q_last, q_old), du = history_term(u_last, u_old);
+        const auto rhs = m::add(
+            m::integer(7),
+            m::multiply(mass_tip, m::add(m::multiply(rate, dq, work), du, work), work), work);
+        const auto displacement = m::divide(rhs, denominator, work);
+        const auto speed = m::subtract(m::multiply(rate, displacement, work), dq, work);
+        const auto acceleration = m::subtract(m::multiply(rate, speed, work), du, work);
+        const auto root_reaction = m::subtract(m::multiply(ratio(7, 12), acceleration, work),
+                                               m::multiply(stiffness, displacement, work), work);
+        const auto position = m::add(ratio(7, 4), displacement, work);
+        CHECK(actual.state.accepted().id().value() == index + 1);
+        CHECK(actual.state.history().velocity.predecessor ==
+              current.state.history().velocity.accepted);
+        CHECK(actual.state.velocity().time.step == index);
+        CHECK(actual.state.velocity().time.side ==
+              (index == 4 ? pchip::RequestedSide::Left : pchip::RequestedSide::Automatic));
+        CHECK(actual.total_iterations == current.total_iterations + actual.iterations);
+        CHECK(actual.endpoint.supports.target == actual.state.placement().target);
+        CHECK(actual.endpoint.algorithmic.target == actual.state.placement().target);
+        near(interval(actual.state.placement().ends[1].origin_metres[0]), position);
+        near(interval(actual.state.velocity().ends[1].translation_metres_per_second[0].lower),
+             speed);
+        near(actual.endpoint.physical_world[1].translation_metres_per_second_squared[0],
+             acceleration);
+        const auto& acc =
+            actual.endpoint.algorithmic.ends[1].translation_metres_per_second_squared[0];
+        near({interval(acc.lower).lower, interval(acc.upper).upper}, acceleration);
+        near(actual.endpoint.algorithmic_support_force_newtons[0][0], root_reaction);
+        near(actual.endpoint.physical_support_force_newtons[0][0], root_reaction);
+        REQUIRE(actual.endpoint.physical.original_residual.size() == 13);
+        for (const auto& row : actual.endpoint.physical.original_residual.values()) {
+            REQUIRE(row);
+            near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
+        }
+        for (const auto& row : actual.endpoint.algorithmic_original_momentum)
+            near(row, m::integer(0));
+        for (const auto upper : actual.qualification_upper)
+            CHECK(upper <= 1.);
+        REQUIRE(actual.observations.size() == 4);
+        for (std::size_t i = 0; i < 4; ++i)
+            REQUIRE(actual.observations.values()[i].has_value() == (i + 1 == index));
+        const auto& observed =
+            std::get<io::ScaledTwoWord>(actual.observations.values()[index - 1]->world_position[0]);
+        near(m::scale(enclosed_linear::word_enclosure(
+                          aero::detail::DoubleWord{observed.high, observed.low}, work),
+                      m::exponent(observed.exponent2)),
+             position);
+        q_old = q_last;
+        q_last = displacement;
+        u_old = u_last;
+        u_last = speed;
+        return actual;
+    };
+    const auto third = verify_next(terminal.state, second, 3);
+    const auto fourth = verify_next(second.state, third, 4);
+    const auto past_end = next(third.state, fourth);
+    REQUIRE_FALSE(past_end);
+    CHECK(past_end.error().code == core::FailureCode::StaleGeneration);
+    CHECK(std::ranges::equal(second.state.accepted().payload(), original_copy));
 }
 } // namespace
 
@@ -2784,9 +2883,9 @@ TEST_CASE(
     check_supported_beam(SupportedBeamStep::First);
 }
 
-TEST_CASE("A supported loaded beam commits its second BDF2 time step",
+TEST_CASE("A supported loaded beam advances through consecutive BDF2 histories",
           "[.beam-supported-second][V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification]") {
-    check_supported_beam(SupportedBeamStep::Second);
+    check_supported_beam(SupportedBeamStep::Series);
 }
 
 TEST_CASE("A fixed supported rest beam exposes its full original generalized spectrum",
