@@ -3,6 +3,7 @@
 #include "beam_curved_reference.hpp"
 #include "beam_fixed_free_test_support.hpp"
 #include "beam_preload_reference.hpp"
+#include "beam_section_poisson.hpp"
 #include "beam_weld_spectrum_reference.hpp"
 #include "coupling/case_beam_bdf2.hpp"
 #include "coupling/case_beam_first_newton.hpp"
@@ -2788,6 +2789,89 @@ void verify_pure_bend(
                      small.lower) <= 0);
 }
 
+void verify_patch(const io::SiCase& source, const c::CaseBeamReference& beam,
+                  const c::CaseBeamConstitutiveReference& law,
+                  const c::case_clock_detail::Grid& clock, c::CaseBeamMassGenerations generations,
+                  const c::CaseBeamLoadedInitial& initial,
+                  const c::CaseFlowClockLimits& clock_limits,
+                  const structure::detail::BeamLogPrecision& log, const c::CaseBeamMassLimits& mass,
+                  c::CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan) {
+    namespace m = aero::detail::p1;
+    namespace sd = structure::detail;
+    m::Work work{0, 100000, {}};
+    const auto& ref = take(beam.view()).get();
+    const auto from = [&](const R& x) {
+        return c::case_pg_intervals::rational(x, limits.algebra.maximum_value_bits, work);
+    };
+    const auto near = [&](const m::Interval& value, const m::Interval& expected) {
+        const auto delta = m::absolute(m::subtract(value, expected, work));
+        CAPTURE(c::enclosed_linear::outward_word(delta.upper));
+        CHECK(m::compare(delta.upper, from(exact_decimal("1e-10")).lower) < 0);
+    };
+    for (const bool twist : {false, true}) {
+        CAPTURE(twist);
+        auto nodes = take(c::prepare_case_beam_cold_start_nodes(source, beam, limits, plan));
+        auto& tip = nodes[1].pose;
+        if (twist) {
+            // tan(0.02 / 2), rounded to 30 places. Rational Cayley rotation about x.
+            const auto t = exact_decimal("0.010000333346667206371076724102");
+            const auto t2 = take(t.multiply(t, exact_limits, plan));
+            const auto den = take(q("1").add(t2, exact_limits, plan));
+            tip.rotation[4] =
+                take(take(q("1").subtract(t2, exact_limits, plan)).divide(den, exact_limits, plan));
+            tip.rotation[8] = take(tip.rotation[4].clone(exact_limits, plan));
+            tip.rotation[7] =
+                take(take(t.add(t, exact_limits, plan)).divide(den, exact_limits, plan));
+            tip.rotation[5] = take(R{}.subtract(tip.rotation[7], exact_limits, plan));
+        } else {
+            tip.origin_metres[0] = q("51", "50");
+        }
+        const std::uint64_t id = twist ? 3 : 2;
+        const auto trial = take(c::CaseBeamStepTrial::begin(
+            initial.state(), core::TrialId{id}, core::NumericalGeneration{id}, beam, generations,
+            {clock.stamp, 0, 1, aero::detail::pchip::RequestedSide::Left}, std::move(nodes),
+            core::Precision::TwoWord, limits, plan, &clock));
+        const auto stage = take(c::CaseBeamInertiaNewton::prepare_first(
+            beam, trial.placement(), generations, clock, trial.trial(), trial.velocity(),
+            initial.state(), initial.physical(), clock_limits, log, limits, mass, plan, source));
+        const auto response =
+            take(stage.apply_structure(trial.trial(), generations, law, {}, mass, workspace));
+        const auto& ends = trial.placement().ends;
+        const auto increment = take(sd::qualify_beam_reference_log(
+            {ends[0].rotation, ends[0].origin_metres}, {ends[1].rotation, ends[1].origin_metres},
+            ref.material_length_metres, ref.section.envelope, sd::BeamTubeShape::Rectangle, log,
+            limits, plan));
+        const auto strain = from(q("1", "50"));
+        const auto zero = m::integer(0);
+        const auto torque =
+            m::multiply(from(q("100000", "13")), from(exact_decimal("4.573633542401426e-5")), work);
+        const auto load = twist ? torque : m::integer(400);
+        near(response.stored_energy_joules, m::divide(load, m::integer(100), work));
+        for (std::size_t k = 0; k < 3; ++k) {
+            CAPTURE(k);
+            const auto hull = [&](const sd::BeamLogInterval& v) {
+                return m::Interval{from(v.lower).lower, from(v.upper).upper};
+            };
+            near(m::subtract(hull(increment.translation_metres[k]), m::integer(k == 0 ? 1 : 0),
+                             work),
+                 !twist && k == 0 ? strain : zero);
+            near(hull(increment.rotation_radians[k]), twist && k == 0 ? strain : zero);
+            for (std::size_t end = 0; end < 2; ++end) {
+                CAPTURE(end);
+                const auto signed_load = end == 0 ? m::subtract(zero, load, work) : load;
+                near(response.ends[end].world_newtons[k], !twist && k == 0 ? signed_load : zero);
+                near(response.ends[end].right_chart_newton_metres[k],
+                     twist && k == 0 ? signed_load : zero);
+            }
+        }
+        if (twist) {
+            const auto recovered = m::divide(response.ends[1].right_chart_newton_metres[0],
+                                             from(q("100000", "13")), work);
+            test::beam_section::verify_torsion(c::enclosed_linear::outward_word(recovered.upper));
+        }
+    }
+}
+
 enum class FreeSeries : std::uint8_t {
     First,
     Continuous,
@@ -2796,7 +2880,8 @@ enum class FreeSeries : std::uint8_t {
     Material,
     Shifted,
     Bending,
-    BendChain
+    BendChain,
+    Patch
 };
 
 void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positions = {},
@@ -2804,7 +2889,8 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
     const bool interior = series == FreeSeries::Material || series == FreeSeries::Shifted;
     const bool chain = series == FreeSeries::BendChain;
     const bool bending = series == FreeSeries::Bending || chain;
-    const bool continue_series = series != FreeSeries::First && !interior && !bending;
+    const bool prescribed = bending || series == FreeSeries::Patch;
+    const bool continue_series = series != FreeSeries::First && !interior && !prescribed;
     const bool chart = series == FreeSeries::Chart || series == FreeSeries::UnequalChart;
     namespace linear = numerics::linear;
     namespace pchip = aero::detail::pchip;
@@ -2812,7 +2898,7 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
     std::ifstream fixture_file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(fixture_file.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
-    if (bending)
+    if (prescribed)
         prescribe_bend_reference(input, bend_sections.at(section_index), chain);
     if (interior) {
         extend_beam_observations(input, {"0.001953125", "0.001953125", "0.001953125", "0.001953125",
@@ -2924,6 +3010,11 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
         log, limits, mass, recovery, workspace, plan));
     REQUIRE(initial.physical().physical.original_residual.size() == 12);
     CHECK(initial.physical().supports.target == initial.state().placement().target);
+    if (series == FreeSeries::Patch) {
+        verify_patch(source, beam, law, clock, generations, initial, clock_limits, log, mass,
+                     workspace, plan);
+        return;
+    }
     if (bending) {
         for (std::size_t axis = 1; axis <= 2; ++axis)
             verify_pure_bend(source, beam, law, clock, generations, initial, clock_limits, log,
@@ -5261,6 +5352,11 @@ TEST_CASE("Pure bending matches the analytic circle and both end couples across 
           "[.beam-bending][V-BEAM][BM-D01][BM-D06][BM-D08][verification]") {
     for (std::size_t i = 0; i < bend_sections.size(); ++i)
         check_loaded_beam_endpoints(FreeSeries::Bending, {}, i);
+}
+
+TEST_CASE("Axial and torsional patches retain the physical rectangular section",
+          "[.beam-patch][V-BEAM][BM-D01][BM-D02][BM-D07][BM-D08][verification][negative]") {
+    check_loaded_beam_endpoints(FreeSeries::Patch);
 }
 
 TEST_CASE("Four prescribed beam elements balance three shared nodes through 4.5 radians",
