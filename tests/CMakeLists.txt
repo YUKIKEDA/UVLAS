@@ -1518,6 +1518,11 @@ add_test(NAME coupling.case_beam_reference_weld
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld]")
 set_tests_properties(coupling.case_beam_reference_weld PROPERTIES
     LABELS "V-BEAM;BM-D06;CN-D04;FD-05;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_cut
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-cut]")
+set_tests_properties(coupling.case_beam_reference_cut PROPERTIES
+    LABELS "V-BEAM;BM-D02;BM-D03;BM-D07;SI-D06;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_reference_frame
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-frame]")
 set_tests_properties(coupling.case_beam_reference_frame PROPERTIES

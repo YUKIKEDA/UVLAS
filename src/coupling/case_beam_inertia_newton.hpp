@@ -371,8 +371,43 @@ struct CaseBeamFrameResult {
     std::uint64_t used_work{};
 };
 
+enum class CaseBeamCutNormal : std::uint8_t { Increasing, Decreasing };
+
+struct CaseBeamSectionCut {
+    structure::ExactRational fraction;
+    CaseBeamCutNormal normal;
+    std::array<BeamMassInterval, 3> world_origin_metres;
+};
+
+struct CaseBeamCutWrench {
+    // Positive material direction, section origin, [N, Vy, Vz, T, My, Mz].
+    std::array<BeamMassInterval, 6> material{};
+    // Oriented cut, requested world point.
+    std::array<BeamMassInterval, 3> world_newtons{}, world_newton_metres{};
+};
+
+struct CaseBeamSectionRecovery {
+    core::EvaluationTarget target;
+    CaseBeamCutNormal normal;
+    BeamMassInterval fraction;
+    std::array<BeamMassInterval, 3> world_origin_metres;
+    CaseBeamFrameValue frame{};
+    CaseBeamCutWrench elastic{}, viscous{}, total{};
+    static constexpr bool local_stress_available = false;
+    std::uint64_t used_work{};
+};
+
 class CaseBeamInertiaNewton {
 public:
+    /// SI-D06: material resultants per reference strain and the physical
+    /// wrench on one member's cut. Do not average interface traces.
+    [[nodiscard]] static core::Result<CaseBeamSectionRecovery>
+    recover_section(const CaseBeamReference&, const CaseBeamConstitutiveReference&,
+                    const CaseBeamStepTrial&, CaseBeamMassGenerations, const CaseBeamSectionCut&,
+                    const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
+                    const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&,
+                    core::ResourcePlan&) noexcept;
+
     /// BM-D06 rigid cross-section point on the supplied trial. Each column
     /// gives its derivative in one original endpoint coordinate, the mixed
     /// second derivative with the requested direction, and the dual load.
