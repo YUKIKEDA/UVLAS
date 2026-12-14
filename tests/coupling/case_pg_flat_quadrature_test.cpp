@@ -69,26 +69,40 @@ fixture::JsonToken case_with_rules() {
     return input;
 }
 
-io::SiCase convert_si(const io::SchemaCase& checked, core::ResourcePlan& memory) {
+io::SiLimits fixture_si_limits(std::stop_token stop = {}) {
     std::array<std::uint64_t, static_cast<std::size_t>(io::SiQuota::Count)> quotas{};
     quotas.fill(fixture::budget);
-    const io::SiLimits caps{quotas, limits().algebra};
+    return io::SiLimits{quotas, limits().algebra, std::move(stop)};
+}
+
+core::Result<io::SiRequest> fixture_si_request(const io::SiCatalog& catalog,
+                                               const io::SiLimits& caps, core::ResourcePlan& memory,
+                                               io::SiDiagnostic* diagnostic) noexcept {
+    return core::guard_entry(
+        core::Operation::PrepareModel, core::FailureCode::InvalidInput, {},
+        [&]() -> core::Result<io::SiRequest> {
+            std::vector<io::SiRequirementRow> requirements;
+            const auto count = fixture::take(catalog.size());
+            for (std::uint64_t i = 0; i < count; ++i) {
+                const auto entry = fixture::take(catalog.entry(i));
+                requirements.push_back({entry.key,
+                                        {io::SiDecimalInput{"1"}, entry.recipe.dimensions},
+                                        io::SiDecimalInput{"1e-25"},
+                                        io::SiDecimalInput{"1e-25"}});
+            }
+            return io::make_si_request(catalog, requirements, caps, memory, diagnostic);
+        });
+}
+
+io::SiCase si(const io::SchemaCase& checked, core::ResourcePlan& memory) {
+    const auto caps = fixture_si_limits();
     const auto catalog = fixture::take(io::make_si_catalog(checked, caps, memory, nullptr));
-    std::vector<io::SiRequirementRow> requirements;
-    for (std::uint64_t i = 0; i < fixture::take(catalog.size()); ++i) {
-        const auto entry = fixture::take(catalog.entry(i));
-        requirements.push_back({entry.key,
-                                {io::SiDecimalInput{"1"}, entry.recipe.dimensions},
-                                io::SiDecimalInput{"1e-25"},
-                                io::SiDecimalInput{"1e-25"}});
-    }
-    const auto request =
-        fixture::take(io::make_si_request(catalog, requirements, caps, memory, nullptr));
+    const auto request = fixture::take(fixture_si_request(catalog, caps, memory, nullptr));
     return fixture::take(io::convert_case_to_si(checked, catalog, request, caps, memory, nullptr));
 }
 
 io::SiCase si(const fixture::JsonToken& input, core::ResourcePlan& memory) {
-    return convert_si(fixture::checked(input), memory);
+    return si(fixture::checked(input), memory);
 }
 
 Q exact(const pg::ExactRational& value) {
@@ -2208,6 +2222,168 @@ TEST_CASE("Flat Case convergence requires every physical bound and exact seed co
 }
 
 #ifdef UVLAS_FLAT_RHS_CHECKPOINT
+TEST_CASE("Application recovery budgets use SI time and a conservative tick limit",
+          "[.flat-recovery-wall-budget][FD-11][IO4-06][negative][verification]") {
+    auto input = case_with_rules();
+    input.field("units").set("time", fixture::string("ms"));
+    input.field("resources").set("maximum_wall_seconds", fixture::json("1.0000009"));
+    core::ResourcePlan memory{fixture::budget};
+    const auto source = si(input, memory);
+    const auto work = limits();
+    const auto case_cap = fixture::take(app::case_wall_nanoseconds(source, work, {}, memory));
+    CHECK(case_cap == 1'000'000);
+    const auto host_cap = fixture::take(app::case_wall_nanoseconds(source, work, 100, memory));
+    CHECK(host_cap == 100);
+    input.field("resources").set("maximum_wall_seconds", fixture::json("0.0000005"));
+    const auto short_case = si(input, memory);
+    const auto short_cap = fixture::take(app::case_wall_nanoseconds(short_case, work, {}, memory));
+    CHECK(short_cap == 0);
+    auto stopped = work;
+    stopped.cancellation = partition_test::requested_stop_token();
+    const auto cancelled = app::case_wall_nanoseconds(source, stopped, {}, memory);
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+}
+
+namespace {
+
+core::Result<io::SiRequest> recovery_si_request(const app::ValidatedCase&,
+                                                const io::SiCatalog& catalog,
+                                                const io::SiLimits& caps,
+                                                core::ResourcePlan& memory,
+                                                io::SiDiagnostic* diagnostic) noexcept {
+    return fixture_si_request(catalog, caps, memory, diagnostic);
+}
+
+} // namespace
+
+TEST_CASE("Static recovery admits the acquired Case before SI preparation",
+          "[.flat-recovery-wall-budget][FD-08][FD-11][IO4-06][negative][verification]") {
+    namespace file = test::reference_file_fixture;
+    auto input = case_with_rules();
+    input.field("resources").set("maximum_memory_bytes", fixture::json("67108864"));
+    const auto wire = input.wire();
+    const auto validated = app::validate_case_memory(file::bytes_of(wire), {});
+    REQUIRE(validated);
+    const auto work = limits();
+    const auto caps = fixture_si_limits();
+
+    core::ResourcePlan oversized{67'108'865};
+    const auto refused = app::prepare_static_case_recovery_input(*validated, recovery_si_request,
+                                                                 caps, work, {}, oversized);
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(refused.error().operation == core::Operation::Recover);
+    const auto& oversized_detail = refused.error().details.resources;
+    if (!oversized_detail)
+        FAIL("Expected Case memory diagnostics");
+    CHECK(oversized_detail->kind == core::ResourceKind::Bytes);
+    CHECK(oversized_detail->observed == 67'108'864);
+    CHECK(oversized.allocated_bytes() == 0);
+
+    core::ResourcePlan memory{67'108'864};
+    const auto time_up = app::prepare_static_case_recovery_input(*validated, recovery_si_request,
+                                                                 caps, work, 0, memory);
+    REQUIRE_FALSE(time_up);
+    CHECK(time_up.error().code == core::FailureCode::ResourceExceeded);
+    const auto& timing = time_up.error().details.resources;
+    if (!timing)
+        FAIL("Expected host wall time diagnostics");
+    CHECK(timing->kind == core::ResourceKind::Nanoseconds);
+    CHECK(memory.allocated_bytes() == 0);
+
+    auto stopped = work;
+    stopped.cancellation = partition_test::requested_stop_token();
+    const auto cancelled = app::prepare_static_case_recovery_input(
+        *validated, recovery_si_request, fixture_si_limits(stopped.cancellation), stopped, 0,
+        memory);
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+    CHECK(memory.allocated_bytes() == 0);
+
+    const auto missing = [](const app::ValidatedCase&, const io::SiCatalog& catalog,
+                            const io::SiLimits& policy_limits, core::ResourcePlan& plan,
+                            io::SiDiagnostic* diagnostic) noexcept {
+        return io::make_si_request(catalog, {}, policy_limits, plan, diagnostic);
+    };
+    io::SiDiagnostic diagnostic;
+    const auto invalid = app::prepare_static_case_recovery_input(*validated, missing, caps, work,
+                                                                 {}, memory, &diagnostic);
+    REQUIRE_FALSE(invalid);
+    CHECK(invalid.error().operation == core::Operation::Recover);
+    const auto si_failure = diagnostic.detail();
+    if (!si_failure)
+        FAIL("Expected SI requirement diagnostics");
+    CHECK(si_failure->reason == io::SiReason::MissingRequirement);
+
+    const auto prepared = app::prepare_static_case_recovery_input(
+        *validated, recovery_si_request, caps, work, {}, memory, &diagnostic);
+    REQUIRE(prepared);
+    CHECK_FALSE(diagnostic.detail());
+    CHECK(prepared->clock.ready_for(validated->identity, work.cancellation));
+    const auto source = fixture::take(prepared->source.source_case());
+    CHECK(fixture::same_identity(fixture::take(source.get().identity()), validated->identity));
+}
+
+TEST_CASE("Static recovery launch binds the Case origin and effective resources",
+          "[.flat-recovery-wall-budget][FD-08][FD-11][IO4-06][negative][verification]") {
+    namespace file = test::reference_file_fixture;
+    namespace cp = io::detail;
+    const file::Tree storage;
+    const auto& root = storage.root;
+    const auto path = root / "receiving.json";
+    auto input = case_with_rules();
+    input.field("resources").set("maximum_memory_bytes", fixture::json("67108864"));
+    const auto work = limits();
+    const auto caps = fixture_si_limits();
+    file::write_file(path, input.wire());
+
+    const auto absent = app::prepare_static_case_recovery_launch(app::validate_case_file(path), {},
+                                                                 recovery_si_request, caps, work);
+    REQUIRE_FALSE(absent);
+    CHECK(absent.error().failure.operation == core::Operation::Recover);
+    CHECK(absent.error().location == "/restart");
+
+    auto restart = fixture::fragment("Restart");
+    restart.set("directory", fixture::string("prior/../checkpoint-1"));
+    restart.set("manifest_sha256", fixture::string(std::string(64, '1')));
+    input.set("restart", restart);
+    const auto wire = input.wire();
+    file::write_file(path, wire);
+    const auto bytes = file::bytes_of(wire);
+
+    const auto missing_root = app::prepare_static_case_recovery_launch(
+        app::validate_case_memory(bytes, {}), {}, recovery_si_request, caps, work);
+    REQUIRE_FALSE(missing_root);
+    CHECK(missing_root.error().failure.code == core::FailureCode::InvalidInput);
+    CHECK(missing_root.error().location == "/restart/directory");
+
+    const auto zero_memory = app::prepare_static_case_recovery_launch(
+        app::validate_case_file(path), {0, {}}, recovery_si_request, caps, work);
+    REQUIRE_FALSE(zero_memory);
+    CHECK(zero_memory.error().failure.code == core::FailureCode::ResourceExceeded);
+
+    const auto from_file = app::prepare_static_case_recovery_launch(
+        app::validate_case_file(path), {67'108'865, {}}, recovery_si_request, caps, work);
+    const auto from_bytes = app::prepare_static_case_recovery_launch(
+        app::validate_case_memory(bytes, root), {32'000'000, {}}, recovery_si_request, caps, work);
+    REQUIRE(from_file);
+    REQUIRE(from_bytes);
+    CHECK(from_file->memory->byte_limit() == 67'108'864);
+    CHECK(from_bytes->memory->byte_limit() == 32'000'000);
+    CHECK(fixture::same_identity(from_file->validated.identity, from_bytes->validated.identity));
+    const auto check_location = [&](const app::StaticCaseRecoveryLaunch& launch) {
+        CHECK(launch.prepared.clock.ready_for(launch.validated.identity, work.cancellation));
+        const auto view = fixture::take(launch.validated.input.view());
+        const auto selected = fixture::take(
+            cp::locate_case_checkpoint(view, {4096, 4096, 16}, *launch.memory, {}, nullptr));
+        CHECK(selected.number == 1);
+        CHECK(selected.directory.text() == "checkpoint-1");
+    };
+    check_location(*from_file);
+    check_location(*from_bytes);
+}
+
 TEST_CASE("Case restores the retained flat force only after matching Gram execution",
           "[flat-recovery][FD-08][IO4-06][R-05][integration][verification][negative]") {
     namespace cp = io::detail;
@@ -2223,19 +2399,20 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
     auto document = case_with_rules();
     document.field("resources")
         .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
-    const auto reduce = [&](const CasePgChart& prepared) {
+    document.field("resources").set("maximum_wall_seconds", fixture::json("7200"));
+    const auto reduce = [&](const CasePgChart& prepared, core::ResourcePlan& plan) {
         const auto& chart = prepared.chart();
         const auto id = fixture::take(chart.identity());
         const auto rows = static_cast<std::size_t>(fixture::take(chart.original().info()).columns);
         const auto free = static_cast<std::size_t>(chart.free_columns().front());
         const auto count = 3 * chart.free_columns().size();
         std::vector<pg::PgShellCartesianEnclosure> residual(rows);
-        residual[free][1] = {own(Q{-1, 3}, work, memory), own(Q{-1, 3}, work, memory)};
+        residual[free][1] = {own(Q{-1, 3}, work, plan), own(Q{-1, 3}, work, plan)};
         const NativeRankOneTangent tangent{
             static_cast<std::size_t>(chart.pivots().front().dependent_column), free, id};
         return fixture::take(pg::detail::PgFlatReducedSystem::prepare(
             chart, {id, residual}, tangent, core::NumericalGeneration{71},
-            {work, work, work, count, count * count}, workspace, memory));
+            {work, work, work, count, count * count}, workspace, plan));
     };
     constexpr cp::CheckpointRuntimeImageLimits images{512, 512ULL * 1024 * 1024};
     const cp::CheckpointManifestLimits manifest{
@@ -2261,7 +2438,7 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
     }
     const auto original = si(document, memory);
     const auto owner = prepare_placement_chart(original, work, workspace, memory);
-    const auto system = reduce(owner);
+    const auto system = reduce(owner, memory);
     const auto projected =
         fixture::take(cf::encode_checkpoint_flat_projected_rhs(system, manifest.chunk, memory, {}));
     const auto execution = fixture::take(owner.patch(0))->fixed_gram_execution();
@@ -2327,17 +2504,21 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
         document.set("restart", std::move(restart));
         const auto wire = document.wire();
         files::write_file(tree.root / "case.json", wire);
-        const auto input = file ? app::validate_case_file(tree.root / "case.json")
-                                : app::validate_case_memory(files::bytes_of(wire), tree.root);
+        auto input = file ? app::validate_case_file(tree.root / "case.json")
+                          : app::validate_case_memory(files::bytes_of(wire), tree.root);
         REQUIRE(input);
-        const auto current = convert_si(fixture::take(input->input.view()).schema, memory);
-        const auto chart = prepare_placement_chart(current, work, workspace, memory);
-        const auto reduced = reduce(chart);
+        files::write_file(tree.root / "case.json", "{}");
+        const auto launch = app::prepare_static_case_recovery_launch(
+            std::move(input), {}, recovery_si_request, fixture_si_limits(), work);
+        REQUIRE(launch);
+        const auto& current = launch->prepared.source;
+        auto& plan = *launch->memory;
+        const auto chart = prepare_placement_chart(current, work, workspace, plan);
+        const auto reduced = reduce(chart, plan);
         cp::CaseCheckpointDirectoryDiagnostic diagnostic;
         const auto read = [&](core::NumericalGeneration generation) {
-            return app::recover_flat_rhs({*input, current, chart, reduced, groups},
-                                         io::SourceId{91}, generation, caps, images, memory, {},
-                                         &diagnostic);
+            return app::recover_flat_rhs({*launch, chart, reduced, groups}, io::SourceId{91},
+                                         generation, caps, images, {}, &diagnostic);
         };
         const core::NumericalGeneration fresh{72};
         const auto result = read(fresh);
@@ -2364,6 +2545,39 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
                 CHECK(std::bit_cast<std::uint64_t>(restored.lo.values()[row]) ==
                       std::bit_cast<std::uint64_t>(row == 1 ? 0x1.5555555555555p-56 : 0.0));
             }
+            namespace ls = numerics::linear;
+            const auto policy =
+                fixture::take(cf::prepare_case_pg_flat_newton_policy(current, chart, work, plan));
+            auto context = sparse_test::context();
+            context.time = 0;
+            const ls::SparseOperator matrix{reduced.center(), context};
+            const auto scales = fixture::take(policy.scales(reduced.chart(), context));
+            const sparse_test::Evaluator no_physical_linear_checks;
+            const ls::Precision<double> precision{
+                ls::RetainedPrecision{core::NumericalGeneration{74}},
+                {},
+                no_physical_linear_checks};
+            const auto solve = [&](const numerics::PrecisionBuffer<double>& values) {
+                const ls::Rhs<double> rhs{values, context, core::RhsGeneration{73}};
+                return fixture::take(pg::detail::solve_pg_flat_correction(
+                    {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(), scales},
+                    precision,
+                    policy.linear_accuracy(core::ObservationId{31}, core::ObservationId{32}),
+                    policy.linear_limits(), work, plan));
+            };
+            const auto resumed = solve(*result);
+            const auto continuous = solve(reduced.projected_rhs());
+            const auto& certificate = resumed.solution.certificate();
+            CHECK(certificate.rhs_generation() == core::RhsGeneration{73});
+            CHECK(certificate.rhs_buffer_generation() == fresh);
+            const auto& lhs =
+                std::get<numerics::TwoWord<double>>(resumed.solution.values().storage());
+            const auto& rhs =
+                std::get<numerics::TwoWord<double>>(continuous.solution.values().storage());
+            CHECK(
+                std::ranges::equal(std::as_bytes(lhs.hi.values()), std::as_bytes(rhs.hi.values())));
+            CHECK(
+                std::ranges::equal(std::as_bytes(lhs.lo.values()), std::as_bytes(rhs.lo.values())));
             const auto stale = read(reduced.projected_rhs().generation());
             REQUIRE_FALSE(stale);
             CHECK(stale.error().code == Code::StaleGeneration);

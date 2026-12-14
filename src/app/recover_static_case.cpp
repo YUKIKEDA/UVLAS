@@ -1,0 +1,235 @@
+#include "recover_static_case.hpp"
+
+#include "io/schema_identity.hpp"
+#include "structure/pg_rank_storage.hpp"
+#include "structure/pg_reference_arithmetic.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <limits>
+#include <utility>
+
+namespace uvlas::app {
+namespace {
+using Clock = std::chrono::steady_clock;
+namespace pg = structure::detail;
+constexpr auto operation = core::Operation::Recover;
+
+core::Failure recovery_failure(const core::Failure& failure) noexcept {
+    return {failure.code, operation, failure.details};
+}
+
+core::Result<void> admit_case_memory(std::uint64_t capacity,
+                                     const core::ResourcePlan& plan) noexcept {
+    if (plan.byte_limit() <= capacity)
+        return {};
+    core::FailureDetails details;
+    details.resources = core::ResourceUsage{core::ResourceKind::Bytes, plan.byte_limit(), capacity};
+    return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation, details});
+}
+
+} // namespace
+
+StaticCaseRecoveryClock::StaticCaseRecoveryClock(const ValidatedCase& input,
+                                                 std::optional<std::uint64_t> host_cap,
+                                                 std::stop_token stop) noexcept
+    : started_{Clock::now()},
+      identity_{input.identity},
+      stop_{std::move(stop)},
+      initial_host_cap_{host_cap} {}
+
+core::Result<void>
+StaticCaseRecoveryClock::admit(std::optional<std::uint64_t> host_cap) const noexcept {
+    if (stop_.stop_requested())
+        return std::unexpected(core::Failure{core::FailureCode::Cancelled, operation});
+    constexpr auto unlimited = std::numeric_limits<std::uint64_t>::max();
+    const auto cap = std::min(bound_cap_.value_or(initial_host_cap_.value_or(unlimited)),
+                              host_cap.value_or(unlimited));
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started_).count();
+    const auto elapsed_nanoseconds =
+        static_cast<std::uint64_t>(std::max(elapsed, decltype(elapsed){0}));
+    if (elapsed_nanoseconds >= cap) {
+        core::FailureDetails details;
+        details.resources =
+            core::ResourceUsage{core::ResourceKind::Nanoseconds, elapsed_nanoseconds, cap};
+        return std::unexpected(
+            core::Failure{core::FailureCode::ResourceExceeded, operation, details});
+    }
+    return {};
+}
+
+core::Result<void> StaticCaseRecoveryClock::bind(const io::SiCase& source,
+                                                 const structure::PgReferenceLimits& limits,
+                                                 core::ResourcePlan& plan) noexcept {
+    if (const auto admitted = admit(); !admitted)
+        return admitted;
+    const auto schema = source.source_case();
+    if (!schema)
+        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
+    const auto identity = schema->get().identity();
+    if (bound_cap_ || !identity || !io::detail::same_identity(identity_, *identity) ||
+        stop_ != limits.cancellation)
+        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
+    const auto cap = case_wall_nanoseconds(source, limits, initial_host_cap_, plan);
+    if (!cap)
+        return std::unexpected(cap.error());
+    if (const auto admitted = admit(*cap); !admitted)
+        return admitted;
+    bound_cap_ = *cap;
+    return {};
+}
+
+bool StaticCaseRecoveryClock::ready_for(const io::SchemaIdentity& identity,
+                                        const std::stop_token& stop) const noexcept {
+    return bound_cap_.has_value() && io::detail::same_identity(identity_, identity) &&
+           stop_ == stop;
+}
+
+core::Result<std::uint64_t> case_wall_nanoseconds(const io::SiCase& source,
+                                                  const structure::PgReferenceLimits& limits,
+                                                  std::optional<std::uint64_t> host_cap,
+                                                  core::ResourcePlan& plan) noexcept {
+    return core::guard_entry(
+        operation, core::FailureCode::InvalidInput, {}, [&]() -> core::Result<std::uint64_t> {
+            try {
+                pg::ReferenceArithmetic math{limits, plan};
+                math.admit(4);
+                const auto& schema = pg::partition_take(source.source_case()).get();
+                const auto resources = pg::partition_take(schema.root()).resources.record();
+                const auto recipe =
+                    pg::partition_take(source.quantity(resources.maximum_wall_seconds)).recipe;
+                constexpr io::SchemaDimension time{{0, 0, 1, 0}};
+                if (recipe.pi_power != 0 || recipe.dimensions.exponents != time.exponents)
+                    pg::partition_fail(core::FailureCode::InvalidInput);
+                const auto seconds =
+                    pg::partition_take(io::materialize_rational(recipe, math.leaf_limits, plan));
+                if (seconds.sign() <= 0)
+                    pg::partition_fail(core::FailureCode::InvalidInput);
+
+                // Round down to the clock diagnostic unit so conversion cannot extend the budget.
+                const auto scaled = math.mul(seconds, math.constant("1000000000"));
+                const auto& ratio = pg::ExactFactory::value(scaled).backend();
+                math.charge(pg::partition_mul(ratio.num().size(), ratio.denom().size()));
+                const pg::Integer nanoseconds = pg::rank_copy_integer<pg::Integer>(ratio.num()) /
+                                                pg::rank_copy_integer<pg::Integer>(ratio.denom());
+                constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+                const auto cap =
+                    nanoseconds > maximum ? maximum : nanoseconds.convert_to<std::uint64_t>();
+                return std::min(cap, host_cap.value_or(cap));
+            } catch (const pg::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
+}
+
+core::Result<StaticCaseRecoveryInput> prepare_static_case_recovery_input(
+    const ValidatedCase& input, StaticCaseSiRequirements requirements,
+    const io::SiLimits& si_limits, const structure::PgReferenceLimits& work,
+    std::optional<std::uint64_t> host_wall_nanoseconds, core::ResourcePlan& plan,
+    io::SiDiagnostic* diagnostic) noexcept {
+    StaticCaseRecoveryClock clock{input, host_wall_nanoseconds, work.cancellation};
+    if (diagnostic)
+        diagnostic->reset();
+    if (const auto admitted = clock.admit(); !admitted)
+        return std::unexpected(admitted.error());
+    if (!requirements || si_limits.stop() != work.cancellation)
+        return std::unexpected(core::Failure{core::FailureCode::InvalidInput, operation});
+
+    const auto source = input.input.view();
+    if (!source)
+        return std::unexpected(recovery_failure(source.error()));
+    const auto identity = source->schema.identity();
+    const auto root = source->schema.root();
+    if (!identity || !root || !io::detail::same_identity(*identity, input.identity))
+        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
+    const auto analysis = root->analysis.record();
+    const auto* statics = std::get_if<io::schema::AnalysisStatic>(&analysis);
+    if (!statics ||
+        statics->physics.selected() != decltype(statics->physics.selected())::ItemStructural ||
+        !std::holds_alternative<io::schema::ContinuationFixed>(
+            statics->branch.record().continuation.record()))
+        return std::unexpected(core::Failure{core::FailureCode::Unsupported, operation});
+    const auto capacity = root->resources.record().maximum_memory_bytes.unsigned_value();
+    if (const auto admitted = admit_case_memory(capacity, plan); !admitted)
+        return std::unexpected(admitted.error());
+
+    const auto within_wall = [&]() {
+        auto admitted = clock.admit();
+        if (!admitted && diagnostic)
+            diagnostic->reset();
+        return admitted;
+    };
+    const auto catalog = io::make_si_catalog(source->schema, si_limits, plan, diagnostic);
+    if (const auto admitted = within_wall(); !admitted)
+        return std::unexpected(admitted.error());
+    if (!catalog)
+        return std::unexpected(recovery_failure(catalog.error()));
+    const auto request = requirements(input, *catalog, si_limits, plan, diagnostic);
+    if (const auto admitted = within_wall(); !admitted)
+        return std::unexpected(admitted.error());
+    if (!request)
+        return std::unexpected(recovery_failure(request.error()));
+    auto converted =
+        io::convert_case_to_si(source->schema, *catalog, *request, si_limits, plan, diagnostic);
+    if (const auto admitted = within_wall(); !admitted)
+        return std::unexpected(admitted.error());
+    if (!converted)
+        return std::unexpected(recovery_failure(converted.error()));
+    if (const auto bound = clock.bind(*converted, work, plan); !bound)
+        return std::unexpected(bound.error());
+    return StaticCaseRecoveryInput{std::move(*converted), std::move(clock)};
+}
+
+std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure> prepare_static_case_recovery_launch(
+    std::expected<ValidatedCase, CaseValidationFailure>&& validated,
+    StaticCaseRecoveryHostLimits host, StaticCaseSiRequirements requirements,
+    const io::SiLimits& si_limits, const structure::PgReferenceLimits& work,
+    io::SiDiagnostic* diagnostic) noexcept {
+    constexpr auto stage = "static recovery preparation";
+    if (diagnostic)
+        diagnostic->reset();
+    const auto fail = [stage](core::Failure failure) {
+        return std::unexpected(CaseValidationFailure{failure, stage, {}, {}});
+    };
+    if (work.cancellation.stop_requested())
+        return fail({core::FailureCode::Cancelled, operation});
+
+    try {
+        if (!validated) {
+            auto failure = std::move(validated.error());
+            failure.failure = recovery_failure(failure.failure);
+            return std::unexpected(std::move(failure));
+        }
+
+        const auto acquired = validated->input.view();
+        if (!acquired)
+            return fail(recovery_failure(acquired.error()));
+        const auto root = acquired->schema.root();
+        if (!root)
+            return fail(recovery_failure(root.error()));
+        if (!root->restart)
+            return std::unexpected(
+                CaseValidationFailure{{core::FailureCode::InvalidInput, operation},
+                                      "checkpoint declaration",
+                                      "/restart",
+                                      {}});
+        const auto case_capacity = root->resources.record().maximum_memory_bytes.unsigned_value();
+        auto memory = std::make_unique<core::ResourcePlan>(
+            std::min(case_capacity, host.maximum_memory_bytes.value_or(case_capacity)));
+        auto prepared =
+            prepare_static_case_recovery_input(*validated, requirements, si_limits, work,
+                                               host.maximum_wall_nanoseconds, *memory, diagnostic);
+        if (!prepared)
+            return fail(prepared.error());
+        return StaticCaseRecoveryLaunch{std::move(*validated), std::move(*prepared),
+                                        std::move(memory)};
+    } catch (const std::bad_alloc&) {
+        return fail({core::FailureCode::ResourceExceeded, operation});
+    } catch (...) {
+        return fail({core::FailureCode::InvalidInput, operation});
+    }
+}
+
+} // namespace uvlas::app

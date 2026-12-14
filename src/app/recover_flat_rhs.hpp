@@ -3,13 +3,13 @@
 #include "case_checkpoint_envelope.hpp"
 #include "coupling/case_pg_chart.hpp"
 #include "io/checkpoint_runtime_images.hpp"
+#include "recover_static_case.hpp"
 #include "structure/pg_flat_reduction.hpp"
 
 namespace uvlas::app {
 
 struct FlatRhsRecoveryInput {
-    const ValidatedCase& validated;
-    const io::SiCase& prepared;
+    const StaticCaseRecoveryLaunch& launch;
     const coupling::detail::CasePgChart& chart;
     const structure::detail::PgFlatReducedSystem& system;
     std::span<const io::detail::CheckpointFingerprintGroup,
@@ -22,7 +22,7 @@ struct FlatRhsRecoveryInput {
 [[nodiscard]] core::Result<numerics::PrecisionBuffer<double>>
 recover_flat_rhs(const FlatRhsRecoveryInput&, io::SourceId, core::NumericalGeneration,
                  const CaseCheckpointEnvelopeLimits&, io::detail::CheckpointRuntimeImageLimits,
-                 core::ResourcePlan&, const std::stop_token&,
+                 const std::stop_token&,
                  io::detail::CaseCheckpointDirectoryDiagnostic* = nullptr) noexcept;
 
 } // namespace uvlas::app
