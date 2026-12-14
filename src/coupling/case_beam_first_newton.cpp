@@ -256,8 +256,9 @@ PointAssessment assess_first_points(
     auto observations = partition_take(plan.allocate<std::optional<CaseBeamFirstPoint>>(
         sd::partition_index(root.observations.size()), operation));
     for (std::size_t i = 0; i < root.observations.size(); ++i) {
-        const auto value = partition_take(root.observations.at(sd::partition_index(i))).record();
-        const auto* point = std::get_if<schema::ObservationPoint>(&value);
+        const auto observation =
+            partition_take(root.observations.at(sd::partition_index(i))).record();
+        const auto* point = std::get_if<schema::ObservationPoint>(&observation);
         if (!point)
             partition_fail(FailureCode::Unsupported);
         const auto comparison = point->comparison.record();
@@ -268,9 +269,12 @@ PointAssessment assess_first_points(
         const auto basis = point->basis.record();
         const auto* world = std::get_if<schema::BasisWorldMaterial>(&basis);
         const auto material = point->point.record();
+        const bool velocity =
+            point->quantity.selected() == decltype(point->quantity.selected())::ItemVelocity;
         if (begin != end || !world ||
             world->kind.selected() != decltype(world->kind.selected())::ItemWorld ||
-            point->quantity.selected() != decltype(point->quantity.selected())::ItemPosition ||
+            (!velocity &&
+             point->quantity.selected() != decltype(point->quantity.selected())::ItemPosition) ||
             comparison.statistic.selected() !=
                 decltype(comparison.statistic.selected())::ItemInstantaneous ||
             !std::holds_alternative<schema::ComparisonReferenceNone>(
@@ -302,18 +306,20 @@ PointAssessment assess_first_points(
             upper = std::numeric_limits<double>::infinity();
             continue;
         }
-        auto& output = observations.values()[i].emplace(
-            CaseBeamFirstPoint{core::ObservationId{point->id.unsigned_value()}, {}});
+        auto& output = observations.values()[i].emplace(CaseBeamFirstPoint{
+            core::ObservationId{point->id.unsigned_value()},
+            velocity ? CaseBeamPointQuantity::Velocity : CaseBeamPointQuantity::Position,
+            {}});
         const bool interior = station.sign() != 0 && station != reference.material_length_metres;
         const auto n =
             station == reference.material_length_metres ? std::size_t{1} : std::size_t{0};
-        std::array<BeamMassInterval, 3> current{}, previous{};
+        CaseBeamCenterlineMotion current{}, previous{};
         if (interior) {
             const auto fraction = math.div(station, reference.material_length_metres);
             current = partition_take(
-                stage.centerline_offset(candidate.trial(), generations, fraction, mass, workspace));
+                stage.centerline_motion(candidate.trial(), generations, fraction, mass, workspace));
             if (preceding)
-                previous = partition_take(preceding->stage.centerline_offset(
+                previous = partition_take(preceding->stage.centerline_motion(
                     preceding->trial.trial(), generations, fraction, mass, workspace));
         }
         for (std::size_t axis = 0; axis < 3; ++axis) {
@@ -321,17 +327,34 @@ PointAssessment assess_first_points(
             const auto& endpoint = candidate.placement().ends[n].origin_metres[axis];
             // The inertia stage removes the first node's world translation.
             // Restore it for output and difference the two origins exactly.
-            const auto origin = exact_interval(endpoint);
-            const auto now = interior ? p::add(origin, current[axis], work) : origin;
+            const auto position = [&](const auto& value) {
+                const auto origin = exact_interval(endpoint);
+                return interior ? p::add(origin, value.offset_metres[axis], work) : origin;
+            };
+            const auto speed = [&](const CaseBeamStepTrial& trial,
+                                   const CaseBeamCenterlineMotion& value) {
+                if (interior)
+                    return value.world_metres_per_second[axis];
+                const auto& v = trial.velocity().ends[n].translation_metres_per_second[axis];
+                return p::Interval{exact_interval(v.lower).lower, exact_interval(v.upper).upper};
+            };
+            const auto now = velocity ? speed(candidate, current) : position(current);
             auto change = p::integer(0);
-            if (preceding) {
+            if (preceding && velocity)
+                change = p::subtract(now, speed(preceding->trial, previous), work);
+            else if (preceding) {
                 change = exact_interval(
                     math.sub(endpoint, preceding->trial.placement().ends[n].origin_metres[axis]));
                 if (interior)
-                    change = p::add(change, p::subtract(current[axis], previous[axis], work), work);
+                    change = p::add(change,
+                                    p::subtract(current.offset_metres[axis],
+                                                previous.offset_metres[axis], work),
+                                    work);
             }
-            const auto permitted = exact_interval(
-                exact_si(source, partition_take(observable_newton->absolute.at(k)), metres, math));
+            constexpr io::SchemaDimension metres_per_second{{1, 0, -1, 0}};
+            const auto permitted =
+                exact_interval(exact_si(source, partition_take(observable_newton->absolute.at(k)),
+                                        velocity ? metres_per_second : metres, math));
             const auto projected = a::enclose_p1_value(now, rep, scratch);
             const auto projection =
                 p::scale(en::finite_word(projected.radius()), projected.exponent());
@@ -339,11 +362,11 @@ PointAssessment assess_first_points(
                              normalize(p::add(p::absolute(change), projection, work), permitted));
             const auto center = projected.center();
             if (const auto* high = std::get_if<a::SingleWord>(&center))
-                output.world_position[axis] =
+                output.world_components[axis] =
                     io::ScaledBinary64{high->value, projected.radius(), projected.exponent()};
             else {
                 const auto pair = std::get<a::DoubleWord>(center);
-                output.world_position[axis] = io::ScaledTwoWord{
+                output.world_components[axis] = io::ScaledTwoWord{
                     pair.high, pair.low, projected.radius(), projected.exponent()};
             }
         }

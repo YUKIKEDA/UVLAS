@@ -9,6 +9,11 @@ namespace uvlas::coupling::detail {
 
 struct CaseBeamFirstProjectionLimits;
 
+struct CaseBeamCenterlineMotion {
+    std::array<BeamMassInterval, 3> offset_metres;
+    std::array<BeamMassInterval, 3> world_metres_per_second;
+};
+
 struct CaseBeamPhysicalNode {
     CaseBeamReferenceEndpoint pose;
     structure::detail::BeamMatrix3 anchor;
@@ -407,10 +412,10 @@ public:
     apply(const core::TrialState&, CaseBeamMassGenerations, const CaseBeamInertiaDirection&,
           const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&) const noexcept;
 
-    /// World displacement from the first node to the centerline at s/L.
+    /// World displacement from the first node and absolute world velocity at s/L.
     /// The trial and the frame generations must still match the prepared stage.
-    [[nodiscard]] core::Result<std::array<BeamMassInterval, 3>>
-    centerline_offset(const core::TrialState&, CaseBeamMassGenerations,
+    [[nodiscard]] core::Result<CaseBeamCenterlineMotion>
+    centerline_motion(const core::TrialState&, CaseBeamMassGenerations,
                       const structure::ExactRational&, const CaseBeamMassLimits&,
                       CaseBeamInertiaWorkspace&) const noexcept;
 
