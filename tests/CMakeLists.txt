@@ -1544,7 +1544,7 @@ set_tests_properties(coupling.case_beam_weld_linear_tip PROPERTIES
 add_test(NAME coupling.case_beam_weld_spectrum
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-spectrum]")
 set_tests_properties(coupling.case_beam_weld_spectrum PROPERTIES
-    LABELS "V-BEAM;BM-D01;BM-D03;CN-D04;FD-05;EIG-03;verification;negative"
+    LABELS "V-BEAM;N4-07;BM-D01;BM-D03;CN-D04;FD-05;EIG-03;verification;negative"
     RESOURCE_LOCK beam_newton TIMEOUT ${beam_free_series_timeout})
 add_test(NAME coupling.case_beam_weld_curved
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-curved]")
@@ -1559,12 +1559,12 @@ set_tests_properties(coupling.case_beam_weld_follower PROPERTIES
 add_test(NAME coupling.case_beam_weld_compression
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-compression]")
 set_tests_properties(coupling.case_beam_weld_compression PROPERTIES
-    LABELS "V-BEAM;BM-D06;SI-D09;CN-D04;FD-05;EIG-03;EIG-06;verification;negative"
+    LABELS "V-BEAM;N4-07;BM-D06;SI-D09;CN-D04;FD-05;EIG-03;EIG-06;verification;negative"
     RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_weld_preload
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-preload]")
 set_tests_properties(coupling.case_beam_weld_preload PROPERTIES
-    LABELS "V-BEAM;BM-D01;BM-D06;SI-D05;SI-D09;CN-D04;FD-05;EIG-03;EIG-06;verification;negative"
+    LABELS "V-BEAM;N4-07;BM-D01;BM-D06;SI-D05;SI-D09;CN-D04;FD-05;EIG-03;EIG-06;verification;negative"
     RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_weld_damping
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-damping]")
