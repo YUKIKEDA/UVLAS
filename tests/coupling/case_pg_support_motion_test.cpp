@@ -1165,12 +1165,15 @@ public:
     }
 };
 
-void verify_flat_j1_solution(const c::J1InitialRows& rows,
-                             const c::DiscreteCirculationRequest& aero, core::ResourcePlan& plan) {
+c::CasePgBareJ1State verify_flat_j1_solution(c::CasePgBareJ1System&& model,
+                                             const c::CasePgBareJ1Aero& inputs,
+                                             const c::DiscreteCirculationRequest& aero,
+                                             core::ResourcePlan& plan) {
     namespace ls = numerics::linear;
-    const auto a = rows.layout.acceleration;
-    const auto g = rows.layout.circulation;
-    const auto original_constraints = rows.layout.constraint;
+    const auto layout = take(model.rows()).layout;
+    const auto a = layout.acceleration;
+    const auto g = layout.circulation;
+    const auto original_constraints = layout.constraint;
     const auto order = a + g + original_constraints;
     const std::vector<double> unit(order, 1.);
     constexpr ls::UnitDimensions acceleration{1, 0, -2, 0, 0, 0, 0};
@@ -1180,7 +1183,7 @@ void verify_flat_j1_solution(const c::J1InitialRows& rows,
     std::fill_n(unknown.begin(), a, acceleration);
     std::fill_n(unknown.begin() + static_cast<std::ptrdiff_t>(a), g, circulation_rate);
     std::fill_n(residual.begin(), a, force);
-    const ls::Scales scales{unit, unit, unknown, residual, aero.scales.context};
+    const ls::Scales scales{unit, unit, unknown, residual, model.circulation_context()};
     const ls::Limits limits{static_cast<core::Index>(order), 1, 0, 4,
                             ls::EstimateAdmission{1U << 28U}};
     const J1AlgebraicOnly evaluator;
@@ -1189,9 +1192,54 @@ void verify_flat_j1_solution(const c::J1InitialRows& rows,
     const ls::Accuracy algebraic{
         ls::Norm::Infinity, 1e-12, 1e-12, 1e-10, core::ObservationId{91}, core::ObservationId{92}};
     constexpr c::J1InitialAccuracy physical{1e-8, 1e-7, 1e-7, 0.};
-    const auto solved =
-        take(c::solve_j1_initial_system(rows, scales, precision, algebraic, limits, physical,
-                                        aero.rhs_generation, 50'000'000, plan));
+    const auto accept = [&](const ls::Scales& source, std::uint64_t maximum_work) {
+        return c::solve_case_pg_bare_j1(
+            std::move(model),
+            {source, precision, algebraic, limits, physical, aero.rhs_generation, maximum_work},
+            plan);
+    };
+    auto foreign_scales = scales;
+    foreign_scales.context.trial = core::TrialId{9001};
+    check_failure(accept(foreign_scales, 50'000'000), core::FailureCode::StaleGeneration);
+    auto foreign_interval = scales;
+    foreign_interval.context.cache.interval = core::TimeIntervalGeneration{9001};
+    check_failure(accept(foreign_interval, 50'000'000), core::FailureCode::StaleGeneration);
+    auto foreign_wake = scales;
+    foreign_wake.context.cache.wake = core::WakePolicyGeneration{9001};
+    check_failure(accept(foreign_wake, 50'000'000), core::FailureCode::StaleGeneration);
+    check_failure(accept(scales, 0), core::FailureCode::ResourceExceeded);
+    CHECK(model.position().high.size() == a);
+    CHECK(model.circulation().size() == g);
+    auto accepted = take(accept(scales, 50'000'000));
+    const auto& initial = accepted.initial();
+    const auto& solved = accepted.derivatives();
+    const auto rows = take(initial.rows());
+    const auto initial_trial = take(inputs.trial.startup_state());
+    const auto same_words = [](const auto& lhs, const auto& rhs) {
+        return lhs.representation == rhs.representation && std::ranges::equal(lhs.high, rhs.high) &&
+               std::ranges::equal(lhs.low, rhs.low);
+    };
+    CHECK(same_words(initial.position(), initial_trial.position));
+    CHECK(same_words(initial.velocity(), initial_trial.velocity));
+    const auto origin = take(inputs.loads.source());
+    CHECK(initial.start_id() == inputs.boundary.history.parent);
+    CHECK(initial.origin().stamp == origin.stamp);
+    CHECK(initial.origin().geometry == origin.geometry);
+    const auto& circulation = take(inputs.loads.circulation()).get();
+    const auto& gamma = take(circulation.solution()).get().values().storage();
+    const auto* held = std::get_if<numerics::TwoWord<double>>(&gamma);
+    if (!held)
+        FAIL("The supplied circulation contains two retained words");
+    REQUIRE(initial.circulation().size() == g);
+    for (std::size_t i = 0; i < g; ++i) {
+        const auto& row = initial.circulation()[i];
+        CHECK(row.face == take(circulation.row(i)).face);
+        const auto* pair = std::get_if<aero::detail::DoubleWord>(&row.words);
+        if (!pair)
+            FAIL("The accepted circulation must keep both supplied words");
+        CHECK(pair->high == held->hi.values()[i]);
+        CHECK(pair->low == held->lo.values()[i]);
+    }
     REQUIRE(solved.original_residual.size() == order);
     const auto solution_word = [&](std::size_t i) -> Q {
         const auto& words = solved.solved.values().storage();
@@ -1199,9 +1247,9 @@ void verify_flat_j1_solution(const c::J1InitialRows& rows,
             return Q{pair->hi.values()[i]} + Q{pair->lo.values()[i]};
         return Q{std::get<numerics::Binary64<double>>(words).values.values()[i]};
     };
-    REQUIRE(rows.cartesian_constraints);
+    if (!rows.cartesian_constraints || !rows.independent_constraints)
+        FAIL("The original shell constraints and independent order must be available");
     REQUIRE(rows.cartesian_mass);
-    REQUIRE(rows.independent_constraints);
     const auto& support = *rows.cartesian_constraints;
     const auto acceleration_rows = support.offsets.size() - 1;
     REQUIRE(3 * acceleration_rows == original_constraints);
@@ -1275,13 +1323,14 @@ void verify_flat_j1_solution(const c::J1InitialRows& rows,
                                 << maximum[0].convert_to<double>() << ", "
                                 << maximum[1].convert_to<double>() << ", "
                                 << maximum[2].convert_to<double>());
+    return accepted;
 }
 
-void verify_assembled_bare_j1(const io::SiCase& typed, const MixedWakeBirthProof& proof,
-                              const PgPreparedPatch& patch, const c::CasePgBareJ1Aero& aero,
-                              const c::BareMaterialJ1Rows& aero_rows,
-                              const c::DiscreteCirculationRequest& request,
-                              core::ResourcePlan& plan) {
+c::CasePgBareJ1State
+verify_assembled_bare_j1(const io::SiCase& typed, const MixedWakeBirthProof& proof,
+                         const PgPreparedPatch& patch, const c::CasePgBareJ1Aero& aero,
+                         const c::BareMaterialJ1Rows& aero_rows,
+                         const c::DiscreteCirculationRequest& request, core::ResourcePlan& plan) {
     namespace ae = aero::detail;
     Fixture fixture;
     auto exact = query_limits();
@@ -1334,12 +1383,12 @@ void verify_assembled_bare_j1(const io::SiCase& typed, const MixedWakeBirthProof
     // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
     std::stop_source cancelled;
     REQUIRE(cancelled.request_stop());
-    check_failure(c::assemble_case_pg_bare_j1(aero, shell_input, std::move(mass), 20'000, plan,
-                                              cancelled.get_token()),
-                  core::FailureCode::Cancelled);
+    const auto assemble = [&](const std::stop_token& stop = {}) {
+        return c::assemble_case_pg_bare_j1(aero, shell_input, std::move(mass), 20'000, plan, stop);
+    };
+    check_failure(assemble(cancelled.get_token()), core::FailureCode::Cancelled);
     CHECK(mass.matrix().lower.size() == entries);
-    const auto model =
-        take(c::assemble_case_pg_bare_j1(aero, shell_input, std::move(mass), 20'000, plan));
+    auto model = take(assemble());
     CHECK(model.patch() == take(patch.info()).identity);
     CHECK(model.chart() == proof.support_sample->chart());
     CHECK(model.clock().side == p::RequestedSide::Right);
@@ -1365,7 +1414,7 @@ void verify_assembled_bare_j1(const io::SiCase& typed, const MixedWakeBirthProof
         CHECK(force + radius >= material_force + material_radius + aero_force + aero_radius);
         CHECK(radius < Q{1, 1'000'000'000});
     }
-    verify_flat_j1_solution(rows, request, plan);
+    return verify_flat_j1_solution(std::move(model), aero, request, plan);
 }
 
 struct MixedWakeLoads {
@@ -1471,6 +1520,7 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
     bind_words(initial_loads, initial_rows);
     auto initial = source;
     initial.collocations = initial_rows;
+    std::optional<c::CasePgBareJ1State> startup;
     if (proof.initial != nullptr) {
         const auto initial_flow = take(proof.initial->known_flow_time());
         CHECK(initial_flow.time.sign == 0);
@@ -1677,8 +1727,8 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
             const c::CasePgBareJ1Aero joint{*proof.initial,  initial,         resources.parent_flow,
                                             initial_loads,   gauss_limits,    resources.shared,
                                             resources.local, resources.kernel};
-            verify_assembled_bare_j1(typed, proof, resources.patch, joint, assembled,
-                                     resources.request, plan);
+            startup.emplace(verify_assembled_bare_j1(typed, proof, resources.patch, joint,
+                                                     assembled, resources.request, plan));
         }
         CHECK(assembled.used_steps > contribution.used_steps);
         REQUIRE(assembled.bound.faces.size() == expected_faces.size());
@@ -1934,12 +1984,12 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
         const c::PgAeroMotion* geometry{};
         const c::PgWakeDirection* joint{};
     };
-    const auto solve = [&](const c::PgAeroTrial& stage,
-                           const c::DiscreteNonpenetrationInput& boundary,
-                           const c::DiscreteKnownFlowInput& ambient, std::uint64_t step,
-                           const c::FixedBdf2Circulation* stencil = nullptr,
-                           const c::DiscreteFreeWakeDirection* tangent = nullptr,
-                           const VelocityColumn* motion = nullptr) {
+    const auto solve_at = [&](const c::PgAeroTrial& stage,
+                              const c::DiscreteNonpenetrationInput& boundary,
+                              const c::DiscreteKnownFlowInput& ambient, std::uint64_t step,
+                              const c::FixedBdf2Circulation* stencil = nullptr,
+                              const c::DiscreteFreeWakeDirection* tangent = nullptr,
+                              const VelocityColumn* motion = nullptr) {
         const auto geometry = boundary.contact.geometry();
         if (!geometry)
             FAIL("Loads must use the checked mixed geometry");
@@ -1997,21 +2047,101 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
             auto linear = request;
             linear.rhs_generation = core::RhsGeneration{53};
             linear.retained_generation = core::NumericalGeneration{54};
-            return take(c::solve_discrete_known_loads(
+            return c::solve_discrete_known_loads(
                 boundary, spec, ambient, c::KnownLoadTangent{state, tangent->flow_time, linear},
                 resources.action, request, resources.shared, resources.local, resources.kernel,
-                plan));
+                plan);
         }
-        return take(c::solve_discrete_known_loads(boundary, spec, ambient, std::monostate{},
-                                                  resources.action, request, resources.shared,
-                                                  resources.local, resources.kernel, plan));
+        return c::solve_discrete_known_loads(boundary, spec, ambient, std::monostate{},
+                                             resources.action, request, resources.shared,
+                                             resources.local, resources.kernel, plan);
+    };
+    const auto solve = [&](const c::PgAeroTrial& stage,
+                           const c::DiscreteNonpenetrationInput& boundary,
+                           const c::DiscreteKnownFlowInput& ambient, std::uint64_t step,
+                           const c::FixedBdf2Circulation* stencil = nullptr,
+                           const c::DiscreteFreeWakeDirection* tangent = nullptr,
+                           const VelocityColumn* motion = nullptr) {
+        return take(solve_at(stage, boundary, ambient, step, stencil, tangent, motion));
     };
     auto current = draft;
     current.history = {source.history.parent, transition.history()};
     auto current_flow = resources.parent_flow;
     current_flow.time = take(proof.current.known_flow_time());
-    auto current_loads = solve(proof.current, current, current_flow, 1);
+    std::optional<c::FixedBdf2Circulation> first_stencil;
+    if (startup) {
+        const auto prepare = [&](const c::WakeTransportClock& clock,
+                                 const c::WakeTransportLimits& caps) {
+            return c::FixedBdf2Circulation::prepare_bare_start(clock, transition.material(),
+                                                               *startup, caps, plan);
+        };
+        auto other_clock = proof.clock;
+        ++other_clock.destination.step;
+        check_failure(prepare(other_clock, proof.birth.limits), core::FailureCode::StaleGeneration);
+        auto short_work = proof.birth.limits;
+        short_work.maximum_steps = 0;
+        check_failure(prepare(proof.clock, short_work), core::FailureCode::ResourceExceeded);
+        first_stencil.emplace(take(prepare(proof.clock, proof.birth.limits)));
+        auto foreign_parent = current;
+        foreign_parent.history.parent = core::AcceptedStateId{1009};
+        check_failure(solve_at(proof.current, foreign_parent, current_flow, 1, &*first_stencil),
+                      core::FailureCode::StaleGeneration);
+    }
+    auto current_loads = take(solve_at(proof.current, current, current_flow, 1,
+                                       first_stencil ? &*first_stencil : nullptr));
     bind_words(current_loads, current_rows);
+    if (startup) {
+        const auto& derivative = startup->derivatives();
+        const auto& storage = derivative.solved.values().storage();
+        const auto* held = std::get_if<numerics::TwoWord<double>>(&storage);
+        if (!held)
+            FAIL("The qualified initial solution must retain two words");
+        const auto initial_gamma = startup->initial().circulation();
+        const auto first_geometry = current.contact.geometry();
+        if (!first_geometry)
+            FAIL("The first BDF2 endpoint must use its checked geometry");
+        const auto& solved_geometry = first_geometry->get();
+        const auto density = mixed_wake_word(resources.load.density);
+        REQUIRE(current_loads.bdf2_rate_count() == initial_gamma.size());
+        REQUIRE(initial_gamma.size() == faces.size());
+        for (std::size_t i = 0; i < initial_gamma.size(); ++i) {
+            const auto measured = take(current_loads.bdf2_rate(i));
+            const auto j = measured.face == faces[0] ? 0U : 1U;
+            REQUIRE(measured.face == faces[j]);
+            REQUIRE(measured.face == initial_gamma[i].face);
+            const auto k = derivative.layout.acceleration + i;
+            const Q initial_rate = Q{held->hi.values()[k]} + Q{held->lo.values()[k]};
+            const Q gamma0 = mixed_wake_word(initial_rows[j].circulation);
+            const Q gamma1 = mixed_wake_word(current_rows[j].circulation);
+            const Q older_taylor = gamma0 - Q{5, 4} * initial_rate;
+            const Q independent = (3 * gamma1 - 4 * gamma0 + older_taylor) * Q{2, 5};
+            const auto [center, radius] = mixed_wake_envelope(measured.rate);
+            CHECK(initial_rate != 0);
+            CHECK(abs(center - independent) <= radius);
+            CHECK(radius < Q{1, 10'000'000});
+
+            for (std::size_t child = 0; child < 2; ++child) {
+                const auto facet = take(current_loads.facet(2 * i + child));
+                REQUIRE(facet.face == measured.face);
+                std::array<std::array<Q, 3>, 3> coordinates;
+                for (std::size_t vertex = 0; vertex < coordinates.size(); ++vertex) {
+                    const auto xyz = test_geometry::take(solved_geometry.point_words(
+                        facet.vertices[vertex], ae::Configuration::Current));
+                    for (std::size_t axis = 0; axis < xyz.size(); ++axis)
+                        coordinates[vertex][axis] = mixed_wake_word(xyz[axis]);
+                }
+                const auto& [x, y, z] = coordinates;
+                for (std::size_t axis = 0; axis < facet.force.size(); ++axis) {
+                    const auto u = (axis + 1) % 3, v = (axis + 2) % 3;
+                    const Q doubled_area =
+                        (y[u] - x[u]) * (z[v] - x[v]) - (y[v] - x[v]) * (z[u] - x[u]);
+                    const auto [force, error] = mixed_wake_envelope(facet.force[axis]);
+                    CHECK(abs(force - density * independent * doubled_area / 2) <= error);
+                    CHECK(error < Q{1, 10'000'000});
+                }
+            }
+        }
+    }
     if (proof.initial != nullptr) {
         core::ResourcePlan operator_memory{profile};
         check_failure(current_loads.bare_bound_operator(UINT64_C(1000000000000), resources.shared,
@@ -2217,7 +2347,7 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
             next->clock, trial_material, continued, solved_first, solved_initial,
             source.history.parent, next->release.limits, plan));
         boundary.history = {source.history.parent, next_transition.history()};
-        auto new_loads = solve(next->stage, boundary, next_flow, 2, &stencil);
+        auto new_loads = take(solve_at(next->stage, boundary, next_flow, 2, &stencil));
         bind_words(new_loads, next_rows);
         REQUIRE(new_loads.bdf2_rate_count() == faces.size());
         std::array<bool, faces.size()> checked_rate{};
@@ -3287,7 +3417,8 @@ void verify_surface_original_loads(const io::SiCase& typed,
         const Q exponent{std::scalbn(1., value.exponent())};
         return std::pair<Q, Q>{mantissa * exponent, Q{value.radius()} * exponent};
     };
-    const auto verify_loads = [&](const auto& loads, const c::CaseMaterialSurfaceModel& routes) {
+    const auto verify_loads = [&](const auto& loads, const c::CaseMaterialSurfaceModel& routes,
+                                  bool material_start = false) {
         std::size_t checked = 0;
         std::array<bool, 2> edge_checked{};
         for (std::size_t index = 0; index < loads.original_count(); ++index) {
@@ -3321,8 +3452,13 @@ void verify_surface_original_loads(const io::SiCase& typed,
                     REQUIRE(std::holds_alternative<c::CaseFixedAeroLoadRoute>(routed));
                     CHECK(std::get<c::CaseFixedAeroLoadRoute>(routed).surface == 2);
                 }
-                if (!axial)
-                    CHECK(abs(encode(load.force[2]).first) > Q{1} / 100);
+                if (!axial) {
+                    const auto [component_force, component_radius] = encode(load.force[2]);
+                    if (material_start)
+                        CHECK(abs(component_force) > component_radius);
+                    else
+                        CHECK(abs(component_force) > Q{1} / 100);
+                }
                 check_failure(routes.pullback(loads, index, patch_ready, projection, preparation,
                                               apply, plan),
                               core::FailureCode::Unsupported);
@@ -3593,7 +3729,7 @@ void verify_surface_original_loads(const io::SiCase& typed,
                 verify_mixed_wake_trial(typed, *growth, boundary, loads, transport, plan);
             check_failure(material.load_route(wake_loads.first, 0),
                           core::FailureCode::StaleGeneration);
-            verify_loads(wake_loads.first, growth->current_routes);
+            verify_loads(wake_loads.first, growth->current_routes, growth->accelerating_prescribed);
             if (growth->continuation) {
                 if (!wake_loads.second) {
                     FAIL("The second transport stage must own its original loads");

@@ -11,10 +11,10 @@ namespace uvlas::coupling::detail {
 struct WakeTransportClock;
 struct WakeTransportLimits;
 class WakeMaterialTransition;
+class CasePgBareJ1State;
 
-/// A checked same-interval stencil of numerical circulation solves. The two
-/// prior values own the actual retained solution words and their physical IDs.
-/// Only the time-step owner can establish that those historical solves were accepted.
+/// A checked same-interval stencil over actual retained circulation and the
+/// recorded material-birth rate when the first node needs a Taylor start.
 class FixedBdf2Circulation {
 public:
     FixedBdf2Circulation(FixedBdf2Circulation&&) noexcept;
@@ -51,6 +51,13 @@ public:
                       const DiscreteKnownCirculation& older_solution, core::AcceptedStateId parent,
                       const WakeTransportLimits&, core::ResourcePlan&,
                       const std::stop_token& = {}) noexcept;
+
+    /// First step from a qualified bare J1 state. Uses the Taylor difference
+    /// Gamma0 - Gamma(-1) = h Gamma-dot0 without creating a physical past node.
+    [[nodiscard]] static core::Result<FixedBdf2Circulation>
+    prepare_bare_start(const WakeTransportClock&, const WakeMaterialTransition&,
+                       const CasePgBareJ1State&, const WakeTransportLimits&, core::ResourcePlan&,
+                       const std::stop_token& = {}) noexcept;
 
 private:
     friend struct NonpenetrationBuilder;

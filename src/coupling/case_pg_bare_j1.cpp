@@ -148,14 +148,96 @@ assemble_case_pg_bare_j1(const CasePgBareJ1Aero& aero, const CasePgBareJ1Shell& 
                     force.values()[row].emplace(
                         a::enclose_p1_value(total, core::Precision::TwoWord, rounding));
                 }
+                const auto startup = take(aero.trial.startup_state());
+                if (startup.patch != aerodynamics.patch || startup.position.high.size() != count ||
+                    startup.velocity.high.size() != count)
+                    reject(StaleGeneration);
+                const auto copy = [&](std::span<const double> words) {
+                    auto owned = take(
+                        plan.allocate<double>(static_cast<core::Index>(words.size()), operation));
+                    for (std::size_t i = 0; i < words.size(); ++i) {
+                        work.step();
+                        owned.values()[i] = words[i];
+                    }
+                    return owned;
+                };
+                const auto retain = [&](structure::PgCartesianWords words) {
+                    return CasePgBareJ1System::CartesianWords{words.representation,
+                                                              copy(words.high), copy(words.low)};
+                };
+                auto position = retain(startup.position);
+                auto velocity = retain(startup.velocity);
+                const auto& circulation = take(aero.loads.circulation()).get();
+                const auto& gamma = take(circulation.solution()).get();
+                const auto faces = aerodynamics.bound.faces.values();
+                const auto shape = gamma.values().shape();
+                if (shape.columns != 1 || !std::cmp_equal(shape.rows, faces.size()))
+                    reject(StaleGeneration);
+                auto retained_gamma =
+                    take(plan.allocate<CasePgBareJ1Circulation>(shape.rows, operation));
+                const auto& words = gamma.values().storage();
+                const auto* single = std::get_if<numerics::Binary64<double>>(&words);
+                const auto* pair = std::get_if<numerics::TwoWord<double>>(&words);
+                if (!single && !pair)
+                    reject(PrecisionUnsupported);
+                for (std::size_t i = 0; i < faces.size(); ++i) {
+                    work.step();
+                    if (!faces[i] || *faces[i] != take(circulation.row(i)).face)
+                        reject(StaleGeneration);
+                    const a::ScalarWords coefficient =
+                        single ? a::ScalarWords{a::SingleWord{single->values.values()[i]}}
+                               : a::ScalarWords{
+                                     a::DoubleWord{pair->hi.values()[i], pair->lo.values()[i]}};
+                    retained_gamma.values()[i] = {*faces[i], coefficient};
+                }
+                auto topology = take(circulation.source());
                 work.step();
-                return CasePgBareJ1System{std::move(aerodynamics), std::move(constraints),
-                                          std::move(mass), std::move(force), work.used};
+                return CasePgBareJ1System{std::move(aerodynamics),
+                                          std::move(constraints),
+                                          std::move(mass),
+                                          std::move(force),
+                                          std::move(position),
+                                          std::move(velocity),
+                                          std::move(retained_gamma),
+                                          std::move(topology),
+                                          aero.boundary.history.parent,
+                                          gamma.values().generation(),
+                                          gamma.certificate().context(),
+                                          work.used};
             } catch (const core::Failure& error) {
                 return std::unexpected(error);
             } catch (const p::ArithmeticFailure& error) {
                 return std::unexpected(core::Failure{error.code, operation});
             }
         });
+}
+core::Result<CasePgBareJ1State> solve_case_pg_bare_j1(CasePgBareJ1System&& initial,
+                                                      const CasePgBareJ1Solve& request,
+                                                      core::ResourcePlan& plan,
+                                                      const std::stop_token& stop) noexcept {
+    if (stop.stop_requested())
+        return std::unexpected(core::Failure{Cancelled, operation});
+    const auto original = initial.circulation_context();
+    const auto supplied = request.scales.context;
+    // The matrix, scales and layouts belong to the coupled solve. Its physical
+    // trial and wake clock still come from the bound circulation of this start.
+    if (supplied.trial != original.trial || supplied.time != original.time ||
+        supplied.cache.fingerprint != original.cache.fingerprint ||
+        supplied.cache.model != original.cache.model ||
+        supplied.cache.geometry != original.cache.geometry ||
+        supplied.cache.wake != original.cache.wake ||
+        supplied.cache.interval != original.cache.interval)
+        return std::unexpected(core::Failure{StaleGeneration, operation});
+    const auto rows = initial.rows();
+    if (!rows)
+        return std::unexpected(rows.error());
+    auto result = solve_j1_initial_system(*rows, request.scales, request.precision,
+                                          request.algebraic, request.limits, request.original,
+                                          request.rhs, request.maximum_interval_steps, plan, stop);
+    if (!result)
+        return std::unexpected(result.error());
+    if (stop.stop_requested())
+        return std::unexpected(core::Failure{Cancelled, operation});
+    return CasePgBareJ1State{std::move(initial), std::move(*result)};
 }
 } // namespace uvlas::coupling::detail
