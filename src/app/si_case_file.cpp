@@ -71,8 +71,7 @@ core::Result<io::SiCase> convert_case_with_requirements(const ValidatedCase& inp
         if (!root)
             return std::unexpected(root.error());
         const auto resources = root->resources.record();
-        if (memory.byte_limit() >
-            std::min(si_host_bytes, resources.maximum_memory_bytes.unsigned_value()))
+        if (memory.byte_limit() > resources.maximum_memory_bytes.unsigned_value())
             return std::unexpected(core::Failure{Code::ResourceExceeded, operation});
         const auto quotas = limits(resources.input.record());
         const auto file = read_file(path, quotas.maximum_source_bytes, memory, stop);
@@ -85,11 +84,8 @@ core::Result<io::SiCase> convert_case_with_requirements(const ValidatedCase& inp
         const auto catalog = io::make_si_catalog(view->schema, policy, memory, &numeric);
         if (!catalog)
             return std::unexpected(catalog.error());
-        const auto request = io::detail::read_si_requirements_document(
-            payload->bytes, *catalog, quotas, policy, memory, document, numeric);
-        if (!request)
-            return std::unexpected(request.error());
-        return io::convert_case_to_si(view->schema, *catalog, *request, policy, memory, &numeric);
+        return io::detail::convert_using_si_document(view->schema, payload->bytes, *catalog, quotas,
+                                                     policy, memory, document, numeric);
     });
 }
 } // namespace uvlas::app

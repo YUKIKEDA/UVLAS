@@ -2,9 +2,16 @@
 #include "case_schema_test_adapter.hpp"
 #include "checkpoint_directory.hpp"
 #include "checkpoint_directory_name.hpp"
+#include "checkpoint_si_requirements.hpp"
 #include "checkpoint_test_fixture.hpp"
 #include "reference_file_test_fixture.hpp"
 #include "resume_budget.hpp"
+#include "si_case_file.hpp"
+#include "si_catalog_path.hpp"
+#include "si_host_limits.hpp"
+#include "source_digest.hpp"
+
+#include <nlohmann/json.hpp>
 
 #ifdef _WIN32
 #include "windows_checkpoint_query.hpp"
@@ -310,6 +317,103 @@ private:
     }
     const auto request = take(io::make_si_request(catalog, requirements, caps, memory, nullptr));
     return take(io::convert_case_to_si(checked.schema, catalog, request, caps, memory, nullptr));
+}
+
+TEST_CASE("Explicit SI requirements bind physical checkpoint precision by exact value",
+          "[FD-08][IO4-01][IO4-02][IO4-06][integration][verification][negative]") {
+    namespace app = uvlas::app;
+    namespace io = uvlas::io;
+    using Code = core::FailureCode;
+    const std::string route = GENERATE("parametric", "gmsh", "nastran");
+    CAPTURE(route);
+    const TestDirectory dir;
+    const auto path = dir.path() / "requirements.json";
+    const auto checked =
+        app::validate_case_file(fs::path{UVLAS_R05_FIXTURE_DIR} / route / "case.json");
+    REQUIRE(checked);
+    const auto caps = app::si_host_limits();
+    core::ResourcePlan plan{64ULL * 1024 * 1024};
+    const auto source = take(checked->input.view());
+    const auto catalog = take(io::make_si_catalog(source.schema, caps, plan, nullptr));
+    const auto text = take(cp::write_si_catalog(catalog, app::si_host_output_bytes,
+                                                take(caps.get(io::SiQuota::Work)), plan));
+    auto request = nlohmann::json::parse(text.values().begin(), text.values().end());
+    request["schema"] = "uvlas.si-requirements/1";
+    auto& rows = request["quantities"];
+    for (auto& row : rows) {
+        row["si_scale"] = "1";
+        row["absolute"] = "1e-25";
+        row["relative"] = "1e-25";
+    }
+    const auto load = [&] {
+        reference::write_file(path, request.dump());
+        cp::SiDocumentDiagnostic document;
+        io::SiDiagnostic numeric;
+        core::ResourcePlan memory{64ULL * 1024 * 1024};
+        return take(
+            app::convert_case_with_requirements(*checked, path, memory, {}, document, numeric));
+    };
+    std::array<cp::CheckpointFingerprintGroup, cp::checkpoint_fingerprint_members.size()> groups{};
+    for (auto& group : groups)
+        group.encoding_version = 1;
+    const auto frame = [&](const io::SiCase& prepared, cp::CheckpointFingerprintLimits frame_caps,
+                           const std::stop_token& stop = {}) {
+        core::ResourcePlan memory{64ULL * 1024 * 1024};
+        return cp::frame_resume_checkpoint_fingerprints(prepared, groups, caps, frame_caps, memory,
+                                                        core::Operation::Recover, stop);
+    };
+    // Python hashlib, struct.pack and the independent declarations in
+    // docs/verification/IM-06/r05-si-requirements-v1/reference.py. The only
+    // precision record is the required set of reduced ratios, sorted by path.
+    const bool gmsh = route == "gmsh";
+    // The other six groups add 534 bytes, including 162 for the version group.
+    const std::uint64_t bytes = 534 + (gmsh ? 43679U : 43355U);
+    const cp::CheckpointFingerprintLimits bounds{4, bytes};
+    const auto original = load();
+    const auto expected = take(frame(original, bounds));
+    CHECK(expected.precision ==
+          cp::decode_source_digest(
+              gmsh ? "f15934ed837bf33b968734f9ba04c3a8c2dab423872101b93ed7d5350ee26130"
+                   : "a7c8003adc06120f4c8ca8368c4ded4f4591032992d8413af8c7cd6df68cf372"));
+    CHECK(expected.version ==
+          cp::decode_source_digest(
+              "c4d3d58b9511c866de1d3673edb3ed6f6ca1513a9e3bc4ccec8bf9e4fb3f70c9"));
+    const auto reject = [&](const auto& result, Code code) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == code);
+    };
+    reject(frame(original, {3, bytes}), Code::ResourceExceeded);
+    reject(frame(original, {4, bytes - 1}), Code::ResourceExceeded);
+    std::stop_source cancel;
+    cancel.request_stop();
+    reject(frame(original, bounds, cancel.get_token()), Code::Cancelled);
+    std::reverse(rows.begin(), rows.end());
+    for (auto& row : rows) {
+        row["si_scale"] = {{"numerator", "12"}, {"denominator", "12"}};
+        row["absolute"] = {{"numerator", "2"}, {"denominator", "20000000000000000000000000"}};
+        row["relative"] = "0.10e-24";
+    }
+    const auto equivalent = take(frame(load(), bounds));
+    CHECK(equivalent == expected);
+    const cp::CheckpointResumeBudget consumed{10'000'000'000, 6'000'000'000, 20, 18};
+    const auto budget = take(cp::encode_checkpoint_resume_budget(consumed, limits.chunk, plan, {}));
+    const std::array entries{cp::NamedCheckpointChunk{cp::checkpoint_resume_budget_name, budget}};
+    REQUIRE(cp::save_checkpoint_directory(dir.path(), 3, entries, expected, limits, publication,
+                                          plan, {}));
+    const auto read = [&](const auto& context) {
+        return cp::read_checkpoint_directory(dir.path() / "checkpoint-3", input, context, limits,
+                                             files, plan, {});
+    };
+    const auto checkpoint = take(read(equivalent));
+    CHECK(take(cp::read_checkpoint_resume_budget(checkpoint, plan, {})) == consumed);
+    rows[0]["si_scale"] = "2";
+    auto changed = take(frame(load(), bounds));
+    CHECK(changed.precision != expected.precision);
+    reject(read(changed), Code::CheckpointIncompatible);
+    CHECK(read(equivalent));
+    changed.precision = expected.precision;
+    CHECK(changed == expected);
+    CHECK(take(frame(original, bounds)) == expected);
 }
 
 TEST_CASE("Validated Case checks prepared records and reads its selected checkpoint envelope",

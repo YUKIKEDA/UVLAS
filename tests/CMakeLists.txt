@@ -214,6 +214,8 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         SOURCES io/checkpoint_directory_test.cpp
         LIBS uvlas_app_io nlohmann_json::nlohmann_json)
     target_include_directories(uvlas_test_io_checkpoint_directory PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
+    target_compile_definitions(uvlas_test_io_checkpoint_directory PRIVATE
+        UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1")
 
     add_executable(uvlas_checkpoint_pg_gram_probe io/checkpoint_pg_gram_process.cpp)
     uvlas_configure_target(uvlas_checkpoint_pg_gram_probe)

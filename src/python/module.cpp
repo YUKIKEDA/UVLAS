@@ -22,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <uvlas/core/state.hpp>
@@ -36,6 +37,7 @@ namespace {
 
 struct Reply {
     std::variant<py::object, core::Failure> outcome;
+    std::optional<std::string> diagnostic;
     explicit Reply(py::object value) : outcome(std::move(value)) {}
     explicit Reply(core::Failure failure) : outcome(failure) {}
 };
@@ -721,6 +723,8 @@ PYBIND11_MODULE(_uvlas, module) {
     module.doc() = "UVLAS owning storage, state protocols, and verified case and result inputs.";
     py::class_<Reply>(module, "Result",
                       "An owned success value or Failure. Inspect ok before value.")
+        .def_readonly("diagnostic", &Reply::diagnostic,
+                      "Owned input diagnostic when available, otherwise None.")
         .def_property_readonly(
             "ok",
             [](const Reply& value) { return std::holds_alternative<py::object>(value.outcome); },
@@ -936,8 +940,11 @@ PYBIND11_MODULE(_uvlas, module) {
                     const py::gil_scoped_release release;
                     return uvlas::app::resume_case(checkpoint_dir, original, requirements);
                 }();
-                if (!result)
-                    return Reply{result.error().failure};
+                if (!result) {
+                    Reply failure{result.error().failure};
+                    failure.diagnostic = uvlas::app::resume_diagnostic(result.error());
+                    return failure;
+                }
                 return Reply{py::none()};
             });
         },

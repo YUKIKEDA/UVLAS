@@ -9,8 +9,8 @@ struct SiDocumentDiagnostic {
     core::PlannedBuffer<char> pointer;
 };
 
-[[nodiscard]] core::Result<SiRequest>
-read_si_requirements_document(std::span<const std::byte>, const SiCatalog&, const InputLimits&,
-                              const SiLimits&, core::ResourcePlan&, SiDocumentDiagnostic&,
-                              SiDiagnostic&) noexcept;
+[[nodiscard]] core::Result<SiCase>
+convert_using_si_document(const SchemaCase& source, std::span<const std::byte>, const SiCatalog&,
+                          const InputLimits&, const SiLimits&, core::ResourcePlan&,
+                          SiDocumentDiagnostic&, SiDiagnostic&) noexcept;
 } // namespace uvlas::io::detail

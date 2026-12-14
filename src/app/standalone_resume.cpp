@@ -55,25 +55,13 @@ acquire_standalone_resume(const std::filesystem::path& checkpoint,
     }
 }
 
-std::expected<void, CaseValidationFailure> resume_case(const std::filesystem::path& checkpoint,
-                                                       const std::filesystem::path& original,
-                                                       const std::filesystem::path& requirements,
-                                                       const std::stop_token& stop) noexcept {
-    auto input = acquire_standalone_resume(checkpoint, original, stop);
-    if (!input)
-        return std::unexpected(std::move(input.error()));
-    const auto source = input->original.input.view();
-    if (!source)
-        return reject(FailureCode::StaleGeneration, "Case source");
-    const auto root = source->schema.root();
-    if (!root)
-        return reject(FailureCode::StaleGeneration, "Case root");
-    core::ResourcePlan memory{
-        std::min(si_host_bytes, root->resources.record().maximum_memory_bytes.unsigned_value())};
+std::expected<io::SiCase, CaseValidationFailure>
+convert_resume_case(const ValidatedCase& original, const std::filesystem::path& requirements,
+                    core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
     io::detail::SiDocumentDiagnostic document;
     io::SiDiagnostic numeric;
-    const auto converted = convert_case_with_requirements(input->original, requirements, memory,
-                                                          stop, document, numeric);
+    auto converted =
+        convert_case_with_requirements(original, requirements, memory, stop, document, numeric);
     if (!converted) {
         try {
             auto failure = converted.error();
@@ -94,8 +82,38 @@ std::expected<void, CaseValidationFailure> resume_case(const std::filesystem::pa
             return reject(FailureCode::ResourceExceeded, "SI diagnostics");
         }
     }
+    return std::move(*converted);
+}
+
+std::expected<void, CaseValidationFailure> resume_case(const std::filesystem::path& checkpoint,
+                                                       const std::filesystem::path& original,
+                                                       const std::filesystem::path& requirements,
+                                                       const std::stop_token& stop) noexcept {
+    auto input = acquire_standalone_resume(checkpoint, original, stop);
+    if (!input)
+        return std::unexpected(std::move(input.error()));
+    const auto source = input->original.input.view();
+    if (!source)
+        return reject(FailureCode::StaleGeneration, "Case source");
+    const auto root = source->schema.root();
+    if (!root)
+        return reject(FailureCode::StaleGeneration, "Case root");
+    core::ResourcePlan memory{
+        std::min(si_host_bytes, root->resources.record().maximum_memory_bytes.unsigned_value())};
+    const auto converted = convert_resume_case(input->original, requirements, memory, stop);
+    if (!converted)
+        return std::unexpected(converted.error());
     // Do not claim success for conversion alone: a complete physical codec is mandatory.
     return reject(FailureCode::Unsupported, "unsupported physical checkpoint codec");
+}
+
+std::string resume_diagnostic(const CaseValidationFailure& error) {
+    std::string message{error.stage};
+    if (!error.location.empty())
+        message += " at " + error.location;
+    if (error.byte)
+        message += " (byte " + std::to_string(*error.byte) + ")";
+    return message;
 }
 
 int resume(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
@@ -104,10 +122,7 @@ int resume(const std::filesystem::path& checkpoint, const std::filesystem::path&
     if (result)
         return 0;
     const auto& error = result.error();
-    std::cerr << "resume: " << error.stage;
-    if (!error.location.empty())
-        std::cerr << " at " << error.location;
-    std::cerr << '\n';
+    std::cerr << "resume: " << resume_diagnostic(error) << '\n';
     switch (error.failure.code) {
     case FailureCode::PrecisionUnresolved:
         return 4;

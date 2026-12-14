@@ -133,6 +133,7 @@ class CaseFileOperations(unittest.TestCase):
                 result = uvlas.resume(checkpoint, case=path, si_requirements=requirements)
                 self.assert_failure(result, code)
                 self.assertEqual(result.failure.operation, uvlas.Operation.Recover)
+                self.assertEqual(output.stderr.rstrip(), b"resume: " + result.diagnostic.encode())
                 self.assertEqual(requirements.read_bytes(), data)
                 self.assertEqual(list(checkpoint.iterdir()), [])
 

@@ -111,15 +111,16 @@ struct Located {
 };
 } // namespace
 
-core::Result<SiRequest>
-read_si_requirements_document(std::span<const std::byte> bytes, const SiCatalog& catalog,
-                              const InputLimits& input, const SiLimits& limits,
-                              core::ResourcePlan& plan, SiDocumentDiagnostic& diagnostic,
-                              SiDiagnostic& numeric) noexcept {
+core::Result<SiCase> convert_using_si_document(const SchemaCase& schema,
+                                               std::span<const std::byte> bytes,
+                                               const SiCatalog& catalog, const InputLimits& input,
+                                               const SiLimits& limits, core::ResourcePlan& plan,
+                                               SiDocumentDiagnostic& diagnostic,
+                                               SiDiagnostic& numeric) noexcept {
     diagnostic = {};
     numeric.reset();
     const auto stop = limits.stop();
-    return core::guard_entry(operation, Code::InvalidInput, {}, [&]() -> core::Result<SiRequest> {
+    return core::guard_entry(operation, Code::InvalidInput, {}, [&]() -> core::Result<SiCase> {
         try {
             const auto poll = [&] {
                 if (stop.stop_requested())
@@ -228,7 +229,10 @@ read_si_requirements_document(std::span<const std::byte> bytes, const SiCatalog&
                                 exact("relative")});
             }
             diagnostic = {};
-            auto result = make_si_request(catalog, rows, limits, plan, &numeric);
+            const auto request = make_si_request(catalog, rows, limits, plan, &numeric);
+            auto result =
+                request ? convert_case_to_si(schema, catalog, *request, limits, plan, &numeric)
+                        : core::Result<SiCase>{std::unexpected(request.error())};
             if (!result) {
                 if (const auto path = numeric.path()) {
                     const auto found = std::ranges::lower_bound(entries, *path, {}, &Located::path);
