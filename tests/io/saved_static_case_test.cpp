@@ -263,7 +263,7 @@ TEST_CASE("Exact static replay authenticates relocated external model inputs",
                 requirements<false>, limits, work);
         };
         auto altered = mesh;
-        const auto pos = altered.find("2000");
+        const auto pos = altered.find("2000", gmsh ? altered.find("$Nodes") : 0);
         REQUIRE(pos != std::string::npos);
         altered[pos + 3] = '1';
         auto changed_side = side;
@@ -276,11 +276,13 @@ TEST_CASE("Exact static replay authenticates relocated external model inputs",
             CHECK(result.error().failure.code == Code::CheckpointIncompatible);
             CHECK(result.error().stage == "saved model references");
         };
-        REQUIRE(replay(true, mesh, side));
-        REQUIRE(replay(false, mesh, side));
-        reject(replay(true, altered, side));
-        reject(replay(false, mesh, changed_side));
-        reject(replay(true, mesh, side, true));
+        for (const auto file : {true, false}) {
+            CAPTURE(file);
+            REQUIRE(replay(file, mesh, side));
+            reject(replay(file, altered, side));
+            reject(replay(file, mesh, changed_side));
+            reject(replay(file, mesh, side, true));
+        }
     }
 }
 } // namespace
