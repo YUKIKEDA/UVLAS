@@ -2674,17 +2674,22 @@ void flat_recovery_process(bool save, bool physical = false) {
             fixture::take(observation.recover(owner, result->placement(), work, plan));
         CHECK(value.displacement_metres[0].lower.sign() > 0);
         const std::string prefix = launch ? "received/file" : "continuous";
-        std::string output = exact(result->accepted_step()).str() + "\n";
-        for (const auto& row : result->placement().values)
-            for (const auto& component : row)
-                output += exact(component).str() + "\n";
+        std::string output;
         const auto append = [&](const auto& interval) {
             output += exact(interval.lower).str() + "\n" + exact(interval.upper).str() + "\n";
         };
-        append(result->trial().potential());
-        for (const auto& component : value.displacement_metres)
-            append(component);
-        files::write_file(base / (prefix + "-accepted.txt"), output);
+        const auto snapshot = [&](const CasePgFlatIterate& iterate, const auto& observed) {
+            output = exact(iterate.accepted_step()).str() + "\n";
+            for (const auto& row : iterate.placement().values)
+                for (const auto& component : row)
+                    output += exact(component).str() + "\n";
+            append(iterate.trial().potential());
+            for (const auto& component : observed.displacement_metres)
+                append(component);
+        };
+        snapshot(*result, value);
+        const auto accepted = output;
+        files::write_file(base / (prefix + "-accepted.txt"), accepted);
 
         // Advance the physical linearization with the actual parent observation,
         // as in the second iteration of solve_case_pg_flat_equilibrium.
@@ -2747,6 +2752,53 @@ void flat_recovery_process(bool save, bool physical = false) {
             }
         }
         files::write_file(base / (prefix + "-following.bin"), planes);
+
+        // Keep the accepted parent and its observation intact on every refusal.
+        REQUIRE(policy.newton().maximum_iterations > 2);
+        const auto charged = plan.allocated_bytes();
+        const auto stale = result->advance(source, owner, inputs, next_system, correction,
+                                           trial_limits, workspace, plan);
+        REQUIRE_FALSE(stale);
+        CHECK(stale.error().code == Code::StaleGeneration);
+        auto cancelled_limits = trial_limits;
+        cancelled_limits.arithmetic.cancellation = partition_test::requested_stop_token();
+        const auto cancelled = result->advance(source, owner, inputs, next_system, next,
+                                               cancelled_limits, workspace, plan);
+        REQUIRE_FALSE(cancelled);
+        CHECK(cancelled.error().code == Code::Cancelled);
+        CHECK(plan.allocated_bytes() == charged);
+        core::ResourcePlan exhausted{0};
+        const auto refused = result->advance(source, owner, inputs, next_system, next, trial_limits,
+                                             workspace, exhausted);
+        REQUIRE_FALSE(refused);
+        CHECK(refused.error().code == Code::ResourceExceeded);
+        CHECK(exhausted.allocated_bytes() == 0);
+        if (launch) {
+            const auto expired = launch->prepared.clock.admit(0);
+            REQUIRE_FALSE(expired);
+            CHECK(expired.error().code == Code::ResourceExceeded);
+            REQUIRE(launch->prepared.clock.admit());
+        }
+        const auto verify_parent = [&] {
+            const auto observed =
+                fixture::take(observation.recover(owner, result->placement(), work, plan));
+            snapshot(*result, observed);
+            CHECK(accepted == output);
+        };
+        verify_parent();
+        const auto advanced = result->advance(source, owner, inputs, next_system, next,
+                                              trial_limits, workspace, plan);
+        INFO((advanced ? -1 : static_cast<int>(advanced.error().code)));
+        REQUIRE(advanced);
+        CHECK(exact(advanced->trial().potential().upper) < exact(trial.potential().lower));
+        const auto observed =
+            fixture::take(observation.recover(owner, advanced->placement(), work, plan));
+        if (launch)
+            REQUIRE(launch->prepared.clock.admit());
+        snapshot(*advanced, observed);
+        files::write_file(base / (prefix + "-second.txt"), output);
+        CHECK(plan.allocated_bytes() > charged);
+        verify_parent();
     };
     const auto original_path = base / "original.json";
     if (save)
