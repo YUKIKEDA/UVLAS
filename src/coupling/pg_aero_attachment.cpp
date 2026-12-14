@@ -318,6 +318,68 @@ core::Result<PgAeroMap> PgAeroMap::prepare_material(
         });
 }
 
+namespace {
+struct MotionFields {
+    s::PgVolumePositionResult positions, velocities, tangents;
+};
+
+MotionFields project_motion(const auto& map, const PgAeroState& state, const PgAeroLimits& limits,
+                            core::Workspace& scratch, core::ResourcePlan& memory, p::Work& work,
+                            const std::stop_token& stop) {
+    if (map.rows.size() > static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max()) / 6)
+        reject(ResourceExceeded);
+    const auto format = map.position.projection().representation;
+    const auto size = components(map.position.points().size());
+    const auto tangent_size = components(map.rows.size()) * 2;
+    auto positions = take(s::PgVolumePositionResult::allocate(size, format, memory));
+    auto velocities = take(s::PgVolumePositionResult::allocate(size, format, memory));
+    auto tangents = take(s::PgVolumePositionResult::allocate(tangent_size, format, memory));
+    const auto apply = [&](s::PgCartesianWords coefficients, s::PgVolumePositionResult& result,
+                           s::PgVolumePositionLimits budget) {
+        work.step();
+        budget.maximum_steps = std::min(budget.maximum_steps, remaining(work));
+        if (budget.cancellation.stop_requested())
+            reject(Cancelled);
+        budget.cancellation = stop;
+        take(s::apply_pg_prepared_reference_position(map.position, state.patch,
+                                                     s::PgVolumePositionDirection::ToPoints,
+                                                     coefficients, budget, scratch, result));
+        account(work, result.used_steps());
+    };
+    apply(state.position, positions, limits.position);
+    apply(state.velocity, velocities, limits.velocity);
+    if (limits.tangents.cancellation.stop_requested())
+        reject(Cancelled);
+    auto tangent_limits = limits.tangents;
+    tangent_limits.maximum_steps = std::min(tangent_limits.maximum_steps, remaining(work));
+    tangent_limits.cancellation = stop;
+    std::visit(
+        [&](const auto& map_tangents) {
+            constexpr auto direction = s::PgVolumePositionDirection::ToPoints;
+            using Owner = std::decay_t<decltype(map_tangents)>;
+            if constexpr (std::is_same_v<Owner, s::PgBoundaryTangentReference>)
+                take(s::apply_pg_boundary_tangents(map_tangents, direction, state.position,
+                                                   tangent_limits, scratch, tangents));
+            else
+                take(s::apply_pg_material_tangents(map_tangents, state.patch, direction,
+                                                   state.position, tangent_limits, scratch,
+                                                   tangents));
+        },
+        map.tangents);
+    account(work, tangents.used_steps());
+
+    return {std::move(positions), std::move(velocities), std::move(tangents)};
+}
+
+ExplicitCollocationTangents projected_frame(s::PgCartesianWords derivatives, std::size_t i,
+                                            bool reverse) {
+    ExplicitCollocationTangents frame{vector(derivatives, 2 * i), vector(derivatives, 2 * i + 1)};
+    if (reverse)
+        std::swap(frame[0], frame[1]);
+    return frame;
+}
+} // namespace
+
 struct PgAeroTrialRow {
     a::FacetId facet;
     a::ResolvedQuery query;
@@ -413,6 +475,74 @@ PgAeroTrial::wake_material() const& noexcept {
             return std::cref(*wake);
     }
     return std::unexpected(core::Failure{InvalidInput, operation});
+}
+
+core::Result<PgAeroMotion>
+PgAeroTrial::structural_direction(const PgAeroState& state, const PgAeroLimits& limits,
+                                  core::Workspace& scratch, core::ResourcePlan& memory,
+                                  const std::stop_token& stop) const noexcept {
+    return guarded([&] {
+        p::Work work{0, limits.maximum_steps, stop};
+        work.step();
+        const auto& active = take(contact()).get();
+        const auto& geometry = take(active.geometry()).get();
+        const auto& trial = data_.values().front();
+        const auto& map = *trial.map;
+        if (state.patch != map.position.source() || state.context != geometry.context() ||
+            state.stamp != trial.stamp)
+            reject(StaleGeneration);
+        if (!std::isfinite(limits.maximum_midpoint_velocity_error))
+            reject(Nonfinite);
+        if (limits.maximum_midpoint_velocity_error < 0)
+            reject(InvalidInput);
+        const auto fields = project_motion(map, state, limits, scratch, memory, work, stop);
+        const auto ids = map.vertices.values();
+        PgAeroMotion result{
+            allocate<std::optional<PgAeroVertexDirection>>(memory, ids.size()),
+            allocate<std::optional<CirculationCollocationDirection>>(memory, collocation_count()),
+            allocate<std::optional<EdgeMidpointVelocity>>(memory, midpoint_count())};
+        const auto xs = fields.positions.words();
+        const auto vs = fields.velocities.words();
+        const auto scalar = vs.representation == core::Precision::Binary64
+                                ? a::ScalarWords{a::SingleWord{0.}}
+                                : a::ScalarWords{a::DoubleWord{0., 0.}};
+        const NonpenetrationVector zero{scalar, scalar, scalar};
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            work.step();
+            result.vertices.values()[i].emplace(*ids[i], vector(xs, i));
+        }
+        for (std::size_t i = 0; i < collocation_count(); ++i) {
+            work.step();
+            const auto face = take(geometry.facet_face(take(collocation(i)).facet));
+            auto& row = result.rows.values()[i];
+            if (i < map.rows.size()) {
+                const auto frame = projected_frame(fields.tangents.words(), i,
+                                                   map.rows.values()[i].reverse_orientation);
+                row.emplace(face, vector(xs, ids.size() + i), frame, vector(vs, ids.size() + i));
+            } else {
+                row.emplace(face, std::nullopt, ExplicitCollocationTangents{zero, zero}, zero);
+            }
+        }
+        for (std::size_t i = 0; i < midpoint_count(); ++i) {
+            work.step();
+            const auto edge = take(midpoint(i)).edge;
+            const auto source = take(active.uvlm_load_edge(edge, remaining(work), stop));
+            account(work, source.used_steps);
+            const std::array ordinal{
+                vertex_row(ids, take(geometry.owner(source.endpoints[0])), work),
+                vertex_row(ids, take(geometry.owner(source.endpoints[1])), work)};
+            if ((ordinal[0] == ids.size()) != (ordinal[1] == ids.size()))
+                reject(InvalidInput);
+            const auto value =
+                ordinal[0] == ids.size()
+                    ? zero
+                    : detail::midpoint(vs, ordinal, limits.maximum_midpoint_velocity_error,
+                                       limits.velocity.maximum_absolute_error, work);
+            result.midpoints.values()[i].emplace(edge, value);
+        }
+        work.step();
+        return result;
+    });
 }
 
 core::Result<core::PlannedBuffer<std::optional<DiscreteLoadVector>>>
@@ -585,48 +715,9 @@ struct PgAeroBuilder {
             if (error < 0)
                 reject(InvalidInput);
         }
-        if (map.data_->rows.size() >
-            static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max()) / 6)
-            reject(ResourceExceeded);
+        auto [positions, velocities, tangents] =
+            project_motion(*map.data_, state, limits, scratch, memory, work, stop);
         const auto format = map.data_->position.projection().representation;
-        const auto size = components(map.data_->position.points().size());
-        const auto tangent_size = components(map.data_->rows.size()) * 2;
-        auto positions = take(s::PgVolumePositionResult::allocate(size, format, memory));
-        auto velocities = take(s::PgVolumePositionResult::allocate(size, format, memory));
-        auto tangents = take(s::PgVolumePositionResult::allocate(tangent_size, format, memory));
-        const auto apply = [&](s::PgCartesianWords coefficients, s::PgVolumePositionResult& result,
-                               s::PgVolumePositionLimits budget) {
-            work.step();
-            budget.maximum_steps = std::min(budget.maximum_steps, remaining(work));
-            if (budget.cancellation.stop_requested())
-                reject(Cancelled);
-            budget.cancellation = stop;
-            take(s::apply_pg_prepared_reference_position(map.data_->position, state.patch,
-                                                         s::PgVolumePositionDirection::ToPoints,
-                                                         coefficients, budget, scratch, result));
-            account(work, result.used_steps());
-        };
-        apply(state.position, positions, limits.position);
-        apply(state.velocity, velocities, limits.velocity);
-        if (limits.tangents.cancellation.stop_requested())
-            reject(Cancelled);
-        auto tangent_limits = limits.tangents;
-        tangent_limits.maximum_steps = std::min(tangent_limits.maximum_steps, remaining(work));
-        tangent_limits.cancellation = stop;
-        std::visit(
-            [&](const auto& map_tangents) {
-                constexpr auto direction = s::PgVolumePositionDirection::ToPoints;
-                using Owner = std::decay_t<decltype(map_tangents)>;
-                if constexpr (std::is_same_v<Owner, s::PgBoundaryTangentReference>)
-                    take(s::apply_pg_boundary_tangents(map_tangents, direction, state.position,
-                                                       tangent_limits, scratch, tangents));
-                else
-                    take(s::apply_pg_material_tangents(map_tangents, state.patch, direction,
-                                                       state.position, tangent_limits, scratch,
-                                                       tangents));
-            },
-            map.data_->tangents);
-        account(work, tangents.used_steps());
 
         const auto& base = take(chart.topology.geometry()).get();
         const auto word_count = static_cast<std::size_t>(components(original.points.size()));
@@ -835,11 +926,7 @@ struct PgAeroBuilder {
                 }
             const auto position_row = ids.size() + i;
             auto query = resolve(row.query, point(xs, position_row));
-            const auto derivatives = tangents.words();
-            ExplicitCollocationTangents frame{vector(derivatives, 2 * i),
-                                              vector(derivatives, 2 * i + 1)};
-            if (row.reverse_orientation)
-                std::swap(frame[0], frame[1]);
+            const auto frame = projected_frame(tangents.words(), i, row.reverse_orientation);
             out.rows.values()[i].emplace(
                 PgAeroTrialRow{row.facet, std::move(query), frame, vector(vs, position_row)});
         }
