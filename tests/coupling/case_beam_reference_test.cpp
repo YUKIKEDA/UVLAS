@@ -2481,14 +2481,20 @@ void check_supported_beam(SupportedBeamStep requested) {
     CHECK(support.component == 0);
     REQUIRE(physical.physical.original_residual.size() == 13);
     for (const auto& row : physical.physical.original_residual.values()) {
-        REQUIRE(row);
+        if (!row) {
+            FAIL("missing original beam residual");
+            continue;
+        }
         CHECK(m::compare(m::absolute(enclosed_linear::physical_enclosure(*row, work)).upper,
                          threshold.lower) < 0);
     }
     const auto near = [&](const c::BeamMassInterval& value, const c::BeamMassInterval& exact) {
         CHECK(m::compare(m::absolute(m::subtract(value, exact, work)).upper, threshold.lower) < 0);
     };
-    REQUIRE(physical.qualified_initial_support);
+    if (!physical.qualified_initial_support) {
+        FAIL("missing initial support qualification");
+        return;
+    }
     near(physical.qualified_initial_support->maximum_position_fraction, m::integer(0));
     near(physical.qualified_initial_support->maximum_velocity_fraction, m::integer(0));
     near(support.position, m::integer(0));
@@ -2553,7 +2559,10 @@ void check_supported_beam(SupportedBeamStep requested) {
     near(terminal.endpoint.physical.supports.rows.values().front().velocity, m::integer(0));
     REQUIRE(terminal.endpoint.physical.physical.original_residual.size() == 13);
     for (const auto& row : terminal.endpoint.physical.physical.original_residual.values()) {
-        REQUIRE(row);
+        if (!row) {
+            FAIL("missing original beam residual");
+            continue;
+        }
         near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
     }
     for (const auto& row : terminal.endpoint.algorithmic_original_momentum)
@@ -2609,7 +2618,10 @@ void check_supported_beam(SupportedBeamStep requested) {
     near(second.endpoint.supports.rows.values().front().velocity, m::integer(0));
     REQUIRE(second.endpoint.physical.original_residual.size() == 13);
     for (const auto& row : second.endpoint.physical.original_residual.values()) {
-        REQUIRE(row);
+        if (!row) {
+            FAIL("missing original beam residual");
+            continue;
+        }
         near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
     }
     for (const auto& row : second.endpoint.algorithmic_original_momentum)
