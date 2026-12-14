@@ -76,7 +76,7 @@ def cycle(angle):
     return result
 
 
-def rows(q, v, a, rule, particles):
+def rows(q, v, a, rule, particles, rigid):
     result = [D(0)] * 9
     for first in (0, 3):
         # In the plane one relative angle determines the entire centreline.
@@ -111,7 +111,7 @@ def rows(q, v, a, rule, particles):
                 + (g * alpha + k * speed**2) * chord
             )
             derivatives = [ex - f, ey * (ex - f), g * chord * -1, f, ey * f, g * chord]
-            if particles:
+            if particles or rigid:
                 acceleration -= ey * D("2")
             mass = weight if particle else rho * L * weight
             for j, column in enumerate(derivatives):
@@ -123,7 +123,17 @@ def rows(q, v, a, rule, particles):
             local[5] += spin * t
         for j, value in enumerate(local):
             result[first + j] += value
-    result[7] -= 6
+    if rigid:
+        # Centre of mass moves on a circle about the moving endpoint.
+        lever = cycle(q[8]) * D("0.1")
+        tangent = lever * ey
+        centre = Pair(a[6], a[7]) + tangent * a[8] - lever * v[8]**2
+        force = (centre - ey * D("2")) * D("0.01")
+        result[6] += force.x
+        result[7] += force.y
+        result[8] += tangent.dot(force) + D("0.0002") * a[8]
+    else:
+        result[7] -= 6
     return result
 
 
@@ -155,12 +165,12 @@ def solve(evaluate):
     raise ArithmeticError("planar residual did not converge")
 
 
-def endpoint(order, particles=False):
+def endpoint(order, particles=False, rigid=False):
     rule = [(t, w, False) for t, w in gauss(order)]
     if particles:
         rule.append((D("0.25"), D("0.01"), True))
     zero = [D(0)] * 9
-    initial, _ = solve(lambda a: rows(zero, zero, a, rule, particles))
+    initial, support = solve(lambda a: rows(zero, zero, a, rule, particles, rigid))
 
     def speed(q):
         return [3 * x / (2 * H) for x in q]
@@ -168,19 +178,19 @@ def endpoint(order, particles=False):
     def dynamic(q):
         v = speed(q)
         a = [3 * x / (2 * H) - y / 2 for x, y in zip(v, initial, strict=True)]
-        return rows(q, v, a, rule, particles)
+        return rows(q, v, a, rule, particles, rigid)
 
     q, _ = solve(dynamic)
     v = speed(q)
-    a, reaction = solve(lambda values: rows(q, v, values, rule, particles))
-    return q[3:] + v[3:] + a[3:] + reaction
+    a, reaction = solve(lambda values: rows(q, v, values, rule, particles, rigid))
+    return (initial[3:] + support if rigid else []) + q[3:] + v[3:] + a[3:] + reaction
 
 
 if __name__ == "__main__":
-    if argv[1:] not in ([], ["--particles"]):
-        raise SystemExit("expected [--particles]")
-    enabled = bool(argv[1:])
-    base, refined = endpoint(8, enabled), endpoint(12, enabled)
+    if argv[1:] not in ([], ["--particles"], ["--tip-body"]):
+        raise SystemExit("expected [--particles | --tip-body]")
+    options = (argv[1:] == ["--particles"], argv[1:] == ["--tip-body"])
+    base, refined = endpoint(8, *options), endpoint(12, *options)
     assert max(abs(x - y) for x, y in zip(base, refined, strict=True)) < D("1e-35")
     for value in refined:
-        print(f"{value:.32g}")
+        print("0" if value == 0 else f"{value:.32g}")
