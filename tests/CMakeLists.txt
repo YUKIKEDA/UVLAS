@@ -1255,7 +1255,7 @@ if(TARGET uvlas_app_recovery)
         set(recovery_timeout "$<IF:$<CONFIG:Debug>,${pg_flat_case_timeout},360>")
     endif()
     set_tests_properties(coupling.case_pg_flat_quadrature.recovery PROPERTIES
-        LABELS "FD-08;IO4-06;R-05;integration;negative;verification"
+        LABELS "FD-08;FD-09;IO4-06;R-05;integration;negative;verification"
         TIMEOUT ${recovery_timeout})
 endif()
 add_test(NAME coupling.case_pg_flat_quadrature.gram-workers

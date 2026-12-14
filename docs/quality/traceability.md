@@ -97,7 +97,7 @@
 | FD-06 | [case-schema-fields.md:108](../specs/foundation/case-schema-fields.md) | 16 | 7 | 1 |
 | FD-07 | [case-schema-fields.md:136](../specs/foundation/case-schema-fields.md) | 6 | 5 | 0 |
 | FD-08 | [case-schema-fields.md:161](../specs/foundation/case-schema-fields.md) | 11 | 0 | 0 |
-| FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 9 | 0 | 5 |
+| FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 11 | 0 | 5 |
 | FD-10 | [case-schema-fields.md:233](../specs/foundation/case-schema-fields.md) | 15 | 0 | 5 |
 | FD-11 | [case-schema-fields.md:321](../specs/foundation/case-schema-fields.md) | 4 | 0 | 0 |
 | FD-12 | [case-schema-fields.md:335](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |

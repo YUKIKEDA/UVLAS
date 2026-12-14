@@ -2535,7 +2535,8 @@ void flat_recovery_process(bool save) {
             CHECK(value == exact(sample.displacement_metres[a].upper));
             CHECK(value == exact(action.displacement_metres[a].lower));
             CHECK(value == exact(action.displacement_metres[a].upper));
-            CHECK((value != 0) == (a == 1));
+            // The rank-one tangent couples the X pivot with the Y load.
+            CHECK((value != 0) == (a < 2));
             displacement += value.str() + "\n";
         }
         files::write_file(base / (prefix + "-displacement.txt"), displacement);
@@ -2754,12 +2755,13 @@ void flat_recovery_process(bool save) {
 } // namespace
 
 TEST_CASE("Save a flat Case checkpoint and the uninterrupted Newton correction",
-          "[.flat-recovery-save][FD-08][IO4-06][R-05][integration][verification]") {
+          "[.flat-recovery-save][FD-08][FD-09][IO4-06][R-05][integration][verification]") {
     flat_recovery_process(true);
 }
 
-TEST_CASE("A fresh process restores the flat force only after matching Gram execution",
-          "[.flat-recovery-read][FD-08][IO4-06][R-05][integration][verification][negative]") {
+TEST_CASE(
+    "A fresh process restores the flat force only after matching Gram execution",
+    "[.flat-recovery-read][FD-08][FD-09][IO4-06][R-05][integration][verification][negative]") {
     flat_recovery_process(false);
 }
 #endif

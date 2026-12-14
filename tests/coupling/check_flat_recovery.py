@@ -93,7 +93,7 @@ class FlatRecovery(unittest.TestCase):
                 values = [Fraction(x) for x in baseline[name].decode("ascii").splitlines()]
                 self.assertEqual(len(values), count)
                 if name == "displacement.txt":
-                    self.assertEqual([bool(x) for x in values], [False, True, False])
+                    self.assertEqual([bool(x) for x in values], [True, True, False])
                 path.unlink()
             target = root / "relocated"
             target.mkdir()
