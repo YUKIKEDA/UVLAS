@@ -621,6 +621,49 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     }
     CHECK(exceeds_force_cap);
     CHECK(nonzero_force_width);
+    // A second odd denominator forces projection at both grid widths. Keep the
+    // exact force from the full-width evaluation as an independent grid check.
+    {
+        std::vector<pg::PgCartesianExactPosition> expanded_position(q.size());
+        const Z large = Z{1} << 1300;
+        const Q fraction{large + 5, 8 * (large + 25)};
+        for (std::size_t i = 0; i < expanded_position.size(); ++i)
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                expanded_position[i][axis] =
+                    own(exact(q.values()[i][axis]) + exact(scaled_h.values()[i][axis]) * fraction,
+                        work, memory);
+        const auto placement = fixture::take(pg::detail::PgFlatPlacement::prepare(
+            patch, {identity, expanded_position}, work, memory));
+        const auto gradient = fixture::take(placement.gradient(patch, 0, work, memory));
+        const auto reference =
+            fixture::take(elastic.volume_actions(bound, gradient, nullptr, work, memory));
+        REQUIRE_FALSE(reference.force_projection_fractional_bits);
+        auto caps = work;
+        caps.algebra.maximum_value_bits = 4096;
+        const auto ordinary =
+            fixture::take(elastic.volume_actions(bound, gradient, nullptr, caps, memory));
+        REQUIRE(ordinary.force_projection_fractional_bits == 384);
+        const auto tighter = fixture::take(elastic.volume_actions(
+            bound, gradient, nullptr, caps, memory, pg::detail::PgFlatForceGrid::Refined));
+        REQUIRE(tighter.force_projection_fractional_bits == 512);
+        REQUIRE(tighter.original_force.size() == reference.original_force.size());
+        REQUIRE(ordinary.original_force.size() == reference.original_force.size());
+        bool improved = false;
+        for (std::size_t row = 0; row < reference.original_force.size(); ++row)
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                const auto& before = ordinary.original_force.values()[row][axis];
+                const auto& after = tighter.original_force.values()[row][axis];
+                const auto& value = reference.original_force.values()[row][axis];
+                CHECK(value.lower == value.upper);
+                CHECK(exact(after.lower) <= exact(value.lower));
+                CHECK(exact(after.upper) >= exact(value.upper));
+                const Q prior_width = exact(before.upper) - exact(before.lower);
+                const Q width = exact(after.upper) - exact(after.lower);
+                CHECK(width <= prior_width);
+                improved |= width < prior_width;
+            }
+        CHECK(improved);
+    }
     const auto candidate_probe = fixture::take(h_owner.gradient(patch, 0, work, memory));
     const auto independent_work =
         fixture::take(elastic.volume_work(gradients, candidate_probe, nullptr, work, memory));
