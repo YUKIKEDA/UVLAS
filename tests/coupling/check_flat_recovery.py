@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
@@ -108,9 +109,8 @@ class FlatRecovery(unittest.TestCase):
                 by_file = binding.load_case(path)
                 self.assertTrue(by_file.ok)
                 self.assertEqual(by_file.value.source_sha256, hashlib.sha256(receiving).digest())
-                # The dictionary checks declaration and root validation only. Recovery
-                # consumes the saved decimal tokens, never a binary64 round trip.
-                case = json.loads(receiving)
+                # Preserve the declared decimal quantities through the dictionary frontend.
+                case = json.loads(receiving, parse_float=Decimal)
                 self.assertTrue(binding.case_from_dict(case, base).ok)
                 self.assertFalse(binding.case_from_dict(case).ok)
             saved = {p: p.read_bytes() for p in base.rglob("*") if p.is_file()}
