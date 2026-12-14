@@ -223,6 +223,8 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                     if (metric.budget < 0.)
                         partition_fail(FailureCode::InvalidInput);
                 }
+                if (request.accuracy.residual.budget > 1e-10)
+                    partition_fail(FailureCode::InvalidInput);
                 auto free = partition_take(plan.allocate<std::size_t>(order, operation));
                 auto scale_store = partition_take(plan.allocate<p::Interval>(order, operation));
                 auto scales = scale_store.values();

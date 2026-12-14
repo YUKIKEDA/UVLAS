@@ -1525,7 +1525,7 @@ set_tests_properties(coupling.case_beam_reference_bending PROPERTIES
 add_test(NAME coupling.case_beam_weld_spectrum
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-spectrum]")
 set_tests_properties(coupling.case_beam_weld_spectrum PROPERTIES
-    LABELS "V-BEAM;BM-D01;BM-D03;CN-D04;FD-05;EIG-03;verification;negative"
+    LABELS "V-BEAM;N4-07;BM-D01;BM-D03;CN-D04;FD-05;EIG-03;verification;negative"
     RESOURCE_LOCK beam_newton TIMEOUT ${beam_free_series_timeout})
 add_test(NAME coupling.case_beam_weld_curved
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-curved]")
