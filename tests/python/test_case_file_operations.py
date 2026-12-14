@@ -425,30 +425,37 @@ class CaseFileOperations(unittest.TestCase):
                     output = cli("si-catalog", target)
                     self.assertEqual(output.returncode, 0, output.stderr)
                     saved = uvlas.load_case(target).value
-                    copied = uvlas.case_from_dict(case, reference_root=root).value
-                    self.assertEqual(uvlas.si_catalog(copied).value, output.stdout)
-                    document = json.loads(output.stdout)
-                    dimensions = {row["path"]: row["dimension"] for row in document["quantities"]}
-                    for index, name in enumerate(names):
-                        self.assertEqual(
-                            dimensions[prefix + str(index)],
-                            moment if name.startswith("M") else force,
+                    try:
+                        copied = uvlas.si_catalog(
+                            uvlas.case_from_dict(case, reference_root=root).value
                         )
-                    self.assertEqual(dimensions["/observations/1/budget/scale/0"], force)
-                    self.assertEqual(dimensions["/observations/1/budget/scale/3"], moment)
-                    target.write_bytes(wire + b" ")
-                    changed = json.loads(cli("si-catalog", target).stdout)
-                    self.assertEqual(changed["source_byte_count"], len(wire) + 1)
-                    self.assertEqual(
-                        changed["source_sha256"], hashlib.sha256(wire + b" ").hexdigest()
-                    )
-                    self.assertEqual(changed["quantities"], document["quantities"])
-                    external.write_bytes(data + b" ")
-                    refused = cli("si-catalog", target)
-                    self.assertEqual(refused.returncode, 2)
-                    self.assertEqual(refused.stdout, b"")
-                    self.assert_failure(uvlas.load_case(target), uvlas.FailureCode.InvalidInput)
-                    self.assertEqual(uvlas.si_catalog(saved).value, output.stdout)
+                        self.assertEqual(copied.value, output.stdout)
+                        document = json.loads(output.stdout)
+                        dimensions = {
+                            row["path"]: row["dimension"] for row in document["quantities"]
+                        }
+                        for index, name in enumerate(names):
+                            self.assertEqual(
+                                dimensions[prefix + str(index)],
+                                moment if name.startswith("M") else force,
+                            )
+                        self.assertEqual(dimensions["/observations/1/budget/scale/0"], force)
+                        self.assertEqual(dimensions["/observations/1/budget/scale/3"], moment)
+                        target.write_bytes(wire + b" ")
+                        changed = json.loads(cli("si-catalog", target).stdout)
+                        self.assertEqual(changed["source_byte_count"], len(wire) + 1)
+                        self.assertEqual(
+                            changed["source_sha256"], hashlib.sha256(wire + b" ").hexdigest()
+                        )
+                        self.assertEqual(changed["quantities"], document["quantities"])
+                        external.write_bytes(data + b" ")
+                        refused = cli("si-catalog", target)
+                        self.assertEqual(refused.returncode, 2)
+                        self.assertEqual(refused.stdout, b"")
+                        self.assert_failure(uvlas.load_case(target), uvlas.FailureCode.InvalidInput)
+                        self.assertEqual(uvlas.si_catalog(saved).value, output.stdout)
+                    finally:
+                        del saved
             for args in ((), (target, "extra")):
                 invalid = cli("si-catalog", *args)
                 self.assertEqual(invalid.returncode, 2)
