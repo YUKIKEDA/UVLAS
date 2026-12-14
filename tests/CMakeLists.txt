@@ -179,8 +179,8 @@ target_include_directories(uvlas_test_io_checkpoint_chunk PRIVATE "${PROJECT_SOU
 
 uvlas_add_test(io.checkpoint_manifest
     LABELS unit property negative verification
-    SOURCES io/checkpoint_manifest_test.cpp
-    LIBS uvlas_io)
+    SOURCES io/checkpoint_manifest_test.cpp io/checkpoint_fingerprints_test.cpp
+    LIBS uvlas_io Boost::hash2)
 target_include_directories(uvlas_test_io_checkpoint_manifest PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
 uvlas_add_test(io.observation_csv
@@ -198,7 +198,7 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     uvlas_add_test(io.checkpoint_directory
         LABELS integration negative verification
         SOURCES io/checkpoint_directory_test.cpp
-        LIBS uvlas_io nlohmann_json::nlohmann_json)
+        LIBS uvlas_app_io nlohmann_json::nlohmann_json)
     target_include_directories(uvlas_test_io_checkpoint_directory PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
     add_executable(uvlas_checkpoint_pg_gram_probe io/checkpoint_pg_gram_process.cpp)
