@@ -88,7 +88,7 @@ Nastran/Gmshのsidecar内容は本caseと同じ型辞書の幾何・材料・所
 | TraceMap | first_cell:Vec<Index,2>, second_cell:Vec<Index,2>, domain:List<Vec<Rational,2>>, first:Vec<List<MapTerm>,3>, second:Vec<List<MapTerm>,3>, orientation:Tag{same,reversed} | 共通η=(η1,η2)のdomainは3頂点以上の多角形。両写像は(s,t,ζ)全成分を持つ。domain被覆/物理一致はprepare |
 | MapTerm | powers:Vec<Count,2>, coefficient:Rational | ξ_a(η)、ξ_b(η)の多項式係数。重複powers拒否。全domainのpullbackを使用し、点一致だけで全trace資格としない |
 | Joint rigid_attachment | kind:Tag{rigid_attachment}, id:Id<Joint>, attached:Region, frame:Target, offset:Frame | 明示した有限範囲だけ剛体化 |
-| Joint weld | kind:Tag{weld}, id:Id<Joint>, first:Target, second:Target, relative:Frame | SE(3)閉路整合はprepare |
+| Joint weld | kind:Tag{weld}, id:Id<Joint>, first:Target, second:Target, relative:Frame, first_end?:Tag{start,end}, second_end?:Tag{start,end} | [梁の端を指定する溶接接続](../structure/beam-end-weld-contract.md)に従い、梁の側は対応する端を必ず指定し、梁以外の側には指定しない。`start` は `nodes[0]`、`end` は `nodes[1]` を指す。[記入例](case-schema-weld-example.json)の第1側は梁の始端である。SE(3) 閉路の整合は prepare で検査する |
 | Support constraint | kind:Tag{constraint}, id:Id<Support>, target:MaterialPoint, components:List<Index>, motion:Motion | componentsは0..5、相異、1以上。回転を持たない点の回転指定拒否 |
 | Support trace_constraint | kind:Tag{trace_constraint}, id:Id<Support>, region:Region, components:List<Index>, motion:Motion | componentsは0..2の並進全位置成分、相異/1以上。領域全体の位置traceを指定参照運動へ拘束し、少数pointで置換しない |
 | Support elastic | kind:Tag{elastic}, id:Id<Support>, target:MaterialPoint, reference:Motion, stiffness:Mat<Number,6,6>, damping:Mat<Number,6,6>, frame:Frame | 相対並進/回転順、混合単位。対称PSD/仕事はprepare |

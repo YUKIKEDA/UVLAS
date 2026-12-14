@@ -1,0 +1,37 @@
+{
+  "kind": "weld",
+  "id": "1",
+  "first": {
+    "kind": "beam",
+    "id": "1"
+  },
+  "second": {
+    "kind": "rigid",
+    "id": "1"
+  },
+  "first_end": "start",
+  "relative": {
+    "origin": [
+      0,
+      0,
+      0
+    ],
+    "rotation": [
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        0,
+        1,
+        0
+      ],
+      [
+        0,
+        0,
+        1
+      ]
+    ]
+  }
+}
