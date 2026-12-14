@@ -829,8 +829,135 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
                   core::FailureCode::InvalidInput);
 }
 
+namespace {
+void verify_beam_trace(Fixture& f, const PgRigidSupportRows& support,
+                       const uvlas::structure::detail::PgRigidTraceInput& point,
+                       const PgReferenceLimits& limits, core::ResourcePlan& plan,
+                       const std::array<Q, 3>& direct, const Q& t, const Q& z, const Q& local) {
+    using namespace uvlas::structure::detail;
+    using V = PgCartesianExactPosition;
+    const auto matrix = [&](std::array<int, 9> entries) {
+        BeamMatrix3 result;
+        for (std::size_t j = 0; j < 9; ++j)
+            result[j] = f.r(std::to_string(entries[j]));
+        return result;
+    };
+    const auto b0 = matrix({0, -1, 0, 1, 0, 0, 0, 0, 1}), b = matrix({1, 0, 0, 0, 0, 1, 0, -1, 0});
+    const auto a0 = matrix({1, 0, 0, 0, -1, 0, 0, 0, -1});
+    auto a = matrix({0, -1, 0, 0, 0, -1, 1, 0, 0});
+    const V start{f.r("-1"), f.r("2"), f.r("3")};
+    V end{f.r("6"), f.r("6"), f.r("-5")};
+    const PgBeamTraceInput coupled{point.chart,
+                                   point.coordinates,
+                                   point.direction,
+                                   point.multipliers,
+                                   {b0, start},
+                                   {b, end},
+                                   {a0, point.reference_origin},
+                                   {a, point.origin},
+                                   point.delta_origin,
+                                   point.delta_angle};
+
+    end[2] = f.r("-4");
+    check_failure(evaluate_pg_beam_trace(support, coupled, limits, plan),
+                  core::FailureCode::InvalidInput);
+    end[2] = f.r("-5");
+    a[1] = f.r("1");
+    a[5] = f.r("1");
+    check_failure(evaluate_pg_beam_trace(support, coupled, limits, plan),
+                  core::FailureCode::InvalidInput);
+    a[1] = f.r("-1");
+    a[5] = f.r("-1");
+    auto stale = coupled;
+    stale.chart.bytes[0] ^= std::byte{1};
+    check_failure(evaluate_pg_beam_trace(support, stale, limits, plan),
+                  core::FailureCode::StaleGeneration);
+    auto stopped = limits;
+    stopped.cancellation = requested_stop_token();
+    check_failure(evaluate_pg_beam_trace(support, coupled, stopped, plan),
+                  core::FailureCode::Cancelled);
+    CHECK(take(support.chart().identity()) == point.chart);
+    const auto action = take(evaluate_pg_beam_trace(support, coupled, limits, plan));
+    CAPTURE(action.work.scalar_operations, action.work.allocated_owned_payload_bytes);
+    auto exact = limits;
+    exact.maximum_scalar_operations = action.work.scalar_operations;
+    exact.maximum_partition_visits = action.work.partition_visits;
+    REQUIRE(action.work.allocated_owned_payload_bytes > 0);
+    core::ResourcePlan tight{action.work.allocated_owned_payload_bytes - 1};
+    check_failure(evaluate_pg_beam_trace(support, coupled, exact, tight),
+                  core::FailureCode::ResourceExceeded);
+    core::ResourcePlan matching{action.work.allocated_owned_payload_bytes};
+    const auto replay = take(evaluate_pg_beam_trace(support, coupled, exact, matching));
+    CHECK(replay.geometric == action.geometric);
+    --exact.maximum_scalar_operations;
+    check_failure(evaluate_pg_beam_trace(support, coupled, exact, plan),
+                  core::FailureCode::ResourceExceeded);
+
+    // Evaluate the physical point directly about the endpoint, bypassing
+    // the intermediate frame and all polynomial row maps.
+    const std::array<Q, 3> moment{3 * z - 5, 2 * t - z - 1, 4 - 3 * t};
+    const std::array<Q, 3> rate{14 - 3 * z, 3 * t - 8, 7 - 5 * t + 2 * z};
+    const std::array force{-1, -2, 3};
+    std::array<Q, 3> observed{};
+    const auto rows = support.chart().original().original_rows();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto& row = rows[i];
+        for (const auto& value : action.gap.values()[i])
+            CHECK(value.sign() == 0);
+        if (row.source_overlap != 0)
+            continue;
+        const Q factor = power(local, row.power) * power(z, static_cast<core::Index>(row.field));
+        for (std::size_t j = 0; j < 3; ++j)
+            observed[j] += factor * q(action.differential.values()[i][j]);
+    }
+    Q endpoint, shell;
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK(q(action.world_force[i]) == force[i]);
+        CHECK(q(action.local_moment[i]) == moment[i]);
+        CHECK(observed[i] == Q(direct[i] - rate[i]));
+        shell -= force[i] * direct[i];
+        endpoint += q(action.world_force[i]) * q(point.delta_origin[i]) +
+                    q(action.local_moment[i]) * q(point.delta_angle[i]);
+    }
+    REQUIRE(endpoint != 0);
+    CHECK(endpoint == Q(-rate[0] - 2 * rate[1] + 3 * rate[2]));
+    CHECK(work(point.direction, action.shell_force.values()) == shell);
+    CHECK(work(action.differential.values(), point.multipliers) == Q(shell + endpoint));
+
+    // The projected action of the unnormalised quaternion (2,u) on
+    // the physical radius in endpoint coordinates, dotted with B^T F.
+    const std::array<Q, 3> radius{t - 2, -2, z - 3};
+    const auto projected = [&](int x, int y, int w) -> Q {
+        return -((4 + x * x - y * y - w * w) * radius[0] + (2 * x * y - 4 * w) * radius[1] +
+                 (2 * x * w + 4 * y) * radius[2]) -
+               3 * ((2 * x * y + 4 * w) * radius[0] + (4 - x * x + y * y - w * w) * radius[1] +
+                    (2 * y * w - 4 * x) * radius[2]) -
+               2 * ((2 * x * w - 4 * y) * radius[0] + (2 * y * w + 4 * x) * radius[1] +
+                    (4 - x * x - y * y + w * w) * radius[2]);
+    };
+    const auto centre = projected(0, 0, 0);
+    for (const auto& u : std::array<std::array<int, 3>, 7>{
+             {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 1, 0}, {1, 0, 1}, {0, 1, 1}, {2, -3, 5}}}) {
+        const auto plus = projected(u[0], u[1], u[2]);
+        const auto minus = projected(-u[0], -u[1], -u[2]);
+        const int d = 4 + u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+        Q first, second;
+        for (std::size_t i = 0; i < 3; ++i) {
+            first += u[i] * q(action.local_moment[i]);
+            for (std::size_t j = 0; j < 3; ++j) {
+                CHECK(action.geometric[3 * i + j] == action.geometric[3 * j + i]);
+                second += u[i] * u[j] * q(action.geometric[3 * i + j]);
+            }
+        }
+        CAPTURE(u, first, second, endpoint);
+        CHECK(first == Q((plus - minus) / 8));
+        CHECK(second == Q((plus + minus - d * centre / 2) / 4));
+    }
+}
+} // namespace
+
 TEST_CASE("PG attachment transfers a full trace to a finite right rotation",
-          "[CN-D02][CN-D03][CN-D09][SH-D05][V-JOINT][negative][verification]") {
+          "[CN-D02][CN-D03][CN-D04][CN-D09][SH-D05][BM-D01][V-JOINT][negative][verification]") {
     using namespace uvlas::structure::detail;
     using V = PgCartesianExactPosition;
     Fixture f;
@@ -1007,6 +1134,7 @@ TEST_CASE("PG attachment transfers a full trace to a finite right rotation",
             direct_power += direct[j] * applied[j];
         }
         CHECK(work(dq, load.shell_force.values()) == direct_power);
+        verify_beam_trace(f, support, point, limits, plan, direct, t, z, local);
     }
     std::vector<V> shift(reference.size());
     for (std::size_t i = 0; i < shift.size(); ++i)

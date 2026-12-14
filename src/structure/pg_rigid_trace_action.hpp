@@ -1,5 +1,7 @@
 #pragma once
 
+#include "beam_reference_log.hpp"
+
 #include <uvlas/structure/pg_rigid_support_rows.hpp>
 
 namespace uvlas::structure::detail {
@@ -31,5 +33,23 @@ struct PgRigidTraceAction {
 [[nodiscard]] core::Result<PgRigidTraceAction>
 evaluate_pg_rigid_trace(const PgRigidSupportRows&, const PgRigidTraceInput&,
                         const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
+/// Explicit endpoint and attachment frames. Their relative rigid transform
+/// must be exactly the same in the reference and current configurations.
+struct PgBeamTraceInput {
+    PgSparseChartIdentity chart;
+    std::span<const PgCartesianExactPosition> coordinates, direction, multipliers;
+    BeamReferenceFrame reference_endpoint, endpoint;
+    BeamReferenceFrame reference_attachment, attachment;
+    const BeamVector& delta_endpoint_metres;
+    const BeamVector& delta_endpoint_right_radians;
+};
+
+/// The force is in world axes. The moment and geometric block are conjugate
+/// to rotation on the right of the current endpoint, at zero local increment.
+[[nodiscard]] core::Result<PgRigidTraceAction> evaluate_pg_beam_trace(const PgRigidSupportRows&,
+                                                                      const PgBeamTraceInput&,
+                                                                      const PgReferenceLimits&,
+                                                                      core::ResourcePlan&) noexcept;
 
 } // namespace uvlas::structure::detail
