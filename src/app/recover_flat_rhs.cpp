@@ -8,6 +8,8 @@
 #include "schema_identity.hpp"
 #include "si_host_limits.hpp"
 
+#include <algorithm>
+
 namespace uvlas::app {
 
 core::Result<numerics::PrecisionBuffer<double>>
@@ -283,8 +285,53 @@ core::Result<void> save_standalone_flat_rhs(
         cp::NamedCheckpointChunk{cp::checkpoint_resume_budget_name, *record}};
     if (const auto admitted = clock.admit(budget.execution_limit_ns()); !admitted)
         return fail(admitted.error().code);
+    publication.maximum_total_bytes =
+        std::min(publication.maximum_total_bytes,
+                 root->resources.record().checkpoint_temporary_bytes.unsigned_value());
     return cp::save_checkpoint_directory(parent, number, chunks, *fingerprints, limits.manifest,
                                          publication, plan, stop);
+}
+
+core::Result<void> save_initial_flat_rhs(const StaticCaseRecoveryLaunch& run,
+                                         coupling::detail::CasePgFlatReplay& owner,
+                                         const std::filesystem::path& parent, std::uint64_t number,
+                                         const CaseCheckpointEnvelopeLimits& limits,
+                                         const std::stop_token& stop) noexcept {
+    namespace flat = coupling::detail;
+    const auto& clock = run.prepared.clock;
+    constexpr auto operation = core::Operation::SaveCheckpoint;
+    if (stop.stop_requested())
+        return std::unexpected(core::Failure{core::FailureCode::Cancelled, operation});
+    if (!run.memory || !clock.ready_for(run.validated.identity, stop))
+        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
+    const auto policy = clock.resume_limits();
+    if (!policy)
+        return std::unexpected(policy.error());
+    auto budget = ResumeBudget::restore({policy->wall_ns, 0, policy->iterations, 0}, {0, false},
+                                        *policy, clock.elapsed_ns(), stop);
+    if (!budget)
+        return std::unexpected(budget.error());
+    struct Initial {
+        ResumeBudget& budget;
+        const StaticCaseRecoveryClock& clock;
+        const std::stop_token& stop;
+    } initial{*budget, clock, stop};
+    const flat::CasePgFlatReplayBoundary boundary{
+        &initial, [](void* pointer) noexcept {
+            const auto& access = *static_cast<Initial*>(pointer);
+            return access.budget.enter_newton(access.clock.elapsed_ns(), access.stop);
+        }};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto state = prepare_flat_replay(owner, run.prepared.source, core::NumericalGeneration{1},
+                                           workspace, *run.memory, stop, &boundary);
+    if (!state)
+        return std::unexpected(state.error());
+    const auto& manifest = limits.manifest;
+    return save_standalone_flat_rhs({run, *state}, *budget, parent, number, limits,
+                                    {512, 512ULL * 1024 * 1024},
+                                    {manifest.maximum_chunks, manifest.chunk.maximum_payload_bytes,
+                                     manifest.maximum_total_payload_bytes},
+                                    stop);
 }
 
 core::Result<ResumedFlatEquilibrium>

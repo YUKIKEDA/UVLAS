@@ -68,6 +68,59 @@ core::Result<std::filesystem::path> destination_path(const std::filesystem::path
         });
 }
 
+CaseCheckpointEnvelopeLimits checkpoint_limits() noexcept {
+    return {{11, si_host_bytes},
+            {{case_manifest_max_bytes,
+              case_manifest_max_depth,
+              case_manifest_max_nodes,
+              case_manifest_max_nodes,
+              case_manifest_max_string_bytes,
+              case_manifest_max_number_bytes,
+              case_manifest_max_bytes,
+              {io::ParserAllocationMode::EstimateAdmission, si_host_bytes}},
+             {4, case_manifest_max_bytes},
+             8,
+             si_host_bytes},
+            {{si_host_path_bytes, si_host_path_bytes, 128},
+             {{case_manifest_max_bytes, case_manifest_max_bytes + 1, 4096, case_manifest_max_bytes},
+              16}}};
+}
+
+struct FlatFiles {
+    StandaloneStaticLaunch prepared;
+    std::filesystem::path original;
+};
+
+std::expected<FlatFiles, CaseValidationFailure>
+prepare_files(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
+              const std::filesystem::path& requirements, const std::stop_token& stop) noexcept {
+    if (stop.stop_requested())
+        return reject(FailureCode::Cancelled, "cancelled");
+    try {
+        // Python releases the GIL during preparation. Bind every host path to one
+        // working directory before the first file access, including the output parent.
+        const auto cwd =
+            checkpoint.is_relative() || original.is_relative() || requirements.is_relative()
+                ? std::filesystem::current_path()
+                : std::filesystem::path{};
+        const auto anchor = [&](const std::filesystem::path& path) {
+            return path.empty() || path.is_absolute() ? path : cwd / path;
+        };
+        auto case_file = anchor(original);
+        const auto si = si_host_limits(stop);
+        const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
+        auto receiving = prepare_standalone_static_case(anchor(checkpoint), case_file,
+                                                        anchor(requirements), {}, wall);
+        if (!receiving)
+            return std::unexpected(std::move(receiving.error()));
+        return FlatFiles{std::move(*receiving), std::move(case_file)};
+    } catch (const std::bad_alloc&) {
+        return reject(FailureCode::ResourceExceeded, "host paths");
+    } catch (...) {
+        return reject(FailureCode::InvalidInput, "host paths");
+    }
+}
+
 Report finish_resume(StandaloneStaticLaunch& receiving, PendingFlatRhs&& pending,
                      const std::filesystem::path& original,
                      const CaseCheckpointEnvelopeLimits& limits,
@@ -164,8 +217,9 @@ acquire_standalone_resume(const std::filesystem::path& checkpoint,
         if (!valid_path(original) || !valid_path(checkpoint))
             return reject(FailureCode::InvalidInput, "expected two nonempty paths");
         const auto leaf = checkpoint.filename().u8string();
-        if (!io::detail::parse_checkpoint_directory_name(
-                {reinterpret_cast<const char*>(leaf.data()), leaf.size()}))
+        const auto number = io::detail::parse_checkpoint_directory_name(
+            {reinterpret_cast<const char*>(leaf.data()), leaf.size()});
+        if (!number)
             return reject(FailureCode::InvalidInput, "expected checkpoint-<number>");
         auto input = validate_case_file(original, stop);
         if (!input) {
@@ -180,7 +234,7 @@ acquire_standalone_resume(const std::filesystem::path& checkpoint,
             return reject(FailureCode::StaleGeneration, "Case schema");
         if (root->restart)
             return reject(FailureCode::InvalidInput, "original Case must not declare /restart");
-        return StandaloneResumeInput{std::move(*input), checkpoint};
+        return StandaloneResumeInput{std::move(*input), checkpoint, *number};
     } catch (const std::bad_alloc&) {
         return reject(FailureCode::ResourceExceeded, "Case acquisition");
     } catch (...) {
@@ -218,57 +272,58 @@ convert_resume_case(const ValidatedCase& original, const std::filesystem::path& 
     return std::move(*converted);
 }
 
+std::expected<void, CaseValidationFailure> save_initial_flat_case(
+    const std::filesystem::path& checkpoint, const std::filesystem::path& original,
+    const std::filesystem::path& requirements, const std::stop_token& stop) noexcept {
+#if defined(_WIN32) || defined(__linux__)
+    auto files = prepare_files(checkpoint, original, requirements, stop);
+    if (!files) {
+        auto error = std::move(files.error());
+        error.failure.operation = core::Operation::PrepareModel;
+        return std::unexpected(std::move(error));
+    }
+    auto& launch = files->prepared;
+    const auto fail = [](core::Failure failure) {
+        failure.operation = core::Operation::SaveCheckpoint;
+        return std::unexpected(CaseValidationFailure{failure, "initial flat checkpoint", {}, {}});
+    };
+    try {
+        const auto parent = launch.checkpoint.parent_path();
+        coupling::detail::CasePgFlatReplay replay;
+        const auto saved = save_initial_flat_rhs(launch.launch, replay, parent, launch.number,
+                                                 checkpoint_limits(), stop);
+        if (!saved)
+            return fail(saved.error());
+        return {};
+    } catch (const std::bad_alloc&) {
+        return fail({FailureCode::ResourceExceeded, core::Operation::SaveCheckpoint});
+    } catch (...) {
+        return fail({FailureCode::InvalidInput, core::Operation::SaveCheckpoint});
+    }
+#else
+    (void)checkpoint;
+    (void)original;
+    (void)requirements;
+    (void)stop;
+    return reject(FailureCode::Unsupported, "checkpoint platform");
+#endif
+}
+
 std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
 resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
             const std::filesystem::path& requirements, const std::stop_token& stop) noexcept {
 #if defined(_WIN32) || defined(__linux__)
-    if (stop.stop_requested())
-        return reject(FailureCode::Cancelled, "cancelled");
-    try {
-        // Python releases the GIL during preparation. Bind every host path to one
-        // working directory before the first file access, including the output parent.
-        const auto cwd =
-            checkpoint.is_relative() || original.is_relative() || requirements.is_relative()
-                ? std::filesystem::current_path()
-                : std::filesystem::path{};
-        const auto anchor = [&](const std::filesystem::path& path) {
-            return path.empty() || path.is_absolute() ? path : cwd / path;
-        };
-        const auto case_file = anchor(original);
-        const auto si = si_host_limits(stop);
-        const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
-        auto receiving = prepare_standalone_static_case(anchor(checkpoint), case_file,
-                                                        anchor(requirements), {}, wall);
-        if (!receiving)
-            return std::unexpected(std::move(receiving.error()));
-        const CaseCheckpointEnvelopeLimits limits{
-            {11, si_host_bytes},
-            {{case_manifest_max_bytes,
-              case_manifest_max_depth,
-              case_manifest_max_nodes,
-              case_manifest_max_nodes,
-              case_manifest_max_string_bytes,
-              case_manifest_max_number_bytes,
-              case_manifest_max_bytes,
-              {io::ParserAllocationMode::EstimateAdmission, si_host_bytes}},
-             {4, case_manifest_max_bytes},
-             8,
-             si_host_bytes},
-            {{si_host_path_bytes, si_host_path_bytes, 128},
-             {{case_manifest_max_bytes, case_manifest_max_bytes + 1, 4096, case_manifest_max_bytes},
-              16}}};
-        auto& run = receiving->launch;
-        auto pending =
-            admit_standalone_flat_rhs(run, receiving->checkpoint, io::SourceId{1}, limits, stop);
-        if (!pending)
-            return std::unexpected(
-                CaseValidationFailure{pending.error(), "checkpoint admission", {}, {}});
-        return finish_resume(*receiving, std::move(*pending), case_file, limits, stop);
-    } catch (const std::bad_alloc&) {
-        return reject(FailureCode::ResourceExceeded, "host paths");
-    } catch (...) {
-        return reject(FailureCode::InvalidInput, "host paths");
-    }
+    auto files = prepare_files(checkpoint, original, requirements, stop);
+    if (!files)
+        return std::unexpected(std::move(files.error()));
+    auto& receiving = files->prepared;
+    const auto envelope_limits = checkpoint_limits();
+    auto pending = admit_standalone_flat_rhs(receiving.launch, receiving.checkpoint,
+                                             io::SourceId{1}, envelope_limits, stop);
+    if (!pending)
+        return std::unexpected(
+            CaseValidationFailure{pending.error(), "checkpoint admission", {}, {}});
+    return finish_resume(receiving, std::move(*pending), files->original, envelope_limits, stop);
 #else
     (void)checkpoint;
     (void)original;
