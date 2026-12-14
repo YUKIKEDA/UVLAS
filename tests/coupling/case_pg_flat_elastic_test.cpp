@@ -515,11 +515,12 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         CHECK(wide.quartic.lower.denominator_bits() > narrow.algebra.maximum_value_bits);
         CHECK(fallback.work.scalar_operations > 0);
         if (i == 0) {
+            const auto* original = reusable.gram.values.values().data();
             auto low = work;
             REQUIRE(wide.work.scalar_operations > 0);
             low.maximum_scalar_operations = wide.work.scalar_operations - 1;
             const auto operations =
-                elastic.volume_energy_coefficients(bound, f, delta, low, memory);
+                elastic.volume_energy_coefficients(bound, f, delta, low, memory, &reusable);
             REQUIRE_FALSE(operations);
             CHECK(operations.error().code == core::FailureCode::ResourceExceeded);
             CHECK_FALSE(operations.error().details.resources);
@@ -527,7 +528,8 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             low = work;
             REQUIRE(wide.work.partition_visits > 0);
             low.maximum_partition_visits = wide.work.partition_visits - 1;
-            const auto visits = elastic.volume_energy_coefficients(bound, f, delta, low, memory);
+            const auto visits =
+                elastic.volume_energy_coefficients(bound, f, delta, low, memory, &reusable);
             REQUIRE_FALSE(visits);
             CHECK(visits.error().code == core::FailureCode::ResourceExceeded);
             CHECK_FALSE(visits.error().details.resources);
@@ -537,9 +539,21 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             std::stop_source cancelled;
             cancelled.request_stop();
             low.cancellation = cancelled.get_token();
-            const auto stopped = elastic.volume_energy_coefficients(bound, f, delta, low, memory);
+            const auto stopped =
+                elastic.volume_energy_coefficients(bound, f, delta, low, memory, &reusable);
             REQUIRE_FALSE(stopped);
             CHECK(stopped.error().code == core::FailureCode::Cancelled);
+
+            const auto retried = fixture::take(
+                elastic.volume_energy_coefficients(bound, f, delta, work, memory, &reusable));
+            CHECK(reusable.gram.values.values().data() == original);
+            CHECK_FALSE(retried.projection_fractional_bits);
+            CHECK(retried.quadratic.lower == wide.quadratic.lower);
+            CHECK(retried.quadratic.upper == wide.quadratic.upper);
+            CHECK(retried.cubic.lower == wide.cubic.lower);
+            CHECK(retried.cubic.upper == wide.cubic.upper);
+            CHECK(retried.quartic.lower == wide.quartic.lower);
+            CHECK(retried.quartic.upper == wide.quartic.upper);
         }
         const std::array projected{&fallback.quadratic, &fallback.cubic, &fallback.quartic};
         const std::array expected{&wide.quadratic, &wide.cubic, &wide.quartic};
