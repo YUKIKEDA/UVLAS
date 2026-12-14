@@ -1,22 +1,11 @@
 #pragma once
 
 #include "checkpoint_chunk.hpp"
+#include "checkpoint_fingerprints.hpp"
 
 #include <functional>
 
 namespace uvlas::io::detail {
-
-/// Opaque SHA-256 identifiers derived from the independently prepared receiving context.
-struct CheckpointFingerprints {
-    SourceDigest model;
-    SourceDigest basis;
-    SourceDigest material;
-    SourceDigest constraint;
-    SourceDigest algorithm;
-    SourceDigest precision;
-    SourceDigest version;
-    bool operator==(const CheckpointFingerprints&) const = default;
-};
 
 struct CheckpointManifestLimits {
     InputLimits json;

@@ -143,7 +143,7 @@ set(UVLAS_IO_SOURCES src/io/input_scalar.cpp src/io/input_document.cpp
     src/io/si_case.cpp src/io/si_case_storage.cpp src/io/si_case_catalog.cpp src/io/si_exact.cpp
     src/io/si_exact_center.cpp src/io/si_rational_projection.cpp src/io/si_quantity.cpp src/io/reference_declarations.cpp
     src/io/reference_root_plan.cpp src/io/reference_dependency_walk.cpp src/io/checkpoint_chunk.cpp
-    src/io/checkpoint_manifest.cpp src/io/checkpoint_case_location.cpp
+    src/io/checkpoint_fingerprints.cpp src/io/checkpoint_manifest.cpp src/io/checkpoint_case_location.cpp
     src/io/observation_csv.cpp src/io/nastran_number_fields.cpp
     src/io/observation_binding.cpp src/io/observation_condition.cpp src/io/observation_file.cpp)
 add_library(uvlas_io STATIC ${UVLAS_IO_SOURCES}
@@ -211,6 +211,9 @@ target_link_libraries(uvlas_coupling PUBLIC uvlas_io uvlas_aero
     PRIVATE uvlas_numerics Boost::multiprecision Threads::Threads)
 
 add_library(uvlas_app_io STATIC src/app/validate_case.cpp src/app/inspect_result.cpp)
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(uvlas_app_io PRIVATE src/app/case_checkpoint_envelope.cpp)
+endif()
 uvlas_configure_target(uvlas_app_io)
 target_include_directories(uvlas_app_io PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app" "${CMAKE_CURRENT_SOURCE_DIR}/src/io")
