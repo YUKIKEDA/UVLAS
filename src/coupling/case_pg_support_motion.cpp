@@ -1,6 +1,7 @@
 #include "case_pg_support_motion.hpp"
 
 #include "case_component_precision_private.hpp"
+#include "case_pg_interval_private.hpp"
 #include "case_pg_support_input.hpp"
 #include "io/si_case_detail.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
@@ -25,46 +26,8 @@ T take(core::Result<T> result) {
     return std::move(*result);
 }
 
-m::Interval rational(const structure::ExactRational& value, std::uint64_t limit, m::Work& work) {
-    work.step();
-    constexpr auto storage = std::numeric_limits<a::ExactInteger>::digits;
-    if (value.numerator_bits() > limit || value.denominator_bits() > limit ||
-        value.numerator_bits() > storage || value.denominator_bits() > storage)
-        case_components::reject(ResourceExceeded);
-    if (value.sign() == 0)
-        return m::integer(0);
-
-    using n = structure::detail::IntegerBackend;
-    const auto assemble = [&](const n& source) {
-        a::ExactInteger result = 0;
-        for (std::size_t i = source.size(); i > 0;) {
-            work.step();
-            --i;
-            result <<= n::limb_bits;
-            result += source.limbs()[i];
-        }
-        return source.sign() ? -result : result;
-    };
-    const auto& rep = structure::detail::ExactFactory::value(value).backend();
-    return m::divide(m::exact(assemble(rep.num()), 0), m::exact(assemble(rep.denom()), 0), work);
-}
-
-m::Interval interval(const io::SiEnclosure& value, m::Work& work) {
-    return std::visit(
-        [&](const auto& word) {
-            m::Interval centre;
-            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(word)>, io::ScaledBinary64>)
-                centre = a::decode_p1_word(word.center);
-            else
-                centre = m::add(a::decode_p1_word(word.high), a::decode_p1_word(word.low), work);
-            const auto exponent = m::exponent(word.exponent2);
-            const auto radius = a::decode_p1_word(word.radius);
-            const auto lower = m::scale(m::subtract(centre, radius, work), exponent);
-            const auto upper = m::scale(m::add(centre, radius, work), exponent);
-            return m::Interval{lower.lower, upper.upper};
-        },
-        value);
-}
+using case_pg_intervals::interval;
+using case_pg_intervals::rational;
 
 std::array<CaseMotionReferencePoint, 4>
 reference_probes(std::span<const CaseFlowComponentBudget> budgets) {

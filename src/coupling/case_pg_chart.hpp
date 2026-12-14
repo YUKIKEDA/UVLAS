@@ -36,9 +36,19 @@ namespace case_pg_chart_detail {
 struct Builder;
 }
 
-/// Synchronous borrow of a conditioned Shell from its owning Case preparation.
-class CaseStaticPgPointPatch {
+/// Synchronous material borrow of a conditioned Shell from its owning Case preparation.
+class CasePgMaterialPatch {
 public:
+    /// Reconcile a support chart's conditioned patch with its original shell columns.
+    [[nodiscard]] static core::Result<CasePgMaterialPatch>
+    from_support(const CaseStructuralSupport&, numerics::PatchId, const structure::PgPreparedPatch&,
+                 std::uint64_t maximum_patch_visits, const std::stop_token& = {}) noexcept;
+
+    static core::Result<CasePgMaterialPatch>
+    from_support(const CaseStructuralSupport&, numerics::PatchId,
+                 const structure::PgPreparedPatch&&, std::uint64_t,
+                 const std::stop_token& = {}) noexcept = delete;
+
     [[nodiscard]] numerics::PatchId shell() const noexcept {
         return shell_;
     }
@@ -50,16 +60,26 @@ public:
     }
 
 private:
+    friend class CasePgChart;
+    friend class CaseStaticPgPointPatch;
+    CasePgMaterialPatch(io::SchemaIdentity source, numerics::PatchId shell,
+                        const structure::PgPreparedPatch& patch) noexcept
+        : source_(source), shell_(shell), patch_(patch) {}
+    io::SchemaIdentity source_;
+    numerics::PatchId shell_;
+    const structure::PgPreparedPatch& patch_;
+};
+
+/// A material borrow with the additional guarantee of a static point chart.
+class CaseStaticPgPointPatch final : public CasePgMaterialPatch {
+private:
     friend class CaseComponentPgChart;
     friend class CasePgFlatPreparedPatch;
     friend class CasePgChart;
     friend struct case_pg_chart_detail::Builder;
     CaseStaticPgPointPatch(io::SchemaIdentity source, numerics::PatchId shell,
                            const structure::PgPreparedPatch& patch) noexcept
-        : source_(source), shell_(shell), patch_(patch) {}
-    io::SchemaIdentity source_;
-    numerics::PatchId shell_;
-    const structure::PgPreparedPatch& patch_;
+        : CasePgMaterialPatch(source, shell, patch) {}
 };
 
 class CaseComponentPgChart {
@@ -158,6 +178,13 @@ public:
     [[nodiscard]] core::Result<CasePgShellReference>
     shell_reference(numerics::PatchId, std::uint64_t, std::stop_token = {}) const&& = delete;
 
+    /// Borrow the actual shell basis and Case identity for material evaluation.
+    [[nodiscard]] core::Result<CasePgMaterialPatch>
+    material_patch(numerics::PatchId, std::uint64_t maximum_patch_visits,
+                   std::stop_token = {}) const& noexcept;
+    [[nodiscard]] core::Result<CasePgMaterialPatch>
+    material_patch(numerics::PatchId, std::uint64_t, std::stop_token = {}) const&& = delete;
+
     /// Borrow the Case-bound full-position patch after checking the original chart layout.
     [[nodiscard]] core::Result<CaseStaticPgPointPatch>
     static_point_patch(numerics::PatchId, std::uint64_t maximum_patch_visits,
@@ -169,9 +196,12 @@ public:
     [[nodiscard]] const structure::PgSparseChart& chart() const&& = delete;
     [[nodiscard]] const CaseStructuralSupport* motion() const& noexcept;
     [[nodiscard]] const CaseStructuralSupport* motion() const&& = delete;
-    /// The immutable typed Case which owns this fixed chart, when prepared from one.
+    [[nodiscard]] io::SchemaIdentity source() const noexcept {
+        return source_;
+    }
+    /// The immutable typed Case for the static point operations.
     [[nodiscard]] std::optional<io::SchemaIdentity> static_source() const noexcept {
-        return static_source_;
+        return static_case_ ? std::optional{source_} : std::nullopt;
     }
 
     /// Attach or replace numerical preparation on the same exact chart, preserving it on failure.
@@ -187,21 +217,25 @@ public:
 private:
     friend struct case_pg_chart_detail::Builder;
     CasePgChart(core::PlannedBuffer<std::optional<structure::PgPreparedPatch>>&& patches,
-                structure::PgSparseChart&& chart,
-                std::optional<io::SchemaIdentity> static_source) noexcept
+                structure::PgSparseChart&& chart, io::SchemaIdentity source,
+                bool static_case) noexcept
         : patches_(std::move(patches)),
           chart_(std::in_place_type<structure::PgChartOwner>, std::move(chart)),
-          static_source_(static_source) {}
+          source_(source),
+          static_case_(static_case) {}
     CasePgChart(core::PlannedBuffer<std::optional<structure::PgPreparedPatch>>&& patches,
                 CaseStructuralSupport&& motion) noexcept
-        : patches_(std::move(patches)), chart_(std::move(motion)) {}
+        : patches_(std::move(patches)),
+          chart_(std::move(motion)),
+          source_(std::get<CaseStructuralSupport>(chart_).source()),
+          static_case_(false) {}
 
     core::PlannedBuffer<std::optional<structure::PgPreparedPatch>> patches_;
     std::variant<structure::PgChartOwner, CaseStructuralSupport> chart_;
-    std::optional<io::SchemaIdentity> static_source_;
-    // Expose this owner only to the fixed-support transient material path.
+    io::SchemaIdentity source_;
+    bool static_case_;
     friend class CasePgFlatPreparedPatch;
-    std::optional<io::SchemaIdentity> transient_source_;
+    bool fixed_transient_{};
 };
 
 /// Prepare every PG shell, fixed full-position edge support and compatible

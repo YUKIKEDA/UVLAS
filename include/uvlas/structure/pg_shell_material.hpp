@@ -71,6 +71,31 @@ private:
     PgReferenceCallInfo work_;
 };
 
+/// Symmetric positive-semidefinite material viscosity in Mandel order.
+class PgShellViscousLaw {
+public:
+    [[nodiscard]] static core::Result<PgShellViscousLaw> prepare(std::array<ExactRational, 36>,
+                                                                 PgMaterialComponents,
+                                                                 const PgReferenceLimits&,
+                                                                 core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] const std::array<PgReferenceScalar, 36>& viscosity() const& noexcept {
+        return viscosity_;
+    }
+    [[nodiscard]] auto viscosity() const&& = delete;
+    [[nodiscard]] PgReferenceCallInfo work() const noexcept {
+        return work_;
+    }
+
+private:
+    PgShellViscousLaw(std::array<PgReferenceScalar, 36>&& viscosity,
+                      PgReferenceCallInfo work) noexcept
+        : viscosity_(std::move(viscosity)), work_(work) {}
+
+    std::array<PgReferenceScalar, 36> viscosity_;
+    PgReferenceCallInfo work_;
+};
+
 /// An elastic law and fixed initial Green strain at one material point.
 class PgShellMaterial {
 public:
@@ -259,6 +284,33 @@ struct PgShellElasticVolumeAction {
     PgReferenceCallInfo work;
 };
 
+struct PgShellViscousVolumeSample {
+    PgDiscreteVolumePoint quadrature;
+    core::LayerId layer;
+    const PgShellViscousLaw& law;
+    PgShellPointAxes axes;
+};
+
+struct PgShellViscousVolumeResolution {
+    std::uint32_t fractional_bits{};
+    const ExactRational& power_width_watts;
+    const ExactRational& force_width_newtons;
+};
+
+struct PgShellViscousVolumeAction {
+    PgPreparedPatchIdentity patch;
+    PgMaterialEnclosure dissipation_watts;
+    core::PlannedBuffer<PgShellCartesianEnclosure> internal_force_newtons;
+    PgReferenceCallInfo work;
+};
+
+/// Integrate the objective Kelvin-Voigt force for retained Cartesian q and v.
+[[nodiscard]] core::Result<PgShellViscousVolumeAction> assemble_pg_shell_viscous_volume(
+    const PgPreparedPatch&, const PgShellPatchState&,
+    std::span<const PgCartesianExactPosition> velocity_metres_per_second,
+    std::span<const std::optional<PgShellViscousVolumeSample>>,
+    const PgShellViscousVolumeResolution&, const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
 /// Assemble the energy, its gradient and an optional tangent action for one
 /// finite rule. Positive samples must cover each partition volume in order,
 /// and each layer sample belongs to its volume. Width limits refer to the
@@ -308,6 +360,27 @@ apply_pg_shell_consistent_mass(const PgPreparedPatch&, std::span<const PgOwnedDi
                                std::span<const std::optional<PgShellLayerDensity>>,
                                const PgShellPatchDirection&, const PgShellMassResolution&,
                                const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
+struct PgShellMassMatrixResolution {
+    std::uint32_t fractional_bits;
+    const ExactRational& mass_width_kg;
+    const ExactRational& entry_width_kg;
+};
+
+struct PgShellMassMatrix {
+    PgPreparedPatchIdentity patch;
+    std::size_t order;
+    PgMaterialEnclosure mass_kg;
+    core::PlannedBuffer<PgMaterialEnclosure> lower_kg; ///< Scalar lower triangle, row by row.
+    PgReferenceCallInfo work;
+};
+
+/// Assemble the scalar consistent mass once. Each entry acts on equal
+/// Cartesian components; cross components are identically zero.
+[[nodiscard]] core::Result<PgShellMassMatrix> assemble_pg_shell_consistent_mass(
+    const PgPreparedPatch&, std::span<const PgOwnedDiscreteVolumePoint>,
+    std::span<const std::optional<PgShellLayerDensity>>, const PgShellMassMatrixResolution&,
+    const PgReferenceLimits&, core::ResourcePlan&) noexcept;
 
 /// Evaluate the whole input uncertainty in the fixed reference material frame.
 /// Require a positive natural metric throughout the initial strain enclosure.

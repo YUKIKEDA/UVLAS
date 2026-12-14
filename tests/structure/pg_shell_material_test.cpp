@@ -484,4 +484,39 @@ TEST_CASE("A variable-thickness curved layer tilts the material axes used in str
     f.check_encloses(recovered.second_pk_world_pascal[5], f.q("-20", "257"));
     f.check_encloses(recovered.second_pk_world_pascal[8], f.q("-5", "1028"));
 }
+TEST_CASE("PG shell viscosity admits semidefinite engineering data and rejects negative work",
+          "[SI-D05][ST-09][verification][negative]") {
+    Fixture f;
+    auto rank_one = [&] {
+        std::array<ExactRational, 36> coefficients;
+        coefficients[0] = f.q("1");
+        coefficients[5] = f.q("3");
+        coefficients[30] = f.q("3");
+        coefficients[35] = f.q("9");
+        return coefficients;
+    };
+    const auto law = partition_test::take(PgShellViscousLaw::prepare(
+        rank_one(), PgMaterialComponents::Engineering, f.limits, f.memory));
+    CHECK(law.viscosity()[0].rational == f.q("1"));
+    CHECK(law.viscosity()[5].rational.sign() == 0);
+    CHECK(law.viscosity()[5].radical == f.q("3"));
+    CHECK(law.viscosity()[35].rational == f.q("18"));
+    const auto rejects = [&](std::array<ExactRational, 36> coefficients) {
+        const auto result = PgShellViscousLaw::prepare(
+            std::move(coefficients), PgMaterialComponents::Mandel, f.limits, f.memory);
+        if (result)
+            FAIL("An indefinite or asymmetric material viscosity must be rejected");
+        CHECK(result.error().code == core::FailureCode::InvalidInput);
+    };
+    auto indefinite = rank_one();
+    indefinite[35] = f.q("8");
+    rejects(std::move(indefinite));
+    auto asymmetric = rank_one();
+    asymmetric[30] = f.q("4");
+    rejects(std::move(asymmetric));
+    std::array<ExactRational, 36> zero_pivot;
+    zero_pivot[1] = f.q("1");
+    zero_pivot[6] = f.q("1");
+    rejects(std::move(zero_pivot));
+}
 } // namespace
