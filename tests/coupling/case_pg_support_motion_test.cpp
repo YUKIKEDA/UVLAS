@@ -9,6 +9,7 @@
 #include "coupling/case_material_rows.hpp"
 #include "coupling/case_material_surface_model.hpp"
 #include "coupling/case_pg_chart.hpp"
+#include "coupling/case_pg_flat_aero_balance.hpp"
 #include "coupling/case_pg_reference.hpp"
 #include "coupling/case_pg_support_motion.hpp"
 #include "coupling/case_uniform_flow_projection.hpp"
@@ -543,6 +544,7 @@ struct MixedMaterialTest {
 };
 
 constexpr double mixed_step = 0x1p-16;
+struct MixedWakeNumerics;
 struct MixedWakeContinuation {
     const c::WakeTransportClock& clock;
     const c::CaseMixedAeroWake& release;
@@ -557,6 +559,9 @@ struct MixedWakeContinuation {
     std::function<c::PgWakeDirection(const c::PgAeroTrial&, double, double,
                                      std::span<const c::PgWakeIncrement>)>
         compose;
+    std::function<void(const c::DiscreteKnownLoads&, const c::CaseMaterialSurfaceModel&,
+                       const MixedWakeNumerics&)>
+        balance;
     bool iterate;
     bool coupled;
     bool kinematic;
@@ -1645,6 +1650,8 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
                                   core::FailureCode::StaleGeneration);
                     const auto changed = next->bind_loads(stage);
                     measured->original = original_wake_work(loads, changed, resources, true, plan);
+                    if (next->displacement && motion && motion->joint && generation == 80)
+                        next->balance(loads, changed, resources);
                 } else {
                     measured->original =
                         original_wake_work(loads, next->routes, resources, delta != nullptr, plan);
@@ -3867,6 +3874,159 @@ TEST_CASE(
 }
 
 namespace {
+c::CasePgChart mixed_flat_chart(const io::SiCase& typed, core::Workspace& workspace,
+                                core::ResourcePlan& plan) {
+    Fixture f;
+    constexpr std::size_t plane_order = 7;
+    const auto plane_weight = f.r("1", "7"), depth_weight = f.r("1", "3");
+    std::array<ExactRational, plane_order> coordinates;
+    std::vector<PgLineQuadratureNode> line;
+    line.reserve(coordinates.size());
+    for (std::size_t i = 0; i < coordinates.size(); ++i) {
+        coordinates[i] = rat(f, I{2 * i + 1}, I{2 * plane_order});
+        line.push_back({coordinates[i], plane_weight});
+    }
+    const auto quarter = f.r("1", "4"), half = f.r("1", "2"), three_quarters = f.r("3", "4");
+    const std::array depth{PgLineQuadratureNode{quarter, depth_weight},
+                           PgLineQuadratureNode{half, depth_weight},
+                           PgLineQuadratureNode{three_quarters, depth_weight}};
+    const std::array rules{c::CasePgRuleBinding{1, PgVolumeProductRule{line, line, depth}}};
+    auto arithmetic = query_limits();
+    arithmetic.maximum_scalar_operations = 300'000'000;
+    arithmetic.maximum_partition_visits = 100'000'000;
+    auto exact = arithmetic;
+    exact.algebra.maximum_value_bits = 65536;
+    exact.algebra.maximum_work_bits = 262144;
+    const c::CasePgChartLimits limits{
+        case_pg_reference_limits(),
+        {profile, steps, 128, {}},
+        {768, 704},
+        {arithmetic, steps},
+        {768, 192},
+        {profile, steps, {}},
+        arithmetic,
+        {motion_exact_limits(), 10'000, c::case_motion_frame_interval_scratch_bytes},
+        {exact, 120'000},
+        {exact, 1, 1, 500, 120'000},
+        {exact, 512, 960, 140'000},
+        100'000};
+
+    return take(c::prepare_case_pg_chart(typed, rules, limits, workspace, plan));
+}
+
+void verify_aero_momentum(const io::SiCase& typed, const c::CasePgChart& owner,
+                          const c::DiscreteKnownLoads& loads,
+                          const c::CaseMaterialSurfaceModel& routes,
+                          const MixedWakeNumerics& resources, core::Workspace& workspace,
+                          core::ResourcePlan& plan) {
+    auto work = resources.preparation;
+    work.maximum_scalar_operations = 700'000'000;
+    work.maximum_partition_visits = 100'000'000;
+    work.algebra.maximum_value_bits = 65'536;
+    work.algebra.maximum_work_bits = 262'144;
+    const auto rules = take(c::CasePgFlatQuadrature::prepare(typed, work, plan));
+    const auto material = take(c::CasePgFlatPreparedPatch::prepare_unloaded_transient(
+        typed, owner, numerics::PatchId{1}, 1, rules, work, plan));
+    const std::array parts{material.trial_input()};
+    const auto& bound = parts.front().bound;
+    REQUIRE(&bound.patch() == &resources.patch);
+    const auto& chart = owner.chart();
+    const auto id = take(chart.identity());
+    const auto reference = resources.patch.reference_coordinates();
+    const auto free = chart.free_columns();
+    const auto field = [&](std::size_t i) -> Q {
+        return q(reference[i][0]) - 3 * q(resources.patch.translation()[i]);
+    };
+    Fixture f;
+    const auto exact = [&](const Q& v) { return rat(f, numerator(v), denominator(v)); };
+    const Q bend{1, 32};
+    std::vector<PgCartesianExactPosition> now(free.size()), past(free.size()), zero(free.size()),
+        direction(free.size());
+    for (std::size_t j = 0; j < free.size(); ++j) {
+        const auto i = static_cast<std::size_t>(free[j]);
+        for (std::size_t k = 0; k < 3; ++k) {
+            const Q offset = k == 2 ? Q{bend * field(i)} : Q{};
+            now[j][k] = exact(q(reference[i][k]) + offset);
+            past[j][k] = exact(q(reference[i][k]));
+            direction[j][k] = exact(-offset);
+        }
+    }
+    const auto t2 = f.r("5", "2"), t1 = f.r("5", "4"), t0 = f.r("0");
+    const c::PgFlatBdf2Step step{{t2, {id, now}, {id, zero}},
+                                 {t1, {id, past}, {id, zero}},
+                                 {t0, {id, past}, {id, zero}},
+                                 {id, direction},
+                                 {id, zero}};
+    const c::PgFlatMomentumLimits limits{work, work, {work, work, 128, 100}, work};
+    auto response = take(c::evaluate_pg_flat_momentum(owner, parts, step, limits, workspace, plan));
+    for (std::size_t j = 0; j < free.size(); ++j) {
+        const Q change = bend * field(static_cast<std::size_t>(free[j])) * 6 / 5;
+        CHECK(q(response.kinematic.values()[j][2]) == change);
+        CHECK(q(response.delta_kinematic.values()[j][2]) == -change);
+    }
+    const c::PgFlatAeroLimits caps{work, work, resources.apply, 24};
+    const auto evaluate = [&](const c::PgFlatAeroLimits& budget) {
+        return c::assemble_pg_flat_aero_balance(response, bound, routes, loads,
+                                                resources.projection, budget, plan);
+    };
+    auto limited = caps;
+    --limited.maximum_contributions;
+    check_failure(evaluate(limited), core::FailureCode::ResourceExceeded);
+    response.seconds = f.r("5", "4");
+    check_failure(evaluate(caps), core::FailureCode::StaleGeneration);
+    response.seconds = f.r("5", "2");
+    const auto identity = take(bound.patch().info()).identity;
+    REQUIRE(response.single_shell == identity);
+    auto wrong = identity;
+    wrong.bytes.front() ^= std::byte{1};
+    response.single_shell = wrong;
+    check_failure(evaluate(caps), core::FailureCode::StaleGeneration);
+    response.single_shell = identity;
+    const auto balance = take(evaluate(caps));
+    CHECK(balance.structural_count == 12);
+    CHECK(balance.external_count == 12);
+    REQUIRE(balance.residual.size() == reference.size());
+    REQUIRE(balance.direction.size() == reference.size());
+    // Simple shear F=I+a e_z (x) e_x, E=1 Pa, nu=0, reference volume 1 m^3.
+    // Probe each axis by (X-3)e_i. P=F E_green, delta a=-a.
+    const std::array<Q, 3> base{bend * bend / 2, 0, bend * (1 + bend * bend) / 2};
+    const std::array<Q, 3> derivative{-bend * bend, 0, -bend * (1 + 3 * bend * bend) / 2};
+    const Q tolerance{2, 1'000'000'000};
+    for (const bool tangent : {false, true}) {
+        CAPTURE(tangent);
+        const auto rows = tangent ? balance.direction.values() : balance.residual.values();
+        auto expected = tangent ? derivative : base;
+        std::array<Q, 3> radius{}, lower{}, upper{};
+        for (std::size_t i = 0; i < loads.original_count(); ++i) {
+            const auto load = take(tangent ? loads.original_direction(i) : loads.original(i));
+            if (load.face != aero::detail::PhysicalFaceId{17})
+                continue;
+            const bool leading = load.canonical == aero::detail::PointId{101} ||
+                                 load.canonical == aero::detail::PointId{102};
+            const Q arm = leading ? Q{3, 4} : Q{3, 2};
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto [value, error] = mixed_wake_envelope(load.force[k]);
+                expected[k] -= arm * value;
+                radius[k] += arm * error;
+            }
+        }
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto arm = field(i);
+            for (std::size_t k = 0; k < 3; ++k) {
+                lower[k] += arm * q(arm < 0 ? rows[i][k].upper : rows[i][k].lower);
+                upper[k] += arm * q(arm < 0 ? rows[i][k].lower : rows[i][k].upper);
+            }
+        }
+        for (std::size_t k = 0; k < 3; ++k) {
+            CAPTURE(k);
+            CHECK(lower[k] <= upper[k]);
+            const Q balance_error =
+                std::max(abs(lower[k] - expected[k]), abs(upper[k] - expected[k])) + radius[k];
+            CHECK(balance_error < tolerance);
+        }
+    }
+}
+
 void check_material_assembly(bool iterate, bool coupled = false, bool kinematic = false,
                              bool is_bending = false) {
     namespace ae = uvlas::aero::detail;
@@ -4015,6 +4175,11 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
     }
     model.field("aero_surfaces").elements.push_back(std::move(second_surface));
 
+    if (is_bending)
+        wire.field("numerics").field("quadrature").set("structure", a::parse(R"({
+            "kind":"active","surface_degree":36,"thickness_points":9,
+            "independent_surface_degree":37,"independent_thickness_points":10,
+            "absolute":1e-12,"relative":1e-12,"maximum_subdivisions":10})"));
     const auto typed = checked_case(wire);
     core::ResourcePlan plan{profile};
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
@@ -4024,21 +4189,28 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
     exact.maximum_partition_visits = 100'000'000;
     exact.algebra.maximum_value_bits = 65536;
     exact.algebra.maximum_work_bits = 262144;
-    auto reference =
-        take(c::prepare_case_pg_reference(typed, 1, material.support, workspace, plan));
-    const auto original = take(reference.source());
-    const PgRankPreparationLimits rank_limits{profile, steps, 128, {}};
-    auto rank = take(PgRankPreparation::prepare(original.dictionary, original.partition,
-                                                rank_limits, workspace, plan));
-    auto basis = take(PgReferenceBasis::prepare(std::move(reference), std::move(rank), rank_limits,
-                                                workspace, plan));
-    auto gram =
-        take(PgFlatGram::prepare(std::move(basis), 256, {material.chart, steps}, workspace, plan));
-    auto conditioned = take(
-        std::move(gram).generate_and_certify({320, 246}, {profile, steps, {}}, workspace, plan));
-    const auto patch_ready =
-        take(PgPreparedPatch::prepare(std::move(conditioned), material.chart, workspace, plan));
-
+    std::optional<c::CasePgChart> fixed;
+    std::optional<PgPreparedPatch> standalone;
+    if (is_bending)
+        fixed.emplace(mixed_flat_chart(typed, workspace, plan));
+    else {
+        auto reference =
+            take(c::prepare_case_pg_reference(typed, 1, material.support, workspace, plan));
+        const auto original = take(reference.source());
+        const PgRankPreparationLimits rank_limits{profile, steps, 128, {}};
+        auto rank = take(PgRankPreparation::prepare(original.dictionary, original.partition,
+                                                    rank_limits, workspace, plan));
+        auto basis = take(PgReferenceBasis::prepare(std::move(reference), std::move(rank),
+                                                    rank_limits, workspace, plan));
+        auto gram = take(
+            PgFlatGram::prepare(std::move(basis), 256, {material.chart, steps}, workspace, plan));
+        auto conditioned = take(std::move(gram).generate_and_certify(
+            {320, 246}, {profile, steps, {}}, workspace, plan));
+        standalone.emplace(take(
+            PgPreparedPatch::prepare(std::move(conditioned), material.chart, workspace, plan)));
+    }
+    const auto& patch_ready = fixed ? *take(fixed->patch(0)) : *standalone;
+    bool verified_balance = false;
     Fixture fixture;
     const auto zero = fixture.r("0"), one = fixture.r("1");
     const auto ranges = vertical_edges(fixture, patch_ready, Q{0}, Q{1});
@@ -4530,6 +4702,14 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                             }
                             return take(action(increments));
                         },
+                        [&](const c::DiscreteKnownLoads& loads,
+                            const c::CaseMaterialSurfaceModel& active_routes,
+                            const MixedWakeNumerics& resources) {
+                            REQUIRE(fixed);
+                            verify_aero_momentum(typed, *fixed, loads, active_routes, resources,
+                                                 workspace, plan);
+                            verified_balance = true;
+                        },
                         iterate,
                         coupled,
                         kinematic,
@@ -4558,6 +4738,8 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
         with_material_quad(plan, 0., nullptr, verify_mixed_trial,
                            first_growth ? MaterialQuadWake::FirstRow : MaterialQuadWake::None,
                            advection);
+        if (is_bending)
+            REQUIRE(verified_balance);
         return;
     }
     auto candidate = c::CaseMaterialSurfaceModel::prepare(typed, mapping, contact, support, patches,

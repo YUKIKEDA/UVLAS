@@ -28,6 +28,10 @@ struct PgFlatMomentum {
     core::PlannedBuffer<structure::PgCartesianExactPosition> kinematic, delta_kinematic;
     core::PlannedBuffer<structure::PgShellCartesianEnclosure> original_newtons;
     structure::PgSparseChartDual delta_newtons;
+    core::PlannedBuffer<structure::PgCartesianExactPosition> original_delta;
+    io::SchemaIdentity source;
+    std::optional<structure::PgPreparedPatchIdentity> single_shell;
+    structure::ExactRational seconds;
 };
 
 /// Evaluate the fixed-step structural block and its action at the same endpoint.
