@@ -108,7 +108,7 @@ jobs:
             'beam-weld-step' { $filters = @('-R', '^coupling[.]case_beam_weld_step$') }
             'beam-weld-event' { $filters = @('-R', '^coupling[.]case_beam_weld_event$') }
             'beam-weld-spectrum' { $filters = @('-R', '^coupling[.]case_beam_weld_spectrum$') }
-            'beam-weld-rest' { $filters = @('-R', '^coupling[.]case_beam_weld_(rest|damping)$') }
+            'beam-weld-rest' { $filters = @('-R', '^coupling[.]case_beam_weld_(rest|damping|preload)$') }
             'beam-weld-chart' { $filters = @('-R', '^coupling[.]case_beam_weld_chart$') }
             'beam-first' { $filters = @('-R', '^coupling[.]case_beam_(loaded|supported)_first$') }
             'beam-material' { $filters = @('-R', '^coupling[.]case_beam_material$') }
