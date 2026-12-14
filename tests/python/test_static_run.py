@@ -4,6 +4,7 @@ import csv
 import hashlib
 import importlib
 import json
+import struct
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
 CLI = Path(sys.argv.pop(1)).resolve()
+PROBE = None
+if sys.argv[1:2] == ["--probe"]:
+    del sys.argv[1]
+    PROBE = Path(sys.argv.pop(1)).resolve()
 uvlas = importlib.import_module("_uvlas")
 
 
@@ -361,6 +366,68 @@ class StaticRun(unittest.TestCase):
         reply = uvlas.inspect_result(self.output)
         self.assertFalse(reply.ok)
         self.assertEqual(reply.failure.code, uvlas.FailureCode.ResourceExceeded)
+
+    @unittest.skipUnless(PROBE, "requires the checkpoint application probe")
+    def test_checkpoint_processes(self):
+        case = flat_input(1)
+        case["resources"]["checkpoint_temporary_bytes"] = 1 << 20
+        self.inputs(case)
+        source = self.root / "saving"
+        source.mkdir()
+        original = self.case.read_bytes()
+        (source / "case.json").write_bytes(original)
+        (source / "requests.json").write_bytes(self.si.read_bytes())
+
+        def probe(stage, folder):
+            subprocess.run([PROBE, f"[.flat-app-{stage}]"], cwd=folder, check=True, timeout=3600)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            child = pool.submit(probe, "save", source)
+            cli = self.invoke(self.case, "--si-requirements", self.si)
+            child.result()
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertFalse((source / "results").exists())
+        target = source.rename(self.root / "relocated")
+        checkpoint = target / "checkpoint-7"
+        files = {p.name: p.read_bytes() for p in checkpoint.iterdir()}
+        chunks = json.loads(files["manifest.json"])["chunks"]
+        self.assertEqual(len(chunks), 7)
+        for chunk in chunks:
+            payload = files[f"chunk-{chunk['name']}.bin"]
+            self.assertEqual(len(payload), chunk["bytes"])
+            self.assertEqual(hashlib.sha256(payload).hexdigest(), chunk["sha256"])
+        limit, elapsed, iterations, consumed = struct.unpack(
+            "<4Q", files["chunk-resume-budget-v1.bin"]
+        )
+        self.assertEqual((limit, iterations, consumed), (7_200_000_000_000, 1, 1))
+        self.assertTrue(0 < elapsed < limit)
+        for word in ("hi", "lo"):
+            self.assertEqual(
+                struct.unpack("<216d", files[f"chunk-flat-rhs-{word}-v2.bin"]), (0,) * 216
+            )
+
+        baseline = self.output.rename(self.root / "continuous")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            child = pool.submit(probe, "resume", target)
+            result = uvlas.run(self.case, si_requirements=self.si)
+            child.result()
+        self.assertTrue(result.ok, result.diagnostic)
+        restored = target / "results"
+        self.assertEqual(uvlas.inspect_result(restored).value, result.value)
+        self.assertEqual(files, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
+        self.assertEqual((target / "case.json").read_bytes(), original)
+        self.assertEqual((target / "requests.json").read_bytes(), self.si.read_bytes())
+        for name in ("status.json", "provenance.json", "resolved-case.json"):
+            expected = (baseline / name).read_bytes()
+            self.assertEqual((self.output / name).read_bytes(), expected)
+            self.assertEqual((restored / name).read_bytes(), expected)
+        csv_data = (baseline / "observations.csv").read_bytes()
+        self.assertEqual((self.output / "observations.csv").read_bytes(), csv_data)
+        self.assertEqual(csv_data.count(b"0,0,0,0,1,"), 3)
+        self.assertEqual(
+            (restored / "observations.csv").read_bytes(),
+            csv_data.replace(b"0,0,0,0,1,", b"0,0,7,0,1,"),
+        )
 
     def test_exhausted(self):
         self.check_run(0)

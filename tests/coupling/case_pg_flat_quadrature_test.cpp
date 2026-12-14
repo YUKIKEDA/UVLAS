@@ -2470,6 +2470,28 @@ TEST_CASE("Initial flat saves reject missing budget or invalid requirements befo
     }
 }
 
+// Each process starts in its own directory under the Python driver's temporary tree.
+// Keep the producer and consumer in the same executable for runtime authentication.
+TEST_CASE("The static application saves an in-flight first correction for a fresh process",
+          "[.flat-app-save][FD-11][IO4-06][V-STATE][verification]") {
+    const auto saved = app::save_initial_flat_case("checkpoint-7", "case.json", "requests.json");
+    if (!saved) {
+        INFO(app::resume_diagnostic(saved.error()));
+        FAIL(static_cast<int>(saved.error().failure.code));
+    }
+    CHECK_FALSE(std::filesystem::exists("results"));
+}
+
+TEST_CASE("The static application resumes after the saving process exits",
+          "[.flat-app-resume][FD-11][IO4-06][V-STATE][verification]") {
+    const auto result = app::resume_case("checkpoint-7", "case.json", "requests.json");
+    if (!result) {
+        INFO(app::resume_diagnostic(result.error()));
+        FAIL(static_cast<int>(result.error().failure.code));
+    }
+    REQUIRE(std::filesystem::exists("results/status.json"));
+}
+
 TEST_CASE("Standalone recovery consumes the authenticated first system in the equilibrium loop",
           "[.flat-resume-equilibrium][FD-08][IO4-06][R-05][negative][verification]") {
     namespace files = test::reference_file_fixture;

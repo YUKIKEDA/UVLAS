@@ -1311,6 +1311,12 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
             set_tests_properties(python.static_prepare_reference PROPERTIES
                 LABELS "IO4-01;IO4-02;FD-08;FD-11;integration;verification"
                 PROCESSORS 2 TIMEOUT 7200)
+            add_test(NAME python.static_checkpoint_processes COMMAND ${static_run_test}
+                --probe "$<TARGET_FILE:uvlas_test_coupling_case_pg_flat_quadrature>"
+                StaticRun.test_checkpoint_processes)
+            set_tests_properties(python.static_checkpoint_processes PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;IO4-06;FD-11;V-STATE;integration;verification"
+                PROCESSORS 2 TIMEOUT 7200)
             add_test(NAME python.static_run_equilibrium COMMAND ${static_run_test}
                 StaticRun.test_equilibrium)
             set_tests_properties(python.static_run_equilibrium PROPERTIES
