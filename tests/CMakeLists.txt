@@ -1344,11 +1344,21 @@ target_include_directories(uvlas_test_coupling_case_structural_pg_support PRIVAT
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
     TIMEOUT 180
-    TEST_SPEC "~[case-pg-chart-entry]"
+    TEST_SPEC "~[case-pg-chart-entry]~[mixed-gust-newton]"
     SOURCES coupling/case_pg_support_motion_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_pg_support_motion PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/tests")
+# Each correction re-solves the implicit circulation for 24 material directions.
+# Keep its independent time allowance separate from the short assembly checks.
+add_test(NAME coupling.mixed_gust_newton
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-gust-newton]")
+set_tests_properties(coupling.mixed_gust_newton PROPERTIES
+    LABELS "integration;negative;verification;V-PG;V-AERO"
+    TIMEOUT "$<IF:$<CONFIG:Debug>,3600,900>")
+if(UVLAS_SANITIZERS AND NOT MSVC)
+    set_tests_properties(coupling.mixed_gust_newton PROPERTIES TIMEOUT 5400)
+endif()
 add_test(NAME coupling.case_pg_chart_entry
     COMMAND uvlas_test_coupling_case_pg_support_motion "[case-pg-chart-entry]")
 set_tests_properties(coupling.case_pg_chart_entry PROPERTIES
