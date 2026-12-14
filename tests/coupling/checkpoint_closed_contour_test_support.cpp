@@ -120,7 +120,10 @@ void save(const cf::DiscreteCirculationLoads& current) {
     const auto record = take(
         cf::encode_checkpoint_closed_contour_execution(execution, manifest_limits.chunk, plan, {}));
     const auto dense = current.primal().solution().dense_residual_execution();
-    REQUIRE(dense);
+    if (!dense) {
+        FAIL("The accepted circulation solution has no residual worker observation");
+        return;
+    }
     const auto residual = take(
         cp::encode_checkpoint_dense_residual_execution(*dense, manifest_limits.chunk, plan, {}));
     const auto environment = take(cf::capture_checkpoint_process_environment(
@@ -198,7 +201,10 @@ void Replay::verify(const cf::DiscreteCirculationLoads& current) const {
     }
     const auto execution = current.primal().closed_contour_execution();
     const auto dense = current.primal().solution().dense_residual_execution();
-    REQUIRE(dense);
+    if (!dense) {
+        FAIL("The accepted circulation solution has no residual worker observation");
+        return;
+    }
     check_ranges(execution, workers);
     const auto words = physical_words(current);
     if (mode == Mode::Parallel) {
