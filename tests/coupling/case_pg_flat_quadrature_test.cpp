@@ -2397,6 +2397,7 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
     work.maximum_partition_visits = 20'000'000;
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     auto document = case_with_rules();
+    document.field("numerics").field("linear").set("backend", fixture::string("sparse_llt"));
     document.field("resources")
         .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
     document.field("resources").set("maximum_wall_seconds", fixture::json("7200"));
