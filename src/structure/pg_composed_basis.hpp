@@ -11,6 +11,15 @@ namespace uvlas::structure::detail {
 /// certificate, whose lifetime encloses every evaluation and the cache itself.
 class PgComposedBasis {
 public:
+    /// The integer column borrows the accepted certificate's triangular storage.
+    struct TransformColumn {
+        std::span<const RankCell> units;
+        std::uint32_t fractional_bits;
+    };
+
+    [[nodiscard]] static TransformColumn transform_column(const PgConditioningCertificate&,
+                                                          PgRankBasisColumn);
+
     [[nodiscard]] static std::optional<PgComposedBasis> prepare(const PgConditioningCertificate&,
                                                                 ReferenceArithmetic&);
 
