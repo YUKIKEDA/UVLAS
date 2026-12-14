@@ -1256,16 +1256,16 @@ TEST_CASE(
             middle, core::TrialId{10}, core::NumericalGeneration{3}, bytes(updated_data), plan));
         rejects(newton.apply(updated, mass_generations, direction, newton_work, workspace),
                 core::FailureCode::StaleGeneration);
-        rejects(newton.centerline_offset(updated, mass_generations, q("1", "2"), newton_work,
+        rejects(newton.centerline_motion(updated, mass_generations, q("1", "2"), newton_work,
                                          workspace),
                 core::FailureCode::StaleGeneration);
         rejects(
-            newton.centerline_offset(trial, mass_generations, q("5", "4"), newton_work, workspace),
+            newton.centerline_motion(trial, mass_generations, q("5", "4"), newton_work, workspace),
             core::FailureCode::InvalidInput);
         auto short_curve = newton_work;
         short_curve.maximum_scalar_work = 1;
         rejects(
-            newton.centerline_offset(trial, mass_generations, q("1", "2"), short_curve, workspace),
+            newton.centerline_motion(trial, mass_generations, q("1", "2"), short_curve, workspace),
             core::FailureCode::ResourceExceeded);
         const auto law = take(c::CaseBeamConstitutiveReference::prepare(
             owner, generations, precision, limits, newton_work, plan));
@@ -2306,7 +2306,7 @@ void verify_free_beam_history(const c::CaseBeamStepState& oldest, const c::CaseB
                             hull(z.spatial_rotation_radians_per_second[axis])));
             if (node == 1) {
                 const auto& observed =
-                    std::get<io::ScaledTwoWord>(observation.world_position[axis]);
+                    std::get<io::ScaledTwoWord>(observation.world_components[axis]);
                 near(m::scale(enclosed_linear::word_enclosure(
                                   aero::detail::DoubleWord{observed.high, observed.low}, work),
                               m::exponent(observed.exponent2)),
@@ -2354,24 +2354,66 @@ void verify_material_samples(const c::CaseBeamLoadedFirst& first, std::span<Worl
         left[i] = interval(nodes[0].origin_metres[i]);
         right[i] = interval(nodes[1].origin_metres[i]);
     }
-    // Two identical half motions compose to the full motion. Solve
-    // (I + R_half) (x_mid - x0) = x1 - x0 by the Cayley transform.
-    const auto midpoint = [&](const WorldPoint& a0, const WorldPoint& a1) {
-        WorldPoint point{};
-        for (std::size_t i = 0; i < 3; ++i) {
-            const auto j = (i + 1) % 3, k = (i + 2) % 3;
-            const auto cross =
-                m::subtract(m::multiply(tangent[j], m::subtract(a1[k], a0[k], work), work),
-                            m::multiply(tangent[k], m::subtract(a1[j], a0[j], work), work), work);
-            point[i] = m::scale(m::subtract(m::add(a0[i], a1[i], work), cross, work), -1);
-        }
-        return point;
+    const auto hull = [&](const auto& word) {
+        return m::Interval{interval(word.lower).lower, interval(word.upper).upper};
     };
-    const auto middle = midpoint(left, right);
-    const auto half = m::add(one, m::square_root(squared, work), work);
-    for (auto& value : tangent)
-        value = m::divide(value, half, work);
-    const std::array expected{midpoint(left, middle), middle, midpoint(middle, right)};
+    const auto add = [&](const auto& a0, const auto& a1) { return m::add(a0, a1, work); };
+    const auto sub = [&](const auto& a0, const auto& a1) { return m::subtract(a0, a1, work); };
+    const auto mul = [&](const auto& a0, const auto& a1) { return m::multiply(a0, a1, work); };
+    const auto dot = [&](const WorldPoint& a0, const WorldPoint& a1) {
+        return add(add(mul(a0[0], a1[0]), mul(a0[1], a1[1])), mul(a0[2], a1[2]));
+    };
+    const auto cross = [&](const WorldPoint& x, const WorldPoint& y, std::size_t i) {
+        const auto j = (i + 1) % 3, k = (i + 2) % 3;
+        return sub(mul(x[j], y[k]), mul(x[k], y[j]));
+    };
+    WorldPoint left_rate{}, right_rate{}, spin_sum{}, spin_difference{}, tangent_rate{};
+    const auto& velocity = first.state.velocity().ends;
+    for (std::size_t i = 0; i < 3; ++i) {
+        left_rate[i] = hull(velocity[0].translation_metres_per_second[i]);
+        right_rate[i] = hull(velocity[1].translation_metres_per_second[i]);
+        const auto w0 = hull(velocity[0].spatial_rotation_radians_per_second[i]);
+        const auto w1 = hull(velocity[1].spatial_rotation_radians_per_second[i]);
+        spin_sum[i] = add(w1, w0);
+        spin_difference[i] = sub(w1, w0);
+    }
+    // For the relative unit quaternion q=(c,u), q'=(w1 q - q w0)/2
+    // in world axes. Differentiate t=u/(1+c), without differencing time samples.
+    const auto factor = m::divide(cosine, add(one, cosine), work);
+    for (std::size_t i = 0; i < 3; ++i)
+        tangent_rate[i] =
+            m::scale(add(add(mul(factor, spin_difference[i]), cross(spin_sum, tangent, i)),
+                         mul(tangent[i], dot(tangent, spin_difference))),
+                     -1);
+    // Solve (I + R_half) (x_mid - x0) = x1 - x0 by the Cayley
+    // transform, then differentiate the resulting midpoint formula.
+    const auto midpoint = [&](const WorldPoint& a0, const WorldPoint& a1, const WorldPoint& v0,
+                              const WorldPoint& v1) {
+        WorldPoint chord{}, rate{}, point{}, speed{};
+        for (std::size_t i = 0; i < 3; ++i) {
+            chord[i] = sub(a1[i], a0[i]);
+            rate[i] = sub(v1[i], v0[i]);
+        }
+        for (std::size_t i = 0; i < 3; ++i) {
+            point[i] = m::scale(sub(add(a0[i], a1[i]), cross(tangent, chord, i)), -1);
+            speed[i] = m::scale(
+                sub(sub(add(v0[i], v1[i]), cross(tangent, rate, i)), cross(tangent_rate, chord, i)),
+                -1);
+        }
+        return std::pair{point, speed};
+    };
+    const auto [middle, middle_rate] = midpoint(left, right, left_rate, right_rate);
+    const auto root = m::square_root(squared, work);
+    const auto half = add(one, root);
+    const auto half_rate = m::divide(dot(tangent, tangent_rate), root, work);
+    for (std::size_t i = 0; i < 3; ++i) {
+        tangent[i] = m::divide(tangent[i], half, work);
+        tangent_rate[i] = m::divide(sub(tangent_rate[i], mul(tangent[i], half_rate)), half, work);
+    }
+    const auto [quarter, quarter_rate] = midpoint(left, middle, left_rate, middle_rate);
+    const auto [third, third_rate] = midpoint(middle, right, middle_rate, right_rate);
+    const std::array expected{quarter,      middle,      third,      left_rate,
+                              quarter_rate, middle_rate, third_rate, right_rate};
     REQUIRE(output.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& sample = first.observations.values()[i];
@@ -2380,9 +2422,11 @@ void verify_material_samples(const c::CaseBeamLoadedFirst& first, std::span<Worl
             return;
         }
         CHECK(sample->observation.value() == i + 1);
+        CHECK(sample->quantity ==
+              (i < 3 ? c::CaseBeamPointQuantity::Position : c::CaseBeamPointQuantity::Velocity));
         for (std::size_t axis = 0; axis < 3; ++axis) {
             CAPTURE(i, axis);
-            const auto& x = std::get<io::ScaledTwoWord>(sample->world_position[axis]);
+            const auto& x = std::get<io::ScaledTwoWord>(sample->world_components[axis]);
             const auto words = en::word_enclosure(aero::detail::DoubleWord{x.high, x.low}, work);
             const auto error = en::finite_word(x.radius);
             const m::Interval enclosed{m::subtract(words, error, work).lower,
@@ -2407,11 +2451,18 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
     REQUIRE(fixture_file.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
     if (interior) {
-        extend_beam_observations(input, {"0.001953125", "0.001953125"});
+        extend_beam_observations(input, {"0.001953125", "0.001953125", "0.001953125", "0.001953125",
+                                         "0.001953125", "0.001953125", "0.001953125"});
         auto& samples = input.field("observations").elements;
         samples[0].field("point").set("coordinates", a::parse("[0.4375,0,0]"));
         samples[1].field("point").set("coordinates", a::parse("[0.875,0,0]"));
         samples[2].field("point").set("coordinates", a::parse("[1.3125,0,0]"));
+        constexpr std::array stations{"[0,0,0]", "[0.4375,0,0]", "[0.875,0,0]", "[1.3125,0,0]",
+                                      "[1.75,0,0]"};
+        for (std::size_t i = 0; i < stations.size(); ++i) {
+            samples[i + 3].field("point").set("coordinates", a::parse(stations[i]));
+            samples[i + 3].set("quantity", a::string("velocity"));
+        }
         if (series == FreeSeries::Shifted) {
             auto& reference =
                 input.field("model").field("beams").elements.front().field("nodes").elements;
@@ -2550,7 +2601,7 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
     const auto history = interval.history.values();
     const auto samples = interval.observations.values();
     REQUIRE(history.size() == (continue_series ? 3 : 1));
-    REQUIRE(samples.size() == (interior ? 3 : history.size()));
+    REQUIRE(samples.size() == (interior ? 8 : history.size()));
     for (std::size_t i = 0; i < samples.size(); ++i) {
         const auto index = interior ? std::size_t{0} : i;
         const auto& slot = history[index];
@@ -2571,9 +2622,10 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
             return;
         }
         CHECK(sample->observation.value() == i + 1);
+        CHECK(sample->quantity == local->quantity);
         for (std::size_t axis = 0; axis < 3; ++axis) {
-            const auto& x = std::get<io::ScaledTwoWord>(sample->world_position[axis]);
-            const auto& y = std::get<io::ScaledTwoWord>(local->world_position[axis]);
+            const auto& x = std::get<io::ScaledTwoWord>(sample->world_components[axis]);
+            const auto& y = std::get<io::ScaledTwoWord>(local->world_components[axis]);
             CHECK(x.high == y.high);
             CHECK(x.low == y.low);
             CHECK(x.radius == y.radius);
@@ -2606,7 +2658,7 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
         FAIL("missing beam observation");
         return;
     }
-    for (const auto& scalar : first_point->world_position)
+    for (const auto& scalar : first_point->world_components)
         CHECK(std::holds_alternative<io::ScaledTwoWord>(scalar));
     if (!continue_series)
         return;
@@ -2629,7 +2681,7 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
         FAIL("missing beam observation");
         return;
     }
-    for (const auto& scalar : second_point->world_position)
+    for (const auto& scalar : second_point->world_components)
         CHECK(std::holds_alternative<io::ScaledTwoWord>(scalar));
 
     const auto& third = std::get<c::CaseBeamLoadedBdf2>(retained(2));
@@ -2682,7 +2734,7 @@ TEST_CASE("A loaded free beam qualifies its actual first Newton endpoint",
 TEST_CASE("An eccentric beam observes its screw centerline in translated world frames",
           "[.beam-material][V-BEAM][BM-D01][BM-D06][BM-D08][N4-05][verification]") {
     namespace m = aero::detail::p1;
-    std::array<WorldPoint, 3> original{}, shifted{};
+    std::array<WorldPoint, 8> original{}, shifted{};
     check_loaded_beam_endpoints(FreeSeries::Material, original);
     check_loaded_beam_endpoints(FreeSeries::Shifted, shifted);
     m::Work work{0, 10'000, {}};
@@ -2691,8 +2743,10 @@ TEST_CASE("An eccentric beam observes its screw centerline in translated world f
     for (std::size_t i = 0; i < original.size(); ++i)
         for (std::size_t j = 0; j < offset.size(); ++j) {
             const auto change = m::subtract(shifted[i][j], original[i][j], work);
-            CHECK(m::compare(m::absolute(m::subtract(change, m::integer(offset[j]), work)).upper,
-                             threshold.lower) < 0);
+            CHECK(
+                m::compare(
+                    m::absolute(m::subtract(change, m::integer(i < 3 ? offset[j] : 0), work)).upper,
+                    threshold.lower) < 0);
         }
 }
 
@@ -3211,7 +3265,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
                 FAIL("missing interval sample");
                 return;
             }
-            const auto& x = std::get<io::ScaledTwoWord>(sample->world_position[0]);
+            const auto& x = std::get<io::ScaledTwoWord>(sample->world_components[0]);
             near(m::scale(
                      enclosed_linear::word_enclosure(aero::detail::DoubleWord{x.high, x.low}, work),
                      m::exponent(x.exponent2)),
@@ -3443,7 +3497,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
             FAIL("missing supported beam observation");
             return actual;
         }
-        const auto& observed = std::get<io::ScaledTwoWord>(point->world_position[0]);
+        const auto& observed = std::get<io::ScaledTwoWord>(point->world_components[0]);
         near(m::scale(enclosed_linear::word_enclosure(
                           aero::detail::DoubleWord{observed.high, observed.low}, work),
                       m::exponent(observed.exponent2)),
