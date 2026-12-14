@@ -4742,18 +4742,22 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
         const std::array rates{cf::BoundCirculationRate{fixture.faces[0].id, a::SingleWord{0.}}};
         const auto solve_loads = [&](const cf::DiscreteNonpenetrationInput& endpoint,
                                      const cf::DiscreteKnownFlowInput& known,
-                                     core::NumericalGeneration retained_generation) {
+                                     core::NumericalGeneration retained_generation,
+                                     const cf::FixedBdf2Circulation* stencil = nullptr) {
             const auto& shape = take_global(endpoint.contact.geometry()).get();
             auto request = circulation_request({scales, scales, circulation_units, velocity_units,
                                                 circulation_context(shape.context())},
                                                1, ls::Norm::Infinity);
             request.retained_generation = retained_generation;
-            const cf::DiscreteVectorLoadInput loads{endpoint.trial_stamp, retained_generation,
-                                                    velocities,           rates,
-                                                    a::SingleWord{1.},    zero};
-            return take(cf::solve_discrete_known_loads(endpoint, loads, known, std::monostate{},
-                                                       extended_velocity_limits.action, request,
-                                                       shared, *local, *kernel, same_trial_memory));
+            const auto explicit_rates = stencil == nullptr
+                                            ? std::span<const cf::BoundCirculationRate>{rates}
+                                            : std::span<const cf::BoundCirculationRate>{};
+            cf::DiscreteVectorLoadInput loads{endpoint.trial_stamp, retained_generation, velocities,
+                                              explicit_rates,       a::SingleWord{1.},   zero};
+            loads.fixed_bdf2 = stencil;
+            return cf::solve_discrete_known_loads(endpoint, loads, known, std::monostate{},
+                                                  extended_velocity_limits.action, request, shared,
+                                                  *local, *kernel, same_trial_memory);
         };
         const auto gamma_words = [](const cf::DiscreteKnownLoads& load) {
             const auto& circulation = take(load.circulation()).get();
@@ -4761,7 +4765,7 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
             const auto& words = std::get<numerics::TwoWord<double>>(coefficients.storage());
             return a::DoubleWord{words.hi.values()[0], words.lo.values()[0]};
         };
-        {
+        const auto first_release = [&] {
             // An actual initial contact has the bound TE and no wake facet or
             // material history. The first release must still carry signed T Gamma.
             auto bare_input = input_geometry;
@@ -4863,15 +4867,15 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
                                                            start_flow.coordinate_limits,
                                                            *geometry_work,
                                                            flow_workspace};
-            const auto initial_loads =
-                solve_loads(bare, initial_field, core::NumericalGeneration{79});
+            auto initial_loads =
+                take(solve_loads(bare, initial_field, core::NumericalGeneration{79}));
             auto solved_rows = bare_rows;
             solved_rows.front().circulation = gamma_words(initial_loads);
             auto solved = bare;
             solved.collocations = solved_rows;
             auto draft = with_birth;
             draft.history = {input.history.parent, {}};
-            const auto emitted = take(cf::derive_wake_strength_transition(
+            auto emitted = take(cf::derive_wake_strength_transition(
                 wake_si, first_interval, {solved, {}}, initial_loads, {draft, growth_points},
                 release.epoch, growth_limits, same_trial_memory));
             REQUIRE(emitted.history().size() == 1);
@@ -4880,7 +4884,10 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
                   sum_words(solved_rows.front().circulation));
             newborn.front().strength = a::DoubleWord{.5, -low};
             reject(release_once(), core::FailureCode::StaleGeneration);
-        }
+            return std::pair{std::move(initial_loads), std::move(emitted)};
+        }();
+        const auto& initial_loads = first_release.first;
+        const auto& first_transition = first_release.second;
         const cf::DiscreteKnownFlowInput parent_field{provider,
                                                       provider,
                                                       previous_flow.time,
@@ -4893,15 +4900,18 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
                                                        flow.time,        flow.projection,
                                                        flow.flow_limits, flow.coordinate_limits,
                                                        *geometry_work,   flow_workspace};
+        auto previous_trial = parent_strength;
+        previous_trial.history = {input.history.parent, first_transition.history()};
         const auto parent_loads =
-            solve_loads(parent_strength, parent_field, core::NumericalGeneration{80});
+            take(solve_loads(previous_trial, parent_field, core::NumericalGeneration{80}));
         auto actual_parent_gamma = parent_gamma;
         actual_parent_gamma[0].circulation = gamma_words(parent_loads);
-        auto actual_parent = parent_strength;
+        auto actual_parent = previous_trial;
         actual_parent.collocations = actual_parent_gamma;
         // The independent physical-band fixture's attached orientation is +1.
-        const std::array carried{cf::FrozenWakeTrace{newest_id, actual_parent_gamma[0].circulation},
-                                 cf::FrozenWakeTrace{mapped_old_id, parent_trace[0].strength}};
+        const std::array carried{
+            cf::FrozenWakeTrace{newest_id, actual_parent_gamma[0].circulation},
+            cf::FrozenWakeTrace{mapped_old_id, first_transition.history()[0].strength}};
         auto actual_current = with_owned_history;
         actual_current.history = {input.history.parent, {}};
         const auto derive = [&](const auto& verified_parent, const auto& draft) {
@@ -4921,10 +4931,54 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
             CHECK(sum_words(derived.history()[i].strength) == sum_words(carried[i].strength));
         }
         const auto low = std::get<a::DoubleWord>(derived.history()[1].strength);
-        CHECK(low.low == -low_word);
+        CHECK(low.low == std::get<a::DoubleWord>(first_transition.history()[0].strength).low);
         actual_current.history = {input.history.parent, derived.history()};
-        const auto current_loads =
-            solve_loads(actual_current, current_field, core::NumericalGeneration{81});
+        const auto& initial_circulation = take(initial_loads.circulation()).get();
+        const auto& parent_circulation = take(parent_loads.circulation()).get();
+        const auto prepare_stencil = [&](const auto& previous_release, const auto& previous_solve,
+                                         const auto& older_solve) {
+            return cf::FixedBdf2Circulation::prepare_free_wake(
+                transport_clock, previous_release, derived.material(), previous_solve, older_solve,
+                input.history.parent, trial_limits.transport, same_trial_memory);
+        };
+        reject(prepare_stencil(extended, parent_circulation, initial_circulation),
+               core::FailureCode::StaleGeneration);
+        reject(
+            prepare_stencil(first_transition.material(), initial_circulation, parent_circulation),
+            core::FailureCode::StaleGeneration);
+        const auto stencil = take(
+            prepare_stencil(first_transition.material(), parent_circulation, initial_circulation));
+        // Keep topology, time, parent and release IDs. Move one far wake vertex.
+        auto changed_positions = extended_xyz;
+        changed_positions[24] = 3.125;
+        auto displaced_input = extended_input;
+        displaced_input.current = a::SinglePositions{changed_positions};
+        const auto displaced_geometry = test_geometry::take(a::prepare_owned_geometry(
+            displaced_input, test_geometry::limits(), *geometry_work, same_trial_memory));
+        const auto displaced_contact = take_global(a::check_global_geometry(
+            extended_topology, displaced_geometry, cap, *global, same_trial_memory));
+        const auto displaced_query = earlier_collocation(displaced_geometry);
+        const std::array displaced_rows{cf::DiscreteCollocation{
+            a::FacetId{200}, displaced_query, frame, zero, a::SingleWord{.75}, a::SingleWord{0}}};
+        const cf::DiscreteNonpenetrationInput displaced_trial{
+            displaced_contact,          displaced_rows,    extended_panels,
+            actual_current.history,     input.trial_stamp, stamp,
+            p::RequestedSide::Automatic};
+        REQUIRE(solve_loads(displaced_trial, current_field, core::NumericalGeneration{83}));
+        reject(solve_loads(displaced_trial, current_field, core::NumericalGeneration{83}, &stencil),
+               core::FailureCode::StaleGeneration);
+        const auto current_loads = take(
+            solve_loads(actual_current, current_field, core::NumericalGeneration{81}, &stencil));
+        reject(solve_loads(actual_parent, parent_field, core::NumericalGeneration{82}, &stencil),
+               core::FailureCode::StaleGeneration);
+        REQUIRE(current_loads.bdf2_rate_count() == 1);
+        const auto rate = take(current_loads.bdf2_rate(0));
+        CHECK(rate.face == fixture.faces[0].id);
+        const Rat expected_rate =
+            4 * (3 * sum_words(gamma_words(current_loads)) -
+                 4 * sum_words(gamma_words(parent_loads)) + sum_words(gamma_words(initial_loads)));
+        REQUIRE(abs(expected_rate) > Rat{1, 1'000'000'000'000});
+        residual_expected(rate.rate, expected_rate);
         auto actual_trial_gamma = trial_gamma;
         actual_trial_gamma[0].circulation = gamma_words(current_loads);
         actual_current.collocations = actual_trial_gamma;

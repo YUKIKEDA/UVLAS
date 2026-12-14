@@ -152,6 +152,13 @@ struct WakeRetirementSource {
     io::detail::SiRationalWords time_seconds;
 };
 
+struct WakeMaterialTransitionBinding {
+    io::SchemaIdentity source;
+    CaseFlowClockQuery destination;
+    aero::detail::PreparedTopologyOwner parent_topology, current_topology;
+    std::array<std::byte, 32> parent_geometry, current_geometry;
+};
+
 /// Complete material correspondence between a parent and its wake trial.
 /// Each row pairs a retained owner with its parent, or identifies a new trailing-edge release.
 class WakeMaterialTransition {
@@ -179,6 +186,10 @@ public:
     [[nodiscard]] std::uint64_t used_steps() const noexcept {
         return used_steps_;
     }
+    [[nodiscard]] const WakeMaterialTransitionBinding& binding() const& noexcept {
+        return binding_;
+    }
+    [[nodiscard]] const WakeMaterialTransitionBinding& binding() const&& = delete;
 
 private:
     friend struct WakeTransportBuilder;
@@ -186,16 +197,18 @@ private:
                            core::PlannedBuffer<std::optional<RetiredWakeMaterialPoint>>&& retired,
                            std::optional<WakeWindowRequirements>&& window,
                            std::optional<WakeRetirementSource>&& retirement_source,
-                           std::uint64_t used_steps) noexcept
+                           WakeMaterialTransitionBinding binding, std::uint64_t used_steps) noexcept
         : rows_(std::move(rows)),
           retired_(std::move(retired)),
           window_(std::move(window)),
           retirement_source_(std::move(retirement_source)),
+          binding_(std::move(binding)),
           used_steps_(used_steps) {}
     core::PlannedBuffer<std::optional<FirstFreeWakePoint>> rows_;
     core::PlannedBuffer<std::optional<RetiredWakeMaterialPoint>> retired_;
     std::optional<WakeWindowRequirements> window_;
     std::optional<WakeRetirementSource> retirement_source_;
+    WakeMaterialTransitionBinding binding_;
     std::uint64_t used_steps_;
 };
 
