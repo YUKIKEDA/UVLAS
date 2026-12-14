@@ -1387,8 +1387,9 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
     endif()
     add_test(NAME coupling.case_pg_flat_equilibrium_seed
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-reference]")
+    # This opt-in full equilibrium took 375 s in Linux Release with concurrent solves.
     set_tests_properties(coupling.case_pg_flat_equilibrium_seed PROPERTIES
-        LABELS "FD-10;R-05;integration;verification" TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
+        LABELS "FD-10;R-05;integration;verification" TIMEOUT "$<IF:$<CONFIG:Release>,1200,5400>")
     add_test(NAME coupling.case_pg_flat_native_merge
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-native-merge]")
     set_tests_properties(coupling.case_pg_flat_native_merge PROPERTIES
