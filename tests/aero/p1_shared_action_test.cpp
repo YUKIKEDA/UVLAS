@@ -387,6 +387,88 @@ TEST_CASE("Gauss16 wake samples enclose the fixed age rule and complex phase",
     CHECK(invalid.allocated_bytes() == 0);
 }
 
+TEST_CASE("Material wake birth includes the affine slip across the oriented edge",
+          "[J1-D03][UW-D01][UW-D02][UW-D07][UI-D05][verification][negative]") {
+    const auto words = [](const std::array<double, 3>& xyz) {
+        return p::ContourVector{{{xyz[0], xyz[0]}, {xyz[1], xyz[1]}, {xyz[2], xyz[2]}}};
+    };
+    const auto context = test_geometry::context();
+    const auto left = words({0., -.5, 0.});
+    const auto right = words({.25, .5, .125});
+    const auto first_slip = words({2., 0., -.25});
+    const auto second_slip = words({.25, .75, .5});
+    const auto normal = words({.25, -.5, 1.});
+    constexpr p::ContourInterval core_radius{.125, .125};
+    constexpr p::ContourInterval gamma{-.75, -.75};
+    for (const auto& xyz :
+         {std::array{-.125, 0., .125}, std::array{-.25, -.75, .0625}, std::array{0., -.5, 0.}}) {
+        CAPTURE(xyz);
+        const auto density = [&](const Big& s) -> Big {
+            const Big x = Big(xyz[0]) - s / 4;
+            const Big y = Big(xyz[1]) + Big(.5) - s;
+            const Big z = Big(xyz[2]) - s / 8;
+            const Big slip_x = 2 - 7 * s / 4;
+            const Big slip_y = 3 * s / 4;
+            const Big slip_z = (3 * s - 1) / 4;
+            const Big ax = slip_y / 8 - slip_z;
+            const Big ay = slip_z / 4 - slip_x / 8;
+            const Big az = slip_x - slip_y / 4;
+            const Big r2 = x * x + y * y + z * z;
+            const Big epsilon2 = Big(1) / 64;
+            const Big a2 = r2 + epsilon2;
+            return Big(gamma.lower) *
+                   ((ax / 4 - ay / 2 + az) * (r2 - 2 * epsilon2) -
+                    3 * (x / 4 - y / 2 + z) * (x * ax + y * ay + z * az)) /
+                   (4 * boost::math::constants::pi<Big>() * a2 * a2 * sqrt(a2));
+        };
+        const auto integrate = [&](unsigned count) {
+            Big total{};
+            for (unsigned i = 0; i < count; ++i)
+                total += boost::math::quadrature::gauss<Big, 30>::integrate(density, Big(i) / count,
+                                                                            Big(i + 1) / count);
+            return total;
+        };
+        const auto reference = integrate(16);
+        REQUIRE(abs(reference - integrate(32)) < Big("1e-36"));
+        const auto point = words(xyz);
+        const auto stage = [&](const auto& first, const auto& second, const auto& v0,
+                               const auto& v1) {
+            return p::project_material_wake_birth(context, first, second, v0, v1, core_radius,
+                                                  gamma, point, normal);
+        };
+        const auto enclosure = stage(left, right, first_slip, second_slip);
+        REQUIRE(enclosure);
+        CHECK(Big(enclosure->lower) <= reference);
+        CHECK(reference <= Big(enclosure->upper));
+        CHECK(enclosure->upper - enclosure->lower < 1e-10);
+        const auto reversed = stage(right, left, second_slip, first_slip);
+        REQUIRE(reversed);
+        CHECK(Big(reversed->lower) <= -reference);
+        CHECK(-reference <= Big(reversed->upper));
+        const auto constant = stage(left, right, first_slip, first_slip);
+        REQUIRE(constant);
+        CHECK((reference < Big(constant->lower) || reference > Big(constant->upper)));
+        const auto no_slip = stage(left, right, p::ContourVector{}, p::ContourVector{});
+        REQUIRE(no_slip);
+        CHECK(no_slip->lower == 0.);
+        CHECK(no_slip->upper == 0.);
+    }
+    const auto point = words({0., 0., 0.});
+    rejected(p::project_material_wake_birth(context, left, left, first_slip, second_slip,
+                                            core_radius, gamma, point, normal),
+             core::FailureCode::InvalidInput);
+    const auto nonfinite = words({std::numeric_limits<double>::infinity(), 0., 0.});
+    rejected(p::project_material_wake_birth(context, left, right, nonfinite, second_slip,
+                                            core_radius, gamma, point, normal),
+             core::FailureCode::Nonfinite);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
+    REQUIRE(stop.request_stop());
+    rejected(p::project_material_wake_birth(context, left, right, first_slip, second_slip,
+                                            core_radius, gamma, point, normal, stop.get_token()),
+             core::FailureCode::Cancelled);
+}
+
 TEST_CASE("Straight wake age update agrees with the finite-core strip integral",
           "[UW-D01][UW-D02][UW-D07][UI-D05][verification][negative]") {
     const auto vector_words = [](const std::array<double, 3>& point) {
