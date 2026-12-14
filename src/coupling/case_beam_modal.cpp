@@ -79,15 +79,34 @@ p::Interval symmetric(const auto& values, std::size_t i, std::size_t j) {
         partition_fail(FailureCode::PrecisionUnresolved);
     return {lower, upper};
 }
+std::array<bool, extent> single_supports(const CaseBeamLoadedInitial& initial) {
+    std::array<bool, extent> fixed{};
+    for (const auto& row : initial.physical().supports.rows.values()) {
+        if (row.endpoint >= 2 || row.component >= 3 || !p::exact_zero(row.position) ||
+            !p::exact_zero(row.velocity))
+            partition_fail(FailureCode::Unsupported);
+        const auto index = 6 * static_cast<std::size_t>(row.endpoint) + row.component;
+        if (fixed[index])
+            partition_fail(FailureCode::RankUnresolved);
+        fixed[index] = true;
+        for (std::size_t j = 0; j < extent; ++j) {
+            const auto unit = p::integer(j == index ? 1 : 0);
+            if (p::compare(row.chart_gradient[j].lower, unit.lower) != 0 ||
+                p::compare(row.chart_gradient[j].upper, unit.upper) != 0)
+                partition_fail(FailureCode::Unsupported);
+        }
+    }
+    return fixed;
+}
+
 template <class Spectrum>
 core::Result<Spectrum>
 solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
-           const structure::ExactRational* initial_time, std::span<const CaseBeamWeldMember> chain,
-           std::span<const core::EvaluationTarget> targets, const auto& fixed_coordinates,
-           const auto& build, CaseBeamMassGenerations generations,
-           const eig::GeneralizedRequest& request, const structure::PgReferenceLimits& geometry,
-           const CaseBeamMassLimits& limits, std::uint64_t interval_steps,
-           core::ResourcePlan& plan) noexcept {
+           const CaseBeamLoadedInitial* single, std::span<const CaseBeamWeldMember> chain,
+           std::span<const core::EvaluationTarget> targets, const auto& build,
+           CaseBeamMassGenerations generations, const eig::GeneralizedRequest& request,
+           const structure::PgReferenceLimits& geometry, const CaseBeamMassLimits& limits,
+           std::uint64_t interval_steps, core::ResourcePlan& plan) noexcept {
     const auto started = std::chrono::steady_clock::now();
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Spectrum> {
@@ -126,9 +145,10 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                 if (retained->generation == context.cache.matrix)
                     partition_fail(FailureCode::StaleGeneration);
                 a::LocalRootScratch scratch;
-                if (initial_time) {
-                    const auto at = case_pg_intervals::rational(
-                        *initial_time, geometry.algebra.maximum_value_bits, work);
+                if (single) {
+                    const auto at =
+                        case_pg_intervals::rational(single->physical().supports.time.seconds,
+                                                    geometry.algebra.maximum_value_bits, work);
                     const auto encoded_time =
                         a::enclose_p1_value(at, core::Precision::Binary64, scratch);
                     const auto time_word = std::get<a::SingleWord>(encoded_time.center()).value;
@@ -169,7 +189,9 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                         partition_fail(FailureCode::ResourceExceeded);
                 };
                 check_budget();
-                const auto fixed = fixed_coordinates();
+                const auto fixed =
+                    single ? single_supports(*single)
+                           : std::array<bool, extent>{true, true, true, true, true, true};
                 const auto dimension =
                     chain.empty() ? extent
                                   : sd::partition_mul(6, sd::partition_add(chain.size(), 1));
@@ -301,32 +323,13 @@ core::Result<CaseBeamRestSpectrum> solve_case_beam_rest_modes(
     const sd::BeamLogPrecision& log, const structure::PgReferenceLimits& geometry,
     const CaseBeamMassLimits& limits, std::uint64_t interval_steps,
     CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan) noexcept {
-    const auto fixed_coordinates = [&] {
-        std::array<bool, extent> fixed{};
-        for (const auto& row : initial.physical().supports.rows.values()) {
-            if (row.endpoint >= 2 || row.component >= 3 || !p::exact_zero(row.position) ||
-                !p::exact_zero(row.velocity))
-                partition_fail(FailureCode::Unsupported);
-            const auto index = 6 * static_cast<std::size_t>(row.endpoint) + row.component;
-            if (fixed[index])
-                partition_fail(FailureCode::RankUnresolved);
-            fixed[index] = true;
-            for (std::size_t j = 0; j < extent; ++j) {
-                const auto unit = p::integer(j == index ? 1 : 0);
-                if (p::compare(row.chart_gradient[j].lower, unit.lower) != 0 ||
-                    p::compare(row.chart_gradient[j].upper, unit.upper) != 0)
-                    partition_fail(FailureCode::Unsupported);
-            }
-        }
-        return fixed;
-    };
     const auto build = [&] {
         return CaseBeamInertiaNewton::linearize_rest(source, initial, reference, law, generations,
                                                      log, geometry, limits, workspace, plan);
     };
-    return solve_rest<CaseBeamRestSpectrum>(
-        source, initial.state().placement(), &initial.physical().supports.time.seconds, {}, {},
-        fixed_coordinates, build, generations, request, geometry, limits, interval_steps, plan);
+    return solve_rest<CaseBeamRestSpectrum>(source, initial.state().placement(), &initial, {}, {},
+                                            build, generations, request, geometry, limits,
+                                            interval_steps, plan);
 }
 
 core::Result<CaseBeamWeldSpectrum>
@@ -339,13 +342,12 @@ solve_case_weld_rest_modes(const io::SiCase& source, std::span<const CaseBeamWel
                            CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan) noexcept {
     if (chain.empty())
         return std::unexpected(core::Failure{FailureCode::InvalidInput, operation});
-    const auto fixed = [] { return std::array{true, true, true, true, true, true}; };
     const auto build = [&] {
         return CaseBeamWeldRest::assemble(source, chain, generations, log, geometry, limits,
                                           workspace, plan);
     };
     return solve_rest<CaseBeamWeldSpectrum>(source, chain.front().trial.placement(), nullptr, chain,
-                                            targets, fixed, build, generations, request, geometry,
-                                            limits, interval_steps, plan);
+                                            targets, build, generations, request, geometry, limits,
+                                            interval_steps, plan);
 }
 } // namespace uvlas::coupling::detail

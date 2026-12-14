@@ -1,6 +1,7 @@
 #include "aero/certified_trigonometry_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
 #include "beam_fixed_free_test_support.hpp"
+#include "beam_weld_spectrum_reference.hpp"
 #include "coupling/case_beam_bdf2.hpp"
 #include "coupling/case_beam_first_newton.hpp"
 #include "coupling/case_beam_inertia_newton.hpp"
@@ -3167,6 +3168,7 @@ enum class WeldCheck : std::uint8_t {
     InitialAcceleration,
     WeldTime,
     PlanarTime,
+    Spectrum,
     RestChain,
     BrokenChain,
     ChangedLast,
@@ -3531,8 +3533,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool junction = check == WeldCheck::BendJunction;
     const bool bend = junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
-    const bool rest_chain = check == WeldCheck::ChangedLast || check == WeldCheck::WrongClamp ||
-                            check == WeldCheck::RestChain || check == WeldCheck::BrokenChain;
+    const bool rest_chain = check == WeldCheck::Spectrum || check == WeldCheck::ChangedLast ||
+                            check == WeldCheck::WrongClamp || check == WeldCheck::RestChain ||
+                            check == WeldCheck::BrokenChain;
     const bool torsion = check == WeldCheck::SpinStep || check == WeldCheck::SpinEvent ||
                          check == WeldCheck::SpinChart;
     const bool timed = torsion || check == WeldCheck::WeldTime || check == WeldCheck::PlanarTime;
@@ -3640,6 +3643,88 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         for (std::size_t i = 0; i < members.size(); ++i)
             CHECK(members[i].trial.trial().target() == original[i]);
     };
+    if (check == WeldCheck::Spectrum) {
+        namespace eig = numerics::eigen;
+        const auto& model = members.front().trial.trial().model();
+        const linear::Context context{
+            {model.fingerprint(), model.generation(), generations.reference, generations.chart,
+             core::SparsityGeneration{4}, core::NumericalGeneration{1}, core::ScaleGeneration{6},
+             generations.precision, core::Precision::TwoWord, core::WakePolicyGeneration{8},
+             core::TimeIntervalGeneration{9}, core::BackendGeneration{10}},
+            core::TrialId{1},
+            core::ScopeId{12},
+            core::ScopeId{13},
+            0.};
+        const auto order = static_cast<core::Index>(6 * count);
+        std::vector<double> components(6 * count);
+        std::vector<linear::UnitDimensions> position(6 * count);
+        for (std::size_t i = 0; i < components.size(); ++i) {
+            position[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
+            components[i] = i % 6 < 3 ? 1. : 2.;
+        }
+        const eig::GeneralizedRequest request{
+            {{components, 4.},
+             1.,
+             position,
+             {0, 0, -2, 0, 0, 0, 0},
+             {2, 1, 0, 0, 0, 0, 0},
+             context},
+            {{1e-8, core::ObservationId{20}, core::ScopeId{21}},
+             {1e-8, core::ObservationId{22}, core::ScopeId{23}},
+             {1e-8, core::ObservationId{24}, core::ScopeId{25}},
+             eig::NotRequested{}},
+            {core::Precision::TwoWord,
+             linear::RetainedPrecision{core::NumericalGeneration{52}},
+             {},
+             nullptr},
+            {order, order, {6 * count, 0, 0, 1}, linear::EstimateAdmission{1U << 28U}},
+            {},
+            false};
+        const auto extract = [&](const auto& policy, const auto& ids) {
+            return c::solve_case_weld_rest_modes(source, members, ids, generations, policy, log,
+                                                 chain_limits, mass, 5000000, workspace, plan);
+        };
+        auto stale = original;
+        ++stale.back().revision;
+        const auto wrong = extract(request, stale);
+        REQUIRE_FALSE(wrong);
+        CHECK(wrong.error().code == core::FailureCode::StaleGeneration);
+        auto limited = request;
+        --limited.limits.maximum_results;
+        const auto clipped = extract(limited, original);
+        REQUIRE_FALSE(clipped);
+        CHECK(clipped.error().code == core::FailureCode::ResourceExceeded);
+        unchanged();
+        const auto modes = extract(request, original);
+        unchanged();
+        if (!modes) {
+            FAIL("Weld rest modes failure " << static_cast<int>(modes.error().code) << " at "
+                                            << plan.allocated_bytes());
+            return;
+        }
+        CAPTURE(plan.allocated_bytes(), modes->residual_upper, modes->normalization_upper,
+                modes->orthogonality_upper);
+        REQUIRE(modes->free_coordinates.size() == 6 * count);
+        for (std::size_t i = 0; i < 6 * count; ++i)
+            CHECK(modes->free_coordinates.values()[i] == i + 6);
+        CHECK(modes->residual_upper <= 1e-8);
+        CHECK(modes->normalization_upper <= 1e-8);
+        CHECK(modes->orthogonality_upper <= 1e-8);
+        const auto& values = std::get<numerics::TwoWord<double>>(modes->eigenvalues.storage());
+        REQUIRE(values.hi.values().size() == 6 * count);
+        const auto& basis = std::get<numerics::TwoWord<double>>(modes->basis.storage());
+        REQUIRE(basis.hi.values().size() == 36 * count * count);
+        const test::weld_spectrum::Reference<50> reference(count);
+        const test::weld_spectrum::Reference<75> refined(count);
+        for (std::size_t i = 0; i < 6 * count; ++i) {
+            const auto lambda = values.hi.values()[i] + values.lo.values()[i];
+            CAPTURE(i, lambda);
+            REQUIRE(lambda > 0.);
+            reference.verify(i, values.hi.values()[i], values.lo.values()[i]);
+            refined.verify(i, values.hi.values()[i], values.lo.values()[i]);
+        }
+        return;
+    }
     if (rest_chain) {
         const auto result = c::CaseBeamWeldRest::assemble(source, members, generations, log,
                                                           chain_limits, mass, workspace, plan);
@@ -4338,6 +4423,50 @@ void clamp_chain(a::JsonToken& model) {
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
       "components":[0,1,2,3,4,5],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+}
+
+TEST_CASE("Welded beams retain every free coordinate in one generalized spectrum",
+          "[.beam-weld-spectrum][V-BEAM][BM-D01][BM-D03][EIG-03][CN-D04][FD-05][verification]["
+          "negative]") {
+    constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
+                                  "6.645658370790637867408353926e-11"};
+    for (const auto count : {16U, 32U, 64U}) {
+        auto input = weld_input(section, true, count);
+        auto& model = input.field("model");
+        clamp_chain(model);
+        input.field("resources")
+            .field("input")
+            .set("maximum_typed_bytes", a::parse(std::to_string(1000000 * (count / 4))));
+        configure_beam_wall_budget(input);
+        verify_weld(input, section, 0, WeldCheck::Spectrum);
+        if (count == 16) {
+            // Rz * Ry with both cosines 3/5 and sines 4/5. The first
+            // material axis then projects onto all three world axes.
+            const auto rotation = a::parse("[[0.36,-0.8,0.48],[0.48,0.6,0.64],[-0.8,0,0.6]]");
+            model.field("supports")
+                .elements.front()
+                .field("motion")
+                .field("origin")
+                .set("rotation", rotation);
+            auto& members = model.field("beams").elements;
+            auto& states = input.field("initial").field("state").field("beams").elements;
+            for (std::size_t i = 0; i < count; ++i) {
+                for (std::size_t j = 0; j < 2; ++j) {
+                    const auto station = static_cast<double>(i + j) / 16.;
+                    const auto xyz = a::parse("[" + std::to_string(0.36 * station) + "," +
+                                              std::to_string(0.48 * station) + "," +
+                                              std::to_string(-0.8 * station) + "]");
+                    auto& node = members[i].field("nodes").elements[j];
+                    node.set("rotation", rotation);
+                    node.set("origin", xyz);
+                    auto& pose = states[i].field("nodes").elements[j];
+                    pose.set("rotation", rotation);
+                    pose.set("position", xyz);
+                }
+            }
+            verify_weld(input, section, 0, WeldCheck::Spectrum);
+        }
+    }
 }
 
 TEST_CASE(

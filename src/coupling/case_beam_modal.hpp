@@ -14,7 +14,7 @@ struct BeamRestSpectrum {
     Original original;
     core::PlannedBuffer<std::size_t> free_coordinates;
     numerics::PrecisionBuffer<double> eigenvalues, basis;
-    double residual_upper, normalization_upper, orthogonality_upper;
+    double residual_upper{}, normalization_upper{}, orthogonality_upper{};
     numerics::eigen::GeneralizedPhysicalCoverageUnresolved physical_coverage;
 };
 
