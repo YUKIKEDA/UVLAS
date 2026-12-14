@@ -122,9 +122,11 @@ class StaticRun(unittest.TestCase):
         )
 
     def test_external_reference_admission(self):
-        # A zero iteration limit and a missing checkpoint are deliberate. Input
-        # rejection must precede both, without relying on a fixture checkpoint.
+        # Reject bad references before the preparation memory limit, the zero
+        # iteration limit or the absent checkpoint. A regression must not run
+        # the expensive reference preparation in this short test.
         case = flat_input(0)
+        case["resources"]["maximum_memory_bytes"] = 8 << 20
         reference = zero_displacement_reference(case)
         comparison = self.root / "observations.json"
         comparison.write_bytes(reference)
