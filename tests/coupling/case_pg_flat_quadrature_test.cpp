@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <thread>
 #include <tuple>
 
 namespace {
@@ -151,7 +153,8 @@ pg::ExactRational own(const Q& value, const pg::PgReferenceLimits& work,
 
 CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
                                     core::Workspace& workspace, core::ResourcePlan& memory,
-                                    std::uint64_t maximum_sources = 1) {
+                                    std::uint64_t maximum_sources = 1,
+                                    std::optional<std::uint64_t> maximum_gram_workers = {}) {
     constexpr auto profile = std::uint64_t{48} << 30U;
     constexpr std::uint64_t steps = 10'000'000'000'000;
     const CasePgReferenceLimits geometry{{work.algebra, 4, {}},
@@ -163,7 +166,7 @@ CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferen
     auto factor = work;
     factor.algebra.maximum_value_bits = 65'536;
     factor.algebra.maximum_work_bits = 262'144;
-    const CasePgChartLimits limits{
+    CasePgChartLimits limits{
         geometry,
         {profile, steps, 128, {}},
         {768, 704},
@@ -176,6 +179,8 @@ CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferen
         {factor, 1, maximum_sources, 500, 120'000},
         {factor, 512, 960, 140'000},
         100'000};
+    if (maximum_gram_workers)
+        limits.gram.maximum_workers = *maximum_gram_workers;
     const auto sixth = own(Q{1, 6}, work, memory), third = own(Q{1, 3}, work, memory);
     std::array<pg::ExactRational, 6> positions;
     for (std::size_t i = 0; i < positions.size(); ++i)
@@ -221,8 +226,36 @@ fixture::JsonToken placement_case() {
 
 } // namespace
 
+TEST_CASE("Case chart preparation caps finite Gram workers at both requested limits",
+          "[flat-gram-workers][FD-09][N4-08][verification]") {
+    const auto run = [](std::string_view case_workers,
+                        std::optional<std::uint64_t> caller_workers) {
+        auto input = placement_case();
+        input.field("resources").set("threads", fixture::json(std::string{case_workers}));
+        core::ResourcePlan memory{fixture::budget};
+        core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+        auto work = limits();
+        work.maximum_scalar_operations = 700'000'000;
+        work.maximum_partition_visits = 24'000'000;
+        const auto source = si(input, memory);
+        const auto chart =
+            prepare_placement_chart(source, work, workspace, memory, 1, caller_workers);
+        const auto* patch = fixture::take(chart.patch(0));
+        const auto rule = patch->fixed_rule();
+        REQUIRE(rule);
+        REQUIRE(rule->size() >= 4 * 192);
+        const auto info = fixture::take(patch->info());
+        REQUIRE(info.fixed_rule_workers);
+        return *info.fixed_rule_workers;
+    };
+    const auto available = std::max(1U, std::thread::hardware_concurrency());
+    CHECK(run("1", std::nullopt) == 1);
+    CHECK(run("2", 4) == std::min(2U, available));
+    CHECK(run("4", 2) == std::min(2U, available));
+}
+
 TEST_CASE("Case quadrature owns exact positive primary and independent flat-shell rules",
-          "[FD-10][N4-05][SI-D02][ST-08][verification][negative]") {
+          "[flat-rule][FD-10][N4-05][SI-D02][ST-08][verification][negative]") {
     auto input = case_with_rules();
     core::ResourcePlan memory{fixture::budget};
     const auto owning_plan =
@@ -279,7 +312,7 @@ TEST_CASE("Case quadrature owns exact positive primary and independent flat-shel
 }
 
 TEST_CASE("Actual static Case trial gives canonical gradient polynomials on every owned volume",
-          "[FD-10][ST-08][N4-06][verification][negative]") {
+          "[flat-gradient][FD-10][ST-08][N4-06][verification][negative]") {
     const auto input = placement_case();
     core::ResourcePlan memory{fixture::budget};
     const auto source = si(input, memory);
@@ -424,7 +457,7 @@ TEST_CASE("Actual static Case trial gives canonical gradient polynomials on ever
 }
 
 TEST_CASE("Flat Case caps the exact Newton line-search fractions",
-          "[FD-10][N4-05][R-05][negative]") {
+          "[flat-line-search][FD-10][N4-05][R-05][negative]") {
     // Physically derive Π(1+α) = ((1+α)²−1)²/8−α, rather than select a test step.
     auto input = case_with_rules();
     auto& policy = input.field("numerics").field("newton");
@@ -525,7 +558,7 @@ private:
 } // namespace
 
 TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse columns",
-          "[SH-D06][N4-05][R-05][negative]") {
+          "[flat-reduction][SH-D06][N4-05][R-05][negative]") {
     core::ResourcePlan memory{fixture::budget};
     const auto source = si(case_with_rules(), memory);
     auto work = limits();
@@ -645,7 +678,7 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
 }
 
 TEST_CASE("Flat Newton Case retains positive physical scales in original free chart order",
-          "[FD-10][N4-05][R-05][negative]") {
+          "[flat-newton-scales][FD-10][N4-05][R-05][negative]") {
     namespace ls = numerics::linear;
     using coupling::detail::prepare_case_pg_flat_newton_policy;
     auto input = placement_case();
@@ -805,7 +838,7 @@ TEST_CASE("Flat Newton Case retains positive physical scales in original free ch
 }
 
 TEST_CASE("Fixed Case reactions give world wrench on structure from original interval residual",
-          "[R-05][ST-08][FD-09][FD-10][verification][negative]") {
+          "[flat-reaction][R-05][ST-08][FD-09][FD-10][verification][negative]") {
     auto input = placement_case();
     input.field("units").set("length", fixture::string("mm"));
     auto& model = input.field("model");
@@ -1007,7 +1040,7 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
 }
 
 namespace {
-enum class FlatCaseTrialCheck : std::uint8_t { Loaded, Unloaded, ObservationOwners };
+enum class FlatCaseTrialCheck : std::uint8_t { Loaded, Unloaded, ObservationOwners, Native };
 
 void verify_observation_owners(const coupling::detail::CasePgFlatEquilibriumAccepted& first,
                                const coupling::detail::CasePgFlatEquilibriumAccepted& second,
@@ -1064,7 +1097,8 @@ void verify_observation_owners(const coupling::detail::CasePgFlatEquilibriumAcce
 
 void verify_flat_case_trial(FlatCaseTrialCheck check) {
     using namespace coupling::detail;
-    const bool unloaded = check != FlatCaseTrialCheck::Loaded;
+    const bool unloaded =
+        check != FlatCaseTrialCheck::Loaded && check != FlatCaseTrialCheck::Native;
     auto input = case_with_rules();
     input.field("numerics").field("linear").set("backend", fixture::string("sparse_llt"));
     constexpr std::uint64_t maximum_order = 384;
@@ -1113,7 +1147,9 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
             "spatial":{"kind":"constant","value":[2,0,0]},
             "multiplier":{"kind":"constant","value":[1]}
         }])");
-    if (unloaded)
+    if (check == FlatCaseTrialCheck::ObservationOwners)
+        loads = fixture::json("[]");
+    else if (unloaded)
         loads.elements.front().field("spatial").set("value", fixture::json("[0,0,0]"));
     model.field("shells").elements.front().set("loads", std::move(loads));
     core::ResourcePlan memory{fixture::budget};
@@ -1708,6 +1744,81 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         virtual_work += exact(direction[i][0]) * exact(action.values()[i][0]);
     CHECK(virtual_work == Q{4});
 
+    if (check == FlatCaseTrialCheck::Native) {
+        const auto* basis = fixture::take(bound.patch().conditioning().reference_basis());
+        const auto geometry = fixture::take(basis->source());
+        REQUIRE(fixture::take(geometry.partition.volumes()).size() == 8);
+        using Assembly = pg::detail::PgFlatTangentAssembly;
+        const auto original_order = 3 * reference.size();
+        const auto maximum_entries = original_order * (original_order + 1) / 2;
+        const auto matrix =
+            fixture::take(trial.assemble_native_tangent(maximum_entries, work, memory));
+        REQUIRE_FALSE(matrix.entries().empty());
+        CHECK(matrix.absolute_entry_radius()->sign() == 0);
+        std::pair<core::Index, core::Index> previous{-1, -1};
+        for (const auto& entry : matrix.entries()) {
+            const std::pair key{entry.column, entry.row};
+            REQUIRE(key > previous);
+            CHECK(entry.row <= entry.column);
+            previous = key;
+        }
+        const auto combined = fixture::take(matrix.apply({id, direction}, work, memory));
+        for (std::size_t row = 0; row < combined.size(); ++row)
+            for (unsigned axis = 0; axis < 3; ++axis)
+                CHECK(exact(combined.values()[row][axis]) == exact(action.values()[row][axis]));
+        const auto reduced_order = exact_chart.free_columns().size() * 3;
+        const auto reduce_limits = pg::detail::PgFlatReductionLimits{
+            work,
+            work,
+            work,
+            reduced_order,
+            reduced_order * reduced_order,
+            pg::detail::PgFlatTangentRetention::OriginalEnclosure};
+        const auto reduced = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+            exact_chart, trial.residual(), matrix, core::NumericalGeneration{77}, reduce_limits,
+            workspace, memory));
+        const auto centers = reduced.original_tangent();
+        if (!centers)
+            FAIL("The reduced physical centers must be retained");
+        CHECK(centers->entry_radius.sign() == 0);
+        REQUIRE(reduced.center().rows() == static_cast<core::Index>(reduced_order));
+        Q quadratic = 0;
+        const auto chart_columns = exact_chart.free_columns();
+        const auto& values = reduced.center();
+        const auto offsets = values.column_offsets();
+        for (std::size_t column = 0; column < reduced_order; ++column)
+            for (auto at = offsets[column]; at < offsets[column + 1]; ++at) {
+                const auto ordinal = static_cast<std::size_t>(at);
+                const auto row = static_cast<std::size_t>(values.row_indices()[ordinal]);
+                if (row < column)
+                    continue;
+                const auto k = exact(centers->lower_centers[ordinal]);
+                quadratic +=
+                    (row == column ? 1 : 2) * k *
+                    exact(direction[static_cast<std::size_t>(chart_columns[row / 3])][row % 3]) *
+                    exact(
+                        direction[static_cast<std::size_t>(chart_columns[column / 3])][column % 3]);
+            }
+        CHECK(quadratic == Q{4});
+
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+        std::stop_source stop;
+        REQUIRE(stop.request_stop());
+        auto cancelled = work;
+        cancelled.cancellation = stop.get_token();
+        core::ResourcePlan refused{0};
+        const auto interrupted = trial.assemble_native_tangent(maximum_entries, cancelled, refused);
+        REQUIRE_FALSE(interrupted);
+        CHECK(interrupted.error().code == core::FailureCode::Cancelled);
+        CHECK(refused.allocated_bytes() == 0);
+        const auto no_space =
+            trial.assemble_native_tangent(maximum_entries, work, refused, Assembly::Exact);
+        REQUIRE_FALSE(no_space);
+        CHECK(no_space.error().code == core::FailureCode::ResourceExceeded);
+        CHECK(refused.allocated_bytes() == 0);
+        return;
+    }
+
     const auto inertia = fixture::take(trial.original_mass_action({id, direction}, work, memory));
     CHECK(inertia.chart == id);
     CHECK(exact(inertia.mass_kg) == Q{1, 10});
@@ -1772,8 +1883,13 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
 } // namespace
 
 TEST_CASE("Flat Case trial connects admissibility, dead load and original tangent work",
-          "[R-05][ST-08][N4-05][FD-10][negative]") {
+          "[flat-loaded-trial][R-05][ST-08][N4-05][FD-10][negative]") {
     verify_flat_case_trial(FlatCaseTrialCheck::Loaded);
+}
+
+TEST_CASE("Flat Case volumes assemble, merge and reduce the same exact native tangent",
+          "[.flat-native-merge][R-05][ST-08][N4-05][negative][verification]") {
+    verify_flat_case_trial(FlatCaseTrialCheck::Native);
 }
 
 TEST_CASE("Unloaded flat Case qualifies the physical reference equilibrium",
@@ -1787,7 +1903,7 @@ TEST_CASE("Independent flat Case results cannot authorize one another's observat
 }
 
 TEST_CASE("Typed flat Case observes exact physical world displacement in the accepted chart",
-          "[R-05][FD-09][ST-08][verification][negative]") {
+          "[flat-displacement][R-05][FD-09][ST-08][verification][negative]") {
     using coupling::detail::CasePgFlatDisplacement;
     auto input = placement_case();
     auto& observations = input.field("observations").elements;
@@ -1897,7 +2013,7 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
 }
 
 TEST_CASE("Flat Case convergence requires every physical bound and exact seed correction",
-          "[FD-09][FD-10][N4-05][R-05][negative]") {
+          "[flat-convergence][FD-09][FD-10][N4-05][R-05][negative]") {
     namespace c = coupling::detail;
     namespace ls = numerics::linear;
     auto input = case_with_rules();
