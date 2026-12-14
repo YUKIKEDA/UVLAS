@@ -124,6 +124,7 @@ public:
           core::ResourcePlan&) const noexcept override;
 
 private:
+    friend class CaseFlatCheckpointGroups;
     using Gradient = structure::detail::PgFlatVolumeGradient;
     struct Patch {
         std::optional<CaseStaticPgPointPatch> bound;
@@ -188,6 +189,7 @@ public:
     [[nodiscard]] const structure::ExactRational& accepted_step() const&& = delete;
 
 private:
+    friend class CaseFlatCheckpointGroups;
     CasePgFlatIterate(io::SchemaIdentity source,
                       core::PlannedBuffer<structure::PgCartesianExactPosition>&& position,
                       CasePgFlatTrial&& trial, structure::ExactRational&& step) noexcept

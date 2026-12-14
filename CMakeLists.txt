@@ -228,13 +228,14 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
     src/coupling/case_uniform_flow_projection.cpp src/coupling/discrete_nonpenetration.cpp)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(uvlas_coupling PRIVATE src/coupling/checkpoint_closed_contour_execution.cpp
+        src/coupling/case_flat_checkpoint_groups.cpp
         src/coupling/checkpoint_flat_projected_rhs.cpp
         src/coupling/checkpoint_execution_environment.cpp)
 endif()
 uvlas_configure_target(uvlas_coupling)
 target_include_directories(uvlas_coupling PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(uvlas_coupling PUBLIC uvlas_io uvlas_aero
-    PRIVATE uvlas_numerics Boost::multiprecision Threads::Threads)
+    PRIVATE uvlas_numerics Boost::multiprecision Boost::hash2 Threads::Threads)
 
 add_library(uvlas_app_io STATIC src/app/validate_case.cpp src/app/inspect_result.cpp src/app/resume_budget.cpp
     src/app/si_case_file.cpp src/app/standalone_resume.cpp src/app/si_catalog_preview.cpp)
