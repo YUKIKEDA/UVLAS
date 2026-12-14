@@ -190,8 +190,8 @@ CaseBeamStepTrial::make(const core::Model& model, const CaseBeamStepState* paren
                         core::NumericalGeneration numerical, const CaseBeamReference& owner,
                         CaseBeamMassGenerations generations, CaseFlowClockQuery clock,
                         std::array<CaseBeamPhysicalNode, 2>&& ends, core::Precision representation,
-                        const structure::PgReferenceLimits& limits,
-                        core::ResourcePlan& plan) noexcept {
+                        const structure::PgReferenceLimits& limits, core::ResourcePlan& plan,
+                        bool restart) noexcept {
     return core::guard_entry(
         operation, FailureCode::InvalidInput, {}, [&]() -> core::Result<CaseBeamStepTrial> {
             try {
@@ -206,10 +206,17 @@ CaseBeamStepTrial::make(const core::Model& model, const CaseBeamStepState* paren
                     partition_fail(FailureCode::StaleGeneration);
                 if (parent) {
                     const auto& previous = parent->velocity().time;
+                    using Side = aero::detail::pchip::RequestedSide;
+                    const bool valid_step = clock.interval == previous.interval &&
+                                            clock.step > previous.step &&
+                                            clock.step - previous.step == 1;
+                    const bool valid_restart = previous.side == Side::Left &&
+                                               clock.interval > previous.interval &&
+                                               clock.interval - previous.interval == 1 &&
+                                               clock.step == 0 && clock.side == Side::Right;
                     if (!parent->accepted().active() ||
                         parent->placement().beam != reference.beam ||
-                        clock.stamp != previous.stamp || clock.interval != previous.interval ||
-                        clock.step <= previous.step || clock.step - previous.step != 1)
+                        clock.stamp != previous.stamp || !(restart ? valid_restart : valid_step))
                         partition_fail(FailureCode::StaleGeneration);
                 } else if (clock.step != 0 ||
                            clock.side != aero::detail::pchip::RequestedSide::Right) {

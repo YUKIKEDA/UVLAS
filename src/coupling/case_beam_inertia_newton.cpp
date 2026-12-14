@@ -2954,7 +2954,8 @@ core::Result<CaseBeamInertiaNewton> CaseBeamInertiaNewton::prepare_first_with_hi
     return guarded([&]() -> core::Result<CaseBeamInertiaNewton> {
         const auto target = trial.target();
         const auto& reference = take(owner.view()).get();
-        if (!trial.active() || target.parent != stamp || start.target.parent.has_value() ||
+        if (!trial.active() || target.parent != stamp ||
+            start.target.parent.has_value() != (v0.time.interval != 0) ||
             placement.target != target || placement.generations != generations ||
             start.generations != generations || placement.chart_anchors != start.chart_anchors ||
             placement.beam != reference.beam ||
@@ -3247,7 +3248,7 @@ core::Result<CaseBeamInitialAccelerationBalance> CaseBeamInertiaNewton::recover_
     const CaseBeamEndpointBalanceRequest& request, CaseBeamInertiaWorkspace& workspace,
     core::ResourcePlan& plan, const CaseBeamInitialStateAccuracy* state_accuracy) noexcept {
     return guarded([&]() -> core::Result<CaseBeamInitialAccelerationBalance> {
-        if (trial.target().parent.has_value())
+        if (trial.target().parent.has_value() != (current.time.interval != 0))
             throw ArithmeticStop{FailureCode::StaleGeneration};
         require_right_start(current.time);
         auto geometry = exact_limits;

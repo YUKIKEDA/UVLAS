@@ -1445,6 +1445,10 @@ add_test(NAME coupling.case_beam_supported_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-second]")
 set_tests_properties(coupling.case_beam_supported_second PROPERTIES
     LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_supported_restart
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-restart]")
+set_tests_properties(coupling.case_beam_supported_restart PROPERTIES
+    LABELS "V-BEAM;N4-05;verification;negative" TIMEOUT ${beam_free_series_timeout})
 add_test(NAME coupling.case_beam_loaded_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-second]")
 set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
