@@ -4,6 +4,7 @@ import csv
 import hashlib
 import importlib
 import json
+import math
 import runpy
 import struct
 import subprocess
@@ -568,6 +569,7 @@ class StaticRun(unittest.TestCase):
             path = folder / "case.json"
             path.write_bytes(source)
             (folder / "requests.json").write_bytes(original)
+            rhs = None
             self.invoke_recovery(role, action, folder, timeout=7300)
             self.assertEqual(path.read_bytes(), source)
             self.assertEqual((folder / "requests.json").read_bytes(), original)
@@ -578,13 +580,12 @@ class StaticRun(unittest.TestCase):
                 (folder / "requests.json").write_bytes(reordered)
                 checkpoint = folder / "checkpoint-7"
                 saved = {p.name: p.read_bytes() for p in checkpoint.iterdir()}
-                high = struct.unpack("<216d", saved["chunk-flat-rhs-hi-v2.bin"])
-                self.assertTrue(any(high))
+                rhs = self.check_loaded_rhs(saved)
                 self.invoke_recovery(role, "resume", folder, timeout=7300)
                 self.assertEqual(saved, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
                 self.assertEqual(path.read_bytes(), source)
                 self.assertEqual((folder / "requests.json").read_bytes(), reordered)
-            return {p.name: p.read_bytes() for p in (path.parent / "results").iterdir()}
+            return {p.name: p.read_bytes() for p in (path.parent / "results").iterdir()}, rhs
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             tasks = {
@@ -592,8 +593,27 @@ class StaticRun(unittest.TestCase):
                 for role in ("cli", "python")
                 for action in ("run", "save")
             }
-            outputs = {key: task.result() for key, task in tasks.items()}
-        self.check_loaded_plate(outputs, pressure, source)
+            results = {key: task.result() for key, task in tasks.items()}
+        self.assertEqual(results["cli", "save"][1], results["python", "save"][1])
+        self.check_loaded_plate({k: v[0] for k, v in results.items()}, pressure, source)
+
+    def check_loaded_rhs(self, saved):
+        chunks = json.loads(saved["manifest.json"])["chunks"]
+        self.assertEqual(len(chunks), 7)
+        for item in chunks:
+            data = saved[f"chunk-{item['name']}.bin"]
+            self.assertEqual(len(data), item["bytes"])
+            self.assertEqual(hashlib.sha256(data).hexdigest(), item["sha256"])
+        limit, elapsed, steps, consumed = struct.unpack("<4Q", saved["chunk-resume-budget-v1.bin"])
+        self.assertEqual((limit, steps, consumed), (7_200_000_000_000, 4, 1))
+        self.assertTrue(0 < elapsed < limit)
+        rhs = tuple(saved[f"chunk-flat-rhs-{word}-v2.bin"] for word in ("hi", "lo"))
+        for payload in rhs:
+            values = struct.unpack("<216d", payload)
+            self.assertTrue(all(map(math.isfinite, values)))
+            self.assertTrue(any(values[::3]))
+            self.assertFalse(any(values[1::3]) or any(values[2::3]))
+        return rhs
 
     def check_loaded_plate(self, outputs, pressure, source):
         continuous = outputs["cli", "run"]
