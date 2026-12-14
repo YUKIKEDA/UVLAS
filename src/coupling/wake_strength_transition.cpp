@@ -527,6 +527,15 @@ core::Result<WakeTransportRow> FreeWakeTrial::material_row(std::size_t i) const 
         *this, i, [](const auto&, std::size_t, const WakeTransportRow& row) { return row; });
 }
 
+core::Result<WakeTransportCorrection>
+FreeWakeTrial::material_correction(std::size_t i, std::uint64_t maximum_steps,
+                                   const std::stop_token& stop) const noexcept {
+    return material_entry<WakeTransportCorrection>(
+        *this, i, [&](const auto& part, std::size_t index, const auto&) {
+            return part.free_correction(index, maximum_steps, stop);
+        });
+}
+
 core::Result<WakeTransportPositionDual>
 FreeWakeTrial::material_position_dual(std::size_t i) const noexcept {
     return material_entry<WakeTransportPositionDual>(

@@ -148,6 +148,10 @@ struct FreeWakeTrial {
     /// Transport residual and optional tangent in the material order used by the seeds.
     /// This reads the trial, without deciding convergence or accepting the step.
     [[nodiscard]] core::Result<WakeTransportRow> material_row(std::size_t) const noexcept;
+    /// Evaluate the same trial's linear defect and time-block correction in material order.
+    [[nodiscard]] core::Result<WakeTransportCorrection>
+    material_correction(std::size_t, std::uint64_t maximum_steps,
+                        const std::stop_token& = {}) const noexcept;
     /// Seeded position terms in that same order, for current, previous and older
     /// positions. Velocity pullbacks remain on their respective transport endpoints.
     [[nodiscard]] core::Result<WakeTransportPositionDual>
