@@ -2190,7 +2190,10 @@ void verify_free_beam_history(const c::CaseBeamStepState& oldest, const c::CaseB
     REQUIRE(current.endpoint.supports.rows.size() == 0);
     REQUIRE(current.endpoint.physical.original_residual.size() == 12);
     for (const auto& row : current.endpoint.physical.original_residual.values()) {
-        REQUIRE(row);
+        if (!row) {
+            FAIL("missing original beam residual");
+            continue;
+        }
         near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
     }
     for (const auto& row : current.endpoint.algorithmic_original_momentum)
@@ -2598,14 +2601,20 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     CHECK(support.component == 0);
     REQUIRE(physical.physical.original_residual.size() == 13);
     for (const auto& row : physical.physical.original_residual.values()) {
-        REQUIRE(row);
+        if (!row) {
+            FAIL("missing original beam residual");
+            continue;
+        }
         CHECK(m::compare(m::absolute(enclosed_linear::physical_enclosure(*row, work)).upper,
                          threshold.lower) < 0);
     }
     const auto near = [&](const c::BeamMassInterval& value, const c::BeamMassInterval& exact) {
         CHECK(m::compare(m::absolute(m::subtract(value, exact, work)).upper, threshold.lower) < 0);
     };
-    REQUIRE(physical.qualified_initial_support);
+    if (!physical.qualified_initial_support) {
+        FAIL("missing initial support qualification");
+        return;
+    }
     near(physical.qualified_initial_support->maximum_position_fraction, m::integer(0));
     near(physical.qualified_initial_support->maximum_velocity_fraction, m::integer(0));
     if (requested == SupportedBeamStep::ShortRest || requested == SupportedBeamStep::FixedFree) {
@@ -2784,7 +2793,10 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     near(terminal.endpoint.physical.supports.rows.values().front().velocity, m::integer(0));
     REQUIRE(terminal.endpoint.physical.physical.original_residual.size() == 13);
     for (const auto& row : terminal.endpoint.physical.physical.original_residual.values()) {
-        REQUIRE(row);
+        if (!row) {
+            FAIL("missing original beam residual");
+            continue;
+        }
         near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
     }
     for (const auto& row : terminal.endpoint.algorithmic_original_momentum)
@@ -2840,7 +2852,10 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     near(second.endpoint.supports.rows.values().front().velocity, m::integer(0));
     REQUIRE(second.endpoint.physical.original_residual.size() == 13);
     for (const auto& row : second.endpoint.physical.original_residual.values()) {
-        REQUIRE(row);
+        if (!row) {
+            FAIL("missing original beam residual");
+            continue;
+        }
         near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
     }
     for (const auto& row : second.endpoint.algorithmic_original_momentum)
@@ -2943,7 +2958,10 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         near(actual.endpoint.physical_support_force_newtons[0][0], root_reaction);
         REQUIRE(actual.endpoint.physical.original_residual.size() == 13);
         for (const auto& row : actual.endpoint.physical.original_residual.values()) {
-            REQUIRE(row);
+            if (!row) {
+                FAIL("missing original beam residual");
+                continue;
+            }
             near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
         }
         for (const auto& row : actual.endpoint.algorithmic_original_momentum)
@@ -2953,8 +2971,12 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         REQUIRE(actual.observations.size() == 4);
         for (std::size_t i = 0; i < 4; ++i)
             REQUIRE(actual.observations.values()[i].has_value() == (i + 1 == index));
-        const auto& observed =
-            std::get<io::ScaledTwoWord>(actual.observations.values()[index - 1]->world_position[0]);
+        const auto& point = actual.observations.values()[index - 1];
+        if (!point) {
+            FAIL("missing supported beam observation");
+            return actual;
+        }
+        const auto& observed = std::get<io::ScaledTwoWord>(point->world_position[0]);
         near(m::scale(enclosed_linear::word_enclosure(
                           aero::detail::DoubleWord{observed.high, observed.low}, work),
                       m::exponent(observed.exponent2)),
