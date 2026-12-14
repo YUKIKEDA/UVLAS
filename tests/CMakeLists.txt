@@ -1488,6 +1488,13 @@ file(SHA256 "${beam_modal_record}" beam_modal_sha)
 if(NOT beam_modal_sha STREQUAL "95a8afeeee1f350736efaeedc2167754fb2a44c560fb7a69aca2c4158eed46d7")
     message(FATAL_ERROR "V-BEAM frozen physical v4 record differs from the adoption audit")
 endif()
+foreach(weld_schedule IN ITEMS step event chart)
+    add_test(NAME coupling.case_beam_weld_${weld_schedule}
+        COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-${weld_schedule}]")
+    set_tests_properties(coupling.case_beam_weld_${weld_schedule} PROPERTIES
+        LABELS "V-BEAM;BM-D05;BM-D06;N4-05;CN-D04;FD-05;J1-D01;verification;negative"
+        RESOURCE_LOCK beam_newton TIMEOUT ${beam_free_series_timeout})
+endforeach()
 add_test(NAME coupling.case_beam_weld_bend_time
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-bend-time]")
 set_tests_properties(coupling.case_beam_weld_bend_time PROPERTIES

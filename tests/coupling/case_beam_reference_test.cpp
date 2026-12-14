@@ -3162,6 +3162,9 @@ enum class WeldCheck : std::uint8_t {
     InitialAcceleration,
     WeldTime,
     PlanarTime,
+    SpinStep,
+    SpinEvent,
+    SpinChart,
     ColdMismatch,
     Unsupported
 };
@@ -3254,6 +3257,148 @@ void check_tip_balance(const c::CaseBeamChainEquilibrium& result, std::size_t ax
     CHECK(upper <= 1e-8);
 }
 
+// This independent reference stays strictly inside (-pi/2,pi/2).
+// The certified atan_two primitive expects a positive sine.
+c::BeamMassInterval motion_angle(const c::BeamMassInterval& sine, const c::BeamMassInterval& cosine,
+                                 aero::detail::p1::Work& work) {
+    namespace m = aero::detail::p1;
+    REQUIRE(m::compare(cosine.lower, {}) > 0);
+    if (m::exact_zero(sine))
+        return m::integer(0);
+    const auto angle = m::atan_two(m::absolute(sine), cosine, m::pi_constant(work), work);
+    return m::compare(sine.upper, {}) < 0 ? m::negate(angle, work) : angle;
+}
+
+void verify_spin(const c::CaseBeamWeldInterval& result, WeldCheck check,
+                 core::ChartGeneration first) {
+    namespace m = aero::detail::p1;
+    using I = m::Interval;
+    m::Work work{0, 2000000, {}};
+    const auto from = [&](const R& value) {
+        return c::case_pg_intervals::rational(value, limits.algebra.maximum_value_bits, work);
+    };
+    const auto threshold = from(exact_decimal("1e-12"));
+    const auto near = [&](const I& actual, const I& expected) {
+        const auto difference = m::absolute(m::subtract(actual, expected, work));
+        CAPTURE(c::enclosed_linear::outward_word(difference.upper));
+        CHECK(m::compare(difference.upper, threshold.lower) < 0);
+    };
+    // beam-weld-spin-oracle.py independently solves the four torsional rows.
+    constexpr std::array reference{
+        std::array{"0", "0", "0", "0", "-447.20496894409937888198757763975155",
+                   "1788.8198757763975155279503105590062",
+                   "-0.0071428571428571428571428571428571429"},
+        std::array{"0.00037346137987166996597649582674423637",
+                   "0.0015663720314883272502643205189260950",
+                   "0.28681833974144253386994879493957353", "1.2029737201830353282029981585352410",
+                   "443.87896939347755545311446333346825", "29.473879212372374295927430475561962",
+                   "-0.0060493087208655580007300078869219490"},
+        std::array{"0.00094900855814922640879665737463296306",
+                   "0.0025587083953303853728520166922170982",
+                   "0.74063129596360542923679374008729744", "0.92274179476988361219320224290736041",
+                   "475.11721606050342955691660408016980", "-445.17317704078722293901024164220552",
+                   "-0.025799148194072809099956399521006075"},
+        std::array{"0.0020812758344343978706050764330949782",
+                   "0.0053719228901154416248727831642541630",
+                   "1.1681923312334537638197755082075830", "2.3211761993341061755978002323443357",
+                   "454.95574076912584687490968412309715", "844.04256438183622365124427744760378",
+                   "-0.065956368632995787291199033643838842"},
+        std::array{"0.0014903934870282270288567756629233086",
+                   "0.0032666843164471885366694245351859793",
+                   "0.76219774504908831300207198253900297", "0.90484859478739369189145383164251081",
+                   "291.66588830246266970276371657183099", "-536.92136867070982070723357163863846",
+                   "-0.047776167953152173062373419136217623"}};
+    const bool chart = check == WeldCheck::SpinChart;
+    const auto frames = result.frames.values();
+    REQUIRE(frames.size() == (chart ? 3 : 4));
+    using Side = aero::detail::pchip::RequestedSide;
+    for (std::size_t t = 0; t < frames.size(); ++t) {
+        const auto& frame = frames[t];
+        const bool final = t + 1 == frames.size();
+        const bool right = !chart && t == 2;
+        CAPTURE(t, frame.iterations);
+        const auto& ref = reference[final ? (chart                          ? 4
+                                             : check == WeldCheck::SpinStep ? 2
+                                                                            : 3)
+                                    : t   ? 1
+                                          : 0];
+        REQUIRE(frame.states.size() == 2);
+        REQUIRE(frame.physical.size() == 4);
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto& state = frame.states.values()[i];
+            if (!state) {
+                FAIL("missing member");
+                continue;
+            }
+            REQUIRE(state->accepted().active());
+            const auto& at = state->velocity().time;
+            CHECK(at.step == ((!t || right) ? 0 : 1));
+            CHECK(at.interval == (t > 1 ? 1 : 0));
+            CHECK(at.side == ((!t || right) ? Side::Right : Side::Left));
+            CHECK(state->placement().generations.chart.value() ==
+                  first.value() + (chart && final ? 1U : 0U));
+            if (t) {
+                const auto& parent = frames[t - 1].states.values()[i];
+                if (!parent) {
+                    FAIL("missing ancestor");
+                    continue;
+                }
+                CHECK(state->history().velocity.predecessor == parent->history().velocity.accepted);
+                if (right || chart) {
+                    for (std::size_t n = 0; n < 2; ++n) {
+                        CHECK(state->placement().chart_anchors[n] ==
+                              parent->placement().ends[n].rotation);
+                        if (right) {
+                            CHECK(state->placement().ends[n].rotation ==
+                                  parent->placement().ends[n].rotation);
+                            CHECK(state->placement().ends[n].origin_metres ==
+                                  parent->placement().ends[n].origin_metres);
+                            for (std::size_t j = 0; j < 3; ++j) {
+                                const auto& x = state->velocity()
+                                                    .ends[n]
+                                                    .spatial_rotation_radians_per_second[j];
+                                const auto& y = parent->velocity()
+                                                    .ends[n]
+                                                    .spatial_rotation_radians_per_second[j];
+                                CHECK(x.lower == y.lower);
+                                CHECK(x.upper == y.upper);
+                            }
+                        }
+                    }
+                }
+            }
+            for (std::size_t n = 0; n < 2; ++n) {
+                const auto& r = state->placement().ends[n].rotation;
+                const auto& rate = state->velocity().ends[n].spatial_rotation_radians_per_second;
+                const auto& accel =
+                    frame.physical.values()[2 * i + n].spatial_rotation_radians_per_second_squared;
+                const auto expected = [&](std::size_t base) {
+                    return i + n ? from(exact_decimal(ref[base + i + n - 1])) : m::integer(0);
+                };
+                near(motion_angle(from(r[7]), from(r[4]), work), expected(0));
+                near(from(r[0]), m::integer(1));
+                for (std::size_t j = 0; j < 3; ++j) {
+                    near({from(rate[j].lower).lower, from(rate[j].upper).upper},
+                         j ? m::integer(0) : expected(2));
+                    near(accel[j], j ? m::integer(0) : expected(4));
+                }
+            }
+        }
+        for (std::size_t j = 0; j < 6; ++j)
+            near(frame.reaction[j], j == 3 ? from(exact_decimal(ref[6])) : m::integer(0));
+        if (!t)
+            continue;
+        const auto points = frame.observations.values();
+        REQUIRE(points.size() == (chart ? 2 : 4));
+        CHECK(points[0].has_value() == (t == 1));
+        CHECK(points[1].has_value() == final);
+        if (!chart) {
+            CHECK(points[2].has_value() == right);
+            CHECK(points[3].has_value() == !final);
+        }
+    }
+}
+
 void verify_planar_step(const c::CaseBeamWeldFrame& frame) {
     namespace m = aero::detail::p1;
     using I = m::Interval;
@@ -3307,9 +3452,7 @@ void verify_planar_step(const c::CaseBeamWeldFrame& frame) {
              expected(0));
         near(from(pose.origin_metres[1]), expected(1));
         near(from(pose.origin_metres[2]), m::integer(0));
-        near(
-            m::atan_two(from(pose.rotation[3]), from(pose.rotation[0]), m::pi_constant(work), work),
-            expected(2));
+        near(motion_angle(from(pose.rotation[3]), from(pose.rotation[0]), work), expected(2));
         near(from(pose.rotation[8]), m::integer(1));
         for (std::size_t i = 0; i < 3; ++i) {
             near(hull(rate.translation_metres_per_second[i]),
@@ -3360,7 +3503,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool junction = check == WeldCheck::BendJunction;
     const bool bend = junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
-    const bool timed = check == WeldCheck::WeldTime || check == WeldCheck::PlanarTime;
+    const bool torsion = check == WeldCheck::SpinStep || check == WeldCheck::SpinEvent ||
+                         check == WeldCheck::SpinChart;
+    const bool timed = torsion || check == WeldCheck::WeldTime || check == WeldCheck::PlanarTime;
     const bool dynamic =
         timed || check == WeldCheck::InitialAcceleration || check == WeldCheck::ColdMismatch;
     const bool solve = dynamic || transverse || bend || check == WeldCheck::Solve ||
@@ -3374,7 +3519,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
     const c::CaseFlowClockLimits clock_limits{
         {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
-        1,
+        torsion ? 2U : 1U,
         3};
     const auto clock =
         take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
@@ -3516,6 +3661,10 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 FAIL("weld step failure " << static_cast<int>(run.error().code) << " at "
                                           << plan.allocated_bytes() << " bytes");
             CAPTURE(run->iterations, plan.allocated_bytes());
+            if (torsion) {
+                verify_spin(*run, check, generations.chart);
+                return;
+            }
             if (check == WeldCheck::PlanarTime) {
                 REQUIRE(run->frames.size() == 2);
                 verify_planar_step(run->frames.values()[1]);
@@ -4103,6 +4252,58 @@ void clamp_chain(a::JsonToken& model) {
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
       "components":[0,1,2,3,4,5],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+}
+
+void welded_spin_input(WeldCheck check) {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true, 2);
+    clamp_chain(input.field("model"));
+    const bool chart = check == WeldCheck::SpinChart;
+    const bool event = check == WeldCheck::SpinEvent;
+    input.field("resources").set("maximum_wall_seconds", a::parse("600"));
+    configure_beam_wall_budget(input);
+    input.field("analysis").set("loads", a::parse(R"([
+        {"kind":"couple","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.5,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[0.05,0,0]}}
+    ])"));
+    if (event)
+        input.field("analysis").field("loads").elements.front().set("series", a::parse(R"({
+        "kind":"pchip","times":[0.001953125,0.00390625],"values":[[0.05,0,0],[0.15,0,0]],"outside":{"kind":"hold"}})"));
+    if (chart)
+        extend_beam_observations(input, {"0.00390625"});
+    else {
+        extend_beam_observations(
+            input, {event ? "0.00390625" : "0.0029296875", "0.001953125", "0.001953125"});
+        auto& points = input.field("observations").elements;
+        points[2].field("comparison").set("side", a::string("right"));
+        points[2].set("quantity", a::string("acceleration"));
+        points[3].field("comparison").set("side", a::string("both"));
+    }
+    auto& intervals = input.field("analysis").field("intervals");
+    intervals = a::parse(R"([
+        {"start":0,"end":0.001953125,"step":0.001953125,"restart":"initial"},
+        {"start":0.001953125,"end":0.00390625,"step":0.001953125,"restart":"event"}])");
+    if (chart)
+        intervals.elements[1].set("restart", a::string("chart_change"));
+    if (!chart && !event)
+        intervals.elements[1] = a::parse(
+            R"({"start":0.001953125,"end":0.0029296875,"step":0.0009765625,"restart":"step_change"})");
+    verify_weld(input, section, 0, check);
+}
+
+TEST_CASE("A welded shaft changes step with physical angular acceleration",
+          "[.beam-weld-step][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05][verification]["
+          "negative]") {
+    welded_spin_input(WeldCheck::SpinStep);
+}
+TEST_CASE("A welded shaft recovers the two sides of a load event",
+          "[.beam-weld-event][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05][verification]["
+          "negative]") {
+    welded_spin_input(WeldCheck::SpinEvent);
+}
+TEST_CASE("A welded shaft keeps two accepted states across a chart change",
+          "[.beam-weld-chart][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05][verification]["
+          "negative]") {
+    welded_spin_input(WeldCheck::SpinChart);
 }
 
 TEST_CASE("Welded members bend under a transverse step force",
