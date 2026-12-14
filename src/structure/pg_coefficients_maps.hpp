@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <utility>
 
 namespace uvlas::structure::detail {
@@ -32,6 +33,8 @@ inline PgPoly pg_global_curvature(PgCoefficientAlgebra& op, const PgPoly& legend
 }
 struct PgCoefficientMapBuilder {
     PgCoefficientGeneration& generated;
+    std::span<ExactRational> reconstruction;
+    std::size_t stride;
     void add(core::Index source, std::uint8_t target, ExactRational coefficient) {
         auto& g = generated;
         auto& data = g.data;
@@ -101,25 +104,43 @@ struct PgCoefficientMapBuilder {
             return a.target < b.target || (a.target == b.target && a.source.value < b.source.value);
         });
     }
-    PgPoly reconstruct(std::uint8_t target, PgCellIndex cell, PgCoefficientField field) {
+    ExactRational& reconstructed_coefficient(ExactPowers powers) {
+        const auto first = static_cast<std::size_t>(powers.first);
+        const auto second = static_cast<std::size_t>(powers.second);
+        pg_require_identity(first < reconstruction.size() / stride && second < stride);
+        return reconstruction[first * stride + second];
+    }
+    void check_field(std::uint8_t target, PgCellIndex cell, PgCoefficientField field,
+                     const PgPoly& expected) {
         auto& g = generated;
         auto& op = g.op;
         const auto entries = g.data.required.values().first(g.data.required_count);
         const auto start =
             std::lower_bound(entries.begin(), entries.end(), target,
                              [](const auto& entry, std::uint8_t id) { return entry.target < id; });
-        PgPoly value;
+        std::size_t nonzero_terms = 0;
         for (auto it = start; it != entries.end() && it->target == target; ++it) {
             const auto& coefficient = g.get(it->source.value, cell, field);
-            if (!coefficient.terms().empty())
-                value = op.a(value, op.s(coefficient, it->coefficient));
+            for (const auto& term : coefficient.terms()) {
+                auto& sum = reconstructed_coefficient(term.powers);
+                const auto was_nonzero = sum.sign() != 0;
+                auto contribution = op.rm(term.coefficient, it->coefficient);
+                sum = was_nonzero ? op.ra(sum, contribution) : std::move(contribution);
+                nonzero_terms -= static_cast<std::size_t>(was_nonzero);
+                nonzero_terms += static_cast<std::size_t>(sum.sign() != 0);
+            }
+            if (nonzero_terms > op.limits.maximum_terms)
+                g.exceeded();
         }
-        return value;
-    }
-    void check_field(std::uint8_t target, PgCellIndex cell, PgCoefficientField field,
-                     const PgPoly& expected) {
-        const auto actual = reconstruct(target, cell, field);
-        pg_require_identity(pg_equal(actual, expected));
+        for (const auto& term : expected.terms()) {
+            auto& sum = reconstructed_coefficient(term.powers);
+            pg_require_identity(sum == term.coefficient);
+            sum = {};
+        }
+        for (auto& sum : reconstruction) {
+            pg_require_identity(sum.sign() == 0);
+            sum = {};
+        }
     }
     void verify_basic(const PgGraphView& graph) {
         auto& g = generated;
