@@ -124,6 +124,48 @@ ls::Context replay_context(const io::SchemaIdentity& source,
 }
 } // namespace
 
+core::Result<CasePgFlatEquilibriumLinear>
+flat_replay_linear(const io::SiCase& source, const CasePgFlatReplayState& state) noexcept {
+    using structure::detail::partition_take;
+    constexpr auto operation = core::Operation::SolveLinear;
+    return core::guard_entry(
+        operation, core::FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<CasePgFlatEquilibriumLinear> {
+            try {
+                const auto& system = state.system();
+                const auto& typed = partition_take(source.source_case()).get();
+                const auto input = partition_take(typed.identity());
+                const auto prepared = state.chart.static_source();
+                if (!prepared || !io::detail::same_identity(input, *prepared) ||
+                    system.center().rows() == 0 ||
+                    system.chart() != state.seed.placement().identity)
+                    return std::unexpected(
+                        core::Failure{core::FailureCode::StaleGeneration, operation});
+
+                const auto generation = system.projected_rhs().generation();
+                // Reserve the full Newton RHS range first so that no later
+                // right-hand side reuses a correction's numerical generation.
+                const auto iterations = partition_take(typed.root())
+                                            .numerics.record()
+                                            .newton.record()
+                                            .maximum_iterations.unsigned_value();
+                const auto first = structure::detail::partition_add(generation.value(), iterations);
+                static const ReplayAlgebraicConsumer consumer;
+                return CasePgFlatEquilibriumLinear{replay_context(input, system),
+                                                   core::RhsGeneration{generation.value()},
+                                                   generation,
+                                                   core::NumericalGeneration{first},
+                                                   core::ObservationId{1},
+                                                   core::ObservationId{2},
+                                                   consumer};
+            } catch (const structure::detail::PartitionAbort& error) {
+                auto failure = error.failure;
+                failure.operation = operation;
+                return std::unexpected(failure);
+            }
+        });
+}
+
 core::Result<structure::detail::PgFlatNewtonCorrection>
 solve_flat_replay_correction(const io::SiCase& source, const CasePgFlatReplayState& state,
                              const structure::PgReferenceLimits& work,
@@ -136,32 +178,18 @@ solve_flat_replay_correction(const io::SiCase& source, const CasePgFlatReplaySta
             try {
                 if (work.cancellation.stop_requested())
                     return std::unexpected(core::Failure{core::FailureCode::Cancelled, operation});
+                const auto linear = partition_take(flat_replay_linear(source, state));
                 const auto& system = state.system();
-                const auto input =
-                    partition_take(partition_take(source.source_case()).get().identity());
-                const auto prepared = state.chart.static_source();
-                if (!prepared || !io::detail::same_identity(input, *prepared) ||
-                    system.center().rows() == 0 ||
-                    system.chart() != state.seed.placement().identity)
-                    return std::unexpected(
-                        core::Failure{core::FailureCode::StaleGeneration, operation});
                 const auto policy = partition_take(
                     prepare_case_pg_flat_newton_policy(source, state.chart, work, plan));
-                const auto context = replay_context(input, system);
-                const auto generation = system.projected_rhs().generation().value();
-                const ls::SparseOperator matrix{system.center(), context};
-                const ls::Rhs<double> rhs{system.projected_rhs(), context,
-                                          core::RhsGeneration{generation}};
-                const auto scales = partition_take(policy.scales(system.chart(), context));
-                const ReplayAlgebraicConsumer consumer;
+                const ls::SparseOperator matrix{system.center(), linear.seed};
+                const ls::Rhs<double> rhs{system.projected_rhs(), linear.seed, linear.first_rhs};
+                const auto scales = partition_take(policy.scales(system.chart(), linear.seed));
                 const ls::Precision<double> precision{
-                    ls::RetainedPrecision{
-                        core::NumericalGeneration{structure::detail::partition_add(generation, 1)}},
-                    {},
-                    consumer};
+                    ls::RetainedPrecision{linear.first_correction}, {}, linear.evaluator};
                 return structure::detail::solve_pg_flat_correction(
                     {matrix, system.tangent_radii(), rhs, system.original_rhs(), scales}, precision,
-                    policy.linear_accuracy(core::ObservationId{1}, core::ObservationId{2}),
+                    policy.linear_accuracy(linear.residual, linear.backward_error),
                     policy.linear_limits(), work, plan);
             } catch (const structure::detail::PartitionAbort& error) {
                 auto failure = error.failure;
