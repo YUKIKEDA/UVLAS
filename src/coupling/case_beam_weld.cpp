@@ -633,12 +633,13 @@ void verify_equilibrium(const io::SiCase& source, const io::schema::Case& root,
 }
 } // namespace
 
+namespace {
 core::Result<CaseBeamChainEquilibrium>
-solve_case_beam_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerations generations,
-                      const case_clock_detail::Grid& clock, const CaseFlowClockLimits& clock_limits,
-                      const q::BeamLogPrecision& log, const structure::PgReferenceLimits& geometry,
-                      const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace,
-                      core::ResourcePlan& plan) noexcept {
+solve_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerations generations,
+            const case_clock_detail::Grid& clock, const CaseFlowClockLimits& clock_limits,
+            const q::BeamLogPrecision& log, const structure::PgReferenceLimits& geometry,
+            const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace,
+            core::ResourcePlan& plan, bool axial_only) noexcept {
     auto result = q::partition_entry([&]() -> core::Result<CaseBeamChainEquilibrium> {
         const auto start = std::chrono::steady_clock::now();
         q::ReferenceArithmetic math{geometry, plan};
@@ -686,6 +687,8 @@ solve_case_beam_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerat
             values[n - 1] = math.add(values[n - 1], values[n]);
         // Use the same ordering as the section law: three forces, then three couples.
         const auto component = mode.value_or(0);
+        if (axial_only && component != 0)
+            partition_fail(FailureCode::Unsupported);
         const auto load_axis = component % 3;
         const bool transverse = component == 1 || component == 2;
         const auto axis = transverse ? 3 - load_axis : load_axis;
@@ -844,6 +847,16 @@ solve_case_beam_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerat
     if (!result)
         result.error().operation = operation;
     return result;
+}
+} // namespace
+core::Result<CaseBeamChainEquilibrium>
+solve_case_beam_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerations generations,
+                      const case_clock_detail::Grid& clock, const CaseFlowClockLimits& clock_limits,
+                      const q::BeamLogPrecision& log, const structure::PgReferenceLimits& geometry,
+                      const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace,
+                      core::ResourcePlan& plan) noexcept {
+    return solve_chain(source, chain, generations, clock, clock_limits, log, geometry, limits,
+                       workspace, plan, false);
 }
 namespace {
 using I = m::Interval;
@@ -1331,4 +1344,76 @@ CaseBeamWeldRest::assemble(const io::SiCase& source, Chain chain,
     return result;
 }
 
+core::Result<CaseBeamWeldPreload> CaseBeamWeldPreload::solve(
+    const io::SiCase& source, Chain chain, CaseBeamMassGenerations generations,
+    const case_clock_detail::Grid& clock, const CaseFlowClockLimits& clock_limits,
+    const q::BeamLogPrecision& log, const structure::PgReferenceLimits& geometry,
+    const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace,
+    core::ResourcePlan& plan) noexcept {
+    auto result = q::partition_entry([&]() -> core::Result<CaseBeamWeldPreload> {
+        const auto start = std::chrono::steady_clock::now();
+        CaseBeamWeldPreload out{};
+        out.state = partition_take(solve_chain(source, chain, generations, clock, clock_limits, log,
+                                               geometry, limits, workspace, plan, true));
+        try {
+            q::ReferenceArithmetic math{geometry, plan};
+            math.admit(512);
+            const auto root = partition_take(partition_take(source.source_case()).get().root());
+            const auto resources = root.resources.record();
+            m::Work work{out.state.scalar_work, limits.maximum_scalar_work, limits.cancellation};
+            const auto from = [&](const R& value) {
+                return case_pg_intervals::rational(value, geometry.algebra.maximum_value_bits,
+                                                   work);
+            };
+            const auto wall = from(
+                math.mul(quantity(source, resources.maximum_wall_seconds, {{0, 0, 1, 0}}, math),
+                         math.constant("1000000000")));
+            const auto check_time = [&] {
+                math.cancel();
+                const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         std::chrono::steady_clock::now() - start)
+                                         .count();
+                if (m::compare(m::integer(elapsed).upper, wall.lower) >= 0)
+                    partition_fail(FailureCode::ResourceExceeded);
+            };
+            check_time();
+            using Block = CaseBeamWeldRest::Block;
+            const auto count =
+                partition_index(q::partition_add(q::partition_mul(chain.size(), 3), 1));
+            out.stiffness = partition_take(plan.allocate<Block>(count, operation));
+            out.mass = partition_take(plan.allocate<Block>(count, operation));
+            out.damping = partition_take(plan.allocate<Block>(count, operation));
+            // Only constant axial forces at the centreline ends are admitted.
+            // Their potential is linear in translation, so its Hessian is zero.
+            // Equal frames and coincident welds make the chart lift an identity.
+            for (std::size_t i = 0; i < chain.size(); ++i) {
+                check_time();
+                const auto& member = chain[i];
+                const auto& trial = out.state.trials.values()[i];
+                const auto& target = out.state.equilibrium.nodes.values()[2 * i].target;
+                if (!trial || !target ||
+                    target != out.state.equilibrium.nodes.values()[2 * i + 1].target)
+                    partition_fail(FailureCode::StaleGeneration);
+                auto local = limits;
+                local.maximum_scalar_work -= work.used;
+                std::uint64_t used{};
+                const auto matrices = partition_take(CaseBeamInertiaNewton::stationary_member(
+                    source, trial->placement(), trial->velocity(), member.reference, member.law,
+                    generations, log, geometry, local, workspace, plan, used, nullptr, &*target));
+                work.used = q::partition_add(work.used, used);
+                add_rest_blocks(out.stiffness.values(), matrices.stiffness.values(), i, work);
+                add_rest_blocks(out.mass.values(), matrices.mass.values(), i, work);
+                add_rest_blocks(out.damping.values(), matrices.damping.values(), i, work);
+            }
+            check_time();
+            out.scalar_work = work.used;
+            return out;
+        } catch (const m::ArithmeticFailure& failure) {
+            partition_fail(failure.code);
+        }
+    });
+    if (!result)
+        result.error().operation = operation;
+    return result;
+}
 } // namespace uvlas::coupling::detail
