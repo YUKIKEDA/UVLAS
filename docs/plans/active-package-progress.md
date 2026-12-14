@@ -16,6 +16,10 @@
 
 ## 12月15日の進捗
 
+- **平板の質量行列** #545を#539に積んだ。R-05のNastran入力で、質量行列の全5,184成分が変更前後で一致した。Caseと方向配列を準備した後の24回の計算に64 MiBの上限を設けた。作業配列を再利用する前は11回目で停止したが、変更後は最初の単位変位の設定を含めて61,766,592 Bで全列を計算できた。平衡と固有値の求解はこの測定に含めていない。
+- **梁の断面力** #543と#544を#542に積んだ。断面力とモーメントを弾性分、粘性分、合計に分けて照合した。8本、16本、32本をつないだ梁の計168断面で、先端荷重との釣り合いを検査した。32本のときの最大相対誤差は力が約0.318%、モーメントが約0.914%で、両方とも1%未満だった。
+- **載荷再開の精度検査** 一様引張の診断版では、接線と変形勾配をより細かい格子に射影し、2回目の補正を認定できた。3回目は右辺の区間の半幅が約 $8.56\times10^{-108}$ となり、許容値の約 $2.17\times10^{-108}$ を超えた。載荷時の通常実行と再開の成功はまだ確認できていない。
+- **V-MULTIの正式格子** 7時5分時点で逆作用は256区画のうち110区画まで終わった。次に逆行列と元の行列の積を検査する。事前に小格子で直列と4区画並列の結果が一致し、途中から再開しても同じ値が得られることを確認した。
 - **梁の断面内の点** #542を#540に積んだ。剛性行列を指定した断面と円断面で、両端と内部の計3位置について、偏心点の位置と断面の姿勢、両端の力とモーメント、仮想仕事を照合した。3,068項目が通り、偏心の符号を逆にすると186件の不一致を検出した。
 - **R-05の3入力での追試** Gmsh、Nastran、パラメトリックの順に684、684、683項目が通った。各入力で載荷後の8領域の応力、軸方向の慣性仕事 $39878/375$ kg m²、軸振動の角振動数と振幅を照合した。内力と線探索の計算で有理数の分子と分母をそれぞれ最大8,192ビットに制限し、配列の解放後に領域を再利用する試験用実行ファイルを使った。計測時点で使った配列領域は先頭から最大42,044,128 Bだったが、スカラーや管理領域などを含まない。試験の確保上限は1 TiBで、各入力の経過時間は422〜434秒だった。製品の64 MiB・10秒の条件は満たしていない。
 - **接線の組み立て** #541を#534に積んだ。平板の軸伸びとせん断に関わる4成分を積分し、積分値3,800個が独立計算と一致した。R-05のNastran入力で、初回補正後の8領域の接線を組み立てる際の累積確保量が53,257,024 Bから52,967,744 Bに減った。このうち、整数表を作った後の積和と出力でスカラーの `operator new` の呼出しは120,678,389回から4,421,935回に減った。計算時間は3巡の範囲が重なり、短縮を確認できなかった。
@@ -150,7 +154,7 @@
 - [連結梁の初期加速度 #508](https://github.com/YUKIKEDA/UVLAS/pull/508)、[連結梁の時間積分 #513](https://github.com/YUKIKEDA/UVLAS/pull/513)、[横力による曲げの時間発展 #514](https://github.com/YUKIKEDA/UVLAS/pull/514)、[ねじりと区間の切替 #516](https://github.com/YUKIKEDA/UVLAS/pull/516)
 - [固定自由梁の剛性と質量 #518](https://github.com/YUKIKEDA/UVLAS/pull/518)、[全自由度の固有値解析 #522](https://github.com/YUKIKEDA/UVLAS/pull/522)、[静止時の梁の減衰 #524](https://github.com/YUKIKEDA/UVLAS/pull/524)、[軸力で伸縮した梁 #527](https://github.com/YUKIKEDA/UVLAS/pull/527)、[追従力と非対称接線 #530](https://github.com/YUKIKEDA/UVLAS/pull/530)、[純曲げで大きく回転した梁 #531](https://github.com/YUKIKEDA/UVLAS/pull/531)、[軸力を受ける梁の固有値 #533](https://github.com/YUKIKEDA/UVLAS/pull/533)、[固有ベクトルと固定端のモード反力 #536](https://github.com/YUKIKEDA/UVLAS/pull/536)
 - [一定ひずみと断面のねじり #537](https://github.com/YUKIKEDA/UVLAS/pull/537)、[線形先端力の12条件 #538](https://github.com/YUKIKEDA/UVLAS/pull/538)、[断面原点の変更と偏心慣性 #540](https://github.com/YUKIKEDA/UVLAS/pull/540)
-- [梁の偏心点と仮想仕事 #542](https://github.com/YUKIKEDA/UVLAS/pull/542)
+- [梁の偏心点と仮想仕事 #542](https://github.com/YUKIKEDA/UVLAS/pull/542)、[断面の力とモーメント #543](https://github.com/YUKIKEDA/UVLAS/pull/543)、[168断面での釣り合い #544](https://github.com/YUKIKEDA/UVLAS/pull/544)
 
 ### IM-03の提出分
 
@@ -161,7 +165,7 @@
 - [過渡平板への空力荷重の反映 #504](https://github.com/YUKIKEDA/UVLAS/pull/504)、[同時刻の試行の照合 #505](https://github.com/YUKIKEDA/UVLAS/pull/505)、[運動方程式の独立座標への変換 #507](https://github.com/YUKIKEDA/UVLAS/pull/507)、[速度の補正 #509](https://github.com/YUKIKEDA/UVLAS/pull/509)
 - [平板の動的接線 #510](https://github.com/YUKIKEDA/UVLAS/pull/510)、[構造の位置補正 #512](https://github.com/YUKIKEDA/UVLAS/pull/512)、[変形後の構造評価 #517](https://github.com/YUKIKEDA/UVLAS/pull/517)、[変形後の向きと内力 #521](https://github.com/YUKIKEDA/UVLAS/pull/521)
 - [動的接線の縮約 #523](https://github.com/YUKIKEDA/UVLAS/pull/523)、[元の自由度の内力 #525](https://github.com/YUKIKEDA/UVLAS/pull/525)、[接線行列の結合 #528](https://github.com/YUKIKEDA/UVLAS/pull/528)、[平板の接線の転置求解 #534](https://github.com/YUKIKEDA/UVLAS/pull/534)、[混在Caseの構造と後流の同時求解 #539](https://github.com/YUKIKEDA/UVLAS/pull/539)
-- [接線の積和とせん断成分の照合 #541](https://github.com/YUKIKEDA/UVLAS/pull/541)、[変形後の慣性力 #529](https://github.com/YUKIKEDA/UVLAS/pull/529)
+- [接線の積和とせん断成分の照合 #541](https://github.com/YUKIKEDA/UVLAS/pull/541)、[変形後の慣性力 #529](https://github.com/YUKIKEDA/UVLAS/pull/529)、[整合質量行列の作業配列 #545](https://github.com/YUKIKEDA/UVLAS/pull/545)
 
 ### IM-06の提出分
 
@@ -234,9 +238,9 @@
 
 | パッケージ | 先行工程を待たずに進めている作業 | 先行工程が必要な検証 |
 |---|---|---|
-| IM-02 | 梁の断面合力とモーメントを照合する。R-05は平衡計算と固有値計算の所要時間を分けて測る | シェル接続の照合が残る。V-PGの全受入系列には、同じ試行状態での求解と観測の照合が必要 |
+| IM-02 | 梁の中心線に質量を加えた場合の質量行列と固有値を照合する。R-05は3形式で作業配列の変更後の載荷平衡と固有対を再検査する | シェル接続の照合が残る。V-PGの全受入系列には、同じ試行状態での求解と観測の照合が必要 |
 | IM-03 | 混在Caseの同時求解で得た荷重と後流を、観測と次の時刻の履歴につなぐ。V-MULTIは逆作用を計算中 | 正式格子で全行の残差と16観測を認定するには逆作用の誤差評価が必要。有限窓の採用には観測量別のSI尺度と距離の定義が必要 |
-| IM-06 | 一様引張の2回目の補正で接線の誤差が後方誤差の許容値を超えた。接線の精度を上げて再検査する | 配布版での保存指定と、R-05の3入力での載荷平衡の照合が残る。全状態の保存と再開にはIM-04・05の受理状態、Windowsの来歴、V-STATEの環境対を使う |
+| IM-06 | 一様引張の3回目の補正で、許容差を変えずに内力の射影精度を上げて右辺の誤差を検査する | 配布版での保存指定と、R-05の3入力での載荷平衡の照合が残る。全状態の保存と再開にはIM-04・05の受理状態、Windowsの来歴、V-STATEの環境対を使う |
 
 ### これまでの検証記録
 
