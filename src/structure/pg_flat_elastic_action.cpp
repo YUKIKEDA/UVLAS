@@ -1096,7 +1096,19 @@ R maximum_gradient_norm(const PgFlatOriginalBasisVolume& basis, ReferenceArithme
     return maximum;
 }
 
-constexpr std::uint32_t tangent_grid_bits = 128;
+std::uint32_t tangent_grid_bits(PgFlatTangentAssembly mode, const PgReferenceLimits& limits) {
+    switch (mode) {
+    case PgFlatTangentAssembly::Exact:
+        return 0;
+    case PgFlatTangentAssembly::BoundedDyadic:
+        return limits.algebra.maximum_value_bits > 128 ? 128 : 0;
+    case PgFlatTangentAssembly::RefinedDyadic:
+        if (limits.algebra.maximum_value_bits <= refined_tangent_bits)
+            partition_fail(core::FailureCode::ResourceExceeded);
+        return refined_tangent_bits;
+    }
+    partition_fail(core::FailureCode::InvalidInput);
+}
 
 using ScaledGradient = std::array<Integer, dim>;
 using ScaledDual = std::array<ScaledGradient, gradient_lanes>;
@@ -1150,8 +1162,8 @@ struct NativeDenominator {
 };
 
 R materialize_scaled_native(const Integer& numerator, const NativeDenominator& scale,
-                            bool outward_grid, ReferenceArithmetic& math) {
-    if (!outward_grid) {
+                            std::uint32_t grid, ReferenceArithmetic& math) {
+    if (grid == 0) {
         // All entries share the denominator. Remove its power of two before
         // computing the remaining GCD, which only needs the odd component.
         math.charge(2);
@@ -1173,7 +1185,6 @@ R materialize_scaled_native(const Integer& numerator, const NativeDenominator& s
 
     // The lower endpoint has error at most one grid spacing,
     // including when it is zero and omitted from storage.
-    constexpr auto grid = tangent_grid_bits;
     check_native_width(partition_add(rank_bits(numerator), grid + 1),
                        math.limits.algebra.maximum_work_bits);
     math.charge(4);
@@ -1196,9 +1207,10 @@ R materialize_scaled_native(const Integer& numerator, const NativeDenominator& s
 std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnessEntry> output,
                                                   const PgFlatOriginalBasisVolume& basis,
                                                   NativeMomentTables moments,
-                                                  std::uint64_t retained_moments, bool outward_grid,
-                                                  ReferenceArithmetic& math,
+                                                  std::uint64_t retained_moments,
+                                                  std::uint32_t grid, ReferenceArithmetic& math,
                                                   core::PlannedBuffer<ScaledDual>& dual) {
+    const bool outward_grid = grid != 0;
     const auto columns = basis.columns();
     std::uint64_t terms = 0, maximum_terms = 0;
     // Admit aggregate-sized integer work before constructing the shared denominators.
@@ -1359,7 +1371,7 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
                     const auto& numerator = block[a * dim + b];
                     if (numerator == 0)
                         continue;
-                    auto lower = materialize_scaled_native(numerator, scale, outward_grid, math);
+                    auto lower = materialize_scaled_native(numerator, scale, grid, math);
                     if (lower.sign() != 0)
                         output[used++] = {columns[left] * dim + a, columns[right] * dim + b,
                                           std::move(lower)};
@@ -1614,8 +1626,7 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                 constexpr std::uint64_t live =
                     (polynomials + mandel_components + tangent_table_count + 1) * strain_slots +
                     (strain_depth + 1) + shared_live;
-                const bool enclose = mode == PgFlatTangentAssembly::BoundedDyadic &&
-                                     limits.algebra.maximum_value_bits > tangent_grid_bits;
+                const bool enclose = tangent_grid_bits(mode, limits) != 0;
                 const auto gradient_storage = partition_mul(enclose ? 2 : 1, gradient_slots);
                 math.admit(partition_add(live, partition_add(gradient_storage, enclose ? 2 : 0)));
                 const auto material = isotropic(law, math);
@@ -1843,15 +1854,15 @@ core::Result<PgFlatNativeStiffnessTriangle> PgFlatTangentMoments::assemble_nativ
                                   ? std::move(state.triangle)
                                   : allocate<PgFlatNativeStiffnessEntry>(math, capacity);
                 auto local_triangle = output.values().first(possible);
-                const bool outward_grid = mode == PgFlatTangentAssembly::BoundedDyadic &&
-                                          limits.algebra.maximum_value_bits > tangent_grid_bits;
+                const auto grid = tangent_grid_bits(mode, limits);
+                const bool outward_grid = grid != 0;
                 const NativeMomentTables tables{entries_, entry_indices_};
                 std::optional<std::size_t> scaled;
                 math.leaf_limits = limits.algebra;
                 try {
-                    scaled = assemble_scaled_native(local_triangle, basis, tables,
-                                                    retained_rational_slots(), outward_grid, math,
-                                                    state.scaled);
+                    scaled =
+                        assemble_scaled_native(local_triangle, basis, tables,
+                                               retained_rational_slots(), grid, math, state.scaled);
                 } catch (const PartitionAbort& refusal) {
                     if (outward_grid || !exact_width_exceeded(refusal.failure))
                         throw;
@@ -1861,8 +1872,8 @@ core::Result<PgFlatNativeStiffnessTriangle> PgFlatTangentMoments::assemble_nativ
                 if (scaled) {
                     used = *scaled;
                     if (outward_grid)
-                        radius = rank_materialize_dyadic(RankWide{1}, tangent_grid_bits,
-                                                         math.leaf_limits, math.plan);
+                        radius =
+                            rank_materialize_dyadic(RankWide{1}, grid, math.leaf_limits, math.plan);
                 } else {
                     // Exact rational products can fit after local cancellations even
                     // when a common denominator exceeds the admitted working width.

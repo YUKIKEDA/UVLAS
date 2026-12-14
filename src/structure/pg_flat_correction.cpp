@@ -57,7 +57,7 @@ void apply_center_and_radius(const numerics::SparseReal& center, std::span<const
 PgReferenceCallInfo qualify(const ls::SparseOperator& center, std::span<const double> radii,
                             std::span<const PgMaterialEnclosure> rhs,
                             const ls::Solution<double>& correction, const PgReferenceLimits& limits,
-                            core::ResourcePlan& plan) {
+                            core::ResourcePlan& plan, bool* uncertain_tangent) {
     ReferenceArithmetic arithmetic{limits, plan};
     arithmetic.cancel();
     const auto& matrix = center.values();
@@ -105,8 +105,11 @@ PgReferenceCallInfo qualify(const ls::SparseOperator& center, std::span<const do
         const auto backward_allowed =
             arithmetic.mul(backward, arithmetic.add(rhs_floor, row.backward_floor));
         if (arithmetic.compare(residual, allowed) > 0 ||
-            arithmetic.compare(residual, backward_allowed) > 0)
+            arithmetic.compare(residual, backward_allowed) > 0) {
+            if (uncertain_tangent)
+                *uncertain_tangent = row.radius.sign() > 0;
             partition_fail(core::FailureCode::PrecisionUnresolved);
+        }
         if (accuracy.norm == ls::Norm::L2 && residual.sign() != 0) {
             // The per-row check above implies a positive allowance here.
             const auto ratio = arithmetic.div(residual, allowed);
@@ -132,8 +135,10 @@ ExactRational pg_flat_correction_entry(const numerics::PrecisionBuffer<double>& 
 core::Result<PgFlatNewtonCorrection>
 solve_pg_flat_correction(const PgFlatNewtonSystem& system, const ls::Precision<double>& precision,
                          const ls::Accuracy& accuracy, const ls::Limits& linear_limits,
-                         const PgReferenceLimits& reference_limits,
-                         core::ResourcePlan& plan) noexcept {
+                         const PgReferenceLimits& reference_limits, core::ResourcePlan& plan,
+                         bool* uncertain_tangent) noexcept {
+    if (uncertain_tangent)
+        *uncertain_tangent = false;
     return core::guard_entry(
         operation, core::FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<PgFlatNewtonCorrection> {
@@ -159,7 +164,7 @@ solve_pg_flat_correction(const PgFlatNewtonSystem& system, const ls::Precision<d
                                                               system.scales, precision, accuracy,
                                                               linear_limits, factors, plan));
                 const auto work = qualify(system.center, system.tangent_radii, system.original_rhs,
-                                          solved, reference_limits, plan);
+                                          solved, reference_limits, plan, uncertain_tangent);
                 return PgFlatNewtonCorrection{std::move(solved), eta, work};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(

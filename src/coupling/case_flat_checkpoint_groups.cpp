@@ -279,7 +279,7 @@ CaseFlatCheckpointGroups::prepare(const io::SiCase& source, const CasePgFlatRepl
                     for (const auto col : exact.free_columns())
                         hash.word(static_cast<std::uint64_t>(col));
                 });
-                encode(4, "pg-static-sparse-llt-v1", [&](Hash& hash) {
+                encode(4, "pg-static-sparse-llt-v2", [&](Hash& hash) {
                     hash_reference_limits(hash, state.traction_.reference);
                     hash.word(state.traction_.maximum_loads);
                     hash.word(state.traction_.maximum_atoms);

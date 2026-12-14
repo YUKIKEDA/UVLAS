@@ -817,6 +817,17 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             const auto radius = exact(bounded.entry_radius);
             const Z grid = Z{1} << 128;
             CHECK(radius == Q{1, grid});
+            const auto refined = fixture::take(triangle.assemble_native(
+                native_basis, 45, work, memory, pg::detail::PgFlatTangentAssembly::RefinedDyadic));
+            const auto refined_radius = exact(refined.entry_radius);
+            CHECK(refined_radius == Q{1, Z{1} << 256});
+            auto narrow_grid = work;
+            narrow_grid.algebra.maximum_value_bits = 256;
+            const auto too_narrow =
+                triangle.assemble_native(native_basis, 45, narrow_grid, memory,
+                                         pg::detail::PgFlatTangentAssembly::RefinedDyadic);
+            REQUIRE_FALSE(too_narrow);
+            CHECK(too_narrow.error().code == core::FailureCode::ResourceExceeded);
             const auto projected_moments = fixture::take(elastic.volume_tangent_moments(
                 bound, f, work, memory, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
             const auto projected = fixture::take(projected_moments.assemble_native(
@@ -880,6 +891,12 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                             if (units < lower_units)
                                 --lower_units;
                             CHECK(bounded_center == Q{lower_units, grid});
+                            const auto refined_center =
+                                matrix_at(refined, 3 * target + b, native_column);
+                            CHECK(bounded_center <= refined_center);
+                            CHECK(refined_center <= expected);
+                            CHECK(expected < refined_center + refined_radius);
+                            CHECK(refined_center + refined_radius <= bounded_center + radius);
                             const auto projected_center =
                                 matrix_at(projected, 3 * target + b, native_column);
                             CHECK(abs(projected_center - expected) <= projection_radius);

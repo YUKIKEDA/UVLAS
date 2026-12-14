@@ -91,7 +91,8 @@ struct PgFlatNativeStiffnessEntry {
     ExactRational newtons_per_metre;
 };
 
-enum class PgFlatTangentAssembly : std::uint8_t { Exact, BoundedDyadic };
+enum class PgFlatTangentAssembly : std::uint8_t { Exact, BoundedDyadic, RefinedDyadic };
+inline constexpr std::uint32_t refined_tangent_bits = 256;
 
 struct PgFlatNativeStiffnessTriangle {
     PgPreparedPatchIdentity patch;
