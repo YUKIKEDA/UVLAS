@@ -348,7 +348,8 @@ core::Result<void> save_checkpoint_directory(
     std::span<const NamedCheckpointChunk> chunks, const CheckpointFingerprints& identity,
     const CheckpointManifestLimits& limits, CheckpointPublicationLimits publication,
     core::ResourcePlan& plan, const std::stop_token& stop,
-    std::optional<CheckpointPublicationDiagnostic>* diagnostic) noexcept {
+    std::optional<CheckpointPublicationDiagnostic>* diagnostic,
+    const PublicationDeadline* deadline) noexcept {
     constexpr auto save = core::Operation::SaveCheckpoint;
     constexpr auto invalid = core::FailureCode::InvalidInput;
     if (diagnostic != nullptr)
@@ -369,7 +370,7 @@ core::Result<void> save_checkpoint_directory(
     }
     return publish_checkpoint_directory(parent, number, entries->values(),
                                         std::as_bytes(manifest->values()), publication, plan, stop,
-                                        diagnostic);
+                                        diagnostic, deadline);
 }
 
 core::Result<LoadedCheckpointDirectory>

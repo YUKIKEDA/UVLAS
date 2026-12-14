@@ -620,10 +620,9 @@ struct Staging {
     return readback(directory, name, *info, *expected, scratch, state);
 }
 
-[[nodiscard]] core::Result<void>
-commit_stage(const Publication& state, Staging& stage,
-             const std::filesystem::path::value_type* leaf,
-             const ResultPublicationDeadline* deadline = nullptr) noexcept {
+[[nodiscard]] core::Result<void> commit_stage(const Publication& state, Staging& stage,
+                                              const std::filesystem::path::value_type* leaf,
+                                              const PublicationDeadline* deadline) noexcept {
 #ifndef _WIN32
     if (const auto flushed = flush(stage.directory.get()); !flushed) {
         return state.fail_io(Stage::Flush, flushed.error());
@@ -669,7 +668,8 @@ core::Result<void> publish_checkpoint_directory(
     const std::filesystem::path& parent, std::uint64_t checkpoint_number,
     std::span<const CheckpointPublicationChunk> chunks, std::span<const std::byte> manifest,
     CheckpointPublicationLimits limits, core::ResourcePlan& plan, const std::stop_token& stop,
-    std::optional<CheckpointPublicationDiagnostic>* diagnostic) noexcept {
+    std::optional<CheckpointPublicationDiagnostic>* diagnostic,
+    const PublicationDeadline* deadline) noexcept {
     if (diagnostic != nullptr) {
         diagnostic->reset();
     }
@@ -760,14 +760,14 @@ core::Result<void> publish_checkpoint_directory(
 #else
     const auto& native = final_name;
 #endif
-    return commit_stage(state, stage, native.data());
+    return commit_stage(state, stage, native.data(), deadline);
 }
 
 core::Result<void> publish_result_directory(const std::filesystem::path& destination,
                                             const ResolvedResultDocuments& bundle,
                                             core::ResourcePlan& plan, const std::stop_token& stop,
                                             std::optional<std::string_view> observations_csv,
-                                            const ResultPublicationDeadline* deadline) noexcept {
+                                            const PublicationDeadline* deadline) noexcept {
     constexpr auto operation = core::Operation::WriteResults;
     return core::guard_entry(operation, Code::InvalidInput, {}, [&]() -> core::Result<void> {
         const Publication state{stop, nullptr, {}, operation};
