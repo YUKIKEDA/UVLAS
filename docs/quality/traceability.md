@@ -28,7 +28,7 @@
 | PERF-02 | [product-requirements.md:43](../requirements/product-requirements.md) | 0 | 0 | 0 |
 | PERF-03 | [product-requirements.md:44](../requirements/product-requirements.md) | 0 | 0 | 0 |
 | PHY-01 | [product-requirements.md:17](../requirements/product-requirements.md) | 0 | 0 | 0 |
-| PHY-02 | [product-requirements.md:18](../requirements/product-requirements.md) | 4 | 9 | 0 |
+| PHY-02 | [product-requirements.md:18](../requirements/product-requirements.md) | 4 | 20 | 0 |
 | QUAL-01 | [product-requirements.md:60](../requirements/product-requirements.md) | 0 | 0 | 0 |
 | QUAL-02 | [product-requirements.md:61](../requirements/product-requirements.md) | 0 | 0 | 0 |
 | QUAL-03 | [product-requirements.md:62](../requirements/product-requirements.md) | 0 | 0 | 0 |
@@ -196,7 +196,7 @@
 
 | ID | 定義 | 試験 | 記録 | コード |
 |---|---|---:|---:|---:|
-| A5-01 | [practical-acceptance-plan.md:5](../requirements/practical-acceptance-plan.md) | 0 | 7 | 2 |
+| A5-01 | [practical-acceptance-plan.md:5](../requirements/practical-acceptance-plan.md) | 0 | 18 | 2 |
 | A5-02 | [practical-acceptance-plan.md:24](../requirements/practical-acceptance-plan.md) | 0 | 8 | 0 |
 | A5-03 | [practical-acceptance-plan.md:45](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | A5-04 | [practical-acceptance-plan.md:65](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
@@ -211,7 +211,7 @@
 | V-JOINT | [practical-acceptance-plan.md:33](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | V-LOAD | [practical-acceptance-plan.md:34](../requirements/practical-acceptance-plan.md) | 4 | 1 | 0 |
 | V-MAT | [practical-acceptance-plan.md:31](../requirements/practical-acceptance-plan.md) | 21 | 0 | 0 |
-| V-MULTI | [practical-acceptance-plan.md:37](../requirements/practical-acceptance-plan.md) | 9 | 12 | 0 |
+| V-MULTI | [practical-acceptance-plan.md:37](../requirements/practical-acceptance-plan.md) | 9 | 23 | 0 |
 | V-PG | [practical-acceptance-plan.md:30](../requirements/practical-acceptance-plan.md) | 18 | 12 | 0 |
 | V-RECOVER | [practical-acceptance-plan.md:35](../requirements/practical-acceptance-plan.md) | 2 | 0 | 0 |
 | V-SEARCH | [practical-acceptance-plan.md:39](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
@@ -230,7 +230,7 @@
 | IM-00 | [design-decisions.md:4](../specs/design-decisions.md) | 0 | 0 | 0 |
 | IM-01 | [implementation-start-review.md:40](../plans/implementation-start-review.md) | 0 | 0 | 0 |
 | IM-02 | [implementation-start-review.md:41](../plans/implementation-start-review.md) | 0 | 1 | 0 |
-| IM-03 | [implementation-start-review.md:42](../plans/implementation-start-review.md) | 0 | 23 | 0 |
+| IM-03 | [implementation-start-review.md:42](../plans/implementation-start-review.md) | 0 | 34 | 0 |
 | IM-04 | [implementation-start-review.md:43](../plans/implementation-start-review.md) | 0 | 0 | 0 |
 | IM-05 | [implementation-start-review.md:44](../plans/implementation-start-review.md) | 0 | 0 | 0 |
 | IM-06 | [implementation-start-review.md:45](../plans/implementation-start-review.md) | 0 | 1 | 0 |
