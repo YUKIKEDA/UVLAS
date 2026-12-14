@@ -2640,7 +2640,7 @@ void verify_pure_bend(const io::SiCase& source, const c::CaseBeamReference& beam
     // sine/cosine terms bound the tails below 1e-30 at x=1.134.
     const auto x = from(exact_decimal("1.134"));
     auto sn = x, cs = one, sn_term = x, cs_term = one;
-    for (int j = 2; j <= 32; j += 2) {
+    for (std::int64_t j = 2; j <= 32; j += 2) {
         sn_term = div(mul(sn_term, sq(x)), m::integer(-j * (j + 1)));
         cs_term = div(mul(cs_term, sq(x)), m::integer(-j * (j - 1)));
         sn = m::add(sn, sn_term, work);
