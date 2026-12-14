@@ -788,6 +788,21 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                                          surface(10) * (m0 - 4 * m1 + 4 * m2) / 6);
                     CHECK(exact(fixture::take(dense_tangent.moment({0, 0, u, w, d})).get()) ==
                           reference);
+                    // F=diag(1+t,1,1). The mixed normal and transposed shear
+                    // derivatives are lambda*(1+t) and mu*(1+t); the same
+                    // shear direction also includes S_yy=lambda*(t+t^2/2).
+                    const Q unit = exact(f.jacobian_cubic_metres);
+                    const Q area = unit * surface(0) * m0;
+                    const Q linear = unit * surface(5) * (m0 - 2 * m1) / 3;
+                    const Q square = unit * surface(10) * (m0 - 4 * m1 + 4 * m2) / 9;
+                    const auto moment = [&](unsigned a, unsigned b) {
+                        return exact(fixture::take(dense_tangent.moment({a, b, u, w, d})).get());
+                    };
+                    CHECK(moment(0, 4) == lambda * (area + linear));
+                    CHECK(moment(1, 3) == two_mu * (area + linear) / 2);
+                    CHECK(moment(1, 1) == two_mu * (area + 2 * linear + square) / 2 +
+                                              lambda * (linear + square / 2));
+                    CHECK(moment(2, 7) == 0);
                 }
             }
     }
