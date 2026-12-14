@@ -1,0 +1,130 @@
+"""IO4-06 / V-STATE: check a retained flat right-hand side across process exit."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path
+
+PROBE = Path(sys.argv.pop(1)).resolve()
+CLI = Path(sys.argv.pop(1)).resolve()
+if len(sys.argv) > 1:
+    sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
+    binding = importlib.import_module("_uvlas")
+else:
+    binding = None
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class FlatRecovery(unittest.TestCase):
+    def cli(self, *args):
+        result = subprocess.run([CLI, *args], capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def check_archive(self, folder, original):
+        outputs = {}
+        for name, args in (
+            ("status", []),
+            ("provenance", ["--provenance"]),
+            ("resolved-case", ["--resolved-case"]),
+        ):
+            data = (folder / f"{name}.json").read_bytes()
+            self.assertEqual(self.cli("inspect", folder, *args), data)
+            if binding:
+                result = binding.inspect_result(
+                    folder, provenance=name == "provenance", resolved_case=name == "resolved-case"
+                )
+                self.assertTrue(result.ok)
+                self.assertEqual(result.value, data)
+            outputs[name] = data
+        self.assertEqual(
+            json.loads(outputs["status"])["provenance_sha256"], digest(outputs["provenance"])
+        )
+        metadata = json.loads(outputs["provenance"])
+        self.assertEqual(metadata["original_case"]["sha256"], digest(original))
+        self.assertEqual(metadata["resolved_case_sha256"], digest(outputs["resolved-case"]))
+        self.assertEqual(
+            json.loads(outputs["resolved-case"])["original_case_utf8"].encode(), original
+        )
+
+    def check_checkpoint(self, folder):
+        manifest = (folder / "manifest.json").read_bytes()
+        chunks = json.loads(manifest)["chunks"]
+        self.assertEqual(len(chunks), 6)
+        for chunk in chunks:
+            payload = (folder / f"chunk-{chunk['name']}.bin").read_bytes()
+            self.assertEqual(len(payload), chunk["bytes"])
+            self.assertEqual(digest(payload), chunk["sha256"])
+        exact = Fraction(1, 3)
+        high = float(exact)
+        low = float(exact - Fraction.from_float(high))
+        for plane, word in (("hi", high), ("lo", low)):
+            payload = (folder / f"chunk-flat-rhs-{plane}-v2.bin").read_bytes()
+            self.assertEqual(payload, struct.pack("<216d", 0, word, *([0] * 214)))
+        return digest(manifest)
+
+    def test_replay(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            subprocess.run([PROBE, "[.flat-recovery-save]"], cwd=root, check=True)
+            # Keep the uninterrupted result out of the receiving process's input.
+            source = root / "flat-replay"
+            baseline = {}
+            for plane in ("hi", "lo"):
+                path = source / f"continuous-{plane}.bin"
+                baseline[plane] = path.read_bytes()
+                self.assertEqual(len(baseline[plane]), 216 * 8)
+                path.unlink()
+            target = root / "relocated"
+            target.mkdir()
+            base = source.rename(target / "flat-replay")
+            original = (base / "original.json").read_bytes()
+            self.cli("validate", base / "original.json")
+            self.check_archive(base / "results", original)
+            manifest_sha = self.check_checkpoint(base / "checkpoint-1")
+            restart = {
+                "directory": "checkpoint-1",
+                "manifest_sha256": manifest_sha,
+                "compatibility": "same_environment_bitwise",
+                "budget": [],
+            }
+            self.assertTrue(original.endswith(b"}"))
+            receiving = original[:-1] + b',"restart":' + json.dumps(restart).encode() + b"}"
+            path = base / "receiving.json"
+            path.write_bytes(receiving)
+            self.cli("validate", path)
+            if binding:
+                by_file = binding.load_case(path)
+                self.assertTrue(by_file.ok)
+                self.assertEqual(by_file.value.source_sha256, hashlib.sha256(receiving).digest())
+                case = json.loads(receiving, parse_float=Decimal)
+                self.assertTrue(binding.case_from_dict(case, base).ok)
+                self.assertFalse(binding.case_from_dict(case).ok)
+            saved = {p: p.read_bytes() for p in base.rglob("*") if p.is_file()}
+            subprocess.run([PROBE, "[.flat-recovery-read]"], cwd=target, check=True)
+            for p, data in saved.items():
+                self.assertEqual(p.read_bytes(), data, p)
+            build = json.loads(self.cli("--build-info"))
+            for route in ("file", "memory"):
+                for plane, word in baseline.items():
+                    result = base / "received" / f"{route}-{plane}.bin"
+                    if build["uncommitted_changes"] or build["commit"] == "unknown":
+                        self.assertFalse(result.exists())
+                    else:
+                        self.assertEqual(result.read_bytes(), word)
+
+
+if __name__ == "__main__":
+    unittest.main()

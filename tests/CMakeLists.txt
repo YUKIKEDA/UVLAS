@@ -1238,8 +1238,16 @@ if(TARGET uvlas_app_recovery)
     set_tests_properties(coupling.case_pg_flat_quadrature.recovery-launch PROPERTIES
         LABELS "FD-08;FD-11;IO4-06;integration;negative;verification"
         TIMEOUT ${pg_flat_case_timeout})
+    add_dependencies(uvlas_test_coupling_case_pg_flat_quadrature uvlas_cli)
+    set(recovery_python)
+    if(TARGET uvlas_python)
+        add_dependencies(uvlas_test_coupling_case_pg_flat_quadrature uvlas_python)
+        set(recovery_python "$<TARGET_FILE_DIR:uvlas_python>")
+    endif()
     add_test(NAME coupling.case_pg_flat_quadrature.recovery
-        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-recovery]")
+        COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/coupling/check_flat_recovery.py"
+            "$<TARGET_FILE:uvlas_test_coupling_case_pg_flat_quadrature>"
+            "$<TARGET_FILE:uvlas_cli>" ${recovery_python})
     # Six independent chart preparations took 104 s in Linux Release under load.
     # Keep the longer limits for debug, sanitizer and MSVC configurations.
     set(recovery_timeout "${pg_flat_case_timeout}")
