@@ -1,20 +1,35 @@
 #pragma once
 
 #include "case_beam_loaded_startup.hpp"
+#include "case_beam_weld.hpp"
 
 #include <uvlas/numerics/eigen_generalized.hpp>
 
 namespace uvlas::coupling::detail {
 
 /// Owned undamped algebraic result. The basis rows follow the listed original endpoint coordinates.
-/// The original matrices retain all twelve rows, including reactions' coordinate directions.
-struct CaseBeamRestSpectrum {
-    CaseBeamRestOperators original;
+/// The original matrices retain every row, including reactions' coordinate directions.
+template <class Original>
+struct BeamRestSpectrum {
+    Original original;
     core::PlannedBuffer<std::size_t> free_coordinates;
     numerics::PrecisionBuffer<double> eigenvalues, basis;
     double residual_upper, normalization_upper, orthogonality_upper;
     numerics::eigen::GeneralizedPhysicalCoverageUnresolved physical_coverage;
 };
+
+using CaseBeamRestSpectrum = BeamRestSpectrum<CaseBeamRestOperators>;
+using CaseBeamWeldSpectrum = BeamRestSpectrum<CaseBeamWeldRest>;
+
+/// All six free components per member, without assuming decoupled motion.
+/// The context names the first trial; targets bind all members in Case order.
+/// Every member must share the physical model, matrix generation and time zero.
+[[nodiscard]] core::Result<CaseBeamWeldSpectrum> solve_case_weld_rest_modes(
+    const io::SiCase&, std::span<const CaseBeamWeldMember>, std::span<const core::EvaluationTarget>,
+    CaseBeamMassGenerations, const numerics::eigen::GeneralizedRequest&,
+    const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
+    const CaseBeamMassLimits&, std::uint64_t interval_steps, CaseBeamInertiaWorkspace&,
+    core::ResourcePlan&) noexcept;
 
 /// Solve K phi = lambda M phi for the complete free subspace of an accepted rest beam.
 /// Only exact fixed Cartesian supports and retained TwoWord output are admitted here.
