@@ -951,6 +951,25 @@ PYBIND11_MODULE(_uvlas, module) {
         py::arg("document"), py::arg("reference_root") = py::none(),
         "Copy a schema dictionary and validate it with an optional external-reference root.");
     module.def(
+        "prepare",
+        [](const std::filesystem::path& original, const std::filesystem::path& requirements) {
+            return boundary(core::Operation::PrepareModel, [&] {
+                const auto result = [&] {
+                    const py::gil_scoped_release release;
+                    return uvlas::app::check_static_case(original, requirements);
+                }();
+                if (!result) {
+                    Reply failure{result.error().failure};
+                    failure.diagnostic = uvlas::app::resume_diagnostic(result.error());
+                    return failure;
+                }
+                return Reply{py::none()};
+            });
+        },
+        py::arg("case").none(false), py::kw_only(), py::arg("si_requirements").none(false),
+        "Verify the static reference configuration without solving or writing files. Success holds "
+        "None.");
+    module.def(
         "run",
         [](const std::filesystem::path& original, const std::filesystem::path& requirements) {
             return static_result(original, requirements, nullptr);

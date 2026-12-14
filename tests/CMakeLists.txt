@@ -1261,7 +1261,7 @@ if(TARGET uvlas_app_recovery)
             "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_run.py"
             "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
         add_test(NAME python.static_run_inputs COMMAND ${static_run_test}
-            StaticRun.test_inputs StaticRun.test_exhausted)
+            StaticRun.test_inputs StaticRun.test_exhausted StaticRun.test_prepare_inputs)
         set_tests_properties(python.static_run_inputs PROPERTIES
             LABELS "IO4-01;IO4-02;IO4-05;FD-08;FD-11;integration;negative;verification" TIMEOUT 90)
     endif()
@@ -1308,6 +1308,11 @@ option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium se
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
     if(TARGET uvlas_app_recovery)
         if(TARGET uvlas_python)
+            add_test(NAME python.static_prepare_reference COMMAND ${static_run_test}
+                StaticRun.test_prepare_reference)
+            set_tests_properties(python.static_prepare_reference PROPERTIES
+                LABELS "IO4-01;IO4-02;FD-08;FD-11;integration;verification"
+                PROCESSORS 2 TIMEOUT 7200)
             add_test(NAME python.static_run_equilibrium COMMAND ${static_run_test}
                 StaticRun.test_equilibrium)
             set_tests_properties(python.static_run_equilibrium PROPERTIES
