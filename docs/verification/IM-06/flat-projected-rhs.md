@@ -56,3 +56,35 @@ Linux x86_64、GCC 14.2、CPython 3.12.14 の Release 構成で次の 18 件が�
 ```sh
 ctest --preset linux-release -j2 -R '^(cli\..*|python\.case_file_operations|python\.ownership|io\.(checkpoint_directory|checkpoint_manifest|saved_static_case|result_documents|resolved_case_document)|coupling\.case_pg_flat_quadrature\.(recovery|recovery-launch|displacement))$'
 ```
+
+## 実接線を使った最初の試行の受理
+
+`coupling.case_pg_flat_quadrature.physical-recovery` は、平板に一定の端面荷重を与える既存の Case を使う。この試験では、保存側と復元側がそれぞれ基準配置の残差と接線を計算した。試験用の接線は使わない。
+
+### 初期値と独立な比較値
+
+基準配置での平板は X 方向の長さと Y 方向の幅がともに 1 m、厚さは 0.02 m である。$x=0$ の端を固定し、$x=1$ m の端面全体に正の X 方向へ 2 Pa の一定の引張荷重を与えた。基準面積は 0.02 m²、合力は 0.04 N である。基準配置のひずみエネルギーはゼロなので、全ポテンシャルは外力による仕事の符号を反転した $-0.04$ J になる。保存側と復元側が求めた区間は、この理論値を含んだ。
+
+ヤング率は 200 Pa、ポアソン比は 0 である。基準配置で線形化すると、最初の Newton 補正による一様な伸びひずみは $2/200=1/100$ となる。観測点の材料座標は $(0.75,0.25,0.5)$ で、基準配置の X 座標は 0.75 m である。歩幅 1 での変位の比較値は $(3/400,0,0)$ m になる。これは初回の補正に対する値であり、非線形平衡解の値ではない。
+
+### 再開と受理
+
+保存側は縮約右辺を保存してから最初の補正を求め、線探索を実行した。Python の試験はその結果をメモリに保持し、比較用のファイルを削除した。保存側の終了後、移設先の別のプロセスが、ファイルから読み直した Case と保存時の入力記録を照合し、縮約右辺を復元した。
+
+復元した右辺で求めた補正を元の世代の縮約系に渡すと、`CasePgFlatIterate::advance` は `StaleGeneration` を返した。`PgFlatReducedSystem::with_restored_rhs` は、上位語と下位語が全成分でビット単位で一致した場合にだけ、復元した右辺を縮約系に移す。世代をそろえて同じ補正で線探索を進めた。
+
+保存側も復元側も歩幅 1 で最初の試行を受理した。歩幅、配置の 327 成分、全ポテンシャルと変位 3 成分の上下限が、すべて有理数で一致した。観測点の変位と一様引張の比較値との差は、各成分とも Case が代数計算に割り当てた絶対許容差 $10^{-14}$ m 以内だった。
+
+試験用の出力を複製し、歩幅を 1/2 にする、全ポテンシャルを初期値に戻す、変位の各成分を個別に変更する、という 5 種類の改変を Python の比較処理がすべて検出した。別の試験 `coupling.case_pg_flat_quadrature.recovery` では、上位語か下位語の 1 ビットを変えた場合、古い世代を渡した場合、処理を取り消した場合に、縮約系の右辺が元の世代のまま保たれることを確認した。
+
+### 再現手順
+
+Linux x86_64、GCC 14.2、CPython 3.12.14 の Release 構成で次の 5 件が通った。実接線の試験は 536.60 秒で、保存側と復元側の検査は各 19 件が通った。一様引張の比較を Python に加えた後、Python 拡張を渡さずに実行した同じ試験も 513.558 秒で通った。実接線を使う試験は平板の初期状態を検証するオプションで有効になる。ビルドの版が不明な場合と未コミットの変更がある場合には、復元を拒否することを検査する。
+
+```sh
+cmake --preset linux-release -DUVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED=ON
+cmake --build --preset linux-release --parallel 2 --target uvlas_test_coupling_case_pg_flat_quadrature
+ctest --preset linux-release -j2 -R '^coupling\.case_pg_flat_quadrature\.(physical-recovery|recovery|recovery-launch|displacement|loaded-trial)$'
+```
+
+この試験の再開処理は内部の C++ から呼び出した。単独で再開する製品入口、平衡解の収束、異なる実行環境での再開は検証していない。
