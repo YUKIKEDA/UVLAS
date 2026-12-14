@@ -3136,7 +3136,9 @@ enum class WeldCheck : std::uint8_t {
     Resources,
     BodyCouple,
     Stretch,
-    Stretched
+    Stretched,
+    Solve,
+    Unsupported
 };
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
                  WeldCheck check = WeldCheck::Normal) {
@@ -3145,8 +3147,12 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     namespace linear = numerics::linear;
     CAPTURE(section.height, axis);
     const bool axial = check == WeldCheck::Stretch || check == WeldCheck::Stretched;
+    const bool solve = check == WeldCheck::Solve || check == WeldCheck::Unsupported;
     const auto source = checked_case_root(input);
-    core::ResourcePlan plan{budget};
+    const auto capacity = take(take(source.source_case()).get().root())
+                              .resources.record()
+                              .maximum_memory_bytes.unsigned_value();
+    core::ResourcePlan plan{solve ? capacity : budget};
     const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
     const c::CaseFlowClockLimits clock_limits{
         {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
@@ -3231,6 +3237,61 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         for (std::size_t i = 0; i < members.size(); ++i)
             CHECK(members[i].trial.trial().target() == original[i]);
     };
+    if (solve) {
+        const auto result = c::solve_case_beam_axial_chain(
+            source, members, generations, clock, clock_limits, log, limits, mass, workspace, plan);
+        unchanged();
+        if (check == WeldCheck::Unsupported) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == core::FailureCode::Unsupported);
+            return;
+        }
+        if (!result)
+            FAIL("axial chain failure " << static_cast<int>(result.error().code) << " at "
+                                        << plan.allocated_bytes() << " bytes");
+        CHECK(result->reaction_newtons[0] == q("-30"));
+        CHECK(result->reaction_newtons[1] == q("0"));
+        CHECK(result->reaction_newtons[2] == q("0"));
+        REQUIRE(result->trials.size() == 4);
+        // In millimetres the four elongations are 0.375, 0.375, 0.25, 0.125.
+        constexpr std::array positions{"0", "0.250375", "0.50075", "0.751", "1.001125"};
+        const auto close = [&](const auto& measured, int expected) {
+            CHECK(m::compare(m::absolute(m::subtract(measured, m::integer(expected), work)).upper,
+                             from(exact_decimal("1e-12")).lower) < 0);
+        };
+        for (std::size_t i = 0; i < 4; ++i) {
+            const auto& solved = result->trials.values()[i];
+            if (!solved)
+                FAIL("Missing solved beam");
+            const auto& placement = solved->placement();
+            for (std::size_t j = 0; j < 2; ++j) {
+                const auto& candidate = placement.ends[j];
+                const auto& node = result->equilibrium.nodes.values()[2 * i + j];
+                CHECK(node.target == placement.target);
+                CHECK(placement.target != original[i]);
+                CHECK(candidate.origin_metres[0] == exact_decimal(positions.at(i + j)));
+                CHECK(candidate.origin_metres[1].sign() == 0);
+                CHECK(candidate.origin_metres[2].sign() == 0);
+                CHECK(candidate.rotation == members[i].trial.placement().ends[j].rotation);
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto internal = i < 2 ? 30 : 20;
+                    const auto force = j == 0 ? -internal
+                                              : internal - (i == 1   ? 10
+                                                            : i == 3 ? 20
+                                                                     : 0);
+                    close(node.original.world_newtons[k], k == 0 ? force : 0);
+                    close(node.original.right_chart_newton_metres[k], 0);
+                    if (node.representative == 2 * i + j) {
+                        close(node.force_newtons[k], i + j == 0 && k == 0 ? -30 : 0);
+                        close(node.moment_newton_metres[k], 0);
+                    }
+                }
+            }
+        }
+        CHECK(result->scalar_work <= mass.maximum_scalar_work);
+        CHECK(plan.allocated_bytes() <= capacity);
+        return;
+    }
     if (check == WeldCheck::Resources) {
         seed[2].rotation_radians[1] = m::integer(1);
         const auto duplicate = evaluate(limits, mass);
@@ -3294,6 +3355,11 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         CHECK(nodes[i].beam == 1 + i / 2);
         REQUIRE(nodes[i].tangent.has_value() == (nodes[i].representative == i));
     }
+    const auto tangent = [](const c::CaseBeamWeldNode& node) -> const c::CaseBeamWeldTangent& {
+        if (!node.tangent)
+            FAIL("Missing tangent at a representative");
+        return *node.tangent;
+    };
     if (axial) {
         // Balanced external loads. Each element has stiffness EA/L=80000 N/m.
         // The incremental 0.25 mm stretch per element induces 20 N at either end.
@@ -3309,8 +3375,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             CHECK_FALSE(plain.tangent);
             for (std::size_t j = 0; j < 3; ++j) {
                 const auto expected = m::integer(j != 0 ? 0 : i == 0 ? -20 : i == 7 ? 20 : 0);
-                close(node.tangent->force_newtons[j], expected);
-                close(node.tangent->moment_newton_metres[j], zero);
+                close(tangent(node).force_newtons[j], expected);
+                close(tangent(node).moment_newton_metres[j], zero);
                 close(node.force_newtons[j],
                       check == WeldCheck::Stretch ? m::subtract(zero, expected, work) : zero);
                 close(plain.force_newtons[j], node.force_newtons[j]);
@@ -3338,8 +3404,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 // x y / 2 of Exp([x,y,0]) e_y. The follower couple gives
                 // dM_z = -1/2 from the right Jacobian of the fixed chart.
                 const auto coordinate = check == WeldCheck::BodyCouple ? 2U : 1U;
-                close(nodes[i].tangent->force_newtons[j], zero);
-                close(nodes[i].tangent->moment_newton_metres[j],
+                close(tangent(nodes[i]).force_newtons[j], zero);
+                close(tangent(nodes[i]).moment_newton_metres[j],
                       i == 1 && j == coordinate ? m::scale(m::integer(-1), -1) : zero);
                 if (check == WeldCheck::BodyCouple) {
                     // Local +x maps to world +y under the quarter turn.
@@ -3385,8 +3451,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 const auto spin = m::scale(moment, -1);
                 const auto signed_spin = axis == 1 ? spin : m::subtract(zero, spin, work);
                 const auto right = j == 3 - axis ? signed_spin : zero;
-                close(nodes[i].tangent->force_newtons[j], zero);
-                close(nodes[i].tangent->moment_newton_metres[j],
+                close(tangent(nodes[i]).force_newtons[j], zero);
+                close(tangent(nodes[i]).moment_newton_metres[j],
                       i == 0   ? m::subtract(zero, right, work)
                       : i == 7 ? right
                                : zero);
@@ -3395,6 +3461,41 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                       i == 0 ? m::subtract(zero, torque, work) : (i == 7 ? torque : zero));
             }
         }
+    }
+}
+
+TEST_CASE("A clamped welded chain solves its position from independent tip and junction loads",
+          "[.beam-weld][V-BEAM][BM-D06][CN-D04][FD-05][verification][negative]") {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true);
+    auto& model = input.field("model");
+    model.field("beams").elements.back().field("section").set("young", a::parse("2000000"));
+    model.set("supports", a::parse(R"([{"id":"1","kind":"constraint",
+      "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
+      "components":[0,1,2,3,4,5],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
+      "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+    input.field("analysis").set("loads", a::parse(R"([
+       {"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[10,0,0]}},
+       {"kind":"point_force","id":"2","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[20,0,0]}}
+    ])"));
+    SECTION("two axial loads and a change of stiffness") {
+        verify_weld(input, section, 0, WeldCheck::Solve);
+    }
+    SECTION("transverse force") {
+        input.field("analysis")
+            .field("loads")
+            .elements[1]
+            .field("series")
+            .set("value", a::parse("[20,1,0]"));
+        verify_weld(input, section, 0, WeldCheck::Unsupported);
+    }
+    SECTION("free rotation at the root") {
+        model.field("supports").elements.front().set("components", a::parse("[0,1,2,3,4]"));
+        verify_weld(input, section, 0, WeldCheck::Unsupported);
+    }
+    SECTION("coincident ends without a weld") {
+        model.field("joints").elements.pop_back();
+        verify_weld(input, section, 0, WeldCheck::Unsupported);
     }
 }
 
