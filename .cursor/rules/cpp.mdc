@@ -78,6 +78,17 @@ static Result<ErrorCertificate> assess(CertificateContext context, double budget
 static Result<ErrorCertificate> assess(CertificateContext context, double budget, double upper_bound);
 ```
 
+## spanのiterator
+
+部分spanで探索した位置は、同じ部分spanの先頭からの距離に開始位置を足して元配列へ戻す。2026-12-03、#434のWindows Debugでは平板縮約、収束、結果所有者を確認する3試験が時間切れになった。共通の縮約で、部分spanの探索結果から元のspanの先頭を引いていた。MSVCの検査付きiteratorは範囲の両端が異なるiteratorの減算を拒否する。
+
+```cpp
+// BAD: subtracts iterators from different spans.
+const auto slot = found - rows.begin();
+// GOOD: uses the search span's begin and adds its offset.
+const auto slot = column_start + static_cast<std::size_t>(found - column_rows.begin());
+```
+
 ## ライブラリの版についての思い込み
 
 依存の版や機能を、記憶から書かない。ヘッダを読む。2026-11-11、Eigen 5.0.1の版マクロを `WORLD=5, MAJOR=0, MINOR=1` と思い込んで試験を書き、試験が落ちた。実際は `WORLD=3, MAJOR=5, MINOR=0, PATCH=1` だった。

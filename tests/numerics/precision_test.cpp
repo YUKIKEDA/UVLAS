@@ -10,6 +10,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <uvlas/core/floating_point_environment.hpp>
 #include <uvlas/numerics/precision.hpp>
 #include <vector>
 #if defined(_M_X64) || defined(__x86_64__)
@@ -460,10 +461,41 @@ static_assert(std::is_same_v<decltype(std::declval<const QualifiedProjection<dou
                              const DenseReal&>);
 } // namespace
 #if defined(_M_X64) || defined(__x86_64__)
-TEST_CASE("EFT refuses flush-to-zero and denormal-as-zero modes", "[negative][N4-06]") {
+TEST_CASE("Floating-point capture distinguishes current binary64 rounding and subnormal controls",
+          "[unit][negative][IO4-06][N4-06]") {
+    using Mode = core::FloatingPointRounding;
+    constexpr unsigned ftz = 0x8000U;
+    constexpr unsigned daz = 0x0040U;
+    constexpr unsigned rounding_mask = 0x6000U;
     const unsigned previous = _mm_getcsr();
-    for (const unsigned unsupported : {0x8000U, 0x40U}) {
-        _mm_setcsr(previous | unsupported);
+    const unsigned nearest_gradual = previous & ~(rounding_mask | ftz | daz);
+    const auto capture = [=](unsigned control) {
+        _mm_setcsr(control);
+        const auto environment = core::current_floating_point_environment();
+        const unsigned observed = _mm_getcsr();
+        _mm_setcsr(previous);
+        CHECK(observed == control);
+        return environment;
+    };
+    const auto baseline = capture(nearest_gradual);
+    CHECK(baseline.c_rounding == Mode::Nearest);
+    CHECK(baseline.binary64_rounding == Mode::Nearest);
+    CHECK(baseline.supports_error_free_arithmetic());
+    constexpr std::array controls{
+        std::pair{0x2000U, Mode::Downward},   std::pair{0x4000U, Mode::Upward},
+        std::pair{0x6000U, Mode::TowardZero}, std::pair{ftz, Mode::Nearest},
+        std::pair{daz, Mode::Nearest},        std::pair{ftz | daz, Mode::Nearest},
+    };
+    for (const auto& [mask, mode] : controls) {
+        const unsigned control = nearest_gradual | mask;
+        const auto changed = capture(control);
+        CHECK(changed.binary64_rounding == mode);
+        CHECK(changed.flush_to_zero == ((mask & ftz) != 0));
+        CHECK(changed.denormals_are_zero == ((mask & daz) != 0));
+        CHECK(changed != baseline);
+        CHECK_FALSE(changed.supports_error_free_arithmetic());
+
+        _mm_setcsr(control);
         const auto sum = two_sum(1, 1), product = two_product(1, 1);
         _mm_setcsr(previous);
         REQUIRE_FALSE(sum);
