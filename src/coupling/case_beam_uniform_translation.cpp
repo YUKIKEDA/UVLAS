@@ -329,7 +329,7 @@ observations(const io::SiCase& source, const schema::Case& root,
                 value.world_position[axis] = io::ScaledTwoWord{high, low, 0., exponent};
             }
         }
-        result.values()[i].emplace(std::move(value));
+        result.values()[i].emplace(value);
     }
     return result;
 }
