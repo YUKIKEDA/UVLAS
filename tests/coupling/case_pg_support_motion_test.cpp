@@ -4000,10 +4000,79 @@ c::PgAeroState checked_mixed_state(const c::PgFlatEndpoint& endpoint,
     return retained;
 }
 
+void verify_mixed_dual(const c::CasePgChart& owner, c::PgFlatAeroBalance& balance,
+                       const PgReferenceLimits& work, core::Workspace& workspace,
+                       core::ResourcePlan& plan) {
+    const auto reduce = [&](core::ResourcePlan& memory) {
+        return c::reduce_pg_flat_aero_balance(owner, balance, work, work, workspace, memory);
+    };
+    Fixture f;
+    core::ResourcePlan tiny{0};
+    check_failure(reduce(tiny), core::FailureCode::ResourceExceeded);
+    balance.chart.bytes.front() ^= std::byte{1};
+    check_failure(reduce(plan), core::FailureCode::StaleGeneration);
+    balance.chart.bytes.front() ^= std::byte{1};
+    for (auto rows : {balance.residual.values(), balance.direction.values()}) {
+        auto& last = rows.back()[2];
+        auto saved = std::move(last);
+        last = {f.r("2"), f.r("1")};
+        check_failure(reduce(plan), core::FailureCode::InvalidInput);
+        last = std::move(saved);
+    }
+    const auto reduced = take(reduce(plan));
+    const auto& chart = owner.chart();
+    const auto free = chart.free_columns();
+    const auto size = balance.residual.size();
+    REQUIRE(reduced.chart == balance.chart);
+    REQUIRE(reduced.residual.size() == free.size());
+    REQUIRE(reduced.direction.size() == free.size());
+    // Independent reverse elimination of a unit load on each dependent coordinate.
+    // The independent rows of J are the identity. Accumulate centers and absolute
+    // radii separately in arbitrary-precision rationals, without any chart lifts.
+    std::vector<PgCartesianExactPosition> unit(size);
+    std::vector<std::vector<Q>> map(size, std::vector<Q>(free.size()));
+    for (std::size_t j = 0; j < free.size(); ++j)
+        map.at(static_cast<std::size_t>(free[j]))[j] = 1;
+    bool negative = false;
+    for (const auto& pivot : chart.pivots()) {
+        const auto i = static_cast<std::size_t>(pivot.dependent_column);
+        unit.at(i)[1] = f.r("1");
+        const auto reverse = take(chart.transpose({balance.chart, unit}, work, workspace, plan));
+        unit[i][1] = {};
+        for (std::size_t j = 0; j < free.size(); ++j) {
+            const auto& value = reverse.independent_force.values()[j];
+            map[i][j] = q(value[1]);
+            negative |= map[i][j] < 0;
+        }
+    }
+    REQUIRE(negative);
+    for (const bool tangent : {false, true}) {
+        const auto input = tangent ? balance.direction.values() : balance.residual.values();
+        const auto output = tangent ? reduced.direction.values() : reduced.residual.values();
+        bool nonzero_radius = false;
+        for (std::size_t j = 0; j < free.size(); ++j)
+            for (std::size_t k = 0; k < 3; ++k) {
+                Q center{}, radius{};
+                for (std::size_t i = 0; i < size; ++i) {
+                    if (map[i][j] == 0)
+                        continue;
+                    const auto lower = q(input[i][k].lower), upper = q(input[i][k].upper);
+                    center += map[i][j] * (lower + upper) / 2;
+                    radius += abs(map[i][j]) * (upper - lower) / 2;
+                }
+                nonzero_radius |= radius > 0;
+                CHECK(q(output[j][k].lower) == center - radius);
+                CHECK(q(output[j][k].upper) == center + radius);
+            }
+        CHECK(nonzero_radius);
+    }
+}
+
 void verify_aero_momentum(MixedEndpoint&& endpoint, const c::CasePgChart& owner,
                           const c::DiscreteKnownLoads& loads,
                           const c::CaseMaterialSurfaceModel& routes,
-                          const MixedWakeNumerics& resources, core::ResourcePlan& plan) {
+                          const MixedWakeNumerics& resources, core::Workspace& workspace,
+                          core::ResourcePlan& plan) {
     const auto& bound = endpoint.bound;
     const auto& work = endpoint.work;
     REQUIRE(&bound.patch() == &resources.patch);
@@ -4038,7 +4107,8 @@ void verify_aero_momentum(MixedEndpoint&& endpoint, const c::CasePgChart& owner,
     response.single_shell = wrong;
     check_failure(evaluate(caps), core::FailureCode::StaleGeneration);
     response.single_shell = identity;
-    const auto balance = take(evaluate(caps));
+    auto balance = take(evaluate(caps));
+    verify_mixed_dual(owner, balance, work, workspace, plan);
     CHECK(balance.structural_count == 12);
     CHECK(balance.external_count == 12);
     REQUIRE(balance.residual.size() == reference.size());
@@ -4785,7 +4855,7 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                             REQUIRE(fixed);
                             REQUIRE(endpoint);
                             verify_aero_momentum(std::move(*endpoint), *fixed, loads, active_routes,
-                                                 resources, plan);
+                                                 resources, workspace, plan);
                             verified_balance = true;
                         },
                         iterate,
