@@ -759,7 +759,7 @@ class StaticRun(unittest.TestCase):
             self.assertFalse(any(values[1::3]) or any(values[2::3]))
         return rhs
 
-    def check_loaded_plate(self, outputs, expected, source):
+    def check_loaded_run(self, outputs, expected, source):
         continuous = outputs["cli", "run"]
         self.assertEqual(outputs["python", "run"], continuous)
         self.assertTrue(json.loads(continuous["status.json"])["completed"])
@@ -787,6 +787,11 @@ class StaticRun(unittest.TestCase):
             self.assertGreaterEqual(radius, 0)
             # The absolute part of the Case algebra allowance in m, N and N*m.
             self.assertLessEqual(abs(hi + lo - exact) + radius, Fraction(1, 10**14), row)
+        return continuous
+
+    def check_loaded_plate(self, outputs, expected, source):
+        continuous = self.check_loaded_run(outputs, expected, source)
+        data = continuous["observations.csv"]
         resumed = b"".join(
             line.replace(b"0,0,0,0,", b"0,0,7,0,", 1) for line in data.splitlines(keepends=True)
         )
