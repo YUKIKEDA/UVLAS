@@ -3396,6 +3396,25 @@ void verify_spin(const c::CaseBeamWeldInterval& result, WeldCheck check,
             CHECK(points[2].has_value() == right);
             CHECK(points[3].has_value() == !final);
         }
+        // Pure torsion leaves the centreline at its reference position.
+        for (std::size_t j = 0; j < points.size(); ++j) {
+            const auto& point = points[j];
+            if (!point)
+                continue;
+            CHECK(point->observation.value() == j + 1);
+            CHECK(point->quantity == (j == 2 ? c::CaseBeamPointQuantity::Acceleration
+                                             : c::CaseBeamPointQuantity::Position));
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto& x = std::get<io::ScaledTwoWord>(point->world_components[k]);
+                const auto words = c::enclosed_linear::word_enclosure(
+                    aero::detail::DoubleWord{x.high, x.low}, work);
+                const auto radius = c::enclosed_linear::finite_word(x.radius);
+                const I bound{m::subtract(words, radius, work).lower,
+                              m::add(words, radius, work).upper};
+                near(m::scale(bound, m::exponent(x.exponent2)),
+                     j != 2 && k == 0 ? from(q("1", "100")) : m::integer(0));
+            }
+        }
     }
 }
 
@@ -5445,4 +5464,35 @@ TEST_CASE("Rest beam element operators reproduce all fixed-free modal families",
           "[.beam-fixed-free][V-BEAM][BM-D01][BM-D03][EIG-03][verification]") {
     for (const auto elements : {16U, 32U, 64U})
         check_supported_beam(SupportedBeamStep::FixedFree, elements);
+}
+
+TEST_CASE("Beam logarithm rounds wide composed fractions outward before narrowing",
+          "[V-BEAM][BM-D01][verification][structure]") {
+    namespace sd = structure::detail;
+    core::ResourcePlan plan{budget};
+    const sd::BeamMatrix3 identity{q("1"), q("0"), q("0"), q("0"), q("1"),
+                                   q("0"), q("0"), q("0"), q("1")};
+    const sd::BeamVector origin{q("0"), q("0"), q("0")};
+    const auto width = exact_decimal("1e-35");
+    const auto measure = [&](const sd::BeamVector& tip) {
+        return sd::qualify_beam_reference_log(
+            {identity, origin}, {identity, tip}, q("1"), {q("1", "10"), q("1", "20")},
+            sd::BeamTubeShape::Rectangle, {width, width}, limits, plan);
+    };
+    const auto decimal = [](std::size_t zeros) { return "1" + std::string(zeros, '0'); };
+    const auto n = decimal(239) + "1";
+    const auto d = decimal(240);
+    const sd::BeamVector tip{q(n, d), q("-" + n, d), q("1", d)};
+    const auto log = take(measure(tip));
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& x = log.translation_metres[i];
+        CHECK(std::is_lt(take(x.lower.compare(tip[i], exact_limits, plan))));
+        CHECK(std::is_gt(take(x.upper.compare(tip[i], exact_limits, plan))));
+    }
+    for (const auto& bad :
+         std::array{q("1", decimal(480)), q(decimal(439) + "1", decimal(440)), q(decimal(90))}) {
+        const auto result = measure({q("1"), take(bad.clone(exact_limits, plan)), q("0")});
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == core::FailureCode::ResourceExceeded);
+    }
 }
