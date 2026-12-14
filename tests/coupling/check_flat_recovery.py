@@ -121,7 +121,34 @@ class FlatRecovery(unittest.TestCase):
         binary.unlink()
         self.assertEqual(len(words), 4 * 216 * 8)
         self.assertEqual(words[: 2 * 216 * 8], struct.pack("<432d", *high, *low))
-        return {"accepted.txt": data, "following.txt": raw, "following.bin": words}
+        second = source / "continuous-second.txt"
+        advanced = second.read_bytes()
+        second.unlink()
+        candidate = [Fraction(line) for line in advanced.decode("ascii").splitlines()]
+        self.assertEqual(len(candidate), len(values))
+        self.assertEqual(candidate[0], 1)
+        self.assertLessEqual(candidate[-8], candidate[-7])
+        self.assertLess(candidate[-7], lower)
+        # Uniform uniaxial StVK with zero Poisson ratio. Differentiate the
+        # nominal stress directly, independently of the reduced tangent.
+        stretch = 1 + extension
+        residual = 100 * stretch * (stretch**2 - 1) - 2
+        derivative = 100 * (3 * stretch**2 - 1)
+        next_extension = extension - residual / derivative
+        self.assertLess(next_extension, extension)
+        expected = (Fraction(3, 4) * next_extension, Fraction(0), Fraction(0))
+        for axis, target in enumerate(expected):
+            index = -6 + 2 * axis
+            self.assertEqual(candidate[index], candidate[index + 1])
+            self.assertLessEqual(
+                abs(candidate[index] - target), Fraction(algebra["absolute"][axis])
+            )
+        return {
+            "accepted.txt": data,
+            "following.txt": raw,
+            "following.bin": words,
+            "second.txt": advanced,
+        }
 
     def check_candidate(self, source):
         baseline = {}
