@@ -1,4 +1,5 @@
 #include "pg_conditioning_test_support.hpp"
+#include "pg_rigid_trace_action.hpp"
 
 #include <algorithm>
 #include <string>
@@ -826,4 +827,238 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
     REQUIRE(have_duplicate);
     check_failure(chart.lift_rhs(rb, {identity, inconsistent}, limits_for_action, workspace, plan),
                   core::FailureCode::InvalidInput);
+}
+
+TEST_CASE("PG attachment transfers a full trace to a finite right rotation",
+          "[CN-D02][CN-D03][CN-D09][SH-D05][V-JOINT][negative][verification]") {
+    using namespace uvlas::structure::detail;
+    using V = PgCartesianExactPosition;
+    Fixture f;
+    const auto one = f.r("1"), zero = f.r("0");
+    std::array<ExactRational, 9> identity;
+    for (auto i : {0U, 4U, 8U})
+        identity[i] = f.r("1");
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    core::ResourcePlan plan{profile};
+    const V origin{};
+    auto model = patch(f, {identity, origin, one}, workspace, plan);
+    const auto edges = vertical_edges(f, model, Q{1}, Q{1});
+    const auto spans = edge_spans(edges, zero, one);
+    auto limits = query_limits();
+    limits.maximum_scalar_operations = 300'000'000;
+    limits.maximum_partition_visits = 100'000'000;
+    const auto basis = take(model.info()).identity;
+    const auto trace = take(PgFullTrace::prepare_support(
+        model, spans, basis, model.reference_coordinates(), {limits, 30000}, workspace, plan));
+    constexpr PgConstraintId id{71};
+    const std::array patches{PgConstraintPatchBinding{numerics::PatchId{12}, model}};
+    const std::array sources{PgConstraintTraceBinding{id, trace, 0, {}}};
+    auto global = take(PgGlobalConstraints::prepare(patches, sources, {limits, 1, 1, 4096, 30000},
+                                                    workspace, plan));
+    limits.algebra.maximum_value_bits = 65536;
+    limits.algebra.maximum_work_bits = 262144;
+    auto chart =
+        take(PgSparseChart::prepare(std::move(global), {limits, 140, 140, 12000}, workspace, plan));
+    const auto stamp = take(chart.identity());
+    const auto count = trace.original_rows().size();
+    const auto support = take(PgRigidSupportRows::prepare(
+        std::move(chart), patches, std::array{id}, {limits, limits, count}, workspace, plan));
+    const auto reference = model.reference_coordinates();
+    const auto lambda = states(f, count, 2), dq = states(f, reference.size(), 5);
+    const V pivot{f.r("2"), f.r("-1"), f.r("1")};
+    const V p{f.r("3"), f.r("4"), f.r("-2")};
+    const V dp{f.r("-5"), f.r("2"), f.r("3")};
+    const V angle{f.r("2"), f.r("-3"), f.r("5")};
+    std::array<ExactRational, 9> rotation;
+    for (auto i : {1U, 5U, 6U})
+        rotation[i] = f.r("1");
+
+    // Use the unnormalised quaternion (2,u), then cycle the Cartesian axes.
+    // Build the entire patch before restricting it to the material edge.
+    using Axis = std::array<int, 3>;
+    const auto coordinates = [&](Axis u) {
+        const int x = u[0], y = u[1], z = u[2];
+        const int d = 4 + x * x + y * y + z * z;
+        const std::array matrix{
+            d - 2 * (y * y + z * z), 2 * x * y - 4 * z,       2 * x * z + 4 * y,
+            2 * x * y + 4 * z,       d - 2 * (x * x + z * z), 2 * y * z - 4 * x,
+            2 * x * z - 4 * y,       2 * y * z + 4 * x,       d - 2 * (x * x + y * y)};
+        std::vector<V> result(reference.size());
+        for (std::size_t i = 0; i < result.size(); ++i) {
+            const auto& b = q(model.translation()[i]);
+            for (std::size_t j = 0; j < 3; ++j) {
+                Q value = b * q(p[j]);
+                for (std::size_t k = 0; k < 3; ++k)
+                    value +=
+                        matrix[3 * ((j + 1) % 3) + k] * (q(reference[i][k]) - b * q(pivot[k])) / d;
+                result[i][j] = rat(f, numerator(value), denominator(value));
+            }
+        }
+        return result;
+    };
+    const auto moved = coordinates({});
+    const PgRigidTraceInput input{stamp, moved, dq, lambda, pivot, p, rotation, dp, angle};
+    core::ResourcePlan none{0};
+    auto stale = input;
+    stale.chart.bytes[0] ^= std::byte{1};
+    check_failure(evaluate_pg_rigid_trace(support, stale, limits, none),
+                  core::FailureCode::StaleGeneration);
+    auto short_input = input;
+    short_input.multipliers = std::span{lambda}.first(count - 1);
+    check_failure(evaluate_pg_rigid_trace(support, short_input, limits, none),
+                  core::FailureCode::InvalidInput);
+    auto stopped = limits;
+    stopped.cancellation = requested_stop_token();
+    check_failure(evaluate_pg_rigid_trace(support, input, stopped, none),
+                  core::FailureCode::Cancelled);
+    check_failure(evaluate_pg_rigid_trace(support, input, limits, none),
+                  core::FailureCode::ResourceExceeded);
+    rotation[1] = f.r("-1");
+    check_failure(evaluate_pg_rigid_trace(support, input, limits, plan),
+                  core::FailureCode::GeometryInvalid);
+    rotation[1] = f.r("1");
+    REQUIRE(take(support.chart().identity()) == stamp);
+    const auto action = take(evaluate_pg_rigid_trace(support, input, limits, plan));
+    CAPTURE(count, reference.size(), action.work.scalar_operations,
+            action.work.allocated_owned_payload_bytes);
+    REQUIRE(action.work.allocated_owned_payload_bytes > 0);
+    core::ResourcePlan short_plan{action.work.allocated_owned_payload_bytes - 1};
+    check_failure(evaluate_pg_rigid_trace(support, input, limits, short_plan),
+                  core::FailureCode::ResourceExceeded);
+    core::ResourcePlan replay_plan{action.work.allocated_owned_payload_bytes};
+    auto exact_limit = limits;
+    exact_limit.maximum_scalar_operations = action.work.scalar_operations;
+    exact_limit.maximum_partition_visits = action.work.partition_visits;
+    const auto replay = take(evaluate_pg_rigid_trace(support, input, exact_limit, replay_plan));
+    CHECK(replay.geometric == action.geometric);
+    --exact_limit.maximum_scalar_operations;
+    check_failure(evaluate_pg_rigid_trace(support, input, exact_limit, plan),
+                  core::FailureCode::ResourceExceeded);
+    CHECK(take(support.chart().identity()) == stamp);
+    for (const auto& gap : action.gap.values())
+        for (const auto& x : gap)
+            CHECK(x.sign() == 0);
+    const auto apply = [&](std::span<const V> values) {
+        return take(trace.apply({basis, {}, values, {}}, limits, workspace, plan));
+    };
+    const auto base = apply(moved), shell = apply(dq);
+    // A free chart perturbation is invisible on the attachment. The
+    // complete shell must not be restricted to the rigid extension.
+    const auto free_values = states(f, support.chart().free_columns().size(), 4);
+    REQUIRE_FALSE(free_values.empty());
+    const auto mode = take(support.chart().tangent({stamp, free_values}, limits, workspace, plan));
+    REQUIRE(work(mode.values(), mode.values()) > 0);
+    CHECK(work(mode.values(), action.shell_force.values()) == 0);
+    const V stationary{};
+    const PgRigidTraceInput free_input{stamp, moved,    mode.values(), lambda,    pivot,
+                                       p,     rotation, stationary,    stationary};
+    const auto allowed = take(evaluate_pg_rigid_trace(support, free_input, limits, plan));
+    for (const auto& row : allowed.differential.values())
+        for (const auto& component : row)
+            CHECK(component.sign() == 0);
+    const auto dual = take(trace.transpose(lambda, limits, workspace, plan));
+    for (std::size_t i = 0; i < reference.size(); ++i)
+        CHECK(action.shell_force.values()[i] == dual.values()[i]);
+    auto deformed = input;
+    deformed.coordinates = dq;
+    const auto changed = take(evaluate_pg_rigid_trace(support, deformed, limits, plan));
+    for (std::size_t i = 0; i < count; ++i)
+        for (std::size_t k = 0; k < 3; ++k)
+            CHECK(q(changed.gap.values()[i][k]) ==
+                  Q(q(shell.values()[i][k]) - q(base.values()[i][k])));
+
+    // Probe both physical layers without using the polynomial trace to
+    // compute either the point force arm or the point displacement.
+    const auto& overlap = trace.overlaps().front();
+    const Q local("1/3");
+    const Q t = q(overlap.first) + local * (q(overlap.last) - q(overlap.first));
+    const std::array applied{1, 2, -3};
+    for (const Q& z : std::array<Q, 2>{Q("-1/4"), Q("1/4")}) {
+        CAPTURE(t, z);
+        const auto direct =
+            direct_trace(f, model, edges, overlap.left_edge, t, z, Q("1/2"), dq, plan);
+        const std::array<Q, 3> target{4 + t, 3 + z, -3};
+        const std::array<Q, 3> rate{-8 - 2 * z, 1 + 2 * t, 1 - 3 * z - 5 * t};
+        const std::array<Q, 3> moment{z - 3 - 2 * t, 3 * z - 5, -2 - 3 * t};
+        std::vector<V> probe(count);
+        std::array<Q, 3> position_gap{}, derivative{};
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& row = trace.original_rows()[i];
+            if (row.overlap != 0)
+                continue;
+            const Q coefficient =
+                power(local, row.power) * power(z, static_cast<core::Index>(row.field));
+            for (std::size_t j = 0; j < 3; ++j) {
+                const Q value = applied[j] * coefficient;
+                probe[i][j] = rat(f, numerator(value), denominator(value));
+                position_gap[j] += coefficient * q(changed.gap.values()[i][j]);
+                derivative[j] += coefficient * q(action.differential.values()[i][j]);
+            }
+        }
+        auto point = input;
+        point.multipliers = probe;
+        const auto load = take(evaluate_pg_rigid_trace(support, point, limits, plan));
+        Q direct_power;
+        for (std::size_t j = 0; j < 3; ++j) {
+            CHECK(position_gap[j] == Q(direct[j] - target[j]));
+            CHECK(derivative[j] == Q(direct[j] - rate[j]));
+            CHECK(q(load.world_force[j]) == -applied[j]);
+            CHECK(q(load.local_moment[j]) == moment[j]);
+            direct_power += direct[j] * applied[j];
+        }
+        CHECK(work(dq, load.shell_force.values()) == direct_power);
+    }
+    std::vector<V> shift(reference.size());
+    for (std::size_t i = 0; i < shift.size(); ++i)
+        for (auto& x : shift[i])
+            x = take(model.translation()[i].clone(limits.algebra, plan));
+    const auto weights = apply(shift);
+    Q virtual_work = work(dq, action.shell_force.values());
+    for (std::size_t j = 0; j < 3; ++j) {
+        Q force;
+        for (std::size_t i = 0; i < count; ++i)
+            force -= q(weights.values()[i][j]) * q(lambda[i][j]);
+        CHECK(q(action.world_force[j]) == force);
+        virtual_work += force * q(dp[j]) + q(action.local_moment[j]) * q(angle[j]);
+    }
+    CHECK(virtual_work != 0);
+    CHECK(work(action.differential.values(), lambda) == virtual_work);
+    const auto variation = [&](Axis u, bool full) {
+        const auto plus = apply(coordinates(u)), minus = apply(coordinates({-u[0], -u[1], -u[2]}));
+        const Q factor = Q(4 + u[0] * u[0] + u[1] * u[1] + u[2] * u[2]) / 4;
+        Q linear, quadratic;
+        for (std::size_t i = 0; i < count; ++i)
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto& a = q(plus.values()[i][j]);
+                const auto& b = q(minus.values()[i][j]);
+                const Q first = factor * (b - a) / 2;
+                linear += first * q(lambda[i][j]);
+                quadratic += factor * (2 * q(base.values()[i][j]) - a - b) * q(lambda[i][j]);
+                if (full) {
+                    const Q expected =
+                        q(shell.values()[i][j]) - q(weights.values()[i][j]) * q(dp[j]) + first;
+                    CHECK(q(action.differential.values()[i][j]) == expected);
+                }
+            }
+        Q moment, curvature;
+        for (std::size_t j = 0; j < 3; ++j) {
+            moment += u[j] * q(action.local_moment[j]);
+            for (std::size_t k = 0; k < 3; ++k) {
+                CHECK(action.geometric[j * 3 + k] == action.geometric[k * 3 + j]);
+                curvature += u[j] * u[k] * q(action.geometric[j * 3 + k]);
+            }
+        }
+        CHECK(linear == moment);
+        CHECK(quadratic == curvature);
+        if (full)
+            CHECK(quadratic != 0);
+    };
+    for (std::size_t j = 0; j < 3; ++j)
+        for (std::size_t k = j; k < 3; ++k) {
+            Axis u{};
+            u[j] = 1;
+            u[k] = 1;
+            variation(u, false);
+        }
+    variation({2, -3, 5}, true);
 }
