@@ -928,11 +928,12 @@ PYBIND11_MODULE(_uvlas, module) {
         "Copy a schema dictionary and validate it with an optional external-reference root.");
     module.def(
         "resume",
-        [](const std::filesystem::path& checkpoint_dir, const std::filesystem::path& original) {
+        [](const std::filesystem::path& checkpoint_dir, const std::filesystem::path& original,
+           const std::filesystem::path& requirements) {
             return boundary(core::Operation::Recover, [&] {
                 const auto result = [&] {
                     const py::gil_scoped_release release;
-                    return uvlas::app::resume_case(checkpoint_dir, original);
+                    return uvlas::app::resume_case(checkpoint_dir, original, requirements);
                 }();
                 if (!result)
                     return Reply{result.error().failure};
@@ -940,7 +941,8 @@ PYBIND11_MODULE(_uvlas, module) {
             });
         },
         py::arg("checkpoint_dir").none(false), py::kw_only(), py::arg("case").none(false),
-        "Acquire the original Case for one checkpoint. Unsupported without a verified SI policy.");
+        py::arg("si_requirements").none(false),
+        "Validate one checkpoint selection, the original Case and its explicit SI requirements.");
     module.def(
         "inspect_result",
         [](const std::filesystem::path& directory, bool provenance, bool resolved_case) {

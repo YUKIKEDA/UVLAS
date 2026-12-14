@@ -12,7 +12,7 @@ namespace {
 constexpr std::string_view usage =
     "Usage: uvlas --help | --version | --build-info\n"
     "       uvlas validate case.json\n"
-    "       uvlas resume checkpoint-dir --case case.json\n"
+    "       uvlas resume checkpoint-dir --case case.json --si-requirements requirements.json\n"
     "       uvlas inspect result-dir [--provenance | --resolved-case]\n";
 
 int run(int argc, std::filesystem::path::value_type* argv[]) {
@@ -31,13 +31,17 @@ int run(int argc, std::filesystem::path::value_type* argv[]) {
         return uvlas::app::validate_case(std::filesystem::path{argv[2]});
     }
     if (option == "resume") {
-        if (argc != 5 || std::filesystem::path{argv[3]} != "--case" ||
-            std::filesystem::path{argv[2]} == "--case" ||
-            std::filesystem::path{argv[4]} == "--case") {
-            std::cerr << "Expected one checkpoint directory and --case case.json.\n" << usage;
+        const auto value = [](const std::filesystem::path& path) {
+            return !path.empty() && path != "--case" && path != "--si-requirements";
+        };
+        if (argc != 7 || std::filesystem::path{argv[3]} != "--case" ||
+            std::filesystem::path{argv[5]} != "--si-requirements" || !value(argv[2]) ||
+            !value(argv[4]) || !value(argv[6])) {
+            std::cerr << "Expected a checkpoint directory, --case and --si-requirements.\n"
+                      << usage;
             return 2;
         }
-        return uvlas::app::resume(std::filesystem::path{argv[2]}, std::filesystem::path{argv[4]});
+        return uvlas::app::resume(argv[2], argv[4], argv[6]);
     }
     if (option == "inspect") {
         using uvlas::app::InspectionOutput;

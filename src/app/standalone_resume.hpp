@@ -18,7 +18,8 @@ acquire_standalone_resume(const std::filesystem::path& checkpoint,
 
 [[nodiscard]] std::expected<void, CaseValidationFailure>
 resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
-            const std::stop_token& = {}) noexcept;
+            const std::filesystem::path& requirements, const std::stop_token& = {}) noexcept;
 
-int resume(const std::filesystem::path& checkpoint, const std::filesystem::path& original);
+int resume(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
+           const std::filesystem::path& requirements);
 } // namespace uvlas::app

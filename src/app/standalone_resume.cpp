@@ -1,7 +1,10 @@
 #include "standalone_resume.hpp"
 
 #include "checkpoint_directory_name.hpp"
+#include "si_case_file.hpp"
+#include "si_host_limits.hpp"
 
+#include <algorithm>
 #include <iostream>
 
 namespace uvlas::app {
@@ -54,17 +57,50 @@ acquire_standalone_resume(const std::filesystem::path& checkpoint,
 
 std::expected<void, CaseValidationFailure> resume_case(const std::filesystem::path& checkpoint,
                                                        const std::filesystem::path& original,
+                                                       const std::filesystem::path& requirements,
                                                        const std::stop_token& stop) noexcept {
     auto input = acquire_standalone_resume(checkpoint, original, stop);
     if (!input)
         return std::unexpected(std::move(input.error()));
-    // No public Case currently supplies a verified quantity-by-quantity SI policy.
-    // Do not substitute test tolerances or return success for input validation.
-    return reject(FailureCode::Unsupported, "unsupported SI conversion policy");
+    const auto source = input->original.input.view();
+    if (!source)
+        return reject(FailureCode::StaleGeneration, "Case source");
+    const auto root = source->schema.root();
+    if (!root)
+        return reject(FailureCode::StaleGeneration, "Case root");
+    core::ResourcePlan memory{
+        std::min(si_host_bytes, root->resources.record().maximum_memory_bytes.unsigned_value())};
+    io::detail::SiDocumentDiagnostic document;
+    io::SiDiagnostic numeric;
+    const auto converted = convert_case_with_requirements(input->original, requirements, memory,
+                                                          stop, document, numeric);
+    if (!converted) {
+        try {
+            auto failure = converted.error();
+            failure.operation = operation;
+            std::string location;
+            if (document.row)
+                location = "/quantities/" + std::to_string(*document.row);
+            if (!document.field.empty())
+                location += "/" + std::string{document.field};
+            if (document.pointer.size() != 0)
+                location += " Case " +
+                            std::string{document.pointer.values().data(), document.pointer.size()};
+            else if (const auto path = numeric.path())
+                location += " Case " + std::string{*path};
+            return std::unexpected(CaseValidationFailure{failure, "SI requirements",
+                                                         std::move(location), document.byte});
+        } catch (...) {
+            return reject(FailureCode::ResourceExceeded, "SI diagnostics");
+        }
+    }
+    // Do not claim success for conversion alone: a complete physical codec is mandatory.
+    return reject(FailureCode::Unsupported, "unsupported physical checkpoint codec");
 }
 
-int resume(const std::filesystem::path& checkpoint, const std::filesystem::path& original) {
-    const auto result = resume_case(checkpoint, original);
+int resume(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
+           const std::filesystem::path& requirements) {
+    const auto result = resume_case(checkpoint, original, requirements);
     if (result)
         return 0;
     const auto& error = result.error();
@@ -73,6 +109,8 @@ int resume(const std::filesystem::path& checkpoint, const std::filesystem::path&
         std::cerr << " at " << error.location;
     std::cerr << '\n';
     switch (error.failure.code) {
+    case FailureCode::PrecisionUnresolved:
+        return 4;
     case FailureCode::Cancelled:
         return 130;
     case FailureCode::ResourceExceeded:
