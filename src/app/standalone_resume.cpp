@@ -135,7 +135,12 @@ Report finish_resume(StandaloneStaticLaunch& receiving, PendingFlatRhs&& pending
         if (const auto admitted = run.prepared.clock.admit(ceiling); !admitted)
             return failure(admitted.error(), "result deadline");
     }
-    if (const auto wrote = cp::publish_result_directory(*destination, *bundle, memory, stop, csv);
+    const cp::ResultPublicationDeadline deadline{
+        &run.prepared.clock, ceiling, [](const void* clock, std::uint64_t limit) noexcept {
+            return static_cast<const StaticCaseRecoveryClock*>(clock)->admit(limit);
+        }};
+    if (const auto wrote = cp::publish_result_directory(*destination, *bundle, memory, stop, csv,
+                                                        error ? nullptr : &deadline);
         !wrote)
         return failure(wrote.error(), "result publication");
     if (error)

@@ -236,6 +236,25 @@ TEST_CASE("Result publication never replaces an existing directory",
         CHECK(read("status.json") == bundle.result.status());
         CHECK(std::distance(fs::directory_iterator(tree.root), fs::directory_iterator{}) == 1);
     }
+    SECTION("a deadline reached after staging prevents publication and permits retry") {
+        const std::uint64_t elapsed = 42;
+        const ResultPublicationDeadline deadline{
+            &elapsed, 42,
+            [](const void* clock, std::uint64_t limit) noexcept -> core::Result<void> {
+                if (*static_cast<const std::uint64_t*>(clock) >= limit)
+                    return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded,
+                                                         core::Operation::WriteResults});
+                return {};
+            }};
+        const auto refused = publish_result_directory(path, bundle, plan, {}, csv, &deadline);
+        REQUIRE_FALSE(refused);
+        CHECK(refused.error().code == core::FailureCode::ResourceExceeded);
+        CHECK(fs::is_empty(tree.root));
+        auto later = deadline;
+        ++later.limit_ns;
+        REQUIRE(publish_result_directory(path, bundle, plan, {}, csv, &later));
+        CHECK(read("observations.csv") == csv);
+    }
     SECTION("an empty directory is still an existing destination") {
         REQUIRE(fs::create_directory(path));
         CHECK_FALSE(publish_result_directory(path, bundle, plan, {}));

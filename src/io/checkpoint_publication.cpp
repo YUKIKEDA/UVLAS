@@ -638,7 +638,8 @@ struct Staging {
 
 [[nodiscard]] core::Result<void>
 commit_stage(const Publication& state, Staging& stage,
-             const std::filesystem::path::value_type* leaf) noexcept {
+             const std::filesystem::path::value_type* leaf,
+             const ResultPublicationDeadline* deadline = nullptr) noexcept {
 #ifndef _WIN32
     if (const auto flushed = flush(stage.directory.get()); !flushed) {
         return state.fail_io(Stage::Flush, flushed.error());
@@ -646,6 +647,12 @@ commit_stage(const Publication& state, Staging& stage,
 #endif
     if (state.stop.stop_requested()) {
         return state.fail(Stage::Publish, Code::Cancelled);
+    }
+    if (deadline) {
+        if (!deadline->check || !deadline->clock)
+            return state.fail(Stage::Publish, Code::InvalidInput);
+        if (const auto admitted = deadline->check(deadline->clock, deadline->limit_ns); !admitted)
+            return std::unexpected(admitted.error());
     }
     const auto published =
         publish(stage.parent, stage.directory.get(), stage.name, leaf, state.stop);
@@ -757,11 +764,11 @@ core::Result<void> publish_checkpoint_directory(
     return commit_stage(state, stage, native.data());
 }
 
-core::Result<void>
-publish_result_directory(const std::filesystem::path& destination,
-                         const ResolvedResultDocuments& bundle, core::ResourcePlan& plan,
-                         const std::stop_token& stop,
-                         std::optional<std::string_view> observations_csv) noexcept {
+core::Result<void> publish_result_directory(const std::filesystem::path& destination,
+                                            const ResolvedResultDocuments& bundle,
+                                            core::ResourcePlan& plan, const std::stop_token& stop,
+                                            std::optional<std::string_view> observations_csv,
+                                            const ResultPublicationDeadline* deadline) noexcept {
     constexpr auto operation = core::Operation::WriteResults;
     return core::guard_entry(operation, Code::InvalidInput, {}, [&]() -> core::Result<void> {
         const Publication state{stop, nullptr, {}, operation};
@@ -814,7 +821,7 @@ publish_result_directory(const std::filesystem::path& destination,
             if (!saved)
                 return saved;
         }
-        return commit_stage(state, stage, leaf.c_str());
+        return commit_stage(state, stage, leaf.c_str(), deadline);
     });
 }
 
