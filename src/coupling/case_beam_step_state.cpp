@@ -18,7 +18,7 @@ core::Failure failure(FailureCode code) noexcept {
     return {code, operation};
 }
 
-constexpr std::size_t physical_components = 2U * (3 + 9 + 9 + 3 + 3);
+constexpr std::size_t physical_components = std::size_t{2} * (3 + 9 + 9 + 3 + 3);
 constexpr std::size_t control_word_count = 11;
 constexpr io::SchemaDimension metres{{1, 0, 0, 0}}, speed{{1, 0, -1, 0}};
 constexpr io::SchemaDimension spin{{0, 0, -1, 1}}, unitless{{0, 0, 0, 0}};
