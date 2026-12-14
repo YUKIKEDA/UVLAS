@@ -2311,6 +2311,90 @@ core::Result<io::SiRequest> recovery_si_request(const app::ValidatedCase&,
     return fixture_si_request(catalog, caps, memory, diagnostic);
 }
 
+TEST_CASE("Standalone recovery consumes the authenticated first system in the equilibrium loop",
+          "[.flat-resume-equilibrium][FD-08][IO4-06][R-05][negative][verification]") {
+    namespace files = test::reference_file_fixture;
+    namespace cp = io::detail;
+    namespace flat = coupling::detail;
+    const files::Tree tree;
+    auto input = flat_trial_document(FlatCaseTrialCheck::Unloaded);
+    input.field("observations").elements.pop_back();
+    input.field("resources")
+        .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
+    input.field("resources").set("maximum_wall_seconds", fixture::json("7200"));
+    input.field("resources").set("maximum_total_iterations", fixture::json("1"));
+    const auto path = tree.root / "case.json";
+    files::write_file(path, input.wire());
+    const auto acquire = [&] {
+        auto checked = app::validate_case_file(path);
+        REQUIRE(checked);
+        auto memory = std::make_unique<core::ResourcePlan>(fixture::budget);
+        auto source = fixture::take(app::prepare_static_case_recovery_input(
+            *checked, recovery_si_request, fixture_si_limits(), limits(), {}, *memory));
+        return app::StaticCaseRecoveryLaunch{std::move(*checked), std::move(source),
+                                             std::move(memory)};
+    };
+    const cp::CheckpointManifestLimits manifest{
+        {8192, 8, 256, 128, 64, 32, 4096, {io::ParserAllocationMode::EstimateAdmission, 4'000'000}},
+        {4, 2'000'000},
+        8,
+        2'000'000};
+    const app::CaseCheckpointEnvelopeLimits caps{
+        {11, 2'000'000}, manifest, {{256, 128, 8}, {{1'000'000, 1'000'001, 32, 2'000'000}, 16}}};
+    {
+        const auto run = acquire();
+        const auto& clock = run.prepared.clock;
+        const auto policy = fixture::take(clock.resume_limits());
+        auto budget = fixture::take(app::ResumeBudget::restore(
+            {policy.wall_ns, 0, policy.iterations, 0}, {0, false}, policy, clock.elapsed_ns(), {}));
+        struct Initial {
+            app::ResumeBudget& budget;
+            const app::StaticCaseRecoveryClock& clock;
+        } initial{budget, clock};
+        const flat::CasePgFlatReplayBoundary boundary{
+            &initial, [](void* pointer) noexcept {
+                const auto& access = *static_cast<Initial*>(pointer);
+                return access.budget.enter_newton(access.clock.elapsed_ns(), {});
+            }};
+        flat::CasePgFlatReplay owner;
+        core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+        const auto state =
+            app::prepare_flat_replay(owner, run.prepared.source, core::NumericalGeneration{11},
+                                     workspace, *run.memory, {}, &boundary);
+        INFO((state ? -1 : static_cast<int>(state.error().code)));
+        REQUIRE(state);
+        REQUIRE(app::save_standalone_flat_rhs({run, *state}, budget, tree.root, 7, caps,
+                                              {512, 512ULL * 1024 * 1024},
+                                              {8, 1'000'000, 2'000'000}, {}));
+    }
+    const auto run = acquire();
+    auto pending =
+        app::admit_standalone_flat_rhs(run, tree.root / "checkpoint-7", io::SourceId{1}, caps, {});
+    REQUIRE(pending);
+    flat::CasePgFlatReplay owner;
+    const auto solved = app::resume_flat_equilibrium(run, std::move(*pending), caps, owner, {});
+    if (build_info().uncommitted_changes || build_info().commit == "unknown") {
+        REQUIRE_FALSE(solved);
+        CHECK(solved.error().code == core::FailureCode::CheckpointIncompatible);
+        return;
+    }
+    INFO((solved ? -1 : static_cast<int>(solved.error().code)));
+    REQUIRE(solved);
+    CHECK(solved->checkpoint_number == 7);
+    CHECK(solved->consumed.started_iterations == 1);
+    CHECK(solved->consumed.iteration_limit == 1);
+    CHECK(solved->accepted.convergence().converged());
+    CHECK(solved->accepted.convergence().exact_zero_correction);
+    CHECK(solved->accepted.reduced().projected_rhs().generation() == core::NumericalGeneration{2});
+    const auto observations = solved->accepted.observations();
+    REQUIRE(observations.size() == 1);
+    CHECK(observations.front().id == core::ObservationId{1});
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        CHECK(observations.front().values[axis].lower.sign() == 0);
+        CHECK(observations.front().values[axis].upper.sign() == 0);
+    }
+}
+
 } // namespace
 
 TEST_CASE("Static recovery admits the acquired Case before SI preparation",
@@ -2756,7 +2840,7 @@ void flat_recovery_process(bool save, bool physical = false) {
             INFO((restored ? -1 : static_cast<int>(restored.error().code)));
             REQUIRE(restored);
             CHECK(restored->checkpoint_number == 1);
-            budget.emplace(std::move(restored->budget));
+            budget.emplace(restored->budget);
             projection.emplace(std::move(restored->projection));
         } else {
             REQUIRE(app::save_standalone_flat_rhs(accepted_input, *budget, base, 1, explicit_caps,

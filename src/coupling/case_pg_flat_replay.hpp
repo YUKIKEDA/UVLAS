@@ -46,12 +46,14 @@ private:
     friend class CaseFlatCheckpointGroups;
     CasePgFlatReplayState(const CasePgChart& owner, const CasePgFlatPreparedPatch& prepared,
                           const CasePgFlatIterate& original,
+                          structure::detail::PgFlatSparseTangent&& tangent,
                           structure::detail::PgFlatReducedSystem&& reduced,
                           const CasePgFlatReplayLimits& limits,
                           structure::ExactRational&& width) noexcept
         : chart(owner),
           patch(prepared),
           seed(original),
+          tangent_(std::move(tangent)),
           system_(std::move(reduced)),
           trial_(limits.trial),
           traction_(limits.traction),
@@ -60,6 +62,7 @@ private:
           fraction_bits_(limits.accuracy.sum_fraction_bits),
           sum_mode_(limits.accuracy.sum_mode),
           width_(std::move(width)) {}
+    structure::detail::PgFlatSparseTangent tangent_;
     structure::detail::PgFlatReducedSystem system_;
     CasePgFlatTrialLimits trial_;
     CasePgLateralTractionLimits traction_;
@@ -69,6 +72,13 @@ private:
     CasePgLateralTractionSumMode sum_mode_;
     structure::ExactRational width_;
     bool restored_{};
+};
+
+/// The first iteration is already charged when an authenticated RHS is restored.
+/// Poll the same wall clock at each phase and charge only the next outer iteration.
+struct CasePgFlatReplayAdmission {
+    void* state;
+    core::Result<void> (*check)(void*, bool next_iteration) noexcept;
 };
 
 /// Stable storage for the parents of the initial physical linearization.
@@ -85,6 +95,10 @@ public:
     prepare(const io::SiCase&, const CasePgRuleBinding&, const CasePgFlatReplayLimits&,
             core::NumericalGeneration, core::Workspace&, core::ResourcePlan&,
             const CasePgFlatReplayBoundary* = nullptr) & noexcept;
+
+    [[nodiscard]] core::Result<CasePgFlatEquilibriumOutcome>
+    resume(const io::SiCase&, CasePgFlatReplayState&&, const CasePgFlatEquilibriumLimits&,
+           CasePgFlatReplayAdmission, core::Workspace&, core::ResourcePlan&) & noexcept;
 
 private:
     std::optional<CasePgChart> chart_;

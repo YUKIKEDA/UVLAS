@@ -384,6 +384,7 @@ TEST_CASE("Explicit SI requirements bind physical checkpoint precision by exact 
     };
     reject(frame(original, {3, bytes}), Code::ResourceExceeded);
     reject(frame(original, {4, bytes - 1}), Code::ResourceExceeded);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 requires mutable request_stop().
     std::stop_source cancel;
     cancel.request_stop();
     reject(frame(original, bounds, cancel.get_token()), Code::Cancelled);
@@ -419,7 +420,8 @@ TEST_CASE("Explicit SI requirements bind physical checkpoint precision by exact 
     CHECK(pending.budget() == consumed);
     reject(std::move(pending).release(changed, {}), Code::CheckpointIncompatible);
     auto retry = take(acquire(expected.version));
-    CHECK(std::move(retry).release(equivalent, {}));
+    const auto released = std::move(retry).release(equivalent, {});
+    CHECK(released);
     CHECK(read(equivalent));
     changed.precision = expected.precision;
     CHECK(changed == expected);

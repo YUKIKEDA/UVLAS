@@ -4,6 +4,7 @@
 #include "coupling/case_flat_checkpoint_groups.hpp"
 #include "coupling/checkpoint_execution_environment.hpp"
 #include "coupling/checkpoint_flat_projected_rhs.hpp"
+#include "flat_replay_profile.hpp"
 #include "schema_identity.hpp"
 #include "si_host_limits.hpp"
 
@@ -199,7 +200,7 @@ core::Result<StandaloneFlatRhs> recover_standalone_flat_rhs(
         return std::unexpected(projection.error());
     if (const auto admitted = budget->enter_newton(clock.elapsed_ns(), stop); !admitted)
         return std::unexpected(admitted.error());
-    return StandaloneFlatRhs{std::move(*projection), std::move(*budget), loaded->number};
+    return StandaloneFlatRhs{std::move(*projection), *budget, loaded->number};
 }
 
 core::Result<void> save_standalone_flat_rhs(
@@ -284,6 +285,67 @@ core::Result<void> save_standalone_flat_rhs(
         return fail(admitted.error().code);
     return cp::save_checkpoint_directory(parent, number, chunks, *fingerprints, limits.manifest,
                                          publication, plan, stop);
+}
+
+core::Result<ResumedFlatEquilibrium>
+resume_flat_equilibrium(const StaticCaseRecoveryLaunch& run, PendingFlatRhs&& pending,
+                        const CaseCheckpointEnvelopeLimits& limits,
+                        coupling::detail::CasePgFlatReplay& replay,
+                        const std::stop_token& stop) noexcept {
+    namespace flat = coupling::detail;
+    using Code = core::FailureCode;
+    constexpr auto operation = core::Operation::Recover;
+    const auto& clock = run.prepared.clock;
+    if (!run.memory || !clock.ready_for(run.validated.identity, stop))
+        return std::unexpected(core::Failure{Code::StaleGeneration, operation});
+    if (const auto checked = clock.admit(pending.execution_limit_ns); !checked)
+        return std::unexpected(checked.error());
+    struct Accounting {
+        const StaticCaseRecoveryClock& clock;
+        std::uint64_t ceiling;
+        const std::stop_token& stop;
+        ResumeBudget* budget;
+    } account{clock, pending.execution_limit_ns, stop, nullptr};
+    const flat::CasePgFlatReplayBoundary boundary{&account, [](void* pointer) noexcept {
+                                                      const auto& charge =
+                                                          *static_cast<Accounting*>(pointer);
+                                                      return charge.clock.admit(charge.ceiling);
+                                                  }};
+    const auto& source = run.prepared.source;
+    auto& plan = *run.memory;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto state = prepare_flat_replay(replay, source, core::NumericalGeneration{1}, workspace, plan,
+                                     stop, &boundary);
+    if (!state)
+        return std::unexpected(state.error());
+    constexpr io::detail::CheckpointRuntimeImageLimits images{512, 512ULL * 1024 * 1024};
+    auto restored = recover_standalone_flat_rhs({run, *state}, std::move(pending),
+                                                core::NumericalGeneration{2}, limits, images, stop);
+    if (!restored)
+        return std::unexpected(restored.error());
+    if (const auto bound = state->restore_rhs(std::move(restored->projection), stop); !bound)
+        return std::unexpected(bound.error());
+    account.budget = &restored->budget;
+    const flat::CasePgFlatReplayAdmission admission{
+        &account, [](void* pointer, bool next) noexcept -> core::Result<void> {
+            const auto& charge = *static_cast<Accounting*>(pointer);
+            if (next)
+                return charge.budget->enter_newton(charge.clock.elapsed_ns(), charge.stop);
+            return charge.clock.admit(charge.ceiling);
+        }};
+    auto solution =
+        replay.resume(source, std::move(*state), flat_replay_equilibrium_limits(plan, stop),
+                      admission, workspace, plan);
+    if (!solution)
+        return std::unexpected(solution.error());
+    if (const auto* rejected = std::get_if<flat::CasePgFlatEquilibriumUnconverged>(&*solution))
+        return std::unexpected(rejected->failure);
+    const auto consumed = restored->budget.snapshot(clock.elapsed_ns(), stop);
+    if (!consumed)
+        return std::unexpected(consumed.error());
+    return ResumedFlatEquilibrium{
+        std::get<flat::CasePgFlatEquilibriumAccepted>(std::move(*solution)), *consumed,
+        restored->checkpoint_number};
 }
 
 } // namespace uvlas::app

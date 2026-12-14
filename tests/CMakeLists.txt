@@ -1291,6 +1291,11 @@ set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
     if(TARGET uvlas_app_recovery)
+        add_test(NAME coupling.case_pg_flat_quadrature.resume-equilibrium
+            COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-resume-equilibrium]")
+        set_tests_properties(coupling.case_pg_flat_quadrature.resume-equilibrium PROPERTIES
+            LABELS "FD-08;IO4-06;R-05;integration;negative;verification"
+            TIMEOUT 7200)
         add_test(NAME coupling.case_pg_flat_quadrature.replay-profile
             COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-replay-profile]")
         set_tests_properties(coupling.case_pg_flat_quadrature.replay-profile PROPERTIES

@@ -60,4 +60,16 @@ recover_standalone_flat_rhs(const StandaloneFlatInput&, PendingFlatRhs&&, core::
     const CaseCheckpointEnvelopeLimits&, io::detail::CheckpointRuntimeImageLimits,
     io::detail::CheckpointPublicationLimits, const std::stop_token&) noexcept;
 
+struct ResumedFlatEquilibrium {
+    coupling::detail::CasePgFlatEquilibriumAccepted accepted;
+    ResumeBudget::Record consumed;
+    std::uint64_t checkpoint_number;
+};
+
+/// Keep the replay owner and launch live while using borrowed physical actions.
+[[nodiscard]] core::Result<ResumedFlatEquilibrium>
+resume_flat_equilibrium(const StaticCaseRecoveryLaunch&, PendingFlatRhs&&,
+                        const CaseCheckpointEnvelopeLimits&, coupling::detail::CasePgFlatReplay&,
+                        const std::stop_token&) noexcept;
+
 } // namespace uvlas::app

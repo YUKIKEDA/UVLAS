@@ -57,7 +57,7 @@ core::Result<CasePgFlatReplayState> CasePgFlatReplay::prepare(
                     if (!admitted)
                         return std::unexpected(admitted.error());
                 }
-                const auto tangent = partition_take(seed_->trial().assemble_native_tangent(
+                auto tangent = partition_take(seed_->trial().assemble_native_tangent(
                     limits.maximum_stiffness_entries, work, plan,
                     structure::detail::PgFlatTangentAssembly::Exact));
                 auto reduction = limits.reduction;
@@ -69,8 +69,9 @@ core::Result<CasePgFlatReplayState> CasePgFlatReplay::prepare(
                     workspace, plan));
                 auto width = partition_take(
                     limits.accuracy.maximum_force_width_newtons.clone(work.algebra, plan));
-                return CasePgFlatReplayState{*chart_,           *patch_, *seed_,
-                                             std::move(system), limits,  std::move(width)};
+                return CasePgFlatReplayState{
+                    *chart_,           *patch_, *seed_,          std::move(tangent),
+                    std::move(system), limits,  std::move(width)};
             } catch (const structure::detail::PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }
