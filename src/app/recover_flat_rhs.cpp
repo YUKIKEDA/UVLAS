@@ -360,8 +360,9 @@ core::Result<InitialFlatSystem> initial_system(const StaticCaseRecoveryLaunch& r
             return access.budget.enter_newton(access.clock.elapsed_ns(), access.stop);
         }};
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
-    auto state = prepare_flat_replay(owner, run.prepared.source, core::NumericalGeneration{1},
-                                     workspace, *run.memory, stop, &boundary);
+    auto state =
+        prepare_flat_replay(owner, run.prepared.source, core::NumericalGeneration{1}, workspace,
+                            *run.memory, stop, &boundary, &run.validated.references);
     if (!state)
         return std::unexpected(state.error());
 
@@ -464,7 +465,7 @@ resume_flat_equilibrium(const StaticCaseRecoveryLaunch& run, PendingFlatRhs&& pe
     auto& plan = *run.memory;
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     auto state = prepare_flat_replay(replay, source, core::NumericalGeneration{1}, workspace, plan,
-                                     stop, &boundary);
+                                     stop, &boundary, &run.validated.references);
     if (!state)
         return std::unexpected(state.error());
     constexpr io::detail::CheckpointRuntimeImageLimits images{512, 512ULL * 1024 * 1024};

@@ -386,7 +386,8 @@ check_static_case(const std::filesystem::path& original, const std::filesystem::
     if (auto ready = clock.admit(); !ready)
         return reject_stage(ready.error(), "preparation deadline");
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
-    const auto checked = check_flat_reference(run.prepared.source, workspace, *run.memory, stop);
+    const auto checked = check_flat_reference(run.prepared.source, run.validated.references,
+                                              workspace, *run.memory, stop);
     if (!checked)
         return reject_stage(checked.error(), "flat reference");
     if (auto ready = clock.admit(); !ready)

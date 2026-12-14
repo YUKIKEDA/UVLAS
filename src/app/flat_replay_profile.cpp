@@ -121,15 +121,16 @@ core::Result<Value> with_flat_profile(const io::SiCase& source, core::ResourcePl
 
 } // namespace
 
-core::Result<void> check_flat_reference(const io::SiCase& source, core::Workspace& workspace,
-                                        core::ResourcePlan& plan,
+core::Result<void> check_flat_reference(const io::SiCase& source,
+                                        const io::detail::ReferencedCase& references,
+                                        core::Workspace& workspace, core::ResourcePlan& plan,
                                         const std::stop_token& stop) noexcept {
     return with_flat_profile<void>(
         source, plan, stop, core::Operation::PrepareModel,
         [&](const cf::CasePgRuleBinding& binding, const cf::CasePgFlatReplayLimits& limits,
             const cf::CasePgFlatEquilibriumLimits& equilibrium) {
             return cf::CasePgFlatReplay::check_reference(source, binding, limits, equilibrium,
-                                                         workspace, plan);
+                                                         workspace, plan, &references);
         });
 }
 
@@ -137,12 +138,14 @@ core::Result<cf::CasePgFlatReplayState>
 prepare_flat_replay(cf::CasePgFlatReplay& replay, const io::SiCase& source,
                     core::NumericalGeneration generation, core::Workspace& workspace,
                     core::ResourcePlan& plan, const std::stop_token& stop,
-                    const cf::CasePgFlatReplayBoundary* boundary) noexcept {
+                    const cf::CasePgFlatReplayBoundary* boundary,
+                    const io::detail::ReferencedCase* references) noexcept {
     return with_flat_profile<cf::CasePgFlatReplayState>(
         source, plan, stop, core::Operation::Recover,
         [&](const cf::CasePgRuleBinding& binding, const cf::CasePgFlatReplayLimits& limits,
             const cf::CasePgFlatEquilibriumLimits&) {
-            return replay.prepare(source, binding, limits, generation, workspace, plan, boundary);
+            return replay.prepare(source, binding, limits, generation, workspace, plan, boundary,
+                                  references);
         });
 }
 } // namespace uvlas::app

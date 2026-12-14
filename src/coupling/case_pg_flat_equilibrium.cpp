@@ -1042,14 +1042,13 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                                plan, nullptr);
 }
 
-core::Result<void> CasePgFlatReplay::check_reference(const io::SiCase& source,
-                                                     const CasePgRuleBinding& gram,
-                                                     const CasePgFlatReplayLimits& limits,
-                                                     const CasePgFlatEquilibriumLimits& equilibrium,
-                                                     core::Workspace& workspace,
-                                                     core::ResourcePlan& plan) noexcept {
+core::Result<void> CasePgFlatReplay::check_reference(
+    const io::SiCase& source, const CasePgRuleBinding& gram, const CasePgFlatReplayLimits& limits,
+    const CasePgFlatEquilibriumLimits& equilibrium, core::Workspace& workspace,
+    core::ResourcePlan& plan, const io::detail::ReferencedCase* references) noexcept {
     CasePgFlatReplay owner;
-    if (auto ready = owner.prepare_reference(source, gram, limits, workspace, plan); !ready)
+    if (auto ready = owner.prepare_reference(source, gram, limits, workspace, plan, references);
+        !ready)
         return ready;
     constexpr auto check = core::Operation::PrepareModel;
     return core::guard_entry(
