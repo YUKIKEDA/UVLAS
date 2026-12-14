@@ -2209,8 +2209,8 @@ void verify_free_beam_history(const c::CaseBeamStepState& oldest, const c::CaseB
         // inside the principal branch. For sin²(a)<1e-4 the omitted tail of
         // asin(s)/s is below 1.1e-20, before multiplication by |s|<0.01.
         using Vector = std::array<m::Interval, 3>;
-        const auto add = [&](auto x0, auto x1) { return m::add(x0, x1, work); };
-        const auto mul = [&](auto x0, auto x1) { return m::multiply(x0, x1, work); };
+        const auto add = [&](const auto& x0, const auto& x1) { return m::add(x0, x1, work); };
+        const auto mul = [&](const auto& x0, const auto& x1) { return m::multiply(x0, x1, work); };
         const auto ratio = [&](int num, int den) {
             return m::divide(m::integer(num), m::integer(den), work);
         };
@@ -2305,7 +2305,7 @@ void verify_free_beam_history(const c::CaseBeamStepState& oldest, const c::CaseB
     }
 }
 
-enum class FreeSeries { First, Continuous, Chart, UnequalChart };
+enum class FreeSeries : std::uint8_t { First, Continuous, Chart, UnequalChart };
 
 void check_loaded_beam_endpoints(FreeSeries series) {
     const bool continue_series = series != FreeSeries::First;
@@ -2536,7 +2536,10 @@ void check_loaded_beam_endpoints(FreeSeries series) {
         const std::array states{&initial.state(), &result.state, &second.state, &third.state};
         for (std::size_t i = 0; i < 2; ++i) {
             const auto& change = interval.boundaries.values()[i];
-            REQUIRE(change.has_value());
+            if (!change) {
+                FAIL("missing chart boundary");
+                return;
+            }
             const auto& record = std::get<c::CaseBeamChartChange>(*change);
             CHECK(record.older == states[i]->history().velocity.accepted);
             CHECK(record.parent == states[i + 1]->history().velocity.accepted);
