@@ -1,4 +1,5 @@
 #include "aero/p1_shared_kernel.hpp"
+#include "beam_fixed_free_test_support.hpp"
 #include "coupling/case_beam_bdf2.hpp"
 #include "coupling/case_beam_first_newton.hpp"
 #include "coupling/case_beam_inertia_newton.hpp"
@@ -2301,9 +2302,9 @@ TEST_CASE("A loaded free beam qualifies its second BDF2 endpoint from two accept
 }
 
 namespace {
-enum class SupportedBeamStep { Initial, First, Second, Modes, LoadedModes, ShortRest };
+enum class SupportedBeamStep { Initial, First, Second, Modes, LoadedModes, ShortRest, FixedFree };
 
-void check_supported_beam(SupportedBeamStep requested) {
+void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0) {
     namespace linear = numerics::linear;
     namespace enclosed_linear = coupling::detail::enclosed_linear;
     namespace m = aero::detail::p1;
@@ -2335,7 +2336,8 @@ void check_supported_beam(SupportedBeamStep requested) {
     input.field("analysis").set("loads", a::parse(R"([{"id":"1","kind":"point_force",
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[1.75,0,0],"side":"interior"},
       "frame":"world","series":{"kind":"constant","value":[7,0,0]}}])"));
-    if (requested == SupportedBeamStep::Modes || requested == SupportedBeamStep::ShortRest)
+    if (requested == SupportedBeamStep::Modes || requested == SupportedBeamStep::ShortRest ||
+        requested == SupportedBeamStep::FixedFree)
         input.field("analysis").set("loads", a::array());
     auto& nodes =
         input.field("initial").field("state").field("beams").elements.front().field("nodes");
@@ -2345,10 +2347,21 @@ void check_supported_beam(SupportedBeamStep requested) {
         node.set("angular_velocity", a::parse("[0,0,0]"));
     }
     nodes.elements[1].set("position", a::parse("[1.75,0,0]"));
-    if (requested == SupportedBeamStep::ShortRest) {
+    if (requested == SupportedBeamStep::ShortRest || requested == SupportedBeamStep::FixedFree) {
         auto& member = model_input.field("beams").elements.front();
-        member.field("coordinate").set("length", a::parse("0.015625"));
-        const auto tip = a::parse("[0.015625,0,0]");
+        if (requested == SupportedBeamStep::FixedFree) {
+            REQUIRE((elements == 16 || elements == 32 || elements == 64));
+            // Frozen v4 rectangle, with shear areas 5A/6 and 201-term Saint-Venant J.
+            member.set("section", a::parse(R"({"kind":"rectangle","sides":[0.001,0.2],
+                "young":1000000,"poisson":0.3,"density":2.3,
+                "effective_shear":[1.666666666666666666666666667e-4,1.666666666666666666666666667e-4],
+                "torsion":6.645658370790637867408353926e-11,"warping":"free"})"));
+        }
+        const std::string length = elements == 16   ? "0.0625"
+                                   : elements == 32 ? "0.03125"
+                                                    : "0.015625";
+        member.field("coordinate").set("length", a::parse(length));
+        const auto tip = a::parse("[" + length + ",0,0]");
         member.field("nodes").elements[1].set("origin", tip);
         nodes.elements[1].set("position", tip);
         input.field("observations").elements.front().field("point").set("coordinates", tip);
@@ -2490,11 +2503,15 @@ void check_supported_beam(SupportedBeamStep requested) {
     REQUIRE(physical.qualified_initial_support);
     near(physical.qualified_initial_support->maximum_position_fraction, m::integer(0));
     near(physical.qualified_initial_support->maximum_velocity_fraction, m::integer(0));
-    if (requested == SupportedBeamStep::ShortRest) {
+    if (requested == SupportedBeamStep::ShortRest || requested == SupportedBeamStep::FixedFree) {
         const auto original = take(c::CaseBeamInertiaNewton::linearize_rest(
             source, *initial, beam, law, generations, log, limits, mass, workspace, plan));
         REQUIRE(original.stiffness.size() == 144);
         REQUIRE(original.mass.size() == 144);
+        if (requested == SupportedBeamStep::FixedFree) {
+            test::fixed_free::verify(original, elements);
+            return;
+        }
         // Axial stiffness EA/L and consistent mass rho*L/6 times [[2,1],[1,2]].
         for (const auto i : {0U, 6U})
             for (const auto j : {0U, 6U}) {
@@ -2783,4 +2800,10 @@ TEST_CASE("A fixed supported rest beam exposes its full original generalized spe
     SECTION("loaded Case is outside the rest linearization") {
         check_supported_beam(SupportedBeamStep::LoadedModes);
     }
+}
+
+TEST_CASE("Rest beam element operators reproduce all fixed-free modal families",
+          "[.beam-fixed-free][V-BEAM][BM-D01][BM-D03][EIG-03][verification]") {
+    for (const auto elements : {16U, 32U, 64U})
+        check_supported_beam(SupportedBeamStep::FixedFree, elements);
 }

@@ -22,4 +22,16 @@ python3 docs/verification/IM-02/beam-rest-spectrum-oracle.py
 ctest --test-dir <build> -R '^coupling\.case_beam_reference$' --output-on-failure
 ```
 
-この結果は単独の離散梁の代数スペクトルを対象とする。凍結V-BEAMの固定–自由16/32/64要素での連続体比較、回転支持、CLI・Pythonへの解析公開は後続の受入に残る。
+## 固定自由梁の16・32・64要素での照合
+
+試験では全長1 mの直線梁を等分する。各格子で長さ $1/n$ mの単梁をCaseから準備し、無載荷静止状態を確定する。断面は $0.001\times0.2$ mの長方形で、ヤング率は $10^6$ Pa、ポアソン比は0.3、密度は $2.3\,\mathrm{kg/m^3}$ とする。有効せん断面積は断面積の $5/6$、ねじり定数は奇数項201個のSaint-Venant級数で求めた値を10進数で与える。
+
+`CaseBeamInertiaNewton::linearize_rest` で得た12行の元剛性と整合質量を、試験内で $n$ 要素分組み立てる。隣接する要素の右端と次の左端の6成分を共有し、根元の6成分を除く。軸、ねじり、曲げの各部分空間で、除いた方向への結合成分の絶対上限が $10^{-12}$ 以下であることを確認する。各部分空間の全固有対について、TwoWordで返した値の元残差、質量正規化誤差、質量直交誤差を $10^{-8}$ 以下とする。
+
+参照は[物理検証v4](../../../rd/structure/beam/records/beam-se3-physical-v4-result.json)の `consistent_modes_vs_analytic_and_continuum` である。構成時に[採用監査](../../../rd/structure/beam/records/beam-adoption-audit.json)が記録したSHA-256と照合する。軸とねじりの最初の3モードは固定自由棒の解析解、曲げの最初の2モードは凍結したTimoshenko梁の伝達行列解と比較する。各相対誤差と元記録の差を $10^{-8}$ 以下とする。連続体解に対する0.4%の条件は、[元の試験](../../../rd/structure/beam/experiments/check_beam_se3_physical_v4.py)に従い、軸とねじりは32・64要素、曲げは64要素で適用する。
+
+```sh
+ctest --test-dir <build> -R '^coupling\.case_beam_reference_fixed_free$' --output-on-failure
+```
+
+[Case仕様](../../specs/foundation/case-schema-fields.md)で `Beam.nodes` は2個の座標枠を持ち、共有節点のIDは持たない。`Joint weld` の `Target` は梁のIDまでを指定し、どちらの端かを区別できない。隣接端を共有する規則はこの試験だけに適用する。製品の複数梁の接続、回転支持とCLI・Pythonからの解析は引き続きIM-02の検証に残る。
