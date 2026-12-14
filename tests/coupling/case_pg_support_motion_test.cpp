@@ -674,6 +674,76 @@ struct MixedWakeLoads {
     std::optional<c::DiscreteKnownLoads> second;
 };
 
+void verify_mixed_position_action(const c::FreeWakeTrial& trial,
+                                  std::span<const c::WakeMaterialPoint> frontier,
+                                  const c::DiscreteFreeWakeDirection& perturbation,
+                                  std::span<const c::NonpenetrationVector> seeds, bool axial) {
+    check_failure(trial.material_position_dual(frontier.size()), core::FailureCode::InvalidInput);
+    REQUIRE(frontier.size() == 8);
+    REQUIRE(seeds.size() == frontier.size());
+    Q forward{}, transpose{}, error{}, fluid{};
+    for (std::size_t i = 0; i < frontier.size(); ++i) {
+        CAPTURE(i);
+        const auto row = take(trial.material_row(i));
+        const auto dual = take(trial.material_position_dual(i));
+        CHECK(dual.release == frontier[i].release);
+        if (!row.direction) {
+            FAIL("A differentiated transport row must own its tangent");
+            return;
+        }
+        const bool retained = i % 2 == 0;
+        // The two stencils have step 5/4 s. Order is current, previous, older.
+        const auto weights = retained ? std::array{6, -8, 2} : std::array{4, -4, 0};
+        const auto column = static_cast<std::size_t>(frontier[i].point.value() - 101);
+        REQUIRE(column < perturbation.displacements.size());
+        REQUIRE(perturbation.points[column] == frontier[i].point);
+        const auto& dx = perturbation.displacements[column];
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            CAPTURE(axis);
+            const auto seed = mixed_wake_word(seeds[i][axis]);
+            const auto shift = mixed_wake_word(dx[axis]);
+            const auto [value, radius] = mixed_wake_envelope((*row.direction)[axis]);
+            if (axial)
+                CHECK(abs(value - Q{weights[0]} * shift / 5) + radius < Q{1} / 1000000000);
+            forward += seed * value;
+            error += abs(seed) * radius;
+            for (std::size_t time = 0; time < 3; ++time) {
+                const auto [weight, width] = mixed_wake_envelope(dual.stencil[time][axis]);
+                CHECK(abs(weight - Q{weights[time]} * seed / 5) <= width);
+                CHECK(width < Q{1} / 1000000000);
+                if (time == 0) {
+                    transpose += shift * weight;
+                    error += abs(shift) * width;
+                }
+            }
+        }
+    }
+    // Parent geometry, circulation, strengths and ambient parameters stay fixed.
+    // Add each current fluid pullback once, including the moving query.
+    if (!trial.trapezoid || !trial.bdf2) {
+        FAIL("Both transport stencils must own their current velocity pullbacks");
+        return;
+    }
+    for (const auto* part : std::array{&*trial.trapezoid, &*trial.bdf2}) {
+        const auto& velocity = take(part->free_velocity()).get();
+        REQUIRE(velocity.point_count() == perturbation.points.size());
+        for (std::size_t i = 0; i < velocity.point_count(); ++i) {
+            const auto point = take(velocity.point_dual(i));
+            CHECK(point.point == perturbation.points[i]);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const auto shift = mixed_wake_word(perturbation.displacements[i][axis]);
+                const auto [weight, radius] = mixed_wake_envelope(point.position[axis]);
+                fluid += shift * weight;
+                error += abs(shift) * radius;
+            }
+        }
+    }
+    CHECK(error < Q{1} / 1000000000);
+    CHECK(abs(forward - transpose - fluid) <= error);
+    if (!axial)
+        CHECK(abs(fluid) > error);
+}
+
 MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeBirthProof& proof,
                                        const c::DiscreteNonpenetrationInput& source,
                                        const c::DiscreteKnownLoads& initial_loads,
@@ -818,6 +888,7 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
         }
     };
     verify_order(same_trial, proof.birth.points, false);
+    check_failure(same_trial.material_position_dual(0), core::FailureCode::InvalidInput);
 
     std::optional<c::DiscreteKnownLoads> second_loads;
     if (const auto* next = proof.continuation) {
@@ -930,7 +1001,44 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
         };
         const c::WakeMaterialSnapshot unwitnessed{initial.contact, prebirth};
         check_failure(evaluate_second(unwitnessed), core::FailureCode::InvalidInput);
-        auto second = take(evaluate_second(older));
+        const auto vector = [](double a, double b, double z) -> c::NonpenetrationVector {
+            return {ae::SingleWord{a}, ae::SingleWord{b}, ae::SingleWord{z}};
+        };
+        const auto zero = vector(0., 0., 0.);
+        std::vector<ae::PointId> ids;
+        std::vector<c::NonpenetrationVector> displacements, seeds;
+        for (std::uint64_t i = 0; i < 16; ++i) {
+            ids.emplace_back(101 + i);
+            const auto q = static_cast<double>(i + 1);
+            displacements.push_back(i < 8 ? zero : vector(q / 32., -q / 64., 1. / 8.));
+            if (i < 8)
+                seeds.push_back(vector(q / 8., (q - 4.) / 8., -q / 16.));
+        }
+        const std::array history_zero{zero, zero, zero, zero};
+        const c::DiscreteFreeWakeDirection perturbation{
+            ids, displacements, {}, zero, ae::SingleWord{0.}, ae::SingleWord{0.}};
+        const auto differentiated = [&](std::span<const c::NonpenetrationVector> weights) {
+            return c::evaluate_free_wake_trial(
+                typed, next->clock, {{current, proof.birth.points}, current_flow, {}},
+                {{boundary, frontier}, next_flow, &perturbation},
+                {&older, {history_zero, history_zero}}, next->release.epoch, weights,
+                {current_loads, new_loads}, step_caps, resources.shared, resources.local,
+                resources.kernel, plan);
+        };
+        check_failure(differentiated(std::span{seeds}.first(7)), core::FailureCode::InvalidInput);
+        const auto nominal = take(evaluate_second(older));
+        check_failure(nominal.material_position_dual(0), core::FailureCode::InvalidInput);
+        auto second = take(differentiated(seeds));
+        for (std::size_t i = 0; i < frontier.size(); ++i) {
+            const auto plain = take(nominal.material_row(i));
+            const auto seeded = take(second.material_row(i));
+            CHECK_FALSE(plain.direction);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                CHECK(mixed_wake_envelope(plain.residual[axis]) ==
+                      mixed_wake_envelope(seeded.residual[axis]));
+            }
+        }
+        verify_mixed_position_action(second, frontier, perturbation, seeds, axial);
         verify_order(second, frontier, true);
         const std::array new_material{frontier[1], frontier[3], frontier[5], frontier[7]};
         const std::array retained{frontier[0], frontier[2], frontier[4], frontier[6]};
@@ -938,6 +1046,7 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
         verify_mixed_wake_bdf2(second, initial, current, boundary, retained);
         std::swap(second.bdf2, second.trapezoid);
         check_failure(second.material_row(0), core::FailureCode::StaleGeneration);
+        check_failure(second.material_position_dual(0), core::FailureCode::StaleGeneration);
         check_failure(second.material_row(1), core::FailureCode::StaleGeneration);
         second.trapezoid.reset();
         check_failure(second.material_row(1), core::FailureCode::StaleGeneration);
