@@ -109,8 +109,9 @@ struct CaseBeamWeldRest {
              const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&) noexcept;
 };
 
-/// A fresh axial equilibrium and its original blocks in CaseBeamWeldRest
-/// order. Rotations use the common right chart. Fixed rows are retained.
+/// A fresh axial or pure bending equilibrium and its original blocks in
+/// CaseBeamWeldRest order. Rotations use the right chart anchored at each
+/// solved node. Fixed rows and nonconservative load tangents are retained.
 /// No self-adjoint modal reduction or stability assumption is made.
 struct CaseBeamWeldPreload {
     CaseBeamChainEquilibrium state;
