@@ -1,3 +1,4 @@
+#include "aero/certified_trigonometry_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
 #include "beam_fixed_free_test_support.hpp"
 #include "coupling/case_beam_bdf2.hpp"
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
@@ -3055,7 +3057,7 @@ TEST_CASE("A loaded free beam qualifies its actual first Newton endpoint",
     check_loaded_beam_endpoints(FreeSeries::First);
 }
 
-a::JsonToken weld_input(const BendSection& section, bool chain) {
+a::JsonToken weld_input(const BendSection& section, bool chain, std::size_t count = 4) {
     std::ifstream file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(file.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{file}, {}});
@@ -3106,13 +3108,22 @@ a::JsonToken weld_input(const BendSection& section, bool chain) {
         joints.push_back(std::move(edge));
     };
     if (chain) {
-        append("1", "[0,0,0]", "[0.25,0,0]", identity);
-        append("2", "[0.25,0,0]", "[0.5,0,0]", identity);
-        append("3", "[0.5,0,0]", "[0.75,0,0]", identity);
-        append("4", "[0.75,0,0]", "[1,0,0]", identity);
-        weld("1", "end", "2", "start", "[0,0,0]", identity);
-        weld("2", "end", "3", "start", "[0,0,0]", identity);
-        weld("3", "end", "4", "start", "[0,0,0]", identity);
+        const auto coordinate = [&](std::size_t i) {
+            return std::to_string(static_cast<double>(i) / static_cast<double>(count));
+        };
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto first = std::to_string(i + 1);
+            const auto start = "[" + coordinate(i) + ",0,0]";
+            const auto end = "[" + coordinate(i + 1) + ",0,0]";
+            append(first.c_str(), start.c_str(), end.c_str(), identity);
+            beams.back().field("coordinate").set("length", a::parse(coordinate(1)));
+            if (i > 0)
+                weld(std::to_string(i).c_str(), "end", first.c_str(), "start", "[0,0,0]", identity);
+        }
+        input.field("observations")
+            .elements.front()
+            .field("point")
+            .set("coordinates", a::parse("[0.01,0,0]"));
     } else {
         append("1", "[0.75,0,0]", "[1,0,0]", identity);
         append("2", "[1,1,0]", "[1,1.25,0]", quarter);
@@ -3145,10 +3156,104 @@ enum class WeldCheck : std::uint8_t {
     Bend,
     BendBranch,
     BendJunction,
+    Transverse,
+    IterationLimit,
     Unsupported
 };
+// Independent Cartesian diagonal of the *uncondensed* planar Hessian.
+// Differentiate the SE(3) strain energy with positions held fixed when
+// rotating either end. Neither the condensed tangent nor a finite difference
+// is an admissible weight for the original force residual.
+void check_tip_balance(const c::CaseBeamChainEquilibrium& result, std::size_t axis) {
+    namespace m = aero::detail::p1;
+    using I = m::Interval;
+    m::Work work{0, 1'000'000, {}};
+    const auto from = [&](const R& r) {
+        return c::case_pg_intervals::rational(r, limits.algebra.maximum_value_bits, work);
+    };
+    const auto add = [&](const I& x, const I& y) { return m::add(x, y, work); };
+    const auto sub = [&](const I& x, const I& y) { return m::subtract(x, y, work); };
+    const auto mul = [&](const I& x, const I& y) { return m::multiply(x, y, work); };
+    const auto div = [&](const I& x, const I& y) { return m::divide(x, y, work); };
+    const auto sq = [&](const I& x) { return mul(m::absolute(x), m::absolute(x)); };
+    const auto one = m::integer(1);
+    const auto pi = m::pi_constant(work);
+    const auto count = result.trials.size();
+    const auto length = div(one, m::integer(static_cast<std::int64_t>(count)));
+    const auto lateral = 3 - axis;
+    const auto axial = m::integer(20000), bending = div(m::integer(50), m::integer(3));
+    const auto shear =
+        div(mul(from(exact_decimal("0.01666666666666666666666666666666667")), m::integer(1000000)),
+            from(exact_decimal("2.6")));
+    std::vector<std::array<I, 3>> diagonal(count + 1);
+    I left = m::integer(0);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& trial = result.trials.values()[i];
+        if (!trial)
+            FAIL("missing transverse beam");
+        const auto& ends = trial->placement().ends;
+        const auto& r = ends[1].rotation;
+        const auto right = m::atan_two(from(r[axis == 1 ? 2 : 3]), from(r[0]), pi, work);
+        const auto d = m::scale(sub(right, left), -1);
+        const auto mid =
+            m::sine_cosine(m::scale(add(left, right), -1), m::PhaseUnits::Radians, pi, work);
+        const auto half = m::sine_cosine(d, m::PhaseUnits::Radians, pi, work);
+        left = right;
+        const auto& cs = mid.cosine;
+        const auto& sn = mid.sine;
+        // Inverse chord factor f = d/sin(d), g = f'/f. Each member
+        // has strictly positive turning angle in this reference family.
+        REQUIRE(d.lower.mantissa > 0);
+        const auto f = div(d, half.sine);
+        const auto cot = div(half.cosine, half.sine);
+        const auto g = sub(div(one, d), cot);
+        const auto w = m::scale(m::negate(mul(cot, g), work), -1);
+        const auto dx = sub(from(ends[1].origin_metres[0]), from(ends[0].origin_metres[0]));
+        const auto dy = sub(from(ends[axis == 1 ? 0 : 1].origin_metres[lateral]),
+                            from(ends[axis == 1 ? 1 : 0].origin_metres[lateral]));
+        const auto u = mul(div(f, length), add(mul(cs, dx), mul(sn, dy)));
+        const auto v = mul(div(f, length), sub(mul(cs, dy), mul(sn, dx)));
+        for (std::size_t j = 0; j < 2; ++j) {
+            auto& k = diagonal.at(i + j);
+            k[0] = add(k[0], mul(div(sq(f), length), add(mul(axial, sq(cs)), mul(shear, sq(sn)))));
+            k[1] = add(k[1], mul(div(sq(f), length), add(mul(axial, sq(sn)), mul(shear, sq(cs)))));
+            const auto h = m::scale(j == 0 ? m::negate(g, work) : g, -1);
+            const auto du = add(mul(h, u), m::scale(v, -1)), dv = sub(mul(h, v), m::scale(u, -1));
+            const auto ddu = add(mul(w, u), mul(h, v)), ddv = sub(mul(w, v), mul(h, u));
+            const auto extension = mul(axial, add(sq(du), mul(sub(u, one), ddu)));
+            const auto distortion = mul(shear, add(sq(dv), mul(v, ddv)));
+            k[2] = add(k[2], add(div(bending, length), mul(length, add(extension, distortion))));
+        }
+    }
+    auto norm = m::integer(0);
+    const auto floor = from(exact_decimal("1e-300"));
+    for (std::size_t i = 1; i <= count; ++i) {
+        const auto& node = result.equilibrium.nodes.values()[2 * i - 1];
+        REQUIRE(node.representative == 2 * i - 1);
+        const std::array residual{node.force_newtons[0], node.force_newtons[lateral],
+                                  node.moment_newton_metres[axis]};
+        for (std::size_t k = 0; k < 3; ++k) {
+            const auto& weight = diagonal.at(i)[k];
+            REQUIRE(m::compare(weight.lower, floor.upper) > 0);
+            norm = add(norm, div(sq(residual[k]), weight));
+        }
+    }
+    // Only the transverse force at the tip is nonzero in the external vector.
+    const auto ratio_squared = div(norm, div(m::integer(36), diagonal.back()[1]));
+    const auto relative = m::square_root(ratio_squared, work);
+    const auto upper = c::enclosed_linear::outward_word(relative.upper);
+    // Keep nonzero upper bounds visible in Catch's success report.
+    std::ostringstream residual_report;
+    residual_report << std::scientific << upper;
+    CAPTURE(count, residual_report.str());
+    CHECK(upper <= 1e-8);
+}
+
+struct TipError {
+    double position{}, angle{};
+};
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
-                 WeldCheck check = WeldCheck::Normal) {
+                 WeldCheck check = WeldCheck::Normal, TipError* previous = nullptr) {
     namespace m = aero::detail::p1;
     namespace pchip = aero::detail::pchip;
     namespace linear = numerics::linear;
@@ -3158,9 +3263,10 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool member_loads = check == WeldCheck::MemberLoads;
     const bool junction = check == WeldCheck::BendJunction;
     const bool bend = junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
-    const bool solve = bend || check == WeldCheck::Solve || check == WeldCheck::Unsupported ||
-                       mixed || member_loads || check == WeldCheck::WrongLoadOwner ||
-                       check == WeldCheck::WrongOrder;
+    const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
+    const bool solve = transverse || bend || check == WeldCheck::Solve ||
+                       check == WeldCheck::Unsupported || mixed || member_loads ||
+                       check == WeldCheck::WrongLoadOwner || check == WeldCheck::WrongOrder;
     const auto source = checked_case_root(input);
     const auto capacity = take(take(source.source_case()).get().root())
                               .resources.record()
@@ -3177,11 +3283,19 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const structure::detail::BeamLogPrecision log{width, width};
     const c::CaseBeamMassGenerations generations{
         core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
-    const c::CaseBeamMassLimits mass{768, 280'000'000, {}};
+    const auto count = take(take(source.source_case()).get().root()).model.record().beams.size();
+
+    // Keep the original four-member scalar allowance per block of four.
+    const auto blocks = transverse ? count / 4 : 1;
+    const c::CaseBeamMassLimits mass{768, 280'000'000 * blocks, {}};
+    auto chain_limits = limits;
+    if (transverse)
+        chain_limits.maximum_partition_visits = 100 * count;
     auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
     std::vector<c::CaseBeamWeldMember> members;
     std::vector<core::EvaluationTarget> original;
-    for (std::size_t i = 0; i < 4; ++i) {
+    CAPTURE(count);
+    for (std::size_t i = 0; i < count; ++i) {
         auto beam = take(c::prepare_case_beam_reference_input(
             source, i + 1, BeamSectionSymmetry::Exact, limits, plan));
         const auto& ref = take(beam.view()).get();
@@ -3203,7 +3317,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             for (std::size_t j = 0; j < 3; ++j)
                 node.pose.origin_metres[j] =
                     take(ref.endpoints[n].origin_metres[j].clone(exact_limits, plan));
-            if (axis != 0 && !bend)
+            if (axis != 0 && !bend && !transverse)
                 place_bend_node(node.pose, q("9", "2"), axis, half_tangents.at(i + n), plan);
             if (check == WeldCheck::Stretched)
                 node.pose.origin_metres[0] = take(
@@ -3225,7 +3339,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const auto from = [&](const R& x) {
         return c::case_pg_intervals::rational(x, limits.algebra.maximum_value_bits, work);
     };
-    for (std::size_t n = 0; n < 8; ++n) {
+    for (std::size_t n = 0; n < (solve ? 0 : 2 * count); ++n) {
         auto& step = seed.emplace_back(c::CaseBeamWeldStep{original[n / 2]});
         const bool dependent =
             axis != 0 || axial ? n > 0 && n % 2 == 0 : n == 2 || n == 4 || n == 7;
@@ -3251,9 +3365,15 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             CHECK(members[i].trial.trial().target() == original[i]);
     };
     if (solve) {
-        const auto result = c::solve_case_beam_chain(
-            source, members, generations, clock, clock_limits, log, limits, mass, workspace, plan);
+        const auto result =
+            c::solve_case_beam_chain(source, members, generations, clock, clock_limits, log,
+                                     chain_limits, mass, workspace, plan);
         unchanged();
+        if (check == WeldCheck::IterationLimit) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == core::FailureCode::NonlinearUnconverged);
+            return;
+        }
         if (check == WeldCheck::BendBranch) {
             REQUIRE_FALSE(result);
             CHECK(result.error().code == core::FailureCode::ChartSingular);
@@ -3272,6 +3392,77 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         if (!result)
             FAIL("chain failure " << static_cast<int>(result.error().code) << " at "
                                   << plan.allocated_bytes() << " bytes");
+        if (transverse) {
+            namespace en = coupling::detail::enclosed_linear;
+            REQUIRE(previous != nullptr);
+            check_tip_balance(*result, axis);
+            REQUIRE(result->trials.size() == count);
+            std::ifstream file(UVLAS_BEAM_MODAL_RECORD);
+            REQUIRE(file.good());
+            const auto frozen = nlohmann::json::parse(file);
+            REQUIRE(frozen.at("passed").get<bool>());
+            nlohmann::json bvp;
+            for (const auto& row : frozen.at("records")) {
+                if (row.at("case").get_ref<const nlohmann::json::string_t&>() ==
+                    "nonlinear_tip_force_vs_continuum_BVP") {
+                    REQUIRE(bvp.is_null());
+                    bvp = row;
+                }
+            }
+            CHECK(bvp.at("continuum_residual").get<double>() < 1e-10);
+            const auto& tip = bvp.at("continuum_tip");
+            const auto xx = tip.at(0).get<double>(), yy = tip.at(1).get<double>(),
+                       rotation = tip.at(2).get<double>();
+            const auto& trial = result->trials.values().back();
+            if (!trial)
+                FAIL("missing last element");
+            const auto& end = trial->placement().ends[1];
+            const auto lateral = 3 - axis;
+            const auto x = from(end.origin_metres[0]);
+            const auto y = axis == 1 ? m::negate(from(end.origin_metres[lateral]), work)
+                                     : from(end.origin_metres[lateral]);
+            const auto angle = m::atan_two(from(end.rotation[axis == 1 ? 2 : 3]),
+                                           from(end.rotation[0]), m::pi_constant(work), work);
+            const auto error = [&](const m::Interval& value, double reference) {
+                return en::outward_word(
+                    m::absolute(m::subtract(value, en::finite_word(reference), work)).upper);
+            };
+            const TipError current{std::hypot(error(x, xx), error(y, yy)) / std::hypot(xx - 1, yy),
+                                   error(angle, rotation) / rotation};
+            CAPTURE(current.position, current.angle);
+            CHECK(current.position < previous->position);
+            CHECK(current.angle < previous->angle);
+            if (count == 32) {
+                CHECK(current.position < 0.01);
+                CHECK(current.angle < 0.01);
+            }
+            *previous = current;
+            const auto torque = m::multiply(x, m::integer(-6), work);
+            const auto reaction = axis == 1 ? 6 : -6;
+            const auto zero = m::integer(0);
+            for (std::size_t k = 0; k < 3; ++k) {
+                CHECK(result->reaction_newtons[k] ==
+                      q(k == lateral ? std::to_string(reaction) : "0"));
+                const auto expected = k == axis ? torque : zero;
+                CHECK(en::outward_word(
+                          m::absolute(
+                              m::subtract(from(result->reaction_newton_metres[k]), expected, work))
+                              .upper) < 1e-12);
+            }
+            const auto nodes = result->equilibrium.nodes.values();
+            for (std::size_t n = 0; n < nodes.size(); ++n) {
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto target = n == 0 && k == axis ? torque : zero;
+                    CHECK(error(nodes[n].force_newtons[k],
+                                n == 0 && k == lateral ? static_cast<double>(reaction) : 0.0) <
+                          1e-12);
+                    CHECK(en::outward_word(m::absolute(m::subtract(nodes[n].moment_newton_metres[k],
+                                                                   target, work))
+                                               .upper) < 1e-12);
+                }
+            }
+            return;
+        }
         if (bend) {
             REQUIRE(result->trials.size() == 4);
             const auto zero = m::integer(0);
@@ -3581,6 +3772,48 @@ void clamp_chain(a::JsonToken& model) {
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
 }
 
+TEST_CASE(
+    "A transverse tip force converges to the independent Cosserat boundary value solution",
+    "[.beam-transverse][V-BEAM][BM-D01][BM-D06][BM-D08][CN-D04][FD-05][verification][negative]") {
+    const auto& section = bend_sections.front();
+    TipError previous{1, 1};
+    for (const std::size_t count : {4U, 8U, 16U, 32U}) {
+        auto input = weld_input(section, true, count);
+        input.field("resources")
+            .field("input")
+            .set("maximum_typed_bytes", a::parse(std::to_string(1'000'000 * (count / 4))));
+        CAPTURE(count);
+        clamp_chain(input.field("model"));
+        if constexpr (UVLAS_BEAM_WALL_SECONDS > 0)
+            input.field("resources")
+                .set("maximum_wall_seconds", a::parse(std::to_string(UVLAS_BEAM_WALL_SECONDS)));
+        auto force = a::parse(
+            R"({"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[0,6,0]}})");
+        force.field("target").field("target").set("id", a::string(std::to_string(count)));
+        force.field("target").field("coordinates").elements.front() =
+            a::parse(std::to_string(1.0 / static_cast<double>(count)));
+        input.field("analysis").field("loads").elements.push_back(std::move(force));
+        verify_weld(input, section, 2, WeldCheck::Transverse, &previous);
+        if (count == 4) {
+            // Exchange rectangle sides and rotate the load into the other
+            // bending plane: the same reference must hold with opposite z.
+            for (auto& beam : input.field("model").field("beams").elements)
+                beam.field("section").set("sides", a::parse("[0.2,0.1]"));
+            input.field("analysis")
+                .field("loads")
+                .elements.front()
+                .field("series")
+                .set("value", a::parse("[0,0,-6]"));
+            TipError rotated{1, 1};
+            verify_weld(input, section, 1, WeldCheck::Transverse, &rotated);
+            CHECK(std::abs(previous.position - rotated.position) < 1e-12);
+            CHECK(std::abs(previous.angle - rotated.angle) < 1e-12);
+            input.field("numerics").field("newton").set("maximum_iterations", a::parse("1"));
+            verify_weld(input, section, 1, WeldCheck::IterationLimit);
+        }
+    }
+}
+
 TEST_CASE("End couples solve a four-member welded cantilever beyond pi",
           "[.beam-weld][V-BEAM][BM-D06][CN-D04][FD-05][verification][negative]") {
     // EI times 4.5/m for each height and bending axis, in N*m.
@@ -3663,7 +3896,7 @@ TEST_CASE("A clamped welded chain solves its position from independent tip and j
         std::swap(beams[1], beams[2]);
         verify_weld(input, section, 0, WeldCheck::WrongOrder);
     }
-    SECTION("transverse force") {
+    SECTION("combined axial and transverse force") {
         input.field("analysis")
             .field("loads")
             .elements[1]
