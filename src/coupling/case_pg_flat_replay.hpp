@@ -1,6 +1,7 @@
 #pragma once
 
 #include "case_pg_flat_trial.hpp"
+#include "structure/pg_flat_correction.hpp"
 #include "structure/pg_flat_reduction.hpp"
 
 namespace uvlas::coupling::detail {
@@ -89,4 +90,10 @@ private:
     std::optional<CasePgFlatPreparedPatch> patch_;
     std::optional<CasePgFlatIterate> seed_;
 };
+/// Retain both correction words and check the original physical linear intervals.
+/// No nonlinear acceptance or additional consumer observations are implied.
+[[nodiscard]] core::Result<structure::detail::PgFlatNewtonCorrection>
+solve_flat_replay_correction(const io::SiCase&, const CasePgFlatReplayState&,
+                             const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
 } // namespace uvlas::coupling::detail
