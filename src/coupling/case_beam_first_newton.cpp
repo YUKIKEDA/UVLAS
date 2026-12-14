@@ -317,12 +317,11 @@ PointAssessment assess_first_points(
                 previous_physical = recover(preceding->trial, preceding->stage, context_time);
             now_physical = recover(candidate, stage, context_time);
         }
-        auto& output = observations.values()[i].emplace(
-            CaseBeamFirstPoint{core::ObservationId{point->id.unsigned_value()},
-                               acceleration ? CaseBeamPointQuantity::Acceleration
-                               : velocity   ? CaseBeamPointQuantity::Velocity
-                                            : CaseBeamPointQuantity::Position,
-                               {}});
+        auto& output =
+            observations.values()[i].emplace(core::ObservationId{point->id.unsigned_value()},
+                                             acceleration ? CaseBeamPointQuantity::Acceleration
+                                             : velocity   ? CaseBeamPointQuantity::Velocity
+                                                          : CaseBeamPointQuantity::Position);
         const bool interior = station.sign() != 0 && station != reference.material_length_metres;
         const auto n =
             station == reference.material_length_metres ? std::size_t{1} : std::size_t{0};

@@ -26,9 +26,10 @@ struct Members {
     [[nodiscard]] const CaseBeamStepTrial& trial(std::size_t i) const {
         if (updated.empty())
             return base[i].trial;
-        if (!updated[i])
-            partition_fail(FailureCode::InvalidInput);
-        return *updated[i];
+        const auto& held = updated[i];
+        if (held)
+            return *held;
+        partition_fail(FailureCode::InvalidInput);
     }
 };
 constexpr auto operation = core::Operation::EvaluateStructure;

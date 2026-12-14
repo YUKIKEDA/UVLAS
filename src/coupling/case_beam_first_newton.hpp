@@ -14,6 +14,9 @@ case_beam_force_scales(const io::SiCase&, const io::schema::Case&, std::uint64_t
 enum class CaseBeamPointQuantity : std::uint8_t { Position, Velocity, Acceleration };
 
 struct CaseBeamFirstPoint {
+    CaseBeamFirstPoint(core::ObservationId id, CaseBeamPointQuantity kind) noexcept
+        : observation(id), quantity(kind), world_components{} {}
+
     core::ObservationId observation;
     CaseBeamPointQuantity quantity;
     std::array<io::SiEnclosure, 3> world_components;
