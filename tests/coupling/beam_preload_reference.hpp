@@ -4,7 +4,9 @@
 
 #include <array>
 #include <cstddef>
+#include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace uvlas::test::preload {
 using Q = boost::multiprecision::number<boost::multiprecision::cpp_rational_backend,
@@ -16,10 +18,10 @@ struct Reference {
 
 // Analytic integration on the deformed straight line in material coordinates.
 // The first and second variations are derived in beam-weld-preload.md.
-inline void assemble(Reference& out, std::size_t element, bool compression) {
+inline void assemble(Reference& out, std::size_t element, int load_multiplier) {
     const Q young = element == 3 ? 2000000 : 1000000;
     const Q shear = young * 5 / 13, area = Q{1} / 50, density = Q{23} / 10;
-    const Q length = Q{1} / 4, force = (compression ? -1 : 1) * (element < 2 ? 30 : 20);
+    const Q length = Q{1} / 4, force = load_multiplier * (element < 2 ? 30 : 20);
     const Q chord = length * (1 + force / (young * area));
     const Q iy = Q{1} / 15000, iz = Q{1} / 60000;
     const Q twist = Q{4573633542401426LL} / Q{"100000000000000000000"};
@@ -93,5 +95,30 @@ inline void follow(Reference& out) {
         out.stiffness[6 * i][6 * i + 5] += forces[i];
         out.stiffness[6 * i + 2][6 * i + 4] += forces[i];
     }
+}
+
+// The fixed start is not a mode. Count negative pivots of the remaining
+// exact rational K - x M by congruence, without using product matrices.
+inline std::size_t below(const Reference& ref, const Q& x) {
+    constexpr std::size_t n = 24;
+    std::vector<std::array<Q, n>> a(n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j <= i; ++j)
+            a[i][j] = ref.stiffness[6 + i][6 + j] - x * ref.mass[6 + i][6 + j];
+    std::size_t count{};
+    for (std::size_t k = 0; k < n; ++k) {
+        if (a[k][k] == 0)
+            throw std::runtime_error("zero pivot in axial mode count");
+        if (a[k][k] < 0)
+            ++count;
+        for (std::size_t i = k + 1; i < n; ++i) {
+            if (a[i][k] == 0)
+                continue;
+            const Q ratio = a[i][k] / a[k][k];
+            for (std::size_t j = k + 1; j <= i; ++j)
+                a[i][j] -= ratio * a[j][k];
+        }
+    }
+    return count;
 }
 } // namespace uvlas::test::preload
