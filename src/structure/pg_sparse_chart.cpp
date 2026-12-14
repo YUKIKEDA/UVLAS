@@ -12,8 +12,16 @@ using Position = PgCartesianExactPosition;
 using Term = PgTraceSparseEntry;
 
 struct FactorRow {
-    std::size_t start{}, upper_begin{}, end{};
+    core::PlannedBuffer<Term> terms;
+    std::size_t upper_begin{};
 };
+
+[[nodiscard]] std::uint64_t factor_capacity(std::uint64_t columns, std::uint64_t pivots,
+                                            std::uint64_t limit) {
+    // At pivot i, L has at most i entries. U excludes all i earlier pivot
+    // columns, so the two rows have at most columns entries combined.
+    return columns != 0 && pivots > limit / columns ? limit : pivots * columns;
+}
 
 void subtract_scaled(ReferenceArithmetic& math, Position& from, const ExactRational& scale,
                      const Position& value, std::uint8_t components = 7) {
@@ -162,20 +170,19 @@ struct PgSparseChart::Data {
     PgSparseChartIdentity identity;
     PgSparseChartPreparation report{};
     core::PlannedBuffer<PgSparseChartPivot> pivots;
-    core::PlannedBuffer<FactorRow> ranges;
-    core::PlannedBuffer<Term> terms;
+    core::PlannedBuffer<FactorRow> factors;
     core::PlannedBuffer<core::Index> stable_to_global;
     core::PlannedBuffer<core::Index> free;
     std::size_t rank = 0, free_size = 0;
 
     [[nodiscard]] std::span<const Term> lower(std::size_t i) const noexcept {
-        const auto at = ranges.values()[i];
-        return terms.values().subspan(at.start, at.upper_begin - at.start);
+        const auto& row = factors.values()[i];
+        return row.terms.values().first(row.upper_begin);
     }
 
     [[nodiscard]] std::span<const Term> upper(std::size_t i) const noexcept {
-        const auto at = ranges.values()[i];
-        return terms.values().subspan(at.upper_begin, at.end - at.upper_begin);
+        const auto& row = factors.values()[i];
+        return row.terms.values().subspan(row.upper_begin);
     }
 
     [[nodiscard]] std::size_t global(core::Index stable) const noexcept {
@@ -294,8 +301,7 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
                                                        std::uint8_t components) {
     auto& data = *this;
     data.pivots = allocate<PgSparseChartPivot>(math, pc);
-    data.ranges = allocate<FactorRow>(math, pc);
-    data.terms = allocate<Term>(math, fc);
+    data.factors = allocate<FactorRow>(math, pc);
     data.stable_to_global = allocate<core::Index>(math, columns);
     auto global_to_stable = allocate<core::Index>(math, columns);
     auto pivot_lookup = allocate<core::Index>(math, columns);
@@ -380,25 +386,27 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
             }
             if (size == 0)
                 continue;
-            if (data.rank == data.pivots.size() || size + lower_size > data.terms.size() - retained)
+            const auto row_size = lower_size + size;
+            if (data.rank == data.pivots.size() || row_size > fc - retained)
                 partition_fail(core::FailureCode::ResourceExceeded);
-            const auto pivot = active.front().column;
+            auto factor_terms = allocate<Term>(math, row_size);
+            auto term_out = factor_terms.values().begin();
+            for (auto& term : lower_row.values().first(lower_size)) {
+                math.visit(1);
+                *term_out++ = std::move(term);
+            }
+            for (auto& term : active.first(size)) {
+                math.visit(1);
+                *term_out++ = std::move(term);
+            }
+            const auto pivot = factor_terms.values()[lower_size].column;
             const auto global = data.global(pivot);
             pivot_lookup.values()[static_cast<std::size_t>(pivot)] =
                 static_cast<core::Index>(data.rank);
             data.pivots.values()[data.rank] = {row, static_cast<core::Index>(global)};
-            const auto start = retained;
-            for (auto& term : lower_row.values().first(lower_size)) {
-                math.visit(1);
-                data.terms.values()[retained++] = std::move(term);
-            }
-            const auto upper_begin = retained;
+            data.factors.values()[data.rank++] = {std::move(factor_terms), lower_size};
+            retained += row_size;
             retained_lower += lower_size;
-            for (auto& term : active.first(size)) {
-                math.visit(1);
-                data.terms.values()[retained++] = std::move(term);
-            }
-            data.ranges.values()[data.rank++] = {start, upper_begin, retained};
         }
     }
     data.free = allocate<core::Index>(math, columns - data.rank);
@@ -437,7 +445,7 @@ core::Result<PgSparseChart> PgSparseChart::prepare(PgGlobalConstraints&& origina
         const auto rows = static_cast<std::uint64_t>(info.rows);
         const auto pc = std::min({limits.maximum_pivots, columns, rows});
         const auto wc = std::min(limits.maximum_row_terms, columns);
-        const auto fc = limits.maximum_factor_terms;
+        const auto fc = factor_capacity(columns, pc, limits.maximum_factor_terms);
         const auto live =
             partition_add(partition_add(fc, partition_mul(2, wc)),
                           partition_add(pc, partition_mul(3, partition_add(columns, pc))));
@@ -663,7 +671,6 @@ PgComponentSparseChart::prepare(PgGlobalConstraints&& original, const PgSparseCh
         const auto rows = static_cast<std::uint64_t>(info.rows);
         const auto pc = std::min({limits.maximum_pivots, columns, rows});
         const auto wc = std::min(limits.maximum_row_terms, columns);
-        const auto fc = limits.maximum_factor_terms;
         std::array<std::uint8_t, 3> components{};
         std::size_t groups = 0;
         const auto sources = original.sources();
@@ -682,8 +689,8 @@ PgComponentSparseChart::prepare(PgGlobalConstraints&& original, const PgSparseCh
             else
                 *matching |= bit;
         }
-        std::array<std::uint64_t, 3> active_rows{};
-        std::uint64_t active_factors = 0;
+        std::array<std::uint64_t, 3> active_rows{}, factor_terms{};
+        std::uint64_t active_factors = 0, factor_live = 0;
         for (std::size_t i = 0; i < groups; ++i) {
             for (const auto& source : sources) {
                 math.visit(1);
@@ -693,8 +700,10 @@ PgComponentSparseChart::prepare(PgGlobalConstraints&& original, const PgSparseCh
             }
             if (active_rows[i] != 0)
                 ++active_factors;
+            factor_terms[i] =
+                factor_capacity(columns, std::min(pc, active_rows[i]), limits.maximum_factor_terms);
+            factor_live = partition_add(factor_live, factor_terms[i]);
         }
-        const auto factor_live = partition_mul(active_factors, fc);
         const auto row_scratch = partition_add(partition_mul(2, wc), pc);
         const auto lift_scratch = partition_mul(3, partition_add(columns, pc));
         const auto live = partition_add(factor_live, std::max(row_scratch, lift_scratch));
@@ -707,9 +716,9 @@ PgComponentSparseChart::prepare(PgGlobalConstraints&& original, const PgSparseCh
         std::uint64_t total_free = 0, lower_terms = 0, upper_terms = 0;
         for (std::size_t i = 0; i < groups; ++i) {
             auto& factor = data.factors[i];
-            const auto [lower, upper] = factor.factor(
-                math, original, columns, std::min(pc, active_rows[i]), active_rows[i] == 0 ? 0 : wc,
-                active_rows[i] == 0 ? 0 : fc, components[i]);
+            const auto [lower, upper] =
+                factor.factor(math, original, columns, std::min(pc, active_rows[i]),
+                              active_rows[i] == 0 ? 0 : wc, factor_terms[i], components[i]);
             lower_terms = partition_add(lower_terms, lower);
             upper_terms = partition_add(upper_terms, upper);
             data.maximum_rank = std::max(data.maximum_rank, factor.rank);

@@ -201,6 +201,20 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         LIBS uvlas_io nlohmann_json::nlohmann_json)
     target_include_directories(uvlas_test_io_checkpoint_directory PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
+    add_executable(uvlas_checkpoint_pg_gram_probe io/checkpoint_pg_gram_process.cpp)
+    uvlas_configure_target(uvlas_checkpoint_pg_gram_probe)
+    target_include_directories(uvlas_checkpoint_pg_gram_probe PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure")
+    target_link_libraries(uvlas_checkpoint_pg_gram_probe PRIVATE
+        uvlas_io Catch2::Catch2 Boost::headers Boost::hash2 Threads::Threads)
+    add_test(NAME io.checkpoint_pg_gram_process COMMAND "${CMAKE_COMMAND}"
+        "-DPROBE=$<TARGET_FILE:uvlas_checkpoint_pg_gram_probe>"
+        "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/io/check_checkpoint_pg_gram_process.cmake")
+    set_tests_properties(io.checkpoint_pg_gram_process PROPERTIES
+        LABELS "IO4-06;N4-06;QA-06;integration;negative;verification" TIMEOUT 600
+        SKIP_REGULAR_EXPRESSION "Actual parallel Gram work is unavailable on this host")
+
     foreach(variant IN ITEMS A B)
         set(probe "uvlas_checkpoint_runtime_probe_${variant}")
         if(WIN32 AND MSVC)
@@ -275,7 +289,10 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
     set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,300,60>")
-    if(WIN32)
+    if(MSVC)
+        # The cross-format, SPCADD and material recovery cases all prepare exact PG data.
+        set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,1200,300>")
+    elseif(WIN32)
         set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,450,60>")
     endif()
     uvlas_add_test(io.external_shell_cross_format
@@ -311,9 +328,14 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         TIMEOUT "$<IF:$<CONFIG:Debug>,300,60>")
     add_test(NAME io.external_case_chart
         COMMAND uvlas_test_io_external_shell_cross_format "[.external-case-chart]")
+    set(external_case_chart_timeout "$<IF:$<CONFIG:Debug>,300,120>")
+    if(MSVC)
+        # Both authenticated chart routes exercise component or joint preparation.
+        set(external_case_chart_timeout "$<IF:$<CONFIG:Debug>,1200,120>")
+    endif()
     set_tests_properties(io.external_case_chart PROPERTIES
         LABELS "V-USE;V-PG;integration;negative;verification"
-        TIMEOUT "$<IF:$<CONFIG:Debug>,300,120>")
+        TIMEOUT ${external_case_chart_timeout})
 endif()
 
 if(WIN32)
@@ -972,9 +994,9 @@ target_include_directories(uvlas_test_structure_pg_product_quadrature
 if(UVLAS_SANITIZERS AND NOT MSVC)
     set_tests_properties(structure.pg_product_quadrature PROPERTIES TIMEOUT 420)
 elseif(MSVC)
-    # Debug evaluates the powered, explicit and narrow-limit curved Gram paths.
+    # Debug evaluates the curved Gram paths and all three worker admission cases.
     set_tests_properties(structure.pg_product_quadrature PROPERTIES
-        TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
+        TIMEOUT "$<IF:$<CONFIG:Debug>,1800,300>")
 endif()
 
 uvlas_add_test(structure.pg_prepared_patch
@@ -1186,6 +1208,9 @@ target_include_directories(uvlas_test_coupling_case_pg_flat_elastic PRIVATE
 set(pg_flat_case_timeout "$<IF:$<CONFIG:Debug>,900,120>")
 if(UVLAS_SANITIZERS)
     set(pg_flat_case_timeout 1800)
+elseif(MSVC)
+    # The full exact quadrature passed in 2141 s in MSVC Debug and exceeded 120 s in Release.
+    set(pg_flat_case_timeout "$<IF:$<CONFIG:Debug>,2400,600>")
 elseif(WIN32)
     set(pg_flat_case_timeout "$<IF:$<CONFIG:Debug>,2400,120>")
 endif()
@@ -1197,6 +1222,11 @@ uvlas_add_test(coupling.case_pg_flat_quadrature
     TIMEOUT ${pg_flat_case_timeout})
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+add_test(NAME coupling.case_pg_flat_quadrature.gram-workers
+    COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-gram-workers]")
+set_tests_properties(coupling.case_pg_flat_quadrature.gram-workers PROPERTIES
+    LABELS "FD-09;N4-08;integration;verification"
+    TIMEOUT ${pg_flat_case_timeout})
 foreach(check gradient line-search reduction newton-scales reaction loaded-trial displacement convergence)
     add_test(NAME coupling.case_pg_flat_quadrature.${check}
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-${check}]")
@@ -1220,6 +1250,11 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-reference]")
     set_tests_properties(coupling.case_pg_flat_equilibrium_seed PROPERTIES
         LABELS "FD-10;R-05;integration;verification" TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
+    add_test(NAME coupling.case_pg_flat_native_merge
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-native-merge]")
+    set_tests_properties(coupling.case_pg_flat_native_merge PROPERTIES
+        LABELS "N4-05;R-05;ST-08;integration;negative;verification"
+        TIMEOUT ${pg_flat_case_timeout})
 endif()
 
 uvlas_add_test(coupling.case_uniform_flow
@@ -1332,6 +1367,16 @@ foreach(wing_index RANGE 0 1)
             UVLAS_FINITE_WING_SPAN_LINES_FIXTURE="${PROJECT_SOURCE_DIR}/tests/aero/fixtures/finite-wing-span-lines-v1.json"
             UVLAS_FINITE_WING_REFINEMENT_FIXTURE="${refinement_fixture}"
             UVLAS_HARMONIC_M2N4_FIXTURE="${PROJECT_SOURCE_DIR}/tests/aero/fixtures/finite-wing-harmonic-m2n4-v1.json")
+        if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND wing_index EQUAL 0 AND
+           grid STREQUAL "m2n4")
+            target_sources(${target} PRIVATE coupling/checkpoint_closed_contour_test_support.cpp)
+            target_compile_definitions(${target} PRIVATE UVLAS_CONTOUR_WORKER_CHECKPOINT_PROBE)
+            add_test(NAME io.checkpoint_closed_contour_process COMMAND "${CMAKE_COMMAND}"
+                "-DPROBE=$<TARGET_FILE:${target}>" "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/io/check_checkpoint_closed_contour.cmake")
+            set_tests_properties(io.checkpoint_closed_contour_process PROPERTIES
+                LABELS "IO4-06;N4-06;QA-06;V-AERO;integration;negative;verification" TIMEOUT 720)
+        endif()
         if(UVLAS_FORMAL_HARMONIC_FIXTURE AND wing_index EQUAL 0 AND grid STREQUAL "m2n4")
             target_compile_definitions(${target} PRIVATE
                 UVLAS_FORMAL_HARMONIC_FIXTURE="${formal_harmonic_fixture}")
