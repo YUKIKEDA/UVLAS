@@ -17,6 +17,7 @@
 #ifdef UVLAS_FLAT_RHS_CHECKPOINT
 #include "../io/reference_file_test_fixture.hpp"
 #include "app/recover_flat_rhs.hpp"
+#include "coupling/case_pg_flat_replay.hpp"
 #include "coupling/checkpoint_execution_environment.hpp"
 #include "coupling/checkpoint_flat_projected_rhs.hpp"
 #include "source_digest.hpp"
@@ -182,10 +183,10 @@ pg::ExactRational own(const Q& value, const pg::PgReferenceLimits& work,
         numerator(value).str(), denominator(value).str(), work.algebra, memory));
 }
 
-CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
-                                    core::Workspace& workspace, core::ResourcePlan& memory,
-                                    std::uint64_t maximum_sources = 1,
-                                    std::optional<std::uint64_t> maximum_gram_workers = {}) {
+template <class Prepare>
+auto with_placement_rule(const pg::PgReferenceLimits& work, core::ResourcePlan& memory,
+                         std::uint64_t maximum_sources,
+                         std::optional<std::uint64_t> maximum_gram_workers, Prepare prepare) {
     constexpr auto profile = std::uint64_t{48} << 30U;
     constexpr std::uint64_t steps = 10'000'000'000'000;
     const CasePgReferenceLimits geometry{{work.algebra, 4, {}},
@@ -227,9 +228,19 @@ CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferen
     const std::array depth{pg::PgLineQuadratureNode{quarter, third},
                            pg::PgLineQuadratureNode{half, third},
                            pg::PgLineQuadratureNode{upper, third}};
-    const std::array rule{CasePgRuleBinding{1, pg::PgVolumeProductRule{plane, plane, depth}}};
-    return fixture::take(
-        coupling::detail::prepare_case_pg_chart(input, rule, limits, workspace, memory));
+    const CasePgRuleBinding rule{1, pg::PgVolumeProductRule{plane, plane, depth}};
+    return prepare(rule, limits);
+}
+
+CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
+                                    core::Workspace& workspace, core::ResourcePlan& memory,
+                                    std::uint64_t maximum_sources = 1,
+                                    std::optional<std::uint64_t> maximum_gram_workers = {}) {
+    return with_placement_rule(work, memory, maximum_sources, maximum_gram_workers,
+                               [&](const CasePgRuleBinding& rule, const CasePgChartLimits& limits) {
+                                   return fixture::take(coupling::detail::prepare_case_pg_chart(
+                                       input, {&rule, 1}, limits, workspace, memory));
+                               });
 }
 
 fixture::JsonToken placement_case() {
@@ -2614,28 +2625,57 @@ void flat_recovery_process(bool save, bool physical = false) {
             worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, plan, {}));
         publish(3, changed, other_workers);
     };
-    const auto advance_physical = [&](const io::SiCase& source, const CasePgChart& owner,
-                                      core::ResourcePlan& plan,
+    const auto advance_physical = [&](const io::SiCase& source, core::ResourcePlan& plan,
                                       const app::StaticCaseRecoveryLaunch* launch) {
         using namespace coupling::detail;
-        const auto rules = fixture::take(CasePgFlatQuadrature::prepare(source, work, plan));
         const auto width = own(Q{1, 1'000'000'000}, work, plan);
-        const auto patch = fixture::take(CasePgFlatPreparedPatch::prepare(
-            source, owner, numerics::PatchId{1}, 1, rules, work,
-            {128, width, CasePgLateralTractionSumMode::ExactFlatWhenRational},
-            {work, 4, 64, 64, 64, 4096}, plan));
-        const std::array inputs{patch.trial_input()};
         const CasePgFlatTrialLimits trial_limits{work, work, 32, 10};
-        const auto seed = fixture::take(
-            CasePgFlatIterate::reference(source, owner, inputs, trial_limits, workspace, plan));
+        CasePgFlatReplay replay;
+        unsigned calls = 0;
+        const CasePgFlatReplayBoundary boundary{&calls,
+                                                [](void* context) noexcept -> core::Result<void> {
+                                                    ++*static_cast<unsigned*>(context);
+                                                    return {};
+                                                }};
+        auto state = with_placement_rule(
+            work, plan, 1, {},
+            [&](const CasePgRuleBinding& rule, const CasePgChartLimits& chart_limits) {
+                CasePgFlatReplayLimits caps_for_trial{
+                    chart_limits,
+                    {128, width, CasePgLateralTractionSumMode::ExactFlatWhenRational},
+                    {work, 4, 64, 64, 64, 4096},
+                    trial_limits,
+                    {work, work, work, maximum_order, maximum_order * maximum_order},
+                    maximum_order * (maximum_order + 1) / 2};
+                const auto prepare = [&] {
+                    return replay.prepare(source, rule, caps_for_trial,
+                                          core::NumericalGeneration{71}, workspace, plan,
+                                          &boundary);
+                };
+                std::stop_source cancel;
+                cancel.request_stop();
+                caps_for_trial.trial.arithmetic.cancellation = cancel.get_token();
+                const auto bytes = plan.allocated_bytes();
+                const auto cancelled = prepare();
+                REQUIRE_FALSE(cancelled);
+                CHECK(cancelled.error().code == Code::Cancelled);
+                CHECK(plan.allocated_bytes() == bytes);
+                CHECK(calls == 0);
+                caps_for_trial.trial.arithmetic.cancellation = work.cancellation;
+                auto ready = fixture::take(prepare());
+                const auto duplicate = prepare();
+                REQUIRE_FALSE(duplicate);
+                CHECK(duplicate.error().code == Code::StaleGeneration);
+                CHECK(calls == 1);
+                return ready;
+            });
+        const auto& owner = state.chart;
+        const auto& seed = state.seed;
+        auto& system = state.system;
+        const std::array inputs{state.patch.trial_input()};
         CHECK(exact(seed.trial().potential().lower) <= Q{-1, 25});
         CHECK(exact(seed.trial().potential().upper) >= Q{-1, 25});
         const auto order = 3 * seed.placement().values.size();
-        const auto tangent = fixture::take(
-            seed.trial().assemble_native_tangent(order * (order + 1) / 2, work, plan));
-        auto system = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
-            owner.chart(), seed.trial().residual(), tangent, core::NumericalGeneration{71},
-            {work, work, work, order, order * order}, workspace, plan));
         std::optional<numerics::PrecisionBuffer<double>> projection;
         if (launch) {
             auto restored =
@@ -2827,11 +2867,11 @@ void flat_recovery_process(bool save, bool physical = false) {
             *saved, altered_policy, fixture_si_limits(), work, {}, memory));
         publish_results(archive, original);
         publish_results(changed_archive, changed_saved.source);
-        const auto owner = prepare_placement_chart(original, work, workspace, memory);
         if (physical) {
-            advance_physical(original, owner, memory, nullptr);
+            advance_physical(original, memory, nullptr);
             return;
         }
+        const auto owner = prepare_placement_chart(original, work, workspace, memory);
         const auto system = reduce(owner, memory);
         publish_system(original, owner, system, memory);
         const auto baseline = correct(original, owner, system, memory, system.projected_rhs());
@@ -2905,11 +2945,11 @@ void flat_recovery_process(bool save, bool physical = false) {
         REQUIRE(launch);
         const auto& current = launch->prepared.source;
         auto& plan = *launch->memory;
-        const auto chart = prepare_placement_chart(current, work, workspace, plan);
         if (physical) {
-            advance_physical(current, chart, plan, &*launch);
+            advance_physical(current, plan, &*launch);
             return;
         }
+        const auto chart = prepare_placement_chart(current, work, workspace, plan);
         auto reduced = reduce(chart, plan);
         cp::CaseCheckpointDirectoryDiagnostic diagnostic;
         const auto read = [&](core::NumericalGeneration generation) {
