@@ -1,0 +1,13 @@
+    Start 171: coupling.finite_wing_drag_refinement.fw_v01.m2n4
+    Start 172: io.checkpoint_closed_contour_process
+172: Saved three closed-contour stages, four workers and 314 physical words
+172: All tests passed (279 assertions in 1 test case)
+172: Closed-contour replay and authenticated residual FTZ and midpoint range rejections passed
+172: All tests passed (289 assertions in 1 test case)
+172: Identical closed-contour physical words with a different actual layout rejected
+172: All tests passed (251 assertions in 1 test case)
+1/2 Test #172: io.checkpoint_closed_contour_process ...............   Passed    0.15 sec
+171: All tests passed (1869 assertions in 1 test case)
+2/2 Test #171: coupling.finite_wing_drag_refinement.fw_v01.m2n4 ...   Passed    2.28 sec
+The following tests passed:
+100% tests passed, 0 tests failed out of 2
