@@ -2873,6 +2873,112 @@ void verify_patch(const io::SiCase& source, const c::CaseBeamReference& beam,
     }
 }
 
+struct OriginResponse {
+    using I = c::BeamMassInterval;
+    I energy{};
+    std::array<I, 12> force{};
+    std::array<I, 144> tangent{}, mass{};
+    std::array<I, 36> section_mass{};
+};
+
+void set_origin_case(a::JsonToken& input, bool shifted) {
+    input.field("analysis").set("loads", a::array());
+    auto& member = input.field("model").field("beams").elements.front();
+    auto& section = member.field("section");
+    auto& nodes = input.field("initial")
+                      .field("state")
+                      .field("beams")
+                      .elements.front()
+                      .field("nodes")
+                      .elements;
+    for (auto& node : nodes) {
+        node.set("linear_velocity", a::parse("[0,0,0]"));
+        node.set("angular_velocity", a::parse("[0,0,0]"));
+    }
+    nodes[1].set("rotation", a::parse("[[1,0,0],[0,0.8,-0.6],[0,0.6,0.8]]"));
+    nodes[1].set("position", a::parse(shifted ? "[1.8,0.15,-0.05]" : "[1.8,0.1,-0.05]"));
+    member.set("initial_strain",
+               a::parse(shifted ? "[0,0.0006,0.0008,0.02,0,0]" : "[0,0,0,0.02,0,0]"));
+    if (!shifted)
+        return;
+    // Fixed section offset a = (0,.04,-.03). Current tip R*a = (0,.05,0).
+    member.field("nodes").elements[0].set("origin", a::parse("[0,0.04,-0.03]"));
+    member.field("nodes").elements[1].set("origin", a::parse("[1.75,0.04,-0.03]"));
+    nodes[0].set("position", a::parse("[0,0.04,-0.03]"));
+    section.set("center", a::parse("[0,0.01,0.06]"));
+    section.set("envelope", a::parse("[0.1025,0.0925]"));
+    section.set("source", a::string("same-eccentric-beam-shifted-section-origin"));
+    section.set("stiffness", a::parse(R"([[50,0,0,0,1.5,2],[0,40,0,-1.2,0,0],[0,0,30,-1.2,0,0],
+        [0,-1.2,-1.2,20.084,0,0],[1.5,0,0,0,15.045,0.06],[2,0,0,0,0.06,10.08]])"));
+}
+
+void probe_origin(OriginResponse& out, const io::SiCase& source, const c::CaseBeamReference& beam,
+                  const c::CaseBeamConstitutiveReference& law,
+                  const c::case_clock_detail::Grid& clock, c::CaseBeamMassGenerations generations,
+                  const c::CaseBeamLoadedInitial& initial,
+                  const c::CaseFlowClockLimits& clock_limits,
+                  const structure::detail::BeamLogPrecision& log, const c::CaseBeamMassLimits& mass,
+                  c::CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan,
+                  const core::Model& model) {
+    namespace m = aero::detail::p1;
+    using Side = aero::detail::pchip::RequestedSide;
+    const auto& section = take(beam.view()).get().section;
+    m::Work work{0, 10000, {}};
+    for (std::size_t i = 0; i < 36; ++i) {
+        REQUIRE_FALSE(section.spatial_inertia[i].times_pi);
+        out.section_mass[i] = c::case_pg_intervals::rational(
+            section.spatial_inertia[i].rational, limits.algebra.maximum_value_bits, work);
+    }
+    const auto nodes = [&] {
+        return take(c::prepare_case_beam_cold_start_nodes(source, beam, limits, plan));
+    };
+    const auto trial = take(c::CaseBeamStepTrial::initial(
+        model, core::TrialId{2}, core::NumericalGeneration{2}, beam, generations,
+        {clock.stamp, 0, 0, Side::Right}, nodes(), core::Precision::TwoWord, limits, plan));
+    const auto evaluate = [&](const c::CaseBeamInitialDenseScales* dense,
+                              const std::array<c::BeamMassInterval, 12>* seed) {
+        return take(c::CaseBeamInertiaNewton::evaluate_initial(
+            source, beam, law, trial.placement(), generations, clock, trial.trial(),
+            trial.velocity(), {}, clock_limits, log, limits, mass, workspace, plan, dense, nullptr,
+            seed));
+    };
+    c::CaseBeamInitialDenseScales scales{};
+    scales.acceleration.fill(m::integer(1));
+    const auto physical = evaluate(&scales, nullptr);
+    if (!physical.dense_mass) {
+        FAIL("missing dense mass in the shifted-origin check");
+        return;
+    }
+    REQUIRE(physical.dense_mass->row_major.size() == 144);
+    std::ranges::copy(physical.dense_mass->row_major.values(), out.mass.begin());
+    const auto component = [](const auto& rows, std::size_t i) {
+        const auto& end = rows[i / 6];
+        return i % 6 < 3 ? end.world_newtons[i % 3] : end.right_chart_newton_metres[i % 3];
+    };
+    for (std::size_t j = 0; j < 12; ++j) {
+        CAPTURE(j);
+        std::array<c::BeamMassInterval, 12> unit{};
+        unit[j] = m::integer(1);
+        const auto response = evaluate(nullptr, &unit);
+        if (!response.stationary_tangent) {
+            FAIL("missing stationary tangent column in the shifted-origin check");
+            return;
+        }
+        out.force[j] = component(physical.residual_at_zero_acceleration, j);
+        for (std::size_t i = 0; i < 12; ++i)
+            out.tangent[12 * i + j] = component(*response.stationary_tangent, i);
+    }
+    // Sample stored energy at this same pose. No transient force is used.
+    const auto step = take(c::CaseBeamStepTrial::begin(
+        initial.state(), core::TrialId{3}, core::NumericalGeneration{3}, beam, generations,
+        {clock.stamp, 0, 1, Side::Left}, nodes(), core::Precision::TwoWord, limits, plan, &clock));
+    const auto stage = take(c::CaseBeamInertiaNewton::prepare_first(
+        beam, step.placement(), generations, clock, step.trial(), step.velocity(), initial.state(),
+        initial.physical(), clock_limits, log, limits, mass, plan, source));
+    out.energy = take(stage.apply_structure(step.trial(), generations, law, {}, mass, workspace))
+                     .stored_energy_joules;
+}
+
 enum class FreeSeries : std::uint8_t {
     First,
     Continuous,
@@ -2882,16 +2988,20 @@ enum class FreeSeries : std::uint8_t {
     Shifted,
     Bending,
     BendChain,
-    Patch
+    Patch,
+    Origin,
+    OriginShift
 };
 
 void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positions = {},
-                                 std::size_t section_index = 0) {
+                                 std::size_t section_index = 0,
+                                 OriginResponse* origin_response = nullptr) {
     const bool interior = series == FreeSeries::Material || series == FreeSeries::Shifted;
     const bool chain = series == FreeSeries::BendChain;
     const bool bending = series == FreeSeries::Bending || chain;
     const bool prescribed = bending || series == FreeSeries::Patch;
-    const bool continue_series = series != FreeSeries::First && !interior && !prescribed;
+    const bool continue_series =
+        !origin_response && series != FreeSeries::First && !interior && !prescribed;
     const bool chart = series == FreeSeries::Chart || series == FreeSeries::UnequalChart;
     namespace linear = numerics::linear;
     namespace pchip = aero::detail::pchip;
@@ -2899,6 +3009,8 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
     std::ifstream fixture_file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(fixture_file.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
+    if (origin_response)
+        set_origin_case(input, series == FreeSeries::OriginShift);
     if (prescribed)
         prescribe_bend_reference(input, bend_sections.at(section_index), chain);
     if (interior) {
@@ -3011,6 +3123,11 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
         log, limits, mass, recovery, workspace, plan));
     REQUIRE(initial.physical().physical.original_residual.size() == 12);
     CHECK(initial.physical().supports.target == initial.state().placement().target);
+    if (origin_response) {
+        probe_origin(*origin_response, source, beam, law, clock, generations, initial, clock_limits,
+                     log, mass, workspace, plan, model);
+        return;
+    }
     if (series == FreeSeries::Patch) {
         verify_patch(source, beam, law, clock, generations, initial, clock_limits, log, mass,
                      workspace, plan);
@@ -5397,6 +5514,108 @@ TEST_CASE("Pure bending matches the analytic circle and both end couples across 
 TEST_CASE("Axial and torsional patches retain the physical rectangular section",
           "[.beam-patch][V-BEAM][BM-D01][BM-D02][BM-D07][BM-D08][verification][negative]") {
     check_loaded_beam_endpoints(FreeSeries::Patch);
+}
+
+TEST_CASE(
+    "Moving a material section origin preserves the eccentric beam mass and elastic work",
+    "[.beam-origin][V-BEAM][BM-D01][BM-D02][BM-D03][BM-D05][BM-D06][verification][negative]") {
+    namespace m = aero::detail::p1;
+    using I = c::BeamMassInterval;
+    auto base = std::make_unique<OriginResponse>();
+    auto moved = std::make_unique<OriginResponse>();
+    check_loaded_beam_endpoints(FreeSeries::Origin, {}, 0, base.get());
+    check_loaded_beam_endpoints(FreeSeries::OriginShift, {}, 0, moved.get());
+    m::Work work{0, 1000000, {}};
+    const auto add = [&](const I& x, const I& y) { return m::add(x, y, work); };
+    const auto mul = [&](const I& x, const I& y) { return m::multiply(x, y, work); };
+    const auto ratio = [&](std::int64_t num, std::int64_t den) {
+        return m::divide(m::integer(num), m::integer(den), work);
+    };
+    const auto tolerance = ratio(1, 10000000000LL);
+    const auto near = [&](const I& x, const I& y) {
+        const auto error = m::absolute(m::subtract(x, y, work));
+        CAPTURE(c::enclosed_linear::outward_word(error.upper));
+        CHECK(m::compare(error.upper, tolerance.lower) < 0);
+    };
+    near(base->energy, moved->energy);
+    // Unit spin about x. J_c + m(c_y^2+c_z^2) and the centroid momentum.
+    near(base->section_mass[21], ratio(2068, 10000));
+    near(base->section_mass[9], ratio(-6, 100));
+    near(base->section_mass[15], ratio(10, 100));
+    near(moved->section_mass[21], ratio(2074, 10000));
+    near(moved->section_mass[9], ratio(-12, 100));
+    near(moved->section_mass[15], ratio(2, 100));
+
+    // d(r+Ra) = dr + R(dtheta x a), R = I at node zero.
+    const auto transform = [&](std::size_t row, std::size_t col) -> I {
+        if (row == col)
+            return m::integer(1);
+        if (row / 6 != col / 6)
+            return {};
+        if (row % 6 == 0 && col % 6 == 4)
+            return ratio(-3, 100);
+        if (row % 6 == 0 && col % 6 == 5)
+            return ratio(-4, 100);
+        if (row == 1 && col == 3)
+            return ratio(3, 100);
+        if (row == 2 && col == 3)
+            return ratio(4, 100);
+        if (row == 8 && col == 9)
+            return ratio(5, 100);
+        return {};
+    };
+    const auto congruence = [&](const auto& matrix, std::size_t n, std::size_t i, std::size_t j) {
+        I result{};
+        for (std::size_t r = 0; r < n; ++r) {
+            const auto left = transform(r, i);
+            if (m::exact_zero(left))
+                continue;
+            for (std::size_t k = 0; k < n; ++k) {
+                const auto right = transform(k, j);
+                if (!m::exact_zero(right))
+                    result = add(result, mul(left, mul(matrix[n * r + k], right)));
+            }
+        }
+        return result;
+    };
+    const std::array offset{I{}, ratio(4, 100), ratio(-3, 100)};
+    // Second derivative of R exp(theta) a, contracted with the
+    // translational force in material axes.
+    const auto curvature = [&](std::size_t i, std::size_t j) -> I {
+        if (i / 6 != j / 6 || i % 6 < 3 || j % 6 < 3)
+            return {};
+        const auto n = 6 * (i / 6);
+        const auto& f = moved->force;
+        std::array local{f[n], f[n + 1], f[n + 2]};
+        if (n != 0) {
+            local[1] = add(mul(ratio(4, 5), f[7]), mul(ratio(3, 5), f[8]));
+            local[2] = add(mul(ratio(-3, 5), f[7]), mul(ratio(4, 5), f[8]));
+        }
+        const auto r = i % 3, k = j % 3;
+        auto value = m::scale(add(mul(local[r], offset[k]), mul(local[k], offset[r])), -1);
+        if (i == j)
+            for (std::size_t d = 0; d < 3; ++d)
+                value = m::subtract(value, mul(local[d], offset[d]), work);
+        return value;
+    };
+    bool nonzero = false;
+    for (std::size_t i = 0; i < 12; ++i) {
+        CAPTURE(i);
+        I pulled{};
+        for (std::size_t k = 0; k < 12; ++k)
+            pulled = add(pulled, mul(transform(k, i), moved->force[k]));
+        near(base->force[i], pulled);
+        for (std::size_t j = 0; j < 12; ++j) {
+            CAPTURE(j);
+            if (i < 6 && j < 6)
+                near(base->section_mass[6 * i + j], congruence(moved->section_mass, 6, i, j));
+            near(base->mass[12 * i + j], congruence(moved->mass, 12, i, j));
+            const auto geometric = curvature(i, j);
+            nonzero |= m::compare(m::absolute(geometric).lower, tolerance.upper) > 0;
+            near(base->tangent[12 * i + j], add(congruence(moved->tangent, 12, i, j), geometric));
+        }
+    }
+    CHECK(nonzero);
 }
 
 TEST_CASE("Four prescribed beam elements balance three shared nodes through 4.5 radians",
