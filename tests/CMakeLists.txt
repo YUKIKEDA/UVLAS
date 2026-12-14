@@ -1510,6 +1510,17 @@ add_test(NAME coupling.case_beam_body_gravity
 set_tests_properties(coupling.case_beam_body_gravity PROPERTIES
     LABELS "V-BEAM;V-JOINT;BM-D01;BM-D05;BM-D06;N4-05;CN-D04;CN-D05;CN-D06;FD-05;J1-D01;verification;negative"
     TIMEOUT ${beam_endpoint_timeout})
+# Leave 60 s per step outside the release Case budget of 3 x 300 s.
+# Debug and sanitizer runs already allow for the instrumented Case budget.
+set(beam_tip_restart_timeout "$<IF:$<CONFIG:Debug>,${beam_free_series_timeout},1080>")
+if(UVLAS_SANITIZERS)
+    set(beam_tip_restart_timeout "${beam_free_series_timeout}")
+endif()
+add_test(NAME coupling.case_beam_tip_restart
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-tip-restart]")
+set_tests_properties(coupling.case_beam_tip_restart PROPERTIES
+    LABELS "V-BEAM;V-JOINT;BM-D01;BM-D05;BM-D06;N4-05;CN-D04;CN-D05;CN-D06;FD-05;J1-D01;verification;negative"
+    TIMEOUT ${beam_tip_restart_timeout})
 add_test(NAME coupling.case_beam_particle_bend
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-particle-bend]")
 set_tests_properties(coupling.case_beam_particle_bend PROPERTIES
@@ -1699,7 +1710,7 @@ set_tests_properties(
     coupling.case_beam_loaded_chart coupling.case_beam_material
     coupling.case_beam_transverse coupling.case_beam_initial_weld coupling.case_beam_weld_time
     coupling.case_beam_particle_time coupling.case_beam_particle_bend coupling.case_beam_body_gravity
-    coupling.case_beam_weld_bend_time
+    coupling.case_beam_tip_restart coupling.case_beam_weld_bend_time
     PROPERTIES RESOURCE_LOCK beam_newton)
 
 uvlas_add_test(coupling.case_pg_support_motion

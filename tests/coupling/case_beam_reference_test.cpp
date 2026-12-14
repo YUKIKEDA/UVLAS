@@ -3423,6 +3423,7 @@ enum class WeldCheck : std::uint8_t {
     PlanarTime,
     ParticleBend,
     RigidBend,
+    RigidRestart,
     Preload,
     SidePreload,
     Compression,
@@ -3696,7 +3697,8 @@ void verify_spin(const c::CaseBeamWeldInterval& result, WeldCheck check,
     }
 }
 
-void verify_planar_step(const c::CaseBeamWeldFrame& frame, WeldCheck check, bool initial = false) {
+void verify_planar_step(const c::CaseBeamWeldFrame& frame, WeldCheck check, bool initial = false,
+                        std::size_t index = 0) {
     namespace m = aero::detail::p1;
     using I = m::Interval;
     m::Work work{0, 1000000, {}};
@@ -3747,7 +3749,8 @@ void verify_planar_step(const c::CaseBeamWeldFrame& frame, WeldCheck check, bool
         "2.1373226274758041297696838872685",        "-1.3366966488227440604135367561566",
         "-1.7728939390428593683104487687503e-7",    "-0.040510819882439240446591088534118",
         "-0.0063274279927955335611494159787861"};
-    const auto reference = check == WeldCheck::RigidBend ? (initial ? body_initial : body_step)
+    const auto reference = (check == WeldCheck::RigidBend || check == WeldCheck::RigidRestart)
+                               ? (initial ? body_initial : body_step)
                            : check == WeldCheck::ParticleBend
                                ? std::array{"-9.6086554223626307991576819174713e-7",
                                             "-0.00017761925557745244920911579470773",
@@ -3791,7 +3794,34 @@ void verify_planar_step(const c::CaseBeamWeldFrame& frame, WeldCheck check, bool
                                             "0.015996684729673261680845709018612",
                                             "-0.19141113697797180452392055511894",
                                             "0.080128425394448320016376644587721"};
-    const auto entry = [&](std::size_t i) { return from(exact_decimal(reference.at(i))); };
+    // --tip-restart uses the same physical state on both sides of the boundary.
+    constexpr std::array continuation{
+        std::array{
+            "-8.9282452543793685923343275009454e-11",   "0.000011521379569531522892460282124697",
+            "0.000038874543760497513832903098185348",   "-1.4768234887045075932840274365719e-10",
+            "0.000018716146166218059458082821014156",   "-0.0000087590124223504308449472703202420",
+            "-5.9638759710469895726012308861560e-8",    "0.0048226033717823836694154033370967",
+            "0.018966915297574002877893384577790",      "-1.0233016410427366482430533293297e-7",
+            "0.0087372232851410114670550856766893",     "-0.0034907436977573483249518151806124",
+            "-0.000038944201626091192829104882572179",  "0.61193259583838035769956608186303",
+            "6.2040429980819828214660017274108",        "-0.000070072538323999600500017171510185",
+            "2.3811427696331929115923697775413",        "-0.19550657675486650443580934805422",
+            "-0.0000024697177211120710551336451950725", "-0.046739126853579549255696330378783",
+            "-0.0089747501362998032316325142908701"},
+        std::array{
+            "-1.9093840712398783704569799504196e-10",   "0.000016717767681586986362541523294986",
+            "0.000059413453751455405813514904327289",   "-3.4059389272399273456409621996727e-10",
+            "0.000028699808983258265201857298408345",   "-0.000010793316117950907231667167547142",
+            "-1.2632416637994326826093069553915e-7",    "0.0055703504542260000553370847690155",
+            "0.022064308097324320643273041945127",      "-2.4514704930690364154987251314580e-7",
+            "0.010966294444403250288910054439131",      "-0.0013793186275636575675258545502127",
+            "-0.000082956683831265503799082200650696",  "0.84257322071420458992591963849576",
+            "1.6555738413754966768901528525243",        "-0.00018433046650923984400046260305182",
+            "2.2332819158102023745730471303392",        "3.3409021961949422556241802023210",
+            "-0.0000058501671730515144004186731945936", "-0.044466050478504309644330318179202",
+            "-0.0095430777047699719097182466553589"}};
+    const auto& selected = index ? continuation.at(index - 1) : reference;
+    const auto entry = [&](std::size_t i) { return from(exact_decimal(selected.at(i))); };
     REQUIRE(frame.states.size() == 2);
     REQUIRE(frame.physical.size() == 4);
     for (std::size_t k = 0; k < 4; ++k) {
@@ -3831,8 +3861,10 @@ void verify_planar_step(const c::CaseBeamWeldFrame& frame, WeldCheck check, bool
         near(frame.reaction[k], k < 2 ? entry(18 + k) : k == 5 ? entry(20) : m::integer(0));
     if (initial)
         return;
-    REQUIRE(frame.observations.size() == 1);
-    const auto& point = frame.observations.values().front();
+    REQUIRE(frame.observations.size() == (check == WeldCheck::RigidRestart ? 3 : 1));
+    for (std::size_t j = 0; j < frame.observations.size(); ++j)
+        CHECK(frame.observations.values()[j].has_value() == (index == j));
+    const auto& point = frame.observations.values()[index];
     if (!point) {
         FAIL("missing tip position");
         return;
@@ -4071,7 +4103,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool timed = torsion ||
                        (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime) ||
                        check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend ||
-                       check == WeldCheck::RigidBend;
+                       check == WeldCheck::RigidBend || check == WeldCheck::RigidRestart;
     const bool dynamic = timed || rest_chain || check == WeldCheck::InitialAcceleration ||
                          check == WeldCheck::ColdMismatch;
     const bool stronger = check == WeldCheck::CompressionModes;
@@ -4089,7 +4121,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
     const c::CaseFlowClockLimits clock_limits{
         {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
-        torsion ? 2U : 1U,
+        (torsion || check == WeldCheck::RigidRestart) ? 2U : 1U,
         3};
     const auto clock =
         take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
@@ -4441,7 +4473,10 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 c::J1EndpointRefinement{core::RhsGeneration{33}, core::NumericalGeneration{34}}};
             auto too_short = clock_limits;
             too_short.maximum_steps_per_interval =
-                (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime) ? 1 : 0;
+                (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime ||
+                 check == WeldCheck::RigidRestart)
+                    ? 1
+                    : 0;
             const auto rejected = c::run_case_beam_weld_interval(
                 source, members, generations, clock, too_short, log, chain_limits, mass, accuracy,
                 correction, workspace, plan);
@@ -4456,6 +4491,33 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 FAIL("weld step failure " << static_cast<int>(run.error().code) << " at "
                                           << plan.allocated_bytes() << " bytes");
             CAPTURE(run->iterations, plan.allocated_bytes());
+            if (check == WeldCheck::RigidRestart) {
+                const auto frames = run->frames.values();
+                REQUIRE(frames.size() == 5);
+                using Side = aero::detail::pchip::RequestedSide;
+                constexpr std::array steps{0U, 1U, 2U, 0U, 1U};
+                constexpr std::array sides{Side::Right, Side::Automatic, Side::Left, Side::Right,
+                                           Side::Left};
+                for (std::size_t t = 0; t < frames.size(); ++t) {
+                    CAPTURE(t, frames[t].iterations);
+                    verify_planar_step(frames[t], check, t == 0, t < 2 ? 0U : t == 4 ? 2U : 1U);
+                    for (std::size_t i = 0; i < 2; ++i) {
+                        const auto& member = frames[t].states.values()[i];
+                        REQUIRE(member.has_value());
+                        const auto& at = member->velocity().time;
+                        CHECK(at.step == steps[t]);
+                        CHECK(at.interval == (t < 3 ? 0U : 1U));
+                        CHECK(at.side == sides[t]);
+                        if (t) {
+                            const auto& ancestor = frames[t - 1].states.values()[i];
+                            REQUIRE(ancestor.has_value());
+                            CHECK(member->history().velocity.predecessor ==
+                                  ancestor->history().velocity.accepted);
+                        }
+                    }
+                }
+                return;
+            }
             if (torsion) {
                 verify_spin(*run, check, generations.chart);
                 return;
@@ -5694,6 +5756,20 @@ TEST_CASE("Gravity alone bends welded members carrying an eccentric tip body",
           "[.beam-body-gravity][V-BEAM][V-JOINT][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06]["
           "FD-05][J1-D01][N4-05][verification][negative]") {
     advance_transverse_weld(WeldCheck::RigidBend);
+}
+
+TEST_CASE("An eccentric tip body restarts after a welded BDF2 step",
+          "[.beam-tip-restart][V-BEAM][V-JOINT][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06]["
+          "FD-05][J1-D01][N4-05][verification][negative]") {
+    auto input = transverse_weld_input(WeldCheck::RigidBend);
+    input.field("resources").set("maximum_wall_seconds", a::parse("900"));
+    configure_beam_wall_budget(input);
+    extend_beam_observations(input, {"0.00390625", "0.0048828125"});
+    input.field("observations").elements[1].field("comparison").set("side", a::string("both"));
+    input.field("analysis").set("intervals", a::parse(R"([
+        {"start":0,"end":0.00390625,"step":0.001953125,"restart":"initial"},
+        {"start":0.00390625,"end":0.0048828125,"step":0.0009765625,"restart":"step_change"}])"));
+    verify_weld(input, bend_sections.front(), 0, WeldCheck::RigidRestart);
 }
 
 namespace {
