@@ -4,6 +4,11 @@
 
 namespace uvlas::structure {
 
+namespace detail {
+class PgFlatReducedSystem;
+struct PgFlatColumnScratch;
+} // namespace detail
+
 struct PgSparseChartLimits {
     PgReferenceLimits arithmetic;
     std::uint64_t maximum_pivots{}, maximum_row_terms{}, maximum_factor_terms{};
@@ -83,6 +88,10 @@ public:
 
 private:
     friend class PgComponentSparseChart;
+    friend class detail::PgFlatReducedSystem;
+    [[nodiscard]] core::Result<PgSparseChartDual>
+    transpose_impl(PgSparseChartInput, const PgReferenceLimits&, core::Workspace&,
+                   core::ResourcePlan&, detail::PgFlatColumnScratch*) const noexcept;
     struct Data;
     PgSparseChart(PgGlobalConstraints&&, core::PlannedBuffer<Data>) noexcept;
     enum class RhsKind : std::uint8_t { Fixed, Zero, Explicit };

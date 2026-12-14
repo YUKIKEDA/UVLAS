@@ -704,6 +704,45 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     const auto& same_rhs = std::get<numerics::TwoWord<double>>(scaled.projected_rhs().storage());
     CHECK(std::ranges::equal(rhs.hi.values(), same_rhs.hi.values()));
     CHECK(std::ranges::equal(rhs.lo.values(), same_rhs.lo.values()));
+    // Distinct prime exponents give pairwise coprime Mersenne denominators.
+    // They fit separately under the chart limit but their product needs over
+    // 9,000 bits. The first free row touches all three Cartesian components.
+    constexpr std::array<unsigned, 16> powers{521, 523, 541, 547, 557, 563, 569, 571,
+                                              577, 587, 593, 599, 601, 607, 613, 617};
+    REQUIRE(size > powers.size());
+    std::vector<pg::detail::PgFlatNativeStiffnessEntry> star;
+    const auto native_index = [&](std::size_t i) {
+        return static_cast<core::Index>(3 * free[i / 3] + static_cast<core::Index>(i % 3));
+    };
+    std::array<Q, powers.size()> weights;
+    for (std::size_t i = 0; i < powers.size(); ++i) {
+        weights[i] = Q{1, (Z{1} << powers[i]) - 1};
+        const auto a = native_index(0);
+        const auto b = native_index(i + 1);
+        star.push_back({std::min(a, b), std::max(a, b), own(weights[i], work, memory)});
+    }
+    std::ranges::sort(star, [](const auto& a, const auto& b) {
+        return a.column == b.column ? a.row < b.row : a.column < b.column;
+    });
+    auto wide =
+        fixture::take(pg::detail::PgFlatSparseTangent::prepare(id, triples, star.size(), memory));
+    REQUIRE(wide.append(0, triples, star, work, memory));
+    for (const auto bits : {8192U, 65536U}) {
+        auto bounded = retain_original;
+        bounded.chart_call.algebra.maximum_value_bits = 4096;
+        bounded.chart_call.algebra.maximum_work_bits = bits;
+        const auto result = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+            chart, {id, residual}, wide, generation, bounded, workspace, memory));
+        const auto retained = result.original_tangent();
+        if (!retained)
+            FAIL("Missing star matrix in original precision");
+        REQUIRE(result.center().values().size() == 2 * powers.size());
+        REQUIRE(result.center().column_offsets()[1] == static_cast<core::Index>(powers.size()));
+        for (std::size_t i = 0; i < powers.size(); ++i) {
+            REQUIRE(result.center().row_indices()[i] == static_cast<core::Index>(i + 1));
+            CHECK(exact(retained->lower_centers[i]) == weights[i]);
+        }
+    }
     const NativeRankOneTangent nonsymmetric{pivot, first_free, id, true};
     const auto bad = pg::detail::PgFlatReducedSystem::prepare(chart, {id, residual}, nonsymmetric,
                                                               generation, plan, workspace, memory);

@@ -274,11 +274,10 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
             {chart_identity, native_direction.values()}, tangent_budget, plan, &scratch));
         if (native_action.size() != native_count)
             partition_fail(FailureCode::InvalidInput);
-        auto dual = partition_take(chart.transpose({chart_identity, native_action.values()},
-                                                   chart_budget, workspace, plan));
+        auto dual = partition_take(chart.transpose_impl({chart_identity, native_action.values()},
+                                                        chart_budget, workspace, plan, &scratch));
         if (dual.independent_force.size() != free_count)
             partition_fail(FailureCode::InvalidInput);
-        dual.original_multipliers = {};
         columns.append(column, dual.independent_force.values(), uniform_radius, proofs.values(),
                        arithmetic);
     }
