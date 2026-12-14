@@ -16,6 +16,7 @@
 
 #ifdef UVLAS_FLAT_RHS_CHECKPOINT
 #include "../io/reference_file_test_fixture.hpp"
+#include "app/flat_replay_profile.hpp"
 #include "app/recover_flat_rhs.hpp"
 #include "coupling/case_pg_flat_replay.hpp"
 #include "coupling/checkpoint_execution_environment.hpp"
@@ -2243,6 +2244,39 @@ TEST_CASE("Flat Case convergence requires every physical bound and exact seed co
 }
 
 #ifdef UVLAS_FLAT_RHS_CHECKPOINT
+TEST_CASE("The replay profile rebuilds the physical primary-rule system before correction",
+          "[.flat-replay-profile][FD-08][FD-10][IO4-06][negative][verification]") {
+    auto input = flat_trial_document(FlatCaseTrialCheck::Loaded);
+    input.field("resources")
+        .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
+    core::ResourcePlan memory{fixture::budget};
+    const auto source = si(input, memory);
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    coupling::detail::CasePgFlatReplay replay;
+    constexpr core::NumericalGeneration generation{11};
+    const auto start = memory.allocated_bytes();
+    const auto cancelled = app::prepare_flat_replay(replay, source, generation, workspace, memory,
+                                                    partition_test::requested_stop_token());
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+    CHECK(memory.allocated_bytes() == start);
+    core::ResourcePlan excessive{fixture::budget + 1};
+    const auto denied =
+        app::prepare_flat_replay(replay, source, generation, workspace, excessive, {});
+    REQUIRE_FALSE(denied);
+    CHECK(denied.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(excessive.allocated_bytes() == 0);
+    const auto state = app::prepare_flat_replay(replay, source, generation, workspace, memory, {});
+    INFO("bytes " << memory.allocated_bytes());
+    if (!state)
+        FAIL("replay failure " << static_cast<int>(state.error().code));
+    // Work at the reference end = -(2 Pa)(0.02 m²)(1 m).
+    CHECK(exact(state->seed.trial().potential().lower) <= Q{-1, 25});
+    CHECK(exact(state->seed.trial().potential().upper) >= Q{-1, 25});
+    CHECK(state->system().projected_rhs().generation() == generation);
+    CHECK(state->system().original_rhs().size() == 216);
+}
+
 TEST_CASE("Application recovery budgets use SI time and a conservative tick limit",
           "[.flat-recovery-wall-budget][FD-11][IO4-06][negative][verification]") {
     auto input = case_with_rules();

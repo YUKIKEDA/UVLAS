@@ -242,6 +242,7 @@ add_library(uvlas_app_io STATIC src/app/validate_case.cpp src/app/inspect_result
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(uvlas_app_io PRIVATE src/app/case_checkpoint_envelope.cpp)
     add_library(uvlas_app_recovery STATIC src/app/recover_flat_rhs.cpp
+        src/app/flat_replay_profile.cpp
         src/app/recover_static_case.cpp)
     uvlas_configure_target(uvlas_app_recovery)
     target_include_directories(uvlas_app_recovery PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

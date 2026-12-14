@@ -1291,6 +1291,11 @@ set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
     if(TARGET uvlas_app_recovery)
+        add_test(NAME coupling.case_pg_flat_quadrature.replay-profile
+            COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-replay-profile]")
+        set_tests_properties(coupling.case_pg_flat_quadrature.replay-profile PROPERTIES
+            LABELS "FD-08;FD-10;IO4-06;integration;negative;verification"
+            TIMEOUT 7200)
         add_test(NAME coupling.case_pg_flat_quadrature.physical-recovery
             COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/coupling/check_flat_recovery.py"
                 "$<TARGET_FILE:uvlas_test_coupling_case_pg_flat_quadrature>"
