@@ -321,6 +321,7 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                 constraint_cap.cancellation = limits.arithmetic.cancellation;
                 check_constraints(chart, placement_metres, constraint_cap, workspace, plan);
 
+                pg::detail::PgFlatActionScratch action_scratch{plan};
                 auto retained = allocate<Patch>(plan, inputs.size());
                 auto residual =
                     allocate<pg::PgShellCartesianEnclosure>(plan, placement_metres.values.size());
@@ -383,7 +384,8 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                         account(math, certificate.work);
                         subdivisions -= certificate.subdivisions;
                         const auto action = partition_take(input.elasticity.volume_actions(
-                            input.bound, gradient, nullptr, remaining(math, live), plan));
+                            input.bound, gradient, nullptr, remaining(math, live), plan,
+                            &action_scratch));
                         account(math, action.work);
                         if (action.original_force.size() != q.size())
                             partition_fail(FailureCode::InvalidInput);
@@ -481,19 +483,28 @@ core::Result<pg::detail::PgFlatResidualZeroProof> CasePgFlatTrial::certify_zero_
                 if (!classify_tangent && !zero_load)
                     return Proof{false, math.info()};
                 bool odd = true, even = classify_tangent;
+                pg::detail::PgFlatDirectionScratch scratch{plan};
                 for (const auto& saved : patches_.values()) {
                     if (!saved.bound || !saved.rotation)
                         partition_fail(FailureCode::StaleGeneration);
                     const auto& patch = saved.bound->patch();
-                    const auto placement =
-                        partition_take(pg::detail::PgFlatPlacement::prepare_direction(
-                            patch, {saved.layout.basis, select(direction.values, saved.layout)},
-                            remaining(math, live), plan));
+                    auto placement = partition_take(pg::detail::PgFlatPlacement::prepare_direction(
+                        patch, {saved.layout.basis, select(direction.values, saved.layout)},
+                        remaining(math, live), plan, &scratch));
                     account(math, placement.work());
                     const auto placed_live = partition_add(live, placement.rational_slots());
                     for (const auto& gradient : saved.volumes.values()) {
                         if (!gradient)
                             partition_fail(FailureCode::StaleGeneration);
+                        admit(math, placed_live);
+                        if (const auto parity =
+                                placement.centered_direction_parity(patch, *gradient, math)) {
+                            odd = odd && parity->odd;
+                            even = even && parity->even;
+                            if (!odd && !even)
+                                return Proof{false, math.info()};
+                            continue;
+                        }
                         const auto probe = partition_take(placement.gradient(
                             patch, gradient->volume, remaining(math, placed_live), plan));
                         account(math, probe.work);
@@ -507,6 +518,7 @@ core::Result<pg::detail::PgFlatResidualZeroProof> CasePgFlatTrial::certify_zero_
                         if (!odd && !even)
                             return Proof{false, math.info()};
                     }
+                    partition_take(std::move(placement).recycle_direction(scratch));
                 }
                 math.cancel();
                 return Proof{odd && zero_load, math.info(), odd ? Parity::Odd : Parity::Even};
@@ -594,6 +606,7 @@ CasePgFlatTrial::directional_potential(pg::PgSparseChartInput direction,
                 const auto live = partition_add(retained_rationals_,
                                                 partition_mul(components, direction.values.size()));
                 admit(math, live);
+                pg::detail::PgFlatEnergyScratch energy_scratch{plan};
                 std::array<pg::PgMaterialEnclosure, 5> coefficients;
                 coefficients[0] = {math.copy(potential_.lower), math.copy(potential_.upper)};
                 for (std::size_t i = 0; i < direction.values.size(); ++i) {
@@ -632,7 +645,8 @@ CasePgFlatTrial::directional_potential(pg::PgSparseChartInput direction,
                             partition_add(with_direction, volume_rationals(delta));
                         const auto terms =
                             partition_take(saved.elasticity->volume_energy_coefficients(
-                                bound, *gradient, delta, remaining(math, with_gradient), plan));
+                                bound, *gradient, delta, remaining(math, with_gradient), plan,
+                                &energy_scratch));
                         account(math, terms.work);
                         admit(math, with_gradient);
                         const std::array<const pg::PgMaterialEnclosure*, 3> higher{
@@ -712,12 +726,15 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                                 bound, *gradient,
                                 remaining(math,
                                           partition_add(live, basis.retained_rational_slots())),
-                                plan, mode));
+                                plan, mode, &tangent_workspace));
                             account(math, moments.work);
                             // assemble_native already admits the basis and moment owners.
-                            return partition_take(moments.assemble_native(
+                            auto result = partition_take(moments.assemble_native(
                                 basis, maximum_entries, remaining(math, live), plan, mode,
                                 &tangent_workspace));
+                            partition_take(std::move(moments).recycle_tables(tangent_workspace));
+                            partition_take(std::move(basis).recycle(basis_workspace));
+                            return result;
                         }();
                         account(math, triangle.work);
                         if (triangle.patch != saved.layout.basis ||
