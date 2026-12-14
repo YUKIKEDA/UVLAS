@@ -20,6 +20,8 @@
 #include "coupling/checkpoint_execution_environment.hpp"
 #include "coupling/checkpoint_flat_projected_rhs.hpp"
 #include "source_digest.hpp"
+#include "structure/pg_flat_correction.hpp"
+#include "structure/pg_reference_arithmetic.hpp"
 
 #include <bit>
 #include <uvlas/core/build_info.hpp>
@@ -2411,6 +2413,9 @@ void flat_recovery_process(bool save) {
     work.maximum_partition_visits = 20'000'000;
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     auto document = case_with_rules();
+    auto& point = document.field("observations").elements.front();
+    point.set("quantity", fixture::string("displacement"));
+    point.field("point").set("coordinates", fixture::json("[0.75,0.25,0.5]"));
     document.field("numerics").field("linear").set("backend", fixture::string("sparse_llt"));
     document.field("resources")
         .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
@@ -2473,7 +2478,11 @@ void flat_recovery_process(bool save) {
             policy.linear_limits(), work, plan));
     };
     // The comparison files are test output only and are never checkpoint inputs.
-    const auto report = [&](std::string prefix, const numerics::TwoWord<double>& words) {
+    const auto report = [&](std::string prefix, const io::SiCase& source, const CasePgChart& owner,
+                            const pg::detail::PgFlatNewtonCorrection& step,
+                            core::ResourcePlan& plan) {
+        const auto& stored = step.solution.values();
+        const auto& words = std::get<numerics::TwoWord<double>>(stored.storage());
         const auto write = [&](const char* suffix, const auto& plane) {
             const auto bytes = std::as_bytes(plane.values());
             files::write_file(base / (prefix + suffix),
@@ -2481,6 +2490,55 @@ void flat_recovery_process(bool save) {
         };
         write("-hi.bin", words.hi);
         write("-lo.bin", words.lo);
+
+        // Compare the full Newton candidate before line search. The synthetic
+        // tangent does not define a physical potential or an acceptance test.
+        const auto& chart = owner.chart();
+        const auto id = fixture::take(chart.identity());
+        const auto bound = fixture::take(owner.shell_reference(numerics::PatchId{1}, 1));
+        const auto reference = bound.patch().reference_coordinates();
+        const auto free = chart.free_columns();
+        pg::detail::ReferenceArithmetic math{work, plan};
+        math.admit(6 * free.size());
+        std::vector<pg::PgCartesianExactPosition> delta(free.size()), trial(free.size());
+        for (std::size_t i = 0; i < free.size(); ++i) {
+            const auto column = static_cast<std::size_t>(free[i]);
+            for (std::size_t a = 0; a < 3; ++a) {
+                const auto index = 3 * i + a;
+                delta[i][a] = pg::detail::pg_flat_correction_entry(stored, index, math);
+                CHECK(exact(delta[i][a]) ==
+                      Q{words.hi.values()[index]} + Q{words.lo.values()[index]});
+                trial[i][a] = math.add(reference[column][a], delta[i][a]);
+            }
+        }
+        const auto direction = fixture::take(chart.tangent({id, delta}, work, workspace, plan));
+        const auto candidate = fixture::take(chart.lift({id, trial}, work, workspace, plan));
+        REQUIRE(candidate.values().size() == reference.size());
+        REQUIRE(direction.values().size() == reference.size());
+        std::string coordinates;
+        for (std::size_t i = 0; i < reference.size(); ++i)
+            for (std::size_t a = 0; a < 3; ++a) {
+                const auto value = exact(candidate.values()[i][a]);
+                CHECK(value == exact(reference[i][a]) + exact(direction.values()[i][a]));
+                coordinates += value.str() + "\n";
+            }
+        files::write_file(base / (prefix + "-candidate.txt"), coordinates);
+        const auto observation = fixture::take(
+            cf::CasePgFlatDisplacement::prepare(source, owner, core::ObservationId{1}, work, plan));
+        const auto sample =
+            fixture::take(observation.recover(owner, {id, candidate.values()}, work, plan));
+        const auto action = fixture::take(
+            observation.recover_direction(owner, {id, direction.values()}, work, plan));
+        std::string displacement;
+        for (std::size_t a = 0; a < 3; ++a) {
+            const auto value = exact(sample.displacement_metres[a].lower);
+            CHECK(value == exact(sample.displacement_metres[a].upper));
+            CHECK(value == exact(action.displacement_metres[a].lower));
+            CHECK(value == exact(action.displacement_metres[a].upper));
+            CHECK((value != 0) == (a == 1));
+            displacement += value.str() + "\n";
+        }
+        files::write_file(base / (prefix + "-displacement.txt"), displacement);
     };
     const auto original_path = base / "original.json";
     if (save)
@@ -2555,8 +2613,7 @@ void flat_recovery_process(bool save) {
             worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, memory, {}));
         publish(3, changed, other_workers);
         const auto baseline = correct(original, owner, system, memory, system.projected_rhs());
-        report("continuous",
-               std::get<numerics::TwoWord<double>>(baseline.solution.values().storage()));
+        report("continuous", original, owner, baseline, memory);
         return;
     }
     REQUIRE(std::filesystem::create_directory(base / "received"));
@@ -2670,7 +2727,7 @@ void flat_recovery_process(bool save) {
             CHECK(certificate.rhs_buffer_generation() == fresh);
             const auto& lhs =
                 std::get<numerics::TwoWord<double>>(resumed.solution.values().storage());
-            report(file ? "received/file" : "received/memory", lhs);
+            report(file ? "received/file" : "received/memory", current, chart, resumed, plan);
             const auto& rhs =
                 std::get<numerics::TwoWord<double>>(continuous.solution.values().storage());
             CHECK(

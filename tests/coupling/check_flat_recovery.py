@@ -84,8 +84,16 @@ class FlatRecovery(unittest.TestCase):
             baseline = {}
             for plane in ("hi", "lo"):
                 path = source / f"continuous-{plane}.bin"
-                baseline[plane] = path.read_bytes()
-                self.assertEqual(len(baseline[plane]), 216 * 8)
+                baseline[f"{plane}.bin"] = path.read_bytes()
+                self.assertEqual(len(baseline[f"{plane}.bin"]), 216 * 8)
+                path.unlink()
+            for name, count in (("candidate.txt", 327), ("displacement.txt", 3)):
+                path = source / f"continuous-{name}"
+                baseline[name] = path.read_bytes()
+                values = [Fraction(x) for x in baseline[name].decode("ascii").splitlines()]
+                self.assertEqual(len(values), count)
+                if name == "displacement.txt":
+                    self.assertEqual([bool(x) for x in values], [False, True, False])
                 path.unlink()
             target = root / "relocated"
             target.mkdir()
@@ -119,12 +127,12 @@ class FlatRecovery(unittest.TestCase):
                 self.assertEqual(p.read_bytes(), data, p)
             build = json.loads(self.cli("--build-info"))
             for route in ("file", "memory"):
-                for plane, word in baseline.items():
-                    result = base / "received" / f"{route}-{plane}.bin"
+                for name, data in baseline.items():
+                    result = base / "received" / f"{route}-{name}"
                     if build["uncommitted_changes"] or build["commit"] == "unknown":
                         self.assertFalse(result.exists())
                     else:
-                        self.assertEqual(result.read_bytes(), word)
+                        self.assertEqual(result.read_bytes(), data)
 
 
 if __name__ == "__main__":
