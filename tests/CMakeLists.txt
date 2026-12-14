@@ -195,6 +195,7 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         SOURCES io/saved_static_case_test.cpp
         LIBS uvlas_app_recovery Boost::hash2 nlohmann_json::nlohmann_json)
     target_compile_definitions(uvlas_test_io_saved_static_case PRIVATE
+        UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1"
         UVLAS_STATIC_OBSERVATION_FILE="${PROJECT_SOURCE_DIR}/docs/verification/IM-06/parametric-observations.json"
         UVLAS_STATIC_OBSERVATION_CASE="${PROJECT_SOURCE_DIR}/docs/verification/IM-06/static-observation-case.json")
     uvlas_add_test(io.checkpoint_publication

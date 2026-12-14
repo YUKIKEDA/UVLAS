@@ -95,7 +95,7 @@ struct SavedStaticCaseRequest {
 };
 
 /// For an exact replay, verify the explicitly supplied original run and match all
-/// quantity records to the receiving Case before returning its launch. The restart
+/// model source records and SI quantities to the receiving Case. The restart
 /// declaration is not part of the original document. Physical fingerprints and
 /// execution conditions must still be checked by the checkpoint reader.
 [[nodiscard]] std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure>

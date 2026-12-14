@@ -199,4 +199,88 @@ TEST_CASE("Original static Case and exact SI requirements must reproduce the sto
         CHECK(rejected->error().stage == "reference SHA-256 mismatch");
     }
 }
+
+TEST_CASE("Exact static replay authenticates relocated external model inputs",
+          "[IO4-01][IO4-06][QA-06][verification][integration][negative]") {
+    for (const bool gmsh : {true, false}) {
+        CAPTURE(gmsh);
+        const auto folder =
+            std::filesystem::path{UVLAS_R05_FIXTURE_DIR} / (gmsh ? "gmsh" : "nastran");
+        const auto mesh_name = gmsh ? "plate.msh" : "plate.bdf";
+        const auto side_name = gmsh ? "plate-gmsh.json" : "plate-nastran.json";
+        const auto mesh = load(folder / mesh_name);
+        const auto side = load(folder / side_name);
+        const files::Tree inputs, results, moved;
+        auto document = fixture::parse(load(folder / "case.json"));
+        // An observation file binds its own Case condition, including restart.
+        for (auto& observation : document.field("observations").elements)
+            observation.field("comparison").set("reference", fixture::parse(R"({"kind":"none"})"));
+        files::write_file(inputs.root / mesh_name, mesh);
+        files::write_file(inputs.root / side_name, side);
+        files::write_file(inputs.root / "case.json", document.wire());
+        const auto original = app::validate_case_file(inputs.root / "case.json");
+        REQUIRE(original);
+        const structure::PgReferenceLimits work{partition_test::exact_limits(), 200000, 256, {}};
+        std::array<std::uint64_t, static_cast<std::size_t>(io::SiQuota::Count)> quotas{};
+        quotas.fill(fixture::budget);
+        const io::SiLimits limits{quotas, work.algebra};
+        core::ResourcePlan memory{budget};
+        const auto prepared = fixture::take(app::prepare_static_case_recovery_input(
+            *original, requirements<false>, limits, work, {}, memory));
+        const auto saved = fixture::take(cp::write_resolved_result_documents(
+            prepared.source, fixture::take(cp::ResultStatus::completed()), output, 2000000, memory,
+            {}));
+        files::write_file(results.root / "status.json", saved.result.status());
+        files::write_file(results.root / "provenance.json", saved.result.provenance());
+        files::write_file(results.root / "resolved-case.json", saved.resolved_case.text());
+        auto restart = fixture::parse(
+            R"({"directory":"checkpoint-1","compatibility":"same_environment_bitwise","budget":[]})");
+        restart.set("manifest_sha256", fixture::string(std::string(64, '1')));
+        document.set("restart", std::move(restart));
+        const auto replay = [&](bool file, const std::string& model, const std::string& mapping,
+                                bool change_id = false) {
+            files::write_file(moved.root / "relocated.mesh", model);
+            files::write_file(moved.root / "relocated.json", mapping);
+            auto candidate = document;
+            auto& geometry = candidate.field("model").field("geometry").elements.at(1);
+            auto& source = geometry.field(gmsh ? "mesh" : "deck");
+            source.set("path", fixture::string("relocated.mesh"));
+            source.set("sha256", fixture::string(digest(model)));
+            if (change_id)
+                source.set("source_id", fixture::string("33"));
+            auto& sidecar = geometry.field("sidecar");
+            sidecar.set("path", fixture::string("relocated.json"));
+            sidecar.set("sha256", fixture::string(digest(mapping)));
+            const auto wire = candidate.wire();
+            files::write_file(moved.root / "case.json", wire);
+            auto checked = file ? app::validate_case_file(moved.root / "case.json")
+                                : app::validate_case_memory(files::bytes_of(wire), moved.root);
+            REQUIRE(checked);
+            files::write_file(moved.root / "relocated.mesh", "invalid");
+            files::write_file(moved.root / "relocated.json", "invalid");
+            return app::prepare_verified_static_case_replay(
+                std::move(checked), {*original, results.root, requirements<false>, output}, {},
+                requirements<false>, limits, work);
+        };
+        auto altered = mesh;
+        const auto pos = altered.find("2000");
+        REQUIRE(pos != std::string::npos);
+        altered[pos + 3] = '1';
+        auto changed_side = side;
+        const auto whitespace = changed_side.find(' ');
+        REQUIRE(whitespace != std::string::npos);
+        changed_side[whitespace] = '\t';
+        const auto reject = [](const auto& result) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().failure.operation == core::Operation::Recover);
+            CHECK(result.error().failure.code == Code::CheckpointIncompatible);
+            CHECK(result.error().stage == "saved model references");
+        };
+        REQUIRE(replay(true, mesh, side));
+        REQUIRE(replay(false, mesh, side));
+        reject(replay(true, altered, side));
+        reject(replay(false, mesh, changed_side));
+        reject(replay(true, mesh, side, true));
+    }
+}
 } // namespace

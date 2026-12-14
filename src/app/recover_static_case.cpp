@@ -28,6 +28,69 @@ core::Result<void> admit_case_memory(std::uint64_t capacity,
     return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation, details});
 }
 
+// Compare acquired model files by their declaration slots, not paths or inode numbers.
+// A sidecar authenticates its own child declarations. Observation references have a
+// separate condition digest which also covers the receiving restart declaration.
+core::Result<void> match_model_sources(const ValidatedCase& original, const ValidatedCase& current,
+                                       const StaticCaseRecoveryClock& clock) noexcept {
+    using Code = core::FailureCode;
+    const auto stale = std::unexpected(core::Failure{Code::StaleGeneration, operation});
+    const auto mismatch = std::unexpected(core::Failure{Code::CheckpointIncompatible, operation});
+    const auto identity = current.references.identity();
+    if (!identity || !io::detail::same_identity(*identity, current.identity))
+        return stale;
+    using Edge = io::detail::ReferenceGraphEdgeView;
+    const auto next = [&](const ValidatedCase& input,
+                          core::Index& cursor) -> core::Result<std::optional<Edge>> {
+        const auto count = input.references.dependency_count({});
+        if (!count)
+            return stale;
+        while (cursor < *count) {
+            if (const auto admitted = clock.admit(); !admitted)
+                return std::unexpected(admitted.error());
+            const auto edge = input.references.dependency({}, cursor++);
+            if (!edge)
+                return stale;
+            if (edge->declaration_pointer.starts_with("/model/"))
+                return *edge;
+        }
+        return std::nullopt;
+    };
+    core::Index saved_index = 0;
+    core::Index receiving_index = 0;
+    for (;;) {
+        const auto saved = next(original, saved_index);
+        if (!saved)
+            return std::unexpected(saved.error());
+        const auto receiving = next(current, receiving_index);
+        if (!receiving)
+            return std::unexpected(receiving.error());
+        if (saved->has_value() != receiving->has_value())
+            return mismatch;
+        if (!*saved)
+            return {};
+        const auto& left = **saved;
+        const auto& right = **receiving;
+        if (left.declaration_pointer != right.declaration_pointer ||
+            left.topology.role != right.topology.role)
+            return mismatch;
+        const auto before = original.references.snapshot(left.topology.dependency);
+        const auto after = current.references.snapshot(right.topology.dependency);
+        if (!before || !after)
+            return stale;
+        const auto& a = before->get();
+        const auto& b = after->get();
+        const auto first = a.file.view();
+        const auto second = b.file.view();
+        if (!first || !second)
+            return stale;
+        if (a.location.source != b.location.source ||
+            a.declaring_mesh_geometry != b.declaring_mesh_geometry ||
+            first->bytes.size() != second->bytes.size() || first->digest != second->digest)
+            return mismatch;
+    }
+}
+
 } // namespace
 
 StaticCaseRecoveryClock::StaticCaseRecoveryClock(const ValidatedCase& input,
@@ -298,6 +361,9 @@ std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure> prepare_verified_
         return fail(admitted.error(), "saved Case");
     if (!saved)
         return fail(saved.error().failure, saved.error().subject);
+    if (const auto matched = match_model_sources(archive.original, launch->validated, clock);
+        !matched)
+        return fail(matched.error(), "saved model references");
     const auto current = io::detail::write_resolved_case_document(
         launch->prepared.source, archive.limits, *launch->memory, work.cancellation);
     if (const auto admitted = clock.admit(); !admitted)
