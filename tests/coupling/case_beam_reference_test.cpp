@@ -3161,6 +3161,7 @@ enum class WeldCheck : std::uint8_t {
     IterationLimit,
     InitialAcceleration,
     WeldTime,
+    PlanarTime,
     ColdMismatch,
     Unsupported
 };
@@ -3253,6 +3254,97 @@ void check_tip_balance(const c::CaseBeamChainEquilibrium& result, std::size_t ax
     CHECK(upper <= 1e-8);
 }
 
+void verify_planar_step(const c::CaseBeamWeldFrame& frame) {
+    namespace m = aero::detail::p1;
+    using I = m::Interval;
+    m::Work work{0, 1000000, {}};
+    const auto from = [&](const R& value) {
+        return c::case_pg_intervals::rational(value, limits.algebra.maximum_value_bits, work);
+    };
+    const auto hull = [&](const auto& value) -> I {
+        return {from(value.lower).lower, from(value.upper).upper};
+    };
+    const auto threshold = from(exact_decimal("1e-12"));
+    const auto near = [&](const I& actual, const I& expected) {
+        const auto difference = m::absolute(m::subtract(actual, expected, work));
+        CAPTURE(c::enclosed_linear::outward_word(difference.upper));
+        CHECK(m::compare(difference.upper, threshold.lower) < 0);
+    };
+    // Independently integrated in beam-weld-motion-oracle.py. The six
+    // planar DOFs are repeated for displacement, speed and acceleration.
+    constexpr std::array reference{
+        "-4.6162214854888016216228292542572e-7",  "-0.00019678294425348729546360778040341",
+        "-0.00060584692148542633584757701661820", "-0.000012719058948148889478135221535322",
+        "0.0028048310546710214638264475908577",   "0.012469969955518397282429622239015",
+        "-0.00035452581008553996454063328672696", "-0.15112930118667824291605077534982",
+        "-0.46529043570080742593093914876277",    "-0.0097682372721783471192078501391276",
+        "2.1541102499873444842187117497787",      "9.5769369258381291129059498795638",
+        "-0.27227582214569469276720636420630",    "-109.00370641290459220664847461949",
+        "740.03717782176910527866607996104",      "-7.5020062250329705875516289068500",
+        "755.76623797850089484592450723162",      "392.39918770030335373151324189134",
+        "0.015996684729673261680845709018612",    "-0.19141113697797180452392055511894",
+        "0.080128425394448320016376644587721"};
+    const auto entry = [&](std::size_t i) { return from(exact_decimal(reference.at(i))); };
+    REQUIRE(frame.states.size() == 2);
+    REQUIRE(frame.physical.size() == 4);
+    for (std::size_t k = 0; k < 4; ++k) {
+        CAPTURE(k);
+        const auto& slot = frame.states.values()[k / 2];
+        if (!slot) {
+            FAIL("missing member");
+            continue;
+        }
+        REQUIRE(slot->accepted().active());
+        const auto& pose = slot->placement().ends[k % 2];
+        const auto& rate = slot->velocity().ends[k % 2];
+        const auto& acceleration = frame.physical.values()[k];
+        const auto node = (k + 1) / 2;
+        const auto expected = [&](std::size_t j) {
+            return node ? entry(j + 3 * (node - 1)) : m::integer(0);
+        };
+        near(m::subtract(from(pose.origin_metres[0]),
+                         m::scale(m::integer(static_cast<int>(node)), -1), work),
+             expected(0));
+        near(from(pose.origin_metres[1]), expected(1));
+        near(from(pose.origin_metres[2]), m::integer(0));
+        near(
+            m::atan_two(from(pose.rotation[3]), from(pose.rotation[0]), m::pi_constant(work), work),
+            expected(2));
+        near(from(pose.rotation[8]), m::integer(1));
+        for (std::size_t i = 0; i < 3; ++i) {
+            near(hull(rate.translation_metres_per_second[i]),
+                 i == 2 ? m::integer(0) : expected(6 + i));
+            near(hull(rate.spatial_rotation_radians_per_second[i]),
+                 i == 2 ? expected(8) : m::integer(0));
+            near(acceleration.translation_metres_per_second_squared[i],
+                 i == 2 ? m::integer(0) : expected(12 + i));
+            near(acceleration.spatial_rotation_radians_per_second_squared[i],
+                 i == 2 ? expected(14) : m::integer(0));
+        }
+    }
+    for (std::size_t k = 0; k < 6; ++k)
+        near(frame.reaction[k], k < 2 ? entry(18 + k) : k == 5 ? entry(20) : m::integer(0));
+    REQUIRE(frame.observations.size() == 1);
+    const auto& point = frame.observations.values().front();
+    if (!point) {
+        FAIL("missing tip position");
+        return;
+    }
+    CHECK(point->quantity == c::CaseBeamPointQuantity::Position);
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& x = std::get<io::ScaledTwoWord>(point->world_components[i]);
+        const auto center =
+            c::enclosed_linear::word_enclosure(aero::detail::DoubleWord{x.high, x.low}, work);
+        const auto error = c::enclosed_linear::finite_word(x.radius);
+        const I enclosure{m::subtract(center, error, work).lower,
+                          m::add(center, error, work).upper};
+        near(m::scale(enclosure, m::exponent(x.exponent2)),
+             i == 0   ? m::add(m::integer(1), entry(3), work)
+             : i == 1 ? entry(4)
+                      : m::integer(0));
+    }
+}
+
 struct TipError {
     double position{}, angle{};
 };
@@ -3268,8 +3360,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool junction = check == WeldCheck::BendJunction;
     const bool bend = junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
-    const bool dynamic = check == WeldCheck::WeldTime || check == WeldCheck::InitialAcceleration ||
-                         check == WeldCheck::ColdMismatch;
+    const bool timed = check == WeldCheck::WeldTime || check == WeldCheck::PlanarTime;
+    const bool dynamic =
+        timed || check == WeldCheck::InitialAcceleration || check == WeldCheck::ColdMismatch;
     const bool solve = dynamic || transverse || bend || check == WeldCheck::Solve ||
                        check == WeldCheck::Unsupported || mixed || member_loads ||
                        check == WeldCheck::WrongLoadOwner || check == WeldCheck::WrongOrder;
@@ -3377,7 +3470,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         const c::CaseBeamInitialStateAccuracy accuracy{
             threshold, threshold,
             c::CaseBeamCaseTranslationRateScales{{m::integer(1), m::integer(1), m::integer(1)}}};
-        if (check == WeldCheck::WeldTime) {
+        if (timed) {
             const auto& model = members.front().trial.trial().model();
             const BeamAlgebraicConsumer consumer;
             std::array<double, 12> scale{};
@@ -3408,7 +3501,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 20'000'000,
                 c::J1EndpointRefinement{core::RhsGeneration{33}, core::NumericalGeneration{34}}};
             auto too_short = clock_limits;
-            too_short.maximum_steps_per_interval = 1;
+            too_short.maximum_steps_per_interval = check == WeldCheck::WeldTime ? 1 : 0;
             const auto rejected = c::run_case_beam_weld_interval(
                 source, members, generations, clock, too_short, log, chain_limits, mass, accuracy,
                 correction, workspace, plan);
@@ -3423,6 +3516,11 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 FAIL("weld step failure " << static_cast<int>(run.error().code) << " at "
                                           << plan.allocated_bytes() << " bytes");
             CAPTURE(run->iterations, plan.allocated_bytes());
+            if (check == WeldCheck::PlanarTime) {
+                REQUIRE(run->frames.size() == 2);
+                verify_planar_step(run->frames.values()[1]);
+                return;
+            }
             // beam-weld-time-oracle.py uses independent velocity unknowns.
             const std::array reference{
                 std::array{q("0"), q("0"), q("0"), q("0"), q("-12000", "161"), q("48000", "161"),
@@ -4005,6 +4103,22 @@ void clamp_chain(a::JsonToken& model) {
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
       "components":[0,1,2,3,4,5],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+}
+
+TEST_CASE("Welded members bend under a transverse step force",
+          "[.beam-weld-bend-time][V-BEAM][BM-D01][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05]["
+          "verification][negative]") {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true, 2);
+    clamp_chain(input.field("model"));
+    configure_beam_wall_budget(input);
+    input.field("analysis").set("loads", a::parse(R"([
+        {"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.5,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[0,6,0]}}
+    ])"));
+    auto& point = input.field("observations").elements.front().field("point");
+    point.field("target").set("id", a::string("2"));
+    point.set("coordinates", a::parse("[0.5,0,0]"));
+    verify_weld(input, section, 0, WeldCheck::PlanarTime);
 }
 
 TEST_CASE("Welded members advance the coupled BDF2 history with Case observations",

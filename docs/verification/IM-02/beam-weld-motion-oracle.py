@@ -1,0 +1,175 @@
+"""Independent planar endpoint balance by direct material integration."""
+
+from dataclasses import dataclass
+from decimal import Decimal as D
+from decimal import getcontext
+from math import cos, pi
+
+getcontext().prec = 56
+L, H = D("0.5"), D(1) / 512
+rho = D("0.046")
+inertia = rho * D("0.1") ** 2 / 12
+axial, shear, bend = (
+    D(20000),
+    D("0.01666666666666666666666666666666667") * 10**6 / D("2.6"),
+    D(200) / 12,
+)
+
+
+@dataclass(frozen=True)
+class Pair:
+    x: D = D(0)
+    y: D = D(0)
+
+    def __mul__(self, z):
+        if isinstance(z, Pair):
+            return Pair(self.x * z.x - self.y * z.y, self.x * z.y + self.y * z.x)
+        return Pair(self.x * z, self.y * z)
+
+    def __add__(self, z):
+        return Pair(self.x + z.x, self.y + z.y)
+
+    def __sub__(self, z):
+        return Pair(self.x - z.x, self.y - z.y)
+
+    def dot(self, z):
+        return self.x * z.x + self.y * z.y
+
+    def inverse(self):
+        return Pair(self.x, -self.y) * (1 / self.dot(self))
+
+
+ex, ey = Pair(D(1)), Pair(D(0), D(1))
+
+
+def gauss(order):
+    """Legendre rule on [0,1]; binary64 only seeds the root iterations."""
+    for j in range(order):
+        x = D(cos(pi * (j + 0.75) / (order + 0.5)))
+        for _ in range(9):
+            p, q = x, D(1)
+            for k in range(2, order + 1):
+                p, q = ((2 * k - 1) * x * p - (k - 1) * q) / k, p
+            derivative = order * (q - x * p) / (1 - x * x)
+            x -= p / derivative
+        yield (1 + x) / 2, 1 / ((1 - x * x) * derivative**2)
+
+
+def arc(angle, t):
+    """Integral of exp(i*angle*s) and its first two angular derivatives."""
+    integral, first, second = Pair(), Pair(), Pair()
+    term = ex * t
+    for n in range(30):
+        integral += term * (D(1) / (n + 1))
+        first += ey * term * (t / (n + 2))
+        second -= term * (t**2 / (n + 3))
+        term = term * ey * (angle * t / (n + 1))
+    return integral, first, second
+
+
+def cycle(angle):
+    term, result = ex, ex
+    for n in range(1, 31):
+        term = term * ey * (angle / n)
+        result += term
+    return result
+
+
+def rows(q, v, a, rule):
+    result = [D(0)] * 9
+    for first in (0, 3):
+        # In the plane one relative angle determines the entire centreline.
+        def delta(x, first=first):
+            return Pair(x[first + 3] - x[first], x[first + 4] - x[first + 1])
+
+        chord = ex * L + delta(q)
+        left, right = q[first + 2], q[first + 5]
+        angle = right - left
+        assert abs(angle) < D("0.2") and abs(left) < D("0.2")
+        speed = v[first + 5] - v[first + 2]
+        alpha = a[first + 5] - a[first + 2]
+        total, tangent, curvature = arc(angle, D(1))
+        inv = total.inverse()
+        body = cycle(-left) * inv * (1 / L)
+        strain = body * chord
+        stress = Pair(axial * (strain.x - 1), shear * strain.y)
+        twist = inv * tangent * strain
+        virtual = [body * -1, body * ey * -1, twist - ey * strain, body, body * ey, twist * -1]
+        local = [L * stress.dot(column) for column in virtual]
+        local[2] -= bend * angle / L
+        local[5] += bend * angle / L
+        for t, weight in rule:
+            part, d1, d2 = arc(angle, t)
+            f = part * inv
+            g = (d1 - f * tangent) * inv
+            k = (d2 - f * curvature - g * tangent * 2) * inv
+            acceleration = (
+                Pair(a[first], a[first + 1])
+                + f * delta(a)
+                + g * delta(v) * (2 * speed)
+                + (g * alpha + k * speed**2) * chord
+            )
+            derivatives = [ex - f, ey * (ex - f), g * chord * -1, f, ey * f, g * chord]
+            for j, column in enumerate(derivatives):
+                local[j] += rho * L * weight * acceleration.dot(column)
+            spin = inertia * L * weight * (a[first + 2] + t * alpha)
+            local[2] += spin * (1 - t)
+            local[5] += spin * t
+        for j, value in enumerate(local):
+            result[first + j] += value
+    result[7] -= 6
+    return result
+
+
+def solve(evaluate):
+    x = [D(0)] * 9
+    for _ in range(12):
+        force = evaluate(x)
+        if max(map(abs, force[3:])) < D("1e-42"):
+            return x, force[:3]
+        system = [[] for _ in range(6)]
+        for j in range(3, 9):
+            changes = []
+            eps = D("1e-18")
+            for sign in (1, -1):
+                trial = x.copy()
+                trial[j] += sign * eps
+                changes.append(evaluate(trial))
+            for i, line in enumerate(system):
+                line.append((changes[0][3 + i] - changes[1][3 + i]) / (2 * eps))
+        for i, line in enumerate(system):
+            line.append(-force[3 + i])
+        for i, line in enumerate(system):
+            system[i] = [y / line[i] for y in line]
+            for j, other in enumerate(system):
+                if i != j:
+                    system[j] = [u - other[i] * v for u, v in zip(other, system[i], strict=True)]
+        for i, line in enumerate(system):
+            x[3 + i] += line[-1]
+    raise ArithmeticError("planar residual did not converge")
+
+
+def endpoint(order):
+    rule = list(gauss(order))
+    zero = [D(0)] * 9
+    initial, _ = solve(lambda a: rows(zero, zero, a, rule))
+
+    def speed(q):
+        return [3 * x / (2 * H) for x in q]
+
+    def dynamic(q):
+        v = speed(q)
+        a = [3 * x / (2 * H) - y / 2 for x, y in zip(v, initial, strict=True)]
+        return rows(q, v, a, rule)
+
+    q, _ = solve(dynamic)
+    v = speed(q)
+    a, reaction = solve(lambda values: rows(q, v, values, rule))
+    return q[3:] + v[3:] + a[3:] + reaction
+
+
+if __name__ == "__main__":
+    base, refined = endpoint(8), endpoint(12)
+    assert max(abs(x - y) for x, y in zip(base, refined, strict=True)) < D("1e-35")
+    for value in refined:
+        print(f"{value:.32g}")
