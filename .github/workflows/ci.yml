@@ -46,11 +46,16 @@ jobs:
   windows:
     needs: changes
     if: needs.changes.outputs.build == 'true'
-    name: build and test (windows, msvc)
+    name: build and test (windows, msvc, ${{ matrix.preset }})
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [windows-debug, windows-release]
     env:
       CI_TEST_REGEX: ${{ needs.changes.outputs.test_regex }}
       CI_BUILD_TARGETS: ${{ needs.changes.outputs.build_targets }}
+      CI_PRESET: ${{ matrix.preset }}
     steps:
       - uses: actions/checkout@v7
       - name: Select qualified MSVC 14.51
@@ -79,24 +84,15 @@ jobs:
         run: pwsh -NoProfile -File tools/dev/msvc.ps1 cl
       - name: Configure
         run: pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --preset windows-msvc
-      - name: Build Debug
+      - name: Build
         run: |
           if ($env:CI_BUILD_TARGETS) {
-            pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build --preset windows-debug --target ($env:CI_BUILD_TARGETS -split ' ')
+            pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build --preset $env:CI_PRESET --target ($env:CI_BUILD_TARGETS -split ' ')
           } else {
-            pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build --preset windows-debug
+            pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build --preset $env:CI_PRESET
           }
-      - name: Test Debug
-        run: pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --preset windows-debug -R $env:CI_TEST_REGEX
-      - name: Build Release
-        run: |
-          if ($env:CI_BUILD_TARGETS) {
-            pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build --preset windows-release --target ($env:CI_BUILD_TARGETS -split ' ')
-          } else {
-            pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build --preset windows-release
-          }
-      - name: Test Release
-        run: pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --preset windows-release -R $env:CI_TEST_REGEX
+      - name: Test
+        run: pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --preset $env:CI_PRESET -R $env:CI_TEST_REGEX
 
   linux:
     needs: changes
