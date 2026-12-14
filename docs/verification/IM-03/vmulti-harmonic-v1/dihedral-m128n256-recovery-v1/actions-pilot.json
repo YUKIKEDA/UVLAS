@@ -1,0 +1,19 @@
+{
+  "case": [
+    5,
+    2,
+    8
+  ],
+  "original_rows": 32,
+  "primal_and_dual_residuals": 256,
+  "independent_closed_age_integrals": 512,
+  "finite_observations": 16,
+  "semi_infinite_observations": 16,
+  "exchanged_drives_rejected": 32,
+  "max_distance_over_radius": [
+    0.34167620511746477,
+    0.08002703491279774
+  ],
+  "delta_upper": "[7.657523984884604805688629329e-14 +/- 3.60e-42]",
+  "observations_sha256": "9ca6131855448fa610c82883e9f0fb505a9c1c0098bbd4c5d48883b917a99cea"
+}

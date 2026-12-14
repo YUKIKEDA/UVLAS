@@ -8,7 +8,7 @@
 set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
-mode=${1:?choose check, run, check-defect or defect}
+mode=${1:?choose check, run, check-defect, defect, check-actions or actions}
 shift
 prefix=$(dirname "$here")
 legacy="$prefix/dihedral-m64-even-chord-v1/input-SHA256SUMS"
@@ -16,11 +16,14 @@ echo "fafb96bed054ae4e3e54ef722d97f5f71122263f1a63db87010931b5bb507946  $legacy"
 (cd "$repo" && sha256sum -c --quiet "$legacy")
 source "$prefix/positive-core-observable-m32-v1/environment.sh" "$repo"
 export PYTHONPATH="$prefix/dihedral-m16n64-continuous-v1:$prefix/positive-core-observable-m32-v1:$PYTHONPATH"
+export PYTHONPATH="$prefix/dihedral-infinite-mixed-v1:$prefix/dihedral-signed-tail-v1:$prefix/dihedral-fine-axes-v1:$PYTHONPATH"
 export OPENBLAS_NUM_THREADS=1
 case "$mode" in
+    check-actions) exec python3 -B "$here/check_actions.py" "$repo" ;;
+    actions) exec python3 -B "$here/original_actions.py" "$repo" "$@" ;;
     check-defect) exec python3 -B "$here/check_defect.py" "$repo" ;;
     defect) exec python3 -B "$here/inverse_defect.py" "$repo" "$@" ;;
     check) exec python3 -B "$here/check_lu.py" "$repo" "$@" ;;
     run) exec python3 -B "$here/formal_lu.py" "$repo" "$@" ;;
-    *) echo "Expected check, run, check-defect or defect" >&2; exit 2 ;;
+    *) echo "Expected check, run, check-defect, defect, check-actions or actions" >&2; exit 2 ;;
 esac
