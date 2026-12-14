@@ -1227,9 +1227,15 @@ if(TARGET uvlas_app_recovery)
     target_compile_definitions(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE UVLAS_FLAT_RHS_CHECKPOINT)
     add_test(NAME coupling.case_pg_flat_quadrature.recovery
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-recovery]")
+    # Six independent chart preparations took 104 s in Linux Release under load.
+    # Keep the longer limits for debug, sanitizer and MSVC configurations.
+    set(recovery_timeout "${pg_flat_case_timeout}")
+    if(NOT UVLAS_SANITIZERS AND NOT MSVC)
+        set(recovery_timeout "$<IF:$<CONFIG:Debug>,${pg_flat_case_timeout},360>")
+    endif()
     set_tests_properties(coupling.case_pg_flat_quadrature.recovery PROPERTIES
         LABELS "FD-08;IO4-06;R-05;integration;negative;verification"
-        TIMEOUT ${pg_flat_case_timeout})
+        TIMEOUT ${recovery_timeout})
 endif()
 add_test(NAME coupling.case_pg_flat_quadrature.gram-workers
     COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-gram-workers]")
