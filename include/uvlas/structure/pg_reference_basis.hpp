@@ -8,6 +8,7 @@ namespace uvlas::structure {
 namespace detail {
 struct BasisReferencePoint;
 struct BasisReferenceSample;
+struct BasisReferenceVolumeDepth;
 struct PgConditionedVolumeRow;
 class PgComposedBasis;
 } // namespace detail
@@ -35,6 +36,13 @@ public:
     [[nodiscard]] static core::Result<PgReferenceBasis>
     prepare(PgReferenceGeometry&&, PgRankPreparation&&, const PgRankPreparationLimits&,
             core::Workspace&, core::ResourcePlan&) noexcept;
+
+    /// Prepare and prove the rank directly against this geometry's owned input.
+    /// Consume the geometry only after successful preparation.
+    [[nodiscard]] static core::Result<PgReferenceBasis> prepare(PgReferenceGeometry&&,
+                                                                const PgRankPreparationLimits&,
+                                                                core::Workspace&,
+                                                                core::ResourcePlan&) noexcept;
 
     /// Return exact values for a selected column on the requested partition side.
     [[nodiscard]] core::Result<PgReferenceBasisValue> evaluate(const PgReferencePoint&,
@@ -66,6 +74,9 @@ private:
     [[nodiscard]] const ExactRational& length_metres() const& noexcept;
     [[nodiscard]] detail::BasisReferencePoint locate(detail::ReferenceArithmetic&,
                                                      const PgReferencePoint&) const;
+    [[nodiscard]] detail::BasisReferenceVolumeDepth
+    locate_volume_depth(detail::ReferenceArithmetic&, const detail::BasisReferencePoint&,
+                        const ExactRational& depth) const;
     [[nodiscard]] std::array<std::array<ExactRational, 3>, 3>
     numerator_jet(detail::ReferenceArithmetic&, PgRankBasisColumn,
                   const detail::BasisReferencePoint&, bool derivatives = true,
