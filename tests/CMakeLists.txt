@@ -1257,6 +1257,13 @@ if(TARGET uvlas_app_recovery)
     if(TARGET uvlas_python)
         add_dependencies(uvlas_test_coupling_case_pg_flat_quadrature uvlas_python)
         set(recovery_python "$<TARGET_FILE_DIR:uvlas_python>")
+        set(static_run_test "${Python3_EXECUTABLE}" -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_run.py"
+            "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
+        add_test(NAME python.static_run_inputs COMMAND ${static_run_test}
+            StaticRun.test_inputs StaticRun.test_exhausted)
+        set_tests_properties(python.static_run_inputs PROPERTIES
+            LABELS "IO4-01;IO4-02;IO4-05;FD-08;FD-11;integration;negative;verification" TIMEOUT 90)
     endif()
     add_test(NAME coupling.case_pg_flat_quadrature.recovery
         COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/coupling/check_flat_recovery.py"
@@ -1300,6 +1307,13 @@ set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
     if(TARGET uvlas_app_recovery)
+        if(TARGET uvlas_python)
+            add_test(NAME python.static_run_equilibrium COMMAND ${static_run_test}
+                StaticRun.test_equilibrium)
+            set_tests_properties(python.static_run_equilibrium PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;FD-08;FD-11;integration;verification"
+                PROCESSORS 2 TIMEOUT 7200)
+        endif()
         add_test(NAME coupling.case_pg_flat_quadrature.resume-equilibrium
             COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-resume-equilibrium]")
         set_tests_properties(coupling.case_pg_flat_quadrature.resume-equilibrium PROPERTIES
