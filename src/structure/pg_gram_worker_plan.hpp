@@ -35,7 +35,7 @@ struct Forecast {
     Count external_per_worker{}, worker_live{};
 };
 
-template <std::size_t workers, class Interval, class Numerators, class Work>
+template <std::size_t workers, class Sum, class Sample, class Numerators, class Work>
 std::optional<Forecast>
 forecast(const PgReferenceBasis& basis, const PgIntegrationPartition& partition,
          std::span<const PgOwnedDiscreteVolumePoint> rule, std::size_t depths, Count entries,
@@ -67,7 +67,7 @@ forecast(const PgReferenceBasis& basis, const PgIntegrationPartition& partition,
     constexpr auto power_cache =
         PgRankMonomialPowers::retained_rationals + PgRankMonomialPowers::retained_mixed;
     result.worker_live = partition_add(
-        basis_live_rationals + 16,
+        basis_live_rationals + 17,
         partition_add(partition_mul(rank, 3), power_cache + PgRankMonomialPowers::retained_common));
     auto preflight_limits = limits.arithmetic;
     preflight_limits.algebra.external_memory = ExactEstimateAdmission{result.external_per_worker};
@@ -128,8 +128,8 @@ forecast(const PgReferenceBasis& basis, const PgIntegrationPartition& partition,
     // line reference geometry/determinant, domain blend and Gram measure
     // use below 512 excluding the height polynomial and per-column calls.
     const Count point_scalar = 512 + 150 * graph.height.terms().size() + 3 * rank;
-    const auto scratch = partition_add(partition_mul(entries, sizeof(Interval)),
-                                       partition_mul(rank, sizeof(Interval) + sizeof(Numerators)));
+    const auto scratch = partition_add(partition_mul(entries, sizeof(Sum)),
+                                       partition_mul(rank, sizeof(Sample) + sizeof(Numerators)));
     for (std::size_t task = 0; task < workers; ++task) {
         auto& job = result.jobs[task];
         const auto gbegin = (groups / workers) * task + std::min(groups % workers, task);
