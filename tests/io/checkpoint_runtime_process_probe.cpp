@@ -3,6 +3,7 @@
 #include "checkpoint_directory.hpp"
 #include "checkpoint_runtime_images.hpp"
 #include "checkpoint_thread_controls.hpp"
+#include "coupling/checkpoint_execution_environment.hpp"
 #include "source_digest.hpp"
 
 #include <algorithm>
@@ -239,13 +240,13 @@ core::Result<linear::DenseResidualExecution> solve_dense_worker_ranges(unsigned 
 
 int save(const std::filesystem::path& path) {
     core::ResourcePlan plan{resource_bytes};
-    const auto live =
-        cp::encode_checkpoint_runtime_images(runtime_limits, manifest_limits.chunk, plan, {});
-    if (!live)
-        return failed("process image capture", live.error());
-    const auto thread = cp::encode_checkpoint_thread_controls(manifest_limits.chunk, plan, {});
-    if (!thread)
-        return failed("worker control capture", thread.error());
+    const auto environment = coupling::detail::capture_checkpoint_process_environment(
+        runtime_limits, manifest_limits.chunk, plan, {});
+    if (!environment)
+        return failed("process environment capture", environment.error());
+    const auto& live = environment->images;
+    const auto& thread = environment->caller;
+    const auto& build = environment->build;
     const auto workers = solve_dense_worker_ranges(3, plan);
     if (!workers)
         return failed("solved residual worker capture", workers.error());
@@ -253,9 +254,6 @@ int save(const std::filesystem::path& path) {
         cp::encode_checkpoint_dense_residual_execution(*workers, manifest_limits.chunk, plan, {});
     if (!dense)
         return failed("solved residual worker serialization", dense.error());
-    const auto build = cp::encode_checkpoint_build_record(manifest_limits.chunk, plan, {});
-    if (!build)
-        return failed("build metadata capture", build.error());
     const auto publish = [&](std::uint64_t number, const cp::CheckpointChunk& chunk,
                              const cp::CheckpointChunk& controls,
                              const cp::CheckpointChunk& residual,
@@ -268,10 +266,26 @@ int save(const std::filesystem::path& path) {
         return cp::save_checkpoint_directory(path, number, records, fingerprints, manifest_limits,
                                              publication_limits, plan, {});
     };
-    if (const auto saved = publish(1, *live, *thread, *dense, *build); !saved)
+    if (const auto saved = publish(1, live, thread, *dense, build); !saved)
         return failed("live record publication", saved.error());
 
-    const auto decoded = live->decode(plan, {});
+    const std::array missing{cp::NamedCheckpointChunk{cp::checkpoint_build_record_name, build},
+                             cp::NamedCheckpointChunk{cp::checkpoint_runtime_images_name, live},
+                             cp::NamedCheckpointChunk{cp::checkpoint_thread_controls_name, thread}};
+    if (const auto saved = cp::save_checkpoint_directory(
+            path, 7, missing, fingerprints, manifest_limits, publication_limits, plan, {});
+        !saved)
+        return failed("missing worker publication", saved.error());
+    const std::array extra{
+        missing[0], missing[1], missing[2],
+        cp::NamedCheckpointChunk{cp::checkpoint_dense_residual_execution_name, *dense},
+        cp::NamedCheckpointChunk{cp::checkpoint_pg_gram_execution_name, *dense}};
+    if (const auto saved = cp::save_checkpoint_directory(
+            path, 8, extra, fingerprints, manifest_limits, publication_limits, plan, {});
+        !saved)
+        return failed("extra worker publication", saved.error());
+
+    const auto decoded = live.decode(plan, {});
     if (!decoded)
         return failed("live record decode", decoded.error());
     const auto* words = std::get_if<core::PlannedBuffer<std::uint64_t>>(&*decoded);
@@ -294,7 +308,7 @@ int save(const std::filesystem::path& path) {
         shape, std::span<const std::uint64_t>{changed}, manifest_limits.chunk, plan, {});
     if (!alternate)
         return failed("changed role encode", alternate.error());
-    if (const auto saved = publish(2, *alternate, *thread, *dense, *build); !saved)
+    if (const auto saved = publish(2, *alternate, thread, *dense, build); !saved)
         return failed("changed role publication", saved.error());
     const RestoreMxcsr restore;
     if (!change_worker_control(ThreadControls::FlushOutputs, restore.value)) {
@@ -305,7 +319,7 @@ int save(const std::filesystem::path& path) {
         cp::encode_checkpoint_thread_controls(manifest_limits.chunk, plan, {});
     if (!changed_thread)
         return failed("changed live worker control capture", changed_thread.error());
-    if (const auto saved = publish(3, *live, *changed_thread, *dense, *build); !saved)
+    if (const auto saved = publish(3, live, *changed_thread, *dense, build); !saved)
         return failed("changed worker publication", saved.error());
 
     // Keep the independent caller and image records intact. Deliberately change only the
@@ -324,12 +338,12 @@ int save(const std::filesystem::path& path) {
         shape, std::span<const std::uint64_t>{changed}, manifest_limits.chunk, plan, {});
     if (!alternate_dense)
         return failed("changed residual worker encode", alternate_dense.error());
-    if (const auto saved = publish(4, *live, *thread, *alternate_dense, *build); !saved)
+    if (const auto saved = publish(4, live, thread, *alternate_dense, build); !saved)
         return failed("changed residual worker publication", saved.error());
     // Independent oracle for the two x64 targets. Verify the bytes before mutating
     // just one configuration character, preserving the platform key and the image.
     static_assert(std::endian::native == std::endian::little);
-    auto decoded_build = build->decode(plan, {});
+    auto decoded_build = build.decode(plan, {});
     if (!decoded_build)
         return failed("build record decode", decoded_build.error());
     auto* build_words = std::get_if<core::PlannedBuffer<std::uint64_t>>(&*decoded_build);
@@ -347,7 +361,7 @@ int save(const std::filesystem::path& path) {
         const std::array build_shape{static_cast<core::Index>(metadata.size())};
         const auto modified = cp::CheckpointChunk::encode(
             build_shape, std::span<const std::uint64_t>{metadata}, manifest_limits.chunk, plan, {});
-        return modified && publish(number, *live, *thread, *dense, *modified);
+        return modified && publish(number, live, thread, *dense, *modified);
     };
     const auto field = original.find("\"configuration\"");
     const auto position = original.find(build_info().configuration, field);
@@ -364,7 +378,8 @@ int save(const std::filesystem::path& path) {
 }
 
 int verify(const std::filesystem::path& path, std::string_view manifest_hex,
-           ThreadControls controls, unsigned residual_workers = 3, bool inspect_build = false) {
+           ThreadControls controls, unsigned residual_workers = 3,
+           bool inspect_environment = false) {
     const auto manifest = cp::decode_source_digest(manifest_hex);
     if (!manifest) {
         std::cerr << "Expected a manifest SHA-256\n";
@@ -375,45 +390,61 @@ int verify(const std::filesystem::path& path, std::string_view manifest_hex,
         path, io::SourceId{0}, fingerprints, manifest_limits, directory_limits, plan, {}, manifest);
     if (!saved)
         return failed("authenticated checkpoint read", saved.error());
-    const auto checked = cp::verify_checkpoint_runtime_images(*saved, runtime_limits, plan, {});
-    if (!checked) {
-        if (checked.error().code == core::FailureCode::CheckpointIncompatible) {
-            std::cout << "Runtime images CheckpointIncompatible\n";
-            return 6;
+    if (!inspect_environment) {
+        const auto checked = cp::verify_checkpoint_runtime_images(*saved, runtime_limits, plan, {});
+        if (!checked) {
+            if (checked.error().code == core::FailureCode::CheckpointIncompatible) {
+                std::cout << "Runtime images CheckpointIncompatible\n";
+                return 6;
+            }
+            return failed("live runtime image verification", checked.error());
         }
-        return failed("live runtime image verification", checked.error());
+        std::cout << "Runtime images match\n";
     }
-    std::cout << "Runtime images match\n";
-    if (inspect_build) {
-        core::ResourcePlan empty{0};
-        const auto denied =
-            cp::verify_checkpoint_build_record(*saved, manifest_limits.chunk, empty, {});
-        if (denied || denied.error().code != core::FailureCode::ResourceExceeded)
+    if (inspect_environment) {
+        const auto actual = solve_dense_worker_ranges(residual_workers, plan);
+        if (!actual)
+            return failed("fresh environment solve", actual.error());
+        const RestoreMxcsr restore;
+        if (!change_worker_control(controls, restore.value))
             return 1;
+        const auto verify_all = [&](core::ResourcePlan& budget, const std::stop_token& stop) {
+            return coupling::detail::verify_checkpoint_execution_environment(
+                *saved, {.residual = &*actual}, runtime_limits, manifest_limits.chunk, budget,
+                stop);
+        };
+        core::ResourcePlan empty{0};
+        if (saved->number == 1) {
+            const auto denied = verify_all(empty, {});
+            if (denied || denied.error().code != core::FailureCode::ResourceExceeded)
+                return 1;
+            const auto no_workers = coupling::detail::verify_checkpoint_execution_environment(
+                *saved, {}, runtime_limits, manifest_limits.chunk, plan, {});
+            if (no_workers || no_workers.error().code != core::FailureCode::InvalidInput)
+                return 1;
+        }
         // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 requires mutable request_stop().
         std::stop_source cancelled;
         cancelled.request_stop();
-        const auto stopped = cp::verify_checkpoint_build_record(*saved, manifest_limits.chunk,
-                                                                empty, cancelled.get_token());
+        const auto stopped = verify_all(empty, cancelled.get_token());
         if (stopped || stopped.error().code != core::FailureCode::Cancelled ||
             empty.allocated_bytes() != 0)
             return 1;
-        const auto result =
-            cp::verify_checkpoint_build_record(*saved, manifest_limits.chunk, plan, {});
+        const auto result = verify_all(plan, {});
         if (!result) {
             if (result.error().operation != core::Operation::Recover)
                 return 1;
             if (result.error().code == core::FailureCode::CheckpointIncompatible) {
-                std::cout << "Build CheckpointIncompatible\n";
+                std::cout << "Environment CheckpointIncompatible\n";
                 return 6;
             }
             if (result.error().code == core::FailureCode::CheckpointCorrupt) {
-                std::cout << "Build CheckpointCorrupt\n";
+                std::cout << "Environment CheckpointCorrupt\n";
                 return 6;
             }
-            return failed("build metadata verification", result.error());
+            return failed("execution environment verification", result.error());
         }
-        std::cout << "Build metadata match\n";
+        std::cout << "Execution environment matches\n";
         return 0;
     }
     const RestoreMxcsr restore;
@@ -461,6 +492,12 @@ UVLAS_RUNTIME_PROCESS_ENTRY(int argc, char** argv) try {
         return on_worker([&] { return verify(argv[2], argv[3], ThreadControls::Default); });
     if (argc == 5 && std::string_view{argv[1]} == "verify") {
         const std::string_view mode{argv[4]};
+        if (mode == "environment-main")
+            return verify(argv[2], argv[3], ThreadControls::Default, 3, true);
+        if (mode == "environment-round-up")
+            return verify(argv[2], argv[3], ThreadControls::RoundUp, 3, true);
+        if (mode == "environment-two")
+            return verify(argv[2], argv[3], ThreadControls::Default, 2, true);
         if (mode == "build")
             return on_worker(
                 [&] { return verify(argv[2], argv[3], ThreadControls::Default, 3, true); });

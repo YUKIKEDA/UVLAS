@@ -204,9 +204,9 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(uvlas_checkpoint_pg_gram_probe io/checkpoint_pg_gram_process.cpp)
     uvlas_configure_target(uvlas_checkpoint_pg_gram_probe)
     target_include_directories(uvlas_checkpoint_pg_gram_probe PRIVATE
-        "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure")
+        "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(uvlas_checkpoint_pg_gram_probe PRIVATE
-        uvlas_io Catch2::Catch2 Boost::headers Boost::hash2 Threads::Threads)
+        uvlas_coupling Catch2::Catch2 Boost::headers Boost::hash2 Threads::Threads)
     add_test(NAME io.checkpoint_pg_gram_process COMMAND "${CMAKE_COMMAND}"
         "-DPROBE=$<TARGET_FILE:uvlas_checkpoint_pg_gram_probe>"
         "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
@@ -241,8 +241,8 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             endif()
         endif()
         uvlas_configure_target(${image})
-        target_include_directories(${image} PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
-        target_link_libraries(${image} PRIVATE uvlas_io uvlas_numerics Boost::hash2 Threads::Threads)
+        target_include_directories(${image} PRIVATE "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(${image} PRIVATE uvlas_coupling uvlas_numerics Boost::hash2 Threads::Threads)
         target_compile_definitions(${image} PRIVATE UVLAS_RUNTIME_PROCESS_MARKER="UVLAS runtime probe ${variant}")
     endforeach()
     add_test(NAME io.checkpoint_runtime_process COMMAND "${CMAKE_COMMAND}"

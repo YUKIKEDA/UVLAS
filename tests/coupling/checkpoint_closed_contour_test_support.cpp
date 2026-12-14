@@ -1,6 +1,7 @@
 #include "checkpoint_closed_contour_test_support.hpp"
 
 #include "coupling/checkpoint_closed_contour_execution.hpp"
+#include "coupling/checkpoint_execution_environment.hpp"
 #include "io/checkpoint_environment_record.hpp"
 #include "io/source_digest.hpp"
 
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <string_view>
+#include <uvlas/core/build_info.hpp>
 #include <vector>
 
 namespace contour_checkpoint_test {
@@ -22,6 +24,7 @@ namespace cp = io::detail;
 namespace a = aero::detail;
 using Words = std::vector<std::uint64_t>;
 
+constexpr cp::CheckpointRuntimeImageLimits runtime_limits{512, 512ULL * 1024 * 1024};
 const cp::CheckpointManifestLimits manifest_limits{
     {8192, 8, 256, 128, 64, 32, 4096, {io::ParserAllocationMode::EstimateAdmission, 4'000'000}},
     {4, 1'000'000},
@@ -116,8 +119,18 @@ void save(const cf::DiscreteCirculationLoads& current) {
         shape, std::span<const std::uint64_t>{words}, manifest_limits.chunk, plan, {}));
     const auto record = take(
         cf::encode_checkpoint_closed_contour_execution(execution, manifest_limits.chunk, plan, {}));
+    const auto dense = current.primal().solution().dense_residual_execution();
+    REQUIRE(dense);
+    const auto residual = take(
+        cp::encode_checkpoint_dense_residual_execution(*dense, manifest_limits.chunk, plan, {}));
+    const auto environment = take(cf::capture_checkpoint_process_environment(
+        runtime_limits, manifest_limits.chunk, plan, {}));
     const auto publish = [&](std::uint64_t number, const cp::CheckpointChunk& controls) {
         const std::array chunks{
+            cp::NamedCheckpointChunk{cp::checkpoint_build_record_name, environment.build},
+            cp::NamedCheckpointChunk{cp::checkpoint_runtime_images_name, environment.images},
+            cp::NamedCheckpointChunk{cp::checkpoint_thread_controls_name, environment.caller},
+            cp::NamedCheckpointChunk{cp::checkpoint_dense_residual_execution_name, residual},
             cp::NamedCheckpointChunk{physical_name, physical},
             cp::NamedCheckpointChunk{cf::checkpoint_closed_contour_execution_name, controls}};
         REQUIRE(cp::save_checkpoint_directory(".", number, chunks, fingerprints, manifest_limits,
@@ -145,7 +158,8 @@ void save(const cf::DiscreteCirculationLoads& current) {
               << " physical words\n";
 }
 
-void verify_record(const cf::ClosedContourExecution& execution, const Words& values,
+void verify_record(const cf::ClosedContourExecution& execution,
+                   const numerics::linear::DenseResidualExecution& dense, const Words& values,
                    const char* root, std::string_view digest,
                    std::optional<core::FailureCode> mismatch) {
     core::ResourcePlan plan{20'000'000};
@@ -156,8 +170,17 @@ void verify_record(const cf::ClosedContourExecution& execution, const Words& val
     const auto words = take(cp::read_checkpoint_environment_record(
         checkpoint, physical_name, static_cast<core::Index>(values.size()), plan, {}));
     REQUIRE(std::ranges::equal(words.values(), values));
-    const auto status =
-        cf::verify_checkpoint_closed_contour_execution(checkpoint, execution, plan, {});
+    if (!mismatch) {
+        const auto omitted = cf::verify_checkpoint_execution_environment(
+            checkpoint, {.contour = &execution}, runtime_limits, manifest_limits.chunk, plan, {});
+        REQUIRE_FALSE(omitted);
+        CHECK(omitted.error().code == core::FailureCode::CheckpointIncompatible);
+    }
+    const auto status = cf::verify_checkpoint_execution_environment(
+        checkpoint, {.residual = &dense, .contour = &execution}, runtime_limits,
+        manifest_limits.chunk, plan, {});
+    if (!mismatch && (build_info().uncommitted_changes || build_info().commit == "unknown"))
+        mismatch = core::FailureCode::CheckpointIncompatible;
     if (mismatch) {
         REQUIRE_FALSE(status);
         CHECK(status.error().code == *mismatch);
@@ -174,18 +197,20 @@ void Replay::verify(const cf::DiscreteCirculationLoads& current) const {
         return;
     }
     const auto execution = current.primal().closed_contour_execution();
+    const auto dense = current.primal().solution().dense_residual_execution();
+    REQUIRE(dense);
     check_ranges(execution, workers);
     const auto words = physical_words(current);
     if (mode == Mode::Parallel) {
-        verify_record(execution, words, "checkpoint-1", manifest_sha256[0], std::nullopt);
-        verify_record(execution, words, "checkpoint-2", manifest_sha256[1],
+        verify_record(execution, *dense, words, "checkpoint-1", manifest_sha256[0], std::nullopt);
+        verify_record(execution, *dense, words, "checkpoint-2", manifest_sha256[1],
                       core::FailureCode::CheckpointIncompatible);
-        verify_record(execution, words, "checkpoint-3", manifest_sha256[2],
+        verify_record(execution, *dense, words, "checkpoint-3", manifest_sha256[2],
                       core::FailureCode::CheckpointCorrupt);
         std::cout << "Closed-contour replay and authenticated residual FTZ and midpoint "
                      "range rejections passed\n";
     } else {
-        verify_record(execution, words, "checkpoint-1", manifest_sha256[0],
+        verify_record(execution, *dense, words, "checkpoint-1", manifest_sha256[0],
                       core::FailureCode::CheckpointIncompatible);
         std::cout << "Identical closed-contour physical words with a different actual layout "
                      "rejected\n";
