@@ -33,3 +33,20 @@ ctest --preset linux-release -j2 -R '^(io.checkpoint_(directory|pg_gram_process)
 ```
 
 Python の `struct.pack_into` で 216 成分の期待値をリトルエンディアンのバイト列にし、保存した両ファイルと照合した。`hashlib.sha256` の計算結果もマニフェストと一致した。再計算値とのダイジェスト照合だけを取り除いた変異では、下位語の 1 ビットの変更を見落とし、試験が失敗した。
+
+## 保存側の終了後に別のプロセスで補正を求める
+
+`coupling.case_pg_flat_quadrature.recovery` では、[保存時の入力](saved-static-case.md) と縮約右辺を使い、保存側のプロセスを終了してから別のプロセスで再開した。比較対象は平板の Newton 補正 1 回分である。
+
+1. 保存側は元の Case、結果文書、チェックポイントを書き出した。続いて、そのまま計算を進めて補正を求めた。この値を比較に使う。
+2. Python の試験は比較用の上位語と下位語をメモリに保持し、比較用のファイルを削除した。復元側には渡さない。保存先を移した後、全 6 チャンクのバイト数と SHA-256 を確認した。右辺の上位語と下位語は `Fraction(1, 3)` から独立に求めた 216 成分ずつの期待値と一致した。
+3. 試験は移設後のマニフェストの SHA-256 を求め、元の Case に再開先を追記した。CLI で元の Case と再開用の Case を検査し、状態・来歴・解決済み Case を読み取った。Python 拡張を含む構成では、同じ 3 文書を Python からも取得して原本と照合した。再開用の Case は、ファイルと `Decimal` を使った辞書の両方で検査した。辞書で参照先のルートを省略すると拒否された。
+4. 復元側の C++ 処理は元の Case をファイルから取得し直した。再開用の Case はファイルとメモリの両方から読み、復元した右辺で補正を求めた。どちらの経路でも上位語・下位語が全 216 成分で保存側の補正とビット単位で一致した。保存した入力・結果文書・チェックポイントのバイト列は変化しなかった。
+
+比較用の補正の下位語で 2 番目の成分の最下位ビットを反転すると、別プロセスの出力との比較で試験が失敗した。CLI と Python の製品入口で確認したのは Case の検査と結果文書の取得までであり、計算の再開には内部の C++ 処理を使った。
+
+Linux x86_64、GCC 14.2、CPython 3.12.14 の Release 構成で次の 17 件が通った。Windows は未実行。
+
+```sh
+ctest --preset linux-release -j2 -R '^(cli\..*|python\.case_file_operations|python\.ownership|io\.(checkpoint_directory|checkpoint_manifest|saved_static_case|result_documents|resolved_case_document)|coupling\.case_pg_flat_quadrature\.(recovery|recovery-launch))$'
+```
