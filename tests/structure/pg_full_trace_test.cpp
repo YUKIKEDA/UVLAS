@@ -830,7 +830,104 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
 }
 
 namespace {
-void verify_beam_trace(Fixture& f, const PgRigidSupportRows& support,
+void verify_beam_motion(Fixture& f, const PgPreparedPatch& patch_data,
+                        const PgRigidSupportRows& support,
+                        const uvlas::structure::detail::PgBeamTraceInput& source,
+                        const PgReferenceLimits& limits, core::ResourcePlan& plan,
+                        const Q& endpoint_power) {
+    using namespace uvlas::structure::detail;
+    using V = PgCartesianExactPosition;
+    const V acceleration{f.r("1"), f.r("-2"), f.r("4")};
+    const V alpha{f.r("1"), f.r("4"), f.r("-2")};
+    const auto exact_value = [&](const Q& value) {
+        return rat(f, numerator(value), denominator(value));
+    };
+    std::vector<V> speed(source.coordinates.size()), second(source.coordinates.size());
+    // Direct world-axis derivatives of the current patch about the endpoint.
+    // B omega=(2,5,3), B alpha=(1,-2,-4).
+    for (std::size_t i = 0; i < speed.size(); ++i) {
+        const auto& w = q(patch_data.translation()[i]);
+        const auto& x = source.coordinates[i];
+        const Q a = q(x[0]) - 6 * w, b = q(x[1]) - 6 * w, c = q(x[2]) + 5 * w;
+        speed[i] = {exact_value(-5 * w - 3 * b + 5 * c), exact_value(2 * w + 3 * a - 2 * c),
+                    exact_value(3 * w - 5 * a + 2 * b)};
+        second[i] = {exact_value(w - 34 * a + 14 * b + 4 * c),
+                     exact_value(-2 * w + 6 * a - 13 * b + 14 * c),
+                     exact_value(4 * w + 8 * a + 16 * b - 29 * c)};
+    }
+    const PgBeamTraceMotion motion{source.chart,
+                                   source.coordinates,
+                                   speed,
+                                   second,
+                                   source.multipliers,
+                                   source.reference_endpoint,
+                                   source.endpoint,
+                                   source.reference_attachment,
+                                   source.attachment,
+                                   source.delta_endpoint_metres,
+                                   acceleration,
+                                   source.delta_endpoint_right_radians,
+                                   alpha};
+    auto invalid = motion;
+    invalid.acceleration = motion.acceleration.first(second.size() - 1);
+    check_failure(evaluate_pg_beam_motion(support, invalid, limits, plan),
+                  core::FailureCode::InvalidInput);
+    auto stopped = limits;
+    stopped.cancellation = requested_stop_token();
+    check_failure(evaluate_pg_beam_motion(support, motion, stopped, plan),
+                  core::FailureCode::Cancelled);
+    const auto result = take(evaluate_pg_beam_motion(support, motion, limits, plan));
+    const auto& stat = result.action.work;
+    CAPTURE(stat.scalar_operations, stat.allocated_owned_payload_bytes);
+    for (std::size_t i = 0; i < result.action.gap.size(); ++i)
+        for (std::size_t k = 0; k < 3; ++k) {
+            CHECK(result.action.gap.values()[i][k].sign() == 0);
+            CHECK(result.action.differential.values()[i][k].sign() == 0);
+            CHECK(result.acceleration_gap.values()[i][k].sign() == 0);
+        }
+    CHECK(q(result.endpoint_power) == endpoint_power);
+    CHECK(q(result.shell_power) == Q(-endpoint_power));
+    REQUIRE(stat.allocated_owned_payload_bytes > 0);
+    core::ResourcePlan small{stat.allocated_owned_payload_bytes - 1};
+    check_failure(evaluate_pg_beam_motion(support, motion, limits, small),
+                  core::FailureCode::ResourceExceeded);
+    auto cap_limits = limits;
+    cap_limits.maximum_scalar_operations = stat.scalar_operations;
+    cap_limits.maximum_partition_visits = stat.partition_visits;
+    core::ResourcePlan matched{stat.allocated_owned_payload_bytes};
+    const auto replay = take(evaluate_pg_beam_motion(support, motion, cap_limits, matched));
+    CHECK(replay.shell_power == result.shell_power);
+    --cap_limits.maximum_scalar_operations;
+    check_failure(evaluate_pg_beam_motion(support, motion, cap_limits, plan),
+                  core::FailureCode::ResourceExceeded);
+    REQUIRE(take(support.chart().identity()) == source.chart);
+
+    // A pure velocity mismatch in x and acceleration mismatch in z
+    // must remain visible in the original, unreduced equations.
+    for (std::size_t i = 0; i < speed.size(); ++i) {
+        const auto& w = q(patch_data.translation()[i]);
+        speed[i][0] = exact_value(q(speed[i][0]) + 3 * w);
+        second[i][2] = exact_value(q(second[i][2]) - 7 * w);
+    }
+    const auto mismatch = take(evaluate_pg_beam_motion(support, motion, limits, plan));
+    const auto& action = mismatch.action;
+    const Q total = q(mismatch.endpoint_power) + q(mismatch.shell_power);
+    CHECK(total == 3);
+    CHECK(work(source.multipliers, action.differential.values()) == total);
+    Q projected = work(second, action.shell_force.values());
+    for (std::size_t j = 0; j < 3; ++j) {
+        projected +=
+            q(action.world_force[j]) * q(acceleration[j]) + q(action.local_moment[j]) * q(alpha[j]);
+        for (std::size_t k = 0; k < 3; ++k)
+            projected +=
+                q(motion.body_omega[j]) * q(action.geometric[3 * j + k]) * q(motion.body_omega[k]);
+    }
+    CHECK(projected == 21);
+    CHECK(work(source.multipliers, mismatch.acceleration_gap.values()) == projected);
+}
+
+void verify_beam_trace(Fixture& f, const PgPreparedPatch& patch_data,
+                       const PgRigidSupportRows& support,
                        const uvlas::structure::detail::PgRigidTraceInput& point,
                        const PgReferenceLimits& limits, core::ResourcePlan& plan,
                        const std::array<Q, 3>& direct, const Q& t, const Q& z, const Q& local) {
@@ -924,6 +1021,7 @@ void verify_beam_trace(Fixture& f, const PgRigidSupportRows& support,
     CHECK(work(point.direction, action.shell_force.values()) == shell);
     CHECK(work(action.differential.values(), point.multipliers) == Q(shell + endpoint));
 
+    verify_beam_motion(f, patch_data, support, coupled, limits, plan, endpoint);
     // The projected action of the unnormalised quaternion (2,u) on
     // the physical radius in endpoint coordinates, dotted with B^T F.
     const std::array<Q, 3> radius{t - 2, -2, z - 3};
@@ -1134,7 +1232,7 @@ TEST_CASE("PG attachment transfers a full trace to a finite right rotation",
             direct_power += direct[j] * applied[j];
         }
         CHECK(work(dq, load.shell_force.values()) == direct_power);
-        verify_beam_trace(f, support, point, limits, plan, direct, t, z, local);
+        verify_beam_trace(f, model, support, point, limits, plan, direct, t, z, local);
     }
     std::vector<V> shift(reference.size());
     for (std::size_t i = 0; i < shift.size(); ++i)

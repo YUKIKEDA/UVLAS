@@ -52,4 +52,29 @@ struct PgBeamTraceInput {
                                                                       const PgReferenceLimits&,
                                                                       core::ResourcePlan&) noexcept;
 
+/// Instantaneous physical motion in the same chart as the attachment.
+struct PgBeamTraceMotion {
+    PgSparseChartIdentity chart;
+    std::span<const PgCartesianExactPosition> coordinates, velocity, acceleration, multipliers;
+    BeamReferenceFrame reference_endpoint, endpoint;
+    BeamReferenceFrame reference_attachment, attachment;
+    const BeamVector& world_velocity;
+    const BeamVector& world_acceleration;
+    const BeamVector& body_omega;
+    const BeamVector& body_alpha;
+};
+
+struct PgBeamTraceRates {
+    /// The direction is the physical velocity, so differential is Cdot.
+    PgRigidTraceAction action;
+    core::PlannedBuffer<PgCartesianExactPosition> acceleration_gap;
+    /// Power of the residual terms +J^T lambda, in watts. The physical
+    /// forces applied by the connection have the opposite sign.
+    ExactRational shell_power, endpoint_power;
+};
+
+[[nodiscard]] core::Result<PgBeamTraceRates> evaluate_pg_beam_motion(const PgRigidSupportRows&,
+                                                                     const PgBeamTraceMotion&,
+                                                                     const PgReferenceLimits&,
+                                                                     core::ResourcePlan&) noexcept;
 } // namespace uvlas::structure::detail
