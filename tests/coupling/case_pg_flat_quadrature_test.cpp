@@ -1189,6 +1189,38 @@ void verify_momentum_block(const CasePgChart& owner,
         CHECK(reduced[axis] == tangent[axis]);
     }
 
+    const auto recover = [&](const PgFlatBdf2Step& trial, const pg::PgReferenceLimits& budget,
+                             core::ResourcePlan& plan) {
+        return PgFlatBdf2Correction::solve(owner, trial.current, trial.previous, trial.older,
+                                           trial.delta_position, budget, plan);
+    };
+    core::ResourcePlan tiny{0};
+    const auto short_memory = recover(step, work, tiny);
+    REQUIRE_FALSE(short_memory);
+    CHECK(short_memory.error().code == core::FailureCode::ResourceExceeded);
+    const auto correction = fixture::take(recover(step, work, memory));
+    const auto solved = correction.step();
+    const auto dynamic =
+        fixture::take(evaluate_pg_flat_momentum(owner, patches, solved, limits, workspace, memory));
+    std::array<Q, 3> action{};
+    const std::array<Q, 3> increment{Q{191, 64}, -1, 1};
+    for (std::size_t i = 0; i < free.size(); ++i)
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto probe = exact(dq[i][0]);
+            const auto value = exact(solved.delta_velocity.values[i][axis]);
+            CHECK(value == probe * increment[axis]);
+            const Q updated = 3 * (exact(q[i][axis]) + exact(dq[i][axis])) -
+                              4 * exact(qp[i][axis]) + exact(qo[i][axis]);
+            CHECK(exact(u[i][axis]) + value == updated);
+            CHECK(exact(dynamic.kinematic.values()[i][axis]) +
+                      exact(dynamic.delta_kinematic.values()[i][axis]) ==
+                  0);
+            action[axis] +=
+                probe * exact(dynamic.delta_newtons.independent_force.values()[i][axis]);
+        }
+    const std::array<Q, 3> expected_action{Q{191, 640} + 6 * lambda * lambda - 2, Q{-1, 10},
+                                           Q{1, 10}};
+    CHECK(action == expected_action);
     const auto reject = [&](const PgFlatBdf2Step& candidate, const PgFlatMomentumLimits& budget,
                             core::FailureCode code) {
         const auto failure =
@@ -1199,6 +1231,9 @@ void verify_momentum_block(const CasePgChart& owner,
     auto foreign = step;
     foreign.older.velocity_metres_per_second.identity.bytes.front() ^= std::byte{1};
     reject(foreign, limits, core::FailureCode::StaleGeneration);
+    const auto stale = recover(foreign, work, memory);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
     auto short_step = step;
     short_step.delta_velocity.values = std::span{du}.first(1);
     reject(short_step, limits, core::FailureCode::InvalidInput);
@@ -1215,6 +1250,9 @@ void verify_momentum_block(const CasePgChart& owner,
     auto cancelled = limits;
     cancelled.assembly.cancellation = stop.get_token();
     reject(step, cancelled, core::FailureCode::Cancelled);
+    const auto stopped = recover(step, cancelled.assembly, memory);
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code == core::FailureCode::Cancelled);
 }
 
 void verify_flat_case_trial(FlatCaseTrialCheck check) {

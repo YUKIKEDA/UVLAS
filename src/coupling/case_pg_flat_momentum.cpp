@@ -18,7 +18,82 @@ template <class T>
 auto allocate(std::uint64_t count, core::ResourcePlan& plan) {
     return partition_take(plan.allocate<T>(partition_index(count), operation));
 }
+void validate_field(const pg::PgSparseChartInput& input, const pg::PgSparseChartIdentity& id,
+                    std::size_t count) {
+    if (input.identity != id)
+        partition_fail(core::FailureCode::StaleGeneration);
+    if (input.values.size() != count)
+        partition_fail(core::FailureCode::InvalidInput);
+}
+
+void validate_motion(const PgFlatMotionSample& now, const PgFlatMotionSample& last,
+                     const PgFlatMotionSample& older, const pg::PgSparseChartInput& position,
+                     const pg::PgSparseChartIdentity& id, std::size_t count) {
+    for (const auto& input : {now.position_metres, now.velocity_metres_per_second,
+                              last.position_metres, last.velocity_metres_per_second,
+                              older.position_metres, older.velocity_metres_per_second, position})
+        validate_field(input, id, count);
+}
+
+struct Formula {
+    pg::detail::ReferenceArithmetic& math;
+    ExactRational lead, inv;
+    [[nodiscard]] ExactRational difference(const ExactRational& a, const ExactRational& b,
+                                           const ExactRational& c) const {
+        return math.add(math.mul(lead, math.sub(a, b)), math.mul(inv, math.sub(c, b)));
+    }
+};
+
+Formula bdf2(pg::detail::ReferenceArithmetic& math, const PgFlatMotionSample& now,
+             const PgFlatMotionSample& last, const PgFlatMotionSample& older) {
+    const auto h = math.sub(now.seconds, last.seconds);
+    if (h.sign() <= 0 || math.compare(h, math.sub(last.seconds, older.seconds)) != 0)
+        partition_fail(core::FailureCode::InvalidInput);
+    auto inv = math.div(math.constant("1"), math.add(h, h));
+    return {math, math.mul(math.constant("3"), inv), std::move(inv)};
+}
 } // namespace
+
+core::Result<PgFlatBdf2Correction> PgFlatBdf2Correction::solve(
+    const CasePgChart& owner, const PgFlatMotionSample& current, const PgFlatMotionSample& previous,
+    const PgFlatMotionSample& older, pg::PgSparseChartInput delta_position,
+    const pg::PgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
+    return core::guard_entry(
+        operation, core::FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<PgFlatBdf2Correction> {
+            try {
+                pg::detail::ReferenceArithmetic math{limits, plan};
+                math.cancel();
+                if (owner.motion() != nullptr)
+                    partition_fail(core::FailureCode::Unsupported);
+                const auto& chart = owner.chart();
+                const auto count = chart.free_columns().size();
+                validate_motion(current, previous, older, delta_position,
+                                partition_take(chart.identity()), count);
+                math.admit(
+                    partition_add(pg::detail::reference_live_rationals, partition_mul(24, count)));
+                const auto formula = bdf2(math, current, previous, older);
+                auto velocity = allocate<PgCartesianExactPosition>(count, plan);
+                for (std::size_t i = 0; i < count; ++i)
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        // With history held fixed, D_h(q + delta q) is the updated velocity.
+                        const auto v =
+                            formula.difference(math.add(current.position_metres.values[i][k],
+                                                        delta_position.values[i][k]),
+                                               previous.position_metres.values[i][k],
+                                               older.position_metres.values[i][k]);
+                        velocity.values()[i][k] =
+                            math.sub(v, current.velocity_metres_per_second.values[i][k]);
+                    }
+                math.cancel();
+                return PgFlatBdf2Correction{current, previous, older, delta_position,
+                                            std::move(velocity)};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
+}
 
 core::Result<PgFlatMomentum>
 evaluate_pg_flat_momentum(const CasePgChart& owner, std::span<const CasePgFlatTrialPatch> patches,
@@ -36,15 +111,8 @@ evaluate_pg_flat_momentum(const CasePgChart& owner, std::span<const CasePgFlatTr
                 const auto& now = step.current;
                 const auto& last = step.previous;
                 const auto& older = step.older;
-                for (const auto& input :
-                     {now.position_metres, now.velocity_metres_per_second, last.position_metres,
-                      last.velocity_metres_per_second, older.position_metres,
-                      older.velocity_metres_per_second, step.delta_position, step.delta_velocity}) {
-                    if (input.identity != id)
-                        partition_fail(core::FailureCode::StaleGeneration);
-                    if (input.values.size() != count)
-                        partition_fail(core::FailureCode::InvalidInput);
-                }
+                validate_motion(now, last, older, step.delta_position, id, count);
+                validate_field(step.delta_velocity, id, count);
                 // Eight inputs and four outputs/scratch in free coordinates.
                 // Original buffers include the two residual bounds per entry,
                 // two mass actions and lifted placement, direction and rates.
@@ -53,15 +121,7 @@ evaluate_pg_flat_momentum(const CasePgChart& owner, std::span<const CasePgFlatTr
                     pg::detail::reference_live_rationals,
                     partition_add(partition_mul(36, count), partition_mul(30, native)));
                 math.admit(live);
-                const auto h = math.sub(now.seconds, last.seconds);
-                if (h.sign() <= 0 || math.compare(h, math.sub(last.seconds, older.seconds)) != 0)
-                    partition_fail(core::FailureCode::InvalidInput);
-                const auto inv = math.div(math.constant("1"), math.add(h, h));
-                const auto lead = math.mul(math.constant("3"), inv);
-                const auto difference = [&](const ExactRational& a, const ExactRational& b,
-                                            const ExactRational& c) {
-                    return math.add(math.mul(lead, math.sub(a, b)), math.mul(inv, math.sub(c, b)));
-                };
+                const auto formula = bdf2(math, now, last, older);
                 auto kinematic = allocate<PgCartesianExactPosition>(count, plan);
                 auto delta_kinematic = allocate<PgCartesianExactPosition>(count, plan);
                 auto acceleration = allocate<PgCartesianExactPosition>(count, plan);
@@ -71,16 +131,16 @@ evaluate_pg_flat_momentum(const CasePgChart& owner, std::span<const CasePgFlatTr
                         const auto& speed = now.velocity_metres_per_second.values[i][axis];
                         const auto& change = step.delta_velocity.values[i][axis];
                         kinematic.values()[i][axis] =
-                            math.sub(difference(now.position_metres.values[i][axis],
-                                                last.position_metres.values[i][axis],
-                                                older.position_metres.values[i][axis]),
+                            math.sub(formula.difference(now.position_metres.values[i][axis],
+                                                        last.position_metres.values[i][axis],
+                                                        older.position_metres.values[i][axis]),
                                      speed);
-                        acceleration.values()[i][axis] =
-                            difference(speed, last.velocity_metres_per_second.values[i][axis],
-                                       older.velocity_metres_per_second.values[i][axis]);
-                        delta_kinematic.values()[i][axis] =
-                            math.sub(math.mul(lead, step.delta_position.values[i][axis]), change);
-                        delta_acceleration.values()[i][axis] = math.mul(lead, change);
+                        acceleration.values()[i][axis] = formula.difference(
+                            speed, last.velocity_metres_per_second.values[i][axis],
+                            older.velocity_metres_per_second.values[i][axis]);
+                        delta_kinematic.values()[i][axis] = math.sub(
+                            math.mul(formula.lead, step.delta_position.values[i][axis]), change);
+                        delta_acceleration.values()[i][axis] = math.mul(formula.lead, change);
                     }
                 auto chart_call = limits.chart_call;
                 auto trial_limits = limits.trial;

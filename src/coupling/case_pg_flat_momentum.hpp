@@ -16,6 +16,35 @@ struct PgFlatBdf2Step {
     structure::PgSparseChartInput delta_position, delta_velocity;
 };
 
+/// Exact BDF2 back-substitution in free coordinates. The accepted histories,
+/// current trial and position increment are borrowed for the lifetime of the
+/// correction and its views. Only the velocity increment is newly owned.
+class PgFlatBdf2Correction {
+public:
+    [[nodiscard]] static core::Result<PgFlatBdf2Correction>
+    solve(const CasePgChart&, const PgFlatMotionSample& current, const PgFlatMotionSample& previous,
+          const PgFlatMotionSample& older, structure::PgSparseChartInput delta_position,
+          const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+    [[nodiscard]] PgFlatBdf2Step step() const& noexcept {
+        return {current_, previous_, older_, position_, {position_.identity, velocity_.values()}};
+    }
+    [[nodiscard]] PgFlatBdf2Step step() const&& = delete;
+
+private:
+    using Values = core::PlannedBuffer<structure::PgCartesianExactPosition>;
+    PgFlatBdf2Correction(const PgFlatMotionSample& current, const PgFlatMotionSample& previous,
+                         const PgFlatMotionSample& older, structure::PgSparseChartInput position,
+                         Values&& velocity) noexcept
+        : current_(current),
+          previous_(previous),
+          older_(older),
+          position_(position),
+          velocity_(std::move(velocity)) {}
+    PgFlatMotionSample current_, previous_, older_;
+    structure::PgSparseChartInput position_;
+    Values velocity_;
+};
+
 struct PgFlatMomentumLimits {
     structure::PgReferenceLimits assembly;
     structure::PgReferenceLimits chart_call; // At most four lifts and one transpose.
