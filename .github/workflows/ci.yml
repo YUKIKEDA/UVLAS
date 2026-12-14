@@ -102,7 +102,7 @@ jobs:
           switch ($env:CI_SUITE) {
             'windows-debug' { $filters += @('-E', '^coupling[.]case_beam_') }
             'beam-reference' { $filters = @('-R', '^coupling[.]case_beam_reference') }
-            'beam-transverse' { $filters = @('-R', '^coupling[.]case_beam_transverse$') }
+            'beam-transverse' { $filters = @('-R', '^coupling[.]case_beam_(transverse|initial_weld)$') }
             'beam-first' { $filters = @('-R', '^coupling[.]case_beam_(loaded|supported)_first$') }
             'beam-material' { $filters = @('-R', '^coupling[.]case_beam_material$') }
             'beam-chart' { $filters = @('-R', '^coupling[.]case_beam_loaded_chart$') }

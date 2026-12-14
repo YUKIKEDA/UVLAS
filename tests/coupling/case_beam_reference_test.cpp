@@ -3158,6 +3158,8 @@ enum class WeldCheck : std::uint8_t {
     BendJunction,
     Transverse,
     IterationLimit,
+    InitialAcceleration,
+    ColdMismatch,
     Unsupported
 };
 // Independent Cartesian diagonal of the *uncondensed* planar Hessian.
@@ -3264,7 +3266,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool junction = check == WeldCheck::BendJunction;
     const bool bend = junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
-    const bool solve = transverse || bend || check == WeldCheck::Solve ||
+    const bool dynamic =
+        check == WeldCheck::InitialAcceleration || check == WeldCheck::ColdMismatch;
+    const bool solve = dynamic || transverse || bend || check == WeldCheck::Solve ||
                        check == WeldCheck::Unsupported || mixed || member_loads ||
                        check == WeldCheck::WrongLoadOwner || check == WeldCheck::WrongOrder;
     const auto source = checked_case_root(input);
@@ -3289,7 +3293,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const auto blocks = transverse ? count / 4 : 1;
     const c::CaseBeamMassLimits mass{768, 280'000'000 * blocks, {}};
     auto chain_limits = limits;
-    if (transverse)
+    if (transverse || dynamic)
         chain_limits.maximum_partition_visits = 100 * count;
     auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
     std::vector<c::CaseBeamWeldMember> members;
@@ -3327,6 +3331,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             for (std::size_t j = 0; j < 9; ++j)
                 node.anchor[j] = take(node.pose.rotation[j].clone(exact_limits, plan));
         }
+        if (dynamic && check != WeldCheck::ColdMismatch)
+            nodes = take(c::prepare_case_weld_member_nodes(source, beam, limits, plan));
         auto trial = take(c::CaseBeamStepTrial::initial(
             model, core::TrialId{1 + i}, core::NumericalGeneration{1}, beam, generations,
             {stamp, 0, 0, pchip::RequestedSide::Right}, std::move(nodes), core::Precision::TwoWord,
@@ -3364,6 +3370,78 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         for (std::size_t i = 0; i < members.size(); ++i)
             CHECK(members[i].trial.trial().target() == original[i]);
     };
+    if (dynamic) {
+        const auto threshold = from(exact_decimal("1e-12"));
+        const c::CaseBeamInitialStateAccuracy accuracy{
+            threshold, threshold,
+            c::CaseBeamCaseTranslationRateScales{{m::integer(1), m::integer(1), m::integer(1)}}};
+        const auto recovered =
+            c::recover_case_weld_acceleration(source, members, generations, clock, clock_limits,
+                                              log, chain_limits, mass, accuracy, workspace, plan);
+        unchanged();
+        if (check == WeldCheck::ColdMismatch) {
+            REQUIRE_FALSE(recovered);
+            CHECK(recovered.error().code == core::FailureCode::StaleGeneration);
+            return;
+        }
+        if (!recovered)
+            FAIL("initial chain failure " << static_cast<int>(recovered.error().code) << " at "
+                                          << plan.allocated_bytes() << " bytes");
+        const auto& result = *recovered;
+        REQUIRE(result.world.size() == 8);
+        REQUIRE(result.balance.nodes.size() == 8);
+        CAPTURE(result.scalar_work);
+        // Generated independently by docs/verification/IM-02/beam-weld-initial-oracle.py.
+        // The first five rows are physical accelerations, the last is the clamp wrench.
+        const std::array expected{
+            std::array{q("0"), q("0"), q("0"), q("0"), q("0"), q("0")},
+            std::array{q("-24000", "2231"), q("5573755296000", "265758894167"),
+                       q("-181741780368000", "11699222970647"), q("-144000", "2231"),
+                       q("440365550400000", "11699222970647"), q("16928438400000", "20442991859")},
+            std::array{q("96000", "2231"), q("-49994213184000", "265758894167"),
+                       q("167803277472000", "11699222970647"), q("576000", "2231"),
+                       q("8946621504000000", "11699222970647"),
+                       q("-443187072000000", "265758894167")},
+            std::array{q("-360000", "2231"), q("-58989353760000", "265758894167"),
+                       q("2466800876880000", "11699222970647"), q("-2160000", "2231"),
+                       q("-46859989752000000", "11699222970647"),
+                       q("-3834209520000000", "265758894167")},
+            std::array{q("1344000", "2231"), q("816917514624000", "265758894167"),
+                       q("-618762371904000", "508661868289"), q("8064000", "2231"),
+                       q("76091065804800000", "11699222970647"),
+                       q("8052267110400000", "265758894167")},
+            std::array{q("-2", "97"), q("-681716742", "11554734529"),
+                       q("-12851577789", "508661868289"), q("-1", "1940"),
+                       q("954217008", "508661868289"), q("-12997224", "11554734529")}};
+        const auto near = [&](const auto& actual, const auto& target) {
+            const auto err = m::absolute(m::subtract(actual, from(target), work));
+            CAPTURE(c::enclosed_linear::outward_word(err.upper));
+            CHECK(m::compare(err.upper, threshold.lower) < 0);
+        };
+        for (std::size_t i = 0; i < 8; ++i) {
+            CAPTURE(i);
+            const auto& state = result.world.values()[i];
+            const auto& node = result.balance.nodes.values()[i];
+            CHECK(node.target == original[i / 2]);
+            for (std::size_t j = 0; j < 3; ++j) {
+                CAPTURE(j);
+                near(state.translation_metres_per_second_squared[j], expected[(i + 1) / 2][j]);
+                near(state.spatial_rotation_radians_per_second_squared[j],
+                     expected[(i + 1) / 2][3 + j]);
+                near(node.force_newtons[j], expected[i == 0 ? 5 : 0][j]);
+                near(node.moment_newton_metres[j], expected[i == 0 ? 5 : 0][3 + j]);
+            }
+        }
+        auto exhausted = mass;
+        exhausted.maximum_scalar_work = result.scalar_work - 1;
+        const auto failed = c::recover_case_weld_acceleration(source, members, generations, clock,
+                                                              clock_limits, log, chain_limits,
+                                                              exhausted, accuracy, workspace, plan);
+        REQUIRE_FALSE(failed);
+        CHECK(failed.error().code == core::FailureCode::ResourceExceeded);
+        unchanged();
+        return;
+    }
     if (solve) {
         const auto result =
             c::solve_case_beam_chain(source, members, generations, clock, clock_limits, log,
@@ -3770,6 +3848,30 @@ void clamp_chain(a::JsonToken& model) {
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
       "components":[0,1,2,3,4,5],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+}
+
+TEST_CASE(
+    "Welded members recover initial physical acceleration under simultaneous end loads",
+    "[.beam-initial-weld][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][N4-05][verification][negative]") {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true);
+    clamp_chain(input.field("model"));
+    if constexpr (UVLAS_BEAM_WALL_SECONDS > 0)
+        input.field("resources")
+            .set("maximum_wall_seconds", a::parse(std::to_string(UVLAS_BEAM_WALL_SECONDS)));
+    input.field("analysis").set("loads", a::parse(R"([
+        {"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[2,6,-3]}},
+        {"kind":"couple","id":"2","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[0.05,0,0]}}
+    ])"));
+    verify_weld(input, section, 0, WeldCheck::InitialAcceleration);
+    input.field("initial")
+        .field("state")
+        .field("beams")
+        .elements.front()
+        .field("nodes")
+        .elements[1]
+        .set("linear_velocity", a::parse("[1,0,0]"));
+    verify_weld(input, section, 0, WeldCheck::ColdMismatch);
 }
 
 TEST_CASE(
