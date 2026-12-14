@@ -8,9 +8,10 @@
 
 namespace {
 
-constexpr std::string_view usage = "Usage: uvlas --help | --version | --build-info\n"
-                                   "       uvlas validate case.json\n"
-                                   "       uvlas inspect result-dir [--provenance]\n";
+constexpr std::string_view usage =
+    "Usage: uvlas --help | --version | --build-info\n"
+    "       uvlas validate case.json\n"
+    "       uvlas inspect result-dir [--provenance | --resolved-case]\n";
 
 int run(int argc, std::filesystem::path::value_type* argv[]) {
     if (argc < 2) {
@@ -29,14 +30,18 @@ int run(int argc, std::filesystem::path::value_type* argv[]) {
     }
     if (option == "inspect") {
         using uvlas::app::InspectionOutput;
-        const bool provenance = argc == 4 && std::filesystem::path{argv[3]} == "--provenance";
-        if ((!provenance && argc != 3) || std::filesystem::path{argv[2]} == "--provenance") {
+        const auto directory = argc >= 3 ? std::filesystem::path{argv[2]} : std::filesystem::path{};
+        const auto selector = argc == 4 ? std::filesystem::path{argv[3]} : std::filesystem::path{};
+        if ((argc != 3 && argc != 4) || directory.empty() || directory == "--provenance" ||
+            directory == "--resolved-case" ||
+            (argc == 4 && selector != "--provenance" && selector != "--resolved-case")) {
             std::cerr << "Expected one result directory.\n" << usage;
             return 2;
         }
-        return uvlas::app::inspect_result(std::filesystem::path{argv[2]},
-                                          provenance ? InspectionOutput::Provenance
-                                                     : InspectionOutput::Status);
+        const auto output = selector == "--provenance"      ? InspectionOutput::Provenance
+                            : selector == "--resolved-case" ? InspectionOutput::ResolvedCase
+                                                            : InspectionOutput::Status;
+        return uvlas::app::inspect_result(directory, output);
     }
     if (argc != 2) {
         std::cerr << "Expected exactly one option.\n" << usage;

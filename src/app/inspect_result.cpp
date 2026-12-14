@@ -99,20 +99,22 @@ read_verified_result_files(const std::filesystem::path& directory, core::Resourc
     if (!checked) {
         return inspection_failure(checked.error(), "status.json and provenance.json");
     }
+    std::optional<ReferenceFileSnapshot> verified_case;
     if (const auto digest = checked->provenance().resolved_case) {
-        const auto resolved =
+        auto resolved =
             read(*root, "resolved-case.json", {resolved_cap, resolved_cap + 1, 8192, resolved_cap},
                  plan, stop, &*digest);
         if (!resolved) {
             return inspection_failure(resolved.error(), "resolved-case.json");
         }
+        verified_case.emplace(std::move(*resolved));
     }
     if (stop.stop_requested()) {
         return inspection_failure({core::FailureCode::Cancelled, core::Operation::WriteResults},
                                   "result metadata");
     }
     return VerifiedResultFiles{std::move(*status_file), std::move(*provenance_file),
-                               checked->provenance()};
+                               checked->provenance(), std::move(verified_case)};
 #else
     static_cast<void>(plan);
     static_cast<void>(directory);
@@ -129,6 +131,13 @@ inspect_result_file(const std::filesystem::path& directory, InspectionOutput out
     auto files = read_verified_result_files(directory, plan, stop);
     if (!files)
         return std::unexpected(files.error());
+    if (output == InspectionOutput::ResolvedCase) {
+        if (!files->resolved_case)
+            return inspection_failure(
+                {core::FailureCode::InvalidInput, core::Operation::WriteResults},
+                "resolved-case.json");
+        return std::move(*files->resolved_case);
+    }
     if (output == InspectionOutput::Provenance)
         return std::move(files->provenance);
     return std::move(files->status);
