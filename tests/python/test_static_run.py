@@ -70,33 +70,83 @@ def uniaxial_plate():
     # traction of the exact uniaxial StVK solution without a binary64 detour.
     stretch = 1 + Fraction(1, 2**28)
     pressure = 100 * stretch * (stretch**2 - 1)
-    digits = pressure.denominator.bit_length() - 1
-    token = f"0.{pressure.numerator * 5**digits:0{digits}d}"
-    if Fraction(token) != pressure:
-        raise ValueError("The exact prescribed traction must be a terminating decimal")
     case["model"]["shells"][0]["loads"][0]["spatial"]["value"][0] = "TRACTION"
-    return encode(case).replace(b'"TRACTION"', token.encode()), pressure
+
+    def source():
+        return encode(case).replace(b'"TRACTION"', dyadic_token(pressure))
+
+    point, support = case["observations"]
+    force = pressure / 50
+    rows = [
+        {
+            "id": point["id"],
+            "observation": {k: point[k] for k in ("kind", "basis", "point", "quantity")},
+            "components": [("x", "m", Fraction(3, 2**30)), ("y", "m", 0), ("z", "m", 0)],
+        },
+        {
+            "id": support["id"],
+            "observation": {
+                "kind": support["kind"],
+                "basis": support["basis"],
+                "support": support["support"],
+                "origin_m": support["origin"],
+            },
+            "components": [
+                ("Fx", "N", -force),
+                ("Fy", "N", 0),
+                ("Fz", "N", 0),
+                ("Mx", "N*m", 0),
+                ("My", "N*m", 3 * force),
+                ("Mz", "N*m", -force / 2),
+            ],
+        },
+    ]
+    replacements = {}
+    for row in rows:
+        row["comparison"] = {"statistic": "instantaneous", "time_s": 0, "time_side": "right"}
+        components = []
+        for name, unit, number in row["components"]:
+            marker = f"VALUE_{name}"
+            replacements[encode(marker)] = dyadic_token(number)
+            components.append({"name": name, "unit": unit, "value": marker, "uncertainty": 0})
+        row["components"] = components
+    data = reference_document(source(), rows)
+    for marker, token in replacements.items():
+        data = data.replace(marker, token)
+    # One external file, two observations. The declaration order deliberately
+    # differs from the reference order, including across the force/moment units.
+    for item, row in zip(case["observations"], rows, strict=True):
+        columns = [entry["name"] for entry in reversed(row["components"])]
+        bind_reference(item, data, columns)
+    return source(), pressure, data
 
 
-def zero_displacement_reference(case):
+def dyadic_token(value):
+    bits = value.denominator.bit_length() - 1
+    digits = str(abs(value.numerator) * 5**bits).zfill(bits + 1)
+    token = digits if not bits else f"{digits[:-bits]}.{digits[-bits:]}"
+    if value < 0:
+        token = "-" + token
+    if Fraction(token) != value:
+        raise ValueError("Inexact dyadic test value")
+    return token.encode()
+
+
+def reference_document(source, rows):
     root = Path(__file__).resolve().parents[2]
     witness = runpy.run_path(
         str(root / "docs/verification/IM-06/check-static-observation-example.py")
     )
-    observation = case["observations"][0]
-    record = {
-        "id": observation["id"],
-        "observation": {key: observation[key] for key in ("kind", "basis", "point", "quantity")},
-        "comparison": {"statistic": "instantaneous", "time_s": 0, "time_side": "right"},
-        "components": [{"name": name, "unit": "m", "value": 0, "uncertainty": 0} for name in "xyz"],
-    }
-    data = encode(
+    return encode(
         {
             "schema": "uvlas.observation-reference/1",
-            "condition_sha256": witness["condition"](witness["read_json"](encode(case))),
-            "observations": [record],
+            "condition_sha256": witness["condition"](witness["read_json"](source)),
+            "observations": rows,
         }
     )
+
+
+def bind_reference(observation, data, columns):
     observation["comparison"]["reference"] = {
         "kind": "file",
         "source": {
@@ -105,9 +155,21 @@ def zero_displacement_reference(case):
             "role": "observation-reference",
             "sha256": hashlib.sha256(data).hexdigest(),
         },
-        "columns": list("xyz"),
-        "uncertainty": [0, 0, 0],
+        "columns": columns,
+        "uncertainty": [0] * len(columns),
     }
+
+
+def zero_displacement_reference(case):
+    observation = case["observations"][0]
+    record = {
+        "id": observation["id"],
+        "observation": {key: observation[key] for key in ("kind", "basis", "point", "quantity")},
+        "comparison": {"statistic": "instantaneous", "time_s": 0, "time_side": "right"},
+        "components": [{"name": name, "unit": "m", "value": 0, "uncertainty": 0} for name in "xyz"],
+    }
+    data = reference_document(encode(case), [record])
+    bind_reference(observation, data, list("xyz"))
     return data
 
 
@@ -555,10 +617,11 @@ class StaticRun(unittest.TestCase):
 
     @unittest.skipUnless(CLI.stem == "uvlas_test_resume_cli", "requires both fixture writers")
     def test_loaded_resume(self):
-        source, pressure = uniaxial_plate()
+        source, pressure, reference = uniaxial_plate()
+        (self.root / "observations.json").write_bytes(reference)
         self.case.write_bytes(source)
         documents = requests(self.case)
-        self.assertEqual(len(documents["quantities"]), 264)
+        self.assertEqual(len(documents["quantities"]), 273)
         original = encode(documents)
         documents["quantities"].reverse()
         reordered = encode(documents)
@@ -569,8 +632,11 @@ class StaticRun(unittest.TestCase):
             path = folder / "case.json"
             path.write_bytes(source)
             (folder / "requests.json").write_bytes(original)
+            external = folder / "observations.json"
+            external.write_bytes(reference)
             rhs = None
             self.invoke_recovery(role, action, folder, timeout=7300)
+            self.assertEqual(external.read_bytes(), reference)
             self.assertEqual(path.read_bytes(), source)
             self.assertEqual((folder / "requests.json").read_bytes(), original)
             if action == "save":
@@ -581,7 +647,18 @@ class StaticRun(unittest.TestCase):
                 checkpoint = folder / "checkpoint-7"
                 saved = {p.name: p.read_bytes() for p in checkpoint.iterdir()}
                 rhs = self.check_loaded_rhs(saved)
+                external = path.parent / "observations.json"
+                # A valid decoy at the working directory must not hide a missing
+                # or altered reaction reference beside the relocated Case.
+                self.invoke_recovery(role, "resume", folder, invalid=b"reference acquisition")
+                external.write_bytes(reference + b" ")
+                self.invoke_recovery(role, "resume", folder, invalid=b"reference SHA-256 mismatch")
+                self.assertEqual(saved, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
+                external.write_bytes(reference)
+                (folder / "observations.json").write_bytes(b"{}")
                 self.invoke_recovery(role, "resume", folder, timeout=7300)
+                self.assertEqual(external.read_bytes(), reference)
+                self.assertEqual((folder / "observations.json").read_bytes(), b"{}")
                 self.assertEqual(saved, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
                 self.assertEqual(path.read_bytes(), source)
                 self.assertEqual((folder / "requests.json").read_bytes(), reordered)
