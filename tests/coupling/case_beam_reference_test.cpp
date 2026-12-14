@@ -2136,6 +2136,12 @@ TEST_CASE("A free beam Case retains its real two-state BDF2 ancestry and termina
 }
 
 namespace {
+void configure_beam_wall_budget(a::JsonToken& input) {
+    if constexpr (UVLAS_BEAM_WALL_SECONDS > 0)
+        input.field("resources")
+            .set("maximum_wall_seconds", a::parse(std::to_string(UVLAS_BEAM_WALL_SECONDS)));
+}
+
 void check_loaded_beam_endpoints(bool continue_to_second) {
     namespace linear = numerics::linear;
     namespace pchip = aero::detail::pchip;
@@ -2159,6 +2165,7 @@ void check_loaded_beam_endpoints(bool continue_to_second) {
             .field("observations")
             .elements.push_back(a::string("2"));
     }
+    configure_beam_wall_budget(input);
     const auto source = checked_case_root(input);
     const auto& source_case = take(source.source_case()).get();
     const auto capacity =
@@ -2378,6 +2385,7 @@ void check_supported_beam(SupportedBeamStep requested) {
         }
     }
 
+    configure_beam_wall_budget(input);
     const auto source = checked_case_root(input);
     core::ResourcePlan plan{take(take(source.source_case()).get().root())
                                 .resources.record()
