@@ -269,7 +269,7 @@ jobs:
           pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build out/build/python --config Release --target uvlas_python uvlas_cli
       - name: Test (Windows)
         if: runner.os == 'Windows'
-        run: pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --test-dir out/build/python -C Release -R '^python\.(ownership|case_file_operations)$' --output-on-failure
+        run: pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --test-dir out/build/python -C Release -R '^python\.(ownership|case_file_operations|static_run_inputs)$' --output-on-failure
       - name: Configure, build and test (Linux)
         if: runner.os == 'Linux'
         env:
@@ -283,7 +283,7 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/out/vcpkg/scripts/buildsystems/vcpkg.cmake" \
             -DVCPKG_INSTALLED_DIR="$GITHUB_WORKSPACE/out/vcpkg_python_installed"
           cmake --build out/build/python --target uvlas_python uvlas_cli
-          ctest --test-dir out/build/python -R '^python\.(ownership|case_file_operations)$' --output-on-failure
+          ctest --test-dir out/build/python -R '^python\.(ownership|case_file_operations|static_run_inputs)$' --output-on-failure
       - name: clang-tidy configured Python module (Linux)
         if: runner.os == 'Linux'
         run: |
