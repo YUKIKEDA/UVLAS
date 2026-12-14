@@ -615,13 +615,49 @@ class StaticRun(unittest.TestCase):
         else:
             self.assertEqual(reply.stdout, b"")
 
+    def test_loaded_reference(self):
+        source, pressure, reference = uniaxial_plate()
+        self.case.write_bytes(source)
+        (self.root / "observations.json").write_bytes(reference)
+        self.check_loaded_reference(source, pressure, reference, requests(self.case))
+
+    def check_loaded_reference(self, source, pressure, reference, documents):
+        dimensions = {q["path"]: q["dimension"] for q in documents["quantities"]}
+        self.assertEqual(len(dimensions), 273)
+        records = json.loads(reference, parse_float=Fraction)["observations"]
+        declarations = json.loads(source)["observations"]
+        self.assertEqual([row["id"] for row in records], ["1", "2"])
+        units = {"m": [1, 0, 0, 0], "N": [1, 1, -2, 0], "N*m": [2, 1, -2, 0]}
+        values = []
+        for i, (row, declaration) in enumerate(zip(records, declarations, strict=True)):
+            self.assertEqual(row["id"], declaration["id"])
+            binding = declaration["comparison"]["reference"]
+            self.assertEqual(binding["source"]["sha256"], hashlib.sha256(reference).hexdigest())
+            self.assertEqual(binding["source"]["source_id"], "11")
+            columns = ("x", "y", "z") if not i else ("Fx", "Fy", "Fz", "Mx", "My", "Mz")
+            self.assertEqual(binding["columns"], list(reversed(columns)))
+            self.assertEqual([entry["name"] for entry in row["components"]], list(columns))
+            for j, entry in enumerate(reversed(row["components"])):
+                path = f"/observations/{i}/comparison/reference/uncertainty/{j}"
+                unit = "m" if not i else "N*m" if j < 3 else "N"
+                self.assertEqual(entry["unit"], unit)
+                self.assertEqual(dimensions[path], units[unit])
+                self.assertEqual(entry["uncertainty"], 0)
+            values.extend(entry["value"] for entry in row["components"])
+        # A tensile force F along +x at y=1/2, z=0 has moment (0,-3F,F/2)
+        # about (2,1,3). The original support supplies the opposite wrench.
+        force = pressure / 50
+        expected = [Fraction(3, 4 * 2**28), 0, 0, -force, 0, 0, 0, 3 * force, -force / 2]
+        self.assertEqual(values, expected)
+        return values
+
     @unittest.skipUnless(CLI.stem == "uvlas_test_resume_cli", "requires both fixture writers")
     def test_loaded_resume(self):
         source, pressure, reference = uniaxial_plate()
         (self.root / "observations.json").write_bytes(reference)
         self.case.write_bytes(source)
         documents = requests(self.case)
-        self.assertEqual(len(documents["quantities"]), 273)
+        values = self.check_loaded_reference(source, pressure, reference, documents)
         original = encode(documents)
         documents["quantities"].reverse()
         reordered = encode(documents)
@@ -672,7 +708,7 @@ class StaticRun(unittest.TestCase):
             }
             results = {key: task.result() for key, task in tasks.items()}
         self.assertEqual(results["cli", "save"][1], results["python", "save"][1])
-        self.check_loaded_plate({k: v[0] for k, v in results.items()}, pressure, source)
+        self.check_loaded_plate({k: v[0] for k, v in results.items()}, values, source)
 
     def check_loaded_rhs(self, saved):
         chunks = json.loads(saved["manifest.json"])["chunks"]
@@ -692,17 +728,13 @@ class StaticRun(unittest.TestCase):
             self.assertFalse(any(values[1::3]) or any(values[2::3]))
         return rhs
 
-    def check_loaded_plate(self, outputs, pressure, source):
+    def check_loaded_plate(self, outputs, expected, source):
         continuous = outputs["cli", "run"]
         self.assertEqual(outputs["python", "run"], continuous)
         self.assertTrue(json.loads(continuous["status.json"])["completed"])
         self.assertEqual(
             json.loads(continuous["resolved-case.json"])["original_case_utf8"].encode(), source
         )
-        # A tensile force F along +x at y=1/2, z=0 has moment (0,-3F,F/2)
-        # about (2,1,3). The original support supplies the opposite wrench.
-        force = pressure / 50
-        expected = (Fraction(3, 4 * 2**28), 0, 0, -force, 0, 0, 0, 3 * force, -force / 2)
         data = continuous["observations.csv"]
         rows = list(csv.DictReader(data.decode().splitlines()))
         self.assertEqual(len(rows), len(expected))
