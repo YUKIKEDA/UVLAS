@@ -2301,7 +2301,7 @@ TEST_CASE("A loaded free beam qualifies its second BDF2 endpoint from two accept
 }
 
 namespace {
-enum class SupportedBeamStep { Initial, First, Second, Modes, LoadedModes };
+enum class SupportedBeamStep { Initial, First, Second, Modes, LoadedModes, ShortRest };
 
 void check_supported_beam(SupportedBeamStep requested) {
     namespace linear = numerics::linear;
@@ -2335,7 +2335,7 @@ void check_supported_beam(SupportedBeamStep requested) {
     input.field("analysis").set("loads", a::parse(R"([{"id":"1","kind":"point_force",
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[1.75,0,0],"side":"interior"},
       "frame":"world","series":{"kind":"constant","value":[7,0,0]}}])"));
-    if (requested == SupportedBeamStep::Modes)
+    if (requested == SupportedBeamStep::Modes || requested == SupportedBeamStep::ShortRest)
         input.field("analysis").set("loads", a::array());
     auto& nodes =
         input.field("initial").field("state").field("beams").elements.front().field("nodes");
@@ -2345,6 +2345,14 @@ void check_supported_beam(SupportedBeamStep requested) {
         node.set("angular_velocity", a::parse("[0,0,0]"));
     }
     nodes.elements[1].set("position", a::parse("[1.75,0,0]"));
+    if (requested == SupportedBeamStep::ShortRest) {
+        auto& member = model_input.field("beams").elements.front();
+        member.field("coordinate").set("length", a::parse("0.015625"));
+        const auto tip = a::parse("[0.015625,0,0]");
+        member.field("nodes").elements[1].set("origin", tip);
+        nodes.elements[1].set("position", tip);
+        input.field("observations").elements.front().field("point").set("coordinates", tip);
+    }
     for (auto& scale : input.field("numerics").field("scales").elements) {
         if (scale.field("kind").text() == "physical_layout_policy") {
             scale.set("constraint", a::parse(R"({"kind":"physical",
@@ -2482,6 +2490,20 @@ void check_supported_beam(SupportedBeamStep requested) {
     REQUIRE(physical.qualified_initial_support);
     near(physical.qualified_initial_support->maximum_position_fraction, m::integer(0));
     near(physical.qualified_initial_support->maximum_velocity_fraction, m::integer(0));
+    if (requested == SupportedBeamStep::ShortRest) {
+        const auto original = take(c::CaseBeamInertiaNewton::linearize_rest(
+            source, *initial, beam, law, generations, log, limits, mass, workspace, plan));
+        REQUIRE(original.stiffness.size() == 144);
+        REQUIRE(original.mass.size() == 144);
+        // Axial stiffness EA/L and consistent mass rho*L/6 times [[2,1],[1,2]].
+        for (const auto i : {0U, 6U})
+            for (const auto j : {0U, 6U}) {
+                near(original.stiffness.values()[12 * i + j], m::integer(i == j ? 3200 : -3200));
+                near(original.mass.values()[12 * i + j],
+                     m::divide(m::integer(i == j ? 2 : 1), m::integer(192), work));
+            }
+        return;
+    }
     if (requested == SupportedBeamStep::Modes || requested == SupportedBeamStep::LoadedModes) {
         namespace eig = numerics::eigen;
         auto modal_context = context;
@@ -2754,6 +2776,9 @@ TEST_CASE("A fixed supported rest beam exposes its full original generalized spe
           "[V-BEAM][BM-D01][BM-D03][EIG-03][N4-05][verification][negative]") {
     SECTION("unloaded stationary Case") {
         check_supported_beam(SupportedBeamStep::Modes);
+    }
+    SECTION("a 1/64 metre element retains its original axial operators") {
+        check_supported_beam(SupportedBeamStep::ShortRest);
     }
     SECTION("loaded Case is outside the rest linearization") {
         check_supported_beam(SupportedBeamStep::LoadedModes);
