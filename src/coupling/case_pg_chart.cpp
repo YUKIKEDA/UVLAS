@@ -10,6 +10,7 @@
 #include <memory>
 #include <memory_resource>
 #include <type_traits>
+#include <uvlas/structure/pg_flat_gram.hpp>
 
 namespace uvlas::coupling::detail {
 namespace {
@@ -57,6 +58,8 @@ struct Input {
 };
 
 bool missing_rule(const CasePgRuleBinding& rule) noexcept {
+    if (const auto* flat = std::get_if<CasePgContinuousFlat>(&rule.quadrature))
+        return flat->fractional_bits == 0;
     if (const auto* points =
             std::get_if<std::span<const pg::PgDiscreteVolumePoint>>(&rule.quadrature))
         return points->empty();
@@ -73,6 +76,15 @@ pg::PgPreparedPatch prepare_patch(const io::SiCase& source, const CasePgRuleBind
                               source, rule.shell, limits.reference, workspace, plan));
     auto basis = partition_take(
         pg::PgReferenceBasis::prepare(std::move(geometry), limits.rank, workspace, plan));
+    if (const auto* flat = std::get_if<CasePgContinuousFlat>(&rule.quadrature)) {
+        auto gram = partition_take(pg::PgFlatGram::prepare(
+            std::move(basis), flat->fractional_bits,
+            {limits.gram.arithmetic, limits.gram.maximum_integer_steps}, workspace, plan));
+        auto certificate = partition_take(std::move(gram).generate_and_certify(
+            limits.factor_grid, limits.factor, workspace, plan));
+        return partition_take(
+            pg::PgPreparedPatch::prepare(std::move(certificate), limits.patch, workspace, plan));
+    }
     const auto* points = std::get_if<std::span<const pg::PgDiscreteVolumePoint>>(&rule.quadrature);
     auto gram = partition_take(
         points != nullptr
@@ -544,10 +556,13 @@ CasePgChart::shell_reference(numerics::PatchId shell, std::uint64_t maximum_patc
                 if (columns.basis != qualified->identity || columns.first < 0 ||
                     columns.first > system->columns || columns.count <= 0 ||
                     columns.count > system->columns - columns.first ||
-                    static_cast<std::uint64_t>(columns.count) != qualified->basis.rank || !rule ||
-                    rule->empty())
+                    static_cast<std::uint64_t>(columns.count) != qualified->basis.rank ||
+                    (rule && rule->empty()))
                     return failure(FailureCode::StaleGeneration);
-                return CasePgShellReference{reference, owner, columns, *id, *rule};
+                // Continuous flat conditioning owns a volume certificate, not a finite rule.
+                return CasePgShellReference{
+                    reference, owner, columns, *id,
+                    rule.value_or(std::span<const pg::PgOwnedDiscreteVolumePoint>{})};
             }
             return failure(FailureCode::InvalidInput);
         });

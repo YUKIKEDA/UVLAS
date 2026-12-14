@@ -10,10 +10,16 @@
 
 namespace uvlas::coupling::detail {
 
-/// One caller-supplied finite point list or positive product rule per named Shell in Case order.
+/// Integrate the flat basis on the continuous volume. No discrete points are retained.
+struct CasePgContinuousFlat {
+    std::uint32_t fractional_bits;
+};
+
+/// One conditioning rule per named Shell in Case order.
 struct CasePgRuleBinding {
     std::uint64_t shell;
-    std::variant<std::span<const structure::PgDiscreteVolumePoint>, structure::PgVolumeProductRule>
+    std::variant<std::span<const structure::PgDiscreteVolumePoint>, structure::PgVolumeProductRule,
+                 CasePgContinuousFlat>
         quadrature;
 };
 
@@ -239,8 +245,9 @@ private:
 };
 
 /// Prepare every PG shell, fixed full-position edge support and compatible
-/// full-depth affine edge adhesive from one immutable Case. The finite rule
-/// qualifies discrete conditioning for those retained points and weights.
+/// full-depth affine edge adhesive from one immutable Case. Finite rules
+/// certify the retained points and weights only. The continuous flat rule
+/// instead certifies the full geometric Gram matrix for the flat patch.
 [[nodiscard]] core::Result<CasePgChart> prepare_case_pg_chart(const io::SiCase&,
                                                               std::span<const CasePgRuleBinding>,
                                                               const CasePgChartLimits&,

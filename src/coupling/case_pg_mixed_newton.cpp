@@ -1,7 +1,10 @@
 #include "case_pg_mixed_newton.hpp"
 
+#include "case_pg_bare_j1.hpp"
+#include "io/si_case_detail.hpp"
 #include "structure/pg_reference_projection.hpp"
 
+#include <bit>
 #include <cmath>
 #include <memory_resource>
 
@@ -165,10 +168,18 @@ struct Solver {
             derive_wake_strength_transition(input.source, clock, h.parent.wake, h.parent_loads,
                                             {data, wake.points}, wake.epoch, wake.limits, plan));
         data.history = {accepted, transition.history()};
-        const auto history = partition_take(FixedBdf2Circulation::prepare_free_wake(
-            clock, h.previous_transition, partition_take(trial.wake_material()).get(),
-            partition_take(h.parent_loads.circulation()).get(), h.older_circulation, accepted,
-            wake.limits, plan));
+        const auto* earlier = std::get_if<PgMixedEarlier>(&h.earlier);
+        const auto& material = partition_take(trial.wake_material()).get();
+        const auto history = partition_take(
+            earlier
+                ? FixedBdf2Circulation::prepare_free_wake(
+                      clock, earlier->previous_transition, material,
+                      partition_take(h.parent_loads.circulation()).get(),
+                      earlier->older_circulation, accepted, wake.limits, plan)
+                : FixedBdf2Circulation::prepare_bare_start(
+                      clock, material,
+                      std::get<std::reference_wrapper<const CasePgBareJ1State>>(h.earlier).get(),
+                      wake.limits, plan));
         auto request = input.circulation;
         auto& context = request.scales.context;
         context.cache.geometry = current.context.current;
@@ -232,8 +243,8 @@ struct Solver {
         auto transport = partition_take(evaluate_free_wake_trial(
             input.source, clock, h.parent,
             {{data, wake.points}, ambient, tangent ? &*tangent : nullptr},
-            {&h.older, {zeros.values, zeros.values}}, wake.epoch, {}, {h.parent_loads, loads},
-            input.transport, work.shared, work.local, work.kernel, plan));
+            {earlier ? &earlier->older : nullptr, {zeros.values, zeros.values}}, wake.epoch, {},
+            {h.parent_loads, loads}, input.transport, work.shared, work.local, work.kernel, plan));
         return {std::move(loads), std::move(transport), std::move(rows.bytes), rows.values};
     }
 
@@ -703,13 +714,42 @@ core::Result<PgMixedFollowing> PgMixedResult::following(const PgMixedHistory& pr
         });
 }
 namespace {
+void verify_initial_circulation(const CasePgBareJ1System& state, const DiscreteKnownLoads& loads) {
+    const auto& initial = partition_take(loads.circulation()).get();
+    const auto& solution = partition_take(initial.solution()).get();
+    const auto& gamma = solution.values();
+    const auto retained = state.circulation();
+    if (solution.certificate().context() != state.circulation_context() ||
+        gamma.generation() != state.circulation_generation() || gamma.shape().columns != 1 ||
+        !std::cmp_equal(gamma.shape().rows, retained.size()))
+        partition_fail(FailureCode::StaleGeneration);
+    const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+    for (std::size_t i = 0; i < retained.size(); ++i) {
+        const auto current = word(gamma, i);
+        const auto& saved = retained[i].words;
+        if (partition_take(initial.row(i)).face != retained[i].face ||
+            current.index() != saved.index())
+            partition_fail(FailureCode::StaleGeneration);
+        if (const auto* one = std::get_if<ae::SingleWord>(&current)) {
+            if (bits(one->value) != bits(std::get<ae::SingleWord>(saved).value))
+                partition_fail(FailureCode::StaleGeneration);
+        } else {
+            const auto a = std::get<ae::DoubleWord>(current);
+            const auto b = std::get<ae::DoubleWord>(saved);
+            if (bits(a.high) != bits(b.high) || bits(a.low) != bits(b.low))
+                partition_fail(FailureCode::StaleGeneration);
+        }
+    }
+}
 template <class Output>
-core::Result<Output> advance(const PgMixedStructure& model, const PgMixedStage& input,
+core::Result<Output> advance(const PgMixedStructure& model, bool first, const PgMixedStage& input,
                              const PgMixedLimits& limits, PgMixedWorkspace& work,
                              core::ResourcePlan& plan) noexcept {
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Output> {
             try {
+                if (first == std::holds_alternative<PgMixedEarlier>(input.history.earlier))
+                    partition_fail(FailureCode::InvalidInput);
                 if (!input.predictor.wake || !limits.maximum_iterations ||
                     !limits.maximum_actions || limits.linear.maximum_refinements > 5 ||
                     limits.linear.maximum_order < 0 || limits.linear.maximum_rhs_columns < 1)
@@ -757,13 +797,95 @@ core::Result<PgMixedResult> solve_pg_mixed_newton(const PgMixedStructure& model,
                                                   const PgMixedLimits& limits,
                                                   PgMixedWorkspace& work,
                                                   core::ResourcePlan& plan) noexcept {
-    return advance<PgMixedResult>(model, input, limits, work, plan);
+    return advance<PgMixedResult>(model, false, input, limits, work, plan);
 }
 core::Result<PgMixedPrediction> predict_pg_mixed_step(const PgMixedStructure& model,
                                                       const PgMixedStage& input,
                                                       const PgMixedLimits& limits,
                                                       PgMixedWorkspace& work,
                                                       core::ResourcePlan& plan) noexcept {
-    return advance<PgMixedPrediction>(model, input, limits, work, plan);
+    return advance<PgMixedPrediction>(model, false, input, limits, work, plan);
+}
+
+core::Result<PgMixedResult> solve_pg_mixed_first(const PgMixedFirstStructure& model,
+                                                 const PgMixedStage& input,
+                                                 const PgMixedLimits& limits,
+                                                 PgMixedWorkspace& work,
+                                                 core::ResourcePlan& plan) noexcept {
+    return core::guard_entry(
+        operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<PgMixedResult> {
+            try {
+                const auto* solved = std::get_if<std::reference_wrapper<const CasePgBareJ1State>>(
+                    &input.history.earlier);
+                if (!solved || model.owner.motion() || !input.history.parent.wake.material.empty())
+                    partition_fail(FailureCode::InvalidInput);
+                const auto& startup = solved->get().initial();
+                const auto& derivative = solved->get().derivatives();
+                const auto& chart = model.owner.chart();
+                const auto id = partition_take(chart.identity());
+                const auto& address = input.predictor.address;
+                const auto& intervals = input.predictor.clock.intervals;
+                const auto parent = partition_take(input.history.parent_loads.source());
+                if (startup.chart() != id || startup.patch() != input.map.source() ||
+                    startup.origin().geometry != parent.geometry ||
+                    startup.origin().stamp != parent.stamp ||
+                    startup.origin().context != parent.context ||
+                    startup.start_id() != input.history.parent.wake.source.history.parent ||
+                    address.step != 1 || address.interval >= intervals.size() ||
+                    !io::detail::same_identity(startup.case_identity(), model.owner.source()))
+                    partition_fail(FailureCode::StaleGeneration);
+                verify_initial_circulation(startup, input.history.parent_loads);
+                const auto& interval =
+                    intervals.values()[static_cast<std::size_t>(address.interval)];
+                const auto free = chart.free_columns();
+                pg::detail::ReferenceArithmetic math{limits.projection, plan};
+                math.cancel();
+                math.admit(partition_add(pg::detail::reference_live_rationals,
+                                         partition_mul(12, free.size())));
+                const auto now = math.add(interval.begin, interval.step);
+                const auto older = math.sub(interval.begin, interval.step);
+                const auto from_word = [&](double x) {
+                    return pg::detail::reference_binary64(math, x);
+                };
+                const auto exact = [&](const pg::PgCartesianWords& values, std::size_t j) {
+                    const auto high = from_word(values.high[j]);
+                    return values.low.empty() ? math.copy(high)
+                                              : math.add(high, from_word(values.low[j]));
+                };
+                auto q = allocate<Field>(plan, free.size()), v = allocate<Field>(plan, free.size());
+                auto oq = allocate<Field>(plan, free.size()),
+                     ov = allocate<Field>(plan, free.size());
+                for (std::size_t k = 0; k < free.size(); ++k) {
+                    const auto offset = partition_mul(3, static_cast<std::uint64_t>(free[k]));
+                    if (partition_add(offset, 3) > derivative.layout.acceleration)
+                        partition_fail(FailureCode::StaleGeneration);
+                    for (std::size_t axis = 0; axis < 3; ++axis) {
+                        const auto j = offset + axis;
+                        const auto a = word(derivative.solved.values(), j);
+                        const auto acceleration =
+                            std::holds_alternative<ae::SingleWord>(a)
+                                ? from_word(read(a))
+                                : math.add(from_word(std::get<ae::DoubleWord>(a).high),
+                                           from_word(std::get<ae::DoubleWord>(a).low));
+                        auto& p = q.values()[k][axis];
+                        auto& u = v.values()[k][axis];
+                        p = exact(startup.position(), j);
+                        u = exact(startup.velocity(), j);
+                        oq.values()[k][axis] = math.sub(p, math.mul(interval.step, u));
+                        ov.values()[k][axis] = math.sub(u, math.mul(interval.step, acceleration));
+                    }
+                }
+                return advance<PgMixedResult>({model.owner,
+                                               model.patch,
+                                               {interval.begin, {id, q.values()}, {id, v.values()}},
+                                               {older, {id, oq.values()}, {id, ov.values()}},
+                                               now,
+                                               model.predictor},
+                                              true, input, limits, work, plan);
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
 }
 } // namespace uvlas::coupling::detail
