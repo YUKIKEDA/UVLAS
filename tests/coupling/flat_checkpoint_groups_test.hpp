@@ -35,10 +35,12 @@ inline void check_groups(const io::SiCase& source, const State& state) {
     auto prepared = Owner::prepare(source, state, memory, op, {});
     INFO((prepared ? -1 : static_cast<int>(prepared.error().code)));
     REQUIRE(prepared);
-    const auto before = prepared->groups();
+    const auto original = cp::frame_checkpoint_fingerprints(prepared->groups(), {7, 4096}, op, {});
     const auto moved = std::move(*prepared);
+    const auto absent = cp::frame_checkpoint_fingerprints(prepared->groups(), {7, 4096}, op, {});
+    REQUIRE_FALSE(absent);
+    CHECK(absent.error().code == core::FailureCode::InvalidInput);
     const auto groups = moved.groups();
-    const auto original = cp::frame_checkpoint_fingerprints(before, {7, 4096}, op, {});
     const auto transferred = cp::frame_checkpoint_fingerprints(groups, {7, 4096}, op, {});
     REQUIRE(original);
     REQUIRE(transferred);

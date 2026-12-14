@@ -153,6 +153,13 @@ void model_inputs(Hash& hash, const io::SiCase& source, const io::schema::Case& 
 CaseFlatCheckpointGroups::Groups CaseFlatCheckpointGroups::groups() const& noexcept {
     Groups result{};
     const auto entries = inputs_.values();
+    if (entries.size() != result.size()) {
+        // Empty record lists are legal for generic codecs. A moved-from owner must
+        // instead yield a record that framing rejects before emitting any digest.
+        static constexpr cp::CheckpointFingerprintRecord unavailable{};
+        result.fill({1, {&unavailable, 1}});
+        return result;
+    }
     for (std::size_t i = 0; i < entries.size(); ++i)
         result[i] = {1, {&entries[i].record, 1}};
     return result;
