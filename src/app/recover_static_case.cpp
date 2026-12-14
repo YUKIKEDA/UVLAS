@@ -187,11 +187,11 @@ std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure> prepare_static_ca
     StaticCaseRecoveryHostLimits host, StaticCaseSiRequirements requirements,
     const io::SiLimits& si_limits, const structure::PgReferenceLimits& work,
     io::SiDiagnostic* diagnostic) noexcept {
-    constexpr auto stage = "static recovery preparation";
     if (diagnostic)
         diagnostic->reset();
-    const auto fail = [stage](core::Failure failure) {
-        return std::unexpected(CaseValidationFailure{failure, stage, {}, {}});
+    const auto fail = [](core::Failure failure) {
+        return std::unexpected(
+            CaseValidationFailure{failure, "static recovery preparation", {}, {}});
     };
     if (work.cancellation.stop_requested())
         return fail({core::FailureCode::Cancelled, operation});

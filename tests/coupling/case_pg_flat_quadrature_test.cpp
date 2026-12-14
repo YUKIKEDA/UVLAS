@@ -2557,8 +2557,8 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
                 ls::RetainedPrecision{core::NumericalGeneration{74}},
                 {},
                 no_physical_linear_checks};
-            const auto solve = [&](const numerics::PrecisionBuffer<double>& values) {
-                const ls::Rhs<double> rhs{values, context, core::RhsGeneration{73}};
+            const auto solve = [&](const numerics::PrecisionBuffer<double>& retained) {
+                const ls::Rhs<double> rhs{retained, context, core::RhsGeneration{73}};
                 return fixture::take(pg::detail::solve_pg_flat_correction(
                     {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(), scales},
                     precision,
