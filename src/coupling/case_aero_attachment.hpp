@@ -24,11 +24,22 @@ struct PrescribedAeroReference {
     std::span<const PrescribedAeroRow> rows;
 };
 
+struct PrescribedAeroSamplingLimits {
+    const CaseMotionLimits& motion;
+    const aero::detail::GeometryLimits& geometry;
+    std::uint64_t work{};
+};
+
 struct PrescribedAeroLimits {
     CaseMotionLimits motion;
     aero::detail::GeometryLimits geometry;
     aero::detail::GlobalLimits contact;
     std::uint64_t work{};
+
+    [[nodiscard]] PrescribedAeroSamplingLimits sampling() const& noexcept {
+        return {motion, geometry, work};
+    }
+    [[nodiscard]] PrescribedAeroSamplingLimits sampling() const&& = delete;
 };
 
 struct PrescribedAeroProjection {

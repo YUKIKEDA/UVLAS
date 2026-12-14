@@ -1,6 +1,5 @@
-#include "case_aero_attachment.hpp"
-
 #include "aero/query_coordinates_private.hpp"
+#include "case_aero_attachment_stages.hpp"
 #include "case_component_precision_private.hpp"
 #include "case_dyadic_words_private.hpp"
 
@@ -71,12 +70,17 @@ double unscale(double word, std::int64_t exponent) {
         reject(PrecisionUnresolved);
     return value;
 }
-a::ScalarWords centre(io::SiEnclosure value) {
+} // namespace
+
+a::ScalarWords aero_attachment_detail::centre(const io::SiEnclosure& value) {
     if (const auto* one = std::get_if<io::ScaledBinary64>(&value))
         return a::SingleWord{unscale(one->center, one->exponent2)};
     const auto& both = std::get<io::ScaledTwoWord>(value);
     return a::DoubleWord{unscale(both.high, both.exponent2), unscale(both.low, both.exponent2)};
 }
+
+namespace {
+using aero_attachment_detail::centre;
 
 void qualify_point(const m::Interval& value, const io::SiEnclosure& reference,
                    const CaseFlowComponentBudget& budget, std::uint64_t bits, m::Work& work) {
@@ -118,12 +122,6 @@ RoundedFacetTangents tangents(const a::OwnedGeometry& geometry, a::FacetId facet
 } // namespace
 
 namespace aero_attachment_detail {
-struct Row {
-    a::ResolvedQuery point;
-    RoundedFacetTangents surface;
-    NonpenetrationVector velocity;
-    PrescribedAeroRow source;
-};
 struct PointOrdinal {
     a::PointId id{0};
     std::size_t column{};
@@ -146,14 +144,13 @@ struct Builder {
             source, attachment.motion, window, stamp, curves, limits, memory, stop, details))};
     }
 
-    static PrescribedAeroTrial
-    evaluate(const PrescribedAeroAttachment& prepared, const PrescribedAeroAttachment& current,
-             const PrescribedAeroReference& reference, CaseMotionTimeQuery query,
-             const PrescribedAeroProjection& projection, p::CurveWorkspace& curves,
-             a::GeometryWorkspace& coordinates, a::GlobalWorkspace& global,
-             const PrescribedAeroLimits& limits, core::ResourcePlan& memory,
-             const std::stop_token& stop, core::FailureDetails details) {
-        m::Work work{0, limits.work, stop};
+    static Sample
+    sample_stage(const PrescribedAeroAttachment& prepared, const PrescribedAeroAttachment& current,
+                 const PrescribedAeroReference& reference, CaseMotionTimeQuery query,
+                 const PrescribedAeroProjection& projection, p::CurveWorkspace& curves,
+                 a::GeometryWorkspace& coordinates, const PrescribedAeroSamplingLimits& limits,
+                 core::ResourcePlan& memory, m::Work& work, core::FailureDetails details) {
+        const auto& stop = work.stop;
         work.step();
         const auto& moving = reference.moving_points;
         const auto& original = reference.geometry;
@@ -231,6 +228,94 @@ struct Builder {
                 !std::ranges::equal(expected_time->denominator, instant.denominator, equal))
                 reject(StaleGeneration);
         }
+        return {std::move(motion), moving, rows};
+    }
+
+    static core::PlannedBuffer<std::optional<Row>>
+    bind(const Sample& stage, const a::GlobalContactState& contact,
+         const PrescribedAeroProjection& projection, a::GeometryWorkspace& coordinates,
+         const PrescribedAeroSamplingLimits& limits, core::ResourcePlan& memory, m::Work& work) {
+        const auto& geometry = take(contact.geometry()).get();
+        const auto moving = stage.moving;
+        const auto rows = stage.rows;
+        const auto& stop = work.stop;
+        const auto resolve = [&](const a::OwnedGeometry& owner, const a::QueryRequest& request) {
+            auto budget = limits.geometry;
+            budget.max_steps = std::min(budget.max_steps, work.limit - work.used);
+            auto result = take(a::resolve_query(owner, request, owner.context(), budget,
+                                                coordinates, memory, stop));
+            charge(work, result.used_steps());
+            return result;
+        };
+        const auto position = [&](const a::OwnedGeometry& owner, const a::ResolvedQuery& point,
+                                  a::Configuration config) {
+            auto budget = limits.geometry;
+            budget.max_steps = std::min(budget.max_steps, work.limit - work.used);
+            auto result =
+                take(a::exact_query_coordinates(owner, point, budget, coordinates, stop, config));
+            charge(work, result.used_steps);
+            return result;
+        };
+        auto bound_rows = allocate<std::optional<Row>>(memory, rows.size());
+        auto moved = allocate<std::uint8_t>(memory, moving.size());
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            work.step();
+            const auto& row = rows[i];
+            const auto facet = row.material_point.facet;
+            const auto panel = take(contact.uvlm_quad(facet, work.limit - work.used, stop));
+            charge(work, panel.used_steps);
+            if (panel.role != a::AeroFaceRole::Bound)
+                reject(InvalidInput);
+            for (const auto child : panel.facets) {
+                for (const auto vertex : take(geometry.facet_points(child))) {
+                    const auto column = moving_index(moving, take(geometry.owner(vertex)), work);
+                    if (column == moving.size())
+                        reject(InvalidInput);
+                    moved.values()[column] = 1;
+                }
+            }
+            auto material = resolve(geometry, {row.query, row.material_point});
+            const auto xyz = position(geometry, material, a::Configuration::Current);
+            const auto motion_index = moving.size() + i;
+            const auto velocity = [&](std::size_t k) {
+                return centre(take(stage.motion.point(motion_index, k, p::JetOrder::First)));
+            };
+            for (std::size_t k = 0; k < axes; ++k) {
+                const auto location =
+                    m::exact(xyz.numerator[k],
+                             -static_cast<int>(a::ExactQueryCoordinates::denominator_shift));
+                qualify_point(location,
+                              take(stage.motion.point(motion_index, k, p::JetOrder::Value)),
+                              projection.point[k], limits.motion.maximum_interval_input_bits, work);
+            }
+            bound_rows.values()[i].emplace(Row{std::move(material),
+                                               tangents(geometry, facet),
+                                               {velocity(0), velocity(1), velocity(2)},
+                                               row});
+        }
+        work.step();
+        for (const auto checked : moved.values()) {
+            work.step();
+            if (checked == 0)
+                reject(InvalidInput);
+        }
+        return bound_rows;
+    }
+
+    static PrescribedAeroTrial
+    evaluate(const PrescribedAeroAttachment& prepared, const PrescribedAeroAttachment& current,
+             const PrescribedAeroReference& reference, CaseMotionTimeQuery query,
+             const PrescribedAeroProjection& projection, p::CurveWorkspace& curves,
+             a::GeometryWorkspace& coordinates, a::GlobalWorkspace& global,
+             const PrescribedAeroLimits& limits, core::ResourcePlan& memory,
+             const std::stop_token& stop, core::FailureDetails details) {
+        m::Work work{0, limits.work, stop};
+        auto stage = sample_stage(prepared, current, reference, query, projection, curves,
+                                  coordinates, limits.sampling(), memory, work, details);
+        const auto& original = reference.geometry;
+        const auto& moving = stage.moving;
+        const auto& base = take(reference.topology.geometry()).get();
+        const auto instant = take(stage.motion.time()).get().time();
         const auto word_count = axes * original.points.size();
         auto high = allocate<double>(memory, word_count);
         core::PlannedBuffer<double> low;
@@ -262,7 +347,7 @@ struct Builder {
                 continue;
             for (std::size_t k = 0; k < axes; ++k) {
                 work.step();
-                const auto words = centre(take(motion.point(column, k, p::JetOrder::Value)));
+                const auto words = centre(take(stage.motion.point(column, k, p::JetOrder::Value)));
                 if (const auto* word = std::get_if<a::SingleWord>(&words))
                     high.values()[axes * i + k] = word->value;
                 else {
@@ -290,48 +375,7 @@ struct Builder {
         charge(work, take(contact.work_plan()).executed_steps);
         auto owner = allocate<Trial>(memory, 1);
         auto& out = owner.values().front();
-        out.rows = allocate<std::optional<Row>>(memory, rows.size());
-        auto moved = allocate<std::uint8_t>(memory, moving.size());
-        for (std::size_t i = 0; i < rows.size(); ++i) {
-            work.step();
-            const auto& row = rows[i];
-            const auto facet = row.material_point.facet;
-            const auto panel = take(contact.uvlm_quad(facet, work.limit - work.used, stop));
-            charge(work, panel.used_steps);
-            if (panel.role != a::AeroFaceRole::Bound)
-                reject(InvalidInput);
-            for (const auto child : panel.facets) {
-                for (const auto vertex : take(geometry.facet_points(child))) {
-                    const auto column = moving_index(moving, take(geometry.owner(vertex)), work);
-                    if (column == moving.size())
-                        reject(InvalidInput);
-                    moved.values()[column] = 1;
-                }
-            }
-            auto material = resolve(geometry, {row.query, row.material_point});
-            const auto xyz = position(geometry, material, a::Configuration::Current);
-            const auto motion_index = moving.size() + i;
-            const auto velocity = [&](std::size_t k) {
-                return centre(take(motion.point(motion_index, k, p::JetOrder::First)));
-            };
-            for (std::size_t k = 0; k < axes; ++k) {
-                const auto location =
-                    m::exact(xyz.numerator[k],
-                             -static_cast<int>(a::ExactQueryCoordinates::denominator_shift));
-                qualify_point(location, take(motion.point(motion_index, k, p::JetOrder::Value)),
-                              projection.point[k], limits.motion.maximum_interval_input_bits, work);
-            }
-            out.rows.values()[i].emplace(Row{std::move(material),
-                                             tangents(geometry, facet),
-                                             {velocity(0), velocity(1), velocity(2)},
-                                             row});
-        }
-        work.step();
-        for (const auto checked : moved.values()) {
-            work.step();
-            if (checked == 0)
-                reject(InvalidInput);
-        }
+        out.rows = bind(stage, contact, projection, coordinates, limits.sampling(), memory, work);
         std::ranges::sort(point_rows.values(), [&](const auto& left, const auto& right) {
             work.step();
             return left.id < right.id;
@@ -340,10 +384,50 @@ struct Builder {
         out.moving_count = moving.size();
         work.step();
         out.contact.emplace(std::move(contact));
-        out.motion.emplace(std::move(motion));
+        out.motion.emplace(std::move(stage.motion));
         return PrescribedAeroTrial{std::move(owner)};
     }
 };
+
+template <class F>
+auto stage_guard(F action, core::FailureDetails details = {}) noexcept {
+    using Result = core::Result<decltype(action())>;
+    return core::guard_entry(
+        evaluation, core::FailureCode::PrecisionUnresolved, details, [&]() -> Result {
+            try {
+                return action();
+            } catch (const core::Failure& error) {
+                return std::unexpected(error);
+            } catch (const m::ArithmeticFailure& error) {
+                return std::unexpected(core::Failure{error.code, evaluation, details});
+            }
+        });
+}
+
+core::Result<Sample> sample(const PrescribedAeroAttachment& prepared,
+                            const PrescribedAeroAttachment& current,
+                            const PrescribedAeroReference& reference, CaseMotionTimeQuery query,
+                            const PrescribedAeroProjection& projection, p::CurveWorkspace& curves,
+                            a::GeometryWorkspace& coordinates,
+                            const PrescribedAeroSamplingLimits& limits, core::ResourcePlan& memory,
+                            m::Work& work, core::FailureDetails details) noexcept {
+    return stage_guard(
+        [&] {
+            return Builder::sample_stage(prepared, current, reference, query, projection, curves,
+                                         coordinates, limits, memory, work, details);
+        },
+        details);
+}
+
+core::Result<core::PlannedBuffer<std::optional<Row>>>
+bind_rows(const Sample& stage, const a::GlobalContactState& contact,
+          const PrescribedAeroProjection& projection, a::GeometryWorkspace& coordinates,
+          const PrescribedAeroSamplingLimits& limits, core::ResourcePlan& memory,
+          m::Work& work) noexcept {
+    return stage_guard([&] {
+        return Builder::bind(stage, contact, projection, coordinates, limits, memory, work);
+    });
+}
 } // namespace aero_attachment_detail
 
 PrescribedAeroTrial::PrescribedAeroTrial(
