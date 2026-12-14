@@ -248,7 +248,7 @@ PointAssessment assess_first_points(
     const CaseBeamMassLimits& mass, CaseBeamInertiaWorkspace& workspace, const auto& preceding,
     bool exact_zero_correction, core::Precision rep, const structure::PgReferenceLimits& geometry,
     sd::ReferenceArithmetic& math, p::Work& work, core::ResourcePlan& plan, const auto& recover,
-    double context_time, bool per_member = false) {
+    double context_time, bool per_member = false, bool boundary = false) {
     std::optional<CaseBeamPhysicalSample> now_physical, previous_physical;
     a::LocalRootScratch scratch;
     double upper{};
@@ -274,6 +274,11 @@ PointAssessment assess_first_points(
         const auto end = exact_si(source, partition_take(comparison.window.at(1)), seconds, math);
         if (math.compare(time, begin) < 0 || math.compare(time, end) > 0)
             continue;
+        if (boundary) {
+            const bool right = candidate.velocity().time.side == a::pchip::RequestedSide::Right;
+            if (comparison.side.text() == (right ? "left" : "right"))
+                continue;
+        }
         const auto basis = point->basis.record();
         const auto* world = std::get_if<schema::BasisWorldMaterial>(&basis);
         const auto material = point->point.record();
@@ -417,12 +422,13 @@ PointAssessment assess_first_points(
 namespace beam_newton {
 PointAssessment assess_member_points(
     const io::SiCase& source, const io::schema::Case& root, const CaseBeamReferenceData& reference,
-    const structure::ExactRational& time, const Evaluated& current, const Evaluated* previous,
+    const structure::ExactRational& time, const CaseBeamStepTrial& candidate,
+    const CaseBeamInertiaNewton& stage, const Evaluated* previous,
     CaseBeamMassGenerations generations, const CaseBeamMassLimits& mass,
     CaseBeamInertiaWorkspace& workspace, bool exact_zero_correction, core::Precision rep,
     const structure::PgReferenceLimits& geometry, structure::detail::ReferenceArithmetic& math,
     aero::detail::p1::Work& work, core::ResourcePlan& plan, const CaseBeamPhysicalSample& now,
-    const CaseBeamPhysicalSample* before) {
+    const CaseBeamPhysicalSample* before, bool boundary) {
     const auto recover = [&](const CaseBeamStepTrial& step, const CaseBeamInertiaNewton&, double) {
         if (step.trial().target() == now.target)
             return now;
@@ -430,9 +436,9 @@ PointAssessment assess_member_points(
             return *before;
         partition_fail(FailureCode::StaleGeneration);
     };
-    return assess_first_points(source, root, reference, time, current.trial, current.stage,
-                               generations, mass, workspace, previous, exact_zero_correction, rep,
-                               geometry, math, work, plan, recover, 0., true);
+    return assess_first_points(source, root, reference, time, candidate, stage, generations, mass,
+                               workspace, previous, exact_zero_correction, rep, geometry, math,
+                               work, plan, recover, 0., true, boundary);
 }
 } // namespace beam_newton
 

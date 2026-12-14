@@ -18,8 +18,10 @@ struct CaseBeamWeldInterval {
 };
 
 /// Coincident end-to-start welds with common frame at each junction.
-/// The six rows of the first start are clamped. The returned interval
-/// owns the initial and all subsequent accepted states in Case order.
+/// The six rows of the first start are clamped. The result retains the
+/// accepted start and subsequent steps in time order. A step change or
+/// event contributes an additional right limit (step zero of the new
+/// interval). A chart change uses two real parents without a restart.
 [[nodiscard]] core::Result<CaseBeamWeldInterval> run_case_beam_weld_interval(
     const io::SiCase&, std::span<const CaseBeamWeldMember>, CaseBeamMassGenerations,
     const case_clock_detail::Grid&, const CaseFlowClockLimits&,

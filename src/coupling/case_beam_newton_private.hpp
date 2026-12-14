@@ -29,12 +29,13 @@ eliminated_action(const CaseBeamInertiaNewton& stage, const core::TrialState& tr
                   aero::detail::p1::Work& work);
 PointAssessment assess_member_points(
     const io::SiCase& source, const io::schema::Case& root, const CaseBeamReferenceData& reference,
-    const structure::ExactRational& time, const Evaluated& current, const Evaluated* previous,
+    const structure::ExactRational& time, const CaseBeamStepTrial& candidate,
+    const CaseBeamInertiaNewton& stage, const Evaluated* previous,
     CaseBeamMassGenerations generations, const CaseBeamMassLimits& mass,
     CaseBeamInertiaWorkspace& workspace, bool exact_zero_correction, core::Precision rep,
     const structure::PgReferenceLimits& geometry, structure::detail::ReferenceArithmetic& math,
     aero::detail::p1::Work& work, core::ResourcePlan& plan, const CaseBeamPhysicalSample& now,
-    const CaseBeamPhysicalSample* before);
+    const CaseBeamPhysicalSample* before, bool boundary);
 void solve_weld_mass(std::span<BeamMassInterval>, std::span<BeamMassInterval>,
                      aero::detail::p1::Work&);
 void check_clamp(const CaseBeamFixedSupportRows&, aero::detail::p1::Work&);

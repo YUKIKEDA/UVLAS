@@ -94,7 +94,8 @@ struct CaseBeamWeldIntegrator {
     const std::size_t order;
     core::Precision rep;
     core::PlannedBuffer<bn::Scales> scales{};
-    std::uint64_t trial_id{}, generation{};
+    std::uint64_t trial_id{}, generation{}, frame_count{1};
+    std::size_t segment{};
     I tolerance{}, balance{}, projection{}, minimum{}, correction_bound{}, slope{}, wall{};
     double declared_absolute{}, declared_relative{};
     a::LocalRootScratch rounding{};
@@ -136,16 +137,15 @@ struct CaseBeamWeldIntegrator {
         return result;
     }
     [[nodiscard]] const Clock::Interval& grid() const {
-        return clock.intervals.values().front();
+        return clock.intervals.values()[segment];
     }
     void prepare() {
         const auto limits = root.resources.record();
-        if (chain.empty() || clock.intervals.size() != 1 || grid().steps == 0 ||
-            grid().begin.sign() != 0 || grid().restart != CaseClockRestart::ItemInitial)
+        const auto intervals = clock.intervals.values();
+        if (chain.empty() || intervals.empty() || grid().begin.sign() != 0 ||
+            grid().restart != CaseClockRestart::ItemInitial)
             partition_fail(FailureCode::Unsupported);
-        if (grid().steps > clock_limits.maximum_steps_per_interval ||
-            grid().steps > limits.maximum_steps.unsigned_value() ||
-            grid().steps > limits.maximum_total_iterations.unsigned_value() ||
+        if (intervals.size() > clock_limits.maximum_intervals ||
             plan.byte_limit() > limits.maximum_memory_bytes.unsigned_value())
             partition_fail(FailureCode::ResourceExceeded);
         // Grid owns writable buffers. Reconstruct the Case grid before using
@@ -153,14 +153,33 @@ struct CaseBeamWeldIntegrator {
         const auto expected = partition_take(prepare_case_reference_clock(
             source, clock.stamp, clock_limits, geometry.maximum_scalar_operations, plan,
             mass.cancellation));
-        if (expected.intervals.size() != 1)
+        if (expected.intervals.size() != intervals.size() ||
+            !io::detail::same_identity(expected.source, clock.source))
             partition_fail(FailureCode::StaleGeneration);
-        const auto& interval = expected.intervals.values().front();
-        if (!io::detail::same_identity(expected.source, clock.source) ||
-            grid().begin != interval.begin || grid().end != interval.end ||
-            grid().step != interval.step || grid().steps != interval.steps ||
-            grid().restart != interval.restart)
-            partition_fail(FailureCode::StaleGeneration);
+        std::uint64_t steps{};
+        for (std::size_t i = 0; i < intervals.size(); ++i) {
+            const auto& current = intervals[i];
+            const auto& required = expected.intervals.values()[i];
+            if (current.begin != required.begin || current.end != required.end ||
+                current.step != required.step || current.steps != required.steps ||
+                current.restart != required.restart)
+                partition_fail(FailureCode::StaleGeneration);
+            if (i && current.restart == CaseClockRestart::ItemChartChange) {
+                if (current.step != intervals[i - 1].step)
+                    partition_fail(FailureCode::InvalidInput);
+            } else if (i) {
+                if (current.restart != CaseClockRestart::ItemStepChange &&
+                    current.restart != CaseClockRestart::ItemEvent)
+                    partition_fail(FailureCode::Unsupported);
+                frame_count = sd::partition_add(frame_count, 1);
+            }
+            steps = sd::partition_add(steps, current.steps);
+            if (current.steps > clock_limits.maximum_steps_per_interval ||
+                steps > limits.maximum_steps.unsigned_value() ||
+                steps > limits.maximum_total_iterations.unsigned_value())
+                partition_fail(FailureCode::ResourceExceeded);
+        }
+        frame_count = sd::partition_add(frame_count, steps);
         const auto& declared = correction.scales;
         if (declared.unknown.size() != order || declared.residual.size() != order ||
             declared.unknown_units.size() != order || declared.residual_units.size() != order)
@@ -179,7 +198,6 @@ struct CaseBeamWeldIntegrator {
         declared_absolute = std::nextafter(en::outward_word(projection.lower), 0.);
         declared_relative = std::nextafter(
             en::outward_word(parameter(settings.precision.record().projection_relative).lower), 0.);
-        slope = p::divide(p::integer(3), p::scale(from(grid().step), 1), work);
         scales = buffer<bn::Scales>(chain.size());
         for (std::size_t i = 0; i < chain.size(); ++i) {
             const auto& member = chain[i];
@@ -222,8 +240,7 @@ struct CaseBeamWeldIntegrator {
             if (step.trial().target() != original.target())
                 partition_fail(FailureCode::StaleGeneration);
             auto report = measure(step, frame.qualification);
-            const auto id =
-                sd::partition_add(1, sd::partition_mul(i, sd::partition_add(grid().steps, 1)));
+            const auto id = sd::partition_add(1, sd::partition_mul(i, frame_count));
             frame.states.values()[i].emplace(partition_take(
                 step.commit_initial(report, core::AcceptedStateId{id}, mass.cancellation)));
         }
@@ -268,7 +285,7 @@ struct CaseBeamWeldIntegrator {
             auto trial = partition_take(CaseBeamStepTrial::begin(
                 prev, core::TrialId{trial_id}, core::NumericalGeneration{generation}, ref,
                 generations,
-                {clock.stamp, 0, step, step == grid().steps ? Side::Left : Side::Automatic},
+                {clock.stamp, segment, step, step == grid().steps ? Side::Left : Side::Automatic},
                 std::move(nodes), rep, geometry, plan, &clock));
             if (i)
                 require_coincident(require_value(out.members.values()[i - 1]).trial.placement(),
@@ -360,6 +377,8 @@ struct CaseBeamWeldIntegrator {
         context.cache.model = target.model_generation;
         context.cache.matrix = target.numerical_generation;
         context.cache.chart = generations.chart;
+        context.cache.interval = core::TimeIntervalGeneration{
+            sd::partition_add(context.cache.interval.value(), segment)};
         context.cache.precision = generations.precision;
         auto solved = partition_take(solve_j1_endpoint_balance(
             system, policy.scales, policy.precision, policy.algebraic, policy.linear_limits,
@@ -399,15 +418,21 @@ struct CaseBeamWeldIntegrator {
     // At a moving endpoint angular acceleration is not the BDF derivative.
     // Solve in the *shared chart* then restore the bias in the world frame.
     double recover(Candidate& state, std::array<I, 6>& reaction) {
+        return recover(state.physical, reaction, [&](std::size_t i) -> const CaseBeamStepTrial& {
+            return require_value(state.members.values()[i]).trial;
+        });
+    }
+    double recover(core::PlannedBuffer<CaseBeamWorldAccelerationBounds>& physical,
+                   std::array<I, 6>& reaction, const auto& trial) {
         auto matrix = buffer<I>(sd::partition_mul(order, order));
         auto rhs = buffer<I>(order);
         auto original = buffer<I>(order + 6);
-        state.physical = buffer<CaseBeamWorldAccelerationBounds>(2 * chain.size());
+        physical = buffer<CaseBeamWorldAccelerationBounds>(2 * chain.size());
         const auto evaluate_mass =
             [&](std::size_t i, const std::array<CaseBeamAccelerationDirection, 2>& direction,
                 const CaseBeamInitialDenseScales* dense) {
                 check();
-                const auto& candidate = require_value(state.members.values()[i]).trial;
+                const auto& candidate = trial(i);
                 auto out = partition_take(CaseBeamInertiaNewton::evaluate_initial(
                     source, chain[i].reference, chain[i].law, candidate.placement(), generations,
                     clock, candidate.trial(), candidate.velocity(), direction, clock_limits, log,
@@ -469,7 +494,7 @@ struct CaseBeamWeldIntegrator {
                                   p::scale(bn::force_row(response.mass_action, j), exponent), work),
                            work);
                 if (j % 6 < 3) {
-                    auto& out = state.physical.values()[2 * i + j / 6];
+                    auto& out = physical.values()[2 * i + j / 6];
                     const auto& angular = response.angular_acceleration[j / 6];
                     out.translation_metres_per_second_squared[j % 3] =
                         p::scale(direction[j / 6].world_metres_per_second_squared[j % 3], exponent);
@@ -480,8 +505,7 @@ struct CaseBeamWeldIntegrator {
             }
         }
         // At theta=0 the right chart torque transforms by the clamp rotation.
-        const auto& rotation =
-            require_value(state.members.values()[0]).trial.placement().ends[0].rotation;
+        const auto& rotation = trial(0).placement().ends[0].rotation;
         for (std::size_t j = 0; j < 3; ++j) {
             reaction[j] = original.values()[j];
             reaction[j + 3] = {};
@@ -509,6 +533,11 @@ struct CaseBeamWeldIntegrator {
         }
         return bound;
     }
+    [[nodiscard]] bool split_after() const {
+        return segment + 1 < clock.intervals.size() &&
+               clock.intervals.values()[segment + 1].restart != CaseClockRestart::ItemChartChange;
+    }
+
     void observe(Candidate& state, Candidate* previous, const R& time, Frame& frame, bool exact) {
         frame.observations = buffer<std::optional<CaseBeamFirstPoint>>(root.observations.size());
         const auto sample = [](const Candidate& c, std::size_t i) {
@@ -524,8 +553,9 @@ struct CaseBeamWeldIntegrator {
             if (previous && previous->physical.size())
                 old.emplace(sample(*previous, i));
             auto result = bn::assess_member_points(
-                source, root, ref, time, now, before, generations, mass, workspace, exact, rep,
-                geometry, math, work, plan, sample(state, i), old ? &*old : nullptr);
+                source, root, ref, time, now.trial, now.stage, before, generations, mass, workspace,
+                exact, rep, geometry, math, work, plan, sample(state, i), old ? &*old : nullptr,
+                split_after() && now.trial.velocity().time.step == grid().steps);
             frame.qualification[3] = std::max(frame.qualification[3], result.maximum);
             for (std::size_t j = 0; j < result.points.size(); ++j)
                 if (result.points.values()[j])
@@ -562,6 +592,9 @@ struct CaseBeamWeldIntegrator {
                             partition_take(root.observations.at(partition_index(k))).record();
                         const auto* point = std::get_if<io::schema::ObservationPoint>(&entry);
                         if (point && point->quantity.text() == "acceleration") {
+                            if (step == grid().steps && split_after() &&
+                                point->comparison.record().side.text() == "right")
+                                continue;
                             const auto window = point->comparison.record().window;
                             const auto field = partition_take(window.at(0));
                             const auto recipe = partition_take(source.quantity(field)).recipe;
@@ -642,20 +675,115 @@ struct CaseBeamWeldIntegrator {
                                       : FailureCode::NonlinearUnconverged);
     }
 
+    // A physical restart keeps poses and world twists, but the new
+    // interval owns the right-hand load, acceleration and reaction.
+    void restart(Frame& right, const Frame& left) {
+        auto trials = buffer<std::optional<CaseBeamStepTrial>>(chain.size());
+        const auto current = [&](std::size_t i) -> CaseBeamStepTrial& {
+            return require_value(trials.values()[i]);
+        };
+        for (std::size_t i = 0; i < chain.size(); ++i) {
+            check();
+            const auto& parent = require_value(left.states.values()[i]);
+            const auto copy = [&](const auto& value) -> CaseBeamPhysicalInterval {
+                return {math.copy(value.lower), math.copy(value.upper)};
+            };
+            std::array<CaseBeamPhysicalNode, 2> nodes;
+            for (std::size_t n = 0; n < 2; ++n) {
+                const auto& pose = parent.placement().ends[n];
+                const auto& speed = parent.velocity().ends[n];
+                auto& node = nodes[n];
+                for (std::size_t k = 0; k < 3; ++k) {
+                    node.pose.origin_metres[k] = math.copy(pose.origin_metres[k]);
+                    node.velocity.translation_metres_per_second[k] =
+                        copy(speed.translation_metres_per_second[k]);
+                    node.velocity.spatial_rotation_radians_per_second[k] =
+                        copy(speed.spatial_rotation_radians_per_second[k]);
+                }
+                for (std::size_t k = 0; k < 9; ++k) {
+                    node.pose.rotation[k] = math.copy(pose.rotation[k]);
+                    node.anchor[k] = math.copy(pose.rotation[k]);
+                }
+            }
+            trial_id = sd::partition_add(trial_id, 1);
+            generation = sd::partition_add(generation, 1);
+            trials.values()[i].emplace(partition_take(CaseBeamStepTrial::make(
+                parent.accepted().model(), &parent, core::TrialId{trial_id},
+                core::NumericalGeneration{generation}, chain[i].reference, generations,
+                {clock.stamp, segment, 0, a::pchip::RequestedSide::Right}, std::move(nodes), rep,
+                geometry, plan, true, &clock)));
+            if (i)
+                require_coincident(current(i - 1).placement(), current(i).placement());
+        }
+        right.qualification[0] = recover(right.physical, right.reaction, current);
+        right.states = buffer<std::optional<CaseBeamStepState>>(chain.size());
+        right.observations = buffer<std::optional<CaseBeamFirstPoint>>(root.observations.size());
+        for (std::size_t i = 0; i < chain.size(); ++i) {
+            const auto& candidate = current(i);
+            const CaseBeamPhysicalSample sample{
+                candidate.trial().target(),
+                {right.physical.values()[2 * i], right.physical.values()[2 * i + 1]}};
+            const auto& reference = chain[i].reference;
+            const auto stage = partition_take(CaseBeamInertiaNewton::prepare_at_acceleration(
+                reference, candidate.placement(), generations, clock, candidate.trial(),
+                candidate.velocity(), sample.world, clock_limits, log, geometry, mass, plan,
+                &source));
+            const auto points = bn::assess_member_points(
+                source, root, partition_take(reference.view()).get(), grid().begin, candidate,
+                stage, nullptr, generations, mass, workspace, true, rep, geometry, math, work, plan,
+                sample, nullptr, true);
+            right.qualification[3] = std::max(right.qualification[3], points.maximum);
+            for (std::size_t j = 0; j < points.points.size(); ++j)
+                if (points.points.values()[j])
+                    right.observations.values()[j] = points.points.values()[j];
+        }
+        for (std::size_t i = 0; i < chain.size(); ++i) {
+            auto& trial = current(i);
+            const auto report = measure(trial, right.qualification);
+            right.states.values()[i].emplace(partition_take(
+                trial.commit(require_value(left.states.values()[i]), report, mass.cancellation)));
+        }
+        check();
+    }
     CaseBeamWeldInterval run() {
         prepare();
-        CaseBeamWeldInterval result{buffer<Frame>(sd::partition_add(grid().steps, 1))};
+        CaseBeamWeldInterval result{buffer<Frame>(frame_count)};
         auto frames = result.frames.values();
-        initialize(frames[0]);
-        for (std::size_t n = 1; n < frames.size(); ++n)
-            advance(frames[n], frames[n - 1], n > 1 ? &frames[n - 2] : nullptr, n,
-                    result.iterations);
+        initialize(frames.front());
+        std::size_t n = 1;
+        for (segment = 0; segment < clock.intervals.size(); ++segment) {
+            const bool chart = grid().restart == CaseClockRestart::ItemChartChange;
+            if (chart)
+                generations.chart =
+                    core::ChartGeneration{sd::partition_add(generations.chart.value(), 1)};
+            else if (segment) {
+                restart(frames[n], frames[n - 1]);
+                ++n;
+            }
+            slope = p::divide(p::integer(3), p::scale(from(grid().step), 1), work);
+            for (std::uint64_t step = 1; step <= grid().steps; ++step, ++n)
+                advance(frames[n], frames[n - 1], chart || step > 1 ? &frames[n - 2] : nullptr,
+                        step, result.iterations);
+        }
         for (std::size_t j = 0; j < root.observations.size(); ++j) {
             std::size_t found{};
-            for (const auto& frame : frames.subspan(1))
-                if (frame.observations.values()[j])
-                    ++found;
-            if (found != 1)
+            bool split = false;
+            for (std::size_t k = 1; k < frames.size(); ++k) {
+                if (!frames[k].observations.values()[j])
+                    continue;
+                const auto& state = require_value(frames[k].states.values()[0]);
+                const auto& time = state.velocity().time;
+                if (!time.step || (time.step == clock.intervals.values()[time.interval].steps &&
+                                   time.interval + 1 < clock.intervals.size() &&
+                                   clock.intervals.values()[time.interval + 1].restart !=
+                                       CaseClockRestart::ItemChartChange))
+                    split = true;
+                ++found;
+            }
+            const auto entry = partition_take(root.observations.at(partition_index(j))).record();
+            const auto* point = std::get_if<io::schema::ObservationPoint>(&entry);
+            if (!point ||
+                found != (split && point->comparison.record().side.text() == "both" ? 2U : 1U))
                 partition_fail(FailureCode::Unsupported);
         }
         check();
