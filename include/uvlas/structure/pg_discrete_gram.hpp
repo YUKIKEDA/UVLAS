@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <uvlas/core/floating_point_environment.hpp>
 #include <uvlas/structure/pg_conditioning.hpp>
 #include <variant>
 
@@ -29,6 +31,32 @@ struct PgOwnedDiscreteVolumePoint {
     ExactRational u, v, depth, weight;
 };
 
+/// Source-rule point range and execution lane of one actual accumulation task.
+struct PgDiscreteGramTask {
+    core::Index first_point{}, after_last_point{};
+    std::size_t lane{};
+    core::FloatingPointEnvironment controls{};
+};
+
+/// Task order is the order of the finite reduction, independent of thread completion.
+class PgDiscreteGramExecution {
+public:
+    static constexpr std::size_t capacity = 4;
+
+    [[nodiscard]] std::span<const PgDiscreteGramTask> tasks() const& noexcept {
+        return std::span{tasks_}.first(count_);
+    }
+    [[nodiscard]] std::span<const PgDiscreteGramTask> tasks() const&& = delete;
+    [[nodiscard]] std::size_t lanes() const noexcept {
+        return lanes_;
+    }
+
+private:
+    friend class PgDiscreteGram;
+    std::array<PgDiscreteGramTask, capacity> tasks_{};
+    std::size_t count_{}, lanes_{};
+};
+
 /// Conditioning qualified against exactly the finite rule retained here.
 class PgFixedDiscreteGramCertificate {
 public:
@@ -45,19 +73,22 @@ public:
         return rule_.values();
     }
     [[nodiscard]] std::span<const PgOwnedDiscreteVolumePoint> rule() const&& = delete;
+    [[nodiscard]] PgDiscreteGramExecution execution() const noexcept {
+        return rule_.size() == 0 ? PgDiscreteGramExecution{} : execution_;
+    }
     [[nodiscard]] std::uint32_t worker_count() const noexcept {
-        return worker_count_;
+        return static_cast<std::uint32_t>(execution().lanes());
     }
 
 private:
     friend class PgDiscreteGram;
     PgFixedDiscreteGramCertificate(PgConditioningCertificate&&,
                                    core::PlannedBuffer<PgOwnedDiscreteVolumePoint>,
-                                   std::uint32_t worker_count) noexcept;
+                                   PgDiscreteGramExecution) noexcept;
 
     PgConditioningCertificate conditioning_;
     core::PlannedBuffer<PgOwnedDiscreteVolumePoint> rule_;
-    std::uint32_t worker_count_;
+    PgDiscreteGramExecution execution_;
 };
 
 struct PgDiscreteGramGrid {
@@ -106,6 +137,9 @@ public:
         return rule_.values();
     }
     [[nodiscard]] std::span<const PgOwnedDiscreteVolumePoint> rule() const&& = delete;
+    [[nodiscard]] PgDiscreteGramExecution execution() const noexcept {
+        return rule_.size() == 0 ? PgDiscreteGramExecution{} : execution_;
+    }
     [[nodiscard]] PgDiscreteGramInfo info() const noexcept {
         return info_;
     }
@@ -123,12 +157,14 @@ private:
                  core::Workspace&, core::ResourcePlan&) noexcept;
 
     PgDiscreteGram(PgReferenceBasis&&, core::PlannedBuffer<PgGramEntry>, std::uint32_t,
-                   core::PlannedBuffer<PgOwnedDiscreteVolumePoint>, PgDiscreteGramInfo) noexcept;
+                   core::PlannedBuffer<PgOwnedDiscreteVolumePoint>, PgDiscreteGramExecution,
+                   PgDiscreteGramInfo) noexcept;
 
     PgReferenceBasis basis_;
     core::PlannedBuffer<PgGramEntry> entries_;
     std::uint32_t fractional_bits_;
     core::PlannedBuffer<PgOwnedDiscreteVolumePoint> rule_;
+    PgDiscreteGramExecution execution_;
     PgDiscreteGramInfo info_;
 };
 
