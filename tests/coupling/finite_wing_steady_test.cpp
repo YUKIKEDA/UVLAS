@@ -2088,6 +2088,7 @@ void run_refined_drag(const nlohmann::json& wing, const nlohmann::json& polar,
         const auto loads = take(cf::solve_discrete_circulation_loads(
             input, write_loads, std::move(flow), selected_caps, selected, *geometry_work, shared,
             *local, *kernel, memory));
+#ifdef UVLAS_CONTOUR_WORKER_CHECKPOINT_PROBE
         if (checkpoint != nullptr) {
             const auto tolerance = rational_word(2e-10);
             for (std::size_t i = 0; i < count; ++i) {
@@ -2098,6 +2099,7 @@ void run_refined_drag(const nlohmann::json& wing, const nlohmann::json& polar,
             checkpoint->verify(loads);
             return;
         }
+#endif
         if (formal_product) {
 #ifdef UVLAS_FINITE_WING_FORMAL_PRODUCT
             std::ifstream archive(UVLAS_FINITE_WING_COMMON_LIMIT);
@@ -2298,6 +2300,9 @@ void run_refined_drag(const nlohmann::json& wing, const nlohmann::json& polar,
 #endif
 
 void verify_selected_wing(const contour_checkpoint_test::Replay* checkpoint = nullptr) {
+#ifndef UVLAS_CONTOUR_WORKER_CHECKPOINT_PROBE
+    REQUIRE(checkpoint == nullptr);
+#endif
     std::ifstream source{UVLAS_FINITE_WING_CASE_FIXTURE};
     std::ifstream observations{UVLAS_FINITE_WING_STEADY_FIXTURE};
     REQUIRE(source);
