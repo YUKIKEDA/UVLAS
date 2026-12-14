@@ -9,6 +9,7 @@
 #include "coupling/case_beam_modal.hpp"
 #include "coupling/case_beam_uniform_translation.hpp"
 #include "coupling/case_beam_weld.hpp"
+#include "coupling/case_beam_weld_interval.hpp"
 #include "coupling/case_pg_interval_private.hpp"
 #include "coupling/enclosed_linear_private.hpp"
 #include "io/case_schema_test_adapter.hpp"
@@ -3159,6 +3160,7 @@ enum class WeldCheck : std::uint8_t {
     Transverse,
     IterationLimit,
     InitialAcceleration,
+    WeldTime,
     ColdMismatch,
     Unsupported
 };
@@ -3266,8 +3268,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool junction = check == WeldCheck::BendJunction;
     const bool bend = junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
-    const bool dynamic =
-        check == WeldCheck::InitialAcceleration || check == WeldCheck::ColdMismatch;
+    const bool dynamic = check == WeldCheck::WeldTime || check == WeldCheck::InitialAcceleration ||
+                         check == WeldCheck::ColdMismatch;
     const bool solve = dynamic || transverse || bend || check == WeldCheck::Solve ||
                        check == WeldCheck::Unsupported || mixed || member_loads ||
                        check == WeldCheck::WrongLoadOwner || check == WeldCheck::WrongOrder;
@@ -3375,6 +3377,161 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         const c::CaseBeamInitialStateAccuracy accuracy{
             threshold, threshold,
             c::CaseBeamCaseTranslationRateScales{{m::integer(1), m::integer(1), m::integer(1)}}};
+        if (check == WeldCheck::WeldTime) {
+            const auto& model = members.front().trial.trial().model();
+            const BeamAlgebraicConsumer consumer;
+            std::array<double, 12> scale{};
+            scale.fill(1.);
+            std::array<linear::UnitDimensions, 12> chart_units{}, force_units{};
+            for (std::size_t i = 0; i < 12; ++i) {
+                chart_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
+                force_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 2), 1, -2, 0, 0, 0, 0};
+            }
+            const linear::Context context{
+                {model.fingerprint(), model.generation(), generations.reference, generations.chart,
+                 core::SparsityGeneration{4}, core::NumericalGeneration{1},
+                 core::ScaleGeneration{6}, generations.precision, core::Precision::Binary64,
+                 core::WakePolicyGeneration{8}, core::TimeIntervalGeneration{9},
+                 core::BackendGeneration{10}},
+                core::TrialId{1},
+                core::ScopeId{12},
+                core::ScopeId{13},
+                0.};
+            const c::CaseBeamEndpointBalanceRequest correction{
+                {scale, scale, chart_units, force_units, context},
+                {linear::RetainedPrecision{core::NumericalGeneration{31}}, {}, consumer},
+                {linear::Norm::Infinity, 1e-12, 0., 1e-12, core::ObservationId{20},
+                 core::ObservationId{21}},
+                {12, 1, 5, 5, linear::EstimateAdmission{1U << 20U}},
+                {1e-12, 1e-12, 5e-13, 0.},
+                core::RhsGeneration{32},
+                20'000'000,
+                c::J1EndpointRefinement{core::RhsGeneration{33}, core::NumericalGeneration{34}}};
+            auto too_short = clock_limits;
+            too_short.maximum_steps_per_interval = 1;
+            const auto rejected = c::run_case_beam_weld_interval(
+                source, members, generations, clock, too_short, log, chain_limits, mass, accuracy,
+                correction, workspace, plan);
+            REQUIRE_FALSE(rejected);
+            CHECK(rejected.error().code == core::FailureCode::ResourceExceeded);
+            unchanged();
+            const auto run = c::run_case_beam_weld_interval(source, members, generations, clock,
+                                                            clock_limits, log, chain_limits, mass,
+                                                            accuracy, correction, workspace, plan);
+            unchanged();
+            if (!run)
+                FAIL("weld step failure " << static_cast<int>(run.error().code) << " at "
+                                          << plan.allocated_bytes() << " bytes");
+            CAPTURE(run->iterations, plan.allocated_bytes());
+            // beam-weld-time-oracle.py uses independent velocity unknowns.
+            const std::array reference{
+                std::array{q("0"), q("0"), q("0"), q("0"), q("-12000", "161"), q("48000", "161"),
+                           q("-2", "7")},
+                std::array{q("27640875", "620161473088"), q("32608875", "310080736544"),
+                           q("331690500", "9690023017"), q("782613000", "9690023017"),
+                           q("99153005046000", "1560093705737"),
+                           q("-135792020184000", "1560093705737"),
+                           q("-104403327284", "67830161119")},
+                std::array{q("247885657498470625", "3004689474239673033248"),
+                           q("224406873079230625", "1502344737119836516624"),
+                           q("1663804340602977000", "93896546069989782289"),
+                           q("660145929931842000", "93896546069989782289"),
+                           q("-2013424971845637888000", "93896546069989782289"),
+                           q("-7258550820817448448000", "93896546069989782289"),
+                           q("-317575200931829893154", "93896546069989782289")}};
+            REQUIRE(run->frames.size() == reference.size());
+            const auto near = [&](const m::Interval& actual, const m::Interval& expected) {
+                const auto error = m::absolute(m::subtract(actual, expected, work));
+                CAPTURE(c::enclosed_linear::outward_word(error.upper));
+                CHECK(m::compare(error.upper, threshold.lower) < 0);
+            };
+            const auto frames = run->frames.values();
+            for (std::size_t t = 0; t < frames.size(); ++t) {
+                const auto& frame = frames[t];
+                const auto& exact = reference[t];
+                CAPTURE(t, frame.iterations);
+                REQUIRE(frame.states.size() == 2);
+                REQUIRE(frame.physical.size() == 4);
+                for (const auto bound : frame.qualification)
+                    CHECK(bound <= 1.);
+                for (std::size_t i = 0; i < 2; ++i) {
+                    const auto& slot = frame.states.values()[i];
+                    if (!slot) {
+                        FAIL("missing accepted member");
+                        continue;
+                    }
+                    const auto& state = *slot;
+                    REQUIRE(state.accepted().active());
+                    CHECK(state.velocity().time.step == t);
+                    if (t) {
+                        const auto& older = frames[t - 1].states.values()[i];
+                        if (!older) {
+                            FAIL("missing previous member");
+                            continue;
+                        }
+                        CHECK(state.history().velocity.predecessor ==
+                              older->history().velocity.accepted);
+                    }
+                    for (std::size_t j = 0; j < 2; ++j) {
+                        const auto index = i + j;
+                        const auto& pose = state.placement().ends[j];
+                        const auto& speed = state.velocity().ends[j];
+                        const auto& accel = frame.physical.values()[2 * i + j];
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            const auto value = [&](std::size_t base) {
+                                return index && k == 0 ? from(exact[base + index - 1])
+                                                       : m::integer(0);
+                            };
+                            const auto position = m::add(
+                                value(0),
+                                m::scale(m::integer(k == 0 ? static_cast<int>(index) : 0), -1),
+                                work);
+                            near(from(pose.origin_metres[k]), position);
+                            const auto& rate = speed.translation_metres_per_second[k];
+                            near({from(rate.lower).lower, from(rate.upper).upper}, value(2));
+                            near(accel.translation_metres_per_second_squared[k], value(4));
+                            near(accel.spatial_rotation_radians_per_second_squared[k],
+                                 m::integer(0));
+                        }
+                    }
+                }
+                for (std::size_t j = 0; j < 6; ++j)
+                    near(frame.reaction[j], j ? m::integer(0) : from(exact[6]));
+                if (t == 0)
+                    continue;
+                REQUIRE(frame.observations.size() == 3);
+                for (std::size_t j = 0; j < 3; ++j) {
+                    const auto& point = frame.observations.values()[j];
+                    if ((t == 1) != (j == 0)) {
+                        CHECK_FALSE(point);
+                        continue;
+                    }
+                    if (!point) {
+                        FAIL("missing observation");
+                        continue;
+                    }
+                    CHECK(point->observation.value() == j + 1);
+                    CHECK(point->quantity == (j == 0   ? c::CaseBeamPointQuantity::Position
+                                              : j == 1 ? c::CaseBeamPointQuantity::Velocity
+                                                       : c::CaseBeamPointQuantity::Acceleration));
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        const auto& x = std::get<io::ScaledTwoWord>(point->world_components[k]);
+                        const auto words = c::enclosed_linear::word_enclosure(
+                            aero::detail::DoubleWord{x.high, x.low}, work);
+                        const auto radius = c::enclosed_linear::finite_word(x.radius);
+                        const m::Interval bound{m::subtract(words, radius, work).lower,
+                                                m::add(words, radius, work).upper};
+                        const auto station =
+                            m::add(from(q("1", "100")),
+                                   m::divide(from(exact[0]), m::integer(50), work), work);
+                        const auto expected = j == 0 ? station : from(exact[j == 1 ? 3 : 5]);
+                        near(m::scale(bound, m::exponent(x.exponent2)),
+                             k == 0 ? expected : m::integer(0));
+                    }
+                }
+            }
+            return;
+        }
         const auto recovered =
             c::recover_case_weld_acceleration(source, members, generations, clock, clock_limits,
                                               log, chain_limits, mass, accuracy, workspace, plan);
@@ -3848,6 +4005,30 @@ void clamp_chain(a::JsonToken& model) {
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
       "components":[0,1,2,3,4,5],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+}
+
+TEST_CASE("Welded members advance the coupled BDF2 history with Case observations",
+          "[.beam-weld-time][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05][verification]["
+          "negative]") {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true, 2);
+    clamp_chain(input.field("model"));
+    // Preserve the 300 s allocation of the single-step fixture per
+    // step for the whole two-step Case. Instrumented builds use their
+    // existing wall budget. Production checks a single Case deadline.
+    input.field("resources").set("maximum_wall_seconds", a::parse("600"));
+    configure_beam_wall_budget(input);
+    input.field("analysis").set("loads", a::parse(R"([
+        {"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.5,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[2,0,0]}}
+    ])"));
+    extend_beam_observations(input, {"0.00390625", "0.00390625"});
+    auto& observations = input.field("observations").elements;
+    for (std::size_t i = 1; i < 3; ++i) {
+        observations[i].field("point").field("target").set("id", a::string("2"));
+        observations[i].field("point").set("coordinates", a::parse("[0.5,0,0]"));
+        observations[i].set("quantity", a::string(i == 1 ? "velocity" : "acceleration"));
+    }
+    verify_weld(input, section, 0, WeldCheck::WeldTime);
 }
 
 TEST_CASE(
