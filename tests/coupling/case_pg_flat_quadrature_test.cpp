@@ -21,6 +21,7 @@
 #include "coupling/case_pg_flat_replay.hpp"
 #include "coupling/checkpoint_execution_environment.hpp"
 #include "coupling/checkpoint_flat_projected_rhs.hpp"
+#include "flat_checkpoint_groups_test.hpp"
 #include "source_digest.hpp"
 #include "structure/pg_flat_correction.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
@@ -2736,6 +2737,7 @@ void flat_recovery_process(bool save, bool physical = false) {
         const auto& owner = state.chart;
         const auto& seed = state.seed;
         const auto& system = state.system();
+        test::flat_checkpoint::check_groups(source, state);
         const std::array inputs{state.patch.trial_input()};
         CHECK(exact(seed.trial().potential().lower) <= Q{-1, 25});
         CHECK(exact(seed.trial().potential().upper) >= Q{-1, 25});
@@ -2770,10 +2772,24 @@ void flat_recovery_process(bool save, bool physical = false) {
             REQUIRE_FALSE(stale);
             CHECK(stale.error().code == Code::StaleGeneration);
             REQUIRE(state.restore_rhs(std::move(*projection), {}));
+            const auto repeated = CaseFlatCheckpointGroups::prepare(source, state, plan,
+                                                                    core::Operation::Recover, {});
+            REQUIRE_FALSE(repeated);
+            CHECK(repeated.error().code == Code::StaleGeneration);
             CHECK(system.projected_rhs().generation() == core::NumericalGeneration{72});
         }
+        const auto product = fixture::take(solve_flat_replay_correction(source, state, work, plan));
+        const auto& expected_words =
+            std::get<numerics::TwoWord<double>>(correction.solution.values().storage());
+        const auto& actual_words =
+            std::get<numerics::TwoWord<double>>(product.solution.values().storage());
+        const auto bits = [](double value) { return std::bit_cast<std::uint64_t>(value); };
+        REQUIRE(std::ranges::equal(expected_words.hi.values(), actual_words.hi.values(), {}, bits,
+                                   bits));
+        REQUIRE(std::ranges::equal(expected_words.lo.values(), actual_words.lo.values(), {}, bits,
+                                   bits));
         auto result =
-            seed.advance(source, owner, inputs, system, correction, trial_limits, workspace, plan);
+            seed.advance(source, owner, inputs, system, product, trial_limits, workspace, plan);
         INFO((result ? -1 : static_cast<int>(result.error().code)));
         REQUIRE(result);
         CHECK(exact(result->accepted_step()) > 0);
