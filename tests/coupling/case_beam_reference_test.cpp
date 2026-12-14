@@ -4462,6 +4462,15 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
              m::divide(m::integer(200), m::integer(7), work));
         near(spectrum.original.mass.values()[6 * 12 + 6],
              m::divide(m::integer(7), m::integer(6), work));
+        auto boundary = request;
+        boundary.accuracy.residual.budget = 1e-10;
+        const auto at_limit = solve_modes(boundary);
+        REQUIRE(at_limit);
+        CHECK(at_limit->residual_upper <= boundary.accuracy.residual.budget);
+        boundary.accuracy.residual.budget = std::nextafter(1e-10, 1.);
+        const auto too_loose = solve_modes(boundary);
+        REQUIRE_FALSE(too_loose);
+        CHECK(too_loose.error().code == core::FailureCode::InvalidInput);
         auto stale = request;
         stale.scales.context.trial = core::TrialId{53};
         const auto mismatched = solve_modes(stale);
