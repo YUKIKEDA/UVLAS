@@ -1,5 +1,6 @@
 #include "case_dictionary.hpp"
 #include "inspect_result.hpp"
+#include "si_catalog_preview.hpp"
 #include "standalone_resume.hpp"
 #include "validate_case.hpp"
 
@@ -943,6 +944,21 @@ PYBIND11_MODULE(_uvlas, module) {
         py::arg("checkpoint_dir").none(false), py::kw_only(), py::arg("case").none(false),
         py::arg("si_requirements").none(false),
         "Validate one checkpoint selection, the original Case and its explicit SI requirements.");
+    module.def(
+        "si_catalog",
+        [](const uvlas::app::ValidatedCase& input) {
+            return boundary(core::Operation::PrepareModel, [&] {
+                const auto result = [&] {
+                    const py::gil_scoped_release release;
+                    return uvlas::app::si_catalog_preview(input);
+                }();
+                if (!result)
+                    return Reply{result.error()};
+                return Reply{py::bytes(result->values().data(), result->size())};
+            });
+        },
+        py::arg("case").none(false),
+        "Return the owned Case's SI quantity paths and dimensions as UTF-8 JSON bytes.");
     module.def(
         "inspect_result",
         [](const std::filesystem::path& directory, bool provenance, bool resolved_case) {
