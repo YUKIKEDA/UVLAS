@@ -6,6 +6,7 @@
 #include <span>
 #include <uvlas/core/state.hpp>
 #include <uvlas/numerics/backend_memory.hpp>
+#include <uvlas/numerics/dense_residual_execution.hpp>
 #include <uvlas/numerics/precision.hpp>
 #include <variant>
 
@@ -386,13 +387,21 @@ public:
     }
     /// A temporary cannot provide borrowed diagnostics.
     [[nodiscard]] const Certificate& certificate() const&& = delete;
+    /// Return an owned observation if a dense residual team evaluated nonempty rows.
+    [[nodiscard]] std::optional<DenseResidualExecution> dense_residual_execution() const noexcept {
+        return dense_residual_execution_;
+    }
 
 private:
     friend class detail::SolutionFactory;
-    Solution(PrecisionBuffer<Scalar> values, Certificate certificate) noexcept
-        : values_(std::move(values)), certificate_(std::move(certificate)) {}
+    Solution(PrecisionBuffer<Scalar> values, Certificate certificate,
+             std::optional<DenseResidualExecution> execution) noexcept
+        : values_(std::move(values)),
+          certificate_(std::move(certificate)),
+          dense_residual_execution_(execution) {}
     PrecisionBuffer<Scalar> values_;
     Certificate certificate_;
+    std::optional<DenseResidualExecution> dense_residual_execution_;
 };
 
 /// Borrowed nonsymmetric real operator. Matrix must remain live during prepare/solve.
