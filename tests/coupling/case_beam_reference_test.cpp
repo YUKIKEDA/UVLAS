@@ -3123,7 +3123,7 @@ a::JsonToken weld_input(const BendSection& section, bool chain) {
     return input;
 }
 
-enum class WeldCheck : std::uint8_t { Normal, Invalid, Shift, Resources };
+enum class WeldCheck : std::uint8_t { Normal, Invalid, Shift, Resources, BodyCouple };
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
                  WeldCheck check = WeldCheck::Normal) {
     namespace m = aero::detail::p1;
@@ -3222,7 +3222,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     }
     const auto assembled = evaluate(limits, mass);
     unchanged();
-    if (check != WeldCheck::Normal) {
+    if (check == WeldCheck::Invalid || check == WeldCheck::Shift) {
         REQUIRE_FALSE(assembled);
         CHECK(assembled.error().code == core::FailureCode::InvalidInput);
         return;
@@ -3261,12 +3261,21 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             if (representatives[i] != i)
                 continue;
             for (std::size_t j = 0; j < 3; ++j) {
+                if (check == WeldCheck::BodyCouple) {
+                    // Local +x maps to world +y under the quarter turn.
+                    close(nodes[i].force_newtons[j], zero);
+                    close(nodes[i].moment_newton_metres[j],
+                          i == 1 && j == 1 ? m::integer(-1) : zero);
+                    continue;
+                }
                 // Original residuals are internal minus external. A unit +x
                 // force at (1,1,0) needs a -x force and +z reaction at (1,0,0).
                 close(nodes[i].force_newtons[j], i == 1 && j == 0 ? m::integer(-1) : zero);
                 close(nodes[i].moment_newton_metres[j], i == 1 && j == 2 ? m::integer(1) : zero);
             }
         }
+        if (check == WeldCheck::BodyCouple)
+            return;
         // dx=2, dtheta_z=3 gives dx_2=-1. Reaction work must be +1.
         close(m::add(m::scale(nodes[1].force_newtons[0], 1),
                      m::multiply(m::integer(3), nodes[1].moment_newton_metres[2], work), work),
@@ -3302,7 +3311,12 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
 TEST_CASE("Beam end welds retain a branch and close a rotated offset cycle",
           "[.beam-weld][V-BEAM][CN-D04][FD-05][verification]") {
     const auto& section = bend_sections.front();
-    verify_weld(weld_input(section, false), section, 0);
+    auto input = weld_input(section, false);
+    verify_weld(input, section, 0);
+    auto& load = input.field("analysis").field("loads").elements.front();
+    load.set("kind", a::string("couple"));
+    load.set("frame", a::string("body"));
+    verify_weld(input, section, 0, WeldCheck::BodyCouple);
 }
 
 TEST_CASE("Beam end welds reject inconsistent frames and retain stationary candidates",
@@ -3310,6 +3324,10 @@ TEST_CASE("Beam end welds reject inconsistent frames and retain stationary candi
     const auto& section = bend_sections.front();
     auto input = weld_input(section, false);
     auto& edges = input.field("model").field("joints").elements;
+    SECTION("improper relative rotation") {
+        edges[2].field("relative").set("rotation", a::parse("[[0,1,0],[1,0,0],[0,0,1]]"));
+        verify_weld(input, section, 0, WeldCheck::Invalid);
+    }
     SECTION("rotational closure") {
         edges[2].field("relative").set("rotation", a::parse("[[1,0,0],[0,1,0],[0,0,1]]"));
         verify_weld(input, section, 0, WeldCheck::Invalid);

@@ -105,8 +105,16 @@ void connect(const io::SiCase& source, const io::schema::Model& model, Members m
         const auto b = endpoint(weld->second.record(), weld->second_end);
         const auto& first = reference(members[a / 2]);
         const auto& second = reference(members[b / 2]);
-        const auto relative = case_beam_read_frame(source, weld->relative.record(),
-                                                   first.material_length_metres, math);
+        const auto relative = [&] {
+            try {
+                return case_beam_read_frame(source, weld->relative.record(),
+                                            first.material_length_metres, math);
+            } catch (const q::PartitionAbort& error) {
+                if (error.failure.code == FailureCode::GeometryInvalid)
+                    partition_fail(FailureCode::InvalidInput);
+                throw;
+            }
+        }();
         // Each edge equals inverse(g_a)*g_b exactly, including redundant edges.
         // Products along every path telescope, hence every cycle closes.
         require_relative(first.endpoints[a % 2], second.endpoints[b % 2], relative, math);
