@@ -1227,7 +1227,7 @@ add_test(NAME coupling.case_pg_flat_quadrature.gram-workers
 set_tests_properties(coupling.case_pg_flat_quadrature.gram-workers PROPERTIES
     LABELS "FD-09;N4-08;integration;verification"
     TIMEOUT ${pg_flat_case_timeout})
-foreach(check gradient line-search reduction newton-scales reaction loaded-trial displacement convergence)
+foreach(check gradient line-search reduction newton-scales reaction loaded-trial transient-momentum displacement convergence)
     add_test(NAME coupling.case_pg_flat_quadrature.${check}
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-${check}]")
     set_tests_properties(coupling.case_pg_flat_quadrature.${check} PROPERTIES

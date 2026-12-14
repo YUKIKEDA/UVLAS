@@ -5,6 +5,7 @@
 #include "coupling/case_pg_flat_displacement.hpp"
 #include "coupling/case_pg_flat_equilibrium.hpp"
 #include "coupling/case_pg_flat_line_search.hpp"
+#include "coupling/case_pg_flat_momentum.hpp"
 #include "coupling/case_pg_flat_newton_policy.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
 #include "coupling/case_pg_flat_reaction.hpp"
@@ -43,8 +44,8 @@ pg::PgReferenceLimits limits() {
     return {exact, 200'000, 256, {}};
 }
 
-fixture::JsonToken case_with_rules() {
-    auto input = fixture::root("structural_static");
+fixture::JsonToken case_with_rules(std::string_view example = "structural_static") {
+    auto input = fixture::root(example);
     input.field("numerics").field("quadrature").set("structure", fixture::json(R"({
             "kind":"active",
             "surface_degree":36,
@@ -151,10 +152,12 @@ pg::ExactRational own(const Q& value, const pg::PgReferenceLimits& work,
         numerator(value).str(), denominator(value).str(), work.algebra, memory));
 }
 
-CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
-                                    core::Workspace& workspace, core::ResourcePlan& memory,
-                                    std::uint64_t maximum_sources = 1,
-                                    std::optional<std::uint64_t> maximum_gram_workers = {}) {
+core::Result<CasePgChart> try_placement_chart(const io::SiCase& input,
+                                              const pg::PgReferenceLimits& work,
+                                              core::Workspace& workspace,
+                                              core::ResourcePlan& memory,
+                                              std::uint64_t maximum_sources,
+                                              std::optional<std::uint64_t> maximum_gram_workers) {
     constexpr auto profile = std::uint64_t{48} << 30U;
     constexpr std::uint64_t steps = 10'000'000'000'000;
     const CasePgReferenceLimits geometry{{work.algebra, 4, {}},
@@ -197,8 +200,15 @@ CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferen
                            pg::PgLineQuadratureNode{half, third},
                            pg::PgLineQuadratureNode{upper, third}};
     const std::array rule{CasePgRuleBinding{1, pg::PgVolumeProductRule{plane, plane, depth}}};
+    return coupling::detail::prepare_case_pg_chart(input, rule, limits, workspace, memory);
+}
+
+CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
+                                    core::Workspace& workspace, core::ResourcePlan& memory,
+                                    std::uint64_t maximum_sources = 1,
+                                    std::optional<std::uint64_t> maximum_gram_workers = {}) {
     return fixture::take(
-        coupling::detail::prepare_case_pg_chart(input, rule, limits, workspace, memory));
+        try_placement_chart(input, work, workspace, memory, maximum_sources, maximum_gram_workers));
 }
 
 fixture::JsonToken placement_case() {
@@ -1095,6 +1105,118 @@ void verify_observation_owners(const coupling::detail::CasePgFlatEquilibriumAcce
     assert_crossed(second, first_id);
 }
 
+void verify_momentum_block(const CasePgChart& owner,
+                           std::span<const coupling::detail::CasePgFlatTrialPatch> patches,
+                           const coupling::detail::CasePgFlatTrialLimits& caps,
+                           core::Workspace& workspace, core::ResourcePlan& memory,
+                           const Q& endpoint, const Q& applied_work) {
+    using namespace coupling::detail;
+    const auto& work = caps.arithmetic;
+    const auto& chart = owner.chart();
+    const auto id = fixture::take(chart.identity());
+    const auto reference = patches.front().bound.patch().reference_coordinates();
+    const auto free = chart.free_columns();
+    const auto field = [&](const Q& amplitude, bool position) {
+        std::vector<pg::PgCartesianExactPosition> values(free.size());
+        for (std::size_t i = 0; i < free.size(); ++i) {
+            const auto& point = reference[static_cast<std::size_t>(free[i])];
+            values[i][0] = own(amplitude * exact(point[0]), work, memory);
+            if (position)
+                for (std::size_t axis = 1; axis < 3; ++axis)
+                    values[i][axis] = own(exact(point[axis]), work, memory);
+        }
+        return values;
+    };
+    // Stretch 1+2t+3t^2 with endpoint offsets of 1/64 and 1/16.
+    // Deliberately leave a nonzero kinematic residual. The correction
+    // perturbs position and velocity independently, with slopes 1 and 2.
+    const Q lambda{65, 64};
+    const auto q = field(lambda, true), qp = field(Q{3, 4}, true), qo = field(2, true);
+    const auto up = field(-1, false), uo = field(-4, false);
+    auto u = field(Q{33, 16}, false);
+    const auto dq = field(1, false);
+    auto du = field(2, false);
+    for (std::size_t i = 0; i < free.size(); ++i) {
+        const auto x = exact(dq[i][0]);
+        u[i][1] = own(x, work, memory);
+        u[i][2] = own(-x, work, memory);
+        du[i][1] = own(3 * x, work, memory);
+        du[i][2] = own(-3 * x, work, memory);
+    }
+    const auto now = own(endpoint, work, memory), last = own(endpoint - Q{1, 2}, work, memory),
+               older = own(endpoint - 1, work, memory);
+    const PgFlatBdf2Step step{{now, {id, q}, {id, u}},
+                              {last, {id, qp}, {id, up}},
+                              {older, {id, qo}, {id, uo}},
+                              {id, dq},
+                              {id, du}};
+    const PgFlatMomentumLimits limits{work, work, caps, work};
+    const auto result =
+        fixture::take(evaluate_pg_flat_momentum(owner, patches, step, limits, workspace, memory));
+    REQUIRE(result.chart == id);
+    REQUIRE(result.kinematic.size() == free.size());
+    REQUIRE(result.delta_kinematic.size() == free.size());
+    REQUIRE(result.delta_newtons.independent_force.size() == free.size());
+    REQUIRE(result.original_newtons.size() == reference.size());
+    const std::array<Q, 3> kinematic{Q{-1, 64}, -1, 1}, delta{1, -3, 3};
+    std::array<Q, 3> reduced{}, lower{}, upper{};
+    for (std::size_t i = 0; i < free.size(); ++i)
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto probe = exact(dq[i][0]);
+            CHECK(exact(result.kinematic.values()[i][axis]) == probe * kinematic[axis]);
+            CHECK(exact(result.delta_kinematic.values()[i][axis]) == probe * delta[axis]);
+            reduced[axis] +=
+                probe * exact(result.delta_newtons.independent_force.values()[i][axis]);
+        }
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+        const auto x = exact(reference[i][0]);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto& item = result.original_newtons.values()[i][axis];
+            lower[axis] += x * exact(x < 0 ? item.upper : item.lower);
+            upper[axis] += x * exact(x < 0 ? item.lower : item.upper);
+        }
+    }
+    // Integral rho*x^2 dV = 1/30, strain energy = (lambda^2-1)^2/2.
+    // D_h v = (6+3/16,3,-3), delta D_h v = (6,9,-9); traction work is known.
+    const std::array<Q, 3> expected{
+        Q{99, 16} / 30 + 2 * lambda * (lambda * lambda - 1) - applied_work, Q{1, 10}, Q{-1, 10}};
+    const std::array<Q, 3> tangent{Q{6, 30} + 6 * lambda * lambda - 2, Q{3, 10}, Q{-3, 10}};
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        CAPTURE(axis);
+        CHECK(lower[axis] <= expected[axis]);
+        CHECK(expected[axis] <= upper[axis]);
+        CHECK(upper[axis] - lower[axis] < Q{1, 1'000'000'000});
+        CHECK(reduced[axis] == tangent[axis]);
+    }
+
+    const auto reject = [&](const PgFlatBdf2Step& candidate, const PgFlatMomentumLimits& budget,
+                            core::FailureCode code) {
+        const auto failure =
+            evaluate_pg_flat_momentum(owner, patches, candidate, budget, workspace, memory);
+        REQUIRE_FALSE(failure);
+        CHECK(failure.error().code == code);
+    };
+    auto foreign = step;
+    foreign.older.velocity_metres_per_second.identity.bytes.front() ^= std::byte{1};
+    reject(foreign, limits, core::FailureCode::StaleGeneration);
+    auto short_step = step;
+    short_step.delta_velocity.values = std::span{du}.first(1);
+    reject(short_step, limits, core::FailureCode::InvalidInput);
+    reject({step.current, step.older, step.previous, step.delta_position, step.delta_velocity},
+           limits, core::FailureCode::InvalidInput);
+    reject({step.previous, step.current, step.older, step.delta_position, step.delta_velocity},
+           limits, core::FailureCode::InvalidInput);
+    auto exhausted = limits;
+    exhausted.assembly.maximum_scalar_operations = 0;
+    reject(step, exhausted, core::FailureCode::ResourceExceeded);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC request_stop.
+    std::stop_source stop;
+    REQUIRE(stop.request_stop());
+    auto cancelled = limits;
+    cancelled.assembly.cancellation = stop.get_token();
+    reject(step, cancelled, core::FailureCode::Cancelled);
+}
+
 void verify_flat_case_trial(FlatCaseTrialCheck check) {
     using namespace coupling::detail;
     const bool unloaded =
@@ -1647,6 +1769,8 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
     CHECK(seed.identity == id);
     REQUIRE(seed.values.size() == reference.size());
     CHECK(std::ranges::equal(seed.values, reference));
+    if (check == FlatCaseTrialCheck::Loaded)
+        verify_momentum_block(chart, inputs, caps, workspace, memory, 0, Q{1, 25});
     const auto& trial = result->trial();
     const Q expected_potential{-1, 25};
     CHECK(exact(trial.potential().lower) <= expected_potential);
@@ -1883,8 +2007,100 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
 } // namespace
 
 TEST_CASE("Flat Case trial connects admissibility, dead load and original tangent work",
-          "[flat-loaded-trial][R-05][ST-08][N4-05][FD-10][negative]") {
+          "[flat-loaded-trial][R-05][ST-08][N4-05][FD-10][J1-D01][negative]") {
     verify_flat_case_trial(FlatCaseTrialCheck::Loaded);
+}
+
+TEST_CASE("Fixed transient Case keeps the structural inertia separate from aerodynamic loads",
+          "[flat-transient-momentum][J1-D01][ST-08][FD-10][negative][verification]") {
+    using namespace coupling::detail;
+    auto input = case_with_rules("coupled_transient");
+    auto& model = input.field("model");
+    auto& material = model.field("materials").elements.front();
+    material.set("young", fixture::json("200"));
+    material.set("density", fixture::json("5"));
+    model.field("geometry")
+        .elements.front()
+        .field("thickness")
+        .set("values", fixture::json("[0.02,0.02,0.02,0.02]"));
+    input.field("analysis")
+        .set("intervals", fixture::json(R"([{"start":0,"end":1,"step":0.5,"restart":"initial"}])"));
+    core::ResourcePlan memory{fixture::budget};
+    auto work = limits();
+    work.maximum_scalar_operations = 700'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto source = si(input, memory);
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    REQUIRE_FALSE(chart.static_source());
+    REQUIRE(chart.motion() == nullptr);
+    const auto shell = numerics::PatchId{1};
+    const auto static_binding = chart.static_point_patch(shell, 1);
+    REQUIRE_FALSE(static_binding);
+    CHECK(static_binding.error().code == core::FailureCode::Unsupported);
+    const auto rules = fixture::take(CasePgFlatQuadrature::prepare(source, work, memory));
+    const auto prepared = fixture::take(CasePgFlatPreparedPatch::prepare_unloaded_transient(
+        source, chart, shell, 1, rules, work, memory));
+    const std::array inputs{prepared.trial_input()};
+    const auto& patch = inputs.front();
+    REQUIRE(patch.force.newtons.size() == patch.bound.patch().reference_coordinates().size());
+    for (const auto& row : patch.force.newtons.values())
+        for (const auto& item : row) {
+            CHECK(item.lower.sign() == 0);
+            CHECK(item.upper.sign() == 0);
+        }
+    const CasePgFlatTrialLimits caps{work, work, 32, 10};
+    verify_momentum_block(chart, inputs, caps, workspace, memory, 1, 0);
+
+    auto moving = input;
+    moving.field("model")
+        .field("supports")
+        .elements.front()
+        .field("motion")
+        .set(
+            "translation",
+            fixture::json(
+                R"({"kind":"polynomial","origin":0,"scale":1,"coefficients":[[0,0,0],[0,0,1]],"domain":[0,1]})"));
+    const auto motion = try_placement_chart(si(moving, memory), work, workspace, memory, 1, {});
+    REQUIRE_FALSE(motion);
+    CHECK(motion.error().code == core::FailureCode::Unsupported);
+    auto changed = input;
+    changed.field("model").field("materials").elements.front().set("density", fixture::json("6"));
+    const auto foreign = si(changed, memory);
+    const auto mismatch = CasePgFlatPreparedPatch::prepare_unloaded_transient(
+        foreign, chart, shell, 1, rules, work, memory);
+    REQUIRE_FALSE(mismatch);
+    CHECK(mismatch.error().code == core::FailureCode::StaleGeneration);
+    const auto reject = [&](const fixture::JsonToken& candidate) {
+        const auto altered = si(candidate, memory);
+        const auto fixed = prepare_placement_chart(altered, work, workspace, memory);
+        const auto quadrature = fixture::take(CasePgFlatQuadrature::prepare(altered, work, memory));
+        const auto invalid = CasePgFlatPreparedPatch::prepare_unloaded_transient(
+            altered, fixed, shell, 1, quadrature, work, memory);
+        REQUIRE_FALSE(invalid);
+        CHECK(invalid.error().code == core::FailureCode::Unsupported);
+    };
+    const auto loads = fixture::json(R"([{
+       "kind":"traction","id":"1","region":{"target":{"kind":"shell","id":"1"},
+       "kind":"edge","geometry":"1","boundary":1,"side":"interior"},
+       "frame":"world","area":"reference","spatial":{"kind":"constant","value":[2,0,0]},
+       "multiplier":{"kind":"constant","value":[1]}}])");
+    auto loaded = input;
+    loaded.field("analysis").set("loads", loads);
+    reject(loaded);
+    loaded = input;
+    loaded.field("model").field("shells").elements.front().set("loads", loads);
+    reject(loaded);
+    auto damped = input;
+    damped.field("model")
+        .field("shells")
+        .elements.front()
+        .field("layers")
+        .elements.front()
+        .field("viscosity")
+        .elements.front()
+        .elements.front() = fixture::json("1");
+    reject(damped);
 }
 
 TEST_CASE("Flat Case volumes assemble, merge and reduce the same exact native tangent",
