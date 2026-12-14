@@ -28,4 +28,17 @@ assemble_pg_flat_aero_balance(const PgFlatMomentum&, const CaseStaticPgPointPatc
                               const structure::PgPreparedReferenceProjection&,
                               const PgFlatAeroLimits&, core::ResourcePlan&) noexcept;
 
+struct PgFlatMomentumDual {
+    structure::PgSparseChartIdentity chart;
+    DiscreteLoadSource loads;
+    core::PlannedBuffer<structure::PgShellCartesianEnclosure> residual, direction;
+};
+
+/// Apply the fixed chart transpose to both complete interval fields. The
+/// unreduced balance stays with the caller for reactions and physical checks.
+/// One chart action per free coefficient suffices for the common XYZ map.
+[[nodiscard]] core::Result<PgFlatMomentumDual> reduce_pg_flat_aero_balance(
+    const CasePgChart&, const PgFlatAeroBalance&, const structure::PgReferenceLimits& assembly,
+    const structure::PgReferenceLimits& chart_call, core::Workspace&, core::ResourcePlan&) noexcept;
+
 } // namespace uvlas::coupling::detail
