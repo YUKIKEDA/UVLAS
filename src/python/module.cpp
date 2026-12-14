@@ -927,14 +927,17 @@ PYBIND11_MODULE(_uvlas, module) {
         "Copy a schema dictionary and validate it with an optional external-reference root.");
     module.def(
         "inspect_result",
-        [](const std::filesystem::path& directory, bool provenance) {
+        [](const std::filesystem::path& directory, bool provenance, bool resolved_case) {
             return boundary(core::Operation::WriteResults, [&] {
+                if (provenance && resolved_case)
+                    return invalid(core::Operation::WriteResults);
                 const auto result = [&] {
                     const py::gil_scoped_release release;
                     using uvlas::app::InspectionOutput;
-                    return uvlas::app::inspect_result_file(directory,
-                                                           provenance ? InspectionOutput::Provenance
-                                                                      : InspectionOutput::Status);
+                    const auto output = provenance      ? InspectionOutput::Provenance
+                                        : resolved_case ? InspectionOutput::ResolvedCase
+                                                        : InspectionOutput::Status;
+                    return uvlas::app::inspect_result_file(directory, output);
                 }();
                 if (!result) {
                     return Reply{result.error().failure};
@@ -948,5 +951,6 @@ PYBIND11_MODULE(_uvlas, module) {
             });
         },
         py::arg("directory").none(false), py::kw_only(), py::arg("provenance").noconvert() = false,
-        "Return the verified original status or provenance bytes.");
+        py::arg("resolved_case").noconvert() = false,
+        "Return the verified original status, provenance or resolved Case bytes.");
 }
