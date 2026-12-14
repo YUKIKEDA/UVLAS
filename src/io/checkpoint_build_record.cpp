@@ -10,7 +10,7 @@ namespace {
 using Code = core::FailureCode;
 using Operation = core::Operation;
 constexpr std::uint64_t version = 1;
-constexpr std::size_t header_words = 2;
+constexpr std::size_t header_words = checkpoint_build_record_header_words;
 constexpr std::size_t width = sizeof(std::uint64_t);
 
 constexpr std::uint64_t word_count(std::uint64_t bytes) noexcept {

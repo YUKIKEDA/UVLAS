@@ -206,7 +206,7 @@ class CaseFileOperations(unittest.TestCase):
                 before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
                 check(case, document, code, b"checkpoint admission", exit_code)
                 self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
-            # A valid budget admits the container, but the second shell rules out replay.
+            # A complete layout admits the container, but the second shell rules out replay.
             # Even this failure after admission must not publish a status or touch the Case.
             incompatible = json.loads(original)
             shells = incompatible["model"]["shells"]
@@ -225,9 +225,60 @@ class CaseFileOperations(unittest.TestCase):
             for row in request["quantities"]:
                 row.update(si_scale="1", absolute="1e-25", relative="1e-25")
             raw = struct.pack("<4Q", 10_000_000_000, 10, 20, 1)
-            manifest["chunks"][0]["sha256"] = hashlib.sha256(raw).hexdigest()
-            (checkpoint / "chunk-resume-budget-v1.bin").write_bytes(raw)
-            (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+            # Independently frame all seven vectors. Only the budget is decoded
+            # before preparation. No dummy physics may reach a result directory.
+            vectors = {
+                "environment-build": ("u64", 3),
+                "environment-pg-gram": ("u64", 31),
+                "environment-runtime-images": ("u64", 26),
+                "environment-thread-fp": ("u64", 5),
+                "flat-rhs-hi-v2": ("f64", 216),
+                "flat-rhs-lo-v2": ("f64", 216),
+                "resume-budget-v1": ("u64", 4),
+            }
+
+            def install(layout):
+                chunks = []
+                for name, (dtype, count) in layout.items():
+                    payload = raw if name == "resume-budget-v1" else bytes(8 * count)
+                    chunks.append(
+                        {
+                            "name": name,
+                            "dtype": dtype,
+                            "shape": [count],
+                            "bytes": len(payload),
+                            "sha256": hashlib.sha256(payload).hexdigest(),
+                        }
+                    )
+                    (checkpoint / f"chunk-{name}.bin").write_bytes(payload)
+                manifest["chunks"] = chunks
+                (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+
+            def corrupt():
+                before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
+                check(
+                    other, request, uvlas.FailureCode.CheckpointCorrupt, b"checkpoint admission", 6
+                )
+                self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
+                self.assertEqual(list(copied.iterdir()), [other])
+
+            for name, (dtype, count) in vectors.items():
+                with self.subTest(chunk=name):
+                    install(vectors)
+                    (checkpoint / f"chunk-{name}.bin").unlink()
+                    install({key: value for key, value in vectors.items() if key != name})
+                    corrupt()
+                    install(vectors | {name: ("i64", count)})
+                    corrupt()
+                    install(vectors)
+                    row = next(item for item in manifest["chunks"] if item["name"] == name)
+                    row["shape"] = [count, 1]
+                    (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+                    corrupt()
+                    if name != "resume-budget-v1":
+                        install(vectors | {name: (dtype, count - 1)})
+                        corrupt()
+            install(vectors)
             before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
             check(other, request, unsupported, b"checkpoint recovery")
             self.assertEqual(list(copied.iterdir()), [other])

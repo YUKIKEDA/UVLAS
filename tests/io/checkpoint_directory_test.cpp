@@ -418,9 +418,17 @@ TEST_CASE("Explicit SI requirements bind physical checkpoint precision by exact 
     reject(acquire({}), Code::CheckpointIncompatible);
     auto pending = take(acquire(expected.version));
     CHECK(pending.budget() == consumed);
+    const auto length = [&](const cp::PendingCheckpoint& snapshot, const std::stop_token& stop) {
+        return snapshot.required_vector_length(cp::checkpoint_resume_budget_name,
+                                               cp::CheckpointDtype::U64, stop);
+    };
+    reject(length(pending, cancel.get_token()), Code::Cancelled);
+    CHECK(take(length(pending, {})) == 4);
     reject(std::move(pending).release(changed, {}), Code::CheckpointIncompatible);
     auto retry = take(acquire(expected.version));
     const auto released = std::move(retry).release(equivalent, {});
+    // NOLINTNEXTLINE(bugprone-use-after-move): a released manifest cannot authorize another read.
+    reject(length(retry, {}), Code::StaleGeneration);
     CHECK(released);
     CHECK(read(equivalent));
     changed.precision = expected.precision;
