@@ -3,6 +3,7 @@
 #include "aero/certified_trigonometry_private.hpp"
 #include "structure/pg_rank_storage.hpp"
 
+#include <algorithm>
 #include <span>
 
 namespace uvlas::coupling::detail::beam_planar {
@@ -161,12 +162,13 @@ public:
         : rows(data), work(arithmetic), pi(m::pi_constant(work)) {}
     void run(const Policy& policy) const {
         auto norm = assemble();
-        for (std::uint64_t i = 0; i < policy.iterations; ++i) {
+        const auto armijo = div(m::integer(1), m::integer(10000));
+        for (std::uint64_t i = 0; i < std::min<std::uint64_t>(30, policy.iterations); ++i) {
             solve();
             auto step = m::integer(1);
             bool accepted = false;
-            for (std::uint64_t j = 0;
-                 j < policy.searches && m::compare(step.upper, policy.minimum_step.upper) >= 0;
+            for (std::uint64_t j = 0; j < std::min<std::uint64_t>(12, policy.searches) &&
+                                      m::compare(step.upper, policy.minimum_step.upper) >= 0;
                  ++j) {
                 for (auto& r : rows) {
                     // Each candidate is a point. Do not propagate an interval
@@ -174,8 +176,20 @@ public:
                     const auto angle = add(r.angle, mul(step, r.correction)).lower;
                     r.candidate = {angle, angle};
                 }
-                const auto next = assemble();
-                if (m::compare(next.upper, norm.lower) < 0 || next.upper.mantissa == 0) {
+                I next;
+                try {
+                    next = assemble();
+                } catch (const structure::detail::PartitionAbort& error) {
+                    if (error.failure.code != FailureCode::ChartSingular &&
+                        error.failure.code != FailureCode::GeometryInvalid)
+                        throw;
+                    step = half(step);
+                    continue;
+                }
+                // The exact Newton direction solves H p = -g. For ||g||²
+                // the directional derivative is -2 ||g||².
+                const auto bound = mul(norm, sub(m::integer(1), m::scale(mul(armijo, step), 1)));
+                if (m::compare(next.upper, bound.lower) <= 0) {
                     for (auto& r : rows)
                         r.angle = r.candidate;
                     norm = next;
