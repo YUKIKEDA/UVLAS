@@ -2,6 +2,7 @@
 #include "aero/p1_shared_kernel.hpp"
 #include "beam_curved_reference.hpp"
 #include "beam_fixed_free_test_support.hpp"
+#include "beam_frame_reference.hpp"
 #include "beam_preload_reference.hpp"
 #include "beam_section_poisson.hpp"
 #include "beam_tip_linear.hpp"
@@ -5616,6 +5617,174 @@ TEST_CASE(
         }
     }
     CHECK(nonzero);
+}
+
+TEST_CASE("An eccentric material point transfers the section frame wrench and its tangent",
+          "[.beam-frame][V-BEAM][BM-D01][BM-D06][BM-D08][verification][negative]") {
+    namespace m = aero::detail::p1;
+    namespace en = c::enclosed_linear;
+    namespace ref = test::frame;
+    using I = c::BeamMassInterval;
+    std::ifstream fixture_file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
+    REQUIRE(fixture_file.good());
+    auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
+    set_origin_case(input, false);
+    auto& states = input.field("initial")
+                       .field("state")
+                       .field("beams")
+                       .elements.front()
+                       .field("nodes")
+                       .elements;
+    states.front().set("position", a::parse("[2,-1,3]"));
+    states.back().set("position", a::parse("[3.8,-0.9,2.95]"));
+    bool circle = false;
+    SECTION("Declared matrix envelope") {}
+    SECTION("Circular cross section") {
+        circle = true;
+        input.field("model").field("beams").elements.front().set(
+            "section", a::parse(R"({"kind":"circle","radius":0.05,"young":1000000,"poisson":0.3,
+            "density":2,"effective_shear":[0.005,0.005],"warping":"free"})"));
+    }
+    const auto source = checked_case_root(input);
+    core::ResourcePlan plan{take(take(source.source_case()).get().root())
+                                .resources.record()
+                                .maximum_memory_bytes.unsigned_value()};
+    const auto beam = take(
+        c::prepare_case_beam_reference_input(source, 1, BeamSectionSymmetry::Exact, limits, plan));
+    const core::AcceptancePlan assessments{
+        {{core::ObservationId{101}, core::ScopeId{1}, 1, core::Precision::TwoWord},
+         {core::ObservationId{102}, core::ScopeId{2}, 1, core::Precision::TwoWord},
+         {core::ObservationId{103}, core::ScopeId{3}, 1, core::Precision::TwoWord},
+         {core::ObservationId{104}, core::ScopeId{4}, 1, core::Precision::TwoWord}}};
+    const auto model =
+        take(c::prepare_case_beam_step_model(beam, core::ModelGeneration{1}, assessments, plan));
+    const c::CaseBeamMassGenerations generations{
+        core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
+    namespace pchip = aero::detail::pchip;
+    const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
+    const auto step = take(c::CaseBeamStepTrial::initial(
+        model, core::TrialId{1}, core::NumericalGeneration{1}, beam, generations,
+        {stamp, 0, 0, pchip::RequestedSide::Right},
+        take(c::prepare_case_beam_cold_start_nodes(source, beam, limits, plan)),
+        core::Precision::TwoWord, limits, plan));
+    const auto before = step.trial().target();
+    auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
+    const auto width = exact_decimal("1e-35");
+    const structure::detail::BeamLogPrecision log{width, width};
+    const c::CaseBeamMassLimits mass{768, 70000000, {}};
+    c::CaseBeamFrameInput request{q("43", "100"), {q("3", "100"), q("-2", "100")}};
+    for (std::size_t i = 0; i < 12; ++i)
+        request.placement_direction[i] = m::integer(ref::seed[i]);
+    for (std::size_t i = 0; i < 3; ++i) {
+        request.world_newtons[i] = en::finite_word(ref::force[i]);
+        request.body_newton_metres[i] = en::finite_word(ref::moment[i]);
+    }
+    const auto evaluate = [&](const c::CaseBeamMassGenerations& ids,
+                              const c::CaseBeamMassLimits& allowance,
+                              core::ResourcePlan& resource) {
+        return c::CaseBeamInertiaNewton::section_frame(beam, step, ids, request, log, limits,
+                                                       allowance, workspace, resource);
+    };
+    const auto reject = [&](const auto& result, core::FailureCode code) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == code);
+        CHECK(step.trial().active());
+        CHECK(step.trial().target() == before);
+    };
+    auto stale = generations;
+    stale.chart = core::ChartGeneration{9};
+    reject(evaluate(stale, mass, plan), core::FailureCode::StaleGeneration);
+    auto short_work = mass;
+    short_work.maximum_scalar_work = 1;
+    reject(evaluate(generations, short_work, plan), core::FailureCode::ResourceExceeded);
+    core::ResourcePlan empty{0};
+    reject(evaluate(generations, mass, empty), core::FailureCode::ResourceExceeded);
+    request.section_yz_metres[0] = q("1", "10");
+    reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+    request.section_yz_metres[0] = q("3", "100");
+    request.section_yz_metres[1] = q("-1", "10");
+    reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+    if (circle) {
+        request.section_yz_metres[0] = q("4", "100");
+        request.section_yz_metres[1] = q("-4", "100");
+        reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+        request.section_yz_metres[0] = q("3", "100");
+        REQUIRE(evaluate(generations, mass, plan).has_value());
+    }
+    request.section_yz_metres[1] = q("-2", "100");
+    request.world_newtons[0] = {m::integer(1).lower, m::integer(0).upper};
+    reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+    request.world_newtons[0] = en::finite_word(ref::force[0]);
+    request.fraction = q("-1", "100");
+    reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+    request.fraction = q("101", "100");
+    reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+    m::Work work{0, 100000, {}};
+    const auto add = [&](const I& x, const I& y) { return m::add(x, y, work); };
+    const auto sub = [&](const I& x, const I& y) { return m::subtract(x, y, work); };
+    const auto mul = [&](const I& x, const I& y) { return m::multiply(x, y, work); };
+    const auto near = [&](const I& x, double exact) {
+        const auto error = en::outward_word(m::absolute(sub(x, en::finite_word(exact))).upper);
+        CAPTURE(error, exact);
+        CHECK(error < 1.e-10);
+    };
+    for (const auto station : {0, 43, 100}) {
+        CAPTURE(station);
+        request.fraction = q(std::to_string(station), "100");
+        const auto response = take(evaluate(generations, mass, plan));
+        REQUIRE(response.columns.size() == 12);
+        CHECK(response.target == before);
+        CAPTURE(response.used_work);
+        CHECK(response.used_work <= mass.maximum_scalar_work);
+        const auto columns = response.columns.values();
+        const auto pose = ref::solve(0, station / 100.);
+        for (std::size_t i = 0; i < 3; ++i) {
+            near(response.value.world_metres[i], pose.x[i].value);
+            for (std::size_t j = 0; j < 3; ++j)
+                near(response.value.rotation[3 * i + j], pose.frame[i][j].value);
+        }
+        I work_sum{};
+        double expected_work{};
+        for (std::size_t col = 0; col < 12; ++col) {
+            CAPTURE(col);
+            const auto expected = ref::solve(col, station / 100.);
+            const auto& actual = columns[col];
+            near(actual.generalized_load, expected.work);
+            near(actual.directional_load, expected.derivative);
+            work_sum =
+                add(work_sum, mul(request.placement_direction[col], actual.generalized_load));
+            for (std::size_t i = 0; i < 3; ++i) {
+                near(actual.gradient.world_metres[i], expected.x[i].v);
+                near(actual.directional_gradient.world_metres[i], expected.x[i].dv);
+                for (std::size_t j = 0; j < 3; ++j) {
+                    near(actual.gradient.rotation[3 * i + j], expected.frame[i][j].v);
+                    near(actual.directional_gradient.rotation[3 * i + j], expected.frame[i][j].dv);
+                }
+            }
+        }
+        const auto left = ref::pose(0, 0), right = ref::pose(6, 0);
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto j = (i + 1) % 3, k = (i + 2) % 3;
+            near(add(columns[i].generalized_load, columns[6 + i].generalized_load), ref::force[i]);
+            const auto arm = [&](const auto& at, std::size_t n) {
+                return sub(mul(en::finite_word(at[j]), columns[n + k].generalized_load),
+                           mul(en::finite_word(at[k]), columns[n + j].generalized_load));
+            };
+            auto torque = add(arm(ref::first, 0), arm(ref::last, 6));
+            auto target = pose.x[j].value * ref::force[k] - pose.x[k].value * ref::force[j];
+            expected_work += pose.x[i].d * ref::force[i];
+            for (std::size_t r = 0; r < 3; ++r) {
+                torque = add(
+                    torque,
+                    add(mul(en::finite_word(left[i][r].value), columns[3 + r].generalized_load),
+                        mul(en::finite_word(right[i][r].value), columns[9 + r].generalized_load)));
+                target += pose.frame[i][r].value * ref::moment[r];
+                expected_work += ref::moment[i] * pose.frame[r][k].value * pose.frame[r][j].d;
+            }
+            near(torque, target);
+        }
+        near(work_sum, expected_work);
+    }
 }
 
 TEST_CASE("Four prescribed beam elements balance three shared nodes through 4.5 radians",

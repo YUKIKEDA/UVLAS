@@ -3688,6 +3688,105 @@ CaseBeamInertiaNewton::apply(const core::TrialState& trial, CaseBeamMassGenerati
                                        result->used_work};
 }
 
+core::Result<CaseBeamFrameResult> CaseBeamInertiaNewton::section_frame(
+    const CaseBeamReference& owner, const CaseBeamStepTrial& step,
+    CaseBeamMassGenerations generations, const CaseBeamFrameInput& input,
+    const sd::BeamLogPrecision& precision, const structure::PgReferenceLimits& limits,
+    const CaseBeamMassLimits& mass_limits, CaseBeamInertiaWorkspace& workspace,
+    core::ResourcePlan& plan) noexcept {
+    return guarded([&]() -> core::Result<CaseBeamFrameResult> {
+        const auto& reference = take(owner.view()).get();
+        const auto& placement = step.placement();
+        if (!step.trial().active() || step.trial().target() != placement.target ||
+            workspace.data_.size() != 1 || placement.generations != generations ||
+            placement.beam != reference.beam ||
+            placement.symmetry != reference.section_symmetry_policy ||
+            !io::detail::same_identity(placement.source, reference.case_source))
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        Counter counter{mass_limits.cancellation, mass_limits.maximum_scalar_work};
+        counter.charge();
+        auto geometry = limits;
+        qualify_current_geometry(reference, placement, precision, geometry, plan);
+        sd::ReferenceArithmetic exact{geometry, plan};
+        exact.admit();
+        const auto& yz = input.section_yz_metres;
+        const auto& envelope = reference.section.envelope;
+        if (input.fraction.sign() < 0 || exact.compare(input.fraction, exact.constant("1")) > 0 ||
+            exact.compare(exact.abs(yz[0]), envelope[0]) > 0 ||
+            exact.compare(exact.abs(yz[1]), envelope[1]) > 0 ||
+            (reference.section_kind == CaseBeamSectionKind::Circle &&
+             exact.compare(exact.add(exact.square(yz[0]), exact.square(yz[1])),
+                           exact.square(envelope[0])) > 0))
+            throw ArithmeticStop{FailureCode::InvalidInput};
+
+        const JetMath m(counter);
+        const auto station = bounded_section_word(input.fraction, mass_limits, m.s);
+        const auto nodes = current_nodes(placement, step.velocity(), exact, m);
+        const auto stage = apply_direction(nodes, {input.placement_direction, {}}, {}, m);
+        auto& buffers = workspace.data_.values().front();
+        Polynomials polynomials{m,
+                                {buffers.convolution, buffers.accumulator},
+                                {buffers.work},
+                                from_case(reference.material_length_metres, m.s)};
+        Vector eta{}, force{}, moment{}, shift{};
+        for (unsigned i = 0; i < 3; ++i) {
+            if (i != 0)
+                eta[i] = constant(bounded_section_word(yz[i - 1], mass_limits, m.s));
+            force[i] = constant(to_grid(input.world_newtons[i], m.s));
+            moment[i] = constant(to_grid(input.body_newton_metres[i], m.s));
+            shift[i] = constant(from_case(placement.ends[0].origin_metres[i], m.s));
+        }
+        CaseBeamFrameResult result{
+            placement.target, {}, take(plan.allocate<CaseBeamFrameColumn>(12, operation))};
+        constexpr std::array masks{0U, time_a, direction, time_a | direction};
+        for (unsigned column = 0; column < 12; ++column) {
+            const Rewind lifetime{polynomials.pool};
+            const auto curve = pose(virtual_column(stage, column, m), polynomials);
+            Rot frame{}, virtual_frame{};
+            Vector point{}, virtual_point{};
+            for (unsigned i = 0; i < 3; ++i)
+                for (const auto mask : masks) {
+                    point[i][mask] = at_point(curve.at(i, 3, mask), station, m.s);
+                    for (unsigned j = 0; j < 3; ++j)
+                        frame[i][j][mask] = at_point(curve.at(i, j, mask), station, m.s);
+                }
+            const auto offset = m.value(frame, eta);
+            auto& out = result.columns.values()[column];
+            for (unsigned i = 0; i < 3; ++i) {
+                point[i] = m.add(shift[i], m.add(point[i], offset[i]));
+                if (column == 0)
+                    result.value.world_metres[i] = from_grid(point[i][0]);
+                out.gradient.world_metres[i] = from_grid(point[i][time_a]);
+                out.directional_gradient.world_metres[i] = from_grid(point[i][time_a | direction]);
+                virtual_point[i][0] = point[i][time_a];
+                virtual_point[i][direction] = point[i][time_a | direction];
+                for (unsigned j = 0; j < 3; ++j) {
+                    const auto& axis = frame[i][j];
+                    const auto k = 3 * i + j;
+                    if (column == 0)
+                        result.value.rotation[k] = from_grid(axis[0]);
+                    out.gradient.rotation[k] = from_grid(axis[time_a]);
+                    out.directional_gradient.rotation[k] = from_grid(axis[time_a | direction]);
+                    virtual_frame[i][j][0] = axis[time_a];
+                    virtual_frame[i][j][direction] = axis[time_a | direction];
+                }
+            }
+            const auto skew = m.product(transpose(frame), virtual_frame);
+            Vector spin{};
+            for (unsigned i = 0; i < 3; ++i) {
+                const auto j = (i + 1) % 3, k = (i + 2) % 3;
+                spin[i] = m.scale(m.sub(skew[k][j], skew[j][k]), 1, 2);
+            }
+            const auto load = m.add(m.dot(virtual_point, force), m.dot(spin, moment));
+            out.generalized_load = from_grid(load[0]);
+            out.directional_load = from_grid(load[direction]);
+        }
+        counter.charge();
+        result.used_work = counter.operations;
+        return result;
+    });
+}
+
 core::Result<CaseBeamCenterlineMotion> CaseBeamInertiaNewton::centerline_motion(
     const core::TrialState& trial, CaseBeamMassGenerations generations,
     const structure::ExactRational& fraction, const CaseBeamMassLimits& limits,
