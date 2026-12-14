@@ -11,6 +11,7 @@
 #include "coupling/case_pg_chart.hpp"
 #include "coupling/case_pg_flat_aero_balance.hpp"
 #include "coupling/case_pg_flat_endpoint.hpp"
+#include "coupling/case_pg_mixed_newton.hpp"
 #include "coupling/case_pg_reference.hpp"
 #include "coupling/case_pg_support_motion.hpp"
 #include "coupling/case_uniform_flow_projection.hpp"
@@ -567,6 +568,9 @@ struct MixedWakeContinuation {
     bool coupled;
     bool kinematic;
     bool displacement;
+    std::function<void(const c::PgMixedHistory&, const MixedWakeNumerics&,
+                       const c::FreeWakeTrialLimits&, const c::DiscreteNonpenetrationInput&)>
+        dynamic;
 };
 
 struct MixedWakeBirthProof {
@@ -1489,6 +1493,16 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
         const c::WakeMaterialSnapshot older{initial.contact, prebirth, &*same_trial.trapezoid};
         const c::FreeWakeTrialLimits step_caps{
             next->release.limits, next->release.limits, {resources.action, frontier.size()}};
+        if (next->dynamic) {
+            next->dynamic({{{current, proof.birth.points}, current_flow, {}},
+                           current_loads,
+                           trial_material,
+                           older,
+                           solved_initial,
+                           next_panels},
+                          resources, step_caps, initial);
+            return {std::move(current_loads), std::move(new_loads)};
+        }
         const auto evaluate_second = [&](const c::WakeMaterialSnapshot& origin_history) {
             return c::evaluate_free_wake_trial(
                 typed, next->clock, {{current, proof.birth.points}, current_flow, {}},
@@ -4155,8 +4169,210 @@ void verify_aero_momentum(MixedEndpoint&& endpoint, const c::CasePgChart& owner,
     }
 }
 
+enum class MixedSolveCheck : std::uint8_t { Skip, Inputs, Full };
+void verify_dynamic_motion(const c::CasePgChart& owner, const MixedWakeContinuation& next,
+                           const MixedWakeNumerics& resources, const c::PgMixedStage& air_input,
+                           c::PgMixedWorkspace& workspaces,
+                           const c::DiscreteNonpenetrationInput& initial_source,
+                           const PgReferenceLimits& exact, MixedSolveCheck mode,
+                           core::ResourcePlan& plan) {
+    namespace ae = uvlas::aero::detail;
+    const auto& typed = air_input.source;
+    const auto& history = air_input.history;
+    auto& workspace = workspaces.structure;
+    auto work = exact;
+    work.maximum_partition_visits = 1000000000;
+    work.maximum_scalar_operations = 5000000000ULL;
+    const auto rules = take(c::CasePgFlatQuadrature::prepare(typed, work, plan));
+    const auto prepared = take(c::CasePgFlatPreparedPatch::prepare_unloaded_transient(
+        typed, owner, numerics::PatchId{1}, 1, rules, work, plan));
+    const std::array parts{prepared.trial_input()};
+    const auto& graph = owner.chart();
+    const auto free = graph.free_columns();
+    const auto id = take(graph.identity());
+    const auto reference = resources.patch.reference_coordinates();
+    Fixture f;
+    std::vector<PgCartesianExactPosition> prev(free.size()), none(free.size());
+    const auto t2 = f.r("5", "2"), t1 = f.r("5", "4"), t0 = f.r("0");
+    const auto order = 3 * free.size();
+    const auto native = 3 * reference.size();
+    const c::PgFlatStructuralLimits caps{{work, work, {work, work, 128, 100}, work},
+                                         {work, work, native * (native + 1) / 2},
+                                         {work, work, work, order, order * order}};
+    for (std::size_t j = 0; j < free.size(); ++j)
+        for (std::size_t k = 0; k < 3; ++k) {
+            const auto v = q(reference[static_cast<std::size_t>(free[j])][k]);
+            prev[j][k] = rat(f, numerator(v), denominator(v));
+        }
+    const c::PgMixedStructure structure_input{
+        owner, parts.front(), {t1, {id, prev}, {id, none}}, {t0, {id, prev}, {id, none}},
+        t2,    {id, prev}};
+    namespace ls = numerics::linear;
+    const WakeAlgebraicOnly evaluator;
+    c::PgMixedLimits settings{
+        caps,
+        work,
+        {512, 64, 0, 5, ls::EstimateAdmission{512U << 20U}},
+        {ls::Norm::Infinity, 1e-18, 0., 1e-15, core::ObservationId{85}, core::ObservationId{86}},
+        evaluator,
+        10,
+        512,
+        1e-8,
+        1e-9,
+        1e-9,
+        1e-9};
+    // Exercise bounded strain and force arithmetic in the solve. The
+    // independent final trial below retains the full 65,536-bit budget.
+    settings.structure.motion.trial.arithmetic.algebra.maximum_value_bits = 12'288;
+    auto shortened = settings;
+    shortened.linear.maximum_order = static_cast<core::Index>(order) - 1;
+    check_failure(c::solve_pg_mixed_newton(structure_input, air_input, shortened, workspaces, plan),
+                  core::FailureCode::ResourceExceeded);
+    auto invalid = settings;
+    invalid.linear.maximum_refinements = 6;
+    check_failure(c::solve_pg_mixed_newton(structure_input, air_input, invalid, workspaces, plan),
+                  core::FailureCode::InvalidInput);
+    core::ResourcePlan tiny{0};
+    check_failure(c::solve_pg_mixed_newton(structure_input, air_input, settings, workspaces, tiny),
+                  core::FailureCode::ResourceExceeded);
+    auto foreign = structure_input;
+    foreign.previous.position_metres.identity.bytes.front() ^= std::byte{1};
+    check_failure(c::solve_pg_mixed_newton(foreign, air_input, settings, workspaces, plan),
+                  core::FailureCode::StaleGeneration);
+    if (mode == MixedSolveCheck::Inputs)
+        return;
+    const auto answer =
+        take(c::solve_pg_mixed_newton(structure_input, air_input, settings, workspaces, plan));
+    REQUIRE(answer.evaluations > 1);
+    CHECK(answer.actions == 39 * (answer.evaluations - 1) + 1);
+    const auto& final = answer.history.values()[answer.evaluations - 1];
+    CHECK(final.momentum <= settings.force_newtons);
+    CHECK(final.transport <= settings.velocity_metres_per_second);
+    CHECK(final.normal_velocity <= settings.velocity_metres_per_second);
+    CHECK(final.circulation_change <= settings.circulation_metres_squared_per_second);
+    for (std::size_t i = 0; i + 1 < answer.evaluations; ++i) {
+        const auto& record = answer.history.values()[i];
+        CHECK(record.linear_force <= settings.force_newtons);
+        CHECK(record.linear_transport <= settings.velocity_metres_per_second);
+        CHECK(record.displacement > 0.);
+    }
+    CHECK(answer.history.values()[answer.evaluations - 2].displacement <= settings.position_metres);
+    CHECK(answer.history.values()[answer.evaluations - 2].speed_change <=
+          settings.velocity_metres_per_second);
+    REQUIRE(answer.momentum_newtons.size() == order);
+    REQUIRE(answer.position.size() == free.size());
+    REQUIRE(answer.wake_positions.size() == 24);
+    const auto& result_contact = take(answer.stage.contact()).get();
+    const auto result_geometry = result_contact.geometry();
+    REQUIRE(result_geometry);
+    const auto generation = result_geometry->get().context().current.value();
+    const std::array result_rows{take(answer.stage.collocation(0)),
+                                 take(answer.stage.collocation(1))};
+    const auto& parent_source = history.parent.wake.source;
+    const c::DiscreteNonpenetrationInput end_data{
+        result_contact,         result_rows,
+        history.panels,         {parent_source.history.parent, answer.transport.strength.history()},
+        {714, generation},      parent_source.flow_stamp,
+        parent_source.flow_side};
+    const auto release = next.release.points;
+    const std::array old_points{release[0], release[2], release[4], release[6]};
+    const std::array new_points{release[1], release[3], release[5], release[7]};
+    verify_mixed_wake_trapezoid(answer.transport, parent_source, end_data, new_points);
+    verify_mixed_wake_bdf2(answer.transport, initial_source, parent_source, end_data, old_points);
+    const Q velocity_tolerance{1, 1000000000};
+    for (std::size_t i = 0; i < release.size(); ++i) {
+        const auto particle = test_geometry::take(
+            result_geometry->get().point_words(release[i].point, ae::Configuration::Current));
+        const auto row = take(answer.transport.material_row(i));
+        for (std::size_t k = 0; k < 3; ++k) {
+            const auto [value, width] = mixed_wake_envelope(row.residual[k]);
+            CHECK(abs(value) + width < velocity_tolerance);
+            CHECK(Q{answer.wake_positions.values()[3 * i + k]} == mixed_wake_word(particle[k]));
+        }
+    }
+    const auto& solved = take(answer.loads.circulation()).get();
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto [value, width] = mixed_wake_envelope(take(solved.row(i)).original_residual);
+        CHECK(abs(value) + width < velocity_tolerance);
+    }
+    // Independently form the original forces with per-corner
+    // pullbacks, a full mass action and a fresh elastic trial.
+    // Eliminate dependent columns only after summing their interval
+    // contributions in arbitrary precision.
+    const auto destination = next.bind_loads(answer.stage);
+    const auto lifted = take(graph.lift({id, answer.position.values()}, work, workspace, plan));
+    const auto independent_trial = take(c::CasePgFlatTrial::prepare(
+        owner, parts, {id, lifted.values()}, caps.motion.trial, workspace, plan));
+    std::vector<PgCartesianExactPosition> acceleration(free.size());
+    for (std::size_t j = 0; j < free.size(); ++j)
+        for (std::size_t k = 0; k < 3; ++k) {
+            const Q speed = (q(answer.position.values()[j][k]) - q(prev[j][k])) * 6 / 5;
+            CHECK(q(answer.velocity.values()[j][k]) == speed);
+            const Q rate = speed * 6 / 5;
+            acceleration[j][k] = rat(f, numerator(rate), denominator(rate));
+        }
+    const auto expanded = take(graph.tangent({id, acceleration}, work, workspace, plan));
+    const auto mass =
+        take(independent_trial.original_mass_action({id, expanded.values()}, work, plan));
+    std::vector<std::array<Q, 3>> lower(reference.size()), upper(reference.size());
+    for (std::size_t j = 0; j < reference.size(); ++j)
+        for (std::size_t k = 0; k < 3; ++k) {
+            const auto& elastic = independent_trial.residual().values[j][k];
+            const auto inertia = q(mass.original_kg_metres.values()[j][k]);
+            lower[j][k] = inertia + q(elastic.lower);
+            upper[j][k] = inertia + q(elastic.upper);
+        }
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < answer.loads.original_count(); ++i) {
+        const auto load = take(answer.loads.original(i));
+        const auto pull =
+            destination.pullback(answer.loads, i, resources.patch, resources.projection,
+                                 resources.preparation, resources.apply, plan);
+        if (load.face == ae::PhysicalFaceId{8}) {
+            check_failure(pull, core::FailureCode::Unsupported);
+            continue;
+        }
+        REQUIRE(pull);
+        ++count;
+        for (std::size_t j = 0; j < reference.size(); ++j) {
+            const auto& coefficient = pull->force.values()[j];
+            if (!coefficient)
+                FAIL("Missing structural load coefficient");
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto [value, width] = mixed_wake_envelope((*coefficient)[k]);
+                lower[j][k] -= value + width;
+                upper[j][k] -= value - width;
+            }
+        }
+    }
+    REQUIRE(count == 12);
+    std::vector<PgCartesianExactPosition> basis(free.size());
+    Q largest{};
+    for (std::size_t j = 0; j < free.size(); ++j) {
+        basis[j][0] = f.r("1");
+        const auto influence = take(graph.tangent({id, basis}, work, workspace, plan));
+        basis[j][0] = {};
+        for (std::size_t k = 0; k < 3; ++k) {
+            Q lo{}, hi{};
+            for (std::size_t i = 0; i < reference.size(); ++i) {
+                const auto weight = q(influence.values()[i][0]);
+                lo += weight * (weight < 0 ? upper[i][k] : lower[i][k]);
+                hi += weight * (weight < 0 ? lower[i][k] : upper[i][k]);
+            }
+            const Q bound = std::max(abs(lo), abs(hi));
+            const Q computed{answer.momentum_newtons.values()[3 * j + k]};
+            CHECK(std::max(abs(lo - computed), abs(hi - computed)) < Q{1} / 1000000000);
+            largest = std::max(largest, bound);
+            CHECK(bound < Q{1} / 100000000);
+        }
+    }
+    CHECK(largest < Q{1} / 100000000);
+}
+
 void check_material_assembly(bool iterate, bool coupled = false, bool kinematic = false,
-                             bool is_bending = false) {
+                             bool is_bending = false,
+                             MixedSolveCheck solve_check = MixedSolveCheck::Skip) {
+    const bool dynamic = solve_check != MixedSolveCheck::Skip;
     namespace ae = uvlas::aero::detail;
     bool displaced = false, known_flow = false, typed_stage = false, first_growth = false;
     bool second_growth = false;
@@ -4230,6 +4446,9 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
     wire.field("numerics").field("patch").set("geometry_error", a::parse("0.000001"));
     wire.set("model", material_chart_fixture().field("model"));
     auto& model = wire.field("model");
+    if (dynamic)
+        for (auto& m : model.field("materials").elements)
+            m.set("young", a::parse("100000"));
     auto& first_geometry = model.field("geometry").elements[1];
     first_geometry.set("reference_length", a::parse("1"));
     first_geometry.set("width", a::parse(R"({"numerator":"1","denominator":"1"})"));
@@ -4735,7 +4954,7 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                     const auto& next_contact = take(next_stage.contact()).get();
                     const auto next_routes = take(c::CaseMaterialSurfaceModel::prepare(
                         typed, mapping, next_contact, support, patches, limits, workspace, plan));
-                    const MixedWakeContinuation next{
+                    MixedWakeContinuation next{
                         next_clock,
                         next_wake,
                         next_stage,
@@ -4863,7 +5082,47 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                         iterate,
                         coupled,
                         kinematic,
-                        is_bending};
+                        is_bending,
+                        {}};
+                    if (dynamic) {
+                        next.dynamic = [&](const c::PgMixedHistory& history,
+                                           const MixedWakeNumerics& resources,
+                                           const c::FreeWakeTrialLimits& step_caps,
+                                           const c::DiscreteNonpenetrationInput& initial_source) {
+                            REQUIRE(fixed);
+                            with_material_quad(
+                                plan, 0., nullptr,
+                                [&](const ae::GeometryInput& next_input,
+                                    const ae::GlobalTopology& next_topology,
+                                    const ae::GlobalContactState&,
+                                    const ae::GlobalLimits& next_global,
+                                    ae::GeometryWorkspace& next_coordinates,
+                                    ae::GlobalWorkspace& next_workspace) {
+                                    const c::PgAeroChart next_chart{next_topology, next_input,
+                                                                    shared_chart.load_edges};
+                                    const c::CaseMixedAeroAssembly next_assembly{
+                                        next_chart,   mapping,      grid,      current_grid,
+                                        next_address, clock_limits, &next_wake};
+                                    auto next_caps = trial_limits;
+                                    next_caps.contact = next_global;
+                                    next_caps.maximum_steps = UINT64_C(500000000000);
+                                    const c::PgMixedStage air_input{
+                                        typed,      map,      next_assembly,  stages,
+                                        {714, 120}, history,  resources.load, resources.request,
+                                        step_caps,  next_caps};
+                                    c::PgMixedWorkspace workspaces{
+                                        curves,           kinematics,       next_coordinates,
+                                        next_workspace,   resources.shared, resources.local,
+                                        resources.kernel, workspace};
+                                    verify_dynamic_motion(*fixed, next, resources, air_input,
+                                                          workspaces, initial_source, exact,
+                                                          solve_check, plan);
+                                    verified_balance = true;
+                                },
+                                MaterialQuadWake::SecondRow, MixedAdvection::Gust, 0.,
+                                test_geometry::context(), {}, 120);
+                        };
+                    }
                     check_strength(&next);
                 } else {
                     check_strength(nullptr);
@@ -5012,4 +5271,14 @@ TEST_CASE("A constrained PG velocity correction drives circulation and both free
 TEST_CASE("A mixed wake correction includes a constrained PG displacement at fixed endpoint speed",
           "[verification][negative][J1-D01][J1-D02][UW-D03][UW-D04][N4-05][mixed-displacement]") {
     check_material_assembly(true, true, false, true);
+}
+
+TEST_CASE("Transient mixed Case rejects foreign histories and invalid solve limits",
+          "[mixed-step-inputs][negative][verification][J1-D01][N4-05]") {
+    check_material_assembly(true, true, false, true, MixedSolveCheck::Inputs);
+}
+
+TEST_CASE("Transient mixed Case solves every free coordinate with wake transport",
+          "[.mixed-dynamic][verification][J1-D01][J1-D02][UW-D03][UW-D04][N4-05]") {
+    check_material_assembly(true, true, false, true, MixedSolveCheck::Full);
 }
