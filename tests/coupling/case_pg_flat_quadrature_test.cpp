@@ -1174,6 +1174,10 @@ fixture::JsonToken flat_trial_document(FlatCaseTrialCheck check) {
             }
         }
         input.field("observations").elements.push_back(std::move(reaction));
+        if (check == FlatCaseTrialCheck::ObservationOwners)
+            input.field("output")
+                .field("observations")
+                .set("observations", fixture::json(R"(["2","1"])"));
     }
     auto& model = input.field("model");
     model.field("materials").elements.front().set("young", fixture::json("200"));
@@ -1222,7 +1226,7 @@ void verify_static_csv(const io::SiCase& source,
     std::string_view text(csv.values().data(), csv.values().size());
     REQUIRE(text.find("\r\n") != text.npos);
     text.remove_prefix(text.find("\r\n") + 2);
-    for (std::size_t i = 0; i < 9; ++i) {
+    for (const std::size_t i : std::array<std::size_t, 9>{3, 4, 5, 6, 7, 8, 0, 1, 2}) {
         const auto expected = std::string("0,0,19,0,") + (i < 3 ? "1," : "2,") +
                               std::to_string(i < 3 ? i : i - 3) + "," +
                               (i < 3   ? "displacement,m,world,/observations/0/point"
@@ -1989,6 +1993,36 @@ TEST_CASE("Unloaded flat Case qualifies the physical reference equilibrium",
 TEST_CASE("Independent flat Case results cannot authorize one another's observations",
           "[.flat-equilibrium-owner][R-05][FD-09][negative][verification]") {
     verify_flat_case_trial(FlatCaseTrialCheck::ObservationOwners);
+}
+
+TEST_CASE("Flat output cadence selects only the requested observation IDs in order",
+          "[flat-displacement][FD-11][IO4-05][verification][negative]") {
+    const auto check = [](std::string_view ids, std::string_view every) {
+        core::ResourcePlan memory{fixture::budget};
+        const auto work = limits();
+        auto document = flat_trial_document(FlatCaseTrialCheck::ObservationOwners);
+        auto& request = document.field("output").field("observations");
+        request.set("observations", fixture::json(ids));
+        request.set("every_steps", fixture::json(every));
+        const auto source = si(document, memory);
+        const auto owner = fixture::take(source.source_case());
+        const auto root = fixture::take(owner.get().root());
+        pg::detail::ReferenceArithmetic math{work, memory};
+        return coupling::detail::flat_observation_budget::selected_indices(root, math);
+    };
+    CHECK(check("[]", "1").size() == 0);
+    const auto subset = check(R"(["2"])", "1");
+    REQUIRE(subset.size() == 1);
+    CHECK(subset.values().front() == 1);
+    const auto both = check(R"(["2","1"])", "1");
+    CHECK(std::ranges::equal(both.values(), std::array<std::size_t, 2>{1, 0}));
+    bool rejected = false;
+    try {
+        static_cast<void>(check(R"(["1"])", "2"));
+    } catch (const pg::detail::PartitionAbort& error) {
+        rejected = error.failure.code == core::FailureCode::Unsupported;
+    }
+    CHECK(rejected);
 }
 
 TEST_CASE("Retained CSV words enclose both rational endpoints under the output allowance",

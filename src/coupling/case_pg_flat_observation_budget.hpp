@@ -58,6 +58,10 @@ group_budget(const BudgetGroups& groups, Group kind, ReferenceArithmetic& math) 
     return {};
 }
 
+/// FD-11 output order, mapped to FD-09 declaration indices. Aborts on unsupported cadence.
+[[nodiscard]] core::PlannedBuffer<std::size_t> selected_indices(const schema::Case&,
+                                                                ReferenceArithmetic&);
+
 /// Internal arithmetic helper. Like component_budget, aborts the current partition on failure.
 [[nodiscard]] io::ScaledTwoWord enclose(const structure::PgMaterialEnclosure&, const R& allowance,
                                         ReferenceArithmetic&);

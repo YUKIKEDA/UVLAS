@@ -34,7 +34,9 @@ CSVはBOMなしのUTF-8とし、ヘッダーと各レコードをCRLFで終え�
 
 ## 静的平板の確定値
 
-`encode_flat_observations` は収束した静的平板の観測を、Case で指定した順に書く。
+`encode_flat_observations` は収束した静的平板の観測を、[FD-11](case-schema-fields.md#fd-11-資源出力保存) の `output.observations.observations` に並ぶ ID の順に書く。
+指定した ID だけを出力し、一覧が空なら CSV ファイルを作らない。
+静的平板の単独再開では `every_steps` が 1 の場合だけを扱い、他の間隔は `Unsupported` とする。
 時刻と区間番号は 0 とし、確定番号は呼び出し側が指定する。
 基底は世界座標系とし、参照点は元の Case の `point` または `origin` を指す JSON Pointer で識別する。
 各観測の成分番号は 0 から始める。
