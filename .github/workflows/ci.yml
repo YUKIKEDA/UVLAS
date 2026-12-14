@@ -46,16 +46,19 @@ jobs:
   windows:
     needs: changes
     if: needs.changes.outputs.build == 'true'
-    name: build and test (windows, msvc, ${{ matrix.preset }})
+    name: build and test (windows, msvc, ${{ matrix.suite }})
     runs-on: windows-2025
     strategy:
       fail-fast: false
       matrix:
-        preset: [windows-debug, windows-release]
+        # Keep targeted toolchain runs intact. Only a full selection contains the
+        # beam tests, whose Debug endpoints would share a runner with the flat shell.
+        suite: ${{ fromJSON(needs.changes.outputs.test_regex == '.*' && '["windows-debug","windows-release","beam-reference","beam-first","beam-second"]' || '["windows-debug","windows-release"]') }}
     env:
       CI_TEST_REGEX: ${{ needs.changes.outputs.test_regex }}
       CI_BUILD_TARGETS: ${{ needs.changes.outputs.build_targets }}
-      CI_PRESET: ${{ matrix.preset }}
+      CI_PRESET: ${{ matrix.suite == 'windows-release' && 'windows-release' || 'windows-debug' }}
+      CI_SUITE: ${{ matrix.suite }}
     steps:
       - uses: actions/checkout@v7
       - name: Select qualified MSVC 14.51
@@ -86,13 +89,23 @@ jobs:
         run: pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --preset windows-msvc
       - name: Build
         run: |
-          if ($env:CI_BUILD_TARGETS) {
+          if ($env:CI_SUITE -like 'beam-*') {
+            pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build --preset $env:CI_PRESET --target uvlas_test_coupling_case_beam_reference
+          } elseif ($env:CI_BUILD_TARGETS) {
             pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build --preset $env:CI_PRESET --target ($env:CI_BUILD_TARGETS -split ' ')
           } else {
             pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build --preset $env:CI_PRESET
           }
       - name: Test
-        run: pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --preset $env:CI_PRESET -R $env:CI_TEST_REGEX
+        run: |
+          $filters = @('-R', $env:CI_TEST_REGEX)
+          switch ($env:CI_SUITE) {
+            'windows-debug' { $filters += @('-E', '^coupling[.]case_beam_') }
+            'beam-reference' { $filters = @('-R', '^coupling[.]case_beam_reference') }
+            'beam-first' { $filters = @('-R', '^coupling[.]case_beam_(loaded|supported)_first$') }
+            'beam-second' { $filters = @('-R', '^coupling[.]case_beam_(loaded|supported)_second$') }
+          }
+          pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --preset $env:CI_PRESET @filters
 
   linux:
     needs: changes
