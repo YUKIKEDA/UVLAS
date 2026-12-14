@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <map>
+#include <tuple>
 
 namespace {
 using namespace uvlas;
@@ -737,9 +738,30 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             const auto native_basis = fixture::take(pg::detail::PgFlatOriginalBasisVolume::prepare(
                 patch, f, scalar_columns, work, memory));
             std::uint64_t owned_slots = 1;
-            for (std::size_t j = 0; j < scalar_columns.size(); ++j)
-                owned_slots += 3 * fixture::take(native_basis.gradient(j)).size();
+            for (std::size_t j = 0; j < scalar_columns.size(); ++j) {
+                const auto row = fixture::take(native_basis.gradient(j));
+                owned_slots += 3 * row.size();
+                CHECK(std::ranges::is_sorted(row, {}, [](const auto& term) {
+                    return std::tuple{term.depth, term.u + term.v, term.u};
+                }));
+                CHECK(std::ranges::all_of(row, [](const auto& term) {
+                    return std::ranges::any_of(term.physical,
+                                               [](const auto& value) { return value.sign() != 0; });
+                }));
+            }
             CHECK(native_basis.retained_rational_slots() == owned_slots);
+            core::ResourcePlan no_basis_space{0};
+            const auto refused_basis = pg::detail::PgFlatOriginalBasisVolume::prepare(
+                patch, f, scalar_columns, work, no_basis_space);
+            REQUIRE_FALSE(refused_basis);
+            CHECK(refused_basis.error().code == core::FailureCode::ResourceExceeded);
+            auto cancelled_basis_work = work;
+            cancelled_basis_work.cancellation = partition_test::requested_stop_token();
+            const auto cancelled_basis = pg::detail::PgFlatOriginalBasisVolume::prepare(
+                patch, f, scalar_columns, cancelled_basis_work, no_basis_space);
+            REQUIRE_FALSE(cancelled_basis);
+            CHECK(cancelled_basis.error().code == core::FailureCode::Cancelled);
+            CHECK(no_basis_space.allocated_bytes() == 0);
             const auto sparse =
                 fixture::take(triangle.assemble_native(native_basis, 45, work, memory));
             CHECK(sparse.native_order == static_cast<core::Index>(3 * q0.size()));
@@ -755,6 +777,11 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                 const auto& item = sparse.entries()[entry];
                 CHECK(item.row <= item.column);
                 CHECK(item.newtons_per_metre.sign() != 0);
+                const auto canonical = exact(item.newtons_per_metre);
+                const auto& stored =
+                    pg::detail::ExactFactory::value(item.newtons_per_metre).backend();
+                CHECK(Z{stored.num()} == numerator(canonical));
+                CHECK(Z{stored.denom()} == denominator(canonical));
                 if (entry != 0)
                     CHECK(less(sparse.entries()[entry - 1], item));
             }
@@ -773,11 +800,23 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             const auto cap = triangle.assemble_native(native_basis, 44, work, memory);
             REQUIRE_FALSE(cap);
             CHECK(cap.error().code == core::FailureCode::ResourceExceeded);
+            core::ResourcePlan empty_native{0};
+            const auto no_space = triangle.assemble_native(native_basis, 45, work, empty_native);
+            REQUIRE_FALSE(no_space);
+            CHECK(no_space.error().code == core::FailureCode::ResourceExceeded);
+            auto stopped = work;
+            stopped.cancellation = partition_test::requested_stop_token();
+            const auto cancelled =
+                triangle.assemble_native(native_basis, 45, stopped, empty_native);
+            REQUIRE_FALSE(cancelled);
+            CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+            CHECK(empty_native.allocated_bytes() == 0);
             const auto bounded = fixture::take(triangle.assemble_native(
                 native_basis, 45, work, memory, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
             CHECK(sparse.entry_radius.sign() == 0);
             const auto radius = exact(bounded.entry_radius);
-            CHECK(radius == Q{1, Z{1} << 128});
+            const Z grid = Z{1} << 128;
+            CHECK(radius == Q{1, grid});
             const auto projected_moments = fixture::take(elastic.volume_tangent_moments(
                 bound, f, work, memory, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
             const auto projected = fixture::take(projected_moments.assemble_native(
@@ -836,6 +875,11 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                                 matrix_at(bounded, 3 * target + b, native_column);
                             CHECK(bounded_center <= expected);
                             CHECK(expected <= bounded_center + radius);
+                            const Q units = expected * grid;
+                            Z lower_units = numerator(units) / denominator(units);
+                            if (units < lower_units)
+                                --lower_units;
+                            CHECK(bounded_center == Q{lower_units, grid});
                             const auto projected_center =
                                 matrix_at(projected, 3 * target + b, native_column);
                             CHECK(abs(projected_center - expected) <= projection_radius);
@@ -846,26 +890,101 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             const auto reference = fixture::take(pg::detail::PgFlatPlacement::prepare(
                 patch, pg::PgShellPatchState{identity, q0}, work, memory));
             const auto zero_strain = fixture::take(reference.gradient(patch, i, work, memory));
-            const auto zero_force =
-                fixture::take(elastic.volume_actions(bound, zero_strain, nullptr, work, memory));
+            core::ResourcePlan zero_force_budget{std::uint64_t{128} * 1024};
+            const auto zero_force = fixture::take(
+                elastic.volume_actions(bound, zero_strain, nullptr, work, zero_force_budget));
+            CHECK(zero_force.work.allocated_owned_payload_bytes ==
+                  zero_force_budget.allocated_bytes());
+            auto wrong_reference = fixture::take(reference.gradient(patch, i, work, memory));
+            wrong_reference.jacobian_cubic_metres = own(Q{1}, work, memory);
+            const auto wrong_reference_force =
+                elastic.volume_actions(bound, wrong_reference, nullptr, work, zero_force_budget);
+            REQUIRE_FALSE(wrong_reference_force);
+            CHECK(wrong_reference_force.error().code == core::FailureCode::StaleGeneration);
+            const auto zero_strain_tangent =
+                fixture::take(elastic.volume_actions(bound, zero_strain, &hv, work, memory));
+            REQUIRE(zero_strain_tangent.original_tangent_action);
+            CHECK(std::ranges::any_of(
+                zero_strain_tangent.original_tangent_action->values(), [](const auto& row) {
+                    return std::ranges::any_of(row,
+                                               [](const auto& value) { return value.sign() != 0; });
+                }));
             CHECK(zero_force.energy_joules.lower.sign() == 0);
             CHECK(zero_force.energy_joules.upper.sign() == 0);
             CHECK_FALSE(zero_force.original_tangent_action);
-            const auto first_material =
-                fixture::take(elastic.volume_tangent_moments(bound, zero_strain, work, memory));
-            const auto scale = exact(zero_strain.jacobian_cubic_metres) / 2;
-            // At F=I, the unrotated lower-layer Lamé values are λ=μ=40 Pa.
-            for (unsigned a = 0; a < 9; ++a)
-                for (unsigned b = a; b < 9; ++b) {
-                    const auto row_axis = a / 3, row_derivative = a % 3;
-                    const auto col_axis = b / 3, col_derivative = b % 3;
-                    const auto multiplicity =
-                        (row_axis == row_derivative && col_axis == col_derivative) +
-                        (row_axis == col_derivative && col_axis == row_derivative) +
-                        (row_axis == col_axis && row_derivative == col_derivative);
-                    CHECK(exact(fixture::take(first_material.moment({a, b, 0, 0, 0})).get()) ==
-                          40 * multiplicity * scale);
+            core::ResourcePlan reference_moment_budget{std::uint64_t{1} << 20};
+            const auto first_material = fixture::take(
+                elastic.volume_tangent_moments(bound, zero_strain, work, reference_moment_budget));
+            core::ResourcePlan reference_grid_budget{std::uint64_t{1} << 20};
+            const auto reference_grid = fixture::take(
+                elastic.volume_tangent_moments(bound, zero_strain, work, reference_grid_budget,
+                                               pg::detail::PgFlatTangentAssembly::BoundedDyadic));
+            std::array<Z, 21> factorial;
+            factorial[0] = 1;
+            for (std::size_t k = 1; k < factorial.size(); ++k)
+                factorial[k] = factorial[k - 1] * k;
+            const auto volume_measure = exact(zero_strain.jacobian_cubic_metres);
+            for (unsigned degree = 0; degree <= 18; ++degree) {
+                for (unsigned u = 0; u <= degree; ++u) {
+                    const auto transverse_power = degree - u;
+                    const Q plane{factorial[u] * factorial[transverse_power],
+                                  factorial[degree + 2]};
+                    for (unsigned depth = 0; depth <= 4; ++depth) {
+                        const Q physical = volume_measure * plane / (depth + 1);
+                        // Lower layer: λ=μ=40 Pa in the unrotated Cartesian frame.
+                        for (unsigned a = 0; a < 9; ++a) {
+                            for (unsigned b = a; b < 9; ++b) {
+                                const auto first_axis = a / 3, first_derivative = a % 3;
+                                const auto second_axis = b / 3, second_derivative = b % 3;
+                                const auto multiplicity = (first_axis == first_derivative &&
+                                                           second_axis == second_derivative) +
+                                                          (first_axis == second_derivative &&
+                                                           first_derivative == second_axis) +
+                                                          (first_axis == second_axis &&
+                                                           first_derivative == second_derivative);
+                                const auto& value =
+                                    fixture::take(
+                                        first_material.moment({a, b, u, transverse_power, depth}))
+                                        .get();
+                                CHECK(exact(value) == 40 * multiplicity * physical);
+                                const auto& grid_value =
+                                    fixture::take(
+                                        reference_grid.moment({b, a, u, transverse_power, depth}))
+                                        .get();
+                                CHECK(value == grid_value);
+                            }
+                        }
+                    }
                 }
+            }
+            CHECK(first_material.retained_rational_slots() == 3 * 950 + 2);
+            CHECK(reference_grid.retained_rational_slots() ==
+                  first_material.retained_rational_slots());
+            const auto reference_action =
+                fixture::take(elastic.volume_work(zero_strain, vv, &hv, work, memory));
+            REQUIRE(reference_action.tangent);
+            CHECK(reference_action.tangent->geometric_joules.sign() == 0);
+            const auto contracted = fixture::take(first_material.contract(vv, hv, work, memory));
+            CHECK(contracted.joules == reference_action.tangent->material_joules);
+
+            const auto second_side =
+                std::ranges::find_if(volumes, [](const auto& volume) { return volume.layer == 1; });
+            REQUIRE(second_side != volumes.end());
+            const auto upper_reference = fixture::take(reference.gradient(
+                patch, static_cast<core::Index>(second_side - volumes.begin()), work, memory));
+            const auto upper_moments =
+                fixture::take(elastic.volume_tangent_moments(bound, upper_reference, work, memory));
+            const auto& upper_layer = layers[1];
+            const Q twice_mu = upper_layer.young / (1 + upper_layer.poisson);
+            const Q lambda = twice_mu * upper_layer.poisson / (1 - 2 * upper_layer.poisson);
+            REQUIRE(lambda < 0);
+            const Q upper_measure = exact(upper_reference.jacobian_cubic_metres) / 2;
+            const auto lambda_moment = fixture::take(upper_moments.moment({0, 4, 0, 0, 0}));
+            const auto mu_moment = fixture::take(upper_moments.moment({1, 3, 0, 0, 0}));
+            const auto normal_moment = fixture::take(upper_moments.moment({0, 0, 0, 0, 0}));
+            CHECK(exact(lambda_moment.get()) == lambda * upper_measure);
+            CHECK(exact(mu_moment.get()) == twice_mu * upper_measure / 2);
+            CHECK(exact(normal_moment.get()) == (lambda + twice_mu) * upper_measure);
             for (const auto& row : zero_force.original_force.values())
                 for (const auto& coefficient : row) {
                     CHECK(coefficient.lower.sign() == 0);

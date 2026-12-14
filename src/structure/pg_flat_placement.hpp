@@ -24,6 +24,12 @@ struct PgFlatVolumeGradient {
     PgReferenceCallInfo work;
 };
 
+struct ReferenceArithmetic;
+
+/// Check the original patch, triangle, material side and exact volume measure.
+void verify_pg_flat_gradient_domain(const PgPreparedPatch&, const PgFlatVolumeGradient&,
+                                    ReferenceArithmetic&);
+
 /// Duals for all canonical gradient monomials in the same tensor order as terms.
 using PgFlatGradientDual = std::array<ExactRational, 9>;
 
@@ -39,6 +45,23 @@ struct PgFlatScalarGradientTerm {
     PgCartesianExactPosition physical;
 };
 
+/// Volume-independent work arrays for one sequential original-basis sweep.
+class PgFlatOriginalBasisWorkspace {
+public:
+    PgFlatOriginalBasisWorkspace(PgFlatOriginalBasisWorkspace&&) noexcept;
+    PgFlatOriginalBasisWorkspace& operator=(PgFlatOriginalBasisWorkspace&&) noexcept;
+    ~PgFlatOriginalBasisWorkspace();
+
+    [[nodiscard]] static core::Result<PgFlatOriginalBasisWorkspace>
+    prepare(const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
+private:
+    friend class PgFlatOriginalBasisVolume;
+    struct State;
+    explicit PgFlatOriginalBasisWorkspace(core::PlannedBuffer<State>) noexcept;
+    core::PlannedBuffer<State> state_;
+};
+
 /// Exact canonical gradients for the requested original scalar coefficients,
 /// shared by all three displacement lanes and reusable across trial placements.
 class PgFlatOriginalBasisVolume {
@@ -50,6 +73,11 @@ public:
     prepare(const PgPreparedPatch&, const PgFlatVolumeGradient& placement,
             std::span<const core::Index> original_columns, const PgReferenceLimits&,
             core::ResourcePlan&) noexcept;
+
+    [[nodiscard]] static core::Result<PgFlatOriginalBasisVolume>
+    prepare(const PgPreparedPatch&, const PgFlatVolumeGradient& placement,
+            std::span<const core::Index> original_columns, const PgReferenceLimits&,
+            core::ResourcePlan&, PgFlatOriginalBasisWorkspace*) noexcept;
 
     [[nodiscard]] PgPreparedPatchIdentity patch() const noexcept {
         return patch_;
@@ -71,7 +99,7 @@ public:
         return native_order_;
     }
     [[nodiscard]] std::uint64_t retained_rational_slots() const noexcept {
-        return 1 + 3 * coefficients_.size();
+        return coefficients_.size() == 0 ? 1 : 1 + 3 * coefficient_count_;
     }
     [[nodiscard]] PgReferenceCallInfo work() const noexcept {
         return work_;
@@ -86,19 +114,18 @@ public:
     gradient(std::size_t) const&& = delete;
 
 private:
+    using BasisRow = core::PlannedBuffer<PgFlatScalarGradientTerm>;
     PgFlatOriginalBasisVolume(const PgFlatVolumeGradient&, core::Index, ExactRational&&,
-                              core::PlannedBuffer<core::Index>&&,
-                              core::PlannedBuffer<std::size_t>&&,
-                              core::PlannedBuffer<PgFlatScalarGradientTerm>&&,
-                              PgReferenceCallInfo) noexcept;
+                              core::PlannedBuffer<core::Index>&&, core::PlannedBuffer<BasisRow>&&,
+                              std::uint64_t coefficient_count, PgReferenceCallInfo) noexcept;
 
     PgPreparedPatchIdentity patch_;
     core::Index volume_, triangle_, native_order_;
     core::LayerId layer_;
     ExactRational measure_;
     core::PlannedBuffer<core::Index> columns_;
-    core::PlannedBuffer<std::size_t> offsets_;
-    core::PlannedBuffer<PgFlatScalarGradientTerm> coefficients_;
+    core::PlannedBuffer<BasisRow> coefficients_;
+    std::uint64_t coefficient_count_ = 0;
     PgReferenceCallInfo work_;
 };
 

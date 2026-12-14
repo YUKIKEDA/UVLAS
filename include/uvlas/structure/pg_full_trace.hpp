@@ -111,13 +111,11 @@ private:
                core::Workspace&, core::ResourcePlan&) const noexcept;
 
     PgFullTrace(core::PlannedBuffer<PgTraceOverlap>, core::PlannedBuffer<PgTraceOriginalRow>,
-                core::PlannedBuffer<std::size_t>, core::PlannedBuffer<PgTraceSparseEntry>,
-                PgTraceInfo) noexcept;
+                core::PlannedBuffer<core::PlannedBuffer<PgTraceSparseEntry>>, PgTraceInfo) noexcept;
 
     core::PlannedBuffer<PgTraceOverlap> overlaps_;
     core::PlannedBuffer<PgTraceOriginalRow> rows_;
-    core::PlannedBuffer<std::size_t> offsets_;
-    core::PlannedBuffer<PgTraceSparseEntry> coefficients_;
+    core::PlannedBuffer<core::PlannedBuffer<PgTraceSparseEntry>> coefficients_;
     PgTraceInfo info_;
 };
 
