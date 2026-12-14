@@ -4,6 +4,7 @@
 #include "checkpoint_directory_name.hpp"
 #include "checkpoint_test_fixture.hpp"
 #include "reference_file_test_fixture.hpp"
+#include "resume_budget.hpp"
 
 #ifdef _WIN32
 #include "windows_checkpoint_query.hpp"
@@ -701,3 +702,131 @@ TEST_CASE("Linux checkpoint save and recovery reject an ancestor symlink", "[IO4
 #endif
 
 } // namespace
+
+TEST_CASE("Resume verifies one authenticated budget and preserves the original checkpoint",
+          "[IO4-06][FD-11][V-STATE][negative][verification]") {
+    const TestDirectory root;
+    core::ResourcePlan memory{10'000'000};
+    const cp::CheckpointFingerprints fingerprint{};
+    const cp::CheckpointResumeBudget record{10'000'000'000, 6'000'000'000, 20, 18};
+    const auto encoded =
+        take(cp::encode_checkpoint_resume_budget(record, limits.chunk, memory, {}));
+    const auto view = encoded.view();
+    REQUIRE(view);
+    const std::array<std::uint64_t, 4> expected{10'000'000'000, 6'000'000'000, 20, 18};
+    REQUIRE(view->bytes.size() == 32);
+    for (std::size_t i = 0; i < 32; ++i)
+        CHECK(std::to_integer<unsigned>(view->bytes[i]) ==
+              ((expected[i / 8] >> (8 * (i % 8))) & 255U));
+    const auto save = [&](std::uint64_t id, std::string_view key,
+                          const cp::CheckpointChunk& chunk) {
+        const std::array entries{cp::NamedCheckpointChunk{key, chunk}};
+        REQUIRE(cp::save_checkpoint_directory(root.path(), id, entries, fingerprint, limits,
+                                              publication, memory, {}));
+    };
+    const auto read = [&](std::uint64_t id) {
+        const auto path = root.path() / ("checkpoint-" + std::to_string(id));
+        const auto loaded = take(
+            cp::read_checkpoint_directory(path, input, fingerprint, limits, files, memory, {}));
+        return cp::read_checkpoint_resume_budget(loaded, memory, {});
+    };
+    save(1, cp::checkpoint_resume_budget_name, encoded);
+    CHECK(take(read(1)) == record);
+    const auto rejected = [&](std::uint64_t id) {
+        const auto result = read(id);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == core::FailureCode::CheckpointCorrupt);
+    };
+    save(2, "wrong-name", encoded);
+    rejected(2);
+    const std::array matrix_shape{core::Index{2}, core::Index{2}};
+    const auto wrong_shape = take(cp::CheckpointChunk::encode(
+        matrix_shape, std::span<const std::uint64_t>{expected}, limits.chunk, memory, {}));
+    save(3, cp::checkpoint_resume_budget_name, wrong_shape);
+    rejected(3);
+    const std::array vector_shape{core::Index{4}};
+    const std::array<std::int64_t, 4> signed_data{10, 6, 20, 18};
+    const auto wrong_type = take(cp::CheckpointChunk::encode(
+        vector_shape, std::span<const std::int64_t>{signed_data}, limits.chunk, memory, {}));
+    save(4, cp::checkpoint_resume_budget_name, wrong_type);
+    rejected(4);
+    std::uint64_t id = 4;
+    using Words = std::array<std::uint64_t, 4>;
+    for (const auto fields : {Words{0, 0, 20, 18}, Words{10, 11, 20, 18}, Words{10, 6, 20, 21}}) {
+        const auto malformed = take(cp::CheckpointChunk::encode(
+            vector_shape, std::span<const std::uint64_t>{fields}, limits.chunk, memory, {}));
+        ++id;
+        save(id, cp::checkpoint_resume_budget_name, malformed);
+        rejected(id);
+        CHECK_FALSE(cp::encode_checkpoint_resume_budget(
+            {fields[0], fields[1], fields[2], fields[3]}, limits.chunk, memory, {}));
+    }
+    auto older = fingerprint;
+    older.version.bytes.front() ^= std::byte{1};
+    const auto legacy = cp::read_checkpoint_directory(root.path() / "checkpoint-1", input, older,
+                                                      limits, files, memory, {});
+    REQUIRE_FALSE(legacy);
+    CHECK(legacy.error().code == core::FailureCode::CheckpointIncompatible);
+    CHECK(take(read(1)) == record);
+}
+
+TEST_CASE("Resume carries the original wall and outer Newton counters across two processes",
+          "[IO4-06][FD-11][V-STATE][negative][verification]") {
+    using uvlas::app::ResumeBudget;
+    using Code = core::FailureCode;
+    constexpr std::uint64_t second = 1'000'000'000;
+    const ResumeBudget::Record saved{10 * second, 6 * second, 20, 18};
+    const uvlas::app::ResumeLimits caps{12 * second, 30, 3 * second};
+    for (const bool active : {false, true}) {
+        auto restored =
+            take(ResumeBudget::restore(saved, {active ? 17U : 18U, active}, caps, second, {}));
+        CHECK(restored.execution_limit_ns() == 3 * second);
+        if (active) {
+            REQUIRE(restored.enter_newton(second, {}));
+            CHECK(take(restored.snapshot(second, {})).started_iterations == 18);
+        }
+        const auto next = take(restored.snapshot(2 * second, {}));
+        CHECK(next == ResumeBudget::Record{10 * second, 8 * second, 20, 18});
+        CHECK(take(restored.snapshot(2 * second, {})) == next);
+        REQUIRE(restored.snapshot(3 * second - 1, {}));
+        const auto expired = restored.snapshot(3 * second, {});
+        REQUIRE_FALSE(expired);
+        CHECK(expired.error().code == Code::ResourceExceeded);
+        auto following =
+            take(ResumeBudget::restore(next, {18, false}, {12 * second, 30, {}}, 0, {}));
+        CHECK(following.execution_limit_ns() == 2 * second);
+        REQUIRE(following.enter_newton(0, {}));
+        REQUIRE(following.enter_newton(second, {}));
+        const auto full = take(following.snapshot(second, {}));
+        CHECK(full.started_iterations == 20);
+        const auto exhausted = following.enter_newton(second, {});
+        REQUIRE_FALSE(exhausted);
+        CHECK(exhausted.error().code == Code::ResourceExceeded);
+        CHECK(take(following.snapshot(second, {})) == full);
+        auto last = take(ResumeBudget::restore(full, {19, true}, caps, 0, {}));
+        REQUIRE(last.enter_newton(0, {}));
+        CHECK_FALSE(last.enter_newton(0, {}));
+    }
+    const auto reject = [&](const auto& result, Code code) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == code);
+    };
+    reject(ResumeBudget::restore(saved, {17, false}, caps, 0, {}), Code::CheckpointCorrupt);
+    reject(ResumeBudget::restore(saved, {18, true}, caps, 0, {}), Code::CheckpointCorrupt);
+    reject(ResumeBudget::restore(saved, {18, false}, {5 * second, 25, {}}, 0, {}),
+           Code::ResourceExceeded);
+    reject(ResumeBudget::restore(saved, {18, false}, {10 * second, 17, {}}, 0, {}),
+           Code::ResourceExceeded);
+    reject(ResumeBudget::restore(saved, {18, false}, caps, 3 * second, {}), Code::ResourceExceeded);
+    std::stop_source cancel;
+    cancel.request_stop();
+    reject(ResumeBudget::restore(saved, {18, false}, caps, 3 * second, cancel.get_token()),
+           Code::Cancelled);
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    auto near = take(ResumeBudget::restore({max, max - 2, max, max - 1}, {max - 1, false},
+                                           {max, max, {}}, 1, {}));
+    REQUIRE(near.enter_newton(1, {}));
+    CHECK(take(near.snapshot(1, {})) == ResumeBudget::Record{max, max - 1, max, max});
+    reject(near.enter_newton(1, {}), Code::ResourceExceeded);
+    reject(near.snapshot(max, {}), Code::ResourceExceeded);
+}

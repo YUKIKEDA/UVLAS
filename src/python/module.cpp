@@ -1,5 +1,6 @@
 #include "case_dictionary.hpp"
 #include "inspect_result.hpp"
+#include "standalone_resume.hpp"
 #include "validate_case.hpp"
 
 #include <pybind11/complex.h>
@@ -925,6 +926,21 @@ PYBIND11_MODULE(_uvlas, module) {
         },
         py::arg("document"), py::arg("reference_root") = py::none(),
         "Copy a schema dictionary and validate it with an optional external-reference root.");
+    module.def(
+        "resume",
+        [](const std::filesystem::path& checkpoint_dir, const std::filesystem::path& original) {
+            return boundary(core::Operation::Recover, [&] {
+                const auto result = [&] {
+                    const py::gil_scoped_release release;
+                    return uvlas::app::resume_case(checkpoint_dir, original);
+                }();
+                if (!result)
+                    return Reply{result.error().failure};
+                return Reply{py::none()};
+            });
+        },
+        py::arg("checkpoint_dir").none(false), py::kw_only(), py::arg("case").none(false),
+        "Acquire the original Case for one checkpoint. Unsupported without a verified SI policy.");
     module.def(
         "inspect_result",
         [](const std::filesystem::path& directory, bool provenance, bool resolved_case) {

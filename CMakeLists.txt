@@ -156,6 +156,7 @@ target_include_directories(uvlas_io PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
 target_link_libraries(uvlas_io PUBLIC uvlas_core uvlas_structure PRIVATE nlohmann_json::nlohmann_json Boost::headers Boost::hash2)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(uvlas_io PRIVATE src/io/checkpoint_directory.cpp src/io/checkpoint_build_record.cpp
+        src/io/checkpoint_resume_budget.cpp
         src/io/checkpoint_environment_record.cpp src/io/checkpoint_thread_controls.cpp
         src/io/checkpoint_runtime_images.cpp src/io/checkpoint_pe_image.cpp
         src/io/checkpoint_dense_residual_execution.cpp src/io/checkpoint_pg_gram_execution.cpp)
@@ -233,7 +234,8 @@ target_include_directories(uvlas_coupling PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/s
 target_link_libraries(uvlas_coupling PUBLIC uvlas_io uvlas_aero
     PRIVATE uvlas_numerics Boost::multiprecision Threads::Threads)
 
-add_library(uvlas_app_io STATIC src/app/validate_case.cpp src/app/inspect_result.cpp)
+add_library(uvlas_app_io STATIC src/app/validate_case.cpp src/app/inspect_result.cpp src/app/resume_budget.cpp
+    src/app/standalone_resume.cpp)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(uvlas_app_io PRIVATE src/app/case_checkpoint_envelope.cpp)
     add_library(uvlas_app_recovery STATIC src/app/recover_flat_rhs.cpp

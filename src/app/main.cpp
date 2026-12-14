@@ -1,4 +1,5 @@
 #include "inspect_result.hpp"
+#include "standalone_resume.hpp"
 #include "uvlas/core/build_info.hpp"
 #include "validate_case.hpp"
 
@@ -11,6 +12,7 @@ namespace {
 constexpr std::string_view usage =
     "Usage: uvlas --help | --version | --build-info\n"
     "       uvlas validate case.json\n"
+    "       uvlas resume checkpoint-dir --case case.json\n"
     "       uvlas inspect result-dir [--provenance | --resolved-case]\n";
 
 int run(int argc, std::filesystem::path::value_type* argv[]) {
@@ -27,6 +29,15 @@ int run(int argc, std::filesystem::path::value_type* argv[]) {
             return 2;
         }
         return uvlas::app::validate_case(std::filesystem::path{argv[2]});
+    }
+    if (option == "resume") {
+        if (argc != 5 || std::filesystem::path{argv[3]} != "--case" ||
+            std::filesystem::path{argv[2]} == "--case" ||
+            std::filesystem::path{argv[4]} == "--case") {
+            std::cerr << "Expected one checkpoint directory and --case case.json.\n" << usage;
+            return 2;
+        }
+        return uvlas::app::resume(std::filesystem::path{argv[2]}, std::filesystem::path{argv[4]});
     }
     if (option == "inspect") {
         using uvlas::app::InspectionOutput;
