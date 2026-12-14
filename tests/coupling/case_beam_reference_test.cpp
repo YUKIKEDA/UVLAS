@@ -1256,17 +1256,17 @@ TEST_CASE(
             middle, core::TrialId{10}, core::NumericalGeneration{3}, bytes(updated_data), plan));
         rejects(newton.apply(updated, mass_generations, direction, newton_work, workspace),
                 core::FailureCode::StaleGeneration);
-        rejects(newton.centerline_position(updated, mass_generations, q("1", "2"), newton_work,
-                                           workspace),
+        rejects(newton.centerline_offset(updated, mass_generations, q("1", "2"), newton_work,
+                                         workspace),
                 core::FailureCode::StaleGeneration);
-        rejects(newton.centerline_position(trial, mass_generations, q("5", "4"), newton_work,
-                                           workspace),
-                core::FailureCode::InvalidInput);
+        rejects(
+            newton.centerline_offset(trial, mass_generations, q("5", "4"), newton_work, workspace),
+            core::FailureCode::InvalidInput);
         auto short_curve = newton_work;
         short_curve.maximum_scalar_work = 1;
-        rejects(newton.centerline_position(trial, mass_generations, q("1", "2"), short_curve,
-                                           workspace),
-                core::FailureCode::ResourceExceeded);
+        rejects(
+            newton.centerline_offset(trial, mass_generations, q("1", "2"), short_curve, workspace),
+            core::FailureCode::ResourceExceeded);
         const auto law = take(c::CaseBeamConstitutiveReference::prepare(
             owner, generations, precision, limits, newton_work, plan));
         const c::CaseBeamMassLimits subtotal_work{768, 30'000'000, {}};

@@ -305,26 +305,31 @@ PointAssessment assess_first_points(
         auto& output = observations.values()[i].emplace(
             CaseBeamFirstPoint{core::ObservationId{point->id.unsigned_value()}, {}});
         const bool interior = station.sign() != 0 && station != reference.material_length_metres;
-        const auto n = station.sign() == 0 ? std::size_t{0} : std::size_t{1};
+        const auto n =
+            station == reference.material_length_metres ? std::size_t{1} : std::size_t{0};
         std::array<BeamMassInterval, 3> current{}, previous{};
         if (interior) {
             const auto fraction = math.div(station, reference.material_length_metres);
-            current = partition_take(stage.centerline_position(candidate.trial(), generations,
-                                                               fraction, mass, workspace));
+            current = partition_take(
+                stage.centerline_offset(candidate.trial(), generations, fraction, mass, workspace));
             if (preceding)
-                previous = partition_take(preceding->stage.centerline_position(
+                previous = partition_take(preceding->stage.centerline_offset(
                     preceding->trial.trial(), generations, fraction, mass, workspace));
         }
         for (std::size_t axis = 0; axis < 3; ++axis) {
             const auto k = sd::partition_index(axis);
             const auto& endpoint = candidate.placement().ends[n].origin_metres[axis];
-            const auto now = interior ? current[axis] : exact_interval(endpoint);
-            const auto change =
-                !preceding ? p::integer(0)
-                : interior
-                    ? p::subtract(now, previous[axis], work)
-                    : exact_interval(math.sub(
-                          endpoint, preceding->trial.placement().ends[n].origin_metres[axis]));
+            // The inertia stage removes the first node's world translation.
+            // Restore it for output and difference the two origins exactly.
+            const auto origin = exact_interval(endpoint);
+            const auto now = interior ? p::add(origin, current[axis], work) : origin;
+            auto change = p::integer(0);
+            if (preceding) {
+                change = exact_interval(
+                    math.sub(endpoint, preceding->trial.placement().ends[n].origin_metres[axis]));
+                if (interior)
+                    change = p::add(change, p::subtract(current[axis], previous[axis], work), work);
+            }
             const auto permitted = exact_interval(
                 exact_si(source, partition_take(observable_newton->absolute.at(k)), metres, math));
             const auto projected = a::enclose_p1_value(now, rep, scratch);

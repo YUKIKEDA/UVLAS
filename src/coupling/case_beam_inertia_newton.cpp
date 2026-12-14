@@ -3595,7 +3595,7 @@ CaseBeamInertiaNewton::apply(const core::TrialState& trial, CaseBeamMassGenerati
                                        result->used_work};
 }
 
-core::Result<std::array<BeamMassInterval, 3>> CaseBeamInertiaNewton::centerline_position(
+core::Result<std::array<BeamMassInterval, 3>> CaseBeamInertiaNewton::centerline_offset(
     const core::TrialState& trial, CaseBeamMassGenerations generations,
     const structure::ExactRational& fraction, const CaseBeamMassLimits& limits,
     CaseBeamInertiaWorkspace& workspace) const noexcept {
