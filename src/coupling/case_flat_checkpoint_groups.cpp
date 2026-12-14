@@ -1,7 +1,7 @@
 #include "case_flat_checkpoint_groups.hpp"
 
 #include "case_pg_flat_newton_policy.hpp"
-#include "case_pg_flat_trial.hpp"
+#include "case_pg_flat_replay.hpp"
 #include "checkpoint_flat_projected_rhs.hpp"
 #include "checkpoint_prepared_hash.hpp"
 #include "io/si_case_detail.hpp"
@@ -158,17 +158,45 @@ CaseFlatCheckpointGroups::Groups CaseFlatCheckpointGroups::groups() const& noexc
     return result;
 }
 
-core::Result<CaseFlatCheckpointGroups> CaseFlatCheckpointGroups::prepare(
-    const io::SiCase& source, const CasePgChart& chart, const CasePgFlatPreparedPatch& owner,
-    const CasePgFlatIterate& seed, const pg::detail::PgFlatReducedSystem& system,
-    const CasePgFlatTrialLimits& trial_limits, core::ResourcePlan& plan, core::Operation operation,
-    const std::stop_token& stop) noexcept {
+core::Result<io::SourceDigest>
+CaseFlatCheckpointGroups::version_digest(core::ResourcePlan& plan, core::Operation operation,
+                                         const std::stop_token& stop) noexcept {
+    return core::guard_entry(
+        operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<io::SourceDigest> {
+            try {
+                // Only the two fixed codec names are present; no rational scratch is needed.
+                Hash hash{"pg-flat-rhs-v2", plan, operation, stop, {1, 8}};
+                for (const auto name : {checkpoint_flat_projected_rhs_high_name,
+                                        checkpoint_flat_projected_rhs_low_name}) {
+                    hash.word(name.size());
+                    hash.bytes(std::as_bytes(std::span{name}));
+                }
+                return hash.finish();
+            } catch (const core::Failure& error) {
+                return std::unexpected(error);
+            } catch (const aero::detail::p1::ArithmeticFailure& error) {
+                return std::unexpected(core::Failure{error.code, operation});
+            }
+        });
+}
+
+core::Result<CaseFlatCheckpointGroups>
+CaseFlatCheckpointGroups::prepare(const io::SiCase& source, const CasePgFlatReplayState& state,
+                                  core::ResourcePlan& plan, core::Operation operation,
+                                  const std::stop_token& stop) noexcept {
+    const auto& chart = state.chart;
+    const auto& owner = state.patch;
+    const auto& seed = state.seed;
+    const auto& system = state.system();
+    const auto& trial_limits = state.trial_;
     auto result = core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<CaseFlatCheckpointGroups> {
             try {
                 if (stop.stop_requested())
                     partition_fail(FailureCode::Cancelled);
+                if (state.restored_ || system.center().rows() == 0)
+                    partition_fail(FailureCode::StaleGeneration);
                 if (chart.patch_count() != 1 || chart.motion() != nullptr ||
                     seed.accepted_step().sign() != 0)
                     partition_fail(FailureCode::Unsupported);
@@ -181,7 +209,6 @@ core::Result<CaseFlatCheckpointGroups> CaseFlatCheckpointGroups::prepare(
                 const auto* actual = partition_take(chart.patch(0));
                 const auto info = partition_take(actual->info());
                 const auto& elasticity = patch.elasticity;
-                const auto& trial = seed.trial();
                 if (layout.size() != 1 || layout.front().first != 0 ||
                     layout.front().id != patch.bound.shell() ||
                     layout.front().basis != info.identity || layout.front().count <= 0 ||
@@ -192,8 +219,6 @@ core::Result<CaseFlatCheckpointGroups> CaseFlatCheckpointGroups::prepare(
                     !cp::same_identity(identity, *chart.static_source()) ||
                     !cp::same_identity(identity, patch.bound.source()) ||
                     !cp::same_identity(identity, patch.force.source) ||
-                    !cp::same_identity(identity, seed.source_) || trial.patches_.size() != 1 ||
-                    trial.patches_.values().front().elasticity != &elasticity ||
                     id != seed.placement().identity || seed.placement().values.empty() ||
                     system.chart() != id || system.center().rows() <= 0 ||
                     system.center().rows() != system.center().columns() ||
@@ -247,8 +272,25 @@ core::Result<CaseFlatCheckpointGroups> CaseFlatCheckpointGroups::prepare(
                     for (const auto col : exact.free_columns())
                         hash.word(static_cast<std::uint64_t>(col));
                 });
-                encode(4, "pg-static-sparse-llt-v1",
-                       [&](Hash& hash) { algorithm(hash, trial_limits, policy, rules); });
+                encode(4, "pg-static-sparse-llt-v1", [&](Hash& hash) {
+                    hash_reference_limits(hash, state.traction_.reference);
+                    hash.word(state.traction_.maximum_loads);
+                    hash.word(state.traction_.maximum_atoms);
+                    hash.word(state.traction_.maximum_layers);
+                    hash.word(state.traction_.maximum_rule_nodes);
+                    hash.word(state.traction_.maximum_points);
+                    hash.word(state.fraction_bits_);
+                    hash.word(state.sum_mode_ ==
+                              CasePgLateralTractionSumMode::ExactFlatWhenRational);
+                    hash.rational(state.width_);
+                    hash_reference_limits(hash, state.reduction_.assembly);
+                    hash_reference_limits(hash, state.reduction_.chart_call);
+                    hash_reference_limits(hash, state.reduction_.tangent_call);
+                    hash.word(state.reduction_.maximum_columns);
+                    hash.word(state.reduction_.maximum_nonzeros);
+                    hash.word(state.stiffness_entries_);
+                    algorithm(hash, trial_limits, policy, rules);
+                });
                 encode(5, "pg-retained-precision-v1", [&](Hash& hash) {
                     hash.word(policy.shells_.size());
                     for (const auto& shell : policy.shells_.values()) {
@@ -276,13 +318,7 @@ core::Result<CaseFlatCheckpointGroups> CaseFlatCheckpointGroups::prepare(
                         hash.word(std::bit_cast<std::uint64_t>(policy.residual_.values()[i]));
                     }
                 });
-                encode(6, "pg-flat-rhs-v2", [](Hash& hash) {
-                    for (const auto name : {checkpoint_flat_projected_rhs_high_name,
-                                            checkpoint_flat_projected_rhs_low_name}) {
-                        hash.word(name.size());
-                        hash.bytes(std::as_bytes(std::span{name}));
-                    }
-                });
+                save(6, "pg-flat-rhs-v2", partition_take(version_digest(plan, operation, stop)));
                 return CaseFlatCheckpointGroups{std::move(data)};
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(error.failure);

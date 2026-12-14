@@ -11,7 +11,7 @@ struct CasePgFlatReplayLimits {
     CasePgLateralTractionLimits traction;
     CasePgFlatTrialLimits trial;
     structure::detail::PgFlatReductionLimits reduction;
-    std::uint64_t maximum_stiffness_entries;
+    std::uint64_t maximum_stiffness_entries{};
 };
 
 struct CasePgFlatReplayBoundary {
@@ -19,11 +19,54 @@ struct CasePgFlatReplayBoundary {
     core::Result<void> (*before_tangent)(void*) noexcept;
 };
 
-struct CasePgFlatReplayState {
+/// The initial reduced system is constructed only by the replay owner.
+/// Rebinding a restored RHS cannot replace the tangent, chart or seed.
+class CasePgFlatReplayState {
+public:
+    CasePgFlatReplayState(CasePgFlatReplayState&&) noexcept = default;
+    CasePgFlatReplayState(const CasePgFlatReplayState&) = delete;
+    CasePgFlatReplayState& operator=(const CasePgFlatReplayState&) = delete;
+    CasePgFlatReplayState& operator=(CasePgFlatReplayState&&) = delete;
+
     const CasePgChart& chart;
     const CasePgFlatPreparedPatch& patch;
     const CasePgFlatIterate& seed;
-    structure::detail::PgFlatReducedSystem system;
+
+    [[nodiscard]] const structure::detail::PgFlatReducedSystem& system() const& noexcept {
+        return system_;
+    }
+    [[nodiscard]] const structure::detail::PgFlatReducedSystem& system() const&& = delete;
+    [[nodiscard]] core::Result<void> restore_rhs(numerics::PrecisionBuffer<double>&&,
+                                                 const std::stop_token&) & noexcept;
+
+private:
+    friend class CasePgFlatReplay;
+    friend class CaseFlatCheckpointGroups;
+    CasePgFlatReplayState(const CasePgChart& owner, const CasePgFlatPreparedPatch& prepared,
+                          const CasePgFlatIterate& original,
+                          structure::detail::PgFlatReducedSystem&& reduced,
+                          const CasePgFlatReplayLimits& limits,
+                          structure::ExactRational&& width) noexcept
+        : chart(owner),
+          patch(prepared),
+          seed(original),
+          system_(std::move(reduced)),
+          trial_(limits.trial),
+          traction_(limits.traction),
+          reduction_(limits.reduction),
+          stiffness_entries_(limits.maximum_stiffness_entries),
+          fraction_bits_(limits.accuracy.sum_fraction_bits),
+          sum_mode_(limits.accuracy.sum_mode),
+          width_(std::move(width)) {}
+    structure::detail::PgFlatReducedSystem system_;
+    CasePgFlatTrialLimits trial_;
+    CasePgLateralTractionLimits traction_;
+    structure::detail::PgFlatReductionLimits reduction_;
+    std::uint64_t stiffness_entries_;
+    std::uint32_t fraction_bits_;
+    CasePgLateralTractionSumMode sum_mode_;
+    structure::ExactRational width_;
+    bool restored_{};
 };
 
 /// Stable storage for the parents of the initial physical linearization.

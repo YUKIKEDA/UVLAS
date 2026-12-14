@@ -3,6 +3,19 @@
 #include "structure/pg_reference_arithmetic.hpp"
 
 namespace uvlas::coupling::detail {
+core::Result<void> CasePgFlatReplayState::restore_rhs(numerics::PrecisionBuffer<double>&& rhs,
+                                                      const std::stop_token& stop) & noexcept {
+    if (restored_ || system_.center().rows() == 0)
+        return std::unexpected(
+            core::Failure{core::FailureCode::StaleGeneration, core::Operation::Recover});
+    auto changed = std::move(system_).with_restored_rhs(std::move(rhs), stop);
+    if (!changed)
+        return std::unexpected(changed.error());
+    system_ = std::move(*changed);
+    restored_ = true;
+    return {};
+}
+
 core::Result<CasePgFlatReplayState> CasePgFlatReplay::prepare(
     const io::SiCase& source, const CasePgRuleBinding& gram, const CasePgFlatReplayLimits& limits,
     core::NumericalGeneration generation, core::Workspace& workspace, core::ResourcePlan& plan,
@@ -51,7 +64,10 @@ core::Result<CasePgFlatReplayState> CasePgFlatReplay::prepare(
                 auto system = partition_take(structure::detail::PgFlatReducedSystem::prepare(
                     chart_->chart(), seed_->trial().residual(), tangent, generation, reduction,
                     workspace, plan));
-                return CasePgFlatReplayState{*chart_, *patch_, *seed_, std::move(system)};
+                auto width = partition_take(
+                    limits.accuracy.maximum_force_width_newtons.clone(work.algebra, plan));
+                return CasePgFlatReplayState{*chart_,           *patch_, *seed_,
+                                             std::move(system), limits,  std::move(width)};
             } catch (const structure::detail::PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }
