@@ -67,10 +67,16 @@ ctest --preset linux-release -j2 --output-on-failure -R '^coupling[.]case_pg_fla
 
 ## 結果を確定する直前の検査
 
-`32020109` では、入力の3パスを最初に同じ作業ディレクトリから解決した。出力対象の観測IDとその順序を[観測CSVの規約](../../specs/foundation/observation-csv-contract.md)に合わせた。また、成功を示す文書と観測を書いて読み戻した後、名前を確定する直前に残り時間を再検査する。次の17試験が通った。
+`32020109` では、入力の3パスを最初に同じ作業ディレクトリから解決した。出力対象の観測IDとその順序を[観測CSVの規約](../../specs/foundation/observation-csv-contract.md)に合わせた。また、成功を示す文書と観測を書いて読み戻した後、名前を確定する直前に残り時間を再検査する。Linux Releaseで、上記の再開試験を含む18試験が通った。共通の再開処理から結果を保存した無荷重試験は943.73秒、18試験全体は996.40秒だった。
 
 ```sh
-ctest --preset linux-release -j2 --output-on-failure -R '^(io[.](checkpoint_directory|resolved_case_document|checkpoint_publication)|cli[.].*|python[.](case_file_operations|ownership)|coupling[.]case_pg_flat_quadrature[.](recovery|convergence|recovery-launch|displacement))$'
+ctest --preset linux-release -j2 --output-on-failure -R '^(io[.](checkpoint_directory|resolved_case_document|checkpoint_publication)|cli[.].*|python[.](case_file_operations|ownership)|coupling[.]case_pg_flat_quadrature[.](resume-equilibrium|recovery|convergence|recovery-launch|displacement))$'
 ```
 
 `3817b9bf` では、Windowsで名前変更を再試行するときも毎回、取消と期限を検査するようにした。変更した保存処理をLinux Releaseでコンパイルし、`32020109` の試験とリンクした。結果文書734項目と保存処理92項目が通った。[時刻を指定した試験](../../../tests/io/resolved_case_document_test.cpp)では、経過時間と上限がともに42 nsなら結果の確定を拒否し、一時ディレクトリも残らなかった。上限を43 nsに変えて同じ出力先に再試行すると成功した。Windows固有の名前変更は実行していない。
+
+## 通常実行から保存を指定するための条件
+
+[FD-11](../../specs/foundation/case-schema-fields.md#fd-11-資源出力保存) の `output.checkpoint.kind=on` で指定できるのは、保存間隔 `every_steps`、保存先 `directory`、保持数 `retain` である。初回のNewton補正を求める直前に保存する指定と、保存後に停止するか計算を続けるかは決まっていない。静的平板の単独再開で現在受け付けるのは `kind=off` のため、保存を有効にした元のCaseを再開時にどう扱うかも決める必要がある。
+
+[IM06-0](../../roadmap.md) では、[CLIの通常実行](../../specs/foundation/io-execution-adoption-specification.md) `uvlas run case.json --si-requirements requirements.json` と、`si_requirements` を受け取るPythonの通常実行から同じ保存処理を呼び、各入口で作った保存先を同じ実行環境の `resume` に渡して照合する。
