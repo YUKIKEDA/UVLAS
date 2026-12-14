@@ -54,6 +54,9 @@ struct CaseBeamAcceptedPlacement {
 };
 
 struct CaseBeamBdf2Kinematics {
+    CaseBeamBdf2Kinematics(core::EvaluationTarget trial, CaseFlowClockQuery at) noexcept
+        : target(trial), clock(at) {}
+
     struct Endpoint {
         std::array<BeamMassInterval, 3> world_metres_per_second;
         std::array<BeamMassInterval, 3> right_chart_radians_per_second;
@@ -61,7 +64,7 @@ struct CaseBeamBdf2Kinematics {
     core::EvaluationTarget target;
     CaseFlowClockQuery clock;
     /// Original D_h r-u of both endpoints in the trial's fixed chart.
-    std::array<Endpoint, 2> ends;
+    std::array<Endpoint, 2> ends{};
 };
 
 /// Evaluate the original free-beam kinematic rows. Parent and predecessor
@@ -157,6 +160,22 @@ inline constexpr double case_beam_force_balance_fraction = 1e-10;
 /// The twelve acceleration and original force/moment scales are in endpoint
 /// order. A fixed support adds one multiplier and one acceleration row per component.
 struct CaseBeamEndpointBalanceRequest {
+    CaseBeamEndpointBalanceRequest(numerics::linear::Scales declared,
+                                   numerics::linear::Precision<double> requested,
+                                   numerics::linear::Accuracy accuracy,
+                                   numerics::linear::Limits capacities,
+                                   J1InitialAccuracy original_accuracy,
+                                   core::RhsGeneration generation, std::uint64_t steps,
+                                   std::optional<J1EndpointRefinement> correction) noexcept
+        : scales(declared),
+          precision(requested),
+          algebraic(accuracy),
+          linear_limits(capacities),
+          original(original_accuracy),
+          rhs(generation),
+          maximum_interval_steps(steps),
+          refinement(correction) {}
+
     numerics::linear::Scales scales;
     numerics::linear::Precision<double> precision;
     numerics::linear::Accuracy algebraic;
