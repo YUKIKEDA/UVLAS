@@ -3061,6 +3061,12 @@ a::JsonToken weld_input(const BendSection& section, bool chain) {
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{file}, {}});
     auto force = input.field("analysis").field("loads").elements.front();
     prescribe_bend_reference(input, section, true);
+    for (auto& scale : input.field("numerics").field("scales").elements)
+        if (scale.field("kind").text() == "physical_layout_policy")
+            scale.set(
+                "constraint",
+                a::parse(
+                    R"({"kind":"physical","position":{"kind":"values","values":[1,1,1]},"orientation":{"kind":"values","values":[1,1,1]},"multiplier_work_scale":1,"reaction_force":[1,1,1],"reaction_moment":[1,1,1]})"));
     auto& model = input.field("model");
     auto& beams = model.field("beams").elements;
     auto& states = input.field("initial").field("state").field("beams").elements;
