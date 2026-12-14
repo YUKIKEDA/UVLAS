@@ -3864,8 +3864,104 @@ void verify_rest_damping(const c::CaseBeamWeldRest& result) {
 }
 
 struct TipError {
-    double position{}, angle{};
+    double position{}, angle{}, force{1.}, moment{1.};
 };
+
+void check_weld_cuts(const c::CaseBeamChainEquilibrium& equilibrium,
+                     std::span<const c::CaseBeamWeldMember> members,
+                     const c::CaseBeamMassGenerations& generations,
+                     const structure::detail::BeamLogPrecision& log,
+                     const c::CaseBeamMassLimits& mass, c::CaseBeamInertiaWorkspace& workspace,
+                     core::ResourcePlan& plan, const TipError& previous, TipError& current) {
+    namespace m = aero::detail::p1;
+    namespace en = coupling::detail::enclosed_linear;
+    using Triple = std::array<m::Interval, 3>;
+    const auto count = members.size();
+    REQUIRE(count == equilibrium.trials.size());
+    const auto& last = equilibrium.trials.values().back();
+    if (!last)
+        FAIL("missing free end");
+    m::Work work{0, 100000, {}};
+    const auto from = [&](const R& value) {
+        return c::case_pg_intervals::rational(value, limits.algebra.maximum_value_bits, work);
+    };
+    const auto& tip = last->placement().ends[1].origin_metres;
+    const auto load = m::integer(6);
+    const Triple force{m::integer(0), load, m::integer(0)};
+    const Triple moment{m::negate(m::multiply(from(tip[2]), load, work), work), m::integer(0),
+                        m::multiply(from(tip[0]), load, work)};
+    const auto norm_squared = [&](const Triple& terms) {
+        auto squared = m::integer(0);
+        for (const auto& term : terms) {
+            const auto abs = m::absolute(term);
+            squared = m::add(squared, m::multiply(abs, abs, work), work);
+        }
+        return squared;
+    };
+    const auto collect = [&](m::Bound& maximum, const Triple& actual, const Triple& expected) {
+        Triple delta{};
+        for (std::size_t i = 0; i < 3; ++i)
+            delta[i] = m::subtract(actual[i], expected[i], work);
+        const auto upper = norm_squared(delta).upper;
+        if (m::compare(maximum, upper) < 0)
+            maximum = upper;
+    };
+    m::Bound max_force{}, max_moment{};
+    for (std::size_t member = 0; member < count; ++member) {
+        const auto& solved = equilibrium.trials.values()[member];
+        if (!solved)
+            FAIL("missing equilibrium member");
+        const auto& owner = members[member];
+        for (const int station : {23, 51, 79}) {
+            CAPTURE(member, station);
+            const c::CaseBeamSectionCut cut{q(std::to_string(station), "100"),
+                                            c::CaseBeamCutNormal::Increasing,
+                                            {m::integer(0), m::integer(0), m::integer(0)}};
+            const auto result = take(c::CaseBeamInertiaNewton::recover_section(
+                owner.reference, owner.law, *solved, generations, cut, log, limits, mass, workspace,
+                plan));
+            REQUIRE(result.target == solved->trial().target());
+            collect(max_force, result.total.world_newtons, force);
+            collect(max_moment, result.total.world_newton_metres, moment);
+        }
+    }
+    // The denominator is common to all cuts of one solved chain.
+    const auto relative = [&](const m::Bound& maximum, const Triple& expected) {
+        const auto ratio = m::divide({maximum, maximum}, norm_squared(expected), work);
+        return en::outward_word(m::square_root(ratio, work).upper);
+    };
+    current.force = relative(max_force, force);
+    current.moment = relative(max_moment, moment);
+    CAPTURE(count, current.force, current.moment, work.used);
+    CHECK(current.force < previous.force);
+    CHECK(current.moment < previous.moment);
+    if (count == 32) {
+        CHECK(current.force < .01);
+        CHECK(current.moment < .01);
+    }
+
+    // The external balance is independent. The archived discrete errors
+    // additionally reject replacing recovered resultants by that balance.
+    std::ifstream stream(UVLAS_BEAM_CUT_RECORD);
+    REQUIRE(stream.good());
+    const auto frozen = nlohmann::json::parse(stream);
+    REQUIRE(frozen.at("passed").get<bool>());
+    std::size_t matches = 0;
+    for (const auto& row : frozen.at("records")) {
+        if (row.at("case") != "nonlinear_beam_cut_wrench_vs_boundary_balance")
+            continue;
+        REQUIRE(row.at("no_equilibrium_correction").get<bool>());
+        REQUIRE(row.at("cases").size() == 3);
+        for (const auto& entry : row.at("cases")) {
+            if (entry.at("n").get<std::size_t>() != count)
+                continue;
+            ++matches;
+            CHECK(std::abs(current.force - entry.at("force_error").get<double>()) < 1.e-10);
+            CHECK(std::abs(current.moment - entry.at("moment_error").get<double>()) < 1.e-10);
+        }
+    }
+    REQUIRE(matches == 1);
+}
 struct LinearTip {
     std::int64_t inverse_height{};
     double relative{};
@@ -4604,8 +4700,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 return en::outward_word(
                     m::absolute(m::subtract(value, en::finite_word(reference), work)).upper);
             };
-            const TipError current{std::hypot(error(x, xx), error(y, yy)) / std::hypot(xx - 1, yy),
-                                   error(angle, rotation) / rotation};
+            TipError current{std::hypot(error(x, xx), error(y, yy)) / std::hypot(xx - 1, yy),
+                             error(angle, rotation) / rotation};
             CAPTURE(current.position, current.angle);
             CHECK(current.position < previous->position);
             CHECK(current.angle < previous->angle);
@@ -4613,6 +4709,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 CHECK(current.position < 0.01);
                 CHECK(current.angle < 0.01);
             }
+            if (count >= 8)
+                check_weld_cuts(*result, members, generations, log, mass, workspace, plan,
+                                *previous, current);
             *previous = current;
             const auto torque = m::multiply(x, m::integer(-6), work);
             const auto reaction = axis == 1 ? 6 : -6;
@@ -5192,9 +5291,9 @@ TEST_CASE(
     verify_weld(input, section, 0, WeldCheck::ColdMismatch);
 }
 
-TEST_CASE(
-    "A transverse tip force converges to the independent Cosserat boundary value solution",
-    "[.beam-transverse][V-BEAM][BM-D01][BM-D06][BM-D08][CN-D04][FD-05][verification][negative]") {
+TEST_CASE("A transverse tip force converges to the independent Cosserat boundary value solution",
+          "[.beam-transverse][V-BEAM][V-RECOVER][SI-D06][BM-D01][BM-D06][BM-D08]"
+          "[CN-D04][FD-05][verification][negative]") {
     const auto& section = bend_sections.front();
     TipError previous{1, 1};
     for (const std::size_t count : {4U, 8U, 16U, 32U}) {
@@ -5619,8 +5718,9 @@ TEST_CASE(
     CHECK(nonzero);
 }
 
-TEST_CASE("Recover the physical cut wrench without imposing nodal equilibrium",
-          "[.beam-cut][V-BEAM][BM-D02][BM-D03][BM-D07][SI-D06][verification][negative]") {
+TEST_CASE(
+    "Recover the physical cut wrench without imposing nodal equilibrium",
+    "[.beam-cut][V-BEAM][V-RECOVER][BM-D02][BM-D03][BM-D07][SI-D06][verification][negative]") {
     namespace m = aero::detail::p1;
     namespace en = c::enclosed_linear;
     using Normal = c::CaseBeamCutNormal;
