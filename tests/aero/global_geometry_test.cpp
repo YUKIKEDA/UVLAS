@@ -769,3 +769,74 @@ TEST_CASE("Original word extremes preserve nondegeneracy and exact velocity beyo
         CHECK(actual == expected);
     }
 }
+
+TEST_CASE("Bound reference compatibility walks original IDs across a growing wake",
+          "[verification][negative][UW-D07]") {
+    const auto record = nlohmann::json::parse(R"({
+        "a":[[0,0,0],[1,0,0],[0,1,0]],
+        "b":[[0,0,4],[1,0,4],[0,1,4]],
+        "allowed_points":[],
+        "allowed_edge":null
+    })");
+    test_global_geometry::PairFixture fixture{record};
+    fixture.roles[1].role = s::AeroFaceRole::Wake;
+    core::ResourcePlan plan{budget};
+    auto geometry_workspace = test_geometry::workspace(plan);
+    auto topology_workspace = workspace(plan);
+    auto trailing = std::array{s::TrailingEdgeInput{fixture.edges[0].id, fixture.edges[0].points}};
+    const auto prepare = [&](const s::GeometryInput& input, s::GlobalTopologyInput topology_input) {
+        const auto geometry = test_geometry::take(
+            s::prepare_owned_geometry(input, test_geometry::limits(), *geometry_workspace, plan));
+        topology_input.trailing_edges = trailing;
+        const auto topology = take(s::build_global_topology(geometry, topology_input, limits(),
+                                                            *topology_workspace, plan));
+        const auto contact =
+            take(s::check_global_geometry(topology, geometry, limits(), *topology_workspace, plan));
+        auto source = contact.reference_topology();
+        REQUIRE(source);
+        return *source;
+    };
+    auto baseline = fixture.input();
+    baseline.edges = baseline.edges.first(3);
+    baseline.faces = baseline.faces.first(1);
+    baseline.bands = baseline.bands.first(1);
+    baseline.triangles = baseline.triangles.first(1);
+    auto topology = fixture.topology();
+    topology.roles = topology.roles.first(1);
+    topology.edges = topology.edges.first(3);
+    const auto parent = prepare(baseline, topology);
+    std::ranges::reverse(fixture.faces);
+    std::ranges::reverse(fixture.triangles);
+    std::ranges::reverse(fixture.roles);
+    const auto candidate_owner = [&] {
+        auto growing = fixture.input();
+        growing.context.current = core::GeometryGeneration{101};
+        growing.context.time = 4.75;
+        growing.context.diagnostics.parent = core::AcceptedStateId{99};
+        return prepare(growing, fixture.topology());
+    };
+    const auto extended = candidate_owner();
+    CHECK_FALSE(extended.same_owner(parent));
+    const auto work = parent.check_same_bound_reference(extended, 10'000);
+    REQUIRE(work);
+    CHECK(*work > 1);
+    CHECK(parent.check_same_bound_reference(extended, *work) == work);
+    const auto one_short = parent.check_same_bound_reference(extended, *work - 1);
+    REQUIRE_FALSE(one_short);
+    CHECK(one_short.error().code == core::FailureCode::ResourceExceeded);
+    const std::stop_source stop;
+    static_cast<void>(stop.request_stop());
+    const auto stopped = parent.check_same_bound_reference(extended, *work, stop.get_token());
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code == core::FailureCode::Cancelled);
+
+    fixture.low[0] = 0x1p-200;
+    const auto wrong_low = parent.check_same_bound_reference(candidate_owner(), *work);
+    REQUIRE_FALSE(wrong_low);
+    CHECK(wrong_low.error().code == core::FailureCode::StaleGeneration);
+    fixture.low[0] = 0;
+    std::ranges::reverse(trailing[0].points);
+    const auto wrong_te = parent.check_same_bound_reference(candidate_owner(), *work);
+    REQUIRE_FALSE(wrong_te);
+    CHECK(wrong_te.error().code == core::FailureCode::StaleGeneration);
+}
