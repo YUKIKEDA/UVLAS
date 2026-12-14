@@ -712,7 +712,8 @@ TEST_CASE("Resume verifies one authenticated budget and preserves the original c
     const auto encoded =
         take(cp::encode_checkpoint_resume_budget(record, limits.chunk, memory, {}));
     const auto view = encoded.view();
-    REQUIRE(view);
+    if (!view)
+        FAIL("Missing resume budget bytes");
     const std::array<std::uint64_t, 4> expected{10'000'000'000, 6'000'000'000, 20, 18};
     REQUIRE(view->bytes.size() == 32);
     for (std::size_t i = 0; i < 32; ++i)
@@ -818,6 +819,7 @@ TEST_CASE("Resume carries the original wall and outer Newton counters across two
     reject(ResumeBudget::restore(saved, {18, false}, {10 * second, 17, {}}, 0, {}),
            Code::ResourceExceeded);
     reject(ResumeBudget::restore(saved, {18, false}, caps, 3 * second, {}), Code::ResourceExceeded);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 requires mutable request_stop().
     std::stop_source cancel;
     cancel.request_stop();
     reject(ResumeBudget::restore(saved, {18, false}, caps, 3 * second, cancel.get_token()),

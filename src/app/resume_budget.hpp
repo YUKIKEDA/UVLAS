@@ -11,8 +11,8 @@ struct NewtonProgress {
 };
 
 struct ResumeLimits {
-    std::uint64_t wall_ns;
-    std::uint64_t iterations;
+    std::uint64_t wall_ns{};
+    std::uint64_t iterations{};
     std::optional<std::uint64_t> host_wall_ns;
 };
 

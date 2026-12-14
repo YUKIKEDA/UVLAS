@@ -107,7 +107,7 @@ SiExactInput number(const InputObjectView& object, std::string_view field, std::
 
 struct Located {
     std::string_view path;
-    core::Index index;
+    core::Index index{};
 };
 } // namespace
 

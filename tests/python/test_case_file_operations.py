@@ -85,6 +85,116 @@ class CaseFileOperations(unittest.TestCase):
             self.assertEqual(cli("validate", path).returncode, 5)
             self.assert_failure(uvlas.load_case(path), uvlas.FailureCode.ResourceExceeded)
 
+    def test_original_case_and_exact_requirements_are_bound_before_recovery(self):
+        # IO4-01, IO4-02, IO4-06, FD-08, FD-11, CS-03
+        inputs = Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1"
+        invalid = uvlas.FailureCode.InvalidInput
+        unsupported = uvlas.FailureCode.Unsupported
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            checkpoint = root / "checkpoint-3"
+            checkpoint.mkdir()
+            requirements = root / "変換要求.json"
+            case = inputs / "gmsh" / "case.json"
+            args = ["resume", checkpoint, "--case", case, "--si-requirements", requirements]
+            for command in (
+                args[:2],
+                args[:4],
+                args + args[2:4],
+                args + args[4:],
+                args[:2] + args[4:],
+            ):
+                refusal = cli(*command)
+                self.assertEqual(refusal.returncode, 2)
+                self.assertIn(b"Usage:", refusal.stderr)
+                self.assertFalse(refusal.stdout)
+            with self.assertRaises(TypeError):
+                uvlas.resume(checkpoint, case, requirements)
+            with self.assertRaises(TypeError):
+                uvlas.resume(checkpoint, case=case)
+            with self.assertRaises(TypeError):
+                uvlas.resume(checkpoint, si_requirements=requirements)
+
+            def check(path, payload, code, stage, exit_code=2):
+                data = payload if isinstance(payload, bytes) else json_bytes(payload)
+                requirements.write_bytes(data)
+                output = cli(
+                    "resume",
+                    checkpoint,
+                    "--case",
+                    path,
+                    "--si-requirements",
+                    requirements,
+                    directory=root,
+                )
+                self.assertEqual(output.returncode, exit_code, output.stderr)
+                self.assertIn(stage, output.stderr)
+                self.assertFalse(output.stdout)
+                result = uvlas.resume(checkpoint, case=path, si_requirements=requirements)
+                self.assert_failure(result, code)
+                self.assertEqual(result.failure.operation, uvlas.Operation.Recover)
+                self.assertEqual(requirements.read_bytes(), data)
+                self.assertEqual(list(checkpoint.iterdir()), [])
+
+            for kind in ("gmsh", "nastran", "parametric"):
+                case = inputs / kind / "case.json"
+                original = case.read_bytes()
+                for child in case.parent.iterdir():
+                    if child.is_file():
+                        (root / child.name).write_bytes(b"decoy")
+                document = json.loads(uvlas.si_catalog(uvlas.load_case(case).value).value)
+                document["schema"] = "uvlas.si-requirements/1"
+                for row in document["quantities"]:
+                    row.update(si_scale="1", absolute="1e-25", relative="1e-25")
+                check(case, document, unsupported, b"physical checkpoint codec")
+                document["quantities"].reverse()
+                document["quantities"][0]["si_scale"] = {"numerator": "2", "denominator": "2"}
+                check(case, document, unsupported, b"physical checkpoint codec")
+                self.assertEqual(case.read_bytes(), original)
+            row = document["quantities"][0]
+            for field, wrong in (
+                ("si_scale", "0"),
+                ("absolute", "-1e-6"),
+                ("relative", 0),
+                ("si_scale", "01"),
+                ("si_scale", "+1"),
+                ("absolute", "1."),
+                ("absolute", ".5"),
+                ("relative", {"numerator": "1", "denominator": "0"}),
+                ("relative", {"numerator": "01", "denominator": "2"}),
+                ("relative", {"numerator": "1", "denominator": "02"}),
+                ("path", "/nonexistent"),
+                ("dimension", [1, 1, 1, 1]),
+                ("dimension", [32768, 0, 0, 0]),
+            ):
+                with self.subTest(field=field, wrong=wrong):
+                    modified = copy.deepcopy(document)
+                    modified["quantities"][0][field] = wrong
+                    check(case, modified, invalid, b"SI requirements")
+            for payload in (
+                {**document, "unknown": True},
+                {**document, "source_sha256": "0" * 64},
+                {**document, "source_byte_count": len(original) + 1},
+                {**document, "quantities": document["quantities"][1:]},
+                {**document, "quantities": [row, row, *document["quantities"][2:]]},
+                b'{"schema":null,' + json_bytes(document)[1:],
+                b"\xef\xbb\xbf" + json_bytes(document),
+            ):
+                check(case, payload, invalid, b"SI requirements")
+            check(
+                case,
+                {**document, "schema": "uvlas.si-requirements/2"},
+                unsupported,
+                b"SI requirements",
+            )
+            check(case, b" " * 1_000_001, uvlas.FailureCode.ResourceExceeded, b"SI requirements", 5)
+            old = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
+            old["restart"] = copy.deepcopy(EXAMPLES["fragments"]["Restart"])
+            old["restart"]["directory"] = "checkpoint-1"
+            path = root / "old.json"
+            path.write_bytes(json_bytes(old))
+            check(path, document, invalid, b"/restart")
+
     def test_restart_admission_and_path_limits(self):
         # FD-08, IO4-01/02/06. The schema fragment need not name a completed checkpoint.
         case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
