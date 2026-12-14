@@ -103,7 +103,25 @@ class FlatRecovery(unittest.TestCase):
             index = -6 + 2 * axis
             self.assertEqual(values[index], values[index + 1])
             self.assertLessEqual(abs(values[index] - target), Fraction(algebra["absolute"][axis]))
-        return {"accepted.txt": data}
+        intervals = source / "continuous-following.txt"
+        raw = intervals.read_bytes()
+        intervals.unlink()
+        entries = [Fraction(line) for line in raw.decode("ascii").splitlines()]
+        self.assertEqual(len(entries), 2 * (327 + 327 + 216) + 2)
+        for lo, hi in zip(entries[:-2:2], entries[1:-2:2], strict=True):
+            self.assertLessEqual(lo, hi)
+        self.assertGreater(entries[-2], 0)
+        self.assertGreater(entries[-1], 0)
+        rhs = entries[4 * 327 : -2]
+        midpoints = [(lo + hi) / 2 for lo, hi in zip(rhs[::2], rhs[1::2], strict=True)]
+        high = list(map(float, midpoints))
+        low = [float(x - Fraction(h)) for x, h in zip(midpoints, high, strict=True)]
+        binary = source / "continuous-following.bin"
+        words = binary.read_bytes()
+        binary.unlink()
+        self.assertEqual(len(words), 4 * 216 * 8)
+        self.assertEqual(words[: 2 * 216 * 8], struct.pack("<432d", *high, *low))
+        return {"accepted.txt": data, "following.txt": raw, "following.bin": words}
 
     def check_candidate(self, source):
         baseline = {}
