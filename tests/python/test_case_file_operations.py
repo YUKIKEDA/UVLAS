@@ -206,6 +206,34 @@ class CaseFileOperations(unittest.TestCase):
                 before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
                 check(case, document, code, b"checkpoint admission", exit_code)
                 self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
+            # A valid budget admits the container, but the second shell rules out replay.
+            # Even this failure after admission must not publish a status or touch the Case.
+            incompatible = json.loads(original)
+            shells = incompatible["model"]["shells"]
+            extra = copy.deepcopy(shells[0])
+            extra.update(id="2", loads=[])
+            extra["layers"][0]["id"] = "100"
+            shells.append(extra)
+            incompatible["observations"] = []
+            incompatible["output"]["observations"]["observations"] = []
+            copied = root / "unrelated"
+            copied.mkdir()
+            other = copied / "case.json"
+            other.write_bytes(json_bytes(incompatible))
+            request = json.loads(uvlas.si_catalog(uvlas.load_case(other).value).value)
+            request["schema"] = "uvlas.si-requirements/1"
+            for row in request["quantities"]:
+                row.update(si_scale="1", absolute="1e-25", relative="1e-25")
+            raw = struct.pack("<4Q", 10_000_000_000, 10, 20, 1)
+            manifest["chunks"][0]["sha256"] = hashlib.sha256(raw).hexdigest()
+            (checkpoint / "chunk-resume-budget-v1.bin").write_bytes(raw)
+            (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+            before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
+            check(other, request, unsupported, b"checkpoint recovery")
+            self.assertEqual(list(copied.iterdir()), [other])
+            self.assertEqual(other.read_bytes(), json_bytes(incompatible))
+            self.assertFalse((root / "results").exists())
+            self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
             groups["version"] = "0" * 64
             (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
             check(
