@@ -3,6 +3,7 @@
 #include "aero/local_geometry_bounds_private.hpp"
 #include "aero/p1_interval_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
+#include "io/si_case_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -479,20 +480,35 @@ pullback_wake_strength_transfer(const WakeStrengthTransition& transition,
         });
 }
 
-core::Result<FreeWakeTrial> evaluate_free_wake_trial(
+namespace {
+core::Result<FreeWakeTrial> evaluate_free_wake_trial_impl(
     const io::SiCase& si, const WakeTransportClock& clock, const FreeWakeTrialEndpoint& parent,
     const FreeWakeTrialEndpoint& trial, const FreeWakeTrialHistory& history, a::ReleaseEpoch epoch,
     std::span<const NonpenetrationVector> seeds, const FreeWakeTrialLimits& limits,
     a::SharedP1Workspace& shared, a::LocalPacketWorkspace& local, a::P1Workspace& kernel,
-    core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    core::ResourcePlan& memory, const std::stop_token& stop,
+    const CheckedFreeWakeLoads* checked_loads) noexcept {
     return core::guard_entry(
         operation, PrecisionUnresolved, {}, [&]() -> core::Result<FreeWakeTrial> {
             try {
+                Work dispatch{0, limits.transport.maximum_steps, stop};
+                const auto match_endpoint = [&](const DiscreteKnownLoads& loads,
+                                                const DiscreteNonpenetrationInput& input,
+                                                const DiscreteKnownFlowInput& flow) {
+                    const auto& circulation = read(loads.circulation()).get();
+                    const auto identity = read(circulation.case_identity());
+                    if (!io::detail::same_identity(identity, read(flow.source.case_identity())) ||
+                        !io::detail::same_identity(identity, read(flow.current.case_identity())))
+                        reject(StaleGeneration);
+                    dispatch.used += read(loads.verify_wake_endpoint(
+                        input, dispatch.limit - dispatch.used, memory, stop));
+                };
+                if (checked_loads)
+                    match_endpoint(checked_loads->parent, parent.wake.source, parent.flow);
                 auto strength = read(prepare_wake_strength_transition(
                     si, clock, parent.wake, trial.wake, epoch, limits.material, memory, stop));
                 const auto& links = strength.material();
                 const auto count = links.size();
-                Work dispatch{0, limits.transport.maximum_steps, stop};
                 dispatch.step();
                 if (count > limits.transport.maximum_particles)
                     reject(ResourceExceeded);
@@ -625,7 +641,6 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial(
                     current_direction->history = trial_history_direction.values();
                 }
                 auto evaluation = limits.transport;
-                evaluation.maximum_steps -= dispatch.used;
                 const DiscreteNonpenetrationInput source{
                     trial.wake.source.contact,
                     trial.wake.source.collocations,
@@ -634,6 +649,9 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial(
                     trial.wake.source.trial_stamp,
                     trial.wake.source.flow_stamp,
                     trial.wake.source.flow_side};
+                if (checked_loads)
+                    match_endpoint(checked_loads->trial, source, trial.flow);
+                evaluation.maximum_steps = dispatch.limit - dispatch.used;
                 std::optional<WakeTransportResult> trapezoid, bdf2;
                 if (first_count != 0) {
                     trapezoid.emplace(read(evaluate_first_free_wake_transport(
@@ -662,6 +680,28 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial(
                 return std::unexpected(core::Failure{failure.code, operation});
             }
         });
+}
+
+} // namespace
+
+core::Result<FreeWakeTrial> evaluate_free_wake_trial(
+    const io::SiCase& si, const WakeTransportClock& clock, const FreeWakeTrialEndpoint& parent,
+    const FreeWakeTrialEndpoint& trial, const FreeWakeTrialHistory& history, a::ReleaseEpoch epoch,
+    std::span<const NonpenetrationVector> seeds, const FreeWakeTrialLimits& limits,
+    a::SharedP1Workspace& shared, a::LocalPacketWorkspace& local, a::P1Workspace& kernel,
+    core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    return evaluate_free_wake_trial_impl(si, clock, parent, trial, history, epoch, seeds, limits,
+                                         shared, local, kernel, memory, stop, nullptr);
+}
+
+core::Result<FreeWakeTrial> evaluate_free_wake_trial(
+    const io::SiCase& si, const WakeTransportClock& clock, const FreeWakeTrialEndpoint& parent,
+    const FreeWakeTrialEndpoint& trial, const FreeWakeTrialHistory& history, a::ReleaseEpoch epoch,
+    std::span<const NonpenetrationVector> seeds, const CheckedFreeWakeLoads& loads,
+    const FreeWakeTrialLimits& limits, a::SharedP1Workspace& shared, a::LocalPacketWorkspace& local,
+    a::P1Workspace& kernel, core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    return evaluate_free_wake_trial_impl(si, clock, parent, trial, history, epoch, seeds, limits,
+                                         shared, local, kernel, memory, stop, &loads);
 }
 
 } // namespace uvlas::coupling::detail

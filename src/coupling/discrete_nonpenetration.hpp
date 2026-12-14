@@ -1181,6 +1181,7 @@ public:
 
 private:
     friend struct NonpenetrationBuilder;
+    friend class DiscreteKnownLoads;
     explicit DiscreteKnownCirculation(core::PlannedBuffer<KnownCirculationRun>&&) noexcept;
     core::PlannedBuffer<KnownCirculationRun> data_;
 };
@@ -1229,6 +1230,11 @@ public:
     [[nodiscard]] core::Result<DiscreteNodalLoad> point(std::size_t) const noexcept;
     /// The checked geometry and trial that produced these loads.
     [[nodiscard]] core::Result<DiscreteLoadSource> source() const noexcept;
+    /// Match a free-wake endpoint to this solve's geometry, trial, parent,
+    /// independent wake history, and actual retained circulation words.
+    [[nodiscard]] core::Result<std::uint64_t>
+    verify_wake_endpoint(const DiscreteNonpenetrationInput&, std::uint64_t maximum_steps,
+                         core::ResourcePlan&, const std::stop_token& = {}) const noexcept;
     [[nodiscard]] std::size_t original_count() const noexcept;
     [[nodiscard]] core::Result<DiscreteOriginalLoadContribution>
     original(std::size_t) const noexcept;

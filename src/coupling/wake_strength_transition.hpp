@@ -151,4 +151,20 @@ struct FreeWakeTrial {
     aero::detail::SharedP1Workspace&, aero::detail::LocalPacketWorkspace&,
     aero::detail::P1Workspace&, core::ResourcePlan&, const std::stop_token& = {}) noexcept;
 
+/// Associate the free-wake result with the same solved endpoint loads, including
+/// the retained words of the parent's release and the current derived history.
+struct CheckedFreeWakeLoads {
+    const DiscreteKnownLoads& parent;
+    const DiscreteKnownLoads& trial;
+};
+
+[[nodiscard]] core::Result<FreeWakeTrial>
+evaluate_free_wake_trial(const io::SiCase&, const WakeTransportClock&,
+                         const FreeWakeTrialEndpoint& parent, const FreeWakeTrialEndpoint& trial,
+                         const FreeWakeTrialHistory&, aero::detail::ReleaseEpoch,
+                         std::span<const NonpenetrationVector> seeds, const CheckedFreeWakeLoads&,
+                         const FreeWakeTrialLimits&, aero::detail::SharedP1Workspace&,
+                         aero::detail::LocalPacketWorkspace&, aero::detail::P1Workspace&,
+                         core::ResourcePlan&, const std::stop_token& = {}) noexcept;
+
 } // namespace uvlas::coupling::detail

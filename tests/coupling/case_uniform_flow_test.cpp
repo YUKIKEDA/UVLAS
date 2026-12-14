@@ -3994,6 +3994,84 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
     a::SharedP1Workspace shared;
     auto local = take(a::LocalPacketWorkspace::create(memory));
     auto kernel = take(a::P1Workspace::create(memory));
+    {
+        const std::array scales{1.};
+        constexpr std::array<ls::UnitDimensions, 1> circulation_units{{{2, 0, -1, 0, 0, 0, 0}}};
+        constexpr std::array<ls::UnitDimensions, 1> velocity_units{{{1, 0, -1, 0, 0, 0, 0}}};
+        const auto request = circulation_request({scales, scales, circulation_units, velocity_units,
+                                                  circulation_context(geometry.context())},
+                                                 1, ls::Norm::Infinity);
+        const std::array velocities{cf::EdgeMidpointVelocity{e[0].id, zero},
+                                    cf::EdgeMidpointVelocity{e[1].id, zero},
+                                    cf::EdgeMidpointVelocity{e[3].id, zero}};
+        const std::array rates{cf::BoundCirculationRate{fixture.faces[0].id, a::SingleWord{0.}}};
+        const cf::DiscreteVectorLoadInput loads{input.trial_stamp, request.retained_generation,
+                                                velocities,        rates,
+                                                a::SingleWord{1.}, zero};
+        auto evaluation_rows = bound;
+        evaluation_rows[0].velocity[2] = a::DoubleWord{0., 0.};
+        auto evaluation_input = input;
+        evaluation_input.collocations = evaluation_rows;
+        const auto solved = take(cf::solve_discrete_known_loads(
+            evaluation_input, loads, flow, std::monostate{}, cap_velocity.action, request, shared,
+            *local, *kernel, memory));
+        auto solved_bound = evaluation_rows;
+        const auto& circulation = take(solved.circulation()).get();
+        const auto& coefficients = take(circulation.solution()).get().values();
+        const auto& words = std::get<numerics::TwoWord<double>>(coefficients.storage());
+        solved_bound[0].circulation = a::DoubleWord{words.hi.values()[0], words.lo.values()[0]};
+
+        auto endpoint = evaluation_input;
+        endpoint.collocations = solved_bound;
+        const auto used = take(solved.verify_wake_endpoint(endpoint, 10000, memory));
+        REQUIRE(solved.verify_wake_endpoint(endpoint, used, memory));
+        reject(solved.verify_wake_endpoint(endpoint, used - 1, memory),
+               core::FailureCode::ResourceExceeded);
+        auto other_child = solved_bound;
+        other_child[0].facet = a::FacetId{201};
+        endpoint.collocations = other_child;
+        REQUIRE(solved.verify_wake_endpoint(endpoint, 10000, memory));
+
+        // A retained circulation row is tied to its explicit point and chart,
+        // even when its physical face and all circulation words agree.
+        const auto moved_query = test_geometry::take(
+            a::resolve_query(geometry, {a::QueryId{1}, a::FreePoint{a::FreeSingle{{.625, .5, 0}}}},
+                             geometry.context(), test_geometry::limits(), *geometry_work, memory));
+        const std::array moved_rows{cf::DiscreteCollocation{
+            solved_bound[0].facet, moved_query, frame, solved_bound[0].velocity,
+            solved_bound[0].circulation, solved_bound[0].circulation_direction}};
+        endpoint.collocations = moved_rows;
+        reject(solved.verify_wake_endpoint(endpoint, 10000, memory),
+               core::FailureCode::StaleGeneration);
+        auto changed_frame = frame;
+        changed_frame[0][2] = a::SingleWord{.125};
+        auto folded_rows = solved_bound;
+        folded_rows[0].tangents = changed_frame;
+        endpoint.collocations = folded_rows;
+        reject(solved.verify_wake_endpoint(endpoint, 10000, memory),
+               core::FailureCode::StaleGeneration);
+        auto changed_motion = solved_bound;
+        changed_motion[0].velocity[2] = a::DoubleWord{0., 0x1p-90};
+        endpoint.collocations = changed_motion;
+        reject(solved.verify_wake_endpoint(endpoint, 10000, memory),
+               core::FailureCode::StaleGeneration);
+        endpoint.collocations = solved_bound;
+        REQUIRE(solved.verify_wake_endpoint(endpoint, 10000, memory));
+        const std::array alternate_facet{
+            cf::DiscreteWakePanel{a::FacetId{203}, cf::AttachedWakeFront{}, old_id}};
+        endpoint.wake = alternate_facet;
+        REQUIRE(solved.verify_wake_endpoint(endpoint, 10000, memory));
+        const std::array other_binding{
+            cf::DiscreteWakePanel{a::FacetId{203}, old_id, cf::SteadyWakeClosure{}}};
+        endpoint.wake = other_binding;
+        reject(solved.verify_wake_endpoint(endpoint, 10000, memory),
+               core::FailureCode::StaleGeneration);
+        endpoint.wake = wake;
+        const std::array changed_history{cf::FrozenWakeTrace{old_id, a::SingleWord{-.5}}};
+        endpoint.history = {input.history.parent, changed_history};
+        reject(solved.verify_wake_endpoint(endpoint, 10000, memory),
+               core::FailureCode::StaleGeneration);
+    }
     const std::array queries{alias, id[4]};
     const std::array points{id[0], id[1], id[2], id[3], id[4], id[5], coincident};
     const auto dx = coordinates(.125, 0, 0);
@@ -4601,6 +4679,94 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
     residual_expected((*detached.direction)[0], Rat{-1, 8});
     residual_expected((*retained_top.direction)[0], Rat{-5, 8});
     residual_expected((*retained_bottom.direction)[0], Rat{-45, 8});
+
+    {
+        core::ResourcePlan same_trial_memory{1024ULL * 1024 * 1024};
+        const std::array scales{1.};
+        constexpr std::array<ls::UnitDimensions, 1> circulation_units{{{2, 0, -1, 0, 0, 0, 0}}};
+        constexpr std::array<ls::UnitDimensions, 1> velocity_units{{{1, 0, -1, 0, 0, 0, 0}}};
+        const std::array velocities{cf::EdgeMidpointVelocity{e[0].id, zero},
+                                    cf::EdgeMidpointVelocity{e[1].id, zero},
+                                    cf::EdgeMidpointVelocity{e[3].id, zero}};
+        const std::array rates{cf::BoundCirculationRate{fixture.faces[0].id, a::SingleWord{0.}}};
+        const auto solve_loads = [&](const cf::DiscreteNonpenetrationInput& endpoint,
+                                     const cf::DiscreteKnownFlowInput& known,
+                                     core::NumericalGeneration retained_generation) {
+            const auto& shape = take_global(endpoint.contact.geometry()).get();
+            auto request = circulation_request({scales, scales, circulation_units, velocity_units,
+                                                circulation_context(shape.context())},
+                                               1, ls::Norm::Infinity);
+            request.retained_generation = retained_generation;
+            const cf::DiscreteVectorLoadInput loads{endpoint.trial_stamp, retained_generation,
+                                                    velocities,           rates,
+                                                    a::SingleWord{1.},    zero};
+            return take(cf::solve_discrete_known_loads(endpoint, loads, known, std::monostate{},
+                                                       extended_velocity_limits.action, request,
+                                                       shared, *local, *kernel, same_trial_memory));
+        };
+        const auto gamma_words = [](const cf::DiscreteKnownLoads& load) {
+            const auto& circulation = take(load.circulation()).get();
+            const auto& coefficients = take(circulation.solution()).get().values();
+            const auto& words = std::get<numerics::TwoWord<double>>(coefficients.storage());
+            return a::DoubleWord{words.hi.values()[0], words.lo.values()[0]};
+        };
+        const cf::DiscreteKnownFlowInput parent_field{provider,
+                                                      provider,
+                                                      previous_flow.time,
+                                                      previous_flow.projection,
+                                                      previous_flow.flow_limits,
+                                                      previous_flow.coordinate_limits,
+                                                      *geometry_work,
+                                                      flow_workspace};
+        const cf::DiscreteKnownFlowInput current_field{provider,         provider,
+                                                       flow.time,        flow.projection,
+                                                       flow.flow_limits, flow.coordinate_limits,
+                                                       *geometry_work,   flow_workspace};
+        const auto parent_loads =
+            solve_loads(parent_strength, parent_field, core::NumericalGeneration{80});
+        auto actual_parent_gamma = parent_gamma;
+        actual_parent_gamma[0].circulation = gamma_words(parent_loads);
+        auto actual_parent = parent_strength;
+        actual_parent.collocations = actual_parent_gamma;
+        // The independent physical-band fixture's attached orientation is +1.
+        const std::array carried{cf::FrozenWakeTrace{newest_id, actual_parent_gamma[0].circulation},
+                                 cf::FrozenWakeTrace{mapped_old_id, parent_trace[0].strength}};
+        auto actual_current = with_owned_history;
+        actual_current.history = {input.history.parent, carried};
+        const auto current_loads =
+            solve_loads(actual_current, current_field, core::NumericalGeneration{81});
+        auto actual_trial_gamma = trial_gamma;
+        actual_trial_gamma[0].circulation = gamma_words(current_loads);
+        actual_current.collocations = actual_trial_gamma;
+        const auto evaluate = [&](const cf::CheckedFreeWakeLoads& checked) {
+            return cf::evaluate_free_wake_trial(
+                wake_si, transport_clock, {{actual_parent, growth_points}, parent_field, {}},
+                {{actual_current, extended_points}, current_field, {}}, {&preceding, {}},
+                next_epoch, {}, checked, trial_limits, shared, *local, *kernel, same_trial_memory);
+        };
+        const auto same_trial_result = take(evaluate({parent_loads, current_loads}));
+        auto changed_trial_rows = actual_trial_gamma;
+        changed_trial_rows[0].velocity[2] = a::SingleWord{.125};
+        actual_current.collocations = changed_trial_rows;
+        reject(evaluate({parent_loads, current_loads}), core::FailureCode::StaleGeneration);
+        actual_current.collocations = actual_trial_gamma;
+        if (!same_trial_result.trapezoid || !same_trial_result.bdf2) {
+            FAIL("Growing wake must transport both released and retained points");
+            return;
+        }
+        CHECK(same_trial_result.trapezoid->size() == 2);
+        CHECK(same_trial_result.bdf2->size() == 2);
+        REQUIRE(same_trial_result.strength.history().size() == carried.size());
+        for (std::size_t i = 0; i < carried.size(); ++i) {
+            CHECK(same_trial_result.strength.history()[i].id == carried[i].id);
+            CHECK(sum_words(same_trial_result.strength.history()[i].strength) ==
+                  sum_words(carried[i].strength));
+        }
+        residual_expected(take(same_trial_result.trapezoid->row(0)).residual[0], Rat{8});
+        residual_expected(take(same_trial_result.bdf2->row(0)).residual[0], Rat{10});
+        reject(evaluate({current_loads, parent_loads}), core::FailureCode::StaleGeneration);
+        reject(evaluate({parent_loads, parent_loads}), core::FailureCode::StaleGeneration);
+    }
 
     const auto parent_bound = a::P1StrengthId::bound(fixture.faces[0].id);
     const std::array parent_directions{
