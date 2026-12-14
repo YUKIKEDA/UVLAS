@@ -167,6 +167,61 @@ private:
         }
     }
 
+    [[nodiscard]] bool is_exact_decimal(PyObject* object) {
+        // The pinned CPython extension exposes a static, immutable type. Reject subclasses and
+        // unrelated objects before any method is called on the value being copied.
+        auto* const type = Py_TYPE(object);
+        if (PyType_HasFeature(type, Py_TPFLAGS_HEAPTYPE) ||
+            std::string_view{type->tp_name} != "decimal.Decimal") {
+            return false;
+        }
+        if (!decimal_type_) {
+            decimal_type_ = py::module_::import("_decimal").attr("Decimal");
+        }
+        return reinterpret_cast<PyObject*>(Py_TYPE(object)) == decimal_type_.ptr();
+    }
+
+    void exact_decimal(PyObject* object) {
+        const py::handle number{object};
+        if (number.attr("is_finite")().ptr() != Py_True) {
+            invalid();
+        }
+        // CPython's native Decimal counts its inline and allocated coefficient storage here.
+        // Bound it before asking for a text copy, then apply the existing token-length limit.
+        const auto storage_size = number.attr("__sizeof__")();
+        const auto bytes = PyLong_AsSize_t(storage_size.ptr());
+        if (PyErr_Occurred() != nullptr) {
+            throw py::error_already_set{};
+        }
+        if (bytes > app::case_manifest_max_number_bytes) {
+            exhausted();
+        }
+        const auto spelling = py::reinterpret_steal<py::object>(PyObject_Str(object));
+        if (!spelling) {
+            throw py::error_already_set{};
+        }
+        Py_ssize_t size = 0;
+        const auto* raw = PyUnicode_AsUTF8AndSize(spelling.ptr(), &size);
+        if (raw == nullptr) {
+            throw py::error_already_set{};
+        }
+        const std::string_view text{raw, static_cast<std::size_t>(size)};
+        const bool integer_spelling = text.find_first_of(".eE") == std::string_view::npos;
+        const std::string_view suffix = integer_spelling ? ".0" : "";
+        if (text.size() > app::case_manifest_max_number_bytes - suffix.size()) {
+            exhausted();
+        }
+        // The decimal context can change the capitalization, but not this copy's token.
+        if (const auto exponent = text.find('E'); exponent != std::string_view::npos) {
+            append(text.substr(0, exponent));
+            append("e");
+            append(text.substr(exponent + 1));
+        } else {
+            append(text);
+        }
+        append(suffix);
+    }
+
     void container(PyObject* object, std::size_t depth, bool dictionary) {
         if (depth == ancestors_.size()) {
             exhausted();
@@ -222,6 +277,8 @@ private:
             integer(object);
         } else if (PyFloat_CheckExact(object)) {
             decimal(PyFloat_AS_DOUBLE(object));
+        } else if (is_exact_decimal(object)) {
+            exact_decimal(object);
         } else {
             invalid();
         }
@@ -229,6 +286,7 @@ private:
 
     std::array<PyObject*, app::case_manifest_max_depth> ancestors_{};
     std::string bytes_;
+    py::object decimal_type_;
     std::size_t nodes_ = 0;
 };
 
