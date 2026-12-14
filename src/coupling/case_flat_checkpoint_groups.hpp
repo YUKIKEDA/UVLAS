@@ -24,6 +24,7 @@ public:
     [[nodiscard]] static core::Result<io::SourceDigest>
     version_digest(core::ResourcePlan&, core::Operation, const std::stop_token&) noexcept;
 
+    /// Reacquire views after moving. Framing a moved-from owner returns InvalidInput.
     [[nodiscard]] Groups groups() const& noexcept;
     [[nodiscard]] Groups groups() const&& = delete;
 
