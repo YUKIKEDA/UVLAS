@@ -21,6 +21,11 @@ struct BasisReferencePoint {
     ExactRational axis_scale, u, v;
 };
 
+struct BasisReferenceVolumeDepth {
+    ExactRational zeta;
+    PgReferenceScalar jacobian;
+};
+
 struct BasisReferenceSample {
     PgReferenceScalar value;
     PgReferenceVector chart_derivatives;

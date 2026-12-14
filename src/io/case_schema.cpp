@@ -1064,16 +1064,19 @@ core::Result<SchemaMemoryReport> SchemaCase::memory_report() const noexcept {
 core::Result<detail::SchemaPayload>
 detail::validate_schema_payload(const InputDocument& input, SchemaPayloadRequest request,
                                 SchemaLimits limits, core::ResourcePlan& resources,
-                                SchemaDiagnostic* diagnostic) noexcept {
+                                SchemaDiagnostic* diagnostic,
+                                const std::stop_token& stop) noexcept {
     using namespace detail;
     if (diagnostic)
         diagnostic->reset();
     const auto* source = InputDocumentFactory::storage(input);
     SchemaContext context{source, limits, resources, diagnostic};
+    context.cancellation = stop;
     auto result = core::guard_entry(
         core::Operation::PrepareModel, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<SchemaPayload> {
             try {
+                context.work(0);
                 if (!source || !source->identity)
                     context.reject(SchemaReason::InvalidOwner);
                 const auto position = InputDocumentFactory::position(request.input);
@@ -1241,6 +1244,7 @@ detail::validate_schema_payload(const InputDocument& input, SchemaPayloadRequest
                         if (!node.assigned)
                             context.reject(SchemaReason::InvalidOwner);
                     }
+                context.work(0);
                 owner.report = {context.owned_bytes,
                                 context.scratch_bytes,
                                 resources.allocated_bytes() - context.initial_charged,
@@ -1255,7 +1259,8 @@ detail::validate_schema_payload(const InputDocument& input, SchemaPayloadRequest
                 return std::unexpected(failure);
             }
         });
-    if (!result && diagnostic && !diagnostic->detail()) {
+    if (!result && result.error().code != core::FailureCode::Cancelled && diagnostic &&
+        !diagnostic->detail()) {
         const auto reason = result.error().code == core::FailureCode::ResourceExceeded
                                 ? SchemaReason::Allocation
                                 : SchemaReason::UnexpectedException;
@@ -1267,9 +1272,15 @@ detail::validate_schema_payload(const InputDocument& input, SchemaPayloadRequest
     }
     return result;
 }
-core::Result<SchemaCase> validate_case_schema(const InputDocument& input, SchemaLimits limits,
-                                              core::ResourcePlan& resources,
-                                              SchemaDiagnostic* diagnostic) noexcept {
+core::Result<SchemaCase> detail::validate_case_schema_cancellable(
+    const InputDocument& input, SchemaLimits limits, core::ResourcePlan& resources,
+    SchemaDiagnostic* diagnostic, const std::stop_token& stop) noexcept {
+    if (stop.stop_requested()) {
+        if (diagnostic)
+            diagnostic->reset();
+        return std::unexpected(
+            core::Failure{core::FailureCode::Cancelled, core::Operation::PrepareModel});
+    }
     const auto view = input.view();
     if (!view) {
         if (diagnostic) {
@@ -1285,9 +1296,15 @@ core::Result<SchemaCase> validate_case_schema(const InputDocument& input, Schema
     }
     auto payload = detail::validate_schema_payload(
         input, {view->root, detail::schema_root_type(), 1, SchemaDimension{{0, 0, 0, 0}}, false},
-        limits, resources, diagnostic);
+        limits, resources, diagnostic, stop);
     if (!payload)
         return std::unexpected(payload.error());
     return detail::SchemaFactory::case_result(std::move(payload->data));
+}
+
+core::Result<SchemaCase> validate_case_schema(const InputDocument& input, SchemaLimits limits,
+                                              core::ResourcePlan& resources,
+                                              SchemaDiagnostic* diagnostic) noexcept {
+    return detail::validate_case_schema_cancellable(input, limits, resources, diagnostic, {});
 }
 } // namespace uvlas::io

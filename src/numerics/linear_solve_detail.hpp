@@ -96,6 +96,7 @@ struct Finalization {
     RetentionPath retention;
     ConditionDiagnostic condition;
     LinearSystemOrientation orientation;
+    std::optional<DenseResidualExecution> dense_residual_execution{};
 };
 class SolutionFactory {
 public:
