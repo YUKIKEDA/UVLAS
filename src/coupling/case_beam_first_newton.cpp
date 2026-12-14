@@ -224,6 +224,11 @@ CaseBeamStructuralAction eliminated_action(const CaseBeamInertiaNewton& stage,
     return result;
 }
 
+struct PriorObservationState {
+    CaseBeamStepTrial trial;
+    CaseBeamInertiaNewton stage;
+};
+
 struct PointAssessment {
     core::PlannedBuffer<std::optional<CaseBeamFirstPoint>> points;
     double maximum;
@@ -232,8 +237,10 @@ struct PointAssessment {
 PointAssessment assess_first_points(
     const io::SiCase& source, const schema::Case& root, const CaseBeamReferenceData& reference,
     const structure::ExactRational& time, const CaseBeamStepTrial& candidate,
-    const std::optional<std::array<structure::detail::BeamVector, 2>>& preceding,
-    bool exact_zero_correction, core::Precision rep, const structure::PgReferenceLimits& geometry,
+    const CaseBeamInertiaNewton& stage, CaseBeamMassGenerations generations,
+    const CaseBeamMassLimits& mass, CaseBeamInertiaWorkspace& workspace,
+    const std::optional<PriorObservationState>& preceding, bool exact_zero_correction,
+    core::Precision rep, const structure::PgReferenceLimits& geometry,
     sd::ReferenceArithmetic& math, p::Work& work, core::ResourcePlan& plan) {
     a::LocalRootScratch scratch;
     double upper{};
@@ -277,9 +284,8 @@ PointAssessment assess_first_points(
                 partition_fail(FailureCode::Unsupported);
         const auto station =
             exact_si(source, partition_take(material.coordinates.at(0)), metres, math);
-        if (station.sign() != 0 && station != reference.material_length_metres)
-            partition_fail(FailureCode::Unsupported);
-        const auto n = station.sign() == 0 ? std::size_t{0} : std::size_t{1};
+        if (station.sign() < 0 || math.compare(station, reference.material_length_metres) > 0)
+            partition_fail(FailureCode::InvalidInput);
         const auto budget = point->budget.record();
         std::optional<schema::ErrorGroupRequired> observable_newton;
         for (std::size_t group = 0; group < budget.groups.size(); ++group) {
@@ -298,19 +304,34 @@ PointAssessment assess_first_points(
         }
         auto& output = observations.values()[i].emplace(
             CaseBeamFirstPoint{core::ObservationId{point->id.unsigned_value()}, {}});
+        const bool interior = station.sign() != 0 && station != reference.material_length_metres;
+        const auto n = station.sign() == 0 ? std::size_t{0} : std::size_t{1};
+        std::array<BeamMassInterval, 3> current{}, previous{};
+        if (interior) {
+            const auto fraction = math.div(station, reference.material_length_metres);
+            current = partition_take(stage.centerline_position(candidate.trial(), generations,
+                                                               fraction, mass, workspace));
+            if (preceding)
+                previous = partition_take(preceding->stage.centerline_position(
+                    preceding->trial.trial(), generations, fraction, mass, workspace));
+        }
         for (std::size_t axis = 0; axis < 3; ++axis) {
             const auto k = sd::partition_index(axis);
-            const auto& now = candidate.placement().ends[n].origin_metres[axis];
+            const auto& endpoint = candidate.placement().ends[n].origin_metres[axis];
+            const auto now = interior ? current[axis] : exact_interval(endpoint);
             const auto change =
-                preceding ? math.sub(now, (*preceding)[n][axis]) : math.constant("0");
+                !preceding ? p::integer(0)
+                : interior
+                    ? p::subtract(now, previous[axis], work)
+                    : exact_interval(math.sub(
+                          endpoint, preceding->trial.placement().ends[n].origin_metres[axis]));
             const auto permitted = exact_interval(
                 exact_si(source, partition_take(observable_newton->absolute.at(k)), metres, math));
-            const auto projected = a::enclose_p1_value(exact_interval(now), rep, scratch);
+            const auto projected = a::enclose_p1_value(now, rep, scratch);
             const auto projection =
                 p::scale(en::finite_word(projected.radius()), projected.exponent());
-            upper = std::max(
-                upper, normalize(p::add(p::absolute(exact_interval(change)), projection, work),
-                                 permitted));
+            upper = std::max(upper,
+                             normalize(p::add(p::absolute(change), projection, work), permitted));
             const auto center = projected.center();
             if (const auto* high = std::get_if<a::SingleWord>(&center))
                 output.world_position[axis] =
@@ -568,7 +589,7 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                                                            core::Precision::Binary64, rounding);
                 const auto context_time = std::scalbn(
                     std::get<a::SingleWord>(time_word.center()).value, time_word.exponent());
-                std::optional<std::array<structure::detail::BeamVector, 2>> preceding_positions;
+                std::optional<PriorObservationState> preceding;
                 const auto iterations =
                     std::min(newton.maximum_iterations.unsigned_value(), budget - spent);
                 for (std::uint64_t iteration = 0; iteration < iterations; ++iteration) {
@@ -656,10 +677,10 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                     if (correction_upper <= 1. &&
                         original_converged(iterate.momentum, iterate.kinematic, scales, tolerance,
                                            layout, work)) {
-                        auto observed = assess_first_points(source, root, beam_input, time.seconds,
-                                                            iterate.trial, preceding_positions,
-                                                            correction_upper == 0., rep, geometry,
-                                                            math, work, plan);
+                        auto observed = assess_first_points(
+                            source, root, beam_input, time.seconds, iterate.trial, iterate.stage,
+                            generations, mass, workspace, preceding, correction_upper == 0., rep,
+                            geometry, math, work, plan);
                         if (observed.maximum <= 1.)
                             return CaseBeamFirstNewtonResult{
                                 std::move(iterate.trial),
@@ -718,11 +739,8 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                                     effective_merit(candidate.momentum, scales, layout, work).upper,
                                     armijo.lower) > 0)
                                 continue;
-                            preceding_positions.emplace();
-                            for (std::size_t n = 0; n < preceding_positions->size(); ++n)
-                                for (std::size_t axis = 0; axis < 3; ++axis)
-                                    (*preceding_positions)[n][axis] = math.copy(
-                                        iterate.trial.placement().ends[n].origin_metres[axis]);
+                            preceding.emplace(PriorObservationState{std::move(iterate.trial),
+                                                                    std::move(iterate.stage)});
                             coordinates = std::move(next);
                             iterate = std::move(candidate);
                             accepted = true;

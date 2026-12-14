@@ -407,6 +407,13 @@ public:
     apply(const core::TrialState&, CaseBeamMassGenerations, const CaseBeamInertiaDirection&,
           const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&) const noexcept;
 
+    /// Evaluate the current world centerline at the material fraction s/L.
+    /// The trial and the frame generations must still match the prepared stage.
+    [[nodiscard]] core::Result<std::array<BeamMassInterval, 3>>
+    centerline_position(const core::TrialState&, CaseBeamMassGenerations,
+                        const structure::ExactRational&, const CaseBeamMassLimits&,
+                        CaseBeamInertiaWorkspace&) const noexcept;
+
     /// Structural original rows M a + b + f_e + f_v - f_L,
     /// in the trial's fixed chart.
     [[nodiscard]] core::Result<CaseBeamStructuralAction>
