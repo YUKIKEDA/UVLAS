@@ -81,7 +81,7 @@ struct CasePgFlatReplayAdmission {
     core::Result<void> (*check)(void*, bool next_iteration) noexcept;
 };
 
-enum class CasePgFlatSystemOrigin { Initial, Restored };
+enum class CasePgFlatSystemOrigin : std::uint8_t { Initial, Restored };
 
 /// Stable storage for the parents of the initial physical linearization.
 /// Keep this owner and the SI Case alive until the last borrowed trial is released.

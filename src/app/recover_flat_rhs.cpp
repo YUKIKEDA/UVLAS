@@ -301,10 +301,10 @@ struct InitialFlatSystem {
 
 core::Result<InitialFlatSystem> initial_system(const StaticCaseRecoveryLaunch& run,
                                                coupling::detail::CasePgFlatReplay& owner,
+                                               core::Operation operation,
                                                const std::stop_token& stop) noexcept {
     namespace flat = coupling::detail;
     const auto& clock = run.prepared.clock;
-    constexpr auto operation = core::Operation::LinearizeEquilibrium;
     if (stop.stop_requested())
         return std::unexpected(core::Failure{core::FailureCode::Cancelled, operation});
     if (!run.memory || !clock.ready_for(run.validated.identity, stop))
@@ -314,6 +314,19 @@ core::Result<InitialFlatSystem> initial_system(const StaticCaseRecoveryLaunch& r
         return std::unexpected(policy.error());
     if (policy->iterations == 0)
         return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation});
+    if (operation == core::Operation::SaveCheckpoint) {
+        // Reject provably impossible saves before the expensive primary-rule preparation.
+        // The complete manifest and all chunk sizes are still checked at publication.
+        const auto input = run.validated.input.view();
+        if (!input)
+            return std::unexpected(input.error());
+        const auto schema = input->schema.root();
+        if (!schema)
+            return std::unexpected(schema.error());
+        if (schema->resources.record().checkpoint_temporary_bytes.unsigned_value() <
+            io::detail::checkpoint_resume_budget_bytes)
+            return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation});
+    }
     auto budget = ResumeBudget::restore({policy->wall_ns, 0, policy->iterations, 0}, {0, false},
                                         *policy, clock.elapsed_ns(), stop);
     if (!budget)
@@ -382,7 +395,7 @@ core::Result<ResumedFlatEquilibrium>
 run_flat_equilibrium(const StaticCaseRecoveryLaunch& run,
                      coupling::detail::CasePgFlatReplay& replay,
                      const std::stop_token& stop) noexcept {
-    auto initial = initial_system(run, replay, stop);
+    auto initial = initial_system(run, replay, core::Operation::LinearizeEquilibrium, stop);
     if (!initial)
         return std::unexpected(initial.error());
     return solve_initial_system(run, replay, std::move(initial->state), initial->budget,
@@ -394,28 +407,7 @@ core::Result<void> save_initial_flat_rhs(const StaticCaseRecoveryLaunch& run,
                                          const std::filesystem::path& parent, std::uint64_t number,
                                          const CaseCheckpointEnvelopeLimits& limits,
                                          const std::stop_token& stop) noexcept {
-    const auto& clock = run.prepared.clock;
-    constexpr auto operation = core::Operation::SaveCheckpoint;
-    if (stop.stop_requested())
-        return std::unexpected(core::Failure{core::FailureCode::Cancelled, operation});
-    if (!run.memory || !clock.ready_for(run.validated.identity, stop))
-        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
-    const auto policy = clock.resume_limits();
-    if (!policy)
-        return std::unexpected(policy.error());
-    // Reject provably impossible saves before the expensive primary-rule preparation.
-    // The complete manifest and all chunk sizes are still checked at publication.
-    const auto input = run.validated.input.view();
-    if (!input)
-        return std::unexpected(input.error());
-    const auto schema = input->schema.root();
-    if (!schema)
-        return std::unexpected(schema.error());
-    if (policy->iterations == 0 ||
-        schema->resources.record().checkpoint_temporary_bytes.unsigned_value() <
-            io::detail::checkpoint_resume_budget_bytes)
-        return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation});
-    auto initial = initial_system(run, owner, stop);
+    auto initial = initial_system(run, owner, core::Operation::SaveCheckpoint, stop);
     if (!initial)
         return std::unexpected(initial.error());
     const auto& manifest = limits.manifest;
