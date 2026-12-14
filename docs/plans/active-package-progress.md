@@ -8,17 +8,22 @@
 
 | 対象 | 残り | 提出済みの到達点 | 次の判定 |
 |---|---|---|---|
-| [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目あり | 軸力または端部モーメントを受ける連結梁の剛性・質量・減衰と反力を照合した。平板では変形後の内力と接線を検証した | R-05の3入力で64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁はV-BEAMの全系列に合格するか |
-| [IM-03 空力](#im-03-空力) | 13段階中6段階 | 混在Caseで使う変形後の内力と慣性力、位置補正前の動的接線の積を個別に照合した | 構造と後流を同時に解き、両方の残差を許容内に収められるか。V-MULTIの全行と16観測を認定できるか |
+| [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目あり | 連結梁で軸力と端部モーメントを別々に与えて剛性・質量・減衰と反力を照合し、軸力の3条件で固有値を検証した。平板では変形後の内力と接線を検証した | R-05の3入力で64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁はV-BEAMの全系列に合格するか |
+| [IM-03 空力](#im-03-空力) | 13段階中6段階 | 混在Caseで、変形後の内力と慣性力、位置補正前の動的接線と座標変換行列の積を個別に照合した。V-MULTIの正式格子でLU分解を終えた | 構造と後流を同時に解き、両方の残差を許容内に収められるか。V-MULTIの全行と16観測を認定できるか |
 | [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | 外部参照付きの無荷重平板を内部関数で保存し、移設後にCLIとPythonの公開入口から再開した | 配布版で保存を指定し、外部参照を含む載荷計算を再開できるか |
 
 [提出済みのPR一覧](#提出済みのpr一覧)と[並行作業と先行条件](#並行作業と先行条件)を参照。
 
 ## 12月15日の進捗
 
+- **平板の転置求解** #534を#528に積んだ。縮約で使う216列のうち、分母の積が9,186ビットになる1列だけが8,192ビットの作業幅で有理数の計算に戻った。65,536ビットでは全列を整数で処理し、どちらも指定した16個の分数と一致した。Linux Releaseで関連17試験が通った。手元のR-05のNastran入力に同じ整数計算を適用すると、初回補正後の転置に使ったCPU時間は1回の計測で34.16秒から10.27秒に減り、行列、誤差半径、右辺の計46,872行が一致した。
+
+- **軸力を受ける連結梁の固有値** #533を#531に積んだ。引張り、圧縮、3倍の圧縮で各24個の無減衰固有値を独立に照合した。負の固有値は3倍の圧縮で1個あり、他の2条件ではなかった。節点間の剛性を省くと、この負の固有値が失われた。座屈荷重は求めていない。
+- **V-MULTIの正式格子** M128/N256で係数512区画と連続年齢の証明2,048区画を保存した。偶対称に縮約した32,768列のLU分解で全512区画の親ハッシュと配列の大きさを確認し、主問題と双対問題の解を保存した。逆作用の計算を開始した。逆作用の誤差、全行の残差、16観測の認定が残る。
+
 - **外部参照付きCaseの再開** #532を#526に積んだ。無荷重平板のCase、変位の参照ファイル、SI変換要求を移設し、要求220件を逆順にした。CLIとPythonで通常実行と再開をそれぞれ試し、4経路で状態、来歴、解決済みCaseの3文書がバイト単位で一致した。変位のCSVは確定番号だけが異なった。試験用の内部関数で初回補正前に保存した。通常のCLIとPython拡張を空の仮想環境にコピーした試験では、外部参照の誤り18件を検出した。
 - **連結梁の純曲げ** #531を#530に積んだ。4本をつないだ梁の先端に、y軸まわりの300 N mまたはz軸まわりの75 N mの偶力を与え、全体で4.5 rad回転した平衡点で剛性、質量、減衰の計2,808成分を照合した。独立計算との絶対差の上界は各SI単位で $10^{-12}$ 未満だった。外力の回転微分を省くと計4成分で不一致を検出した。
-- **R-05の配列領域の再利用** 試験用の実行ファイルで、解放した配列の領域を後続の配列に使った。Nastran入力で684項目が通り、約804 CPU秒の時点で配列に使った領域の末尾は先頭から41,419,184 Bだった。管理用の領域と多倍長整数の外部領域はこの値に含まない。製品の累積確保量の上限を広げた試験であり、64 MiB・10秒の条件は未達である。
+- **R-05の配列領域の再利用** 試験用の実行ファイルで、解放した配列の領域を後続の配列に使った。パラメトリック入力で683項目、GmshとNastranで各684項目が通った。一定量の確保要求ごとに記録した配列領域の使用範囲は、入力を挙げた順に40,895,888 B、41,408,704 B、41,419,184 Bまで広がった。管理用の領域と多倍長整数の外部領域はこの値に含まない。製品の累積確保量の上限を広げた試験であり、64 MiB・10秒の条件は未達である。
 
 - **連結梁の追従力** #530を#527に積んだ。90度回転した梁に、断面とともに向きが変わる力と、世界座標系で一定の力を与えた。固定端反力は世界座標系のy方向に−37 N、先端変位は1.125 mmだった。剛性、質量、減衰の計1,404成分で絶対差の上界が各SI単位で $10^{-12}$ 未満となり、節点の並進と回転の交差項を対称化すると12成分で不一致を検出した。
 
@@ -130,7 +135,7 @@
 - [4要素の純曲げ #483](https://github.com/YUKIKEDA/UVLAS/pull/483)、[梁の接続端の指定 #486](https://github.com/YUKIKEDA/UVLAS/pull/486)、[Caseの接続端 #489](https://github.com/YUKIKEDA/UVLAS/pull/489)、[連結した梁の残差 #488](https://github.com/YUKIKEDA/UVLAS/pull/488)
 - [軸荷重からの形状求解 #493](https://github.com/YUKIKEDA/UVLAS/pull/493)、[端部モーメントからの純曲げ求解 #501](https://github.com/YUKIKEDA/UVLAS/pull/501)、[過渡平板の運動方程式 #502](https://github.com/YUKIKEDA/UVLAS/pull/502)、[先端横力による平面曲げ #503](https://github.com/YUKIKEDA/UVLAS/pull/503)
 - [連結梁の初期加速度 #508](https://github.com/YUKIKEDA/UVLAS/pull/508)、[連結梁の時間積分 #513](https://github.com/YUKIKEDA/UVLAS/pull/513)、[横力による曲げの時間発展 #514](https://github.com/YUKIKEDA/UVLAS/pull/514)、[ねじりと区間の切替 #516](https://github.com/YUKIKEDA/UVLAS/pull/516)
-- [固定自由梁の剛性と質量 #518](https://github.com/YUKIKEDA/UVLAS/pull/518)、[全自由度の固有値解析 #522](https://github.com/YUKIKEDA/UVLAS/pull/522)、[静止時の梁の減衰 #524](https://github.com/YUKIKEDA/UVLAS/pull/524)、[軸力で伸縮した梁 #527](https://github.com/YUKIKEDA/UVLAS/pull/527)、[追従力と非対称接線 #530](https://github.com/YUKIKEDA/UVLAS/pull/530)、[純曲げで大きく回転した梁 #531](https://github.com/YUKIKEDA/UVLAS/pull/531)
+- [固定自由梁の剛性と質量 #518](https://github.com/YUKIKEDA/UVLAS/pull/518)、[全自由度の固有値解析 #522](https://github.com/YUKIKEDA/UVLAS/pull/522)、[静止時の梁の減衰 #524](https://github.com/YUKIKEDA/UVLAS/pull/524)、[軸力で伸縮した梁 #527](https://github.com/YUKIKEDA/UVLAS/pull/527)、[追従力と非対称接線 #530](https://github.com/YUKIKEDA/UVLAS/pull/530)、[純曲げで大きく回転した梁 #531](https://github.com/YUKIKEDA/UVLAS/pull/531)、[軸力を受ける梁の固有値 #533](https://github.com/YUKIKEDA/UVLAS/pull/533)
 
 ### IM-03の提出分
 
@@ -140,7 +145,7 @@
 - [構造の速度を含む補正 #496](https://github.com/YUKIKEDA/UVLAS/pull/496)、[構造位置の補正 #497](https://github.com/YUKIKEDA/UVLAS/pull/497)、[頂点荷重の微分 #498](https://github.com/YUKIKEDA/UVLAS/pull/498)、[構造と後流の補正に伴う荷重変化 #499](https://github.com/YUKIKEDA/UVLAS/pull/499)
 - [過渡平板への空力荷重の反映 #504](https://github.com/YUKIKEDA/UVLAS/pull/504)、[同時刻の試行の照合 #505](https://github.com/YUKIKEDA/UVLAS/pull/505)、[運動方程式の独立座標への変換 #507](https://github.com/YUKIKEDA/UVLAS/pull/507)、[速度の補正 #509](https://github.com/YUKIKEDA/UVLAS/pull/509)
 - [平板の動的接線 #510](https://github.com/YUKIKEDA/UVLAS/pull/510)、[構造の位置補正 #512](https://github.com/YUKIKEDA/UVLAS/pull/512)、[変形後の構造評価 #517](https://github.com/YUKIKEDA/UVLAS/pull/517)、[変形後の向きと内力 #521](https://github.com/YUKIKEDA/UVLAS/pull/521)
-- [動的接線の縮約 #523](https://github.com/YUKIKEDA/UVLAS/pull/523)、[元の自由度の内力 #525](https://github.com/YUKIKEDA/UVLAS/pull/525)、[接線行列の結合 #528](https://github.com/YUKIKEDA/UVLAS/pull/528)、[変形後の慣性力 #529](https://github.com/YUKIKEDA/UVLAS/pull/529)
+- [動的接線の縮約 #523](https://github.com/YUKIKEDA/UVLAS/pull/523)、[元の自由度の内力 #525](https://github.com/YUKIKEDA/UVLAS/pull/525)、[接線行列の結合 #528](https://github.com/YUKIKEDA/UVLAS/pull/528)、[平板の接線の転置求解 #534](https://github.com/YUKIKEDA/UVLAS/pull/534)、[変形後の慣性力 #529](https://github.com/YUKIKEDA/UVLAS/pull/529)
 
 ### IM-06の提出分
 
