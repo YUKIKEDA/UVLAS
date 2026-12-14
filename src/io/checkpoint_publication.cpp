@@ -1,6 +1,7 @@
 #include "checkpoint_publication.hpp"
 
 #include "checkpoint_directory_name.hpp"
+#include "result_publication.hpp"
 #include "source_digest.hpp"
 
 #include <algorithm>
@@ -251,18 +252,20 @@ void remove_stage(RawHandle /*parent*/, RawHandle stage, const Name& /*name*/) n
 }
 
 [[nodiscard]] NativeStatus publish(RawHandle /*parent*/, RawHandle stage, const Name& /*temporary*/,
-                                   const Name& final_name, const std::stop_token& stop) noexcept {
+                                   const std::filesystem::path::value_type* final_name,
+                                   const std::stop_token& stop) noexcept {
     struct RenameBuffer {
         DWORD flags;
         HANDLE root;
         DWORD length;
-        std::array<wchar_t, Name{}.size()> text;
+        std::array<wchar_t, 256> text;
     };
     static_assert(offsetof(RenameBuffer, text) == offsetof(FILE_RENAME_INFO, FileName));
-    RenameBuffer rename_info{
-        0, nullptr,
-        static_cast<DWORD>(std::char_traits<char>::length(final_name.data()) * sizeof(wchar_t)),
-        wide_name(final_name)};
+    const std::wstring_view leaf{final_name};
+    if (leaf.size() > 255)
+        return std::unexpected(ERROR_FILENAME_EXCED_RANGE);
+    RenameBuffer rename_info{0, nullptr, static_cast<DWORD>(leaf.size() * sizeof(wchar_t)), {}};
+    std::ranges::copy(leaf, rename_info.text.begin());
     // A simple name with a null RootDirectory renames within the opened stage's directory.
     constexpr ULONG rename_class = 10;
     constexpr unsigned rename_retries = 12;
@@ -419,13 +422,13 @@ void remove_stage(RawHandle parent, RawHandle stage, const Name& name) noexcept 
 }
 
 [[nodiscard]] NativeStatus publish(RawHandle parent, RawHandle stage, const Name& temporary,
-                                   const Name& final_name,
+                                   const std::filesystem::path::value_type* final_name,
                                    const std::stop_token& /*stop*/) noexcept {
     if (!still_named(parent, stage, temporary)) {
         return std::unexpected(ENOENT);
     }
-    if (syscall(SYS_renameat2, parent, temporary.data(), parent, final_name.data(),
-                RENAME_NOREPLACE) != 0) {
+    if (syscall(SYS_renameat2, parent, temporary.data(), parent, final_name, RENAME_NOREPLACE) !=
+        0) {
         return std::unexpected(errno == EINVAL ? static_cast<std::uint32_t>(EOPNOTSUPP)
                                                : native_error());
     }
@@ -464,13 +467,14 @@ struct Publication {
     const std::stop_token& stop;
     std::optional<CheckpointPublicationDiagnostic>* diagnostic = nullptr;
     std::optional<std::size_t> chunk;
+    core::Operation operation = save;
 
     [[nodiscard]] auto fail(Stage stage, Code code,
                             std::optional<std::uint32_t> error = {}) const noexcept {
         if (diagnostic != nullptr) {
             diagnostic->emplace(CheckpointPublicationDiagnostic{stage, chunk, error});
         }
-        return std::unexpected(core::Failure{code, save});
+        return std::unexpected(core::Failure{code, operation});
     }
 
     [[nodiscard]] auto fail_io(Stage stage, std::uint32_t error) const noexcept {
@@ -486,9 +490,12 @@ struct Staging {
     std::size_t created_chunks = 0;
     bool created_manifest = false;
     bool published = false;
+    std::span<const Name> documents{};
 
     ~Staging() {
         if (!published) {
+            for (const auto& file : documents)
+                remove_stage_file(directory.get(), file);
             if (created_manifest) {
                 remove_stage_file(directory.get(), name_with("", "manifest.json", ""));
             }
@@ -629,6 +636,27 @@ struct Staging {
     return readback(directory, name, *info, *expected, scratch, state);
 }
 
+[[nodiscard]] core::Result<void>
+commit_stage(const Publication& state, Staging& stage,
+             const std::filesystem::path::value_type* leaf) noexcept {
+#ifndef _WIN32
+    if (const auto flushed = flush(stage.directory.get()); !flushed) {
+        return state.fail_io(Stage::Flush, flushed.error());
+    }
+#endif
+    if (state.stop.stop_requested()) {
+        return state.fail(Stage::Publish, Code::Cancelled);
+    }
+    const auto published =
+        publish(stage.parent, stage.directory.get(), stage.name, leaf, state.stop);
+    if (!published) {
+        return state.fail_io(exists_error(published.error()) ? Stage::DestinationExists
+                                                             : Stage::Publish,
+                             published.error());
+    }
+    stage.published = true;
+    return {};
+}
 } // namespace
 
 core::Result<void> publish_checkpoint_directory(
@@ -720,24 +748,74 @@ core::Result<void> publish_checkpoint_directory(
     if (!stored) {
         return stored;
     }
-#ifndef _WIN32
-    if (const auto flushed = flush(stage.directory.get()); !flushed) {
-        return state.fail_io(Stage::Flush, flushed.error());
-    }
-#endif
-    if (stop.stop_requested()) {
-        return state.fail(Stage::Publish, Code::Cancelled);
-    }
     const auto final_name = make_checkpoint_directory_name(checkpoint_number);
-    const auto published = publish(root.get(), stage.directory.get(), temporary,
-                                   name_with("", final_name.data(), ""), stop);
-    if (!published) {
-        return state.fail_io(exists_error(published.error()) ? Stage::DestinationExists
-                                                             : Stage::Publish,
-                             published.error());
-    }
-    stage.published = true;
-    return {};
+#ifdef _WIN32
+    const auto native = wide_name(name_with("", final_name.data(), ""));
+#else
+    const auto& native = final_name;
+#endif
+    return commit_stage(state, stage, native.data());
+}
+
+core::Result<void>
+publish_result_directory(const std::filesystem::path& destination,
+                         const ResolvedResultDocuments& bundle, core::ResourcePlan& plan,
+                         const std::stop_token& stop,
+                         std::optional<std::string_view> observations_csv) noexcept {
+    constexpr auto operation = core::Operation::WriteResults;
+    return core::guard_entry(operation, Code::InvalidInput, {}, [&]() -> core::Result<void> {
+        const Publication state{stop, nullptr, {}, operation};
+        if (stop.stop_requested())
+            return state.fail(Stage::Preflight, Code::Cancelled);
+        const auto leaf = destination.filename();
+        if (leaf.empty() || leaf == "." || leaf == ".." ||
+            destination.native().find(std::filesystem::path::value_type{}) !=
+                std::filesystem::path::string_type::npos)
+            return state.fail(Stage::Preflight, Code::InvalidInput);
+#ifdef _WIN32
+        if (leaf.native().find_first_of(L":<>*?\"|") != std::wstring::npos ||
+            leaf.native().back() == L' ' || leaf.native().back() == L'.')
+            return state.fail(Stage::Preflight, Code::InvalidInput);
+#endif
+        const std::array names{
+            name_with("", "resolved-case.json", ""), name_with("", "provenance.json", ""),
+            name_with("", "status.json", ""), name_with("", "observations.csv", "")};
+        const std::array content{bundle.resolved_case.text(), bundle.result.provenance(),
+                                 bundle.result.status(), observations_csv.value_or("")};
+        const auto count = observations_csv ? content.size() : content.size() - 1;
+        const auto files = std::span{content}.first(count);
+        std::size_t largest = 0;
+        for (const auto file : files) {
+            if (file.empty())
+                return state.fail(Stage::Preflight, Code::InvalidInput);
+            largest = std::max(largest, file.size());
+        }
+        auto scratch = plan.allocate<std::byte>(
+            static_cast<core::Index>(std::min(largest, block_size)), operation);
+        if (!scratch)
+            return std::unexpected(scratch.error());
+        const auto raw_parent = open_parent(
+            destination.has_parent_path() ? destination.parent_path() : std::filesystem::path{"."});
+        if (!raw_parent)
+            return state.fail_io(Stage::OpenParent, raw_parent.error());
+        const Handle parent{*raw_parent};
+        Name temporary{};
+        const auto directory = fresh_stage(parent.get(), temporary);
+        if (!directory)
+            return state.fail_io(Stage::StageDirectory, directory.error());
+        Staging stage{parent.get(), Handle{*directory}, temporary, {}};
+        for (std::size_t i = 0; i < count; ++i) {
+            bool created = false;
+            const auto saved =
+                store(stage.directory.get(), names[i], std::as_bytes(std::span{files[i]}), {},
+                      scratch->values(), state, created);
+            if (created)
+                stage.documents = std::span{names}.first(i + 1);
+            if (!saved)
+                return saved;
+        }
+        return commit_stage(state, stage, leaf.c_str());
+    });
 }
 
 } // namespace uvlas::io::detail
