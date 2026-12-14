@@ -1,6 +1,6 @@
 #pragma once
 
-#include "coupling/case_beam_inertia_newton.hpp"
+#include "coupling/case_beam_weld.hpp"
 #include "coupling/enclosed_linear_private.hpp"
 #include "numerics/eigen_generalized_two_word.hpp"
 
@@ -10,6 +10,7 @@
 #include <cmath>
 #include <fstream>
 #include <numbers>
+#include <type_traits>
 #include <vector>
 
 namespace uvlas::test::fixed_free {
@@ -17,7 +18,7 @@ namespace a = aero::detail;
 namespace p = a::p1;
 namespace en = coupling::detail::enclosed_linear;
 namespace eig = numerics::eigen::detail;
-using coupling::detail::CaseBeamRestOperators;
+using coupling::detail::CaseBeamWeldRest;
 
 template <class T>
 T checked(core::Result<T> value) {
@@ -31,9 +32,10 @@ struct PencilMatrix {
     std::vector<double> errors;
 };
 
-// This fixture alone identifies the right endpoint of element e with the left of
+// Only the local-element fixture identifies the right endpoint with the left of
 // e+1. Remove all six components at node 0. No connection is inferred from frames.
-inline PencilMatrix assemble(std::span<const p::Interval> local, std::size_t elements,
+template <class T>
+inline PencilMatrix assemble(std::span<const T> local, std::size_t elements,
                              std::span<const std::size_t> components, core::ResourcePlan& plan) {
     const auto width = components.size();
     const auto n = elements * width;
@@ -53,16 +55,27 @@ inline PencilMatrix assemble(std::span<const p::Interval> local, std::size_t ele
             const auto v = components[j % width];
             const auto col = j / width;
             p::Interval entry{};
-            if (row == col) {
-                entry = local[12 * (6 + u) + 6 + v];
-                if (row + 1 < elements)
-                    entry = p::add(entry, local[12 * u + v], work);
-            } else if (row == col + 1) {
-                entry = local[12 * (6 + u) + v];
-            } else if (col == row + 1) {
-                entry = local[12 * u + 6 + v];
+            if constexpr (std::is_same_v<std::remove_cv_t<T>, CaseBeamWeldRest::Block>) {
+                if (row > col + 1 || col > row + 1)
+                    continue;
+                // Only restrict the product's assembled blocks to the free
+                // modal family. Node zero remains available for reactions.
+                const auto block = 3 * (1 + std::min(row, col)) + (row == col  ? 0U
+                                                                   : row < col ? 1U
+                                                                               : 2U);
+                entry = local[block][6 * u + v];
             } else {
-                continue;
+                if (row == col) {
+                    entry = local[12 * (6 + u) + 6 + v];
+                    if (row + 1 < elements)
+                        entry = p::add(entry, local[12 * u + v], work);
+                } else if (row == col + 1) {
+                    entry = local[12 * (6 + u) + v];
+                } else if (col == row + 1) {
+                    entry = local[12 * u + 6 + v];
+                } else {
+                    continue;
+                }
             }
             const auto scaled = a::enclose_p1_value(entry, core::Precision::TwoWord, scratch);
             auto pair = std::get<a::DoubleWord>(scaled.center());
@@ -80,7 +93,7 @@ inline PencilMatrix assemble(std::span<const p::Interval> local, std::size_t ele
             std::move(errors)};
 }
 
-inline void verify(const CaseBeamRestOperators& local, std::size_t elements) {
+inline void verify(const auto& local, std::size_t elements) {
     std::ifstream input(UVLAS_BEAM_MODAL_RECORD);
     REQUIRE(input.good());
     const auto record = nlohmann::json::parse(input);
@@ -105,15 +118,24 @@ inline void verify(const CaseBeamRestOperators& local, std::size_t elements) {
                 reference = item.at("frequency_errors");
             }
         REQUIRE(reference.size() == (name == "bending" ? 2 : 3));
-        // Check the discarded directions on both ends of the original element.
-        for (const auto values : {local.stiffness.values(), local.mass.values()})
-            for (std::size_t row = 0; row < 12; ++row)
-                for (std::size_t col = 0; col < 12; ++col) {
-                    if (std::ranges::find(components, row % 6) == components.end() ||
-                        std::ranges::find(components, col % 6) != components.end())
-                        continue;
-                    CHECK(en::outward_word(p::absolute(values[12 * row + col]).upper) <= 1e-12);
-                }
+        // Check discarded directions on every retained block, including the clamp.
+        for (const auto values : {local.stiffness.values(), local.mass.values()}) {
+            const auto check = [&](std::span<const p::Interval> block, std::size_t width) {
+                for (std::size_t row = 0; row < width; ++row)
+                    for (std::size_t col = 0; col < width; ++col) {
+                        if (std::ranges::find(components, row % 6) == components.end() ||
+                            std::ranges::find(components, col % 6) != components.end())
+                            continue;
+                        CHECK(en::outward_word(p::absolute(block[width * row + col]).upper) <=
+                              1e-12);
+                    }
+            };
+            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(local)>, CaseBeamWeldRest>) {
+                for (const auto& block : values)
+                    check(block, 6);
+            } else
+                check(values, 12);
+        }
         core::ResourcePlan plan{1U << 26U};
         const auto k = assemble(local.stiffness.values(), elements, components, plan);
         const auto m = assemble(local.mass.values(), elements, components, plan);
