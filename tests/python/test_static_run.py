@@ -77,6 +77,83 @@ class StaticRun(unittest.TestCase):
             [str(CLI), "run", *map(str, args)], capture_output=True, timeout=3600, check=False
         )
 
+    def prepare(self, *args):
+        return subprocess.run(
+            [str(CLI), "prepare", *map(str, args)], capture_output=True, timeout=3600, check=False
+        )
+
+    def test_prepare_inputs(self):
+        self.inputs(flat_input(0))
+        flag = "--si-requirements"
+        for args in (
+            (self.case,),
+            (self.case, flag, self.si, flag, self.si),
+            (flag, flag, self.si),
+        ):
+            rejected = self.prepare(*args)
+            self.assertEqual(rejected.returncode, 2)
+            self.assertIn(b"Usage:", rejected.stderr)
+        with self.assertRaises(TypeError):
+            uvlas.prepare(self.case)
+        with self.assertRaises(TypeError):
+            uvlas.prepare(self.case, self.si)
+
+        def rejects(exit_code, code, stage):
+            original = self.case.read_bytes()
+            requirements = self.si.read_bytes()
+            cli = self.prepare(self.case, flag, self.si)
+            self.assertEqual(cli.returncode, exit_code, cli.stderr)
+            self.assertEqual(cli.stdout, b"")
+            self.assertIn(stage, cli.stderr)
+            checked = uvlas.prepare(self.case, si_requirements=self.si)
+            self.assertFalse(checked.ok)
+            self.assertEqual(checked.failure.code, code)
+            self.assertEqual(checked.failure.operation, uvlas.Operation.PrepareModel)
+            self.assertEqual(cli.stderr.rstrip(), b"prepare: " + checked.diagnostic.encode())
+            self.assertEqual(self.case.read_bytes(), original)
+            self.assertEqual(self.si.read_bytes(), requirements)
+            self.assertEqual(set(self.root.iterdir()), {self.case, self.si})
+
+        document = json.loads(self.si.read_bytes())
+        document["source_sha256"] = "0" * 64
+        self.si.write_bytes(encode(document))
+        rejects(2, uvlas.FailureCode.InvalidInput, b"SI requirements")
+
+        case = flat_input(0)
+        case["resources"]["maximum_memory_bytes"] = 8 << 20
+        self.inputs(case)
+        rejects(5, uvlas.FailureCode.ResourceExceeded, b"flat reference")
+
+        # A repeated axis is valid JSON/schema but not a right-handed frame.
+        case = flat_input(0)
+        case["model"]["geometry"][0]["frame"]["rotation"][1] = [1, 0, 0]
+        self.inputs(case)
+        self.assertEqual(
+            subprocess.run(
+                [CLI, "validate", self.case], capture_output=True, check=False, timeout=15
+            ).returncode,
+            0,
+        )
+        rejects(3, uvlas.FailureCode.GeometryInvalid, b"flat reference")
+
+    def test_prepare_reference(self):
+        # Neither preparation nor input validation enters the Newton iteration.
+        self.inputs(flat_input(0))
+        original = self.case.read_bytes()
+        requirements = self.si.read_bytes()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            child = pool.submit(self.prepare, self.case, "--si-requirements", self.si)
+            checked = uvlas.prepare(self.case, si_requirements=self.si)
+            cli = child.result()
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertEqual(cli.stdout.rstrip(), b"Case preparation succeeded.")
+        self.assertEqual(cli.stderr, b"")
+        self.assertTrue(checked.ok, checked.diagnostic)
+        self.assertIsNone(checked.value)
+        self.assertEqual(self.case.read_bytes(), original)
+        self.assertEqual(self.si.read_bytes(), requirements)
+        self.assertEqual(set(self.root.iterdir()), {self.case, self.si})
+
     def test_inputs(self):
         self.inputs(flat_input(0))
         flag = "--si-requirements"
