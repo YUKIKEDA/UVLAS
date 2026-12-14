@@ -6,7 +6,7 @@
 
 | 対象 | 未完の範囲 | 提出済みの主な変更 | 次の判定 |
 |---|---|---|---|
-| [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目がある | [単梁の時刻積分 #457](https://github.com/YUKIKEDA/UVLAS/pull/457)、[刻み変更時の再始動 #464](https://github.com/YUKIKEDA/UVLAS/pull/464)、[荷重の変化点での再始動 #467](https://github.com/YUKIKEDA/UVLAS/pull/467)、[姿勢の基準変更 #471](https://github.com/YUKIKEDA/UVLAS/pull/471) | 平板は現行の作業コピーで64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁はV-BEAMの全系列で受入条件を満たせるか。 |
+| [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目がある | [単梁の時刻積分 #457](https://github.com/YUKIKEDA/UVLAS/pull/457)、[刻み変更時の再始動 #464](https://github.com/YUKIKEDA/UVLAS/pull/464)、[荷重の変化点での再始動 #467](https://github.com/YUKIKEDA/UVLAS/pull/467)、[姿勢の基準変更 #471](https://github.com/YUKIKEDA/UVLAS/pull/471)、[中心線の内部点の位置 #475](https://github.com/YUKIKEDA/UVLAS/pull/475) | 平板は現行の作業コピーで64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁はV-BEAMの全系列で受入条件を満たせるか。 |
 | [IM-03 空力](#im-03-空力) | 13段階中6段階 | [成長後流の検査 #458](https://github.com/YUKIKEDA/UVLAS/pull/458)、[荷重と後流強度 #460](https://github.com/YUKIKEDA/UVLAS/pull/460)、[循環の時間微分 #463](https://github.com/YUKIKEDA/UVLAS/pull/463)、[混在Caseの荷重 #466](https://github.com/YUKIKEDA/UVLAS/pull/466)、[混在Caseの後流 #469](https://github.com/YUKIKEDA/UVLAS/pull/469)、[後流の解析解 #472](https://github.com/YUKIKEDA/UVLAS/pull/472) | 混在Caseで運動量と後流の残差が許容内に収まるか。V-MULTIの正式格子で全行の残差と16観測を認定できるか。 |
 | [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | [再開先 #455](https://github.com/YUKIKEDA/UVLAS/pull/455)、[来歴 #456](https://github.com/YUKIKEDA/UVLAS/pull/456)、[実行環境 #459](https://github.com/YUKIKEDA/UVLAS/pull/459)、[右辺の復元 #461](https://github.com/YUKIKEDA/UVLAS/pull/461)、[Newton補正 #462](https://github.com/YUKIKEDA/UVLAS/pull/462)、[保存時の入力照合 #465](https://github.com/YUKIKEDA/UVLAS/pull/465)、[解決済みCaseの取得 #473](https://github.com/YUKIKEDA/UVLAS/pull/473)、[別プロセスでの復元 #474](https://github.com/YUKIKEDA/UVLAS/pull/474) | 単独で再開する際の入力と時間上限の扱いを決め、CLIとPythonから載荷計算を再開できるか。 |
 
@@ -21,7 +21,7 @@
 
 - **R-05の変更前** 手元の `f637da38` では、64 MiBの計画で3経路とも初回の接線行列を組み立てる途中で上限に達した。求解開始前の累積確保量はパラメトリック45,927,050 B、Gmsh 46,308,839 B、Nastran 46,299,841 Bだった。64 MiB・10秒での9観測の照合は未達。
 - **R-05の縮約** 別途、上限を広げてNastranで初回補正後の縮約を比較した。`48c1ff31` で縮約だけに必要な計算と反力の回復を分け、`f637da38` で有理数の積と差の作業域を再利用した。216列の転置計算の追加確保量は78,370,488 Bから6,105,784 Bに減った。下三角の保存値、誤差半径、右辺の区間と上位語・下位語は変更前と一致した。Linux Releaseで反力、縮約、支持履歴を含む7試験が通った。
-- **単梁** #471では偏心自由梁の姿勢の基準を2回続けて切り替え、直前の2状態を保ってBDF2を続けた。Linux Releaseの試験は498.75秒で通った。古い基準を使う変異では12件の不一致を検出した。
+- **単梁** #471では偏心自由梁の姿勢の基準を2回続けて切り替え、直前の2状態を保ってBDF2を続けた。Linux Releaseの試験は498.75秒で通った。古い基準を使う変異では12件の不一致を検出した。#475では根元の世界位置を加え忘れた誤りを修正し、中心線の3点の位置を独立に照合した。独立解との比較18成分と平行移動の比較9成分で、絶対差はすべて10⁻¹² m未満だった。直線補間に置き換えると18成分すべてが不一致になった。
 - **混在Caseの後流** #472では一様流の解析解で、後流の移流残差36成分が誤差半径を含めてすべて10⁻⁹ m/s未満だった。保持した1点だけを下流へ1/8 mずらすと、その点のx方向だけが許容差を超え、残差は3/20 m/sと許容差内で一致した。構造・循環・後流を同時に解いたときの収束は未確認。
 - **V-MULTI** 係数445区画と連続年齢の証明632区画を保存した時点で処理が停止した。再開後の最初の区画のハッシュを照合し、係数は512区画中453区画、証明は2,048区画中647区画まで保存した。両方がそろった後にLU分解、逆作用とその誤差の検証、全行の残差と16観測の認定が残る。
 - **V-MULTIの再実行** 小格子M4/N16では係数を生成し、16観測量まで計算した。保存した結果から再開すると、全26ファイルが一致した。逆行列を1ビット変えると検査で停止した。検証コードと結果を手元の `7e429b02` に保存した。
