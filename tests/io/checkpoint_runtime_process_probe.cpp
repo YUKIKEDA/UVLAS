@@ -1,3 +1,4 @@
+#include "checkpoint_build_record.hpp"
 #include "checkpoint_dense_residual_execution.hpp"
 #include "checkpoint_directory.hpp"
 #include "checkpoint_runtime_images.hpp"
@@ -16,6 +17,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <uvlas/core/build_info.hpp>
 #include <uvlas/numerics/dense_solve.hpp>
 #include <uvlas/numerics/linear_solve.hpp>
 #include <variant>
@@ -251,17 +253,22 @@ int save(const std::filesystem::path& path) {
         cp::encode_checkpoint_dense_residual_execution(*workers, manifest_limits.chunk, plan, {});
     if (!dense)
         return failed("solved residual worker serialization", dense.error());
+    const auto build = cp::encode_checkpoint_build_record(manifest_limits.chunk, plan, {});
+    if (!build)
+        return failed("build metadata capture", build.error());
     const auto publish = [&](std::uint64_t number, const cp::CheckpointChunk& chunk,
                              const cp::CheckpointChunk& controls,
-                             const cp::CheckpointChunk& residual) {
+                             const cp::CheckpointChunk& residual,
+                             const cp::CheckpointChunk& metadata) {
         const std::array records{
+            cp::NamedCheckpointChunk{cp::checkpoint_build_record_name, metadata},
             cp::NamedCheckpointChunk{cp::checkpoint_runtime_images_name, chunk},
             cp::NamedCheckpointChunk{cp::checkpoint_thread_controls_name, controls},
             cp::NamedCheckpointChunk{cp::checkpoint_dense_residual_execution_name, residual}};
         return cp::save_checkpoint_directory(path, number, records, fingerprints, manifest_limits,
                                              publication_limits, plan, {});
     };
-    if (const auto saved = publish(1, *live, *thread, *dense); !saved)
+    if (const auto saved = publish(1, *live, *thread, *dense, *build); !saved)
         return failed("live record publication", saved.error());
 
     const auto decoded = live->decode(plan, {});
@@ -287,7 +294,7 @@ int save(const std::filesystem::path& path) {
         shape, std::span<const std::uint64_t>{changed}, manifest_limits.chunk, plan, {});
     if (!alternate)
         return failed("changed role encode", alternate.error());
-    if (const auto saved = publish(2, *alternate, *thread, *dense); !saved)
+    if (const auto saved = publish(2, *alternate, *thread, *dense, *build); !saved)
         return failed("changed role publication", saved.error());
     const RestoreMxcsr restore;
     if (!change_worker_control(ThreadControls::FlushOutputs, restore.value)) {
@@ -298,7 +305,7 @@ int save(const std::filesystem::path& path) {
         cp::encode_checkpoint_thread_controls(manifest_limits.chunk, plan, {});
     if (!changed_thread)
         return failed("changed live worker control capture", changed_thread.error());
-    if (const auto saved = publish(3, *live, *changed_thread, *dense); !saved)
+    if (const auto saved = publish(3, *live, *changed_thread, *dense, *build); !saved)
         return failed("changed worker publication", saved.error());
 
     // Keep the independent caller and image records intact. Deliberately change only the
@@ -317,13 +324,47 @@ int save(const std::filesystem::path& path) {
         shape, std::span<const std::uint64_t>{changed}, manifest_limits.chunk, plan, {});
     if (!alternate_dense)
         return failed("changed residual worker encode", alternate_dense.error());
-    if (const auto saved = publish(4, *live, *thread, *alternate_dense); !saved)
+    if (const auto saved = publish(4, *live, *thread, *alternate_dense, *build); !saved)
         return failed("changed residual worker publication", saved.error());
+    // Independent oracle for the two x64 targets. Verify the bytes before mutating
+    // just one configuration character, preserving the platform key and the image.
+    static_assert(std::endian::native == std::endian::little);
+    auto decoded_build = build->decode(plan, {});
+    if (!decoded_build)
+        return failed("build record decode", decoded_build.error());
+    auto* build_words = std::get_if<core::PlannedBuffer<std::uint64_t>>(&*decoded_build);
+    const auto original = build_info_json();
+    if (!build_words || build_words->size() != 2 + (original.size() + 7) / 8)
+        return 1;
+    const auto metadata = build_words->values();
+    const auto payload = std::as_writable_bytes(metadata.subspan(2));
+    if (metadata[0] != 1 || metadata[1] != original.size() ||
+        !std::ranges::equal(payload.first(original.size()), std::as_bytes(std::span{original})) ||
+        !std::ranges::all_of(payload.subspan(original.size()),
+                             [](auto b) { return b == std::byte{}; }))
+        return 1;
+    const auto rewrite_build = [&](std::uint64_t number) {
+        const std::array build_shape{static_cast<core::Index>(metadata.size())};
+        const auto modified = cp::CheckpointChunk::encode(
+            build_shape, std::span<const std::uint64_t>{metadata}, manifest_limits.chunk, plan, {});
+        return modified && publish(number, *live, *thread, *dense, *modified);
+    };
+    const auto field = original.find("\"configuration\"");
+    const auto position = original.find(build_info().configuration, field);
+    if (position == std::string::npos || position >= original.size())
+        return 1;
+    payload[position] ^= std::byte{1};
+    if (!rewrite_build(5))
+        return 1;
+    payload[position] ^= std::byte{1};
+    metadata[1] = std::numeric_limits<std::uint64_t>::max();
+    if (!rewrite_build(6))
+        return 1;
     return 0;
 }
 
 int verify(const std::filesystem::path& path, std::string_view manifest_hex,
-           ThreadControls controls, unsigned residual_workers = 3) {
+           ThreadControls controls, unsigned residual_workers = 3, bool inspect_build = false) {
     const auto manifest = cp::decode_source_digest(manifest_hex);
     if (!manifest) {
         std::cerr << "Expected a manifest SHA-256\n";
@@ -343,6 +384,38 @@ int verify(const std::filesystem::path& path, std::string_view manifest_hex,
         return failed("live runtime image verification", checked.error());
     }
     std::cout << "Runtime images match\n";
+    if (inspect_build) {
+        core::ResourcePlan empty{0};
+        const auto denied =
+            cp::verify_checkpoint_build_record(*saved, manifest_limits.chunk, empty, {});
+        if (denied || denied.error().code != core::FailureCode::ResourceExceeded)
+            return 1;
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 requires mutable request_stop().
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        const auto stopped = cp::verify_checkpoint_build_record(*saved, manifest_limits.chunk,
+                                                                empty, cancelled.get_token());
+        if (stopped || stopped.error().code != core::FailureCode::Cancelled ||
+            empty.allocated_bytes() != 0)
+            return 1;
+        const auto result =
+            cp::verify_checkpoint_build_record(*saved, manifest_limits.chunk, plan, {});
+        if (!result) {
+            if (result.error().operation != core::Operation::Recover)
+                return 1;
+            if (result.error().code == core::FailureCode::CheckpointIncompatible) {
+                std::cout << "Build CheckpointIncompatible\n";
+                return 6;
+            }
+            if (result.error().code == core::FailureCode::CheckpointCorrupt) {
+                std::cout << "Build CheckpointCorrupt\n";
+                return 6;
+            }
+            return failed("build metadata verification", result.error());
+        }
+        std::cout << "Build metadata match\n";
+        return 0;
+    }
     const RestoreMxcsr restore;
     if (!change_worker_control(controls, restore.value)) {
         std::cerr << "The worker's binary64 operation did not exhibit the requested control\n";
@@ -380,12 +453,17 @@ int verify(const std::filesystem::path& path, std::string_view manifest_hex,
 UVLAS_RUNTIME_PROCESS_ENTRY(int argc, char** argv) try {
     // Make the probe build visibly different in its immutable image bytes.
     std::cout << UVLAS_RUNTIME_PROCESS_MARKER << '\n';
+    if (build_info().uncommitted_changes || build_info().commit == "unknown")
+        std::cout << "Source identity unavailable\n";
     if (argc == 3 && std::string_view{argv[1]} == "save")
         return on_worker([&] { return save(argv[2]); });
     if (argc == 4 && std::string_view{argv[1]} == "verify")
         return on_worker([&] { return verify(argv[2], argv[3], ThreadControls::Default); });
     if (argc == 5 && std::string_view{argv[1]} == "verify") {
         const std::string_view mode{argv[4]};
+        if (mode == "build")
+            return on_worker(
+                [&] { return verify(argv[2], argv[3], ThreadControls::Default, 3, true); });
         if (mode == "two-residual-workers")
             return on_worker([&] { return verify(argv[2], argv[3], ThreadControls::Default, 2); });
         if (mode == "round-up")

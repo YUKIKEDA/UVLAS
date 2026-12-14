@@ -153,7 +153,7 @@ uvlas_configure_target(uvlas_io)
 target_include_directories(uvlas_io PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(uvlas_io PUBLIC uvlas_core uvlas_structure PRIVATE nlohmann_json::nlohmann_json Boost::headers Boost::hash2)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_sources(uvlas_io PRIVATE src/io/checkpoint_directory.cpp
+    target_sources(uvlas_io PRIVATE src/io/checkpoint_directory.cpp src/io/checkpoint_build_record.cpp
         src/io/checkpoint_environment_record.cpp src/io/checkpoint_thread_controls.cpp
         src/io/checkpoint_runtime_images.cpp src/io/checkpoint_pe_image.cpp
         src/io/checkpoint_dense_residual_execution.cpp)
