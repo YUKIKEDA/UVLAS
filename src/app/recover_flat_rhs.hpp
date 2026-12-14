@@ -73,6 +73,10 @@ struct ResumedFlatEquilibrium {
     std::uint64_t checkpoint_number;
 };
 
+[[nodiscard]] core::Result<ResumedFlatEquilibrium>
+run_flat_equilibrium(const StaticCaseRecoveryLaunch&, coupling::detail::CasePgFlatReplay&,
+                     const std::stop_token&) noexcept;
+
 /// Keep the replay owner and launch live while using borrowed physical actions.
 [[nodiscard]] core::Result<ResumedFlatEquilibrium>
 resume_flat_equilibrium(const StaticCaseRecoveryLaunch&, PendingFlatRhs&&,

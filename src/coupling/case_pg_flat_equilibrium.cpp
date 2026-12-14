@@ -991,14 +991,15 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
 }
 
 core::Result<CasePgFlatEquilibriumOutcome>
-CasePgFlatReplay::resume(const io::SiCase& source, CasePgFlatReplayState&& state,
-                         const CasePgFlatEquilibriumLimits& limits,
-                         CasePgFlatReplayAdmission admission, core::Workspace& workspace,
-                         core::ResourcePlan& plan) & noexcept {
+CasePgFlatReplay::solve(const io::SiCase& source, CasePgFlatReplayState&& state,
+                        const CasePgFlatEquilibriumLimits& limits, CasePgFlatSystemOrigin origin,
+                        CasePgFlatReplayAdmission admission, core::Workspace& workspace,
+                        core::ResourcePlan& plan) & noexcept {
     if (!admission.check)
         return std::unexpected(core::Failure{FailureCode::InvalidInput, operation});
-    if (!state.restored_ || !chart_ || !patch_ || !seed_ || &*chart_ != &state.chart ||
-        &*patch_ != &state.patch || &*seed_ != &state.seed || state.system().center().rows() == 0)
+    if (state.restored_ != (origin == CasePgFlatSystemOrigin::Restored) || !chart_ || !patch_ ||
+        !seed_ || &*chart_ != &state.chart || &*patch_ != &state.patch || &*seed_ != &state.seed ||
+        state.system().center().rows() == 0)
         return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
     const auto linear = flat_replay_linear(source, state);
     if (!linear)

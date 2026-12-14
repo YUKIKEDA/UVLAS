@@ -408,30 +408,41 @@ std::expected<StandaloneStaticLaunch, CaseValidationFailure> prepare_standalone_
     const std::filesystem::path& checkpoint, const std::filesystem::path& original,
     const std::filesystem::path& requirements, StaticCaseRecoveryHostLimits host,
     const structure::PgReferenceLimits& work) noexcept {
+    auto input = acquire_standalone_resume(checkpoint, original, work.cancellation);
+    if (!input)
+        return std::unexpected(std::move(input.error()));
+    auto launch =
+        prepare_validated_static_case(std::move(input->original), requirements, host, work);
+    if (!launch)
+        return std::unexpected(std::move(launch.error()));
+    return StandaloneStaticLaunch{std::move(*launch), std::move(input->checkpoint), input->number};
+}
+
+std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure>
+prepare_validated_static_case(ValidatedCase&& original, const std::filesystem::path& requirements,
+                              StaticCaseRecoveryHostLimits host,
+                              const structure::PgReferenceLimits& work) noexcept {
     using Code = core::FailureCode;
     const auto fail = [](core::Failure failure) {
         return std::unexpected(
             CaseValidationFailure{recovery_failure(failure), "standalone preparation", {}, {}});
     };
     try {
-        auto input = acquire_standalone_resume(checkpoint, original, work.cancellation);
-        if (!input)
-            return std::unexpected(std::move(input.error()));
-        StaticCaseRecoveryClock clock{input->original, host.maximum_wall_nanoseconds,
-                                      work.cancellation};
+        StaticCaseRecoveryClock clock{original, host.maximum_wall_nanoseconds, work.cancellation};
         if (const auto admitted = clock.admit(); !admitted)
             return fail(admitted.error());
-        const auto acquired = input->original.input.view();
+        const auto acquired = original.input.view();
         if (!acquired)
             return fail(acquired.error());
         const auto root = acquired->schema.root();
         if (!root)
             return fail(root.error());
+        if (root->restart)
+            return fail({Code::InvalidInput, operation});
         const auto capacity = root->resources.record().maximum_memory_bytes.unsigned_value();
         auto memory = std::make_unique<core::ResourcePlan>(
             std::min(capacity, host.maximum_memory_bytes.value_or(capacity)));
-        auto converted =
-            convert_resume_case(input->original, requirements, *memory, work.cancellation);
+        auto converted = convert_resume_case(original, requirements, *memory, work.cancellation);
         if (const auto admitted = clock.admit(); !admitted)
             return fail(admitted.error());
         if (!converted)
@@ -445,11 +456,8 @@ std::expected<StandaloneStaticLaunch, CaseValidationFailure> prepare_standalone_
             return fail({Code::Unsupported, operation});
         if (const auto bound = clock.bind(*converted, work, *memory); !bound)
             return fail(bound.error());
-        return StandaloneStaticLaunch{{std::move(input->original),
-                                       {std::move(*converted), std::move(clock)},
-                                       std::move(memory)},
-                                      std::move(input->checkpoint),
-                                      input->number};
+        return StaticCaseRecoveryLaunch{
+            std::move(original), {std::move(*converted), std::move(clock)}, std::move(memory)};
     } catch (const std::bad_alloc&) {
         return fail({Code::ResourceExceeded, operation});
     } catch (...) {

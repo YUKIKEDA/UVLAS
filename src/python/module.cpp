@@ -717,6 +717,25 @@ void bind_state(py::module_& module) {
         "Commit a current qualified child while preserving its immutable parent; consumes "
         "trial/packet only on success.");
 }
+Reply static_result(const std::filesystem::path& original,
+                    const std::filesystem::path& requirements,
+                    const std::filesystem::path* checkpoint) {
+    return boundary(checkpoint ? core::Operation::Recover : core::Operation::PrepareModel, [&] {
+        const auto result = [&] {
+            const py::gil_scoped_release release;
+            return checkpoint ? uvlas::app::resume_case(*checkpoint, original, requirements)
+                              : uvlas::app::run_case(original, requirements);
+        }();
+        if (!result) {
+            Reply failure{result.error().failure};
+            failure.diagnostic = uvlas::app::resume_diagnostic(result.error());
+            return failure;
+        }
+        const auto status = result->result.status();
+        return Reply{py::bytes(status.data(), status.size())};
+    });
+}
+
 } // namespace
 
 PYBIND11_MODULE(_uvlas, module) {
@@ -932,22 +951,17 @@ PYBIND11_MODULE(_uvlas, module) {
         py::arg("document"), py::arg("reference_root") = py::none(),
         "Copy a schema dictionary and validate it with an optional external-reference root.");
     module.def(
+        "run",
+        [](const std::filesystem::path& original, const std::filesystem::path& requirements) {
+            return static_result(original, requirements, nullptr);
+        },
+        py::arg("case").none(false), py::kw_only(), py::arg("si_requirements").none(false),
+        "Run a static flat Case file and return its published status as owned UTF-8 bytes.");
+    module.def(
         "resume",
         [](const std::filesystem::path& checkpoint_dir, const std::filesystem::path& original,
            const std::filesystem::path& requirements) {
-            return boundary(core::Operation::Recover, [&] {
-                const auto result = [&] {
-                    const py::gil_scoped_release release;
-                    return uvlas::app::resume_case(checkpoint_dir, original, requirements);
-                }();
-                if (!result) {
-                    Reply failure{result.error().failure};
-                    failure.diagnostic = uvlas::app::resume_diagnostic(result.error());
-                    return failure;
-                }
-                const auto status = result->result.status();
-                return Reply{py::bytes(status.data(), status.size())};
-            });
+            return static_result(original, requirements, &checkpoint_dir);
         },
         py::arg("checkpoint_dir").none(false), py::kw_only(), py::arg("case").none(false),
         py::arg("si_requirements").none(false),

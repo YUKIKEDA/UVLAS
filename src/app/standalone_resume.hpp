@@ -31,6 +31,12 @@ convert_resume_case(const ValidatedCase&, const std::filesystem::path&, core::Re
     const std::filesystem::path& requirements, const std::stop_token& = {}) noexcept;
 
 [[nodiscard]] std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
+run_case(const std::filesystem::path& original, const std::filesystem::path& requirements,
+         const std::stop_token& = {}) noexcept;
+
+int run_static(const std::filesystem::path& original, const std::filesystem::path& requirements);
+
+[[nodiscard]] std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
 resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
             const std::filesystem::path& requirements, const std::stop_token& = {}) noexcept;
 
