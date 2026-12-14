@@ -87,6 +87,7 @@ struct StaticCaseRecoveryLaunch {
 struct StandaloneStaticLaunch {
     StaticCaseRecoveryLaunch launch;
     std::filesystem::path checkpoint;
+    std::uint64_t number;
 };
 
 [[nodiscard]] std::expected<StandaloneStaticLaunch, CaseValidationFailure>

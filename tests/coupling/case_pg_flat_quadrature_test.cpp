@@ -2449,32 +2449,38 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
         2'000'000};
     const app::CaseCheckpointEnvelopeLimits caps{
         {11, 2'000'000}, manifest, {{256, 128, 8}, {{1'000'000, 1'000'001, 32, 2'000'000}, 16}}};
-    {
-        const auto run = acquire();
-        const auto& clock = run.prepared.clock;
-        const auto policy = fixture::take(clock.resume_limits());
-        auto budget = fixture::take(app::ResumeBudget::restore(
-            {policy.wall_ns, 0, policy.iterations, 0}, {0, false}, policy, clock.elapsed_ns(), {}));
-        struct Initial {
-            app::ResumeBudget& budget;
-            const app::StaticCaseRecoveryClock& clock;
-        } initial{budget, clock};
-        const flat::CasePgFlatReplayBoundary boundary{
-            &initial, [](void* pointer) noexcept {
-                const auto& access = *static_cast<Initial*>(pointer);
-                return access.budget.enter_newton(access.clock.elapsed_ns(), {});
-            }};
-        flat::CasePgFlatReplay owner;
-        core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
-        const auto state =
-            app::prepare_flat_replay(owner, run.prepared.source, core::NumericalGeneration{11},
-                                     workspace, *run.memory, {}, &boundary);
-        INFO((state ? -1 : static_cast<int>(state.error().code)));
-        REQUIRE(state);
-        REQUIRE(app::save_standalone_flat_rhs({run, *state}, budget, tree.root, 7, caps,
-                                              {512, 512ULL * 1024 * 1024},
-                                              {8, 1'000'000, 2'000'000}, {}));
+    const auto requirements = tree.root / "requirements.json";
+    const auto checkpoint = tree.root / "checkpoint-7";
+    const auto destination = tree.root / "results";
+    auto document = [&] {
+        const auto checked = app::validate_case_file(path);
+        REQUIRE(checked);
+        const auto inventory = fixture::take(app::si_catalog_preview(*checked));
+        auto request = nlohmann::json::parse(inventory.values());
+        request["schema"] = "uvlas.si-requirements/1";
+        for (auto& row : request.at("quantities")) {
+            row["si_scale"] = "1";
+            row["absolute"] = "1e-25";
+            row["relative"] = "1e-25";
+        }
+        return request;
+    }();
+    const auto original_request = document.dump();
+    files::write_file(requirements, original_request);
+    const auto cancelled = app::save_initial_flat_case(checkpoint, path, requirements,
+                                                       partition_test::requested_stop_token());
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().failure.code == core::FailureCode::Cancelled);
+    CHECK_FALSE(std::filesystem::exists(checkpoint));
+    const auto saved = app::save_initial_flat_case(checkpoint, path, requirements);
+    if (!saved) {
+        INFO(app::resume_diagnostic(saved.error()));
+        FAIL(static_cast<int>(saved.error().failure.code));
     }
+    REQUIRE(std::filesystem::is_directory(checkpoint));
+    CHECK_FALSE(std::filesystem::exists(destination));
+    CHECK(std::filesystem::file_size(checkpoint / "chunk-resume-budget-v1.bin") == 32);
+    CHECK(std::filesystem::file_size(requirements) == original_request.size());
     const auto run = acquire();
     auto pending =
         app::admit_standalone_flat_rhs(run, tree.root / "checkpoint-7", io::SourceId{1}, caps, {});
@@ -2503,9 +2509,6 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
     }
 
     // Match equal SI requirements by value across a different order and spelling.
-    const auto inventory = fixture::take(app::si_catalog_preview(run.validated));
-    auto document = nlohmann::json::parse(inventory.values());
-    document["schema"] = "uvlas.si-requirements/1";
     auto& rows = document.at("quantities").get_ref<nlohmann::json::array_t&>();
     std::ranges::reverse(rows);
     for (auto& row : rows) {
@@ -2513,8 +2516,6 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
         row["absolute"] = "1e-25";
         row["relative"] = "1e-25";
     }
-    const auto requirements = tree.root / "requirements.json";
-    const auto destination = tree.root / "results";
     files::write_file(requirements, document.dump());
     const auto published = app::resume_case(tree.root / "checkpoint-7", path, requirements);
     if (!published) {

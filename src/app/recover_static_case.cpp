@@ -448,7 +448,8 @@ std::expected<StandaloneStaticLaunch, CaseValidationFailure> prepare_standalone_
         return StandaloneStaticLaunch{{std::move(input->original),
                                        {std::move(*converted), std::move(clock)},
                                        std::move(memory)},
-                                      std::move(input->checkpoint)};
+                                      std::move(input->checkpoint),
+                                      input->number};
     } catch (const std::bad_alloc&) {
         return fail({Code::ResourceExceeded, operation});
     } catch (...) {
