@@ -1,0 +1,44 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "checkpoint-pg-gram-workers",
+  "ids": [
+    "IO4-06",
+    "N4-06",
+    "QA-06"
+  ],
+  "package": "IM-06",
+  "issue": 22,
+  "date": "2026-12-11",
+  "source_commit": "c77bca0bfe0a84ff31b80646b2c865dfa51ee6ec",
+  "claimed_state": "構造の有限Gramを計算した実ワーカーの埋め込み来歴とチェックポイント環境チャンクの実装。",
+  "linux_release": {
+    "environment": "Linux x86-64, GCC 14.2.0, CMake Ninja Release",
+    "targeted_ctest_passed": 4,
+    "gram_tasks": 4,
+    "gram_worker_lanes": 4,
+    "gram_endpoints_equal": 11990,
+    "gram_endpoint_tolerance": 0,
+    "c_rounding": "upward",
+    "binary64_rounding": "upward",
+    "ftz": true,
+    "daz": true,
+    "parallel_process_replay": "passed",
+    "serial_layout_with_equal_endpoints": "CheckpointIncompatible",
+    "authenticated_ftz_difference": "CheckpointIncompatible",
+    "authenticated_range_gap": "CheckpointCorrupt",
+    "fixed_default_worker_capture_mutation_exit": 1,
+    "structure_pg_discrete_gram_assertions": 34140,
+    "checkpoint_directory_assertions": 349
+  },
+  "scope_remaining": "CLI・PythonからのCase再開とWindowsの実行は未確認。",
+  "evidence": [
+    {
+      "path": "checkpoint-pg-gram-workers/linux-release.log",
+      "sha256": "fafca5ba81ecb2cea5b69fc8567d0738b268c0d1e581ce2799b6c1a53b8d576f"
+    },
+    {
+      "path": "checkpoint-pg-gram-workers/fixed-default-worker.log",
+      "sha256": "0002fd2994cbfc9f1837df1aa03eea8b4fb819d959dfbad04195e18c63895626"
+    }
+  ]
+}

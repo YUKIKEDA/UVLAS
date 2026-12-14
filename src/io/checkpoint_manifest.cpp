@@ -338,7 +338,8 @@ core::Result<CheckpointManifest> CheckpointManifest::read(std::span<const std::b
     const Scope scope{recover, corrupt, stop};
     return guarded<CheckpointManifest>(scope, [&] {
         std::optional<InputDiagnostic> diagnostic;
-        auto document = read_json_object(bytes, source, limits.json, plan, diagnostic);
+        auto document = read_json_object(bytes, source, limits.json, plan, diagnostic, stop);
+        scope.poll();
         if (!document) {
             const auto& error = document.error();
             scope.fail(error.code == invalid || error.code == core::FailureCode::Nonfinite
@@ -346,7 +347,6 @@ core::Result<CheckpointManifest> CheckpointManifest::read(std::span<const std::b
                            : error.code,
                        error.details);
         }
-        scope.poll();
         const auto view = scope.get(document->view());
         const auto root = scope.get(view.root.object());
         scope.require(text_field(root, "schema", scope) == schema, incompatible);
