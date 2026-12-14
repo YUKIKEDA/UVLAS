@@ -325,19 +325,20 @@ TEST_CASE("Validated Case checks prepared records and reads its selected checkpo
     const auto saved = root / "runs" / "checkpoint-12";
     write_independent_checkpoint(saved);
     write_independent_checkpoint(decoy / "runs" / "checkpoint-12");
-    // The fixture uses a one-byte test codec in each domain. Its manifest was generated
-    // independently with Python struct.pack and hashlib, without the production writer.
+    // In addition to the Case and container fields, each domain has a one-byte test record. Its
+    // manifest was generated independently with Python struct.pack and hashlib, without the
+    // production writer.
     constexpr std::string_view manifest = R"FIXTURE({
   "schema": "uvlas.checkpoint/1",
   "byte_order": "little",
   "fingerprints": {
-    "model": "9d07f96289a082eba982f38b07e5ab83e01e90bfafc4f65017cdef51ecb0f687",
+    "model": "e649656f2d9247f633f7446bec4851309842264ae561cd61632c56f85a9cbe74",
     "basis": "6f9a20bba2c7ddbaa4ee7814faedb94a362a71d20186643aee8b4592aa37c307",
     "material": "83ea17aaad7bb1dd51cc6873715bd8e392de745bbd5093e0ea2320933f6f78ea",
     "constraint": "70500e7b7741d35074c9256649990102773ecafd40b5ec78202ab8d55fcc6cb1",
     "algorithm": "a48d8ccd1657870966ccf28d9fbaff1e7605762fbf78945c708f66ac66aa0ab9",
     "precision": "ec2dfe3a55fa8809c95b17a6b1344f51658156ccfaa6099be3997d03ae0b07be",
-    "version": "c451512a7a875cb47aba5396f3719cfd3667ff5b8daf660148c7110b305d39f5"
+    "version": "5218821c1fa9224b5364b5cf7235d3dd65275f7433f60f907de08dc7336712ba"
   },
   "chunks": [
     {"name":"velocity","dtype":"f64","shape":[1],"bytes":8,
@@ -347,7 +348,7 @@ TEST_CASE("Validated Case checks prepared records and reads its selected checkpo
   ]
 })FIXTURE";
     constexpr std::string_view digest =
-        "eee37a4b419de33a322db7bdbeaaa33d522c2c2620477ce5530dc79357c8d82d";
+        "cf80ea6bbc2aca8a6e7c4a084967d528b9cfcbaea6338bed384a378152edf7e1";
     reference::write_file(saved / "manifest.json", manifest);
     auto document = schema::root("structural_static");
     auto restart = schema::fragment("Restart");
@@ -374,7 +375,7 @@ TEST_CASE("Validated Case checks prepared records and reads its selected checkpo
                       }};
         groups[i] = {1, std::span{records}.subspan(i, 1)};
     }
-    const app::CaseCheckpointEnvelopeLimits caps{{count, 620}, limits, case_files};
+    const app::CaseCheckpointEnvelopeLimits caps{{count + 2, 705}, limits, case_files};
     cp::CaseCheckpointDirectoryDiagnostic diagnostic;
     const auto load = [&](core::ResourcePlan& memory, const auto& current, const auto& bounds,
                           const std::stop_token& stop = {}) {
@@ -398,7 +399,15 @@ TEST_CASE("Validated Case checks prepared records and reads its selected checkpo
         expect(load(memory, prepared, caps), Code::CheckpointIncompatible);
         values[i] ^= std::byte{1};
     }
+    for (const auto index : {std::size_t{0}, count - 1}) {
+        records[index].key = index == 0 ? "analysis.kind" : "container.schema";
+        expect(load(memory, prepared, caps), Code::InvalidInput);
+        records[index].key = "test";
+    }
     auto small = caps;
+    --small.fingerprints.maximum_records;
+    expect(load(memory, prepared, small), Code::ResourceExceeded);
+    small = caps;
     --small.fingerprints.maximum_framed_bytes;
     expect(load(memory, prepared, small), Code::ResourceExceeded);
     core::ResourcePlan excessive{capacity + 1};
@@ -407,6 +416,37 @@ TEST_CASE("Validated Case checks prepared records and reads its selected checkpo
     CHECK(denied.error().details.resources ==
           core::ResourceUsage{core::ResourceKind::Bytes, capacity + 1, capacity});
     CHECK(excessive.allocated_bytes() == 0);
+    const auto before = take(cp::frame_case_checkpoint_fingerprints(
+        prepared, groups, caps.fingerprints, core::Operation::SaveCheckpoint, {}));
+    for (const auto fixture : {"structural_static", "coupled_transient", "coupled_flutter"}) {
+        CAPTURE(fixture);
+        auto variant = schema::root(fixture);
+        std::ranges::reverse(variant.members);
+        const auto other = app::validate_case_memory(reference::bytes_of(variant.wire()), root);
+        REQUIRE(other);
+        const auto candidate = converted_case(*other);
+        auto bounds = caps.fingerprints;
+        bounds.maximum_framed_bytes += 3;
+        const auto calculated = take(cp::frame_case_checkpoint_fingerprints(
+            candidate, groups, bounds, core::Operation::Recover, {}));
+        CHECK((calculated.model == before.model) ==
+              (std::string_view{fixture} == "structural_static"));
+        CHECK(calculated.version == before.version);
+        if (std::string_view{fixture} == "structural_static") {
+            CHECK(calculated == before);
+            continue;
+        }
+        if (variant.contains("initial"))
+            variant.erase("initial");
+        variant.set("restart", document.field("restart"));
+        const auto changed = app::validate_case_memory(reference::bytes_of(variant.wire()), root);
+        REQUIRE(changed);
+        auto wider = caps;
+        wider.fingerprints = bounds;
+        expect(app::read_case_checkpoint_envelope(*changed, converted_case(*changed), input, groups,
+                                                  wider, memory, {}, &diagnostic),
+               Code::CheckpointIncompatible);
+    }
     const auto foreign = app::validate_case_memory(reference::bytes_of(bytes + " "), root);
     REQUIRE(foreign);
     expect(load(memory, converted_case(*foreign), caps), Code::StaleGeneration);

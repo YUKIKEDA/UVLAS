@@ -7,6 +7,8 @@
 
 namespace uvlas::io::detail {
 
+inline constexpr std::string_view checkpoint_manifest_schema = "uvlas.checkpoint/1";
+
 struct CheckpointManifestLimits {
     InputLimits json;
     CheckpointChunkLimits chunk;

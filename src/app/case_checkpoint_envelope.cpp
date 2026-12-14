@@ -40,8 +40,8 @@ read_case_checkpoint_envelope(const ValidatedCase& input, const io::SiCase& prep
         details.resources.emplace(core::ResourceKind::Bytes, plan.byte_limit(), capacity);
         return std::unexpected(core::Failure{Code::ResourceExceeded, operation, details});
     }
-    const auto expected =
-        io::detail::frame_checkpoint_fingerprints(groups, limits.fingerprints, operation, stop);
+    const auto expected = io::detail::frame_case_checkpoint_fingerprints(
+        prepared, groups, limits.fingerprints, operation, stop);
     if (!expected)
         return std::unexpected(expected.error());
     return io::detail::read_case_checkpoint_directory(input.input, manifest_source, *expected,

@@ -20,7 +20,6 @@ constexpr auto cancelled = core::FailureCode::Cancelled;
 constexpr auto invalid = core::FailureCode::InvalidInput;
 constexpr std::size_t name_capacity = 64;
 constexpr std::size_t word_bytes = 8;
-constexpr std::string_view schema = "uvlas.checkpoint/1";
 constexpr std::string_view byte_order = "little";
 constexpr std::string_view hex_digits = "0123456789abcdef";
 
@@ -252,7 +251,7 @@ private:
 void write_json(TextOutput& output, std::span<const WriteRow> rows,
                 const CheckpointFingerprints& values, const Scope& scope) {
     output.append("{\"schema\":");
-    output.quoted(schema);
+    output.quoted(checkpoint_manifest_schema);
     output.append(",\"byte_order\":");
     output.quoted(byte_order);
     output.append(",\"fingerprints\":{");
@@ -335,7 +334,8 @@ core::Result<CheckpointManifest> CheckpointManifest::read(std::span<const std::b
         scope.poll();
         const auto view = scope.get(document->view());
         const auto root = scope.get(view.root.object());
-        scope.require(text_field(root, "schema", scope) == schema, incompatible);
+        scope.require(text_field(root, "schema", scope) == checkpoint_manifest_schema,
+                      incompatible);
         scope.require(text_field(root, "byte_order", scope) == byte_order, incompatible);
         scope.require(root.size() == 4, corrupt);
         const auto fingerprint_node = scope.get(root.find("fingerprints"));
