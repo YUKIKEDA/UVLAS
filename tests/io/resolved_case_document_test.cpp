@@ -238,7 +238,7 @@ TEST_CASE("Result publication never replaces an existing directory",
     }
     SECTION("a deadline reached after staging prevents publication and permits retry") {
         const std::uint64_t elapsed = 42;
-        const ResultPublicationDeadline deadline{
+        const PublicationDeadline deadline{
             &elapsed, 42,
             [](const void* clock, std::uint64_t limit) noexcept -> core::Result<void> {
                 if (*static_cast<const std::uint64_t*>(clock) >= limit)

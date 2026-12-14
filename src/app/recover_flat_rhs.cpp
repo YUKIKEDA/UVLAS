@@ -285,11 +285,12 @@ core::Result<void> save_standalone_flat_rhs(
         cp::NamedCheckpointChunk{cp::checkpoint_resume_budget_name, *record}};
     if (const auto admitted = clock.admit(budget.execution_limit_ns()); !admitted)
         return fail(admitted.error().code);
+    const auto deadline = clock.publication_deadline(budget.execution_limit_ns());
     publication.maximum_total_bytes =
         std::min(publication.maximum_total_bytes,
                  root->resources.record().checkpoint_temporary_bytes.unsigned_value());
     return cp::save_checkpoint_directory(parent, number, chunks, *fingerprints, limits.manifest,
-                                         publication, plan, stop);
+                                         publication, plan, stop, nullptr, &deadline);
 }
 
 core::Result<void> save_initial_flat_rhs(const StaticCaseRecoveryLaunch& run,
