@@ -1044,8 +1044,10 @@ std::size_t assemble_rational_native(std::span<PgFlatNativeStiffnessEntry> outpu
 // canonical triangle and layer. Include the full positive physical measure.
 PgFlatVolumeGradient project_tangent_gradient(const PgFlatVolumeGradient& f,
                                               const IsotropicLaw& law, const PgFlatMoments& moments,
-                                              R& error, ReferenceArithmetic& math) {
-    const auto bits = projection_bits(math.limits, 256);
+                                              R& error, std::uint32_t grid,
+                                              ReferenceArithmetic& math) {
+    // Retain the same 128 guard bits on both grids, subject to the algebra limits.
+    const auto bits = projection_bits(math.limits, grid + 128);
     auto terms = allocate<PgFlatGradientTerm>(math, f.terms.size());
     ProjectionLane envelope;
     for (std::size_t i = 0; i < terms.size(); ++i) {
@@ -1626,7 +1628,8 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                 constexpr std::uint64_t live =
                     (polynomials + mandel_components + tangent_table_count + 1) * strain_slots +
                     (strain_depth + 1) + shared_live;
-                const bool enclose = tangent_grid_bits(mode, limits) != 0;
+                const auto grid = tangent_grid_bits(mode, limits);
+                const bool enclose = grid != 0;
                 const auto gradient_storage = partition_mul(enclose ? 2 : 1, gradient_slots);
                 math.admit(partition_add(live, partition_add(gradient_storage, enclose ? 2 : 0)));
                 const auto material = isotropic(law, math);
@@ -1635,8 +1638,8 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                 R projected_error;
                 std::optional<PgFlatVolumeGradient> projected;
                 if (enclose)
-                    projected.emplace(
-                        project_tangent_gradient(f, material, moments, projected_error, math));
+                    projected.emplace(project_tangent_gradient(f, material, moments,
+                                                               projected_error, grid, math));
                 const auto& center = projected ? *projected : f;
                 const auto green = strain(center, center, true, two, math);
                 const auto stress = second_piola(green, material, math);

@@ -92,7 +92,7 @@ struct PgFlatNativeStiffnessEntry {
 };
 
 enum class PgFlatTangentAssembly : std::uint8_t { Exact, BoundedDyadic, RefinedDyadic };
-inline constexpr std::uint32_t refined_tangent_bits = 256;
+inline constexpr std::uint32_t refined_tangent_bits = 384;
 
 struct PgFlatNativeStiffnessTriangle {
     PgPreparedPatchIdentity patch;
