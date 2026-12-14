@@ -99,7 +99,7 @@ struct CaseBeamWeldAcceleration {
 /// no loads, no offset at welds, original rest poses and zero velocities.
 struct CaseBeamWeldRest {
     using Block = std::array<BeamMassInterval, 36>;
-    core::PlannedBuffer<Block> stiffness, mass;
+    core::PlannedBuffer<Block> stiffness, mass, damping;
     core::PlannedBuffer<CaseBeamWeldNode> nodes;
     core::PlannedBuffer<CaseBeamWeldEdge> edges;
     std::uint64_t scalar_work{}, evaluations{};

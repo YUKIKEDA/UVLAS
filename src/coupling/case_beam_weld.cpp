@@ -1297,6 +1297,7 @@ CaseBeamWeldRest::assemble(const io::SiCase& source, Chain chain,
                 partition_index(q::partition_add(q::partition_mul(chain.size(), 3), 1));
             out.stiffness = partition_take(plan.allocate<Block>(count, operation));
             out.mass = partition_take(plan.allocate<Block>(count, operation));
+            out.damping = partition_take(plan.allocate<Block>(count, operation));
             std::optional<CaseBeamRestOperators> first;
             for (std::size_t i = 0; i < chain.size(); ++i) {
                 check_time();
@@ -1314,6 +1315,7 @@ CaseBeamWeldRest::assemble(const io::SiCase& source, Chain chain,
                     ++out.evaluations;
                 add_rest_blocks(out.stiffness.values(), matrices.stiffness.values(), i, work);
                 add_rest_blocks(out.mass.values(), matrices.mass.values(), i, work);
+                add_rest_blocks(out.damping.values(), matrices.damping.values(), i, work);
                 if (!i)
                     first.emplace(std::move(matrices));
             }
