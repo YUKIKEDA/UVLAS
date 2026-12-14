@@ -435,19 +435,24 @@ void require_measure(const PlacementDomain& domain, const PgFlatVolumeGradient& 
         partition_fail(core::FailureCode::StaleGeneration);
 }
 
-template <unsigned Degree = gradient_degree>
-auto planar_volume_powers(const VolumeDomain& domain, const R& axis_scale,
-                          ReferenceArithmetic& math) {
+template <unsigned Degree>
+void fill_volume_powers(const VolumeDomain& domain, const R& axis_scale, ReferenceArithmetic& math,
+                        std::span<PlanarPowers<Degree>> powers) {
     const auto map = [&](const R& x, const R& y, const R& z, core::Index background) {
         return Cartesian{math.sub(math.mul(axis_scale, x), index_value(math, 2 * background + 1)),
                          math.mul(axis_scale, math.sub(y, x)),
                          math.mul(axis_scale, math.sub(z, x))};
     };
-    auto powers = allocate<PlanarPowers<Degree>>(math, 2);
-    planar_powers<Degree>(map(domain.a.s, domain.b.s, domain.c.s, domain.cell.first),
-                          powers.values()[0], math);
-    planar_powers<Degree>(map(domain.a.t, domain.b.t, domain.c.t, domain.cell.second),
-                          powers.values()[1], math);
+    planar_powers<Degree>(map(domain.a.s, domain.b.s, domain.c.s, domain.cell.first), powers[0],
+                          math);
+    planar_powers<Degree>(map(domain.a.t, domain.b.t, domain.c.t, domain.cell.second), powers[1],
+                          math);
+}
+
+auto planar_volume_powers(const VolumeDomain& domain, const R& axis_scale,
+                          ReferenceArithmetic& math) {
+    auto powers = allocate<PlanarPowers<gradient_degree>>(math, 2);
+    fill_volume_powers<gradient_degree>(domain, axis_scale, math, powers.values());
     return powers;
 }
 
@@ -1269,16 +1274,46 @@ PgFlatPlacement::gradient(const PgPreparedPatch& patch, core::Index volume,
         });
 }
 
+struct PgFlatMassScratch::State {
+    std::array<PlanarPowers<placement_degree>, 2> powers;
+    std::array<Cartesian, placement_slots> canonical, dual, local_dual;
+    core::PlannedBuffer<Cartesian> raw;
+
+    void reset(std::size_t count, ReferenceArithmetic& math) {
+        if (count == 0)
+            partition_fail(core::FailureCode::InvalidInput);
+        if (raw.size() == 0) {
+            raw = allocate<Cartesian>(math, count);
+            return;
+        }
+        if (raw.size() != count)
+            partition_fail(core::FailureCode::InvalidInput);
+        // All transforms accumulate into initially zero coefficients.
+        for (auto& axis : powers)
+            for (auto& row : axis)
+                for (auto& value : row)
+                    value = {};
+        for (auto* field : {&canonical, &dual, &local_dual})
+            for (auto& row : *field)
+                row = {};
+        for (auto& row : raw.values())
+            row = {};
+    }
+};
+
+PgFlatMassScratch::PgFlatMassScratch(core::ResourcePlan& memory) noexcept : memory_(memory) {}
+PgFlatMassScratch::~PgFlatMassScratch() = default;
+
 core::Result<PgFlatOriginalMassAction>
 PgFlatPlacement::mass_volume(const PgPreparedPatch& patch, core::Index volume, core::LayerId layer,
                              const R& density, const PgFlatMoments& moments,
                              const PgReferenceLimits& limits,
-                             core::ResourcePlan& memory) const noexcept {
+                             PgFlatMassScratch& storage) const noexcept {
     return core::guard_entry(
         operation, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<PgFlatOriginalMassAction> {
             try {
-                ReferenceArithmetic math{limits, memory};
+                ReferenceArithmetic math{limits, storage.memory_};
                 math.cancel();
                 if (cells_.size() == 0 || kind_ != PgFlatGradientKind::Direction ||
                     density.sign() <= 0 ||
@@ -1308,8 +1343,12 @@ PgFlatPlacement::mass_volume(const PgPreparedPatch& patch, core::Index volume, c
                 if (measure.sign() <= 0)
                     partition_fail(core::FailureCode::GeometryInvalid);
                 const auto density_measure = math.mul(density, measure);
-                const auto powers = planar_volume_powers<placement_degree>(
-                    domain, index_value(math, 2 * cell_axis_), math);
+                if (storage.state_.size() == 0)
+                    storage.state_ = allocate<PgFlatMassScratch::State>(math, 1);
+                auto& state = storage.state_.values().front();
+                state.reset(count, math);
+                fill_volume_powers<placement_degree>(domain, index_value(math, 2 * cell_axis_),
+                                                     math, state.powers);
                 const auto zeta = layer_powers(domain.layer, math);
                 const auto frame = partition_take(basis.frame());
                 const auto thickness = partition_take(source.partition.thickness()).values;
@@ -1318,16 +1357,12 @@ PgFlatPlacement::mass_volume(const PgPreparedPatch& patch, core::Index volume, c
                 const std::array scales{math.constant("1"), math.copy(h),
                                         math.div(math.square(h), two)};
                 const auto offset = cell_index(domain.cell, cell_axis_) * placement_slots;
-                auto canonical = allocate<Cartesian>(math, placement_slots);
-                auto dual = allocate<Cartesian>(math, placement_slots);
-                auto local_dual = allocate<Cartesian>(math, placement_slots);
-                mass_cell_dual(cells_.values().subspan(offset, placement_slots), powers.values()[0],
-                               powers.values()[1], zeta, moments, density_measure, scales,
-                               canonical.values(), dual.values(), local_dual.values(), math);
-                auto raw = allocate<Cartesian>(math, count);
-                raw_rows(rank, domain.cell, local_dual.values(), raw.values(), math);
+                mass_cell_dual(cells_.values().subspan(offset, placement_slots), state.powers[0],
+                               state.powers[1], zeta, moments, density_measure, scales,
+                               state.canonical, state.dual, state.local_dual, math);
+                raw_rows(rank, domain.cell, state.local_dual, state.raw.values(), math);
                 auto result = allocate<Cartesian>(math, count);
-                condition_force(patch.conditioning(), raw.values(), result.values(), math);
+                condition_force(patch.conditioning(), state.raw.values(), result.values(), math);
                 auto mass = math.mul(math.mul(density_measure, moments.plane().front()),
                                      moments.depth().front());
                 math.cancel();

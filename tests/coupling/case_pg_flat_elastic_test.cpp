@@ -381,6 +381,22 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         fixture::take(elastic.mass_action(bound, {identity, h.values()}, work, memory));
     REQUIRE(mass.patch == identity);
     CHECK(mass.work.allocated_owned_payload_bytes == memory.allocated_bytes() - mass_before);
+    {
+        // Repeat the full asymmetric two-layer sweep at its exact cumulative budget.
+        const auto bytes = mass.work.allocated_owned_payload_bytes;
+        REQUIRE(bytes > 0);
+        core::ResourcePlan short_plan{bytes - 1};
+        const auto rejected = elastic.mass_action(bound, {identity, h.values()}, work, short_plan);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == core::FailureCode::ResourceExceeded);
+        CHECK(short_plan.allocated_bytes() < bytes);
+        core::ResourcePlan full_plan{bytes};
+        const auto repeat =
+            fixture::take(elastic.mass_action(bound, {identity, h.values()}, work, full_plan));
+        CHECK(full_plan.allocated_bytes() == bytes);
+        CHECK(repeat.mass_kg == mass.mass_kg);
+        CHECK(std::ranges::equal(repeat.action_kg_metres.values(), mass.action_kg_metres.values()));
+    }
     const auto rho_moment = [&layers](unsigned depth) {
         Q value;
         for (const auto& layer : layers)
