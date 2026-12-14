@@ -145,6 +145,12 @@ MSH 4.1 ASCII は節とタグを検査し、Nastran の単一ファイル Bulk D
 
 `_uvlas.case_from_dict(document, reference_root=None)` は組み込みの辞書とリスト、文字列キー、JSON に対応する組み込みの値と標準の `decimal.Decimal` から UTF-8 の入力を作り、同じ検査へ渡す。有限の `float` は、binary64 が表す値と厳密に等しい有限十進数で渡す。 CPython 標準の有限 `decimal.Decimal` は十進値として保持する。`Decimal(1)` も小数型のまま扱い、整数専用の欄へ暗黙に変換しない。辞書・リスト・数値のサブクラスは受け取らない。入力バイト数と SHA-256 は、キーの挿入順を保って生成した入力の値である。外部参照がある場合は `reference_root` に読み取り元のディレクトリを指定する。呼び出し後に元の辞書やリストを書き換えても、検査済み入力は変わらない。
 
+`uvlas si-catalog case.json` は、検査したCaseのSI変換対象をUTF-8のJSONで標準出力に書く。
+Pythonでは `checked = _uvlas.load_case(path)` または `checked = _uvlas.case_from_dict(...)` の成功を確認し、`result = _uvlas.si_catalog(checked.value)` を呼ぶ。
+`result.ok` が真なら `result.value` に同じ形式の `bytes` が入る。
+[一覧](specs/foundation/public-si-requirements-contract.md)には、入力のバイト数とSHA-256、各数量のJSON Pointerと次元を記載する。尺度と許容差は補わない。
+一覧の出力上限は8 MiBで、超過時に部分的な結果は返さない。
+
 非公開ランタイムの配置検査に `--case-validation-suite tests/python/test_case_file_operations.py docs/specs/foundation/case-schema-examples.json` を加えると、移設した CLI と新規仮想環境に導入した Python 拡張で、この入口を再検証する。
 
 ## 確認の記録

@@ -85,6 +85,113 @@ class CaseFileOperations(unittest.TestCase):
             self.assertEqual(cli("validate", path).returncode, 5)
             self.assert_failure(uvlas.load_case(path), uvlas.FailureCode.ResourceExceeded)
 
+    def test_si_catalog_agrees_with_independent_r05_declarations(self):
+        # IO4-01, FD-10. No product code supplies the expected dimensions.
+        project = Path(__file__).resolve().parents[2]
+        inputs = project / "tests/io/fixtures/r05-dead-traction-v1"
+        oracle = project / "docs/verification/IM-06/r05-si-requirements-v1/reference.py"
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            runpy.run_path(str(oracle))["generate"](inputs, root / "reference")
+            for kind, count in (("parametric", 273), ("gmsh", 275), ("nastran", 273)):
+                with self.subTest(kind=kind):
+                    case_path = inputs / kind / "case.json"
+                    expected = (root / "reference" / kind / "catalog.json").read_bytes()
+                    output = cli("si-catalog", case_path)
+                    self.assertEqual(output.returncode, 0, output.stderr)
+                    self.assertEqual(output.stdout, expected)
+                    self.assertEqual(output.stderr, b"")
+                    self.assertTrue(expected.endswith(b"]}"))
+                    loaded = uvlas.load_case(case_path)
+                    self.assertTrue(loaded.ok)
+                    result = uvlas.si_catalog(loaded.value)
+                    self.assertTrue(result.ok)
+                    self.assertIsInstance(result.value, bytes)
+                    self.assertEqual(result.value, expected)
+                    reference = json.loads(expected)
+                    self.assertEqual(len(reference["quantities"]), count)
+                    self.assertEqual(reference["schema"], "uvlas.si-catalog/1")
+                    manifest = json.loads(case_path.read_bytes(), parse_float=Decimal)
+                    encoded = expected_dictionary_source(manifest).encode("utf-8")
+                    snapshot = uvlas.case_from_dict(manifest, reference_root=case_path.parent)
+                    self.assertTrue(snapshot.ok)
+                    reference["source_byte_count"] = len(encoded)
+                    reference["source_sha256"] = hashlib.sha256(encoded).hexdigest()
+                    compact = json.dumps(reference, separators=(",", ":")).encode()
+                    self.assertEqual(uvlas.si_catalog(snapshot.value).value, compact)
+                    reversed_case = dict(reversed(tuple(manifest.items())))
+                    alternate = uvlas.case_from_dict(reversed_case, reference_root=case_path.parent)
+                    self.assertTrue(alternate.ok)
+                    changed = json.loads(uvlas.si_catalog(alternate.value).value)
+                    reordered = expected_dictionary_source(reversed_case).encode("utf-8")
+                    self.assertEqual(
+                        changed["source_sha256"], hashlib.sha256(reordered).hexdigest()
+                    )
+                    self.assertNotEqual(changed["source_sha256"], reference["source_sha256"])
+                    self.assertCountEqual(changed["quantities"], reference["quantities"])
+                    manifest.clear()
+                    self.assertEqual(uvlas.si_catalog(snapshot.value).value, compact)
+                    self.assertEqual(uvlas.si_catalog(loaded.value).value, expected)
+
+    def test_si_catalog_follows_reaction_column_names_and_preserves_source(self):
+        # IO4-01, FD-09. A wrench file selects its own columns, unlike the budget.
+        inputs = Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1/parametric"
+        case = json.loads((inputs / "case.json").read_bytes(), parse_float=Decimal)
+        reference = json.loads((inputs / "observations.json").read_bytes(), parse_float=Decimal)
+        measured = reference["observations"][1]
+        by_name = {row["name"]: row for row in measured["components"]}
+        request = case["observations"][1]["comparison"]["reference"]
+        prefix = "/observations/1/comparison/reference/uncertainty/"
+        force, moment = [1, 1, -2, 0], [2, 1, -2, 0]
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            target = root / "case.json"
+            external = root / "observations.json"
+            for names in (["Mz"], ["My", "Fz"], ["Mx", "Mz", "My", "Fy", "Fz", "Fx"]):
+                with self.subTest(names=names):
+                    request.update(columns=names, uncertainty=[0] * len(names))
+                    measured["components"] = [by_name[name] for name in reversed(names)]
+                    data = expected_dictionary_source(reference).encode("utf-8")
+                    external.write_bytes(data)
+                    for observation in case["observations"]:
+                        source = observation["comparison"]["reference"]["source"]
+                        source["sha256"] = hashlib.sha256(data).hexdigest()
+                    wire = expected_dictionary_source(case).encode("utf-8")
+                    target.write_bytes(wire)
+                    output = cli("si-catalog", target)
+                    self.assertEqual(output.returncode, 0, output.stderr)
+                    saved = uvlas.load_case(target).value
+                    copied = uvlas.case_from_dict(case, reference_root=root).value
+                    self.assertEqual(uvlas.si_catalog(copied).value, output.stdout)
+                    document = json.loads(output.stdout)
+                    dimensions = {row["path"]: row["dimension"] for row in document["quantities"]}
+                    for index, name in enumerate(names):
+                        self.assertEqual(
+                            dimensions[prefix + str(index)],
+                            moment if name.startswith("M") else force,
+                        )
+                    self.assertEqual(dimensions["/observations/1/budget/scale/0"], force)
+                    self.assertEqual(dimensions["/observations/1/budget/scale/3"], moment)
+                    target.write_bytes(wire + b" ")
+                    changed = json.loads(cli("si-catalog", target).stdout)
+                    self.assertEqual(changed["source_byte_count"], len(wire) + 1)
+                    self.assertEqual(
+                        changed["source_sha256"], hashlib.sha256(wire + b" ").hexdigest()
+                    )
+                    self.assertEqual(changed["quantities"], document["quantities"])
+                    external.write_bytes(data + b" ")
+                    refused = cli("si-catalog", target)
+                    self.assertEqual(refused.returncode, 2)
+                    self.assertEqual(refused.stdout, b"")
+                    self.assert_failure(uvlas.load_case(target), uvlas.FailureCode.InvalidInput)
+                    self.assertEqual(uvlas.si_catalog(saved).value, output.stdout)
+            for args in ((), (target, "extra")):
+                invalid = cli("si-catalog", *args)
+                self.assertEqual(invalid.returncode, 2)
+                self.assertEqual(invalid.stdout, b"")
+            with self.assertRaises(TypeError):
+                uvlas.si_catalog(None)
+
     def test_restart_admission_and_path_limits(self):
         # FD-08, IO4-01/02/06. The schema fragment need not name a completed checkpoint.
         case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
