@@ -17,14 +17,14 @@ IMPORTS = ("gmsh", "nastran")
 ROLES = ("cli", "python")
 
 
-def inputs(folder, kind, *, altered=False):
+def inputs(folder, kind, *, mismatch=None):
     folder.mkdir()
     load = runpy.run_path(str(HERE / f"{kind}_input.py"))[f"{kind}_input"]
     declare = load(folder, FIXTURES / kind)
 
     def imported(case):
         declare(case)
-        if altered:
+        if mismatch is not None:
             # Keep all file digests, the physical-condition fingerprint and the
             # SI declaration in agreement. Only the imported shell is different.
             item = case["model"]["geometry"][1]["sidecar" if kind == "gmsh" else "deck"]
@@ -34,10 +34,13 @@ def inputs(folder, kind, *, altered=False):
                 document = json.loads(before)
                 document["shells"][0]["full_thickness"] = 21
                 data = json.dumps(document).encode()
+            elif mismatch == "stiffness":
+                # Double E and G together, preserving the isotropic relation at nu=0.
+                data = before.replace(b"MAT1,6,0.0002,0.0001,", b"MAT1,6,0.0004,0.0002,")
             else:
                 data = before.replace(b"PSHELL,90,6,20.0", b"PSHELL,90,6,21.0")
             if data == before:
-                raise ValueError("Missing original thickness")
+                raise ValueError("Missing original external property")
             path.write_bytes(data)
             item["sha256"] = hashlib.sha256(data).hexdigest()
 
@@ -63,50 +66,54 @@ class LoadedImport(unittest.TestCase):
 
     def test_thickness_mismatch(self):
         for kind in IMPORTS:
-            failures = []
-            for role in ROLES:
-                folder = self.root / f"{kind}-{role}"
-                inputs(folder, kind, altered=True)
-                original = files(folder)
-                case = folder / "case.json"
-                requirements = folder / "requests.json"
-                valid = subprocess.run(
-                    [STATIC["CLI"], "validate", case], capture_output=True, timeout=60, check=False
-                )
-                self.assertEqual(valid.returncode, 0, valid.stderr)
-                for command, diagnostic in (
-                    ("prepare", "flat reference"),
-                    ("run", "flat equilibrium"),
-                ):
-                    if role == "cli":
-                        reply = subprocess.run(
-                            [STATIC["CLI"], command, case, "--si-requirements", requirements],
-                            capture_output=True,
-                            timeout=60,
-                            check=False,
-                        )
-                        self.assertEqual(reply.returncode, 2, reply.stderr)
-                        self.assertEqual(reply.stdout, b"")
-                        self.assertEqual(reply.stderr.strip(), f"{command}: {diagnostic}".encode())
-                    else:
-                        api = STATIC["uvlas"]
-                        reply = getattr(api, command)(case, si_requirements=requirements)
-                        self.assertFalse(reply.ok)
-                        self.assertEqual(reply.failure.code, api.FailureCode.InvalidInput)
-                        self.assertEqual(reply.diagnostic, diagnostic)
-                    self.assertEqual(original, files(folder))
-                    if command == "prepare":
-                        self.assertFalse((folder / "results").exists())
-                result = files(folder / "results")
-                self.assertEqual(
-                    set(result), {"status.json", "provenance.json", "resolved-case.json"}
-                )
-                status = json.loads(result["status.json"])
-                self.assertFalse(status["completed"])
-                self.assertEqual(status["failure"]["code"], "InvalidInput")
-                self.assertIsNone(status["last_accepted"])
-                failures.append(result)
-            self.assertEqual(*failures)
+            self.check_mismatch(kind, "thickness")
+
+    def test_material_mismatch(self):
+        self.check_mismatch("nastran", "stiffness")
+
+    def check_mismatch(self, kind, mismatch):
+        failures = []
+        for role in ROLES:
+            folder = self.root / f"{kind}-{role}"
+            inputs(folder, kind, mismatch=mismatch)
+            original = files(folder)
+            case = folder / "case.json"
+            requirements = folder / "requests.json"
+            valid = subprocess.run(
+                [STATIC["CLI"], "validate", case], capture_output=True, timeout=60, check=False
+            )
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            for command, diagnostic in (
+                ("prepare", "flat reference"),
+                ("run", "flat equilibrium"),
+            ):
+                if role == "cli":
+                    reply = subprocess.run(
+                        [STATIC["CLI"], command, case, "--si-requirements", requirements],
+                        capture_output=True,
+                        timeout=60,
+                        check=False,
+                    )
+                    self.assertEqual(reply.returncode, 2, reply.stderr)
+                    self.assertEqual(reply.stdout, b"")
+                    self.assertEqual(reply.stderr.strip(), f"{command}: {diagnostic}".encode())
+                else:
+                    api = STATIC["uvlas"]
+                    reply = getattr(api, command)(case, si_requirements=requirements)
+                    self.assertFalse(reply.ok)
+                    self.assertEqual(reply.failure.code, api.FailureCode.InvalidInput)
+                    self.assertEqual(reply.diagnostic, diagnostic)
+                self.assertEqual(original, files(folder))
+                if command == "prepare":
+                    self.assertFalse((folder / "results").exists())
+            result = files(folder / "results")
+            self.assertEqual(set(result), {"status.json", "provenance.json", "resolved-case.json"})
+            status = json.loads(result["status.json"])
+            self.assertFalse(status["completed"])
+            self.assertEqual(status["failure"]["code"], "InvalidInput")
+            self.assertIsNone(status["last_accepted"])
+            failures.append(result)
+        self.assertEqual(*failures)
 
     def test_loaded_imports(self):
         parametric, pressure, reference = STATIC["uniaxial_plate"]()
