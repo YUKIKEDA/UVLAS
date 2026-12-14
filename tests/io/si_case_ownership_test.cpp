@@ -1,4 +1,5 @@
 #include "case_schema_test_adapter.hpp"
+#include "si_case_fragment_context.hpp"
 #include "si_case_ownership_snapshot.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -98,8 +99,8 @@ struct Owned {
     io::SiCase value;
     std::uint64_t count;
 };
-Owned prepare_owned() {
-    const auto schema = checked(ownership_source());
+Owned prepare_owned(const JsonToken& input = ownership_source()) {
+    const auto schema = checked(input);
     core::ResourcePlan plan{budget};
     const auto limits = unit_limits();
     io::SiDiagnostic diagnostic;
@@ -310,4 +311,34 @@ TEST_CASE("SI unproven external memory policy rejects all three factories withou
     reject([&] {
         return io::convert_case_to_si(source, catalog, request, proven, plan, &diagnostic);
     });
+}
+
+TEST_CASE("SI conversion retains the beam side and weld endpoint after the Case owner expires",
+          "[IO4-01][FD-05][verification]") {
+    const auto prepare = [](bool reverse) {
+        auto example = test::si_fragment_adapter::input_for("Joint.weld", fragment("Joint.weld"));
+        if (reverse)
+            std::swap(example.payload.field("first"), example.payload.field("second"));
+        example.payload.set(reverse ? "second_end" : "first_end", string("start"));
+        example.context.field("model").field("joints").elements.push_back(
+            std::move(example.payload));
+        auto& scales = example.context.field("numerics").field("scales").elements;
+        for (auto& scale : scales)
+            if (scale.contains("constraint"))
+                scale.field("constraint")
+                    .set("orientation", parse(R"({"kind":"values","values":[1,1,1]})"));
+        return prepare_owned(example.context);
+    };
+    for (const bool reverse : {false, true}) {
+        const auto retained = prepare(reverse);
+        const auto owner = take(retained.value.source_case());
+        const auto entry = take(take(owner.get().root()).model.record().joints.at(0)).record();
+        const auto* weld = std::get_if<io::schema::JointWeld>(&entry);
+        REQUIRE(weld);
+        CHECK(weld->first_end.has_value() == !reverse);
+        CHECK(weld->second_end.has_value() == reverse);
+        const auto& endpoint = reverse ? weld->second_end : weld->first_end;
+        REQUIRE(endpoint);
+        CHECK(endpoint->text() == "start");
+    }
 }

@@ -470,3 +470,96 @@ TEST_CASE("Material map rejects misplaced layers gaps overlaps and repeated powe
         expect_material_map_rejection(value, std::string{base} + "/0/terms");
     }
 }
+
+TEST_CASE("Weld endpoint selection belongs only to the corresponding beam target",
+          "[verification][negative][IO4-01][FD-05][CN-D04]") {
+    auto source = root();
+    auto& model = source.field("model");
+    auto beam = fragment("Beam");
+    model.field("beams").elements.push_back(beam);
+    beam.set("id", string("2"));
+    model.field("beams").elements.push_back(std::move(beam));
+    model.field("masses").elements.push_back(fragment("Mass.rigid"));
+    model.field("joints").elements.push_back(fragment("Joint.weld"));
+    auto& scales = source.field("numerics").field("scales").elements;
+    scales.back()
+        .field("constraint")
+        .set("orientation", parse(R"({"kind":"values","values":[1,1,1]})"));
+    for (const auto field : {"beam_translation", "beam_rotation", "moment_balance",
+                             "rigid_translation", "rigid_rotation"})
+        scales.push_back(scale(field));
+    auto& joint = model.field("joints").elements.front();
+    require_cross(source, false);
+    joint.set("first_end", string("start"));
+    REQUIRE(validate_cross(source, nullptr));
+    const auto reject = [&](const JsonToken& candidate, io::SchemaReason reason,
+                            std::string_view key) {
+        auto changed = source;
+        changed.field("model").field("joints").elements.front() = candidate;
+        io::SchemaDiagnostic diagnostic;
+        const auto rejected = validate_cross(changed, &diagnostic);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == (reason == io::SchemaReason::UnsupportedTag
+                                            ? core::FailureCode::Unsupported
+                                            : core::FailureCode::InvalidInput));
+        const auto detail = diagnostic.detail();
+        REQUIRE(detail);
+        CHECK(detail->reason == reason);
+        if (reason == io::SchemaReason::MissingField) {
+            CHECK(diagnostic.path() == "/model/joints/0");
+            CHECK(detail->expected_field_name() == key);
+        } else {
+            CHECK(diagnostic.path() == std::string{"/model/joints/0/"} + std::string{key});
+        }
+    };
+    for (const std::string_view first : {"start", "end", "rigid", "shell"})
+        for (const std::string_view second : {"start", "end", "rigid", "shell"}) {
+            CAPTURE(first, second);
+            const auto set_side = [&](std::string_view choice, std::string_view side,
+                                      std::string_view id) {
+                const bool is_beam = choice == "start" || choice == "end";
+                auto& target = joint.field(side);
+                target.set("kind", string(is_beam ? "beam" : choice));
+                target.set("id", string(is_beam ? id : "1"));
+                const auto key = std::string{side} + "_end";
+                if (is_beam)
+                    joint.set(key, string(choice));
+                else
+                    joint.erase(key);
+            };
+            set_side(first, "first", "1");
+            set_side(second, "second", "2");
+            const auto loaded = validate_cross(source, nullptr);
+            REQUIRE(loaded);
+            const auto checked = loaded->root();
+            REQUIRE(checked);
+            const auto record = checked->model.record().joints.at(0);
+            REQUIRE(record);
+            const auto payload = record->record();
+            const auto* weld = std::get_if<io::schema::JointWeld>(&payload);
+            REQUIRE(weld);
+            const auto verify = [&](std::string_view choice, const auto& selected,
+                                    const std::string& key) {
+                auto changed = joint;
+                if (choice == "shell" || choice == "rigid") {
+                    CHECK_FALSE(selected);
+                    changed.set(key, string("start"));
+                    reject(changed, io::SchemaReason::UnknownField, key);
+                    return;
+                }
+                REQUIRE(selected);
+                CHECK(selected->text() == choice);
+                using End = decltype(selected->selected());
+                CHECK(selected->selected() == (choice == "start" ? End::ItemStart : End::ItemEnd));
+                changed.erase(key);
+                reject(changed, io::SchemaReason::MissingField, key);
+                changed.set(key, string("middle"));
+                reject(changed, io::SchemaReason::UnsupportedTag, key);
+                changed.set(key, parse("0"));
+                reject(changed, io::SchemaReason::WrongKind, key);
+                CHECK(selected->text() == choice);
+            };
+            verify(first, weld->first_end, "first_end");
+            verify(second, weld->second_end, "second_end");
+        }
+}
