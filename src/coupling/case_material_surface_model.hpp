@@ -90,6 +90,11 @@ public:
     pullback(const DiscreteKnownLoads&, std::size_t, const structure::PgPreparedPatch&,
              const structure::PgPreparedReferenceProjection&, const structure::PgReferenceLimits&,
              const structure::PgVolumePositionLimits&, core::ResourcePlan&) const noexcept;
+    /// Transpose the fixed material row against the original force variation.
+    [[nodiscard]] core::Result<CaseMaterialOriginalEnclosedForce> pullback_direction(
+        const DiscreteKnownLoads&, std::size_t, const structure::PgPreparedPatch&,
+        const structure::PgPreparedReferenceProjection&, const structure::PgReferenceLimits&,
+        const structure::PgVolumePositionLimits&, core::ResourcePlan&) const noexcept;
 
 private:
     struct Surface;
@@ -97,8 +102,8 @@ private:
     struct OriginalLoad;
     [[nodiscard]] static core::Result<OriginalLoad> original(const DiscreteCirculationLoads&,
                                                              std::size_t) noexcept;
-    [[nodiscard]] core::Result<OriginalLoad> original(const DiscreteKnownLoads&,
-                                                      std::size_t) const noexcept;
+    [[nodiscard]] core::Result<OriginalLoad> original(const DiscreteKnownLoads&, std::size_t,
+                                                      bool tangent = false) const noexcept;
     [[nodiscard]] core::Result<const Route*> check_original(const OriginalLoad&) const noexcept;
     [[nodiscard]] core::Result<CaseAeroLoadRoute> classify(const OriginalLoad&) const noexcept;
     [[nodiscard]] core::Result<CaseMaterialOriginalEnclosedForce>

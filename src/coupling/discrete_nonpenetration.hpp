@@ -1258,6 +1258,10 @@ public:
     [[nodiscard]] std::size_t original_count() const noexcept;
     [[nodiscard]] core::Result<DiscreteOriginalLoadContribution>
     original(std::size_t) const noexcept;
+    /// Tangent force at the same original corner and edge as original(i).
+    /// Available only for a tangent solve retaining original rows.
+    [[nodiscard]] core::Result<DiscreteOriginalLoadContribution>
+    original_direction(std::size_t) const noexcept;
     [[nodiscard]] std::size_t bdf2_rate_count() const noexcept;
     /// Retained D_h Gamma in the same physical face order and precision as the load evaluation.
     [[nodiscard]] core::Result<RetainedBdf2Rate> bdf2_rate(std::size_t) const noexcept;

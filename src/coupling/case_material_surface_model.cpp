@@ -470,9 +470,9 @@ CaseMaterialSurfaceModel::original(const DiscreteCirculationLoads& loads,
 }
 
 core::Result<CaseMaterialSurfaceModel::OriginalLoad>
-CaseMaterialSurfaceModel::original(const DiscreteKnownLoads& loads,
-                                   std::size_t index) const noexcept {
-    const auto load = loads.original(index);
+CaseMaterialSurfaceModel::original(const DiscreteKnownLoads& loads, std::size_t index,
+                                   bool tangent) const noexcept {
+    const auto load = tangent ? loads.original_direction(index) : loads.original(index);
     if (!load)
         return std::unexpected(load.error());
     const auto source = loads.source();
@@ -549,6 +549,15 @@ core::Result<CaseMaterialOriginalEnclosedForce> CaseMaterialSurfaceModel::pullba
     const s::PgPreparedReferenceProjection& projection, const s::PgReferenceLimits& prep,
     const s::PgVolumePositionLimits& apply, core::ResourcePlan& plan) const noexcept {
     return original(loads, index).and_then([&](const auto& load) {
+        return pullback_original(load, patch, projection, prep, apply, plan);
+    });
+}
+
+core::Result<CaseMaterialOriginalEnclosedForce> CaseMaterialSurfaceModel::pullback_direction(
+    const DiscreteKnownLoads& loads, std::size_t index, const s::PgPreparedPatch& patch,
+    const s::PgPreparedReferenceProjection& projection, const s::PgReferenceLimits& prep,
+    const s::PgVolumePositionLimits& apply, core::ResourcePlan& plan) const noexcept {
+    return original(loads, index, true).and_then([&](const auto& load) {
         return pullback_original(load, patch, projection, prep, apply, plan);
     });
 }
