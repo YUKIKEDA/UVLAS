@@ -252,8 +252,7 @@ void remove_stage(RawHandle /*parent*/, RawHandle stage, const Name& /*name*/) n
 }
 
 [[nodiscard]] NativeStatus publish(RawHandle /*parent*/, RawHandle stage, const Name& /*temporary*/,
-                                   const std::filesystem::path::value_type* final_name,
-                                   const std::stop_token& stop) noexcept {
+                                   const std::filesystem::path::value_type* final_name) noexcept {
     struct RenameBuffer {
         DWORD flags;
         HANDLE root;
@@ -268,26 +267,12 @@ void remove_stage(RawHandle /*parent*/, RawHandle stage, const Name& /*name*/) n
     std::ranges::copy(leaf, rename_info.text.begin());
     // A simple name with a null RootDirectory renames within the opened stage's directory.
     constexpr ULONG rename_class = 10;
-    constexpr unsigned rename_retries = 12;
-    constexpr DWORD retry_delay_ms = 10;
     const auto length = static_cast<ULONG>(offsetof(RenameBuffer, text)) + rename_info.length;
-    for (unsigned attempt = 0;; ++attempt) {
-        if (stop.stop_requested()) {
-            return std::unexpected(ERROR_CANCELLED);
-        }
-        IO_STATUS_BLOCK info{};
-        const auto status = NtSetInformationFile(stage, &info, &rename_info, length, rename_class);
-        if (status >= 0) {
-            return {};
-        }
-        const auto error = RtlNtStatusToDosError(status);
-        // Windows can briefly deny a rename of freshly closed output files.
-        // Retry only this observed denial and keep the no-replace flags every time.
-        if (error != ERROR_ACCESS_DENIED || attempt == rename_retries) {
-            return std::unexpected(error);
-        }
-        Sleep(retry_delay_ms);
-    }
+    IO_STATUS_BLOCK info{};
+    const auto status = NtSetInformationFile(stage, &info, &rename_info, length, rename_class);
+    if (status < 0)
+        return std::unexpected(RtlNtStatusToDosError(status));
+    return {};
 }
 
 [[nodiscard]] auto process_id() noexcept {
@@ -422,8 +407,7 @@ void remove_stage(RawHandle parent, RawHandle stage, const Name& name) noexcept 
 }
 
 [[nodiscard]] NativeStatus publish(RawHandle parent, RawHandle stage, const Name& temporary,
-                                   const std::filesystem::path::value_type* final_name,
-                                   const std::stop_token& /*stop*/) noexcept {
+                                   const std::filesystem::path::value_type* final_name) noexcept {
     if (!still_named(parent, stage, temporary)) {
         return std::unexpected(ENOENT);
     }
@@ -645,24 +629,39 @@ commit_stage(const Publication& state, Staging& stage,
         return state.fail_io(Stage::Flush, flushed.error());
     }
 #endif
-    if (state.stop.stop_requested()) {
-        return state.fail(Stage::Publish, Code::Cancelled);
-    }
-    if (deadline) {
-        if (!deadline->check || !deadline->clock)
-            return state.fail(Stage::Publish, Code::InvalidInput);
-        if (const auto admitted = deadline->check(deadline->clock, deadline->limit_ns); !admitted)
-            return std::unexpected(admitted.error());
-    }
-    const auto published =
-        publish(stage.parent, stage.directory.get(), stage.name, leaf, state.stop);
-    if (!published) {
+#ifdef _WIN32
+    constexpr unsigned rename_retries = 12;
+    constexpr DWORD retry_delay_ms = 10;
+    unsigned retries = 0;
+#endif
+    for (;;) {
+        if (state.stop.stop_requested())
+            return state.fail(Stage::Publish, Code::Cancelled);
+        if (deadline) {
+            if (!deadline->check || !deadline->clock)
+                return state.fail(Stage::Publish, Code::InvalidInput);
+            if (const auto admitted = deadline->check(deadline->clock, deadline->limit_ns);
+                !admitted)
+                return std::unexpected(admitted.error());
+        }
+        const auto published = publish(stage.parent, stage.directory.get(), stage.name, leaf);
+        if (published) {
+            stage.published = true;
+            return {};
+        }
+#ifdef _WIN32
+        // Freshly closed files may temporarily deny a rename. Recheck both
+        // cancellation and the caller's wall budget after each wait.
+        if (published.error() == ERROR_ACCESS_DENIED && retries < rename_retries) {
+            ++retries;
+            Sleep(retry_delay_ms);
+            continue;
+        }
+#endif
         return state.fail_io(exists_error(published.error()) ? Stage::DestinationExists
                                                              : Stage::Publish,
                              published.error());
     }
-    stage.published = true;
-    return {};
 }
 } // namespace
 
