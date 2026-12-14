@@ -1,5 +1,6 @@
 #include "pg_flat_reduction.hpp"
 
+#include "pg_flat_column_scratch.hpp"
 #include "pg_reference_projection.hpp"
 
 #include <algorithm>
@@ -176,7 +177,9 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
     const auto capacity = std::min(limits.maximum_nonzeros, partition_mul(order, order));
     const auto live_vectors = partition_mul(
         components, partition_add(partition_mul(native_count, 4), partition_mul(free_count, 4)));
-    const auto live = partition_add(live_vectors, capacity);
+    const auto live =
+        partition_add(partition_add(live_vectors, capacity), original_tangent.column_rationals());
+    PgFlatColumnScratch scratch;
     arithmetic.admit(partition_add(reference_live_rationals, live));
 
     auto chart_budget = limits.chart_call;
@@ -267,8 +270,8 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
         high.values()[column] = nearest;
         low.values()[column] = round_word(arithmetic, remainder);
         rhs.values()[column] = std::move(force);
-        const auto native_action = partition_take(original_tangent.apply(
-            {chart_identity, native_direction.values()}, tangent_budget, plan));
+        const auto native_action = partition_take(original_tangent.apply_column(
+            {chart_identity, native_direction.values()}, tangent_budget, plan, &scratch));
         if (native_action.size() != native_count)
             partition_fail(FailureCode::InvalidInput);
         auto dual = partition_take(chart.transpose({chart_identity, native_action.values()},
