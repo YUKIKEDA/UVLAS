@@ -234,6 +234,13 @@ class CaseFileOperations(unittest.TestCase):
             self.assertEqual(other.read_bytes(), json_bytes(incompatible))
             self.assertFalse((root / "results").exists())
             self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
+            incompatible["output"]["observations"]["every_steps"] = 2
+            other.write_bytes(json_bytes(incompatible))
+            request["source_byte_count"] = len(other.read_bytes())
+            request["source_sha256"] = hashlib.sha256(other.read_bytes()).hexdigest()
+            check(other, request, unsupported, b"static output policy")
+            self.assertEqual(list(copied.iterdir()), [other])
+            self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
             groups["version"] = "0" * 64
             (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
             check(

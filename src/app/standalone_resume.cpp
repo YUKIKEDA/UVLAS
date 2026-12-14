@@ -86,6 +86,7 @@ Report finish_resume(StandaloneStaticLaunch& receiving, PendingFlatRhs&& pending
     const auto output = schema->output.record();
     if (output.overwrite.text() != "reject_existing" || output.resume.text() != "explicit_only" ||
         output.visualization.record().enabled.boolean() ||
+        output.observations.record().every_steps.unsigned_value() != 1 ||
         !std::holds_alternative<io::schema::CheckpointOutputOff>(output.checkpoint.record()))
         return reject(FailureCode::Unsupported, "static output policy");
     const auto destination = destination_path(original, output.directory.text(), memory, stop);
@@ -115,7 +116,7 @@ Report finish_resume(StandaloneStaticLaunch& receiving, PendingFlatRhs&& pending
             flat_replay_trial_limits(memory, stop).arithmetic, memory);
         if (!observation)
             error = observation.error();
-        else {
+        else if (observation->size() != 0) {
             encoded = std::move(*observation);
             csv.emplace(encoded.values().data(), encoded.size());
         }
