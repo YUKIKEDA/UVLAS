@@ -60,6 +60,14 @@ const CaseBeamReferenceEndpoint& current(Members members, std::size_t n) {
     return members.trial(n / 2).placement().ends[n % 2];
 }
 
+void require_member(const io::schema::Model& model, const io::SchemaIdentity& source,
+                    const CaseBeamReferenceData& ref, std::size_t i) {
+    if (ref.beam !=
+            partition_take(model.beams.at(partition_index(i))).record().id.unsigned_value() ||
+        !io::detail::same_identity(source, ref.case_source))
+        partition_fail(FailureCode::StaleGeneration);
+}
+
 void validate_members(Members members, const io::schema::Model& model,
                       const io::SchemaIdentity& source, std::span<CaseBeamWeldNode> nodes,
                       q::ReferenceArithmetic& math) {
@@ -70,10 +78,8 @@ void validate_members(Members members, const io::schema::Model& model,
         const auto& trial = members.trial(i);
         const auto& time = trial.velocity().time;
         const auto target = trial.trial().target();
-        if (ref.beam !=
-                partition_take(model.beams.at(partition_index(i))).record().id.unsigned_value() ||
-            !io::detail::same_identity(source, ref.case_source) || target.parent ||
-            time.interval != 0 || time.step != 0 ||
+        require_member(model, source, ref, i);
+        if (target.parent || time.interval != 0 || time.step != 0 ||
             time.side != aero::detail::pchip::RequestedSide::Right)
             partition_fail(FailureCode::StaleGeneration);
         for (std::size_t j = 0; j < 2; ++j) {
@@ -379,9 +385,9 @@ void require_axial(const CaseBeamWeldMember& member, const q::BeamMatrix3& axes,
             partition_fail(FailureCode::Unsupported);
 }
 
-void gather_loads(const io::SiCase& source, const io::schema::Case& root, Chain chain,
-                  const q::BeamMatrix3& axes, std::span<R> loads, q::ReferenceArithmetic& math) {
-    const auto list = case_beam_analysis_loads(root);
+void gather_loads(const io::SiCase& source, CaseBeamLoadList list, Chain chain,
+                  std::optional<std::size_t> owner, const q::BeamMatrix3& axes, std::span<R> loads,
+                  q::ReferenceArithmetic& math) {
     for (std::size_t j = 0; j < list.size(); ++j) {
         math.visit(1);
         const auto item = partition_take(list.at(partition_index(j))).record();
@@ -393,13 +399,18 @@ void gather_loads(const io::SiCase& source, const io::schema::Case& root, Chain 
         if (!constant)
             partition_fail(FailureCode::Unsupported);
         const auto point = force->target.record();
-        std::size_t index = 0;
-        for (; index < chain.size(); ++index) {
+        // A beam-local load must name its owner. The index may advance to
+        // the next cut only after this identity check.
+        std::size_t index = owner.value_or(0);
+        const auto last = owner ? index + 1 : chain.size();
+        for (; index < last; ++index) {
             math.visit(1);
             if (case_beam_matches_target(point.target.record(), reference(chain[index]).beam))
                 break;
         }
-        if (index == chain.size() || point.side.text() != "interior" ||
+        if (index == last)
+            partition_fail(FailureCode::InvalidInput);
+        if (point.side.text() != "interior" ||
             partition_take(point.coordinates.at(1)).number().sign != 0 ||
             partition_take(point.coordinates.at(2)).number().sign != 0)
             partition_fail(FailureCode::Unsupported);
@@ -503,7 +514,8 @@ core::Result<CaseBeamAxialEquilibrium> solve_case_beam_axial_chain(
         const auto start = std::chrono::steady_clock::now();
         q::ReferenceArithmetic math{geometry, plan};
         math.admit(512);
-        const auto root = partition_take(partition_take(source.source_case()).get().root());
+        const auto& input = partition_take(source.source_case()).get();
+        const auto root = partition_take(input.root());
         const auto model = root.model.record();
         const auto resources = root.resources.record();
         if (plan.byte_limit() > resources.maximum_memory_bytes.unsigned_value())
@@ -512,6 +524,12 @@ core::Result<CaseBeamAxialEquilibrium> solve_case_beam_axial_chain(
             partition_fail(FailureCode::StaleGeneration);
         if (chain.empty() || model.beams.size() != chain.size())
             partition_fail(FailureCode::InvalidInput);
+        // Validate Case order before interpreting member-local loads or supports.
+        const auto identity = partition_take(input.identity());
+        for (std::size_t i = 0; i < chain.size(); ++i) {
+            math.visit(1);
+            require_member(model, identity, reference(chain[i]), i);
+        }
         if (model.supports.size() != 1)
             partition_fail(FailureCode::Unsupported);
         const auto support = partition_take(model.supports.at(0)).record();
@@ -526,7 +544,13 @@ core::Result<CaseBeamAxialEquilibrium> solve_case_beam_axial_chain(
         auto load = partition_take(
             plan.allocate<R>(partition_index(q::partition_add(chain.size(), 1)), operation));
         auto values = load.values();
-        gather_loads(source, root, chain, axes, values, math);
+        gather_loads(source, case_beam_analysis_loads(root), chain, std::nullopt, axes, values,
+                     math);
+        for (std::size_t i = 0; i < chain.size(); ++i) {
+            math.visit(1);
+            const auto member = partition_take(model.beams.at(partition_index(i))).record();
+            gather_loads(source, member.loads, chain, i, axes, values, math);
+        }
         // Backward nodal equilibrium gives the section force on each cut.
         for (std::size_t n = chain.size(); n > 0; --n)
             values[n - 1] = math.add(values[n - 1], values[n]);
@@ -560,8 +584,6 @@ core::Result<CaseBeamAxialEquilibrium> solve_case_beam_axial_chain(
                 math.visit(1);
                 const auto& member = chain[i];
                 const auto& ref = reference(member);
-                if (partition_take(model.beams.at(partition_index(i))).record().loads.size() != 0)
-                    partition_fail(FailureCode::Unsupported);
                 require_axial(member, axes, math);
                 if (i > 0 && reference(chain[i - 1]).endpoints[1].origin_metres !=
                                  ref.endpoints[0].origin_metres)

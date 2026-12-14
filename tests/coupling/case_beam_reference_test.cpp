@@ -3138,6 +3138,10 @@ enum class WeldCheck : std::uint8_t {
     Stretch,
     Stretched,
     Solve,
+    MemberLoads,
+    MixedLoads,
+    WrongLoadOwner,
+    WrongOrder,
     Unsupported
 };
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
@@ -3147,7 +3151,11 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     namespace linear = numerics::linear;
     CAPTURE(section.height, axis);
     const bool axial = check == WeldCheck::Stretch || check == WeldCheck::Stretched;
-    const bool solve = check == WeldCheck::Solve || check == WeldCheck::Unsupported;
+    const bool mixed = check == WeldCheck::MixedLoads;
+    const bool member_loads = check == WeldCheck::MemberLoads;
+    const bool solve = check == WeldCheck::Solve || check == WeldCheck::Unsupported || mixed ||
+                       member_loads || check == WeldCheck::WrongLoadOwner ||
+                       check == WeldCheck::WrongOrder;
     const auto source = checked_case_root(input);
     const auto capacity = take(take(source.source_case()).get().root())
                               .resources.record()
@@ -3241,15 +3249,22 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         const auto result = c::solve_case_beam_axial_chain(
             source, members, generations, clock, clock_limits, log, limits, mass, workspace, plan);
         unchanged();
-        if (check == WeldCheck::Unsupported) {
+        if (check == WeldCheck::Unsupported || check == WeldCheck::WrongLoadOwner ||
+            check == WeldCheck::WrongOrder) {
             REQUIRE_FALSE(result);
-            CHECK(result.error().code == core::FailureCode::Unsupported);
+            const auto expected =
+                check == WeldCheck::WrongLoadOwner ? core::FailureCode::InvalidInput
+                : check == WeldCheck::WrongOrder   ? core::FailureCode::StaleGeneration
+                                                   : core::FailureCode::Unsupported;
+            CHECK(result.error().code == expected);
             return;
         }
         if (!result)
             FAIL("axial chain failure " << static_cast<int>(result.error().code) << " at "
                                         << plan.allocated_bytes() << " bytes");
-        CHECK(result->reaction_newtons[0] == q("-30"));
+        // The extra 7 N at the clamp changes the reaction, but no cut force.
+        const int reaction = mixed ? -37 : -30;
+        CHECK(result->reaction_newtons[0] == q(std::to_string(reaction)));
         CHECK(result->reaction_newtons[1] == q("0"));
         CHECK(result->reaction_newtons[2] == q("0"));
         REQUIRE(result->trials.size() == 4);
@@ -3275,14 +3290,16 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 CHECK(candidate.rotation == members[i].trial.placement().ends[j].rotation);
                 for (std::size_t k = 0; k < 3; ++k) {
                     const auto internal = i < 2 ? 30 : 20;
-                    const auto force = j == 0 ? -internal
-                                              : internal - (i == 1   ? 10
-                                                            : i == 3 ? 20
-                                                                     : 0);
+                    // Applied forces at the eight unassembled ends, before welding.
+                    const std::array<int, 8> applied = mixed ? std::array{7, 0, 0, 4, 6, 0, 0, 20}
+                                                       : member_loads
+                                                           ? std::array{0, 0, 0, 0, 10, 0, 0, 20}
+                                                           : std::array{0, 0, 0, 10, 0, 0, 0, 20};
+                    const auto force = (j == 0 ? -internal : internal) - applied[2 * i + j];
                     close(node.original.world_newtons[k], k == 0 ? force : 0);
                     close(node.original.right_chart_newton_metres[k], 0);
                     if (node.representative == 2 * i + j) {
-                        close(node.force_newtons[k], i + j == 0 && k == 0 ? -30 : 0);
+                        close(node.force_newtons[k], i + j == 0 && k == 0 ? reaction : 0);
                         close(node.moment_newton_metres[k], 0);
                     }
                 }
@@ -3480,6 +3497,37 @@ TEST_CASE("A clamped welded chain solves its position from independent tip and j
     ])"));
     SECTION("two axial loads and a change of stiffness") {
         verify_weld(input, section, 0, WeldCheck::Solve);
+    }
+    auto& loads = input.field("analysis").field("loads").elements;
+    auto& beams = model.field("beams").elements;
+    const auto at_start = [&](const char* id, const char* owner, const char* value) {
+        auto load = loads.front();
+        load.set("id", a::string(id));
+        load.field("target").field("target").set("id", a::string(owner));
+        load.field("target").set("coordinates", a::parse("[0,0,0]"));
+        load.field("series").set("value", a::parse(value));
+        return load;
+    };
+    SECTION("beam loads on the opposite side of the weld and at the tip") {
+        beams[2].field("loads").elements.push_back(at_start("1", "3", "[10,0,0]"));
+        beams[3].field("loads").elements.push_back(loads.back());
+        loads.clear();
+        verify_weld(input, section, 0, WeldCheck::MemberLoads);
+    }
+    SECTION("analysis and beam loads share one weld and load the clamp directly") {
+        loads.front().field("series").set("value", a::parse("[4,0,0]"));
+        beams[2].field("loads").elements.push_back(at_start("3", "3", "[6,0,0]"));
+        beams[0].field("loads").elements.push_back(at_start("4", "1", "[7,0,0]"));
+        verify_weld(input, section, 0, WeldCheck::MixedLoads);
+    }
+    SECTION("a beam cannot declare a load on its neighbour") {
+        beams[1].field("loads").elements.push_back(at_start("3", "3", "[6,0,0]"));
+        verify_weld(input, section, 0, WeldCheck::WrongLoadOwner);
+    }
+    SECTION("a reordered Case cannot reuse members in the old order") {
+        beams[2].field("loads").elements.push_back(at_start("3", "3", "[6,0,0]"));
+        std::swap(beams[1], beams[2]);
+        verify_weld(input, section, 0, WeldCheck::WrongOrder);
     }
     SECTION("transverse force") {
         input.field("analysis")
