@@ -10,6 +10,7 @@
 #include "coupling/case_material_surface_model.hpp"
 #include "coupling/case_pg_chart.hpp"
 #include "coupling/case_pg_flat_aero_balance.hpp"
+#include "coupling/case_pg_flat_endpoint.hpp"
 #include "coupling/case_pg_reference.hpp"
 #include "coupling/case_pg_support_motion.hpp"
 #include "coupling/case_uniform_flow_projection.hpp"
@@ -3914,12 +3915,15 @@ c::CasePgChart mixed_flat_chart(const io::SiCase& typed, core::Workspace& worksp
     return take(c::prepare_case_pg_chart(typed, rules, limits, workspace, plan));
 }
 
-void verify_aero_momentum(const io::SiCase& typed, const c::CasePgChart& owner,
-                          const c::DiscreteKnownLoads& loads,
-                          const c::CaseMaterialSurfaceModel& routes,
-                          const MixedWakeNumerics& resources, core::Workspace& workspace,
-                          core::ResourcePlan& plan) {
-    auto work = resources.preparation;
+struct MixedEndpoint {
+    c::PgFlatEndpoint owner;
+    c::CaseStaticPgPointPatch bound;
+    PgReferenceLimits work;
+};
+
+MixedEndpoint prepare_mixed_endpoint(const io::SiCase& typed, const c::CasePgChart& owner,
+                                     const c::PgAeroState& candidate, PgReferenceLimits work,
+                                     core::Workspace& workspace, core::ResourcePlan& plan) {
     work.maximum_scalar_operations = 700'000'000;
     work.maximum_partition_visits = 100'000'000;
     work.algebra.maximum_value_bits = 65'536;
@@ -3929,13 +3933,12 @@ void verify_aero_momentum(const io::SiCase& typed, const c::CasePgChart& owner,
         typed, owner, numerics::PatchId{1}, 1, rules, work, plan));
     const std::array parts{material.trial_input()};
     const auto& bound = parts.front().bound;
-    REQUIRE(&bound.patch() == &resources.patch);
     const auto& chart = owner.chart();
     const auto id = take(chart.identity());
-    const auto reference = resources.patch.reference_coordinates();
+    const auto reference = bound.patch().reference_coordinates();
     const auto free = chart.free_columns();
     const auto field = [&](std::size_t i) -> Q {
-        return q(reference[i][0]) - 3 * q(resources.patch.translation()[i]);
+        return q(reference[i][0]) - 3 * q(bound.patch().translation()[i]);
     };
     Fixture f;
     const auto exact = [&](const Q& v) { return rat(f, numerator(v), denominator(v)); };
@@ -3958,7 +3961,60 @@ void verify_aero_momentum(const io::SiCase& typed, const c::CasePgChart& owner,
                                  {id, direction},
                                  {id, zero}};
     const c::PgFlatMomentumLimits limits{work, work, {work, work, 128, 100}, work};
-    auto response = take(c::evaluate_pg_flat_momentum(owner, parts, step, limits, workspace, plan));
+    const c::PgFlatEndpointLimits caps{limits, work, work, 1e-12, 1e-12};
+    auto context = candidate.context;
+    const auto create = [&](core::ResourcePlan& memory) {
+        return c::PgFlatEndpoint::prepare(owner, parts.front(), step, context, candidate.stamp,
+                                          candidate.position.representation, caps, workspace,
+                                          memory);
+    };
+    context.time = 1.25;
+    check_failure(create(plan), core::FailureCode::StaleGeneration);
+    context = candidate.context;
+    core::ResourcePlan tiny{0};
+    check_failure(create(tiny), core::FailureCode::ResourceExceeded);
+    return {take(create(plan)), bound, work};
+}
+
+c::PgAeroState checked_mixed_state(const c::PgFlatEndpoint& endpoint,
+                                   const c::PgAeroState& candidate, bool tangent) {
+    const auto check = [&](const c::PgAeroState& input) {
+        return tangent ? endpoint.direction(input) : endpoint.trial(input);
+    };
+    const auto retained = take(check(candidate));
+    for (const bool speed : {false, true}) {
+        auto changed = candidate;
+        auto& field = speed ? changed.velocity : changed.position;
+        const auto& canonical = speed ? retained.velocity : retained.position;
+        REQUIRE(canonical.high.data() != field.high.data());
+        REQUIRE(std::ranges::equal(canonical.high, field.high));
+        std::vector<double> alternate(field.high.begin(), field.high.end());
+        alternate.back() =
+            std::nextafter(alternate.back(), std::numeric_limits<double>::infinity());
+        field.high = alternate;
+        check_failure(check(changed), core::FailureCode::StaleGeneration);
+        field = canonical;
+        field.low = alternate;
+        check_failure(check(changed), core::FailureCode::StaleGeneration);
+    }
+    return retained;
+}
+
+void verify_aero_momentum(MixedEndpoint&& endpoint, const c::CasePgChart& owner,
+                          const c::DiscreteKnownLoads& loads,
+                          const c::CaseMaterialSurfaceModel& routes,
+                          const MixedWakeNumerics& resources, core::ResourcePlan& plan) {
+    const auto& bound = endpoint.bound;
+    const auto& work = endpoint.work;
+    REQUIRE(&bound.patch() == &resources.patch);
+    const auto reference = resources.patch.reference_coordinates();
+    const auto free = owner.chart().free_columns();
+    const auto field = [&](std::size_t i) -> Q {
+        return q(reference[i][0]) - 3 * q(resources.patch.translation()[i]);
+    };
+    Fixture f;
+    const Q bend{1, 32};
+    auto response = std::move(endpoint.owner).release_momentum();
     for (std::size_t j = 0; j < free.size(); ++j) {
         const Q change = bend * field(static_cast<std::size_t>(free[j])) * 6 / 5;
         CHECK(q(response.kinematic.values()[j][2]) == change);
@@ -4542,6 +4598,7 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                     const c::CaseFlowClockQuery next_address{stamp, 0, 2,
                                                              p::RequestedSide::Automatic};
                     const c::WakeTransportClock next_clock{grid, current_grid, next_address};
+                    std::optional<MixedEndpoint> endpoint;
                     const auto build_stage = [&](MixedAdvection flow_kind, double offset,
                                                  MixedCorrection shift = {},
                                                  std::uint64_t generation = 4,
@@ -4560,8 +4617,17 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                                     next_address, clock_limits, &next_wake};
                                 auto next_state = state;
                                 auto deformed = positions;
-                                for (std::size_t i = 0; i < deformed.size(); ++i)
-                                    deformed[i] += bend * vertical_mode[i];
+                                if (bend != 0.) {
+                                    // Round the translated coefficient once, after exact addition.
+                                    for (std::size_t i = 0; i < reference_coefficients.size();
+                                         ++i) {
+                                        const Q mode = q(reference_coefficients[i][0]) -
+                                                       3 * q(patch_ready.translation()[i]);
+                                        const Q value =
+                                            q(reference_coefficients[i][2]) + Q{bend} * mode;
+                                        deformed[3 * i + 2] = value.convert_to<double>();
+                                    }
+                                }
                                 next_state.position = {format, deformed, {}};
                                 auto speeds = vertical_mode;
                                 for (auto& component_speed : speeds)
@@ -4569,6 +4635,13 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                                 next_state.velocity = {format, speeds, {}};
                                 next_state.context = next_input.context;
                                 next_state.stamp = {714, generation};
+                                if (is_bending && generation == 80) {
+                                    REQUIRE(fixed);
+                                    endpoint.emplace(prepare_mixed_endpoint(
+                                        typed, *fixed, next_state, exact, workspace, plan));
+                                    next_state =
+                                        checked_mixed_state(endpoint->owner, next_state, false);
+                                }
                                 auto next_caps = trial_limits;
                                 next_caps.contact = next_global;
                                 next_caps.maximum_steps = UINT64_C(500000000000);
@@ -4662,11 +4735,15 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                             for (auto& value : dv)
                                 value *= amplitude;
                             const auto trial_context = selected_geometry->get().context();
-                            const c::PgAeroState delta{state.patch,
-                                                       trial_context,
-                                                       {format, dx, {}},
-                                                       {format, dv, {}},
-                                                       {714, trial_context.current.value()}};
+                            c::PgAeroState delta{state.patch,
+                                                 trial_context,
+                                                 {format, dx, {}},
+                                                 {format, dv, {}},
+                                                 {714, trial_context.current.value()}};
+                            if (is_bending && delta.stamp.generation == 80) {
+                                REQUIRE(endpoint);
+                                delta = checked_mixed_state(endpoint->owner, delta, true);
+                            }
                             const auto action = [&](std::span<const c::PgWakeIncrement> change,
                                                     const std::stop_token& stop = {}) {
                                 return current_trial.coupled_direction(delta, change, trial_limits,
@@ -4706,8 +4783,9 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                             const c::CaseMaterialSurfaceModel& active_routes,
                             const MixedWakeNumerics& resources) {
                             REQUIRE(fixed);
-                            verify_aero_momentum(typed, *fixed, loads, active_routes, resources,
-                                                 workspace, plan);
+                            REQUIRE(endpoint);
+                            verify_aero_momentum(std::move(*endpoint), *fixed, loads, active_routes,
+                                                 resources, plan);
                             verified_balance = true;
                         },
                         iterate,
