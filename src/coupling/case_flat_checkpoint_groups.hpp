@@ -29,8 +29,8 @@ public:
 
 private:
     struct Entry {
-        io::SourceDigest digest;
-        io::detail::CheckpointFingerprintRecord record;
+        io::SourceDigest digest{};
+        io::detail::CheckpointFingerprintRecord record{};
     };
     explicit CaseFlatCheckpointGroups(core::PlannedBuffer<Entry>&& inputs) noexcept
         : inputs_(std::move(inputs)) {}
