@@ -2475,19 +2475,27 @@ void flat_recovery_process(bool save, bool physical = false) {
     const auto correct = [&](const io::SiCase& current, const CasePgChart& chart,
                              const pg::detail::PgFlatReducedSystem& reduced,
                              core::ResourcePlan& plan,
-                             const numerics::PrecisionBuffer<double>& retained) {
+                             const numerics::PrecisionBuffer<double>& retained,
+                             bool following = false) {
         namespace ls = numerics::linear;
         const auto policy =
             fixture::take(cf::prepare_case_pg_flat_newton_policy(current, chart, work, plan));
         auto context = sparse_test::context();
         context.time = 0;
+        const std::uint64_t increment = following ? 1 : 0;
+        context.trial = core::TrialId{context.trial.value() + increment};
+        context.cache.matrix = core::NumericalGeneration{context.cache.matrix.value() + increment};
+        context.cache.sparsity =
+            core::SparsityGeneration{context.cache.sparsity.value() + increment};
         const ls::SparseOperator matrix{reduced.center(), context};
         const auto scales = fixture::take(policy.scales(reduced.chart(), context));
         const sparse_test::Evaluator no_physical_linear_checks;
         const ls::Precision<double> precision{
-            ls::RetainedPrecision{core::NumericalGeneration{74}}, {}, no_physical_linear_checks};
+            ls::RetainedPrecision{core::NumericalGeneration{74 + increment}},
+            {},
+            no_physical_linear_checks};
 
-        const ls::Rhs<double> rhs{retained, context, core::RhsGeneration{73}};
+        const ls::Rhs<double> rhs{retained, context, core::RhsGeneration{73 + increment}};
         return fixture::take(pg::detail::solve_pg_flat_correction(
             {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(), scales}, precision,
             policy.linear_accuracy(core::ObservationId{31}, core::ObservationId{32}),
@@ -2677,6 +2685,68 @@ void flat_recovery_process(bool save, bool physical = false) {
         for (const auto& component : value.displacement_metres)
             append(component);
         files::write_file(base / (prefix + "-accepted.txt"), output);
+
+        // Advance the physical linearization with the actual parent observation,
+        // as in the second iteration of solve_case_pg_flat_equilibrium.
+        const auto before = fixture::take(observation.recover(owner, seed.placement(), work, plan));
+        const auto& trial = result->trial();
+        const auto next_tangent = fixture::take(trial.assemble_native_tangent(
+            order * (order + 1) / 2, work, plan, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
+        const auto next_system = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+            owner.chart(), trial.residual(), next_tangent, core::NumericalGeneration{73},
+            {work, work, work, order, order * order}, workspace, plan));
+        const auto next =
+            correct(source, owner, next_system, plan, next_system.projected_rhs(), true);
+        const auto policy =
+            fixture::take(prepare_case_pg_flat_newton_policy(source, owner, work, plan));
+        const auto check =
+            fixture::take(CasePgFlatConvergence::prepare(source, policy, work, plan));
+        const auto parent_id = correction.solution.certificate().context().trial;
+        const auto current_id = next.solution.certificate().context().trial;
+        CHECK(current_id.value() == parent_id.value() + 1);
+        const std::array prior{
+            CasePgFlatConvergenceObservation{before.id, before.displacement_metres}};
+        const std::array latest{
+            CasePgFlatConvergenceObservation{value.id, value.displacement_metres}};
+        const CasePgFlatConvergenceSamples current_sample{policy.source(), next_system.chart(),
+                                                          current_id, latest};
+        const auto evaluate = [&](core::TrialId previous_id) {
+            const CasePgFlatConvergenceSamples previous_sample{policy.source(), next_system.chart(),
+                                                               previous_id, prior};
+            return check.evaluate(policy, owner.chart(), result->placement(), next_system, {}, next,
+                                  current_sample, &previous_sample, work, work, workspace, plan);
+        };
+        const auto repeated = evaluate(current_id);
+        REQUIRE_FALSE(repeated);
+        CHECK(repeated.error().code == Code::StaleGeneration);
+        const auto status = fixture::take(evaluate(parent_id));
+        CHECK_FALSE(status.converged());
+        CHECK_FALSE(status.force);
+        CHECK_FALSE(status.correction);
+        CHECK_FALSE(status.observations);
+        CHECK(status.constraints);
+        CHECK(status.first_failed_observation == core::ObservationId{1});
+        output.clear();
+        for (const auto& row : inputs.front().force.newtons.values())
+            for (const auto& component : row)
+                append(component);
+        for (const auto& row : trial.residual().values)
+            for (const auto& component : row)
+                append(component);
+        for (const auto& component : next_system.original_rhs())
+            append(component);
+        output += exact(status.scaled_force_upper).str() + "\n";
+        output += exact(status.scaled_correction).str() + "\n";
+        files::write_file(base / (prefix + "-following.txt"), output);
+        std::string planes;
+        for (const auto* buffer : {&next_system.projected_rhs(), &next.solution.values()}) {
+            const auto& words = std::get<numerics::TwoWord<double>>(buffer->storage());
+            for (const auto* plane : {&words.hi, &words.lo}) {
+                const auto bytes = std::as_bytes(plane->values());
+                planes.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            }
+        }
+        files::write_file(base / (prefix + "-following.bin"), planes);
     };
     const auto original_path = base / "original.json";
     if (save)
