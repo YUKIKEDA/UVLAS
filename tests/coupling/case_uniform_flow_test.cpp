@@ -4314,6 +4314,39 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
             clock, trial, parent, epoch, material_points, transport_seeds, transport_limits,
             cap_velocity, shared, *local, *kernel, memory);
     };
+    // Keep the parent time, current coordinates and release keys intact.
+    // Change one bound reference coordinate without updating the generation.
+    auto foreign_reference = xyz;
+    foreign_reference.front() = -.125;
+    auto foreign_current = xyz;
+    foreign_current[12] = 1.875;
+    auto foreign_input = input_geometry;
+    foreign_input.reference = a::SinglePositions{foreign_reference};
+    foreign_input.current = a::SinglePositions{foreign_current};
+    foreign_input.context.time = 1.125;
+    foreign_input.exact_time = previous_time.view();
+    const auto foreign_geometry = test_geometry::take(
+        a::prepare_owned_geometry(foreign_input, test_geometry::limits(), *geometry_work, memory));
+    const auto foreign_topology = take_global(a::build_global_topology(
+        foreign_geometry, {fixture.roles, ownership, trailing}, cap, *global, memory));
+    const auto foreign_contact = take_global(
+        a::check_global_geometry(foreign_topology, foreign_geometry, cap, *global, memory));
+    const auto foreign_query = earlier_collocation(foreign_geometry);
+    const std::array foreign_bound{cf::DiscreteCollocation{
+        a::FacetId{200}, foreign_query, frame, zero, a::SingleWord{.5}, a::SingleWord{.125}}};
+    const cf::DiscreteNonpenetrationInput foreign_source{foreign_contact,
+                                                         foreign_bound,
+                                                         wake,
+                                                         input.history,
+                                                         {7, 10},
+                                                         stamp,
+                                                         p::RequestedSide::Automatic};
+    const cf::FirstFreeWakeEndpoint foreign_edge{foreign_source, previous_flow, trailing_point, &d};
+    const std::array foreign_stages{stages[0], cf::WakeMaterialSnapshot{foreign_contact, material},
+                                    stages[2]};
+    reject(run_material(foreign_stages), core::FailureCode::StaleGeneration);
+    reject(first(transport_clock, newest, foreign_edge, release.epoch, born),
+           core::FailureCode::StaleGeneration);
     reject(first(transport_clock, newest, at_trailing_edge, a::ReleaseEpoch{9}, born),
            core::FailureCode::StaleGeneration);
     reject(first(transport_clock, newest, retained_previous, release.epoch, born),
@@ -4521,6 +4554,24 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
     const cf::WakeMaterialSnapshot extended_trial{extended_contact, extended_points};
     auto extended_limits = growth_limits;
     extended_limits.maximum_particles = 4;
+    // Keep both new releases and omit the same old point from both ledgers.
+    // Each pair still matches by key, but the previous release is incomplete.
+    for (const auto keep : {std::size_t{0}, std::size_t{1}}) {
+        const cf::WakeMaterialSnapshot incomplete_parent{previous,
+                                                         std::span{growth_points}.subspan(keep, 1)};
+        const std::array incomplete_points{extended_points[keep], extended_points[keep + 1],
+                                           extended_points[3]};
+        const cf::WakeMaterialSnapshot incomplete_trial{extended_contact, incomplete_points};
+        reject(cf::prepare_wake_material_transition(wake_si, transport_clock, incomplete_parent,
+                                                    incomplete_trial, next_epoch, extended_limits,
+                                                    memory),
+               core::FailureCode::StaleGeneration);
+    }
+    const cf::WakeMaterialSnapshot foreign_parent{foreign_contact, growth_points};
+    reject(cf::prepare_wake_material_transition(wake_si, transport_clock, foreign_parent,
+                                                extended_trial, next_epoch, extended_limits,
+                                                memory),
+           core::FailureCode::StaleGeneration);
     const auto extended = take(
         cf::prepare_wake_material_transition(wake_si, transport_clock, growth_trial, extended_trial,
                                              next_epoch, extended_limits, memory));
