@@ -1,5 +1,6 @@
 #pragma once
 
+#include "case_pg_flat_equilibrium.hpp"
 #include "case_pg_flat_trial.hpp"
 #include "structure/pg_flat_correction.hpp"
 #include "structure/pg_flat_reduction.hpp"
@@ -90,6 +91,12 @@ private:
     std::optional<CasePgFlatPreparedPatch> patch_;
     std::optional<CasePgFlatIterate> seed_;
 };
+
+/// Build the static linear context and the generation ranges for the resumed
+/// Newton loop. The algebraic consumer has static storage duration.
+[[nodiscard]] core::Result<CasePgFlatEquilibriumLinear>
+flat_replay_linear(const io::SiCase&, const CasePgFlatReplayState&) noexcept;
+
 /// Retain both correction words and check the original physical linear intervals.
 /// No nonlinear acceptance or additional consumer observations are implied.
 [[nodiscard]] core::Result<structure::detail::PgFlatNewtonCorrection>
