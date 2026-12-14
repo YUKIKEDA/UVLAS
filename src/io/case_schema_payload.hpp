@@ -2,6 +2,8 @@
 
 #include "case_schema_storage.hpp"
 
+#include <stop_token>
+
 namespace uvlas::io::detail {
 
 // The same field-lowering kernel serves the complete Case and its private contract
@@ -30,9 +32,14 @@ struct SchemaPayload {
     FieldType type;
 };
 
-[[nodiscard]] core::Result<SchemaPayload> validate_schema_payload(const InputDocument&,
-                                                                  SchemaPayloadRequest,
-                                                                  SchemaLimits, core::ResourcePlan&,
-                                                                  SchemaDiagnostic*) noexcept;
+[[nodiscard]] core::Result<SchemaPayload>
+validate_schema_payload(const InputDocument&, SchemaPayloadRequest, SchemaLimits,
+                        core::ResourcePlan&, SchemaDiagnostic*,
+                        const std::stop_token& = {}) noexcept;
+
+/// Lower a complete Case while observing the acquisition's stop token.
+[[nodiscard]] core::Result<SchemaCase>
+validate_case_schema_cancellable(const InputDocument&, SchemaLimits, core::ResourcePlan&,
+                                 SchemaDiagnostic*, const std::stop_token&) noexcept;
 
 } // namespace uvlas::io::detail

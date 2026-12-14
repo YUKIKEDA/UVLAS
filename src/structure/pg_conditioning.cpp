@@ -44,6 +44,27 @@ struct EnclosedInteger {
     I lower{}, upper{};
 };
 
+using GramUnits = EnclosedInteger<RankCell>;
+
+class ConditioningCell {
+public:
+    [[nodiscard]] const GramUnits& bounds() const {
+        return std::get<GramUnits>(value_);
+    }
+    [[nodiscard]] const PgConditioningFactor& factor() const {
+        return std::get<PgConditioningFactor>(value_);
+    }
+    void store_bounds(GramUnits units) {
+        value_.emplace<GramUnits>(std::move(units));
+    }
+    void store_factor(PgConditioningFactor factor) {
+        value_.emplace<PgConditioningFactor>(std::move(factor));
+    }
+
+private:
+    std::variant<GramUnits, PgConditioningFactor> value_;
+};
+
 [[nodiscard]] std::size_t symmetric(std::size_t i, std::size_t j) noexcept {
     return i <= j ? packed(i, j) : packed(j, i);
 }
@@ -64,6 +85,15 @@ struct EnclosedInteger {
     return value.numerator < 0 ? -units : units;
 }
 
+[[nodiscard]] GramUnits load_bounds(const PgGramEntry& interval, std::uint32_t scale,
+                                    ConditioningBudget& work) {
+    GramUnits units{dyadic_units(interval.lower, scale, work),
+                    dyadic_units(interval.upper, scale, work)};
+    if (units.lower > units.upper)
+        fail(core::FailureCode::InvalidInput);
+    return units;
+}
+
 template <class I>
 void accumulate(EnclosedInteger<RankWide>& out, const EnclosedInteger<I>& entry,
                 const RankCell& factor, ConditioningBudget& work) {
@@ -73,8 +103,8 @@ void accumulate(EnclosedInteger<RankWide>& out, const EnclosedInteger<I>& entry,
     out.upper += rank_product(work, widened, RankWide{positive ? entry.upper : entry.lower});
 }
 
-[[nodiscard]] RankWide certify_congruence(std::span<const EnclosedInteger<RankCell>> gram,
-                                          std::span<const RankCell> transform,
+template <class Bounds>
+[[nodiscard]] RankWide certify_congruence(Bounds bounds, std::span<const RankCell> transform,
                                           std::span<EnclosedInteger<RankWide>> intermediate,
                                           std::span<RankWide> rows, const RankWide& one,
                                           ConditioningBudget& work) {
@@ -87,7 +117,7 @@ void accumulate(EnclosedInteger<RankWide>& out, const EnclosedInteger<I>& entry,
             if (factor == 0)
                 continue;
             for (std::size_t i = 0; i < rows.size(); ++i)
-                accumulate(intermediate[i], gram[symmetric(i, k)], factor, work);
+                accumulate(intermediate[i], bounds(symmetric(i, k)), factor, work);
         }
         for (std::size_t i = 0; i <= j; ++i) {
             EnclosedInteger<RankWide> value{};
@@ -189,12 +219,13 @@ core::Result<PgConditioningCertificate> PgConditioningCertificate::certify_impl(
                 RankSizer forecast;
                 forecast.add<PgConditioningState>(1);
                 forecast.add<RankCell>(terms);
-                forecast.add<EnclosedInteger<RankCell>>(terms);
                 forecast.add<EnclosedInteger<RankWide>>(count);
                 forecast.add<RankWide>(count);
                 if (generation != nullptr) {
-                    forecast.add<PgConditioningFactor>(terms);
+                    forecast.add<ConditioningCell>(terms);
                     forecast.add<PgConditioningFactor>(count);
+                } else {
+                    forecast.add<GramUnits>(terms);
                 }
                 if (forecast.bytes > limits.maximum_payload_bytes ||
                     forecast.bytes > plan.remaining_bytes())
@@ -206,9 +237,6 @@ core::Result<PgConditioningCertificate> PgConditioningCertificate::certify_impl(
                 out.transform =
                     partition_take(plan.allocate<RankCell>(partition_index(terms), operation));
                 work.charge(0);
-                auto gram = partition_take(
-                    plan.allocate<EnclosedInteger<RankCell>>(partition_index(terms), operation));
-                work.charge(0);
                 auto column = partition_take(
                     plan.allocate<EnclosedInteger<RankWide>>(partition_index(count), operation));
                 work.charge(0);
@@ -216,49 +244,63 @@ core::Result<PgConditioningCertificate> PgConditioningCertificate::certify_impl(
                     partition_take(plan.allocate<RankWide>(partition_index(count), operation));
 
                 const auto transform = out.transform.values();
-                const auto bounds = gram.values();
-                for (std::size_t j = 0; j < count; ++j) {
-                    for (std::size_t i = 0; i <= j; ++i) {
-                        const auto k = packed(i, j);
-                        const auto& interval = enclosure.upper_triangle[k];
-                        bounds[k].lower =
-                            dyadic_units(interval.lower, enclosure.fractional_bits, work);
-                        bounds[k].upper =
-                            dyadic_units(interval.upper, enclosure.fractional_bits, work);
-                        if (candidate != nullptr)
-                            transform[k] =
-                                dyadic_units(candidate->upper_triangle[k], transform_scale, work);
-                        if (bounds[k].lower > bounds[k].upper)
-                            fail(core::FailureCode::InvalidInput);
-                    }
-                    if (candidate != nullptr && transform[packed(j, j)] <= 0)
-                        fail(core::FailureCode::RankUnresolved);
-                }
-
+                out.transform_scale = transform_scale;
+                out.congruence_scale = enclosure.fractional_bits + 2 * transform_scale;
+                const RankWide one = RankWide{1} << out.congruence_scale;
+                const auto certify = [&](auto bounds) {
+                    return certify_congruence(bounds, transform, column.values(), rows.values(),
+                                              one, work);
+                };
                 if (generation != nullptr) {
                     work.charge(0);
-                    auto factor = partition_take(
-                        plan.allocate<PgConditioningFactor>(partition_index(terms), operation));
+                    auto packed_storage = partition_take(
+                        plan.allocate<ConditioningCell>(partition_index(terms), operation));
+                    const auto cells = packed_storage.values();
+                    for (std::size_t k = 0; k < terms; ++k)
+                        cells[k].store_bounds(load_bounds(enclosure.upper_triangle[k],
+                                                          enclosure.fractional_bits, work));
+
                     work.charge(0);
                     auto inverse = partition_take(
                         plan.allocate<PgConditioningFactor>(partition_index(count), operation));
-                    conditioning_factor(work, std::span<const EnclosedInteger<RankCell>>{bounds},
-                                        enclosure.fractional_bits,
-                                        generation->factor_fractional_bits, count, factor.values());
-                    conditioning_inverse(work, factor.values(), generation->factor_fractional_bits,
-                                         transform_scale, inverse.values(), transform);
+                    // The factor consumes one Gram interval at a time in packed order.
+                    // Its dependencies are factors in earlier slots.
+                    conditioning_factor(work, enclosure.fractional_bits,
+                                        generation->factor_fractional_bits, count, cells);
+                    conditioning_inverse(work, std::span<const ConditioningCell>{cells},
+                                         generation->factor_fractional_bits, transform_scale,
+                                         inverse.values(), transform);
                     for (std::size_t j = 0; j < count; ++j) {
                         work.charge();
                         if (transform[packed(j, j)] <= 0)
                             fail(core::FailureCode::RankUnresolved);
                     }
+                    // Once the transform is formed, re-read the original endpoints into
+                    // the same slots for full certification.
+                    for (std::size_t k = 0; k < terms; ++k)
+                        cells[k].store_bounds(load_bounds(enclosure.upper_triangle[k],
+                                                          enclosure.fractional_bits, work));
+                    out.bound = certify(
+                        [cells](std::size_t k) -> const GramUnits& { return cells[k].bounds(); });
+                } else {
+                    work.charge(0);
+                    auto gram =
+                        partition_take(plan.allocate<GramUnits>(partition_index(terms), operation));
+                    const auto bounds = gram.values();
+                    for (std::size_t j = 0; j < count; ++j) {
+                        for (std::size_t i = 0; i <= j; ++i) {
+                            const auto k = packed(i, j);
+                            bounds[k] = load_bounds(enclosure.upper_triangle[k],
+                                                    enclosure.fractional_bits, work);
+                            transform[k] =
+                                dyadic_units(candidate->upper_triangle[k], transform_scale, work);
+                        }
+                        if (transform[packed(j, j)] <= 0)
+                            fail(core::FailureCode::RankUnresolved);
+                    }
+                    out.bound =
+                        certify([bounds](std::size_t k) -> const GramUnits& { return bounds[k]; });
                 }
-
-                out.transform_scale = transform_scale;
-                out.congruence_scale = enclosure.fractional_bits + 2 * transform_scale;
-                const RankWide one = RankWide{1} << out.congruence_scale;
-                out.bound = certify_congruence(bounds, transform, column.values(), rows.values(),
-                                               one, work);
                 const RankWide ten_billion{10'000'000'000ULL};
                 const auto tolerance_denominator = rank_product(work, ten_billion, ten_billion);
                 if (rank_product(work, out.bound, tolerance_denominator) > one)
@@ -316,6 +358,16 @@ PgConditioningCertificate::transform_coefficient(PgRankBasisColumn row, PgRankBa
                 .values()[packed(static_cast<std::size_t>(i), static_cast<std::size_t>(j))],
             accepted.transform_scale, limits, plan);
     });
+}
+
+detail::PgComposedBasis::TransformColumn
+detail::PgComposedBasis::transform_column(const PgConditioningCertificate& certificate,
+                                          PgRankBasisColumn column) {
+    const auto& accepted = state(certificate.state_);
+    if (column.value < 0 || !std::cmp_less(column.value, accepted.info.rank))
+        fail(core::FailureCode::InvalidInput);
+    const auto j = static_cast<std::size_t>(column.value);
+    return {accepted.transform.values().subspan(packed(0, j), j + 1), accepted.transform_scale};
 }
 
 core::Result<PgReferenceBasisValue>

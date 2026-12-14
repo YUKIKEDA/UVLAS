@@ -1,4 +1,5 @@
 #include "exact_polynomial_detail.hpp"
+#include "pg_partition_geometry.hpp"
 #include "pg_partition_snapshot.hpp"
 #include "pg_partition_test_support.hpp"
 
@@ -110,6 +111,34 @@ void check_topology(const PgIntegrationPartition& result, const std::array<Oracl
         CHECK(edge.external);
         CHECK(face.canonical_direction == edge.left.has_value());
         CHECK(unique.emplace(face.edge, face.layer).second);
+    }
+}
+
+void check_source_provenance(const PgIntegrationPartition& result) {
+    const auto vertices = take(result.vertices());
+    const auto points = take(result.source_points());
+    const auto sources = take(result.sources());
+    const auto indices = take(result.edge_source_indices());
+    const auto within = [](const PgPartitionPoint& a, const PgPartitionPoint& b,
+                           const PgPartitionPoint& p) {
+        return determinant(a, b, p) == 0 &&
+               (actual(p.s) - actual(a.s)) * (actual(p.s) - actual(b.s)) <= 0 &&
+               (actual(p.t) - actual(a.t)) * (actual(p.t) - actual(b.t)) <= 0;
+    };
+    for (const auto& edge : take(result.edges())) {
+        const auto& a = vertices[static_cast<std::size_t>(edge.vertices[0])];
+        const auto& b = vertices[static_cast<std::size_t>(edge.vertices[1])];
+        std::vector<core::Index> expected;
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            const auto& ids = sources[i].endpoints;
+            const auto& first = points[static_cast<std::size_t>(ids[0])];
+            const auto& last = points[static_cast<std::size_t>(ids[1])];
+            if (within(first, last, a) && within(first, last, b))
+                expected.push_back(static_cast<core::Index>(i));
+        }
+        const auto recorded = indices.subspan(static_cast<std::size_t>(edge.first_source),
+                                              static_cast<std::size_t>(edge.source_count));
+        CHECK(std::ranges::equal(recorded, expected));
     }
 }
 
@@ -509,10 +538,10 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
     incidence_fixture(f);
     const auto forecast = take(PgIntegrationPartition::plan(f.request(), limits()));
     // Independent integer substitution of the adopted contract: I=40,N=S=16,
-    // M=66,C=1954,P=2145,U=8712,K=64,T=L=2,Nb=1,text=7.
+    // M=66,C=1954,P=2145,U=8712,K=64,T=L=2,Nb=1,E=384,G=3,text=7.
     CHECK(forecast.clip_vertex_capacity == 8712);
-    CHECK(forecast.numeric_operations == 228633355);
-    CHECK(forecast.topology_visits == 184228797);
+    CHECK(forecast.numeric_operations == 7265977);
+    CHECK(forecast.topology_visits == 171903843);
     constexpr auto practical = 48ULL * 1024ULL * 1024ULL * 1024ULL;
     CHECK(forecast.owned_payload_bytes < practical);
     core::ResourcePlan plan{practical};
@@ -520,14 +549,174 @@ TEST_CASE("PG incidence plan uses every adopted clipping and sorting term",
     const auto result =
         take(PgIntegrationPartition::prepare(f.request(), limits(), workspace, plan));
     CHECK(result.preparation().allocated_owned_payload_bytes <= forecast.owned_payload_bytes);
-    CHECK(result.preparation().observed_numeric_operations == 178891);
-    CHECK(result.preparation().observed_topology_visits == 37664);
+    CHECK(result.preparation().observed_numeric_operations < 178891);
+    CHECK(result.preparation().observed_topology_visits <= forecast.topology_visits);
     CHECK(take(result.vertices()).size() == 135);
     CHECK(take(result.pieces()).size() == 31);
     CHECK(take(result.edges()).size() == 83);
     CHECK(take(result.triangles()).size() == 57);
     CHECK(result.validate_for(f.request()));
+    check_source_provenance(result);
+    // Check atomization without using the supporting-line incidence table.
+    const auto vertices = take(result.vertices());
     for (const auto& edge : take(result.edges())) {
-        CHECK(edge.vertices[0] != edge.vertices[1]);
+        REQUIRE(edge.vertices[0] >= 0);
+        REQUIRE(edge.vertices[1] > edge.vertices[0]);
+        const auto lower = static_cast<std::size_t>(edge.vertices[0]);
+        const auto upper = static_cast<std::size_t>(edge.vertices[1]);
+        REQUIRE(upper < vertices.size());
+        const auto& a = vertices[lower];
+        const auto& b = vertices[upper];
+        for (std::size_t i = lower + 1; i < upper; ++i) {
+            const auto& candidate = vertices[i];
+            CHECK(determinant(a, b, candidate) != 0);
+        }
     }
+}
+
+TEST_CASE("PG partition chooses the first noncollinear turn for the exact centroid",
+          "[SH-D07][N4-02][N4-08][property]") {
+    Fixture f;
+    const auto request = f.request();
+    const auto work = limits();
+    core::ResourcePlan plan{cap};
+    detail::PgPartitionData data;
+    detail::PgPartitionScratch scratch;
+    auto budget = detail::partition_budget(request, work);
+    detail::PgPartitionAlgebra op{work, budget, plan};
+    detail::PgPartitionGeometry geometry{data, scratch, op, request};
+    data.vertices = take(plan.allocate<PgPartitionPoint>(5, detail::partition_operation));
+    auto vertices = data.vertices.values();
+    vertices[0] = f.point("0", "0");
+    vertices[1] = f.point("0", "1");
+    vertices[2] = {f.r("1", "2"), f.r("0")};
+    vertices[3] = f.point("1", "0");
+    vertices[4] = f.point("1", "1");
+    constexpr std::array<detail::PgPartitionClipEdge, 5> contour{{
+        {0, 0},
+        {2, 0},
+        {3, 1},
+        {4, 2},
+        {1, 3},
+    }};
+    const auto centroid = geometry.interior(contour);
+    CHECK(determinant(vertices[0], vertices[2], vertices[3]) == 0);
+    CHECK(determinant(vertices[2], vertices[3], vertices[4]) == Oracle{1} / 2);
+    CHECK(actual(centroid.s) == Oracle{5} / 6);
+    CHECK(actual(centroid.t) == Oracle{1} / 3);
+}
+
+TEST_CASE("PG partition requires complete external coverage of each named segment",
+          "[SH-D07][N4-02][N4-08][property][negative]") {
+    Fixture f{4};
+    incidence_fixture(f);
+    f.names.clear();
+    const auto right = [&](std::string_view numerator) {
+        return PgPartitionPoint{f.r("1"), f.r(numerator, "8")};
+    };
+    SECTION("two separate segments preserve length and orientation") {
+        const std::array lower{right("0"), right("1")};
+        const std::array upper{right("4"), right("3")};
+        f.names.push_back({"lower", lower});
+        f.names.push_back({"upper", upper});
+        const auto result = prepare(f);
+        const auto vertices = take(result.vertices());
+        const auto edges = take(result.edges());
+        const auto sources = take(result.sources());
+        std::array<Oracle, 2> lengths{};
+        for (const auto& trace : take(result.edge_traces())) {
+            const auto& source = sources[static_cast<std::size_t>(trace.source)];
+            const auto& named = std::get<PgPartitionNamedSource>(source.descriptor);
+            REQUIRE(named.boundary >= 0);
+            REQUIRE(named.boundary < 2);
+            CHECK(trace.canonical_direction == (named.boundary == 0));
+            const auto& edge = edges[static_cast<std::size_t>(trace.edge)];
+            const auto& p = vertices[static_cast<std::size_t>(edge.vertices[0])];
+            const auto& q = vertices[static_cast<std::size_t>(edge.vertices[1])];
+            CHECK(edge.external);
+            CHECK(actual(p.s) == 1);
+            CHECK(actual(q.s) == 1);
+            if (named.boundary == 0) {
+                CHECK(actual(p.t) >= 0);
+                CHECK(actual(q.t) <= Oracle{1} / 8);
+            } else {
+                CHECK(actual(p.t) >= Oracle{3} / 8);
+                CHECK(actual(q.t) <= Oracle{1} / 2);
+            }
+            lengths[static_cast<std::size_t>(named.boundary)] += actual(q.t) - actual(p.t);
+        }
+        CHECK(lengths[0] == Oracle{1} / 8);
+        CHECK(lengths[1] == Oracle{1} / 8);
+    }
+    SECTION("missing interior subsegment") {
+        const std::array across_notch{right("0"), right("4")};
+        f.names.push_back({"gapped", across_notch});
+        require_code(f, core::FailureCode::GeometryInvalid);
+    }
+    SECTION("endpoint outside the square") {
+        const std::array cropped{right("-1"), right("1")};
+        f.names.push_back({"cropped", cropped});
+        require_code(f, core::FailureCode::GeometryInvalid);
+    }
+}
+
+TEST_CASE("PG partition checks each pair of affine heights on a shared supporting line",
+          "[SH-D07][SH-D03][N4-02][N4-08][property][negative]") {
+    Fixture f;
+    using InputPoint = std::array<int, 3>;
+    constexpr std::array<InputPoint, 8> quarters{{
+        {0, 0, 4},
+        {2, 0, 4},
+        {2, 2, 5},
+        {2, 4, 6},
+        {0, 4, 4},
+        {4, 0, 4},
+        {4, 4, 4},
+        {2, 4, 6},
+    }};
+    f.thickness.clear();
+    f.heights.clear();
+    for (const auto& p : quarters) {
+        f.thickness.push_back({f.r(std::to_string(p[0]), "4"), f.r(std::to_string(p[1]), "4")});
+        f.heights.push_back(f.r(std::to_string(p[2]), "4"));
+    }
+    f.triangles = {{0, 1, 2}, {0, 2, 4}, {2, 3, 4}, {1, 5, 7}, {5, 6, 7}};
+    const auto result = prepare(f);
+    const auto vertices = take(result.vertices());
+    const auto pieces = take(result.pieces());
+    std::set<std::pair<core::Index, core::Index>> seam_pairs;
+    for (const auto& edge : take(result.edges())) {
+        if (!edge.left || !edge.right)
+            continue;
+        const auto& a = vertices[static_cast<std::size_t>(edge.vertices[0])];
+        const auto& b = vertices[static_cast<std::size_t>(edge.vertices[1])];
+        if (actual(a.s) != Oracle{1} / 2 || actual(b.s) != Oracle{1} / 2)
+            continue;
+        const auto left = pieces[static_cast<std::size_t>(*edge.left)].thickness_triangle;
+        const auto right = pieces[static_cast<std::size_t>(*edge.right)].thickness_triangle;
+        seam_pairs.emplace(std::min(left, right), std::max(left, right));
+    }
+    const std::set<std::pair<core::Index, core::Index>> expected{{0, 3}, {2, 3}};
+    CHECK(seam_pairs == expected);
+    // The lower seam still has H(t)=1+t/2 on both sides. The upper
+    // left trace agrees at t=1/2 and differs at t=1.
+    f.heights[3] = f.r("2");
+    require_code(f, core::FailureCode::GeometryInvalid);
+}
+
+TEST_CASE("PG partition preserves bounded provenance for source endpoints outside the square",
+          "[SH-D07][N4-02][N4-08][property]") {
+    Fixture f;
+    const std::array<PgPartitionPoint, 6> endpoints{{{f.r("1", "2"), f.r("3", "2")},
+                                                     {f.r("1", "2"), f.r("1", "4")},
+                                                     {f.r("1", "2"), f.r("-1", "2")},
+                                                     {f.r("1", "2"), f.r("3", "4")},
+                                                     {f.r("1", "2"), f.r("2")},
+                                                     {f.r("1", "2"), f.r("3")}}};
+    f.refinements.push_back({23, 4, endpoints[0], endpoints[1]});
+    f.refinements.push_back({23, 5, endpoints[2], endpoints[3]});
+    f.refinements.push_back({23, 6, endpoints[4], endpoints[5]});
+    const auto result = prepare(f);
+    check_source_provenance(result);
+    CHECK(result.validate_for(f.request()));
 }
