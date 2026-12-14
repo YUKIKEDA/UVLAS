@@ -2425,7 +2425,8 @@ void flat_recovery_process(bool save, bool physical = false) {
         REQUIRE(stream.good());
         return std::string{std::istreambuf_iterator<char>{stream}, {}};
     };
-    core::ResourcePlan memory{fixture::budget};
+    auto memory_owner = std::make_unique<core::ResourcePlan>(fixture::budget);
+    auto& memory = *memory_owner;
     auto work = limits();
     work.maximum_scalar_operations = 300'000'000;
     work.maximum_partition_visits = 20'000'000;
@@ -2604,8 +2605,6 @@ void flat_recovery_process(bool save, bool physical = false) {
                                                   {8, 1'000'000, 2'000'000}, plan, {}));
         };
         publish(1, projected.low, workers);
-        if (physical)
-            return;
         const auto& expected =
             std::get<numerics::TwoWord<double>>(system.projected_rhs().storage());
         const auto lower = expected.lo.values();
@@ -2625,18 +2624,50 @@ void flat_recovery_process(bool save, bool physical = false) {
             worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, plan, {}));
         publish(3, changed, other_workers);
     };
-    const auto advance_physical = [&](const io::SiCase& source, core::ResourcePlan& plan,
-                                      const app::StaticCaseRecoveryLaunch* launch) {
+    const auto advance_physical = [&](const app::StaticCaseRecoveryLaunch& run,
+                                      const std::filesystem::path& selected) {
         using namespace coupling::detail;
+        const auto& source = run.prepared.source;
+        const auto& clock = run.prepared.clock;
+        auto& plan = *run.memory;
+        const auto* launch = save ? nullptr : &run;
+        auto explicit_caps = caps;
+        explicit_caps.fingerprints = {count + 4, 2'000'000};
+        std::optional<app::PendingFlatRhs> pending;
+        if (launch) {
+            const auto preflight = [&] {
+                return app::admit_standalone_flat_rhs(run, selected, io::SourceId{91},
+                                                      explicit_caps, {});
+            };
+            auto snapshot = preflight();
+            INFO((snapshot ? -1 : static_cast<int>(snapshot.error().code)));
+            REQUIRE(snapshot);
+            pending.emplace(std::move(*snapshot));
+        }
+        const auto policy_limits = fixture::take(clock.resume_limits());
+        std::optional<app::ResumeBudget> budget;
+        if (save)
+            budget.emplace(fixture::take(
+                app::ResumeBudget::restore({policy_limits.wall_ns, 0, policy_limits.iterations, 0},
+                                           {0, false}, policy_limits, clock.elapsed_ns(), {})));
         const auto width = own(Q{1, 1'000'000'000}, work, plan);
         const CasePgFlatTrialLimits trial_limits{work, work, 32, 10};
         CasePgFlatReplay replay;
-        unsigned calls = 0;
-        const CasePgFlatReplayBoundary boundary{&calls,
-                                                [](void* context) noexcept -> core::Result<void> {
-                                                    ++*static_cast<unsigned*>(context);
-                                                    return {};
-                                                }};
+        struct BeforeTangent {
+            unsigned calls;
+            const app::StaticCaseRecoveryClock& clock;
+            std::optional<app::ResumeBudget>& budget;
+            const std::optional<app::PendingFlatRhs>& pending;
+        };
+        BeforeTangent before_tangent{0, clock, budget, pending};
+        const CasePgFlatReplayBoundary boundary{
+            &before_tangent, [](void* context) noexcept -> core::Result<void> {
+                auto& hook = *static_cast<BeforeTangent*>(context);
+                ++hook.calls;
+                if (!hook.budget)
+                    return hook.clock.admit(hook.pending->execution_limit_ns);
+                return hook.budget->enter_newton(hook.clock.elapsed_ns(), {});
+            }};
         auto state = with_placement_rule(
             work, plan, 1, {},
             [&](const CasePgRuleBinding& rule, const CasePgChartLimits& chart_limits) {
@@ -2660,13 +2691,13 @@ void flat_recovery_process(bool save, bool physical = false) {
                 REQUIRE_FALSE(cancelled);
                 CHECK(cancelled.error().code == Code::Cancelled);
                 CHECK(plan.allocated_bytes() == bytes);
-                CHECK(calls == 0);
+                CHECK(before_tangent.calls == 0);
                 caps_for_trial.trial.arithmetic.cancellation = work.cancellation;
                 auto ready = fixture::take(prepare());
                 const auto duplicate = prepare();
                 REQUIRE_FALSE(duplicate);
                 CHECK(duplicate.error().code == Code::StaleGeneration);
-                CHECK(calls == 1);
+                CHECK(before_tangent.calls == 1);
                 return ready;
             });
         const auto& owner = state.chart;
@@ -2677,20 +2708,26 @@ void flat_recovery_process(bool save, bool physical = false) {
         CHECK(exact(seed.trial().potential().upper) >= Q{-1, 25});
         const auto order = 3 * seed.placement().values.size();
         std::optional<numerics::PrecisionBuffer<double>> projection;
+        const app::StandaloneFlatInput accepted_input{run, state};
         if (launch) {
-            auto restored =
-                app::recover_flat_rhs({*launch, owner, system, groups}, io::SourceId{91},
-                                      core::NumericalGeneration{72}, caps, images, {});
+            auto restored = app::recover_standalone_flat_rhs(accepted_input, std::move(*pending),
+                                                             core::NumericalGeneration{72},
+                                                             explicit_caps, images, {});
             if (build_info().uncommitted_changes || build_info().commit == "unknown") {
                 REQUIRE_FALSE(restored);
                 CHECK(restored.error().code == Code::CheckpointIncompatible);
                 return;
             }
+            INFO((restored ? -1 : static_cast<int>(restored.error().code)));
             REQUIRE(restored);
-            projection.emplace(std::move(*restored));
+            CHECK(restored->checkpoint_number == 1);
+            budget.emplace(std::move(restored->budget));
+            projection.emplace(std::move(restored->projection));
         } else {
-            publish_system(source, owner, system, plan);
+            REQUIRE(app::save_standalone_flat_rhs(accepted_input, *budget, base, 1, explicit_caps,
+                                                  images, {8, 1'000'000, 2'000'000}, {}));
         }
+        CHECK(fixture::take(budget->snapshot(clock.elapsed_ns(), {})).started_iterations == 1);
         const auto correction =
             correct(source, owner, system, plan, projection ? *projection : system.projected_rhs());
         if (projection) {
@@ -2735,6 +2772,8 @@ void flat_recovery_process(bool save, bool physical = false) {
         // as in the second iteration of solve_case_pg_flat_equilibrium.
         const auto before = fixture::take(observation.recover(owner, seed.placement(), work, plan));
         const auto& trial = result->trial();
+        REQUIRE(budget->enter_newton(clock.elapsed_ns(), {}));
+        CHECK(fixture::take(budget->snapshot(clock.elapsed_ns(), {})).started_iterations == 2);
         const auto next_tangent = fixture::take(trial.assemble_native_tangent(
             order * (order + 1) / 2, work, plan, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
         const auto next_system = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
@@ -2836,6 +2875,10 @@ void flat_recovery_process(bool save, bool physical = false) {
         if (launch)
             REQUIRE(launch->prepared.clock.admit());
         snapshot(*advanced, observed);
+        const auto consumed = fixture::take(budget->snapshot(clock.elapsed_ns(), {}));
+        REQUIRE(consumed.iteration_limit >= consumed.started_iterations);
+        files::write_file(base / (prefix + "-remaining.txt"),
+                          std::to_string(consumed.iteration_limit - consumed.started_iterations));
         files::write_file(base / (prefix + "-second.txt"), output);
         CHECK(plan.allocated_bytes() > charged);
         verify_parent();
@@ -2843,7 +2886,16 @@ void flat_recovery_process(bool save, bool physical = false) {
     const auto original_path = base / "original.json";
     if (save)
         files::write_file(original_path, document.wire());
-    const auto saved = app::validate_case_file(original_path);
+    if (physical && !save) {
+        REQUIRE(std::filesystem::create_directory(base / "received"));
+        const auto receiving = app::prepare_standalone_static_case(
+            base / "checkpoint-1", original_path, base / "requirements.json", {}, work);
+        INFO((receiving ? "" : std::string{receiving.error().stage} + receiving.error().location));
+        REQUIRE(receiving);
+        advance_physical(receiving->launch, receiving->checkpoint);
+        return;
+    }
+    auto saved = app::validate_case_file(original_path);
     REQUIRE(saved);
     constexpr cp::ResolvedCaseDocumentLimits output{100000, 2000000, 64000000};
     const app::StaticCaseSiRequirements altered_policy =
@@ -2852,7 +2904,7 @@ void flat_recovery_process(bool save, bool physical = false) {
             return fixture_si_request(catalog, bounds, plan, diagnostic, true);
         };
     if (save) {
-        const auto saved_input = fixture::take(app::prepare_static_case_recovery_input(
+        auto saved_input = fixture::take(app::prepare_static_case_recovery_input(
             *saved, recovery_si_request, fixture_si_limits(), work, {}, memory));
         const auto& original = saved_input.source;
         const auto publish_results = [&](const std::filesystem::path& folder,
@@ -2868,7 +2920,9 @@ void flat_recovery_process(bool save, bool physical = false) {
         publish_results(archive, original);
         publish_results(changed_archive, changed_saved.source);
         if (physical) {
-            advance_physical(original, memory, nullptr);
+            const app::StaticCaseRecoveryLaunch run{std::move(*saved), std::move(saved_input),
+                                                    std::move(memory_owner)};
+            advance_physical(run, base / "checkpoint-1");
             return;
         }
         const auto owner = prepare_placement_chart(original, work, workspace, memory);
@@ -2945,10 +2999,6 @@ void flat_recovery_process(bool save, bool physical = false) {
         REQUIRE(launch);
         const auto& current = launch->prepared.source;
         auto& plan = *launch->memory;
-        if (physical) {
-            advance_physical(current, plan, &*launch);
-            return;
-        }
         const auto chart = prepare_placement_chart(current, work, workspace, plan);
         auto reduced = reduce(chart, plan);
         cp::CaseCheckpointDirectoryDiagnostic diagnostic;
@@ -3032,10 +3082,6 @@ void flat_recovery_process(bool save, bool physical = false) {
             CHECK(stale.error().code == Code::StaleGeneration);
         }
     };
-    if (physical) {
-        replay(1, true, false);
-        return;
-    }
     replay(1, true, false, Replay::StaleArchive);
     replay(1, false, false, Replay::ChangedBudget);
     replay(1, true, false, Replay::Foreign);

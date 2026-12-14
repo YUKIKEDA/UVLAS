@@ -24,4 +24,26 @@ encode_checkpoint_resume_budget(CheckpointResumeBudget, CheckpointChunkLimits, c
 read_checkpoint_resume_budget(const LoadedCheckpointDirectory&, core::ResourcePlan&,
                               const std::stop_token&) noexcept;
 
+/// Check syntax, hashes and physical codec once. Only the budget can be
+/// consulted before preparation supplies all seven expected fingerprints.
+class PendingCheckpoint {
+public:
+    [[nodiscard]] static core::Result<PendingCheckpoint>
+    read(const std::filesystem::path&, SourceId, SourceDigest version,
+         const CheckpointManifestLimits&, CheckpointDirectoryLimits, core::ResourcePlan&,
+         const std::stop_token&) noexcept;
+    [[nodiscard]] CheckpointResumeBudget budget() const noexcept {
+        return budget_;
+    }
+    [[nodiscard]] core::Result<LoadedCheckpointDirectory>
+    release(const CheckpointFingerprints&, const std::stop_token&) && noexcept;
+
+private:
+    PendingCheckpoint(LoadedCheckpointDirectory&& saved, CheckpointFingerprints actual,
+                      CheckpointResumeBudget budget) noexcept
+        : saved_(std::move(saved)), actual_(actual), budget_(budget) {}
+    LoadedCheckpointDirectory saved_;
+    CheckpointFingerprints actual_;
+    CheckpointResumeBudget budget_;
+};
 } // namespace uvlas::io::detail

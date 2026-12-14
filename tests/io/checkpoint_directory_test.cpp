@@ -410,6 +410,16 @@ TEST_CASE("Explicit SI requirements bind physical checkpoint precision by exact 
     auto changed = take(frame(load(), bounds));
     CHECK(changed.precision != expected.precision);
     reject(read(changed), Code::CheckpointIncompatible);
+    const auto acquire = [&](io::SourceDigest version) {
+        return cp::PendingCheckpoint::read(dir.path() / "checkpoint-3", input, version, limits,
+                                           files, plan, {});
+    };
+    reject(acquire({}), Code::CheckpointIncompatible);
+    auto pending = take(acquire(expected.version));
+    CHECK(pending.budget() == consumed);
+    reject(std::move(pending).release(changed, {}), Code::CheckpointIncompatible);
+    auto retry = take(acquire(expected.version));
+    CHECK(std::move(retry).release(equivalent, {}));
     CHECK(read(equivalent));
     changed.precision = expected.precision;
     CHECK(changed == expected);
