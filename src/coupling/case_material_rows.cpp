@@ -4,11 +4,13 @@
 #include "aero/p1_interval_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
 #include "case_material_alias.hpp"
+#include "case_material_original_layout.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
 
 #include <cmath>
 #include <memory>
 #include <memory_resource>
+#include <tuple>
 #include <utility>
 
 namespace uvlas::coupling::detail {
@@ -165,7 +167,141 @@ void qualify_shared_rows(const s::PgPreparedPatch& patch, const CaseMaterialRefe
         }
     }
 }
+CaseMaterialReferenceSample qualify_material_row(const CaseMaterialChart& chart,
+                                                 const CaseReferenceSurface& thin,
+                                                 const s::PgPreparedPatch& patch,
+                                                 CaseMaterialSite site,
+                                                 pg::ReferenceArithmetic& m) {
+    auto selected = partition_take(std::visit(
+        [&](const auto& key) -> core::Result<CaseMaterialReferenceSample> {
+            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(key)>,
+                                         CaseMaterialCollocationSite>)
+                return qualify_case_material_collocation_reference(
+                    chart, thin, key.chord_cell, key.span_cell, remaining(m), m.plan);
+            else
+                return qualify_case_material_vertex_reference(chart, thin, key.chord_column,
+                                                              key.span_knot, key.original_span_cell,
+                                                              remaining(m), m.plan);
+        },
+        site));
+    use(m, selected.call_info);
+    // Coincident physical coordinates alone do not prove identical basis rows.
+    const std::array point{query_for(selected.chart.side, selected.reference.partition_record,
+                                     selected.triangle_coordinates)};
+    qualify_shared_rows(patch, selected, point, m);
+    return selected;
+}
+
+struct VertexSite {
+    aero::detail::PointId id{0};
+    CaseMaterialVertexSite site;
+};
+
+std::span<const VertexSite> canonical_sites(std::span<const CaseMaterialOriginalCorner> corners,
+                                            std::span<VertexSite> vertices,
+                                            pg::ReferenceArithmetic& m) {
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        m.visit(1);
+        vertices[i] = {corners[i].canonical, corners[i].site};
+    }
+    const auto key = [](const VertexSite& site) {
+        return std::tuple{site.id, site.site.chord_column, site.site.span_knot,
+                          site.site.original_span_cell};
+    };
+    std::ranges::sort(vertices, [&](const VertexSite& a, const VertexSite& b) {
+        m.visit(1);
+        return key(a) < key(b);
+    });
+    // The layout has already certified that each canonical ID represents
+    // precisely one grid vertex. Use its first incident panel's material side.
+    std::size_t used = 0;
+    for (const auto& vertex : vertices) {
+        m.visit(1);
+        if (used > 0 && vertices[used - 1].id == vertex.id)
+            continue;
+        vertices[used++] = vertex;
+    }
+    return vertices.first(used);
+}
+
 } // namespace
+
+core::Result<PgAeroMap> prepare_case_material_pg_aero_map(
+    const CaseMaterialChart& chart, const CaseReferenceSurface& thin,
+    const s::PgPreparedPatch& patch, std::span<const CaseMaterialOriginalCorner> corners,
+    std::span<const PgAeroCollocation> collocations,
+    const s::PgPreparedReferenceProjection& projection, double maximum_tangent_row_error,
+    const s::PgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
+    constexpr auto operation = core::Operation::PrepareModel;
+    return run(operation, [&]() -> core::Result<PgAeroMap> {
+        using Point = aero::detail::PointId;
+        using LocalCoordinates = std::array<s::ExactRational, 3>;
+        pg::ReferenceArithmetic m{limits, plan};
+        m.cancel();
+        const auto shape = partition_take(chart.panel_shape());
+        const auto count = partition_mul(static_cast<std::uint64_t>(shape[0]),
+                                         static_cast<std::uint64_t>(shape[1]));
+        if (count == 0 || count != collocations.size() || corners.size() != partition_mul(6, count))
+            partition_fail(FailureCode::InvalidInput);
+        const auto ns = static_cast<std::size_t>(shape[1]);
+        if (corners.size() > limits.maximum_partition_visits)
+            partition_fail(FailureCode::ResourceExceeded);
+        auto sites =
+            partition_take(plan.allocate<VertexSite>(partition_index(corners.size()), operation));
+        const auto vertices = canonical_sites(corners, sites.values(), m);
+        const auto total = partition_add(vertices.size(), count);
+        const auto live = partition_add(partition_mul(3, total), partition_mul(6, count));
+        m.admit(live);
+        match_reference(chart, patch, m);
+        auto coordinates =
+            partition_take(plan.allocate<LocalCoordinates>(partition_index(total), operation));
+        auto directions = partition_take(
+            plan.allocate<s::PgMaterialDirections>(partition_index(count), operation));
+        const auto view_bytes = partition_add(storage_bytes<Point>(vertices.size()),
+                                              storage_bytes<s::PgReferencePoint>(total));
+        auto view_storage =
+            partition_take(plan.allocate<std::byte>(partition_index(view_bytes), operation));
+        std::pmr::monotonic_buffer_resource arena{view_storage.values().data(), view_storage.size(),
+                                                  std::pmr::null_memory_resource()};
+        std::pmr::vector<Point> ids{&arena};
+        std::pmr::vector<s::PgReferencePoint> points{&arena};
+        ids.reserve(vertices.size());
+        points.reserve(static_cast<std::size_t>(total));
+
+        const auto qualify = [&](CaseMaterialSite site, std::uint64_t retained) {
+            auto caps = remaining(m);
+            m.reserve_nested_rationals(caps.algebra, retained);
+            pg::ReferenceArithmetic row{caps, plan};
+            auto selected = qualify_material_row(chart, thin, patch, site, row);
+            use(m, row.info());
+            auto& local = coordinates.values()[points.size()];
+            local = std::move(selected.triangle_coordinates);
+            points.push_back(
+                query_for(selected.chart.side, selected.reference.partition_record, local));
+            return selected;
+        };
+        for (const auto& vertex : vertices) {
+            m.visit(1);
+            static_cast<void>(qualify(vertex.site, partition_mul(3, points.size())));
+            ids.push_back(vertex.id);
+        }
+        for (std::size_t i = 0; i < collocations.size(); ++i) {
+            m.visit(1);
+            auto point = qualify(
+                CaseMaterialCollocationSite{partition_index(i / ns), partition_index(i % ns)},
+                partition_add(partition_mul(3, points.size()), partition_mul(6, i)));
+            directions.values()[i] = {std::move(point.chart.chord_tangent),
+                                      std::move(point.chart.span_tangent)};
+        }
+        auto caps = remaining(m);
+        m.reserve_nested_rationals(caps.algebra, live);
+        auto map = partition_take(
+            PgAeroMap::prepare_material(patch, ids, collocations, points, directions.values(),
+                                        projection, maximum_tangent_row_error, caps, plan));
+        m.cancel();
+        return map;
+    });
+}
 
 CaseMaterialRows::CaseMaterialRows(CaseMaterialChartIdentity surface, CaseMaterialSite site,
                                    s::PgProjectedReferenceBatch&& position,
@@ -191,23 +327,9 @@ CaseMaterialRows::prepare(const CaseMaterialChart& chart, const CaseReferenceSur
                               original_load->local_vertex >= 3))
             partition_fail(FailureCode::InvalidInput);
         match_reference(chart, patch, m);
-        auto selected = partition_take(std::visit(
-            [&](const auto& key) -> core::Result<CaseMaterialReferenceSample> {
-                if constexpr (std::is_same_v<std::remove_cvref_t<decltype(key)>,
-                                             CaseMaterialCollocationSite>)
-                    return qualify_case_material_collocation_reference(
-                        chart, reference, key.chord_cell, key.span_cell, remaining(m), plan);
-                else
-                    return qualify_case_material_vertex_reference(
-                        chart, reference, key.chord_column, key.span_knot, key.original_span_cell,
-                        remaining(m), plan);
-            },
-            site));
-        use(m, selected.call_info);
-        // Coincident physical coordinates alone do not prove identical basis rows.
+        auto selected = qualify_material_row(chart, reference, patch, site, m);
         const std::array points{query_for(selected.chart.side, selected.reference.partition_record,
                                           selected.triangle_coordinates)};
-        qualify_shared_rows(patch, selected, points, m);
         auto position =
             partition_take(patch.project_reference(points, projection, remaining(m), plan));
         use(m, position.call_info());

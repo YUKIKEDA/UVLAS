@@ -1,12 +1,15 @@
 #pragma once
 
-#include "discrete_nonpenetration.hpp"
+#include "case_flow_clock.hpp"
 
 #include <memory>
 #include <uvlas/structure/pg_boundary_tangents.hpp>
 #include <uvlas/structure/pg_material_tangents.hpp>
 
 namespace uvlas::coupling::detail {
+
+class CaseMaterialSurfaceModel;
+struct CaseAeroSurfacePanels;
 
 /// Physical face and its fixed structural collocation. Location uses the
 /// actual PG coordinates without claiming a piecewise-affine material stencil.
@@ -46,6 +49,14 @@ public:
 private:
     friend struct PgAeroBuilder;
     friend struct PgAeroTrialData;
+    friend class CaseMaterialSurfaceModel;
+    struct CaseSurface {
+        io::SchemaIdentity source;
+        std::uint64_t surface;
+        aero::detail::PreparedTopologyOwner topology;
+    };
+    void bind_case_surface(io::SchemaIdentity, std::uint64_t,
+                           const aero::detail::PreparedTopologyOwner&) noexcept;
     struct Data;
     explicit PgAeroMap(std::shared_ptr<const Data>) noexcept;
     template <class Position, class Tangents>
@@ -54,6 +65,7 @@ private:
                  std::size_t material_count, const structure::PgReferenceLimits&,
                  core::ResourcePlan&, const Position&, const Tangents&) noexcept;
     std::shared_ptr<const Data> data_;
+    std::optional<CaseSurface> case_surface_;
 };
 
 struct PgAeroState {
@@ -79,6 +91,26 @@ struct PgAeroChart {
     std::span<const aero::detail::EdgeId> load_edges; ///< Ascending canonical non-TE edges.
 };
 
+/// One prescribed surface in the same geometry as the prepared PG chart.
+struct PgPrescribedAeroStage {
+    std::uint64_t surface{};
+    const PrescribedAeroAttachment& prepared;
+    const PrescribedAeroAttachment& current;
+    std::span<const aero::detail::PointId> moving_points;
+    std::span<const PrescribedAeroRow> rows;
+    const PrescribedAeroProjection& projection;
+    PrescribedAeroSamplingLimits limits;
+};
+
+struct CaseMixedAeroAssembly {
+    const PgAeroChart& chart;
+    std::span<const CaseAeroSurfacePanels> surfaces;
+    const case_clock_detail::Grid& clock;
+    const case_clock_detail::Grid& current_clock;
+    CaseFlowClockQuery address;
+    const CaseFlowClockLimits& clock_limits;
+};
+
 struct PgAeroTrialData;
 
 class PgAeroTrial {
@@ -98,8 +130,13 @@ public:
     [[nodiscard]] core::Result<DiscreteCollocation> collocation(std::size_t) const&& = delete;
     [[nodiscard]] std::size_t midpoint_count() const noexcept;
     [[nodiscard]] core::Result<EdgeMidpointVelocity> midpoint(std::size_t) const noexcept;
+    /// The exact time, input stamp and requested side of the mixed trial.
+    [[nodiscard]] core::Result<CaseUniformFlowQuery> known_flow_time() const& noexcept;
+    [[nodiscard]] core::Result<CaseUniformFlowQuery> known_flow_time() const&& = delete;
+    [[nodiscard]] std::optional<CaseFlowClockQuery> clock_address() const noexcept;
 
-    /// Scatter canonical assembled point forces into the retained PG column order.
+    /// Scatter canonical assembled point forces for a single-owner trial.
+    /// A mixed trial routes its original contributions through CaseMaterialSurfaceModel.
     /// Project the exact force enclosures without dropping either words or radii.
     [[nodiscard]] core::Result<core::PlannedBuffer<std::optional<DiscreteLoadVector>>>
     pullback_nodal_forces(const DiscreteCirculationLoads&, core::Precision,
@@ -117,5 +154,23 @@ evaluate_pg_aero_trial(const PgAeroMap&, const PgAeroState&, const PgAeroChart&,
                        const PgAeroLimits&, core::Workspace&, aero::detail::GeometryWorkspace&,
                        aero::detail::GlobalWorkspace&, core::ResourcePlan&,
                        const std::stop_token& = {}) noexcept;
+
+/// Stage all positions before checking the shared geometry, then resolve all
+/// nonpenetration rows and load edges on that same checked snapshot.
+[[nodiscard]] core::Result<PgAeroTrial>
+evaluate_mixed_pg_aero_trial(const io::SiCase&, const PgAeroMap&, const PgAeroState&,
+                             const PgAeroChart&, std::span<const PgPrescribedAeroStage>,
+                             CaseMotionTimeQuery, aero::detail::pchip::CurveWorkspace&,
+                             const PgAeroLimits&, core::Workspace&,
+                             aero::detail::GeometryWorkspace&, aero::detail::GlobalWorkspace&,
+                             core::ResourcePlan&, const std::stop_token& = {}) noexcept;
+
+/// Bind material rows, Case face ownership and a qualified common clock before
+/// publishing the same trial interface used by the circulation and load solve.
+[[nodiscard]] core::Result<PgAeroTrial> evaluate_case_mixed_pg_aero_trial(
+    const io::SiCase&, const PgAeroMap&, const PgAeroState&, const CaseMixedAeroAssembly&,
+    std::span<const PgPrescribedAeroStage>, aero::detail::pchip::CurveWorkspace&,
+    const PgAeroLimits&, core::Workspace&, aero::detail::GeometryWorkspace&,
+    aero::detail::GlobalWorkspace&, core::ResourcePlan&, const std::stop_token& = {}) noexcept;
 
 } // namespace uvlas::coupling::detail
