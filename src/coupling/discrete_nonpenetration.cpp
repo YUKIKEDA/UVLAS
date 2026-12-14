@@ -707,6 +707,7 @@ struct PrimalCirculationData {
     core::PlannedBuffer<NativeCirculationRows> operator_rows;
     a::PreparedTopologyOwner source;
     std::uint64_t steps;
+    ClosedContourExecution closed_contour_execution{};
 };
 
 struct PullbackData {
@@ -1723,12 +1724,14 @@ struct NonpenetrationBuilder {
         a::ClosedContourWorkspace values;
     };
 
-    static constexpr std::size_t max_contour_workers = 4;
+    static constexpr auto max_contour_workers = ClosedContourStageExecution::capacity;
 
     template <class Run>
     static void contour_ranges(std::size_t count, std::size_t workers, p::Work& work,
-                               const Run& run) {
+                               const Run& run, ClosedContourStageExecution* execution = nullptr) {
         if (workers <= 1) {
+            if (execution != nullptr)
+                observe_serial_contour(count, *execution);
             run(0, 0, count, work);
             return;
         }
@@ -1751,6 +1754,9 @@ struct NonpenetrationBuilder {
                         p::Work local{0, cap, work.stop};
                         auto& receipt = receipts[i];
                         try {
+                            if (execution != nullptr)
+                                execution->workers_[i] = {
+                                    first, last, core::current_floating_point_environment()};
                             run(i, first, last, local);
                         } catch (const p::ArithmeticFailure& error) {
                             receipt.failure = core::Failure{error.code, evaluate};
@@ -1775,6 +1781,14 @@ struct NonpenetrationBuilder {
             if (receipt.failure)
                 throw *receipt.failure;
         }
+        if (execution != nullptr)
+            execution->count_ = workers;
+    }
+
+    static void observe_serial_contour(std::size_t count,
+                                       ClosedContourStageExecution& execution) noexcept {
+        execution.workers_.front() = {0, count, core::current_floating_point_environment()};
+        execution.count_ = 1;
     }
 
     static a::GlobalLimits contour_limits(const DiscreteNonpenetrationLimits& limits,
@@ -2693,6 +2707,7 @@ struct NonpenetrationBuilder {
         auto projected = allocate<a::ContourInterval>(memory, multiply_budget(workers, order));
         const auto& geometry = require(input.contact.geometry()).get();
         const auto ambient = ambient_velocity(flow, work);
+        ClosedContourExecution execution;
         contour_ranges(
             order, workers, work,
             [&](std::size_t worker, std::size_t first, std::size_t last, p::Work& local) {
@@ -2717,7 +2732,8 @@ struct NonpenetrationBuilder {
                             project_contour(coefficients[column], request.matrix_absolute);
                     }
                 }
-            });
+            },
+            &execution.assembly);
         auto solution = solve_projected(matrix, std::move(rhs), request, memory, work);
         matrix = {};
         for (std::size_t i = 0; i < owner.transfer.size(); ++i) {
@@ -2741,7 +2757,8 @@ struct NonpenetrationBuilder {
                     residual.values()[row] =
                         dot(record.normal, add_vectors(record.relative, velocity, local), local);
                 }
-            });
+            },
+            &execution.native_residual);
         NativeResidualCheck check{request};
         a::LocalRootScratch rounding;
         for (std::size_t row = 0; row < order; ++row) {
@@ -2756,8 +2773,12 @@ struct NonpenetrationBuilder {
         }
         check.finish();
         work.step();
-        return {std::move(solution), std::move(results), std::move(operator_rows),
-                require(input.contact.reference_topology()), work.used};
+        return {std::move(solution),
+                std::move(results),
+                std::move(operator_rows),
+                require(input.contact.reference_topology()),
+                work.used,
+                execution};
     }
 
     static PrimalCirculationData solve_data(
@@ -3194,7 +3215,8 @@ struct NonpenetrationBuilder {
     static DiscreteCirculation finish_primal(PrimalCirculationData&& data,
                                              ProjectedCaseUniformFlow&& flow) noexcept {
         return {std::move(data.solution),      std::move(flow),        std::move(data.rows),
-                std::move(data.operator_rows), std::move(data.source), data.steps};
+                std::move(data.operator_rows), std::move(data.source), data.steps,
+                data.closed_contour_execution};
     }
 
     static DiscreteCirculation
@@ -3966,15 +3988,17 @@ struct NonpenetrationBuilder {
                 midpoint_induction = allocate<Vector>(memory, edges.size());
                 for (std::size_t i = 0; i < edges.size(); ++i)
                     midpoint_queries.values()[i].emplace(midpoint_query(edges.values()[i].edge));
-                contour_ranges(edges.size(), workers, work,
-                               [&](std::size_t worker, std::size_t first, std::size_t last,
-                                   p::Work& local_work) {
-                                   for (std::size_t i = first; i < last; ++i)
-                                       midpoint_induction.values()[i] = apply_contour(
-                                           *contour, *contour_midpoints[worker],
-                                           *midpoint_queries.values()[i], edges.values()[i].edge,
-                                           midpoint_strengths.values(), limits, local_work);
-                               });
+                contour_ranges(
+                    edges.size(), workers, work,
+                    [&](std::size_t worker, std::size_t first, std::size_t last,
+                        p::Work& local_work) {
+                        for (std::size_t i = first; i < last; ++i)
+                            midpoint_induction.values()[i] =
+                                apply_contour(*contour, *contour_midpoints[worker],
+                                              *midpoint_queries.values()[i], edges.values()[i].edge,
+                                              midpoint_strengths.values(), limits, local_work);
+                    },
+                    &primal.closed_contour_execution.midpoint_induction);
             }
         }
         for (std::size_t i = 0; i < edges.size(); ++i) {
@@ -3996,9 +4020,13 @@ struct NonpenetrationBuilder {
             const auto effective_induction = [&]() -> Vector {
                 if (workers > 1)
                     return midpoint_induction.values()[i];
-                if (contour != nullptr)
+                if (contour != nullptr) {
+                    if (i == 0)
+                        observe_serial_contour(edges.size(),
+                                               primal.closed_contour_execution.midpoint_induction);
                     return apply_contour(*contour, *contour_midpoints.front(), query, edge.edge,
                                          midpoint_strengths.values(), limits, work);
+                }
                 auto action_limits = limits.induction;
                 action_limits.steps = std::min(action_limits.steps, remaining(work));
                 if (i == 0 && edges.size() > 1) {
@@ -5047,13 +5075,14 @@ DiscreteCirculation::DiscreteCirculation(
     linear::Solution<double> solution, ProjectedCaseUniformFlow&& flow,
     core::PlannedBuffer<std::optional<CirculationResidualRow>> rows,
     core::PlannedBuffer<NativeCirculationRows> operator_rows, a::PreparedTopologyOwner source,
-    std::uint64_t steps) noexcept
+    std::uint64_t steps, const ClosedContourExecution& execution) noexcept
     : solution_(std::move(solution)),
       flow_(std::move(flow)),
       rows_(std::move(rows)),
       operator_rows_(std::move(operator_rows)),
       source_(std::move(source)),
-      steps_(steps) {}
+      steps_(steps),
+      closed_contour_execution_(execution) {}
 
 DiscreteCirculation::DiscreteCirculation(DiscreteCirculation&&) noexcept = default;
 DiscreteCirculation& DiscreteCirculation::operator=(DiscreteCirculation&&) noexcept = default;
