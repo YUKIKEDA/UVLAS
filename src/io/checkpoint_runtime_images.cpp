@@ -11,12 +11,17 @@
 #if defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__)
 #include "source_digest.hpp"
 
+#include <bit>
 #include <cmath>
 #include <dlfcn.h>
 #include <gnu/libc-version.h>
 #include <limits>
 #include <link.h>
 #include <locale>
+#if defined(__SANITIZE_ADDRESS__)
+#include <sys/uio.h>
+#include <unistd.h>
+#endif
 #include <unwind.h>
 #endif
 
@@ -187,8 +192,23 @@ struct Capture {
                 if (stop.stop_requested()) {
                     return fail(FailureCode::Cancelled, operation);
                 }
+#if defined(__SANITIZE_ADDRESS__)
+                // The ELF mapping includes ASan redzones between globals. Read its
+                // exact bytes through the kernel without unpoisoning those objects.
+                std::array<std::byte, 4096> buffer;
+                const auto batch = bytes.first(std::min(bytes.size(), buffer.size()));
+                const iovec local{buffer.data(), batch.size()};
+                const auto address = *begin + (segment.p_filesz - bytes.size());
+                const iovec remote{std::bit_cast<void*>(address), batch.size()};
+                const auto copied = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+                if (copied != static_cast<ssize_t>(batch.size())) {
+                    return fail(FailureCode::Unsupported, operation);
+                }
+                hash.update(buffer.data(), batch.size());
+#else
                 const auto batch = bytes.first(std::min(bytes.size(), std::size_t{64} * 1024));
                 hash.update(batch.data(), batch.size());
+#endif
                 bytes = bytes.subspan(batch.size());
             }
         }
