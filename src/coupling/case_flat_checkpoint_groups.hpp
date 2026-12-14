@@ -4,15 +4,8 @@
 
 #include <uvlas/core/resource_plan.hpp>
 
-namespace uvlas::structure::detail {
-class PgFlatReducedSystem;
-}
-
 namespace uvlas::coupling::detail {
-class CasePgChart;
-class CasePgFlatPreparedPatch;
-class CasePgFlatIterate;
-struct CasePgFlatTrialLimits;
+class CasePgFlatReplayState;
 
 /// Physical structural-static inputs at the reference Newton seed. Records
 /// borrow only this owner's storage. The I/O layer adds the Case, SI request,
@@ -25,10 +18,11 @@ public:
     CaseFlatCheckpointGroups& operator=(CaseFlatCheckpointGroups&&) noexcept = default;
 
     [[nodiscard]] static core::Result<CaseFlatCheckpointGroups>
-    prepare(const io::SiCase&, const CasePgChart&, const CasePgFlatPreparedPatch&,
-            const CasePgFlatIterate&, const structure::detail::PgFlatReducedSystem&,
-            const CasePgFlatTrialLimits&, core::ResourcePlan&, core::Operation,
+    prepare(const io::SiCase&, const CasePgFlatReplayState&, core::ResourcePlan&, core::Operation,
             const std::stop_token&) noexcept;
+
+    [[nodiscard]] static core::Result<io::SourceDigest>
+    version_digest(core::ResourcePlan&, core::Operation, const std::stop_token&) noexcept;
 
     [[nodiscard]] Groups groups() const& noexcept;
     [[nodiscard]] Groups groups() const&& = delete;

@@ -2671,7 +2671,7 @@ void flat_recovery_process(bool save, bool physical = false) {
             });
         const auto& owner = state.chart;
         const auto& seed = state.seed;
-        auto& system = state.system;
+        const auto& system = state.system();
         const std::array inputs{state.patch.trial_input()};
         CHECK(exact(seed.trial().potential().lower) <= Q{-1, 25});
         CHECK(exact(seed.trial().potential().upper) >= Q{-1, 25});
@@ -2699,7 +2699,7 @@ void flat_recovery_process(bool save, bool physical = false) {
                                             workspace, plan);
             REQUIRE_FALSE(stale);
             CHECK(stale.error().code == Code::StaleGeneration);
-            system = fixture::take(std::move(system).with_restored_rhs(std::move(*projection), {}));
+            REQUIRE(state.restore_rhs(std::move(*projection), {}));
             CHECK(system.projected_rhs().generation() == core::NumericalGeneration{72});
         }
         auto result =
