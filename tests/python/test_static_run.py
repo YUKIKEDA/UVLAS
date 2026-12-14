@@ -124,7 +124,7 @@ class StaticRun(unittest.TestCase):
         self.inputs(case)
         rejects(5, uvlas.FailureCode.ResourceExceeded, b"flat reference")
 
-        # A repeated axis is valid JSON/schema but not a right-handed frame.
+        # A repeated matrix row is valid JSON/schema but not a right-handed frame.
         case = flat_input(0)
         case["model"]["geometry"][0]["frame"]["rotation"][1] = [1, 0, 0]
         self.inputs(case)
