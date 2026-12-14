@@ -76,16 +76,14 @@ flat_replay_equilibrium_limits(const core::ResourcePlan& plan,
             order * (order + 1) / 2};
 }
 
-core::Result<cf::CasePgFlatReplayState>
-prepare_flat_replay(cf::CasePgFlatReplay& replay, const io::SiCase& source,
-                    core::NumericalGeneration generation, core::Workspace& workspace,
-                    core::ResourcePlan& plan, const std::stop_token& stop,
-                    const cf::CasePgFlatReplayBoundary* boundary) noexcept {
-    constexpr auto operation = core::Operation::Recover;
+namespace {
+template <class Value, class Action>
+core::Result<Value> with_flat_profile(const io::SiCase& source, core::ResourcePlan& plan,
+                                      const std::stop_token& stop, core::Operation operation,
+                                      Action&& action) noexcept {
     using core::FailureCode;
     return core::guard_entry(
-        operation, FailureCode::PrecisionUnresolved, {},
-        [&]() -> core::Result<cf::CasePgFlatReplayState> {
+        operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Value> {
             try {
                 using pg::detail::partition_take;
                 if (stop.stop_requested())
@@ -113,12 +111,38 @@ prepare_flat_replay(cf::CasePgFlatReplay& replay, const io::SiCase& source,
                     equilibrium.trial,
                     equilibrium.reduction,
                     equilibrium.maximum_original_stiffness_entries};
-                return replay.prepare(source, binding, limits, generation, workspace, plan,
-                                      boundary);
+                return std::forward<Action>(action)(binding, limits, equilibrium);
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(
                     core::Failure{error.failure.code, operation, error.failure.details});
             }
+        });
+}
+
+} // namespace
+
+core::Result<void> check_flat_reference(const io::SiCase& source, core::Workspace& workspace,
+                                        core::ResourcePlan& plan,
+                                        const std::stop_token& stop) noexcept {
+    return with_flat_profile<void>(
+        source, plan, stop, core::Operation::PrepareModel,
+        [&](const cf::CasePgRuleBinding& binding, const cf::CasePgFlatReplayLimits& limits,
+            const cf::CasePgFlatEquilibriumLimits& equilibrium) {
+            return cf::CasePgFlatReplay::check_reference(source, binding, limits, equilibrium,
+                                                         workspace, plan);
+        });
+}
+
+core::Result<cf::CasePgFlatReplayState>
+prepare_flat_replay(cf::CasePgFlatReplay& replay, const io::SiCase& source,
+                    core::NumericalGeneration generation, core::Workspace& workspace,
+                    core::ResourcePlan& plan, const std::stop_token& stop,
+                    const cf::CasePgFlatReplayBoundary* boundary) noexcept {
+    return with_flat_profile<cf::CasePgFlatReplayState>(
+        source, plan, stop, core::Operation::Recover,
+        [&](const cf::CasePgRuleBinding& binding, const cf::CasePgFlatReplayLimits& limits,
+            const cf::CasePgFlatEquilibriumLimits&) {
+            return replay.prepare(source, binding, limits, generation, workspace, plan, boundary);
         });
 }
 } // namespace uvlas::app

@@ -19,21 +19,19 @@ core::Result<void> CasePgFlatReplayState::restore_rhs(numerics::PrecisionBuffer<
     return {};
 }
 
-core::Result<CasePgFlatReplayState> CasePgFlatReplay::prepare(
-    const io::SiCase& source, const CasePgRuleBinding& gram, const CasePgFlatReplayLimits& limits,
-    core::NumericalGeneration generation, core::Workspace& workspace, core::ResourcePlan& plan,
-    const CasePgFlatReplayBoundary* boundary) & noexcept {
+core::Result<void> CasePgFlatReplay::prepare_reference(const io::SiCase& source,
+                                                       const CasePgRuleBinding& gram,
+                                                       const CasePgFlatReplayLimits& limits,
+                                                       core::Workspace& workspace,
+                                                       core::ResourcePlan& plan) & noexcept {
     using structure::detail::partition_take;
-    constexpr auto operation = core::Operation::Recover;
+    constexpr auto operation = core::Operation::PrepareModel;
     if (seed_)
         return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation, {}});
-    if (boundary && !boundary->before_tangent)
-        return std::unexpected(core::Failure{core::FailureCode::InvalidInput, operation, {}});
     const auto& work = limits.trial.arithmetic;
     const auto stop = work.cancellation;
     auto result = core::guard_entry(
-        operation, core::FailureCode::PrecisionUnresolved, {},
-        [&]() -> core::Result<CasePgFlatReplayState> {
+        operation, core::FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<void> {
             try {
                 if (stop.stop_requested())
                     return std::unexpected(
@@ -52,6 +50,38 @@ core::Result<CasePgFlatReplayState> CasePgFlatReplay::prepare(
                 trial.constraint_call.cancellation = stop;
                 seed_.emplace(partition_take(
                     CasePgFlatIterate::reference(source, *chart_, inputs, trial, workspace, plan)));
+                return {};
+            } catch (const structure::detail::PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
+    if (!result) {
+        seed_.reset();
+        patch_.reset();
+        chart_.reset();
+        result.error().operation = operation;
+    }
+    return result;
+}
+
+core::Result<CasePgFlatReplayState> CasePgFlatReplay::prepare(
+    const io::SiCase& source, const CasePgRuleBinding& gram, const CasePgFlatReplayLimits& limits,
+    core::NumericalGeneration generation, core::Workspace& workspace, core::ResourcePlan& plan,
+    const CasePgFlatReplayBoundary* boundary) & noexcept {
+    using structure::detail::partition_take;
+    constexpr auto operation = core::Operation::Recover;
+    if (seed_)
+        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation, {}});
+    if (boundary && !boundary->before_tangent)
+        return std::unexpected(core::Failure{core::FailureCode::InvalidInput, operation, {}});
+    if (const auto ready = prepare_reference(source, gram, limits, workspace, plan); !ready)
+        return std::unexpected(core::Failure{ready.error().code, operation, ready.error().details});
+    const auto& work = limits.trial.arithmetic;
+    const auto stop = work.cancellation;
+    auto result = core::guard_entry(
+        operation, core::FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<CasePgFlatReplayState> {
+            try {
                 if (boundary) {
                     const auto admitted = boundary->before_tangent(boundary->state);
                     if (!admitted)
