@@ -4240,6 +4240,11 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 const auto old_matrix = extract(wrong_matrix, solved);
                 REQUIRE_FALSE(old_matrix);
                 CHECK(old_matrix.error().code == core::FailureCode::StaleGeneration);
+                auto above_ceiling = request;
+                above_ceiling.accuracy.residual.budget = std::nextafter(1e-10, 1.);
+                const auto invalid = extract(above_ceiling, solved);
+                REQUIRE_FALSE(invalid);
+                CHECK(invalid.error().code == core::FailureCode::InvalidInput);
                 auto insufficient = request;
                 --insufficient.limits.maximum_results;
                 const auto reduced = extract(insufficient, solved);
@@ -4250,7 +4255,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                     FAIL("loaded modes failure " << static_cast<int>(modes.error().code));
                 CAPTURE(plan.allocated_bytes(), modes->residual_upper, modes->normalization_upper,
                         modes->orthogonality_upper);
-                CHECK(modes->residual_upper <= 1.e-8);
+                CHECK(modes->residual_upper <= request.accuracy.residual.budget);
                 CHECK(modes->normalization_upper <= 1.e-8);
                 CHECK(modes->orthogonality_upper <= 1.e-8);
                 REQUIRE(modes->original.targets.size() == 4);
@@ -5067,8 +5072,8 @@ TEST_CASE("Following end forces retain the nonsymmetric tangent in a rotated wel
 }
 
 TEST_CASE("The full conservative welded spectrum retains a negative mode under compression",
-          "[.beam-weld-compression][V-BEAM][BM-D06][SI-D09][CN-D04][FD-05][EIG-03][EIG-06]["
-          "verification][negative]") {
+          "[.beam-weld-compression][N4-07][V-BEAM][BM-D06][SI-D09]"
+          "[CN-D04][FD-05][EIG-03][EIG-06][verification][negative]") {
     const auto& section = bend_sections.front();
     auto input = preload_case(section);
     auto& loads = input.field("analysis").field("loads").elements;
@@ -5077,10 +5082,9 @@ TEST_CASE("The full conservative welded spectrum retains a negative mode under c
     verify_weld(input, section, 0, WeldCheck::CompressionModes);
 }
 
-TEST_CASE(
-    "Loaded axial welds return all original operators with the clamp wrench",
-    "[.beam-weld-preload][V-BEAM][BM-D01][BM-D06][SI-D05][SI-D09][CN-D04][FD-05][EIG-03][EIG-06]["
-    "verification][negative]") {
+TEST_CASE("Loaded axial welds return all original operators with the clamp wrench",
+          "[.beam-weld-preload][N4-07][V-BEAM][BM-D01][BM-D06][SI-D05][SI-D09]"
+          "[CN-D04][FD-05][EIG-03][EIG-06][verification][negative]") {
     const auto& section = bend_sections.front();
     auto input = preload_case(section);
     verify_weld(input, section, 0, WeldCheck::Preload);
