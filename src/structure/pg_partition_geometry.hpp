@@ -364,18 +364,16 @@ struct PgPartitionGeometry {
         }
         partition_fail(core::FailureCode::GeometryInvalid);
     }
-    void clip_half(std::span<const PgPartitionClipEdge> polygon, core::Index cut, int sign,
+    void clip_half(std::span<const PgPartitionClipEdge> polygon,
+                   std::span<const std::int8_t> cut_signs, core::Index cut, int sign,
                    std::size_t output_side) {
         const auto first = clip_edge_count;
         for (std::size_t i = 0; i < polygon.size(); ++i) {
+            op.visit();
             const auto& a = polygon[i];
             const auto b = polygon[(i + 1) % polygon.size()].vertex;
-            const auto sa = sign * op.line_value(data.lines.values()[static_cast<std::size_t>(cut)],
-                                                 vertex(a.vertex))
-                                       .sign();
-            const auto sb =
-                sign *
-                op.line_value(data.lines.values()[static_cast<std::size_t>(cut)], vertex(b)).sign();
+            const auto sa = sign * cut_signs[static_cast<std::size_t>(a.vertex)];
+            const auto sb = sign * cut_signs[static_cast<std::size_t>(b)];
             if (sa >= 0)
                 append(scratch.clip[output_side],
                        clip_edge_count) = {a.vertex, sa == 0 && sb < 0 ? cut : a.line};
@@ -391,7 +389,9 @@ struct PgPartitionGeometry {
             partition_fail(core::FailureCode::GeometryInvalid);
         append(scratch.pieces[output_side], clip_piece_count) = {first, count};
     }
-    void arrange() {
+    void arrange(std::span<std::int8_t> signs) {
+        const auto cut_signs = signs.first(static_cast<std::size_t>(data.vertex_count));
+        constexpr std::int8_t unknown = 2;
         const std::array corners{find_corner(false, false), find_corner(true, false),
                                  find_corner(true, true), find_corner(false, true)};
         for (std::size_t i = 0; i < 4; ++i)
@@ -400,6 +400,9 @@ struct PgPartitionGeometry {
         clip_piece_count = 1;
         clip_edge_count = 4;
         for (core::Index cut = 0; cut < partition_index(data.line_count); ++cut) {
+            const auto& line = data.lines.values()[static_cast<std::size_t>(cut)];
+            op.visit(cut_signs.size());
+            std::ranges::fill(cut_signs, unknown);
             const auto next = 1 - active_clip;
             const auto old_count = clip_piece_count;
             clip_piece_count = 0;
@@ -412,16 +415,17 @@ struct PgPartitionGeometry {
                 bool positive = false, negative = false;
                 for (const auto& edge : polygon) {
                     op.visit();
-                    const auto value =
-                        op.line_value(data.lines.values()[static_cast<std::size_t>(cut)],
-                                      vertex(edge.vertex))
-                            .sign();
+                    // All polygons use the same immutable arrangement vertices.
+                    auto& value = cut_signs[static_cast<std::size_t>(edge.vertex)];
+                    if (value == unknown)
+                        value = static_cast<std::int8_t>(
+                            op.line_value(line, vertex(edge.vertex)).sign());
                     positive = positive || value > 0;
                     negative = negative || value < 0;
                 }
                 if (positive && negative) {
-                    clip_half(polygon, cut, 1, next);
-                    clip_half(polygon, cut, -1, next);
+                    clip_half(polygon, cut_signs, cut, 1, next);
+                    clip_half(polygon, cut_signs, cut, -1, next);
                 } else {
                     const auto first = clip_edge_count;
                     for (const auto edge : polygon)
@@ -452,13 +456,19 @@ struct PgPartitionGeometry {
     PgPartitionPoint interior(std::span<const PgPartitionClipEdge> polygon) {
         for (std::size_t i = 0; i < polygon.size(); ++i) {
             op.visit();
-            const auto& a = vertex(polygon[i].vertex);
-            const auto& b = vertex(polygon[(i + 1) % polygon.size()].vertex);
-            const auto& c = vertex(polygon[(i + 2) % polygon.size()].vertex);
-            if (op.orientation(a, b, c).sign() != 0) {
-                const auto ab_s = op.add(a.s, b.s), ab_t = op.add(a.t, b.t);
-                return {op.div(op.add(ab_s, c.s), three), op.div(op.add(ab_t, c.t), three)};
-            }
+            const auto& first = polygon[i];
+            const auto& second = polygon[(i + 1) % polygon.size()];
+            const auto third = polygon[(i + 2) % polygon.size()].vertex;
+            // Each nonzero edge determines its canonical supporting line.
+            // Two consecutive edges on distinct lines meet at a noncollinear triple.
+            if (first.line == second.line || first.vertex == second.vertex ||
+                second.vertex == third)
+                continue;
+            const auto& a = vertex(first.vertex);
+            const auto& b = vertex(second.vertex);
+            const auto& c = vertex(third);
+            const auto ab_s = op.add(a.s, b.s), ab_t = op.add(a.t, b.t);
+            return {op.div(op.add(ab_s, c.s), three), op.div(op.add(ab_t, c.t), three)};
         }
         partition_fail(core::FailureCode::GeometryInvalid);
     }
@@ -516,20 +526,41 @@ struct PgPartitionGeometry {
             result.first_vertex = partition_index(data.piece_vertex_count);
             for (std::size_t j = 0; j < polygon.size(); ++j) {
                 const auto a = polygon[j].vertex, b = polygon[(j + 1) % polygon.size()].vertex;
+                const auto line = polygon[j].line;
+                const auto [lower, upper] = std::minmax(a, b);
+                if (a == b)
+                    partition_fail(core::FailureCode::GeometryInvalid);
                 auto order = scratch.order.values();
                 std::size_t count = 0;
-                for (std::size_t k = 0; k < data.vertex_count; ++k) {
+                // Every arrangement vertex on this line occurs in at least one of its
+                // pairs. Canonical vertex indices order the collinear points along it.
+                for (core::Index k = 0; k < partition_index(data.line_count); ++k) {
+                    if (k == line)
+                        continue;
                     op.visit();
-                    if (op.on_segment(vertex(a), vertex(b), data.vertices.values()[k]))
-                        order[count++] = static_cast<core::Index>(k);
+                    const auto candidate = data.pairs.values()[pair_index(line, k)];
+                    if (candidate >= lower && candidate <= upper)
+                        order[count++] = candidate;
                 }
                 auto selected = order.first(count);
                 partition_sort(op, selected, scratch.merge.values(),
                                [&](core::Index x, core::Index y) { return a < b ? x < y : y < x; });
                 if (count < 2 || selected.front() != a || selected.back() != b)
                     partition_fail(core::FailureCode::GeometryInvalid);
-                for (std::size_t k = 0; k + 1 < count; ++k)
-                    append(data.piece_vertices, data.piece_vertex_count) = selected[k];
+                // Concurrent lines can produce the same vertex. Omit the last distinct
+                // vertex because the next polygon edge starts there.
+                for (std::size_t k = 0; k + 1 < count; ++k) {
+                    op.visit();
+                    if (selected[k] != selected[k + 1]) {
+                        const auto from = selected[k], to = selected[k + 1];
+                        const auto occurrence = data.piece_vertex_count;
+                        append(data.piece_vertices, data.piece_vertex_count) = from;
+                        op.visit();
+                        scratch.occurrences.values()[static_cast<std::size_t>(occurrence)] = {
+                            std::min(from, to), std::max(from, to),
+                            partition_index(data.piece_count), line, from < to};
+                    }
+                }
             }
             result.vertex_count = partition_index(data.piece_vertex_count) - result.first_vertex;
             auto indices =
