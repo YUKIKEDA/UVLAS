@@ -3955,11 +3955,13 @@ MixedEndpoint prepare_mixed_endpoint(const io::SiCase& typed, const c::CasePgCha
         }
     }
     const auto t2 = f.r("5", "2"), t1 = f.r("5", "4"), t0 = f.r("0");
-    const c::PgFlatBdf2Step step{{t2, {id, now}, {id, zero}},
-                                 {t1, {id, past}, {id, zero}},
-                                 {t0, {id, past}, {id, zero}},
-                                 {id, direction},
-                                 {id, zero}};
+    const auto correction = take(c::PgFlatBdf2Correction::solve(
+        owner, {t2, {id, now}, {id, zero}}, {t1, {id, past}, {id, zero}},
+        {t0, {id, past}, {id, zero}}, {id, direction}, work, plan));
+    const auto step = correction.step();
+    for (const auto& velocity : step.delta_velocity.values)
+        for (const auto& component : velocity)
+            CHECK(component.sign() == 0);
     const c::PgFlatMomentumLimits limits{work, work, {work, work, 128, 100}, work};
     const c::PgFlatEndpointLimits caps{limits, work, work, 1e-12, 1e-12};
     auto context = candidate.context;
