@@ -129,28 +129,32 @@ class CaseFileOperations(unittest.TestCase):
             check(example)
             check(valid)
             retained = uvlas.load_case(path).value
-            original = retained.source_sha256
-            for side in ("first", "second"):
-                with self.subTest(side=side):
-                    key = side + "_end"
-                    missing = copy.deepcopy(valid)
-                    del missing[key]
-                    check(missing, uvlas.FailureCode.InvalidInput)
-                    for target in ("rigid", "shell"):
-                        wrong = copy.deepcopy(valid)
-                        wrong[side] = {"kind": target, "id": "1"}
-                        check(wrong, uvlas.FailureCode.InvalidInput)
-                        del wrong[key]
-                        check(wrong)
-                    check({**valid, key: "Start"}, uvlas.FailureCode.Unsupported)
-                    check({**valid, key: 0}, uvlas.FailureCode.InvalidInput)
-                    check(
-                        {**valid, side: {"kind": "beam", "id": "99"}},
-                        uvlas.FailureCode.InvalidInput,
-                    )
-                    check({**valid, key: "end" if side == "first" else "start"})
-                    self.assertNotEqual(uvlas.load_case(path).value.source_sha256, original)
-                    self.assertEqual(retained.source_sha256, original)
+            try:
+                original = retained.source_sha256
+                for side in ("first", "second"):
+                    with self.subTest(side=side):
+                        key = side + "_end"
+                        missing = copy.deepcopy(valid)
+                        del missing[key]
+                        check(missing, uvlas.FailureCode.InvalidInput)
+                        for target in ("rigid", "shell"):
+                            wrong = copy.deepcopy(valid)
+                            wrong[side] = {"kind": target, "id": "1"}
+                            check(wrong, uvlas.FailureCode.InvalidInput)
+                            del wrong[key]
+                            check(wrong)
+                        check({**valid, key: "Start"}, uvlas.FailureCode.Unsupported)
+                        check({**valid, key: 0}, uvlas.FailureCode.InvalidInput)
+                        check(
+                            {**valid, side: {"kind": "beam", "id": "99"}},
+                            uvlas.FailureCode.InvalidInput,
+                        )
+                        check({**valid, key: "end" if side == "first" else "start"})
+                        self.assertNotEqual(uvlas.load_case(path).value.source_sha256, original)
+                        self.assertEqual(retained.source_sha256, original)
+            finally:
+                # The checked file and its root must close before Windows removes them.
+                del retained
 
     def test_reference_digest_precedes_role_validation(self):
         case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
@@ -212,15 +216,18 @@ class CaseFileOperations(unittest.TestCase):
                     result = uvlas.load_case(path)
                     other = uvlas.case_from_dict(case, reference_root=root)
                     output = cli("validate", path)
-                    if scenario == "matching geometry":
-                        self.assertTrue(result.ok)
-                        self.assertTrue(other.ok)
-                        self.assertEqual(output.returncode, 0, output.stderr)
-                    else:
-                        self.assert_failure(result, uvlas.FailureCode.InvalidInput)
-                        self.assert_failure(other, uvlas.FailureCode.InvalidInput)
-                        self.assertEqual(output.returncode, 2, output.stderr)
-                        self.assertIn(b"Nastran sidecar format", output.stderr)
+                    try:
+                        if scenario == "matching geometry":
+                            self.assertTrue(result.ok)
+                            self.assertTrue(other.ok)
+                            self.assertEqual(output.returncode, 0, output.stderr)
+                        else:
+                            self.assert_failure(result, uvlas.FailureCode.InvalidInput)
+                            self.assert_failure(other, uvlas.FailureCode.InvalidInput)
+                            self.assertEqual(output.returncode, 2, output.stderr)
+                            self.assertIn(b"Nastran sidecar format", output.stderr)
+                    finally:
+                        del result, other
 
     def test_static_observation_references_across_input_routes(self):
         verification = Path(__file__).resolve().parents[2] / "docs/verification/IM-06"
