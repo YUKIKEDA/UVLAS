@@ -84,19 +84,18 @@ TEST_CASE("PG local rank owns the full unconditioned basis and source maps",
         if (k != 0)
             REQUIRE(selected[k - 1] < selected[k]);
         const auto j = static_cast<core::Index>(selected[k]);
-        if (j < 33) {
-            CHECK(take(rank.required(basis, {j}, algebra, reads)) == one);
-        } else {
-            const auto source = PgRankOriginalColumn{j - 33};
-            CHECK(take(rank.original(basis, source, algebra, reads)) == one);
-            CHECK(take(rank.source_map(basis, source, algebra, reads)) == one);
+        if (j >= 33)
+            CHECK(take(rank.source_map(basis, {j - 33}, algebra, reads)) == one);
+        // Selected source coordinates are the complete unit column, including
+        // rows that are neither the selected row nor its immediate neighbor.
+        for (std::size_t i = 0; i < selected.size(); ++i) {
+            const auto row = PgRankBasisColumn{static_cast<core::Index>(i)};
+            const auto& expected = i == k ? one : zero;
+            if (j < 33)
+                CHECK(take(rank.required(row, {j}, algebra, reads)) == expected);
+            else
+                CHECK(take(rank.original(row, {j - 33}, algebra, reads)) == expected);
         }
-        const auto neighbor =
-            PgRankBasisColumn{static_cast<core::Index>((k + 1) % selected.size())};
-        if (j < 33)
-            CHECK(take(rank.required(neighbor, {j}, algebra, reads)) == zero);
-        else
-            CHECK(take(rank.original(neighbor, {j - 33}, algebra, reads)) == zero);
     }
     REQUIRE(selected[0] == 0);
     const auto quarter = literal.r("1", "4");
@@ -205,6 +204,14 @@ TEST_CASE("PG rank preparation rejects short budgets without changing sources",
                                              inputs.workspace, cancelled),
                   core::FailureCode::Cancelled);
     CHECK(cancelled.allocated_bytes() == 0);
+    cap = limits();
+    for (const auto digits : {0U, 129U}) {
+        cap.maximum_digits = digits;
+        check_failure(PgRankPreparation::prepare(inputs.dictionary, inputs.partition, cap,
+                                                 inputs.workspace, cancelled),
+                      core::FailureCode::ResourceExceeded);
+        CHECK(cancelled.allocated_bytes() == 0);
+    }
     const auto lease = take(inputs.workspace.acquire());
     check_failure(PgRankPreparation::prepare(inputs.dictionary, inputs.partition, limits(),
                                              inputs.workspace, cancelled),
@@ -272,6 +279,9 @@ TEST_CASE("PG bounded rank retries a prime dividing a real input denominator",
     CHECK(info.prime == 2147483629);
     CHECK(info.rank == 109);
     CHECK(info.proof_rows == info.active_rows * info.candidates);
+    core::ResourcePlan replay_budget{info.preflight_bytes};
+    CHECK(rank.validate_for(inputs.dictionary, inputs.partition, limits(), inputs.workspace,
+                            replay_budget));
 }
 
 TEST_CASE("PG bounded rank retains tiny nonzero curvature and rejects insufficient lifting",
@@ -382,6 +392,8 @@ TEST_CASE("Owned PG rank recipes reproduce dictionary G and full-background J",
 
     const auto originals = take(current.dictionary.original_columns());
     const auto raw_c = take(current.dictionary.anchor_c_map());
+    const auto basis_size = take(rank.selected()).size();
+    std::size_t aliases = 0;
     for (core::Index ordinal = 0; ordinal < originals; ++ordinal) {
         const auto target = PgRankAnchorColumn{ordinal};
         const auto unit = take(rank.recipe(target, 0, algebra, reads));
@@ -403,7 +415,17 @@ TEST_CASE("Owned PG rank recipes reproduce dictionary G and full-background J",
             CHECK(actual.coefficient == take(f.r("0").subtract(entry.coefficient, algebra, reads)));
         }
         CHECK(take(rank.recipe_terms(target)) == static_cast<std::uint64_t>(term));
+        if (term == 1) {
+            ++aliases;
+            for (std::size_t i = 0; i < basis_size; ++i) {
+                const PgRankBasisColumn basis{static_cast<core::Index>(i)};
+                CHECK(take(rank.anchor(basis, target, algebra, reads)) ==
+                      take(rank.original(basis, {ordinal}, algebra, reads)));
+            }
+        }
     }
+    CHECK(aliases > 0);
+    CHECK(aliases < static_cast<std::size_t>(originals));
 }
 
 TEST_CASE("PG rank revalidates equivalence and rejects stale same-shape sources under limits",
@@ -419,9 +441,13 @@ TEST_CASE("PG rank revalidates equivalence and rejects stale same-shape sources 
     const auto proof =
         take(rank.validate_for(current.dictionary, current.partition, cap, workspace, plan));
     CHECK(proof.steps > saved.steps);
-    CHECK(proof.preflight_bytes == saved.preflight_bytes);
+    CHECK(proof.preflight_bytes < saved.preflight_bytes);
     CHECK(proof.allocated_payload_bytes == plan.allocated_bytes());
-    CHECK(proof.allocated_payload_bytes == saved.allocated_payload_bytes);
+    CHECK(proof.allocated_payload_bytes < saved.allocated_payload_bytes);
+    // Both calls forecast all non-coordinate ownership from the same source.
+    // Sparse storage skips unneeded entries in the saved coordinate bound.
+    CHECK(saved.allocated_payload_bytes - proof.allocated_payload_bytes <
+          saved.preflight_bytes - proof.preflight_bytes);
 
     cap.maximum_steps = proof.steps;
     cap.maximum_payload_bytes = proof.preflight_bytes;

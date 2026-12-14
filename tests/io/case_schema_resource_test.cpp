@@ -1,3 +1,4 @@
+#include "case_schema_payload.hpp"
 #include "input_document_detail.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -13,7 +14,9 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <stop_token>
 #include <string_view>
+#include <utility>
 #if defined(_WIN32)
 #include <malloc.h>
 #endif
@@ -22,10 +25,15 @@ namespace {
 // Process-local injection belongs only to this dedicated test executable.
 constinit std::atomic<std::int64_t> remaining{-1};
 constinit std::atomic<std::uint64_t> attempts{0};
+// NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+thread_local std::stop_source* cancel_on_allocation = nullptr;
 // Replacement new injects only its standard allocation failure. Throwing
 // arbitrary exceptions here can violate standard-library noexcept contracts;
 // core/failure_test.cpp tests guard_entry's arbitrary-exception guarantee.
 void allocation_attempt() {
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    if (auto* stop = std::exchange(cancel_on_allocation, nullptr))
+        static_cast<void>(stop->request_stop());
     const auto next = remaining.load(std::memory_order_relaxed);
     if (next != -1) {
         attempts.fetch_add(1, std::memory_order_relaxed);
@@ -238,6 +246,38 @@ bool same_snapshot(const SchemaCase& value, const SchemaSnapshot& expected) {
     return observed && *observed == expected;
 }
 } // namespace
+
+TEST_CASE("Case acquisition can cancel during typed schema lowering",
+          "[negative][property][IO4-01][N4-02][N4-08]") {
+    core::ResourcePlan input_plan{schema_budget};
+    const auto document =
+        read_schema_source(uvlas::test::case_schema_corpus::roots.front().json, input_plan);
+    REQUIRE(document);
+    const auto input = document->view();
+    REQUIRE(input);
+    const auto identity = input->identity;
+    const SchemaLimits request{generous_quotas()};
+    SchemaDiagnostic diagnostic;
+    core::ResourcePlan stopped_plan{schema_budget};
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
+    cancel_on_allocation = &stop;
+    const auto interrupted = io::detail::validate_case_schema_cancellable(
+        *document, request, stopped_plan, &diagnostic, stop.get_token());
+    cancel_on_allocation = nullptr;
+    REQUIRE(stop.stop_requested());
+    REQUIRE_FALSE(interrupted);
+    CHECK(interrupted.error().code == core::FailureCode::Cancelled);
+    CHECK(interrupted.error().operation == core::Operation::PrepareModel);
+    CHECK_FALSE(diagnostic.detail());
+    CHECK(stopped_plan.allocated_bytes() > 0);
+
+    core::ResourcePlan retry_plan{schema_budget};
+    const auto retry = validate_case_schema(*document, request, retry_plan, &diagnostic);
+    REQUIRE(retry);
+    CHECK(stopped_plan.allocated_bytes() < retry_plan.allocated_bytes());
+    CHECK(retry->source_identity() == identity);
+}
 
 TEST_CASE("Schema allocation failures preserve source old result and successful charges",
           "[negative][property][IO4-01][N4-02][N4-08]") {

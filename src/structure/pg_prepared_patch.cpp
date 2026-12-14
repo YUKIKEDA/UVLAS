@@ -101,6 +101,7 @@ core::Result<PgPreparedPatch> PgPreparedPatch::prepare(PgFixedDiscreteGramCertif
                                                        core::ResourcePlan& plan) noexcept {
     return partition_entry([&]() -> core::Result<PgPreparedPatch> {
         auto coordinates = derive(source.conditioning(), source.rule(), limits, workspace, plan);
+        coordinates.info.fixed_rule_workers = source.worker_count();
         return PgPreparedPatch{std::move(source), std::move(coordinates)};
     });
 }
@@ -122,6 +123,15 @@ std::optional<std::span<const PgOwnedDiscreteVolumePoint>>
 PgPreparedPatch::fixed_rule() const& noexcept {
     if (const auto* fixed = std::get_if<PgFixedDiscreteGramCertificate>(&conditioning_))
         return fixed->rule();
+    return std::nullopt;
+}
+
+std::optional<PgDiscreteGramExecution> PgPreparedPatch::fixed_gram_execution() const noexcept {
+    if (const auto* fixed = std::get_if<PgFixedDiscreteGramCertificate>(&conditioning_)) {
+        auto execution = fixed->execution();
+        if (!execution.tasks().empty())
+            return execution;
+    }
     return std::nullopt;
 }
 
