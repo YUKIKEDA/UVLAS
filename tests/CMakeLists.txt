@@ -1311,6 +1311,13 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
             set_tests_properties(python.static_prepare_reference PROPERTIES
                 LABELS "IO4-01;IO4-02;FD-08;FD-11;integration;verification"
                 PROCESSORS 2 TIMEOUT 7200)
+            # Link the accepted-state comparator separately from the wheel and CSV oracle.
+            add_executable(uvlas_test_static_observation_probe EXCLUDE_FROM_ALL
+                app/static_observation_probe.cpp ../src/app/compare_static_observation.cpp)
+            uvlas_configure_target(uvlas_test_static_observation_probe)
+            target_include_directories(uvlas_test_static_observation_probe PRIVATE
+                "${PROJECT_SOURCE_DIR}/src")
+            target_link_libraries(uvlas_test_static_observation_probe PRIVATE uvlas_app_recovery)
             # The producer must live in the same executable image as the receiver.
             # Keep both fixture writers out of the normal CLI, extension and packages.
             add_library(uvlas_test_resume_main OBJECT "${PROJECT_SOURCE_DIR}/src/app/main.cpp")
