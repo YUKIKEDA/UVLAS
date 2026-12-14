@@ -1006,9 +1006,12 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                         admit();
                         stage = Stage::AdvanceCandidate;
                         const auto next_id = core::TrialId{partition_add(trial_id.value(), 1)};
+                        using ForceGrid = pg::detail::PgFlatForceGrid;
+                        const auto force_grid =
+                            attempt_id == i ? ForceGrid::Standard : ForceGrid::Refined;
                         auto next = partition_take(current.advance(source, owner, inputs, reduced,
                                                                    correction, limits.trial,
-                                                                   workspace, plan));
+                                                                   workspace, plan, force_grid));
                         previous = std::move(physical);
                         previous_id = trial_id;
                         current = std::move(next);

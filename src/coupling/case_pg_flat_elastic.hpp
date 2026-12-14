@@ -24,7 +24,9 @@ public:
     [[nodiscard]] core::Result<structure::detail::PgFlatOriginalElasticVolumeAction>
     volume_actions(const CaseStaticPgPointPatch&, const structure::detail::PgFlatVolumeGradient&,
                    const structure::detail::PgFlatVolumeGradient* tangent_direction,
-                   const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+                   const structure::PgReferenceLimits&, core::ResourcePlan&,
+                   structure::detail::PgFlatForceGrid =
+                       structure::detail::PgFlatForceGrid::Standard) const noexcept;
 
     /// Prepare one exact native constitutive triangle reusable across selected directions.
     [[nodiscard]] core::Result<structure::detail::PgFlatTangentMoments>

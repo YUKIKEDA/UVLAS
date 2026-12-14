@@ -183,6 +183,8 @@ private:
     EntryIndices entry_indices_;
 };
 
+enum class PgFlatForceGrid : std::uint8_t { Standard, Refined };
+
 struct PgFlatOriginalElasticVolumeAction {
     PgPreparedPatchIdentity patch;
     core::Index volume;
@@ -204,7 +206,8 @@ integrate_pg_flat_original_elastic_action(const PgPreparedPatch&, const PgFlatMo
                                           const PgShellElasticLaw&,
                                           const PgFlatVolumeGradient& placement,
                                           const PgFlatVolumeGradient* tangent_direction,
-                                          const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+                                          const PgReferenceLimits&, core::ResourcePlan&,
+                                          PgFlatForceGrid = PgFlatForceGrid::Standard) noexcept;
 
 /// Exact isotropic StVK with zero initial Green strain. The three gradients
 /// must use the same original patch, volume and material side. Both direction

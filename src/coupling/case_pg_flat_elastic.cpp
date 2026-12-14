@@ -264,8 +264,8 @@ core::Result<pg::detail::PgFlatElasticWork> CasePgFlatElastic::volume_work(
 core::Result<pg::detail::PgFlatOriginalElasticVolumeAction>
 CasePgFlatElastic::volume_actions(const CaseStaticPgPointPatch& bound, const Gradient& placement,
                                   const Gradient* tangent_direction,
-                                  const pg::PgReferenceLimits& limits,
-                                  core::ResourcePlan& memory) const noexcept {
+                                  const pg::PgReferenceLimits& limits, core::ResourcePlan& memory,
+                                  pg::detail::PgFlatForceGrid grid) const noexcept {
     if (limits.cancellation.stop_requested())
         return std::unexpected(core::Failure{FailureCode::Cancelled, evaluation});
     if (!io::detail::same_identity(source_, bound.source()))
@@ -274,7 +274,8 @@ CasePgFlatElastic::volume_actions(const CaseStaticPgPointPatch& bound, const Gra
         patch_, materials_, independent_, continuous_, placement, limits, memory,
         [&](const pg::PgShellElasticLaw& material, const pg::PgReferenceLimits& left) {
             return pg::detail::integrate_pg_flat_original_elastic_action(
-                bound.patch(), primary_, material, placement, tangent_direction, left, memory);
+                bound.patch(), primary_, material, placement, tangent_direction, left, memory,
+                grid);
         });
 }
 core::Result<pg::detail::PgFlatTangentMoments> CasePgFlatElastic::volume_tangent_moments(

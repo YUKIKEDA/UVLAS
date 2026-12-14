@@ -754,13 +754,17 @@ NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolum
 // recovery path if the finer action exhausts the available rational width.
 template <class Project>
 auto project_force_on_admitted_grid(const PgReferenceLimits& limits, bool allow_coarse,
-                                    Project project) {
-    constexpr std::uint64_t fine_bits = 384;
+                                    PgFlatForceGrid grid, Project project) {
+    // Once the tangent has required refinement, enclose the next residual
+    // on a finer grid too. Preserve the same width checks and work ledger.
     const auto baseline = projection_bits(limits, 256);
-    if (limits.algebra.maximum_value_bits / 8 >= fine_bits &&
-        limits.algebra.maximum_work_bits / 8 >= fine_bits) {
+    for (const auto bits : std::array<std::uint32_t, 2>{512, 384}) {
+        if ((bits == 512 && grid == PgFlatForceGrid::Standard) ||
+            limits.algebra.maximum_value_bits / 8 < bits ||
+            limits.algebra.maximum_work_bits / 8 < bits)
+            continue;
         try {
-            return project(static_cast<std::uint32_t>(fine_bits));
+            return project(bits);
         } catch (const PartitionAbort& error) {
             if (!exact_width_exceeded(error.failure))
                 throw;
@@ -779,8 +783,8 @@ auto project_force_on_admitted_grid(const PgReferenceLimits& limits, bool allow_
 NativeEnclosures original_force(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
                                 const Stress& s, std::span<Tensor> first_piola,
                                 const PgFlatMoments& moments, std::uint64_t live,
-                                std::optional<std::uint32_t>& force_grid,
-                                ReferenceArithmetic& math) {
+                                std::optional<std::uint32_t>& force_grid, ReferenceArithmetic& math,
+                                PgFlatForceGrid grid) {
     try {
         add_first_piola(f, s, first_piola, math);
         auto exact = scatter(patch, f, first_piola, moments, live, math);
@@ -801,7 +805,7 @@ NativeEnclosures original_force(const PgPreparedPatch& patch, const PgFlatVolume
     }
     // The force enclosure serves componentwise Newton residuals, which can
     // require much tighter absolute widths than the strain energy.
-    return project_force_on_admitted_grid(math.limits, true, [&](std::uint32_t bits) {
+    return project_force_on_admitted_grid(math.limits, true, grid, [&](std::uint32_t bits) {
         auto force = projected_force(patch, f, s, first_piola, moments, bits, live, math);
         force_grid = bits;
         return force;
@@ -1911,7 +1915,7 @@ core::Result<PgFlatNativeStiffnessTriangle> PgFlatTangentMoments::assemble_nativ
 core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elastic_action(
     const PgPreparedPatch& patch, const PgFlatMoments& moments, const PgShellElasticLaw& law,
     const PgFlatVolumeGradient& f, const PgFlatVolumeGradient* h, const PgReferenceLimits& limits,
-    core::ResourcePlan& memory) noexcept {
+    core::ResourcePlan& memory, PgFlatForceGrid grid) noexcept {
     return core::guard_entry(
         operation, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<PgFlatOriginalElasticVolumeAction> {
@@ -1961,10 +1965,11 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                     if (h != nullptr || !exact_width_exceeded(exact.failure))
                         throw;
                     green.reset();
-                    return project_force_on_admitted_grid(limits, false, [&](std::uint32_t bits) {
-                        return projected_original_action(patch, f, material, moments, two, bits,
-                                                         active_live, math);
-                    });
+                    return project_force_on_admitted_grid(
+                        limits, false, grid, [&](std::uint32_t bits) {
+                            return projected_original_action(patch, f, material, moments, two, bits,
+                                                             active_live, math);
+                        });
                 }
                 auto energy = strain_energy(*green, f, material, moments, f.jacobian_cubic_metres,
                                             two, partition_add(input_live, stress_width), math);
@@ -1973,7 +1978,7 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                 auto first_piola = allocate<Tensor>(math, cubic_slots);
                 std::optional<std::uint32_t> force_grid;
                 auto force = original_force(patch, f, *s, first_piola.values(), moments,
-                                            active_live, force_grid, math);
+                                            active_live, force_grid, math, grid);
                 std::optional<core::PlannedBuffer<PgCartesianExactPosition>> tangent;
                 if (h != nullptr) {
                     const auto tangent_live = partition_add(
