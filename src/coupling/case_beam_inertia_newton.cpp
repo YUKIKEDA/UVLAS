@@ -2913,6 +2913,7 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::stationary_member(
         constexpr auto n = original_beam_columns;
         auto stiffness = take(plan.allocate<BeamMassInterval>(n * n, operation));
         auto mass = take(plan.allocate<BeamMassInterval>(n * n, operation));
+        auto damping = take(plan.allocate<BeamMassInterval>(n * n, operation));
         const auto base = apply_direction(nodes, {}, {}, m);
         if (!repeated) {
             const auto physical_mass = assemble_mass_columns(base, section, polynomials, plan);
@@ -2927,10 +2928,11 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::stationary_member(
                            io::SchemaDimension{}, exact, m.s);
         const auto tolerance =
             std::min(case_tolerance.low, m.s.scalar(1, Wide{10'000'000'000ULL}).low);
+        std::array<SectionVector, n> integrated_strain{};
         for (std::size_t i = 0; i < n; ++i) {
-            const auto force = constitutive_row(virtual_column(base, static_cast<unsigned>(i), m),
-                                                equilibrium, m.s, false)
-                                   .force;
+            const auto pose = virtual_column(base, static_cast<unsigned>(i), m);
+            const auto force = constitutive_row(pose, equilibrium, m.s, false).force;
+            integrated_strain[i] = relative_strain_component(pose, time_a);
             const auto permitted = m.s.product(scales.force[i % 6], {tolerance, tolerance});
             if (permitted.low <= 0)
                 throw ArithmeticStop{FailureCode::InvalidInput};
@@ -2938,19 +2940,29 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::stationary_member(
                 throw ArithmeticStop{FailureCode::LinearUnconverged};
         }
         if (repeated) {
-            counter.charge(2 * n * n);
+            counter.charge(3 * n * n);
             std::ranges::copy(repeated->mass.values(), mass.values().begin());
+            std::ranges::copy(repeated->damping.values(), damping.values().begin());
             std::ranges::copy(repeated->stiffness.values(), stiffness.values().begin());
             used = counter.operations;
-            return CaseBeamRestOperators{placement.target, std::move(stiffness), std::move(mass)};
+            return CaseBeamRestOperators{placement.target, std::move(stiffness), std::move(mass),
+                                         std::move(damping)};
         }
         for (std::size_t column = 0; column < n; ++column) {
+            // SI-D05: the relative Log variation is L B. Thus the velocity
+            // derivative is (L B)^T D (L B) / L, on the original rows.
+            auto rate = integrated_strain[column];
+            for (auto& value : rate)
+                value = m.s.quotient(value, polynomials.material_length);
+            const auto force_rate = section_product(law.law.viscosity, rate, m.s);
             CaseBeamInertiaDirection seed{};
             seed.placement[column] = p1::integer(1);
             const auto stage = apply_direction(nodes, seed, {}, m);
             const auto response =
                 section_response(law.law, beam_motion(stage, m), polynomials.material_length, m.s);
             for (std::size_t row = 0; row < n; ++row) {
+                damping.values()[row * n + column] =
+                    from_grid(section_product(integrated_strain[row], force_rate, m.s));
                 const auto virtual_pose = virtual_column(stage, static_cast<unsigned>(row), m);
                 stiffness.values()[row * n + column] =
                     from_grid(constitutive_row(virtual_pose, response, m.s, true).tangent);
@@ -2958,7 +2970,8 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::stationary_member(
         }
         counter.charge();
         used = counter.operations;
-        return CaseBeamRestOperators{placement.target, std::move(stiffness), std::move(mass)};
+        return CaseBeamRestOperators{placement.target, std::move(stiffness), std::move(mass),
+                                     std::move(damping)};
     });
 }
 

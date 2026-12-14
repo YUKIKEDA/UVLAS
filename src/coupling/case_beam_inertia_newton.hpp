@@ -340,7 +340,9 @@ class CaseBeamLoadedInitial;
 /// Immutable original row-major matrices in endpoint XYZ translation and right-chart rotation.
 struct CaseBeamRestOperators {
     core::EvaluationTarget target;
-    core::PlannedBuffer<BeamMassInterval> stiffness, mass;
+    // Damping is the derivative of the internal viscous force with respect
+    // to endpoint velocity in the same chart, not a displacement tangent.
+    core::PlannedBuffer<BeamMassInterval> stiffness, mass, damping;
 };
 
 class CaseBeamInertiaNewton {
@@ -353,7 +355,7 @@ public:
             const structure::PgReferenceLimits&, const CaseBeamMassLimits&, core::ResourcePlan&,
             const io::SiCase* load_source = nullptr) noexcept;
 
-    /// Original tangent and consistent mass of an unloaded, stationary accepted beam.
+    /// Original stiffness, consistent mass and damping at unloaded stationary equilibrium.
     [[nodiscard]] static core::Result<CaseBeamRestOperators>
     linearize_rest(const io::SiCase&, const CaseBeamLoadedInitial&, const CaseBeamReference&,
                    const CaseBeamConstitutiveReference&, CaseBeamMassGenerations,
