@@ -2239,7 +2239,9 @@ void check_loaded_beam_endpoints(bool continue_series) {
     REQUIRE(fixture_file.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
     if (continue_series) {
-        input.field("resources").set("maximum_wall_seconds", a::parse("420"));
+        // The former two-step Case allowed 420 s. The complete three-step
+        // Release interval uses the same 210 s per step in its aggregate budget.
+        input.field("resources").set("maximum_wall_seconds", a::parse("630"));
         extend_beam_observations(input, {"0.00390625", "0.005859375"});
     }
     configure_beam_wall_budget(input);
