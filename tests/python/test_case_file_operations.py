@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import json
 import runpy
+import struct
 import subprocess
 import sys
 import tempfile
@@ -135,7 +136,6 @@ class CaseFileOperations(unittest.TestCase):
                 self.assertEqual(result.failure.operation, uvlas.Operation.Recover)
                 self.assertEqual(output.stderr.rstrip(), b"resume: " + result.diagnostic.encode())
                 self.assertEqual(requirements.read_bytes(), data)
-                self.assertEqual(list(checkpoint.iterdir()), [])
 
             for kind in ("gmsh", "nastran", "parametric"):
                 case = inputs / kind / "case.json"
@@ -147,11 +147,70 @@ class CaseFileOperations(unittest.TestCase):
                 document["schema"] = "uvlas.si-requirements/1"
                 for row in document["quantities"]:
                     row.update(si_scale="1", absolute="1e-25", relative="1e-25")
-                check(case, document, unsupported, b"physical checkpoint codec")
+                check(
+                    case, document, uvlas.FailureCode.CheckpointCorrupt, b"checkpoint admission", 6
+                )
                 document["quantities"].reverse()
                 document["quantities"][0]["si_scale"] = {"numerator": "2", "denominator": "2"}
-                check(case, document, unsupported, b"physical checkpoint codec")
+                check(
+                    case, document, uvlas.FailureCode.CheckpointCorrupt, b"checkpoint admission", 6
+                )
                 self.assertEqual(case.read_bytes(), original)
+            self.assertEqual(list(checkpoint.iterdir()), [])
+
+            # Version framing is computed from the names, without a UVLAS writer.
+            def frame(text):
+                return struct.pack("<Q", len(text)) + text
+
+            codec = hashlib.sha256(
+                b"pg-flat-rhs-v2" + frame(b"flat-rhs-hi-v2") + frame(b"flat-rhs-lo-v2")
+            ).digest()
+            version = hashlib.sha256(
+                frame(b"uvlas.checkpoint.fingerprint")
+                + frame(b"version")
+                + struct.pack("<QQ", 2, 3)
+                + frame(b"container.schema")
+                + frame(b"uvlas.checkpoint/1")
+                + frame(b"pg-flat-rhs-v2")
+                + frame(codec)
+                + frame(b"resume.budget")
+                + frame(b"resume-budget-v1")
+            ).hexdigest()
+            groups = dict.fromkeys(
+                ("model", "basis", "material", "constraint", "algorithm", "precision", "version"),
+                "0" * 64,
+            )
+            groups["version"] = version
+            manifest = {
+                "schema": "uvlas.checkpoint/1",
+                "byte_order": "little",
+                "fingerprints": groups,
+            }
+            for elapsed, iterations, code, exit_code in (
+                (10, 1, uvlas.FailureCode.ResourceExceeded, 5),
+                (11, 1, uvlas.FailureCode.CheckpointCorrupt, 6),
+                (5, 0, uvlas.FailureCode.CheckpointCorrupt, 6),
+            ):
+                raw = struct.pack("<4Q", 10, elapsed, 20, iterations)
+                manifest["chunks"] = [
+                    {
+                        "name": "resume-budget-v1",
+                        "dtype": "u64",
+                        "shape": [4],
+                        "bytes": 32,
+                        "sha256": hashlib.sha256(raw).hexdigest(),
+                    }
+                ]
+                (checkpoint / "chunk-resume-budget-v1.bin").write_bytes(raw)
+                (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+                before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
+                check(case, document, code, b"checkpoint admission", exit_code)
+                self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
+            groups["version"] = "0" * 64
+            (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+            check(
+                case, document, uvlas.FailureCode.CheckpointIncompatible, b"checkpoint admission", 6
+            )
             row = document["quantities"][0]
             for field, wrong in (
                 ("si_scale", "0"),

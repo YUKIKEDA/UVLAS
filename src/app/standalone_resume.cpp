@@ -1,6 +1,9 @@
 #include "standalone_resume.hpp"
 
 #include "checkpoint_directory_name.hpp"
+#if defined(_WIN32) || defined(__linux__)
+#include "recover_flat_rhs.hpp"
+#endif
 #include "si_case_file.hpp"
 #include "si_host_limits.hpp"
 
@@ -89,22 +92,43 @@ std::expected<void, CaseValidationFailure> resume_case(const std::filesystem::pa
                                                        const std::filesystem::path& original,
                                                        const std::filesystem::path& requirements,
                                                        const std::stop_token& stop) noexcept {
-    auto input = acquire_standalone_resume(checkpoint, original, stop);
-    if (!input)
-        return std::unexpected(std::move(input.error()));
-    const auto source = input->original.input.view();
-    if (!source)
-        return reject(FailureCode::StaleGeneration, "Case source");
-    const auto root = source->schema.root();
-    if (!root)
-        return reject(FailureCode::StaleGeneration, "Case root");
-    core::ResourcePlan memory{
-        std::min(si_host_bytes, root->resources.record().maximum_memory_bytes.unsigned_value())};
-    const auto converted = convert_resume_case(input->original, requirements, memory, stop);
-    if (!converted)
-        return std::unexpected(converted.error());
-    // Do not claim success for conversion alone: a complete physical codec is mandatory.
-    return reject(FailureCode::Unsupported, "unsupported physical checkpoint codec");
+#if defined(_WIN32) || defined(__linux__)
+    const auto si = si_host_limits(stop);
+    const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
+    auto receiving = prepare_standalone_static_case(checkpoint, original, requirements, {}, wall);
+    if (!receiving)
+        return std::unexpected(std::move(receiving.error()));
+    const CaseCheckpointEnvelopeLimits limits{
+        {11, si_host_bytes},
+        {{case_manifest_max_bytes,
+          case_manifest_max_depth,
+          case_manifest_max_nodes,
+          case_manifest_max_nodes,
+          case_manifest_max_string_bytes,
+          case_manifest_max_number_bytes,
+          case_manifest_max_bytes,
+          {io::ParserAllocationMode::EstimateAdmission, si_host_bytes}},
+         {4, case_manifest_max_bytes},
+         8,
+         si_host_bytes},
+        {{si_host_path_bytes, si_host_path_bytes, 128},
+         {{case_manifest_max_bytes, case_manifest_max_bytes + 1, 4096, case_manifest_max_bytes},
+          16}}};
+    auto& run = receiving->launch;
+    auto pending =
+        admit_standalone_flat_rhs(run, receiving->checkpoint, io::SourceId{91}, limits, stop);
+    if (!pending)
+        return std::unexpected(
+            CaseValidationFailure{pending.error(), "checkpoint admission", {}, {}});
+    // Admission alone cannot publish a completed solve.
+    return reject(FailureCode::Unsupported, "physical continuation");
+#else
+    (void)checkpoint;
+    (void)original;
+    (void)requirements;
+    (void)stop;
+    return reject(FailureCode::Unsupported, "checkpoint platform");
+#endif
 }
 
 std::string resume_diagnostic(const CaseValidationFailure& error) {

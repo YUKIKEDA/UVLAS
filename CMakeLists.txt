@@ -238,14 +238,18 @@ target_link_libraries(uvlas_coupling PUBLIC uvlas_io uvlas_aero
     PRIVATE uvlas_numerics Boost::multiprecision Boost::hash2 Threads::Threads)
 
 add_library(uvlas_app_io STATIC src/app/validate_case.cpp src/app/inspect_result.cpp src/app/resume_budget.cpp
-    src/app/si_case_file.cpp src/app/standalone_resume.cpp src/app/si_catalog_preview.cpp)
+    src/app/si_case_file.cpp src/app/si_catalog_preview.cpp)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(uvlas_app_io PRIVATE src/app/case_checkpoint_envelope.cpp)
-    add_library(uvlas_app_recovery STATIC src/app/recover_flat_rhs.cpp
+    add_library(uvlas_app_recovery STATIC src/app/recover_flat_rhs.cpp src/app/standalone_resume.cpp
         src/app/recover_static_case.cpp)
     uvlas_configure_target(uvlas_app_recovery)
     target_include_directories(uvlas_app_recovery PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(uvlas_app_recovery PUBLIC uvlas_app_io uvlas_coupling Boost::multiprecision)
+    set(uvlas_entrypoint uvlas_app_recovery)
+else()
+    target_sources(uvlas_app_io PRIVATE src/app/standalone_resume.cpp)
+    set(uvlas_entrypoint uvlas_app_io)
 endif()
 uvlas_configure_target(uvlas_app_io)
 target_include_directories(uvlas_app_io PUBLIC
@@ -258,13 +262,13 @@ if(TARGET uvlas_python)
     endif()
     set_target_properties(uvlas_structure uvlas_io uvlas_app_io PROPERTIES
         POSITION_INDEPENDENT_CODE ON)
-    target_link_libraries(uvlas_python PRIVATE uvlas_app_io)
+    target_link_libraries(uvlas_python PRIVATE ${uvlas_entrypoint})
 endif()
 
 add_executable(uvlas_cli src/app/main.cpp)
 uvlas_configure_target(uvlas_cli)
 set_target_properties(uvlas_cli PROPERTIES OUTPUT_NAME uvlas)
-target_link_libraries(uvlas_cli PRIVATE uvlas_app_io)
+target_link_libraries(uvlas_cli PRIVATE ${uvlas_entrypoint})
 
 option(UVLAS_ENABLE_PRIVATE_RUNTIME_IMAGE "Enable the local Release runtime image component" OFF)
 if(UVLAS_ENABLE_PRIVATE_RUNTIME_IMAGE)
