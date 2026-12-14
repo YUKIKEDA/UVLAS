@@ -43,7 +43,6 @@ using namespace io::detail;
 constexpr std::uint64_t kib = 1024;
 constexpr std::uint64_t mib = 1024 * kib;
 constexpr std::uint64_t metadata_cap = mib;
-constexpr std::uint64_t resolved_cap = 64 * mib;
 
 [[nodiscard]] core::Result<ReferenceFileSnapshot>
 read(const ReadRoot& root, std::string_view filename, ReferenceFileLimits limits,
@@ -101,9 +100,10 @@ read_verified_result_files(const std::filesystem::path& directory, core::Resourc
     }
     std::optional<ReferenceFileSnapshot> verified_case;
     if (const auto digest = checked->provenance().resolved_case) {
-        auto resolved =
-            read(*root, "resolved-case.json", {resolved_cap, resolved_cap + 1, 8192, resolved_cap},
-                 plan, stop, &*digest);
+        auto resolved = read(
+            *root, "resolved-case.json",
+            {resolved_case_max_bytes, resolved_case_max_bytes + 1, 8192, resolved_case_max_bytes},
+            plan, stop, &*digest);
         if (!resolved) {
             return inspection_failure(resolved.error(), "resolved-case.json");
         }
@@ -127,7 +127,9 @@ read_verified_result_files(const std::filesystem::path& directory, core::Resourc
 std::expected<io::detail::ReferenceFileSnapshot, ResultInspectionFailure>
 inspect_result_file(const std::filesystem::path& directory, InspectionOutput output,
                     const std::stop_token& stop) noexcept {
-    core::ResourcePlan plan{128ULL * 1024 * 1024};
+    // Keep the existing allowance for paths and both metadata documents.
+    constexpr auto inspection_overhead = 64ULL * 1024 * 1024;
+    core::ResourcePlan plan{resolved_case_max_bytes + inspection_overhead};
     auto files = read_verified_result_files(directory, plan, stop);
     if (!files)
         return std::unexpected(files.error());

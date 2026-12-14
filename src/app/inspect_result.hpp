@@ -11,6 +11,10 @@
 
 namespace uvlas::app {
 
+/// A resolved Case published by the static host must fit the inspection reader.
+/// The caller's allocation plan can impose a lower limit.
+inline constexpr std::uint64_t resolved_case_max_bytes = 256ULL * 1024 * 1024;
+
 struct ResultInspectionFailure {
     core::Failure failure;
     std::string_view subject;
