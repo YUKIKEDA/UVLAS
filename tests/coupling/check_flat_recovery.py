@@ -16,6 +16,10 @@ from pathlib import Path
 
 PROBE = Path(sys.argv.pop(1)).resolve()
 CLI = Path(sys.argv.pop(1)).resolve()
+PHYSICAL = "--physical" in sys.argv
+if PHYSICAL:
+    sys.argv.remove("--physical")
+MODE = "physical" if PHYSICAL else "recovery"
 if len(sys.argv) > 1:
     sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
     binding = importlib.import_module("_uvlas")
@@ -67,6 +71,8 @@ class FlatRecovery(unittest.TestCase):
             payload = (folder / f"chunk-{chunk['name']}.bin").read_bytes()
             self.assertEqual(len(payload), chunk["bytes"])
             self.assertEqual(digest(payload), chunk["sha256"])
+        if PHYSICAL:
+            return digest(manifest)
         exact = Fraction(1, 3)
         high = float(exact)
         low = float(exact - Fraction(high))
@@ -75,26 +81,47 @@ class FlatRecovery(unittest.TestCase):
             self.assertEqual(payload, struct.pack("<216d", 0, word, *([0] * 214)))
         return digest(manifest)
 
+    def check_accepted(self, source):
+        path = source / "continuous-accepted.txt"
+        data = path.read_bytes()
+        path.unlink()
+        values = [Fraction(x) for x in data.decode("ascii").splitlines()]
+        self.assertEqual(len(values), 1 + 327 + 2 + 6)
+        self.assertGreater(values[0], 0)
+        self.assertLessEqual(values[0], 1)
+        lower, upper = values[-8:-6]
+        self.assertLessEqual(lower, upper)
+        # Dead traction times lateral area and reference length is 2 * .02 * 1.
+        self.assertLess(upper, Fraction(-1, 25))
+        self.assertGreater(values[-6], 0)
+        for i in (-6, -4, -2):
+            self.assertEqual(values[i], values[i + 1])
+        return {"accepted.txt": data}
+
+    def check_candidate(self, source):
+        baseline = {}
+        for plane in ("hi", "lo"):
+            path = source / f"continuous-{plane}.bin"
+            baseline[f"{plane}.bin"] = path.read_bytes()
+            self.assertEqual(len(baseline[f"{plane}.bin"]), 216 * 8)
+            path.unlink()
+        for name, count in (("candidate.txt", 327), ("displacement.txt", 3)):
+            path = source / f"continuous-{name}"
+            baseline[name] = path.read_bytes()
+            values = [Fraction(x) for x in baseline[name].decode("ascii").splitlines()]
+            self.assertEqual(len(values), count)
+            if name == "displacement.txt":
+                self.assertEqual([bool(x) for x in values], [True, True, False])
+            path.unlink()
+        return baseline
+
     def test_replay(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            subprocess.run([PROBE, "[.flat-recovery-save]"], cwd=root, check=True)
+            subprocess.run([PROBE, f"[.flat-{MODE}-save]"], cwd=root, check=True)
             # Keep the uninterrupted result out of the receiving process's input.
             source = root / "flat-replay"
-            baseline = {}
-            for plane in ("hi", "lo"):
-                path = source / f"continuous-{plane}.bin"
-                baseline[f"{plane}.bin"] = path.read_bytes()
-                self.assertEqual(len(baseline[f"{plane}.bin"]), 216 * 8)
-                path.unlink()
-            for name, count in (("candidate.txt", 327), ("displacement.txt", 3)):
-                path = source / f"continuous-{name}"
-                baseline[name] = path.read_bytes()
-                values = [Fraction(x) for x in baseline[name].decode("ascii").splitlines()]
-                self.assertEqual(len(values), count)
-                if name == "displacement.txt":
-                    self.assertEqual([bool(x) for x in values], [True, True, False])
-                path.unlink()
+            baseline = self.check_accepted(source) if PHYSICAL else self.check_candidate(source)
             target = root / "relocated"
             target.mkdir()
             base = source.rename(target / "flat-replay")
@@ -122,11 +149,11 @@ class FlatRecovery(unittest.TestCase):
                 self.assertTrue(binding.case_from_dict(case, base).ok)
                 self.assertFalse(binding.case_from_dict(case).ok)
             saved = {p: p.read_bytes() for p in base.rglob("*") if p.is_file()}
-            subprocess.run([PROBE, "[.flat-recovery-read]"], cwd=target, check=True)
+            subprocess.run([PROBE, f"[.flat-{MODE}-read]"], cwd=target, check=True)
             for p, data in saved.items():
                 self.assertEqual(p.read_bytes(), data, p)
             build = json.loads(self.cli("--build-info"))
-            for route in ("file", "memory"):
+            for route in ("file",) if PHYSICAL else ("file", "memory"):
                 for name, data in baseline.items():
                     result = base / "received" / f"{route}-{name}"
                     if build["uncommitted_changes"] or build["commit"] == "unknown":
