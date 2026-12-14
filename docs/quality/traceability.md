@@ -97,11 +97,11 @@
 | FD-06 | [case-schema-fields.md:108](../specs/foundation/case-schema-fields.md) | 16 | 7 | 1 |
 | FD-07 | [case-schema-fields.md:136](../specs/foundation/case-schema-fields.md) | 6 | 5 | 0 |
 | FD-08 | [case-schema-fields.md:161](../specs/foundation/case-schema-fields.md) | 13 | 0 | 0 |
-| FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 13 | 0 | 5 |
+| FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 14 | 0 | 6 |
 | FD-10 | [case-schema-fields.md:233](../specs/foundation/case-schema-fields.md) | 15 | 0 | 5 |
 | FD-11 | [case-schema-fields.md:321](../specs/foundation/case-schema-fields.md) | 4 | 0 | 0 |
 | FD-12 | [case-schema-fields.md:335](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
-| IO4-01 | [case-schema-contract.md:93](../specs/foundation/case-schema-contract.md) | 193 | 56 | 0 |
+| IO4-01 | [case-schema-contract.md:93](../specs/foundation/case-schema-contract.md) | 194 | 56 | 0 |
 | IO4-02 | [io-execution-adoption-specification.md:27](../specs/foundation/io-execution-adoption-specification.md) | 1 | 14 | 0 |
 | IO4-03 | [io-execution-adoption-specification.md:35](../specs/foundation/io-execution-adoption-specification.md) | 80 | 35 | 0 |
 | IO4-04 | [io-execution-adoption-specification.md:54](../specs/foundation/io-execution-adoption-specification.md) | 43 | 21 | 0 |
