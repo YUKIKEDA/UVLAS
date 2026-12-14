@@ -188,6 +188,8 @@ core::Result<CaseBeamRestSpectrum> solve_case_beam_rest_modes(
                     if (metric.budget < 0.)
                         partition_fail(FailureCode::InvalidInput);
                 }
+                if (request.accuracy.residual.budget > 1e-10)
+                    partition_fail(FailureCode::InvalidInput);
                 auto free = partition_take(plan.allocate<std::size_t>(order, operation));
                 std::array<p::Interval, extent> scales{};
                 std::size_t cursor{};
