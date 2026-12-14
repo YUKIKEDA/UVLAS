@@ -211,7 +211,7 @@ core::Result<CaseBeamRestSpectrum> solve_case_beam_rest_modes(
                 std::ranges::fill(mr.values(), 0.);
                 const auto pack = [&](std::span<const BeamMassInterval> values, Planes& raw,
                                       Planes& scaled, std::span<double> errors,
-                                      p::Interval normalization) {
+                                      const p::Interval& normalization) {
                     std::array<p::Interval, extent> radii{};
                     for (std::size_t i = 0; i < n; ++i)
                         for (std::size_t j = 0; j <= i; ++j) {

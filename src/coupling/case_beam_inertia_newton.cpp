@@ -2312,7 +2312,7 @@ core::Result<CaseBeamBdf2Kinematics> evaluate_case_beam_bdf2_kinematics(
         const auto three = exact.constant("3");
         const auto two_h = from_case(twice_step, m.s);
         const auto nodes = current_nodes(placement, current, exact, m);
-        CaseBeamBdf2Kinematics result{target, current.time, {}};
+        CaseBeamBdf2Kinematics result{target, current.time};
         for (std::size_t n = 0; n < result.ends.size(); ++n) {
             const auto& node = nodes[n];
             const auto last_chart =
@@ -2992,7 +2992,7 @@ core::Result<CaseBeamInertiaNewton> CaseBeamInertiaNewton::prepare_first_with_hi
                 m.s.subtract(m.s.product(three, m.s.subtract(now, old)), m.s.product(step, rate)),
                 twice_h);
         };
-        auto kinematic = CaseBeamBdf2Kinematics{target, current.time, {}};
+        auto kinematic = CaseBeamBdf2Kinematics{target, current.time};
         std::array<CaseBeamWorldAccelerationBounds, 2> acceleration;
         const auto trial_nodes = current_nodes(placement, current, exact, m);
         const auto initial_nodes = current_nodes(start, v0, exact, m);
@@ -3036,7 +3036,8 @@ core::Result<CaseBeamBdf2Kinematics>
 CaseBeamInertiaNewton::first_kinematics(const core::TrialState& trial) const noexcept {
     if (data_.size() != 1 || !trial.active())
         return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
-    const auto& measured = data_.values().front().first_kinematic;
+    const auto entries = data_.values();
+    const auto& measured = entries.front().first_kinematic;
     if (!measured || measured->target != trial.target())
         return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
     return *measured;
