@@ -681,6 +681,12 @@ TEST_CASE("PG curved discrete Gram encloses the selected rule and certifies its 
     weight = f.r("2");
     REQUIRE(enclosure_owner.rule().size() == rule.size());
     CHECK(q(enclosure_owner.rule().front().u) == first);
+    const auto calculation = enclosure_owner.execution();
+    REQUIRE(calculation.tasks().size() == 1);
+    CHECK(calculation.lanes() == 1);
+    CHECK(calculation.tasks().front().first_point == 0);
+    CHECK(std::cmp_equal(calculation.tasks().front().after_last_point, rule.size()));
+    CHECK(calculation.tasks().front().controls == core::current_floating_point_environment());
     auto generated = generate(plan);
     if (!generated) {
         CAPTURE(static_cast<unsigned>(generated.error().code));
@@ -707,6 +713,19 @@ TEST_CASE("PG curved discrete Gram encloses the selected rule and certifies its 
     auto patch =
         take(PgPreparedPatch::prepare(std::move(certified), caps.arithmetic, scratch, plan));
     CHECK(take(patch.info()).geometry == source_basis);
+    const auto execution = patch.fixed_gram_execution();
+    if (!execution)
+        FAIL("Expected the prepared patch to retain the actual Gram execution");
+    const auto recorded = execution.value_or(structure::PgDiscreteGramExecution{});
+    REQUIRE(recorded.tasks().size() == 1);
+    CHECK(recorded.lanes() == calculation.lanes());
+    CHECK(recorded.tasks().front().lane == calculation.tasks().front().lane);
+    CHECK(recorded.tasks().front().first_point == calculation.tasks().front().first_point);
+    CHECK(recorded.tasks().front().after_last_point ==
+          calculation.tasks().front().after_last_point);
+    CHECK(recorded.tasks().front().controls == calculation.tasks().front().controls);
+    const auto no_moved_record = enclosure_owner.execution();
+    CHECK(no_moved_record.tasks().empty());
     const auto available_rule = patch.fixed_rule();
     REQUIRE(available_rule.has_value());
     const auto owned_rule = available_rule.value_or(std::span<const PgOwnedDiscreteVolumePoint>{});
@@ -733,6 +752,7 @@ TEST_CASE("PG curved discrete Gram encloses the selected rule and certifies its 
     check_curved_shell_actions(f, patch, rule, caps.arithmetic, scratch);
     const auto adjacent_patch = take(
         PgPreparedPatch::prepare(std::move(adjacent_certificate), caps.arithmetic, scratch, plan));
+    CHECK_FALSE(adjacent_patch.fixed_gram_execution().has_value());
     check_curved_trace(f, patch, adjacent_patch, caps.arithmetic, scratch, plan);
     check_fixed_projection(patch, rule, caps.arithmetic, plan);
     check_retained_reference_projection(patch, caps.arithmetic, plan);

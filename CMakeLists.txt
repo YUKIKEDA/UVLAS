@@ -156,7 +156,7 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(uvlas_io PRIVATE src/io/checkpoint_directory.cpp
         src/io/checkpoint_environment_record.cpp src/io/checkpoint_thread_controls.cpp
         src/io/checkpoint_runtime_images.cpp src/io/checkpoint_pe_image.cpp
-        src/io/checkpoint_dense_residual_execution.cpp)
+        src/io/checkpoint_dense_residual_execution.cpp src/io/checkpoint_pg_gram_execution.cpp)
 endif()
 if(WIN32)
     # Native OS allocations are outside the instrumented numerical libraries.
