@@ -3428,6 +3428,9 @@ enum class WeldCheck : std::uint8_t {
     CompressionModes,
     Damping,
     Spectrum,
+    ParticleSpectrum,
+    ParticleInvalid,
+    ParticleUnsupported,
     RestChain,
     BrokenChain,
     ChangedLast,
@@ -3982,10 +3985,13 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool bend =
         curved_case || junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
-    const bool rest_chain = linear_tip || check == WeldCheck::Damping ||
-                            check == WeldCheck::Spectrum || check == WeldCheck::ChangedLast ||
-                            check == WeldCheck::WrongClamp || check == WeldCheck::RestChain ||
-                            check == WeldCheck::BrokenChain;
+    const bool particles = check == WeldCheck::ParticleSpectrum;
+    const bool bad_particle =
+        check == WeldCheck::ParticleInvalid || check == WeldCheck::ParticleUnsupported;
+    const bool rest_chain = particles || bad_particle || linear_tip ||
+                            check == WeldCheck::Damping || check == WeldCheck::Spectrum ||
+                            check == WeldCheck::ChangedLast || check == WeldCheck::WrongClamp ||
+                            check == WeldCheck::RestChain || check == WeldCheck::BrokenChain;
     const bool torsion = check == WeldCheck::SpinStep || check == WeldCheck::SpinEvent ||
                          check == WeldCheck::SpinChart;
     const bool timed = torsion || check == WeldCheck::WeldTime || check == WeldCheck::PlanarTime;
@@ -4136,7 +4142,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             {},
             false};
     };
-    if (check == WeldCheck::Spectrum) {
+    if (check == WeldCheck::Spectrum || particles) {
         const auto request = modes_request(original.front());
         const auto extract = [&](const auto& policy, const auto& ids) {
             return c::solve_case_weld_rest_modes(source, members, ids, generations, policy, log,
@@ -4172,12 +4178,56 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         REQUIRE(values.hi.values().size() == 6 * count);
         const auto& basis = std::get<numerics::TwoWord<double>>(modes->basis.storage());
         REQUIRE(basis.hi.values().size() == 36 * count * count);
-        const test::weld_spectrum::Reference<50> reference(count);
-        const test::weld_spectrum::Reference<75> refined(count);
+        const test::weld_spectrum::Reference<50> reference(count, particles);
+        const test::weld_spectrum::Reference<75> refined(count, particles);
+        if (particles) {
+            namespace en = coupling::detail::enclosed_linear;
+            const auto& assembly = modes->original;
+            REQUIRE(assembly.added_particles.size() == 2 * count);
+            CHECK(assembly.evaluations == 1);
+            for (std::size_t k = 0; k < 2 * count; ++k) {
+                const auto& row = assembly.added_particles.values()[k];
+                CHECK(row.mass_id == k + 1);
+                CHECK(row.beam == k / 2 + 1);
+                CHECK(row.member == k / 2);
+                CHECK(row.station_metres == q("1", k % 2 ? "4" : "16"));
+                CHECK(row.mass_kg == q("1", k % 2 ? "50000" : "25000"));
+                CHECK(std::ranges::equal(row.source.values(),
+                                         std::string_view{k % 2 ? "end" : "quarter"}));
+            }
+            REQUIRE(assembly.mass.size() == 3 * count + 1);
+            for (std::size_t k = 0; k < assembly.mass.size(); ++k) {
+                const auto node = k / 3;
+                for (std::size_t r = 0; r < 6; ++r)
+                    for (std::size_t col = 0; col < 6; ++col) {
+                        auto expected = reference.particle_element_mass(r + (k % 3 == 2 ? 6 : 0),
+                                                                        col + (k % 3 == 1 ? 6 : 0));
+                        if (k % 3 == 0) {
+                            if (node == count)
+                                expected = 0;
+                            if (node > 0)
+                                expected += reference.particle_element_mass(r + 6, col + 6);
+                        }
+                        const auto& actual = assembly.mass.values()[k][6 * r + col];
+                        const auto delta = m::subtract(
+                            actual, en::finite_word(expected.convert_to<double>()), work);
+                        CAPTURE(k, r, col);
+                        CHECK(en::outward_word(m::absolute(delta).upper) < 1.e-18);
+                    }
+            }
+        } else
+            CHECK(modes->original.added_particles.size() == 0);
+        using ModeReal = test::weld_spectrum::Reference<75>::Real;
+        ModeReal prior_upper{};
         for (std::size_t i = 0; i < 6 * count; ++i) {
             const auto lambda = values.hi.values()[i] + values.lo.values()[i];
             CAPTURE(i, lambda);
             REQUIRE(lambda > 0.);
+            const ModeReal retained =
+                ModeReal{values.hi.values()[i]} + ModeReal{values.lo.values()[i]};
+            const auto delta = retained * ModeReal{"1e-8"};
+            CHECK(prior_upper < retained - delta);
+            prior_upper = retained + delta;
             reference.verify(i, values.hi.values()[i], values.lo.values()[i]);
             refined.verify(i, values.hi.values()[i], values.lo.values()[i]);
         }
@@ -4187,6 +4237,14 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         const auto result = c::CaseBeamWeldRest::assemble(source, members, generations, log,
                                                           chain_limits, mass, workspace, plan);
         unchanged();
+        if (bad_particle) {
+            REQUIRE_FALSE(result);
+            const auto expected = check == WeldCheck::ParticleInvalid
+                                      ? core::FailureCode::InvalidInput
+                                      : core::FailureCode::Unsupported;
+            CHECK(result.error().code == expected);
+            return;
+        }
         if (check == WeldCheck::WrongClamp || check == WeldCheck::BrokenChain) {
             REQUIRE_FALSE(result);
             CHECK(result.error().code == core::FailureCode::Unsupported);
@@ -5100,6 +5158,53 @@ TEST_CASE(
                                   [4,8,-12,20,-20,24],[-5,-10,15,-20,30,-30],[6,12,-18,24,-30,42]])"));
     configure_beam_wall_budget(input);
     verify_weld(input, section, 0, WeldCheck::Damping);
+}
+
+TEST_CASE("Particle masses on welded beams contribute only through centerline velocity",
+          "[.beam-particles][V-BEAM][V-JOINT][CN-D05][CN-D06][BM-D06][EIG-03][FD-05]"
+          "[verification][negative]") {
+    constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
+                                  "6.645658370790637867408353926e-11"};
+    auto input = weld_input(section, true, 4);
+    auto& model = input.field("model");
+    clamp_chain(model);
+    configure_beam_wall_budget(input);
+    auto& rows = model.field("masses").elements;
+    for (std::size_t i = 0; i < 4; ++i) {
+        for (const bool end : {false, true}) {
+            auto particle = a::parse(
+                R"({"kind":"particle","id":"1","target":{"target":{"kind":"beam","id":"1"},"coordinates":[0.0625,0,0],"side":"interior"},"mass":0.00004,"ledger":{"kind":"add","source":"quarter","owner":{"kind":"beam","id":"1"}}})");
+            particle.set("id", a::string(std::to_string(rows.size() + 1)));
+            particle.field("target").field("target").set("id", a::string(std::to_string(i + 1)));
+            particle.field("ledger").field("owner").set("id", a::string(std::to_string(i + 1)));
+            if (end) {
+                particle.field("target").set("coordinates", a::parse("[0.25,0,0]"));
+                particle.set("mass", a::parse("0.00002"));
+                particle.field("ledger").set("source", a::string("end"));
+            }
+            rows.push_back(std::move(particle));
+        }
+    }
+    auto check = WeldCheck::ParticleSpectrum;
+    SECTION("Two translational masses per member") {}
+    SECTION("Duplicate source on one owner") {
+        rows.back().field("ledger").set("source", a::string("quarter"));
+        check = WeldCheck::ParticleInvalid;
+    }
+    SECTION("Ledger owner differs from target") {
+        rows.back().field("ledger").field("owner").set("id", a::string("1"));
+        check = WeldCheck::ParticleInvalid;
+    }
+    SECTION("Station past the member end") {
+        rows.back().field("target").set("coordinates", a::parse("[0.251,0,0]"));
+        check = WeldCheck::ParticleInvalid;
+    }
+    SECTION("Replacement does not silently become addition") {
+        rows.back().field("ledger").set("kind", a::string("replace"));
+        rows.back().field("ledger").set("replaced", a::parse(R"(["7"])"));
+        check = WeldCheck::ParticleUnsupported;
+    }
+    verify_weld(input, section, 0, check);
 }
 
 TEST_CASE("Welded beams retain every free coordinate in one generalized spectrum",

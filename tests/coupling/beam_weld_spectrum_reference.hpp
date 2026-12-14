@@ -23,11 +23,14 @@ struct Reference {
     const Real height{"0.001"}, width{"0.2"}, area{height * width};
     const Real line{density * area}, polar{area * (height * height + width * width) / 12};
     const Real torsion{"6.645658370790637867408353926e-11"};
+    const Real quarter_mass, tip_mass;
     Plane weak, strong;
 
-    explicit Reference(std::size_t n)
+    explicit Reference(std::size_t n, bool particles = false)
         : elements(n),
           length(Real{1} / n),
+          quarter_mass(particles ? Real{"0.00004"} : Real{}),
+          tip_mass(particles ? Real{"0.00002"} : Real{}),
           weak(bending(area * height * height / 12)),
           strong(bending(area * width * width / 12)) {}
 
@@ -46,28 +49,37 @@ struct Reference {
             return value;
         };
         const auto strain = [&](std::size_t i) { return y[i][1] / length - r[i][0]; };
+        const std::array<Real, 4> quarter{Real{3} / 4, 3 * length / 32, Real{1} / 4,
+                                          -3 * length / 32};
         Plane out;
         for (std::size_t i = 0; i < 4; ++i)
             for (std::size_t j = 0; j < 4; ++j) {
                 out.mass[i][j] = length * (line * integral(y[i], y[j]) +
                                            density * inertia * integral(r[i], r[j]));
+                out.mass[i][j] += quarter_mass * quarter[i] * quarter[j];
+                if (i == 2 && j == 2)
+                    out.mass[i][j] += tip_mass;
                 out.stiffness[i][j] = length * shear * area * 5 / 6 * strain(i) * strain(j) +
                                       young * inertia * r[i][1] * r[j][1] / length;
             }
         return out;
     }
-    [[nodiscard]] std::size_t rod(const Real& x, const Real& elastic, const Real& mass) const {
+    [[nodiscard]] std::size_t rod(const Real& x, const Real& elastic, const Real& mass,
+                                  bool axial = false) const {
         const Real a = elastic / length - x * mass * length / 3,
                    b = -elastic / length - x * mass * length / 6;
+        const Real left = axial ? a - x * quarter_mass * 9 / 16 : a;
+        const Real right = axial ? a - x * (quarter_mass / 16 + tip_mass) : a;
+        const Real adjacent = axial ? b - x * quarter_mass * 3 / 16 : b;
         Real correction{};
         std::size_t count{};
         for (std::size_t i = 1; i <= elements; ++i) {
-            const Real pivot = (i == elements ? a : 2 * a) - correction;
+            const Real pivot = (i == elements ? right : left + right) - correction;
             if (pivot == 0)
                 FAIL("singular rod pivot in reference");
             if (pivot < 0)
                 ++count;
-            correction = b * b / pivot;
+            correction = adjacent * adjacent / pivot;
         }
         return count;
     }
@@ -94,8 +106,24 @@ struct Reference {
         }
         return count;
     }
+    [[nodiscard]] Real particle_element_mass(std::size_t row, std::size_t column) const {
+        const auto i = row % 6, j = column % 6;
+        const auto a = row / 6, b = column / 6;
+        if (i == 0 && j == 0) {
+            const Real particle = quarter_mass * (a ? 1 : 3) * (b ? 1 : 3) / 16;
+            return line * length * (a == b ? 2 : 1) / 6 + particle + (a && b ? tip_mass : Real{});
+        }
+        if (i == 3 && j == 3)
+            return density * polar * length * (a == b ? 2 : 1) / 6;
+        if ((i == 1 || i == 5) && (j == 1 || j == 5))
+            return weak.mass[2 * a + (i == 5 ? 1 : 0)][2 * b + (j == 5 ? 1 : 0)];
+        if ((i == 2 || i == 4) && (j == 2 || j == 4))
+            return strong.mass[2 * a + (i == 4 ? 1 : 0)][2 * b + (j == 4 ? 1 : 0)] *
+                   (i == j ? 1 : -1);
+        return {};
+    }
     [[nodiscard]] std::size_t below(const Real& x) const {
-        return rod(x, young * area, line) + rod(x, shear * torsion, density * polar) +
+        return rod(x, young * area, line, true) + rod(x, shear * torsion, density * polar) +
                plane(x, weak) + plane(x, strong);
     }
     void verify(std::size_t i, double hi, double lo) const {

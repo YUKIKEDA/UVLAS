@@ -92,6 +92,15 @@ struct CaseBeamWeldAcceleration {
     const CaseBeamMassLimits&, const CaseBeamInitialStateAccuracy&, CaseBeamInertiaWorkspace&,
     core::ResourcePlan&) noexcept;
 
+/// One additive particle on one beam centreline. Concentrated masses have
+/// no independent rotation, velocity, or nonzero rotary inertia at the point.
+struct CaseBeamWeldParticle {
+    std::uint64_t mass_id{}, beam{};
+    std::size_t member{};
+    core::PlannedBuffer<char> source;
+    structure::ExactRational mass_kg, station_metres;
+};
+
 /// Row-major 6x6 endpoint blocks in node order, with the fixed start retained.
 /// Block 3*i is the diagonal at node i, 3*i+1 and 3*i+2 are the upper and
 /// lower neighbors (i,i+1) and (i+1,i). The first six coordinates are fixed.
@@ -100,6 +109,7 @@ struct CaseBeamWeldAcceleration {
 struct CaseBeamWeldRest {
     using Block = std::array<BeamMassInterval, 36>;
     core::PlannedBuffer<Block> stiffness, mass, damping;
+    core::PlannedBuffer<CaseBeamWeldParticle> added_particles;
     core::PlannedBuffer<CaseBeamWeldNode> nodes;
     core::PlannedBuffer<CaseBeamWeldEdge> edges;
     std::uint64_t scalar_work{}, evaluations{};
