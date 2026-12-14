@@ -91,7 +91,7 @@ TEST_CASE("SI catalog pointers and inventory admit exact output before publicati
     fails(app::si_catalog_preview(*source, bytes, interrupted.get_token()),
           core::FailureCode::Cancelled);
     {
-        Capture captured;
+        const Capture captured;
         const auto status = app::print_si_catalog(path, bytes - 1);
         CHECK(status == 5);
         CHECK(captured.output.str().empty());
