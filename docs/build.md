@@ -122,6 +122,7 @@ kernelの計測は [benchmarks/README.md](../benchmarks/README.md) の独立し�
 | `--version` | 開発版、コンパイラ、プラットフォーム、ビルド構成、命令セット | 空 | 0 |
 | `--build-info` | 来歴のJSON：版、commit、未commitの変更の有無、コンパイラ、浮動小数点の設定、命令セット、プラットフォームの鍵、依存の版 | 空 | 0 |
 | `validate case.json` | 構文・スキーマ・ケース内参照の検査完了を表示 | 失敗した工程と、取得できた元入力上の位置 | 成功は0、入力不正・未対応は2、資源上限は5 |
+| `prepare case.json --si-requirements requirements.json` | 準備の検査完了を表示 | 検査が止まった工程と、取得できた入力位置 | 成功は0、入力不正・未対応は2、幾何・拘束の不適格は3、精度未解決は4、資源上限は5、中断は130 |
 | `run case.json --si-requirements requirements.json` | 空 | 失敗した工程と、取得できた入力位置 | 成功は0、入力不正・未対応は2、幾何・拘束の不適格は3、数値未収束・精度未解決は4、資源上限は5、保存失敗は6、中断は130 |
 | `inspect result-dir` | 既定では `status.json`、`--provenance` で `provenance.json`、`--resolved-case` で `resolved-case.json` | 取得や照合に失敗したファイル、または資源上限の診断 | 照合成功は0、引数不正は2、資源上限は5、保存結果の不整合は6 |
 | 引数なし・余分な引数 | 空 | 引数個数の診断と利用方法 | 2 |
@@ -153,6 +154,26 @@ Pythonでは `checked = _uvlas.load_case(path)` または `checked = _uvlas.case
 一覧の出力上限は8 MiBで、超過時に部分的な結果は返さない。
 
 非公開ランタイムの配置検査に `--case-validation-suite tests/python/test_case_file_operations.py docs/specs/foundation/case-schema-examples.json` を加えると、移設した CLI と新規仮想環境に導入した Python 拡張で、この入口を再検証する。
+
+## 静的平板の準備
+
+[通常実行](#静的平板の通常実行)の前に、Caseと数量別のSI変換要求を使って参照配置を検査できる。
+
+```sh
+uvlas prepare case.json --si-requirements requirements.json
+```
+
+```python
+import _uvlas as uvlas
+
+checked = uvlas.prepare("case.json", si_requirements="requirements.json")
+if not checked.ok:
+    print(checked.failure.code, checked.diagnostic)
+```
+
+`validate` で調べる構文や外部参照に加え、主求積での参照基底の階数、幾何、拘束、材料と層、初期荷重、尺度と観測の準備を検査する。準備中はCaseのメモリ上限と時間上限を適用する。Newton反復を開始せず、結果ファイルもチェックポイントも書かない。成功時はCLIに `Case preparation succeeded.` と表示し、Pythonでは `checked.ok` が真、`checked.value` が `None` となる。
+
+`prepare` の成功は、接線の組立てや求解に必要な容量、平衡計算の収束を保証しない。準備結果は保存せず、`run` は同じ処理で参照配置を組み立てる。
 
 ## 静的平板の通常実行
 

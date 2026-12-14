@@ -1,6 +1,6 @@
 # 開発用Python拡張
 
-`_uvlas` は、密行列の保持と状態・資格・確定の製品処理を呼ぶ低水準の開発APIです。ケースファイルの[読込みと静的平板の通常実行](../../docs/build.md#静的平板の通常実行)と、[単独再開](../../docs/verification/IM-06/standalone-flat-resume.md)にも対応しています。互換性は固定していません。
+`_uvlas` は、密行列の保持と状態・資格・確定の製品処理を呼ぶ低水準の開発APIです。ケースファイルの[読込みと静的平板の準備](../../docs/build.md#静的平板の準備)、[通常実行](../../docs/build.md#静的平板の通常実行)と、[単独再開](../../docs/verification/IM-06/standalone-flat-resume.md)にも対応しています。互換性は固定していません。
 
 ```python
 import numpy as np
