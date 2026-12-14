@@ -57,20 +57,21 @@ evaluate_case_beam_welds(const io::SiCase&, std::span<const CaseBeamWeldMember>,
                          CaseBeamInertiaWorkspace&, core::ResourcePlan&,
                          std::span<const CaseBeamWeldStep> seed = {}) noexcept;
 /// A statically determinate, straight chain in Case order. The first start
-/// is clamped. Loads are constant world point forces at material ends.
-/// Trial poses retain the exact solved coordinates. Both assemblies use
+/// is clamped. Loads are constant world axial forces or coplanar
+/// bending couples at material ends.
+/// The final rational poses and their residuals are retained. Both assemblies use
 /// original world reactions at the clamp, with no reaction subtracted.
-struct CaseBeamAxialEquilibrium {
+struct CaseBeamChainEquilibrium {
     core::PlannedBuffer<std::optional<CaseBeamStepTrial>> trials;
     CaseBeamWeldAssembly linearization, equilibrium;
-    structure::detail::BeamVector reaction_newtons;
+    structure::detail::BeamVector reaction_newtons, reaction_newton_metres;
     std::uint64_t scalar_work{};
 };
 
-[[nodiscard]] core::Result<CaseBeamAxialEquilibrium>
-solve_case_beam_axial_chain(const io::SiCase&, std::span<const CaseBeamWeldMember>,
-                            CaseBeamMassGenerations, const case_clock_detail::Grid&,
-                            const CaseFlowClockLimits&, const structure::detail::BeamLogPrecision&,
-                            const structure::PgReferenceLimits&, const CaseBeamMassLimits&,
-                            CaseBeamInertiaWorkspace&, core::ResourcePlan&) noexcept;
+[[nodiscard]] core::Result<CaseBeamChainEquilibrium>
+solve_case_beam_chain(const io::SiCase&, std::span<const CaseBeamWeldMember>,
+                      CaseBeamMassGenerations, const case_clock_detail::Grid&,
+                      const CaseFlowClockLimits&, const structure::detail::BeamLogPrecision&,
+                      const structure::PgReferenceLimits&, const CaseBeamMassLimits&,
+                      CaseBeamInertiaWorkspace&, core::ResourcePlan&) noexcept;
 } // namespace uvlas::coupling::detail

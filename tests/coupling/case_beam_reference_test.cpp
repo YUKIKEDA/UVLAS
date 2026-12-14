@@ -3142,6 +3142,9 @@ enum class WeldCheck : std::uint8_t {
     MixedLoads,
     WrongLoadOwner,
     WrongOrder,
+    Bend,
+    BendBranch,
+    BendJunction,
     Unsupported
 };
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
@@ -3153,8 +3156,10 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool axial = check == WeldCheck::Stretch || check == WeldCheck::Stretched;
     const bool mixed = check == WeldCheck::MixedLoads;
     const bool member_loads = check == WeldCheck::MemberLoads;
-    const bool solve = check == WeldCheck::Solve || check == WeldCheck::Unsupported || mixed ||
-                       member_loads || check == WeldCheck::WrongLoadOwner ||
+    const bool junction = check == WeldCheck::BendJunction;
+    const bool bend = junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
+    const bool solve = bend || check == WeldCheck::Solve || check == WeldCheck::Unsupported ||
+                       mixed || member_loads || check == WeldCheck::WrongLoadOwner ||
                        check == WeldCheck::WrongOrder;
     const auto source = checked_case_root(input);
     const auto capacity = take(take(source.source_case()).get().root())
@@ -3198,7 +3203,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             for (std::size_t j = 0; j < 3; ++j)
                 node.pose.origin_metres[j] =
                     take(ref.endpoints[n].origin_metres[j].clone(exact_limits, plan));
-            if (axis != 0)
+            if (axis != 0 && !bend)
                 place_bend_node(node.pose, q("9", "2"), axis, half_tangents.at(i + n), plan);
             if (check == WeldCheck::Stretched)
                 node.pose.origin_metres[0] = take(
@@ -3246,9 +3251,14 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             CHECK(members[i].trial.trial().target() == original[i]);
     };
     if (solve) {
-        const auto result = c::solve_case_beam_axial_chain(
+        const auto result = c::solve_case_beam_chain(
             source, members, generations, clock, clock_limits, log, limits, mass, workspace, plan);
         unchanged();
+        if (check == WeldCheck::BendBranch) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == core::FailureCode::ChartSingular);
+            return;
+        }
         if (check == WeldCheck::Unsupported || check == WeldCheck::WrongLoadOwner ||
             check == WeldCheck::WrongOrder) {
             REQUIRE_FALSE(result);
@@ -3260,8 +3270,91 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             return;
         }
         if (!result)
-            FAIL("axial chain failure " << static_cast<int>(result.error().code) << " at "
-                                        << plan.allocated_bytes() << " bytes");
+            FAIL("chain failure " << static_cast<int>(result.error().code) << " at "
+                                  << plan.allocated_bytes() << " bytes");
+        if (bend) {
+            REQUIRE(result->trials.size() == 4);
+            const auto zero = m::integer(0);
+            const auto one = m::integer(1);
+            const auto mul = [&](const auto& a0, const auto& b0) {
+                return m::multiply(a0, b0, work);
+            };
+            const auto sub = [&](const auto& a0, const auto& b0) {
+                return m::subtract(a0, b0, work);
+            };
+            const auto div = [&](const auto& a0, const auto& b0) {
+                return m::divide(a0, b0, work);
+            };
+            const auto near = [&](const auto& measured, const auto& expected,
+                                  std::string_view tolerance) {
+                CHECK(m::compare(m::absolute(sub(measured, expected)).upper,
+                                 from(exact_decimal(tolerance)).lower) < 0);
+            };
+            // Use the rectangular area moment and the prescribed world couple.
+            // Integrate the circular arc independently in world coordinates.
+            const auto h = from(exact_decimal(section.height)), b = from(exact_decimal("0.2"));
+            const auto depth = axis == 1 ? b : h;
+            const auto ei =
+                div(mul(m::integer(1000000), mul(mul(h, b), mul(depth, depth))), m::integer(12));
+            const auto kappa = from(q(junction ? "-9" : "9", "2"));
+            for (std::size_t k = 0; k < 3; ++k) {
+                CHECK(result->reaction_newtons[k].sign() == 0);
+                near(from(result->reaction_newton_metres[k]),
+                     k == axis ? sub(zero, mul(ei, kappa)) : zero, "1e-16");
+            }
+            for (std::size_t i = 0; i < 4; ++i) {
+                const auto& solved = result->trials.values()[i];
+                if (!solved)
+                    FAIL("missing bent member");
+                const auto& placement = solved->placement();
+                CHECK(placement.target != original[i]);
+                for (std::size_t j = 0; j < 2; ++j) {
+                    CAPTURE(i, j);
+                    const auto& end = placement.ends[j];
+                    const auto& node = result->equilibrium.nodes.values()[2 * i + j];
+                    CHECK(node.target == placement.target);
+                    const auto at = [](std::size_t n) {
+                        return m::scale(m::integer(static_cast<std::int64_t>(n)), -2);
+                    };
+                    // A junction couple leaves a straight continuation along the midpoint tangent.
+                    const auto curved = junction ? std::min(i + j, std::size_t{2}) : i + j;
+                    const auto x = mul(kappa, at(curved));
+                    const auto straight = at(i + j - curved);
+                    auto sn = x, cs = one, sine = x, cosine = one;
+                    // At |x|<=4.5 both first omitted terms are below 4e-41.
+                    for (std::int64_t n = 2; n <= 56; n += 2) {
+                        sine = div(mul(sine, mul(x, x)), m::integer(-n * (n + 1)));
+                        cosine = div(mul(cosine, mul(x, x)), m::integer(-n * (n - 1)));
+                        sn = m::add(sn, sine, work);
+                        cs = m::add(cs, cosine, work);
+                    }
+                    const auto lateral = 3 - axis;
+                    const auto oriented = axis == 1 ? sub(zero, sn) : sn;
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        const auto distance = k == 0 ? sn
+                                              : k == lateral
+                                                  ? (axis == 1 ? sub(cs, one) : sub(one, cs))
+                                                  : zero;
+                        const auto direction = k == 0 ? cs : k == lateral ? oriented : zero;
+                        const auto station =
+                            m::add(div(distance, kappa), mul(straight, direction), work);
+                        near(from(end.origin_metres[k]), station, "1e-20");
+                        for (std::size_t l = 0; l < 3; ++l) {
+                            const auto expected = k == l                   ? (k == axis ? one : cs)
+                                                  : k == lateral && l == 0 ? oriented
+                                                  : k == 0 && l == lateral ? sub(zero, oriented)
+                                                                           : zero;
+                            near(from(end.rotation[3 * k + l]), expected, "1e-20");
+                        }
+                        near(node.force_newtons[k], zero, "1e-12");
+                        near(node.moment_newton_metres[k],
+                             i == 0 && j == 0 && k == axis ? sub(zero, mul(ei, kappa)) : zero,
+                             "1e-12");
+                    }
+                }
+            }
+            return;
+        }
         // The extra 7 N at the clamp changes the reaction, but no cut force.
         const int reaction = mixed ? -37 : -30;
         CHECK(result->reaction_newtons[0] == q(std::to_string(reaction)));
@@ -3481,16 +3574,57 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     }
 }
 
+void clamp_chain(a::JsonToken& model) {
+    model.set("supports", a::parse(R"([{"id":"1","kind":"constraint",
+      "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
+      "components":[0,1,2,3,4,5],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
+      "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+}
+
+TEST_CASE("End couples solve a four-member welded cantilever beyond pi",
+          "[.beam-weld][V-BEAM][BM-D06][CN-D04][FD-05][verification][negative]") {
+    // EI times 4.5/m for each height and bending axis, in N*m.
+    constexpr std::array y{"300", "30", "0.3"};
+    constexpr std::array z{"75", "0.075", "0.000000075"};
+    for (std::size_t i = 0; i < bend_sections.size(); ++i) {
+        const auto& section = bend_sections.at(i);
+        for (const std::size_t axis : {1U, 2U}) {
+            auto input = weld_input(section, true);
+            clamp_chain(input.field("model"));
+            auto load = a::parse(
+                R"({"kind":"couple","id":"1","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[0,0,0]}})");
+            load.field("series").field("value").elements.at(axis) =
+                a::parse(axis == 1 ? y.at(i) : z.at(i));
+            auto& loads = input.field("analysis").field("loads").elements;
+            loads.push_back(std::move(load));
+            verify_weld(input, section, axis, WeldCheck::Bend);
+            if (i == 0 && axis == 1) {
+                loads.back().field("series").set("value", a::parse("[0,900,0]"));
+                verify_weld(input, section, axis, WeldCheck::BendBranch);
+                loads.back().field("series").set("value", a::parse("[0,300,1]"));
+                verify_weld(input, section, 0, WeldCheck::Unsupported);
+                loads.back().field("series").set("value", a::parse("[0,-300,0]"));
+                loads.back().field("target").field("target").set("id", a::string("3"));
+                loads.back().field("target").set("coordinates", a::parse("[0,0,0]"));
+                input.field("model")
+                    .field("beams")
+                    .elements.at(2)
+                    .field("loads")
+                    .elements.push_back(std::move(loads.back()));
+                loads.clear();
+                verify_weld(input, section, axis, WeldCheck::BendJunction);
+            }
+        }
+    }
+}
+
 TEST_CASE("A clamped welded chain solves its position from independent tip and junction loads",
           "[.beam-weld][V-BEAM][BM-D06][CN-D04][FD-05][verification][negative]") {
     const auto& section = bend_sections.front();
     auto input = weld_input(section, true);
     auto& model = input.field("model");
     model.field("beams").elements.back().field("section").set("young", a::parse("2000000"));
-    model.set("supports", a::parse(R"([{"id":"1","kind":"constraint",
-      "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
-      "components":[0,1,2,3,4,5],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
-      "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+    clamp_chain(model);
     input.field("analysis").set("loads", a::parse(R"([
        {"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[10,0,0]}},
        {"kind":"point_force","id":"2","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[20,0,0]}}
