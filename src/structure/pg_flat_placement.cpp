@@ -451,65 +451,13 @@ auto planar_volume_powers(const VolumeDomain& domain, const R& axis_scale,
     return powers;
 }
 
-void mass_cell_dual(std::span<const Cartesian> local, const PlanarPowers<placement_degree>& uc,
-                    const PlanarPowers<placement_degree>& vc, const LayerPolynomial& zeta,
-                    const PgFlatMoments& moments, const R& density_measure,
-                    std::span<const R, 3> scales, std::span<Cartesian> canonical,
-                    std::span<Cartesian> dual, std::span<Cartesian> output,
-                    ReferenceArithmetic& math) {
-    for (unsigned depth = 0; depth <= depth_degree; ++depth)
-        visit_planar(field_bounds[depth], [&](unsigned u, unsigned v) {
-            math.visit(1);
-            const auto& value = local[placement_key(u, v, depth)];
-            if (zero(value))
-                return;
-            expand_monomial<placement_degree>(
-                u, v, depth, uc, vc, zeta, math,
-                [&](unsigned a, unsigned b, unsigned k, const R& factor) {
-                    merge_term(value, factor, canonical[placement_key(a, b, k)], math);
-                });
-        });
-
-    for (unsigned depth = 0; depth <= depth_degree; ++depth)
-        visit_planar(placement_degree, [&](unsigned u, unsigned v) {
-            math.visit(1);
-            const auto& value = canonical[placement_key(u, v, depth)];
-            if (zero(value))
-                return;
-            std::array<R, depth_degree + 1> depth_weights;
-            for (unsigned k = 0; k <= depth_degree; ++k)
-                depth_weights[k] = math.mul(density_measure, moments.depth()[depth + k]);
-            visit_planar(placement_degree, [&](unsigned a, unsigned b) {
-                math.visit(1);
-                const auto& plane_weight = moments.plane()[planar_key(u + a, v + b)];
-                for (unsigned k = 0; k <= depth_degree; ++k)
-                    merge_term(value, math.mul(plane_weight, depth_weights[k]),
-                               dual[placement_key(a, b, k)], math);
-            });
-        });
-
-    for (unsigned depth = 0; depth <= depth_degree; ++depth)
-        visit_planar(field_bounds[depth], [&](unsigned u, unsigned v) {
-            auto& result = output[placement_key(u, v, depth)];
-            expand_monomial<placement_degree>(
-                u, v, depth, uc, vc, zeta, math,
-                [&](unsigned a, unsigned b, unsigned k, const R& factor) {
-                    merge_term(dual[placement_key(a, b, k)], factor, result, math);
-                });
-            for (auto& component : result)
-                if (component.sign() != 0)
-                    component = math.mul(component, scales[depth]);
-        });
-}
-
-// Each emitted factor is a product of one entry from each of three tables.
-// Their denominator product therefore clears every factor, even after
-// cancellations in local_product. Keep the nine physical components separate.
-bool integer_cell_dual(std::span<const Tensor> canonical, const PlanarPowers<gradient_degree>& uc,
-                       const PlanarPowers<gradient_degree>& vc, const LayerPolynomial& zeta,
-                       std::span<Tensor> local, ReferenceArithmetic& math) {
-    constexpr auto slots = gradient_slots * components;
-    if (slots * sizeof(Integer) > math.plan.remaining_bytes())
+// Integer tables share one resource policy. A width overflow may still
+// fit term-by-term rational evaluation. All outputs start empty and are
+// cleared before retrying, including coefficients normalized before failure.
+template <class Rows, class Action>
+bool try_integer_rows(Rows output, std::uint64_t slots, ReferenceArithmetic& math,
+                      const Action& apply) {
+    if (partition_mul(slots, sizeof(Integer)) > math.plan.remaining_bytes())
         return false;
     const auto previous = math.leaf_limits;
     bool admitted = false;
@@ -519,6 +467,39 @@ bool integer_cell_dual(std::span<const Tensor> canonical, const PlanarPowers<gra
         const auto cap = (math.leaf_limits.maximum_work_bits / limb - 2) * limb;
         partition_take(exact_rational_admission(math.leaf_limits, cap, 0));
         admitted = true;
+        apply(cap);
+    } catch (const PartitionAbort& error) {
+        math.leaf_limits = previous;
+        const auto& usage = error.failure.details.resources;
+        if (error.failure.code != core::FailureCode::ResourceExceeded ||
+            (admitted && (!usage || usage->kind != core::ResourceKind::Bits)))
+            throw;
+        for (auto& row : output)
+            row = {};
+        return false;
+    }
+    math.leaf_limits = previous;
+    return true;
+}
+
+template <class Rows>
+bool dense_rows(const Rows& source, ReferenceArithmetic& math) {
+    math.visit(source.size());
+    // A full degree-ten row contains eleven planar coefficients.
+    return std::ranges::count_if(source, [](const auto& value) { return !zero(value); }) >
+           placement_degree;
+}
+
+// Each emitted factor is a product of one entry from each of three tables.
+// Their denominator product therefore clears every factor, even after
+// cancellations in local_product. Keep the Cartesian or gradient components separate.
+template <unsigned Degree, unsigned Lanes>
+bool integer_cell_dual(std::span<const std::array<R, Lanes>> canonical,
+                       const PlanarPowers<Degree>& uc, const PlanarPowers<Degree>& vc,
+                       const LayerPolynomial& zeta, std::span<std::array<R, Lanes>> local,
+                       ReferenceArithmetic& math) {
+    constexpr auto slots = (triangle_size(Degree) * (depth_degree + 1)) * Lanes;
+    return try_integer_rows(local, slots, math, [&](std::uint64_t cap) {
         const auto divisor = [&](const auto& table) {
             Integer common{1};
             for (const auto& row : table)
@@ -538,59 +519,176 @@ bool integer_cell_dual(std::span<const Tensor> canonical, const PlanarPowers<gra
             partition_add(rank_bits(source_denominator), rank_bits(factor_denominator)), cap);
         math.charge();
         const Integer denominator = source_denominator * factor_denominator;
-        using Row = std::array<Integer, components>;
-        auto scaled = allocate<Row>(math, gradient_slots);
+        using Row = std::array<Integer, Lanes>;
+        auto scaled = allocate<Row>(math, (triangle_size(Degree) * (depth_degree + 1)));
         std::uint64_t bits = 0;
         for (std::size_t i = 0; i < canonical.size(); ++i) {
             math.visit(1);
-            for (unsigned j = 0; j < components; ++j) {
+            for (unsigned j = 0; j < Lanes; ++j) {
                 auto& entry = scaled.values()[i][j];
                 entry = scale_native(source_denominator, canonical[i][j], math);
                 bits = std::max(bits, rank_bits(entry));
             }
         }
-        // One expansion visits at most 55 * 55 * 3 triples.
-        constexpr auto terms =
-            triangle_size(gradient_degree) * triangle_size(gradient_degree) * (depth_degree + 1);
+        // One expansion visits at most 66 * 66 * 3 triples.
+        constexpr auto terms = triangle_size(Degree) * triangle_size(Degree) * (depth_degree + 1);
         const auto width = partition_add(bits, partition_log(terms));
         for (unsigned depth = 0; depth <= depth_degree; ++depth)
-            visit_planar(gradient_degree, [&](unsigned u, unsigned v) {
-                Row sum{};
-                expand_monomial<gradient_degree>(
-                    u, v, depth, uc, vc, zeta, math,
-                    [&](unsigned a, unsigned b, unsigned d, const R& factor) {
-                        const auto units = scale_native(factor_denominator, factor, math);
-                        check_native_width(partition_add(width, rank_bits(units)), cap);
-                        const auto& row = scaled.values()[gradient_key(a, b, d)];
-                        for (unsigned j = 0; j < components; ++j)
-                            if (row[j] != 0) {
-                                math.charge(2);
-                                sum[j] += row[j] * units;
-                            }
-                    });
-                auto& result = local[gradient_key(u, v, depth)];
-                for (unsigned j = 0; j < components; ++j)
-                    if (sum[j] != 0)
-                        result[j] = reduced_integer(std::move(sum[j]), denominator, math);
+            visit_planar(
+                Degree == placement_degree ? field_bounds[depth] : Degree,
+                [&](unsigned u, unsigned v) {
+                    Row sum{};
+                    expand_monomial<Degree>(
+                        u, v, depth, uc, vc, zeta, math,
+                        [&](unsigned a, unsigned b, unsigned d, const R& factor) {
+                            const auto units = scale_native(factor_denominator, factor, math);
+                            check_native_width(partition_add(width, rank_bits(units)), cap);
+                            const auto& row =
+                                scaled.values()[d * triangle_size(Degree) + planar_key(a, b)];
+                            for (unsigned j = 0; j < Lanes; ++j)
+                                if (row[j] != 0) {
+                                    math.charge(2);
+                                    sum[j] += row[j] * units;
+                                }
+                        });
+                    auto& result = local[depth * triangle_size(Degree) + planar_key(u, v)];
+                    for (unsigned j = 0; j < Lanes; ++j)
+                        if (sum[j] != 0)
+                            result[j] = reduced_integer(std::move(sum[j]), denominator, math);
+                });
+    });
+}
+
+// Integrate the three Cartesian fields against every test monomial.
+// The product rule separates depth from the triangle. Each plane subtotal
+// is reused for all three target depths before one final normalization.
+bool integer_mass_moments(std::span<const Cartesian> canonical, const PgFlatMoments& moments,
+                          const R& density_measure, std::span<Cartesian> dual,
+                          ReferenceArithmetic& math) {
+    constexpr auto plane_count = triangle_size(2 * placement_degree);
+    constexpr auto depth_count = 2 * depth_degree + 1;
+    constexpr auto slots = placement_slots * dimension + plane_count + depth_count;
+    return try_integer_rows(dual, slots, math, [&](std::uint64_t cap) {
+        auto buffer = allocate<Integer>(math, slots);
+        auto plane = buffer.values().first(plane_count);
+        auto depth = buffer.values().subspan(plane_count, depth_count);
+        auto field = buffer.values().last(std::size_t{placement_slots} * dimension);
+        const auto scale = [&](const auto& read, std::span<Integer> output) {
+            Integer common{1};
+            for (std::size_t k = 0; k < output.size(); ++k) {
+                math.visit(1);
+                include_denominator(common, read(k), math);
+            }
+            std::uint64_t bits = 0;
+            for (std::size_t k = 0; k < output.size(); ++k) {
+                output[k] = scale_native(common, read(k), math);
+                bits = std::max(bits, rank_bits(output[k]));
+            }
+            return std::pair{std::move(common), bits};
+        };
+        const auto [dp, wp] =
+            scale([&](std::size_t k) -> const R& { return moments.plane()[k]; }, plane);
+        const auto [dz, wz] =
+            scale([&](std::size_t k) -> const R& { return moments.depth()[k]; }, depth);
+        const auto [df, wf] = scale(
+            [&](std::size_t k) -> const R& { return canonical[k / dimension][k % dimension]; },
+            field);
+        check_native_width(
+            partition_add(rank_bits(df), partition_add(rank_bits(dp), rank_bits(dz))), cap);
+        check_native_width(
+            partition_add(partition_add(wf, wp), partition_add(wz, partition_log(placement_slots))),
+            cap);
+        math.charge(2);
+        const Integer denominator = df * dp * dz;
+        visit_planar(placement_degree, [&](unsigned a, unsigned b) {
+            std::array<std::array<Integer, dimension>, depth_degree + 1> sums{};
+            visit_planar(placement_degree, [&](unsigned u, unsigned v) {
+                math.visit(1);
+                const auto& weight = plane[planar_key(u + a, v + b)];
+                for (unsigned d = 0; d <= depth_degree; ++d)
+                    for (unsigned j = 0; j < dimension; ++j) {
+                        const auto& value = field[dimension * placement_key(u, v, d) + j];
+                        if (value != 0) {
+                            math.charge(2);
+                            sums[d][j] += value * weight;
+                        }
+                    }
             });
-    } catch (const PartitionAbort& error) {
-        math.leaf_limits = previous;
-        const auto& usage = error.failure.details.resources;
-        if (error.failure.code != core::FailureCode::ResourceExceeded ||
-            (admitted && (!usage || usage->kind != core::ResourceKind::Bits)))
-            throw;
-        for (auto& row : local)
-            row = {};
-        return false;
+            for (unsigned k = 0; k <= depth_degree; ++k)
+                for (unsigned j = 0; j < dimension; ++j) {
+                    Integer sum{};
+                    math.charge(std::uint64_t{2} * (depth_degree + 1));
+                    for (unsigned d = 0; d <= depth_degree; ++d)
+                        sum += sums[d][j] * depth[d + k];
+                    if (sum != 0)
+                        dual[placement_key(a, b, k)][j] = math.mul(
+                            density_measure, reduced_integer(std::move(sum), denominator, math));
+                }
+        });
+    });
+}
+
+void mass_cell_dual(std::span<const Cartesian> local, const PlanarPowers<placement_degree>& uc,
+                    const PlanarPowers<placement_degree>& vc, const LayerPolynomial& zeta,
+                    const PgFlatMoments& moments, const R& density_measure,
+                    std::span<const R, 3> scales, std::span<Cartesian> canonical,
+                    std::span<Cartesian> dual, std::span<Cartesian> output,
+                    ReferenceArithmetic& math) {
+    for (unsigned depth = 0; depth <= depth_degree; ++depth)
+        visit_planar(field_bounds[depth], [&](unsigned u, unsigned v) {
+            math.visit(1);
+            const auto& value = local[placement_key(u, v, depth)];
+            if (zero(value))
+                return;
+            expand_monomial<placement_degree>(
+                u, v, depth, uc, vc, zeta, math,
+                [&](unsigned a, unsigned b, unsigned k, const R& factor) {
+                    merge_term(value, factor, canonical[placement_key(a, b, k)], math);
+                });
+        });
+
+    // Avoid allocating dense work tables for the sparse mass probes.
+    const bool dense = dense_rows(canonical, math);
+    if (!dense || !integer_mass_moments(canonical, moments, density_measure, dual, math)) {
+        for (unsigned depth = 0; depth <= depth_degree; ++depth)
+            visit_planar(placement_degree, [&](unsigned u, unsigned v) {
+                math.visit(1);
+                const auto& value = canonical[placement_key(u, v, depth)];
+                if (zero(value))
+                    return;
+                std::array<R, depth_degree + 1> depth_weights;
+                for (unsigned k = 0; k <= depth_degree; ++k)
+                    depth_weights[k] = math.mul(density_measure, moments.depth()[depth + k]);
+                visit_planar(placement_degree, [&](unsigned a, unsigned b) {
+                    math.visit(1);
+                    const auto& plane_weight = moments.plane()[planar_key(u + a, v + b)];
+                    for (unsigned k = 0; k <= depth_degree; ++k)
+                        merge_term(value, math.mul(plane_weight, depth_weights[k]),
+                                   dual[placement_key(a, b, k)], math);
+                });
+            });
     }
-    math.leaf_limits = previous;
-    return true;
+    const bool transformed =
+        dense && integer_cell_dual<placement_degree, dimension>(dual, uc, vc, zeta, output, math);
+    for (unsigned depth = 0; depth <= depth_degree; ++depth)
+        visit_planar(field_bounds[depth], [&](unsigned u, unsigned v) {
+            auto& result = output[placement_key(u, v, depth)];
+            if (!transformed)
+                expand_monomial<placement_degree>(
+                    u, v, depth, uc, vc, zeta, math,
+                    [&](unsigned a, unsigned b, unsigned k, const R& factor) {
+                        merge_term(dual[placement_key(a, b, k)], factor, result, math);
+                    });
+            for (auto& component : result)
+                if (component.sign() != 0)
+                    component = math.mul(component, scales[depth]);
+        });
 }
 
 void pull_cell_dual(std::span<const Tensor> canonical, const PlanarPowers<gradient_degree>& uc,
                     const PlanarPowers<gradient_degree>& vc, const LayerPolynomial& zeta,
                     std::span<Tensor> local, ReferenceArithmetic& math) {
-    if (integer_cell_dual(canonical, uc, vc, zeta, local, math))
+    if (integer_cell_dual<gradient_degree, components>(canonical, uc, vc, zeta, local, math))
         return;
     for (unsigned depth = 0; depth <= depth_degree; ++depth)
         visit_planar(gradient_degree, [&](unsigned u, unsigned v) {
@@ -657,8 +755,60 @@ void raw_rows(const PgRankPreparation& rank, PgCellIndex cell, std::span<const C
     }
 }
 
+// The conditioning matrix is stored as integer columns divided by
+// powers of two. Contract its transpose without expanding every fraction.
+bool integer_condition_force(const PgConditioningCertificate& conditioning,
+                             std::span<const Cartesian> raw, std::span<Cartesian> result,
+                             ReferenceArithmetic& math) {
+    return try_integer_rows(
+        result, partition_mul(raw.size(), dimension), math, [&](std::uint64_t cap) {
+            Integer common{1};
+            for (const auto& row : raw)
+                for (const auto& value : row)
+                    include_denominator(common, value, math);
+            using Row = std::array<Integer, dimension>;
+            auto scaled = allocate<Row>(math, raw.size());
+            std::uint64_t bits = 0;
+            for (std::size_t i = 0; i < raw.size(); ++i) {
+                math.visit(1);
+                for (unsigned j = 0; j < dimension; ++j) {
+                    auto& unit = scaled.values()[i][j];
+                    unit = scale_native(common, raw[i][j], math);
+                    bits = std::max(bits, rank_bits(unit));
+                }
+            }
+            const auto width = partition_add(bits, partition_log(raw.size()));
+            for (std::size_t j = 0; j < raw.size(); ++j) {
+                const auto column =
+                    PgComposedBasis::transform_column(conditioning, {partition_index(j)});
+                if (column.units.size() != j + 1)
+                    partition_fail(core::FailureCode::InvalidInput);
+                check_native_width(partition_add(rank_bits(common), column.fractional_bits), cap);
+                math.visit(column.units.size());
+                math.charge();
+                const Integer denominator = common << column.fractional_bits;
+                Row sum{};
+                for (std::size_t i = 0; i < column.units.size(); ++i) {
+                    if (column.units[i] == 0)
+                        continue;
+                    check_native_width(partition_add(width, rank_bits(column.units[i])), cap);
+                    const Integer factor{column.units[i]};
+                    for (unsigned axis = 0; axis < dimension; ++axis) {
+                        math.charge(2);
+                        sum[axis] += scaled.values()[i][axis] * factor;
+                    }
+                }
+                for (unsigned axis = 0; axis < dimension; ++axis)
+                    if (sum[axis] != 0)
+                        result[j][axis] = reduced_integer(std::move(sum[axis]), denominator, math);
+            }
+        });
+}
+
 void condition_force(const PgConditioningCertificate& conditioning, std::span<const Cartesian> raw,
                      std::span<Cartesian> result, ReferenceArithmetic& math) {
+    if (dense_rows(raw, math) && integer_condition_force(conditioning, raw, result, math))
+        return;
     R scratch, transform;
     for (std::size_t i = 0; i < raw.size(); ++i) {
         math.visit(1);

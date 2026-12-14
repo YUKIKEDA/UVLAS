@@ -395,6 +395,41 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     const auto reverse_mass =
         fixture::take(elastic.mass_action(bound, {identity, v.values()}, work, memory));
     CHECK(pairing(reverse_mass.action_kg_metres.values(), h.values()) == mass_pairing);
+    // A dense direction excites the high planar powers. Its work against
+    // each simple analytical mode is determined by the reciprocal mass
+    // action above. Add distinct modes on all axes to check each row too.
+    {
+        std::vector<pg::PgCartesianExactPosition> dense(q0.size()), shifted(q0.size());
+        for (std::size_t i = 0; i < dense.size(); ++i)
+            for (unsigned j = 0; j < 3; ++j) {
+                const Q direction =
+                    Q{2 * i + 1 + j, 3 + i + std::size_t{2} * j} * ((i + j) % 2 == 0 ? 1 : -1);
+                const Q increment =
+                    (j + 1) * exact(h.values()[i][0]) - (j + 2) * exact(v.values()[i][0]);
+                dense[i][j] = own(direction, work, memory);
+                shifted[i][j] = own(direction + increment, work, memory);
+            }
+        const auto initial_action =
+            fixture::take(elastic.mass_action(bound, {identity, dense}, work, memory));
+        const auto shifted_action =
+            fixture::take(elastic.mass_action(bound, {identity, shifted}, work, memory));
+        for (unsigned j = 0; j < 3; ++j) {
+            Q left_h{}, right_h{}, left_v{}, right_v{};
+            for (std::size_t i = 0; i < dense.size(); ++i) {
+                const Q applied = exact(initial_action.action_kg_metres.values()[i][j]);
+                const Q mh = exact(mass.action_kg_metres.values()[i][0]);
+                const Q mv = exact(reverse_mass.action_kg_metres.values()[i][0]);
+                left_h += applied * exact(h.values()[i][0]);
+                left_v += applied * exact(v.values()[i][0]);
+                right_h += mh * exact(dense[i][j]);
+                right_v += mv * exact(dense[i][j]);
+                CHECK(exact(shifted_action.action_kg_metres.values()[i][j]) - applied ==
+                      (j + 1) * mh - (j + 2) * mv);
+            }
+            CHECK(left_h == right_h);
+            CHECK(left_v == right_v);
+        }
+    }
     const auto fixed_mass = fixture::take(
         fixed.transpose({id, mass.action_kg_metres.values()}, work, workspace, memory));
     CHECK(pairing(fixed_mass.independent_force.values(), affine) == mass_pairing);
