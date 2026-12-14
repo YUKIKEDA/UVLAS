@@ -1011,6 +1011,11 @@ elseif(MSVC)
     # Debug evaluates the curved Gram paths and all three worker admission cases.
     set_tests_properties(structure.pg_product_quadrature PROPERTIES
         TIMEOUT "$<IF:$<CONFIG:Debug>,1800,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The same curved Gram and worker checks took 246 s on one Debug runner
+    # and reached the former 300 s limit on another. Keep the full comparison.
+    set_tests_properties(structure.pg_product_quadrature PROPERTIES
+        TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
 endif()
 
 uvlas_add_test(structure.pg_prepared_patch
