@@ -87,7 +87,8 @@ inline void verify(const CaseBeamRestOperators& local, std::size_t elements) {
     REQUIRE(record.at("passed").get<bool>());
     nlohmann::json modes;
     for (const auto& row : record.at("records")) {
-        if (row.at("case") == "consistent_modes_vs_analytic_and_continuum") {
+        if (row.at("case").get_ref<const nlohmann::json::string_t&>() ==
+            "consistent_modes_vs_analytic_and_continuum") {
             REQUIRE(modes.is_null());
             modes = row;
         }
@@ -98,7 +99,8 @@ inline void verify(const CaseBeamRestOperators& local, std::size_t elements) {
         CAPTURE(elements, name);
         nlohmann::json reference;
         for (const auto& item : modes.at("cases"))
-            if (item.at("type") == name && item.at("n") == elements) {
+            if (item.at("type").get_ref<const nlohmann::json::string_t&>() == name &&
+                item.at("n").get<std::size_t>() == elements) {
                 REQUIRE(reference.is_null());
                 reference = item.at("frequency_errors");
             }
