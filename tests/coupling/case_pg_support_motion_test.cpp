@@ -593,7 +593,7 @@ struct MixedWakeContinuation {
 struct MixedWakeBirthProof {
     const c::WakeTransportClock& clock;
     const c::CaseMixedAeroWake& birth;
-    const c::PgAeroTrial* initial;
+    const c::PgAeroTrial* initial{};
     const c::PgAeroTrial& current;
     const c::CaseMaterialSurfaceModel& current_routes;
     const MixedWakeContinuation* continuation{};
