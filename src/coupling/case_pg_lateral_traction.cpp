@@ -4,6 +4,7 @@
 #include "structure/pg_material_grid.hpp"
 #include "structure/pg_reference_domain.hpp"
 #include "structure/pg_reference_projection.hpp"
+#include "structure/pg_trace_polynomial.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -350,6 +351,114 @@ void append_exact_force(Bound& sum, const R& coefficient, const R& pascals,
     sum.upper = point ? math.copy(sum.lower) : math.add(sum.upper, force);
 }
 
+using EdgeMoments = std::array<R, *std::ranges::max_element(pg_trace_field_slots)>;
+
+void accumulate_face_moments(std::span<const CasePgLateralTractionPoint> points, EdgeMoments& edge,
+                             std::array<R, 3>& depth, const pg::PgTraceDepth& layer,
+                             ReferenceArithmetic& math) {
+    const auto interval = math.sub(layer.upper_first, layer.lower_first);
+    for (std::size_t first = 0; first < points.size();) {
+        std::size_t last = first;
+        const auto& along = points[first].face_along;
+        R weight;
+        do {
+            math.visit(1);
+            const auto& point = points[last++];
+            weight = math.add(weight, point.weight);
+            if (first == 0) {
+                const auto z = math.add(layer.lower_first, math.mul(interval, point.depth));
+                const auto weighted_z = math.mul(point.weight, z);
+                depth[1] = math.add(depth[1], weighted_z);
+                depth[2] = math.add(depth[2], math.mul(weighted_z, z));
+            }
+        } while (last < points.size() && math.compare(points[last].face_along, along) == 0);
+        if (first == 0) {
+            // The tensor weights contain the same edge weight throughout
+            // this group, and the original depth weights sum to one.
+            depth[1] = math.div(depth[1], weight);
+            depth[2] = math.div(depth[2], weight);
+        }
+        auto weighted_power = std::move(weight);
+        for (std::size_t power = 0; power < edge.size(); ++power) {
+            edge[power] = math.add(edge[power], weighted_power);
+            if (power + 1 < edge.size())
+                weighted_power = math.mul(weighted_power, along);
+        }
+        first = last;
+    }
+}
+
+bool accumulate_flat_face(const pg::PgPreparedPatch& patch, const BoundaryView& view,
+                          std::span<const CasePgLateralTractionPoint> points,
+                          const std::array<R, 3>& pascals, const R& one,
+                          std::span<pg::PgShellCartesianEnclosure> force,
+                          std::uint64_t nested_payload, ReferenceArithmetic& math) {
+    const auto& point = points.front();
+    const auto& face = reference_at(view.faces, point.face);
+    const auto* basis = partition_take(patch.conditioning().reference_basis());
+    const auto exact_area = [&]() -> std::optional<R> {
+        const auto reference = partition_take(basis->evaluate_geometry(
+            pg::PgReferenceLateralPoint{point.face, point.face_along, point.depth},
+            remaining(math, nested_payload), math.plan));
+        math.visit(reference.call_info.partition_visits);
+        math.charge(reference.call_info.scalar_operations);
+        const auto* lateral = std::get_if<pg::PgReferenceLateralMeasure>(&reference.measure);
+        if (lateral == nullptr || reference.layer != point.layer)
+            partition_fail(FailureCode::StaleGeneration);
+        if (reference.g != one)
+            return {};
+        const auto& square = lateral->area.squared_norm;
+        return exact_positive_root(math.add(square.rational, square.radical), math);
+    }();
+    if (!exact_area)
+        return false;
+
+    const R zero;
+    const std::array span{pg::PgTraceEdgeSpan{face.edge, zero, one,
+                                              face.canonical_direction ? zero : one,
+                                              face.canonical_direction ? one : zero, face.layer}};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto identity = partition_take(patch.info()).identity;
+    const auto trace = partition_take(
+        pg::PgFullTrace::prepare_support(patch, span, identity, patch.reference_coordinates(),
+                                         {remaining(math, partition_add(nested_payload, 3)),
+                                          partition_mul(pg_trace_row_count, force.size())},
+                                         workspace, math.plan));
+    const auto info = partition_take(trace.info());
+    math.visit(info.preparation.partition_visits);
+    math.charge(info.preparation.scalar_operations);
+    const auto& layer = trace.overlaps().front().left_depth;
+    EdgeMoments edge;
+    const auto trace_values =
+        partition_add(info.nonzeros, partition_add(partition_mul(info.original_rows, 4),
+                                                   partition_mul(info.overlaps, 12)));
+    const auto leaf_limits = math.leaf_limits;
+    math.leaf_limits = math.limits.algebra;
+    // Include the retained exact trace, both moment vectors and scalar temporaries.
+    math.admit(partition_add(nested_payload, partition_add(trace_values, edge.size() + 3 + 16)));
+    std::array<R, 3> depth{math.constant("1"), {}, {}};
+    accumulate_face_moments(points, edge, depth, layer, math);
+    for (const auto& row : trace.original_rows()) {
+        math.visit(1);
+        if (row.unique_row < 0)
+            continue;
+        // The trace fields already contain 1/L and 1/(2L^2). On the flat
+        // reference g = 1, and the affine face has constant physical area.
+        const auto weight = math.mul(
+            *exact_area, math.mul(row.scale, math.mul(edge[row.power],
+                                                      depth[static_cast<std::size_t>(row.field)])));
+        for (const auto& term : partition_take(trace.unique_row(row.unique_row))) {
+            math.visit(1);
+            const auto coefficient = math.mul(term.coefficient, weight);
+            auto& column = force[static_cast<std::size_t>(term.column)];
+            for (std::size_t axis = 0; axis < column.size(); ++axis)
+                append_exact_force(column[axis], coefficient, pascals[axis], math);
+        }
+    }
+    math.leaf_limits = leaf_limits;
+    return true;
+}
+
 void append_force(Bound& sum, const Bound& shape, const Bound& area, const R& pascals,
                   std::uint32_t grid, ReferenceArithmetic& math) {
     if (pascals.sign() == 0)
@@ -535,61 +644,58 @@ CasePgLateralTraction::evaluate(const CaseStaticPgPointPatch& bound, double time
             accuracy.sum_mode == CasePgLateralTractionSumMode::ExactFlatWhenRational &&
             points_.size() != 0 && flat_constant_thickness(bound.patch(), math);
         const R one = flat ? math.constant("1") : R{};
+        const auto view = flat ? boundary_view(bound.patch()) : BoundaryView{};
         std::size_t cursor = 0;
         for (const auto& load : loads_.values()) {
-            for (core::Index i = 0; i < load.point_count; ++i) {
-                const auto& point = points_.values()[cursor++];
-                where = {point.load, point.boundary, point.segment,
-                         point.atom, point.face,     point.layer};
-                math.visit(1);
-                const pg::PgReferencePoint query =
-                    pg::PgReferenceLateralPoint{point.face, point.face_along, point.depth};
-                auto sample = partition_take(bound.patch().evaluate_reference(
-                    std::span{&query, 1}, remaining(math, nested_payload), plan));
-                math.visit(sample.call_info.partition_visits);
-                math.charge(sample.call_info.scalar_operations);
-                const auto& reference = sample.points.values().front();
-                const auto* lateral =
-                    std::get_if<pg::PgReferenceLateralMeasure>(&reference.measure);
-                if (lateral == nullptr || reference.layer != point.layer ||
-                    sample.column_count != info.basis.rank)
-                    partition_fail(FailureCode::StaleGeneration);
-                const auto columns = sample.columns.values();
-                if (flat && reference.g == one) {
-                    const auto& area_squared = lateral->area.squared_norm;
-                    const auto square = math.add(area_squared.rational, area_squared.radical);
-                    if (const auto area = exact_positive_root(square, math)) {
-                        const auto area_weight = math.mul(*area, point.weight);
-                        for (std::size_t column = 0; column < columns.size(); ++column) {
-                            math.visit(1);
-                            const auto& shape = columns[column].value;
-                            // sqrt(g) is exactly one on the proved flat reference.
-                            const auto value = math.add(shape.rational, shape.radical);
-                            const auto coefficient = math.mul(value, area_weight);
-                            for (std::size_t axis = 0; axis < 3; ++axis)
-                                append_exact_force(force.values()[column][axis], coefficient,
-                                                   load.pascals[axis], math);
-                        }
-                        continue;
+            const auto end = cursor + static_cast<std::size_t>(load.point_count);
+            while (cursor < end) {
+                const auto first = cursor++;
+                const auto& reference_point = points_.values()[first];
+                where = {reference_point.load, reference_point.boundary, reference_point.segment,
+                         reference_point.atom, reference_point.face,     reference_point.layer};
+                if (flat)
+                    while (cursor < end && points_.values()[cursor].face == reference_point.face) {
+                        math.visit(1);
+                        ++cursor;
                     }
-                }
-                const auto area = positive_root(lateral->area.squared_norm, reference.g,
-                                                FailureCode::GeometryInvalid, math);
-                const auto root_g = std::ranges::any_of(columns,
-                                                        [&](const auto& entry) {
-                                                            math.visit(1);
-                                                            return entry.value.radical.sign() != 0;
-                                                        })
-                                        ? positive_root({math.copy(reference.g), {}}, reference.g,
-                                                        FailureCode::GeometryInvalid, math)
-                                        : Bound{};
-                for (std::size_t column = 0; column < columns.size(); ++column) {
+                const auto points = points_.values().subspan(first, cursor - first);
+                if (flat && accumulate_flat_face(bound.patch(), view, points, load.pascals, one,
+                                                 force.values(), nested_payload, math))
+                    continue;
+                for (const auto& point : points) {
                     math.visit(1);
-                    const auto shape =
-                        scaled_shape(columns[column].value, root_g, point.weight, math);
-                    for (std::size_t axis = 0; axis < 3; ++axis)
-                        append_force(force.values()[column][axis], shape, area, load.pascals[axis],
-                                     accuracy.sum_fraction_bits, math);
+                    const pg::PgReferencePoint query =
+                        pg::PgReferenceLateralPoint{point.face, point.face_along, point.depth};
+                    auto sample = partition_take(bound.patch().evaluate_reference(
+                        std::span{&query, 1}, remaining(math, nested_payload), plan));
+                    math.visit(sample.call_info.partition_visits);
+                    math.charge(sample.call_info.scalar_operations);
+                    const auto& reference = sample.points.values().front();
+                    const auto* lateral =
+                        std::get_if<pg::PgReferenceLateralMeasure>(&reference.measure);
+                    if (lateral == nullptr || reference.layer != point.layer ||
+                        sample.column_count != info.basis.rank)
+                        partition_fail(FailureCode::StaleGeneration);
+                    const auto columns = sample.columns.values();
+                    const auto area = positive_root(lateral->area.squared_norm, reference.g,
+                                                    FailureCode::GeometryInvalid, math);
+                    const auto root_g =
+                        std::ranges::any_of(columns,
+                                            [&](const auto& entry) {
+                                                math.visit(1);
+                                                return entry.value.radical.sign() != 0;
+                                            })
+                            ? positive_root({math.copy(reference.g), {}}, reference.g,
+                                            FailureCode::GeometryInvalid, math)
+                            : Bound{};
+                    for (std::size_t column = 0; column < columns.size(); ++column) {
+                        math.visit(1);
+                        const auto shape =
+                            scaled_shape(columns[column].value, root_g, point.weight, math);
+                        for (std::size_t axis = 0; axis < 3; ++axis)
+                            append_force(force.values()[column][axis], shape, area,
+                                         load.pascals[axis], accuracy.sum_fraction_bits, math);
+                    }
                 }
             }
         }
