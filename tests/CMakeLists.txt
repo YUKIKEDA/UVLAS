@@ -1560,6 +1560,10 @@ file(SHA256 "${beam_modal_record}" beam_modal_sha)
 if(NOT beam_modal_sha STREQUAL "95a8afeeee1f350736efaeedc2167754fb2a44c560fb7a69aca2c4158eed46d7")
     message(FATAL_ERROR "V-BEAM frozen physical v4 record differs from the adoption audit")
 endif()
+add_test(NAME coupling.case_beam_reference_bending
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-bending]")
+set_tests_properties(coupling.case_beam_reference_bending PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D06;BM-D08;verification" TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_reference_fixed_free
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-fixed-free]")
 set_tests_properties(coupling.case_beam_reference_fixed_free PROPERTIES
