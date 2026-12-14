@@ -1,16 +1,23 @@
 # IM-02・IM-03・IM-06の進捗と残作業
 
-2026年12月14日更新。統合状況は `main` の `91d967b7` 時点。完了数は統合済みの成果に基づく。
+2026年12月15日更新。統合状況は `main` の `bc4b7662` 時点。完了数は統合済みの成果に基づく。
 
 ## 現在地
 
 | 対象 | 未完の範囲 | 提出済みの主な変更 | 次の判定 |
 |---|---|---|---|
-| [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目がある | [単梁の時刻積分 #457](https://github.com/YUKIKEDA/UVLAS/pull/457)、[刻み変更時の再始動 #464](https://github.com/YUKIKEDA/UVLAS/pull/464)、[荷重の変化点での再始動 #467](https://github.com/YUKIKEDA/UVLAS/pull/467) | 平板は現行の作業コピーで64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁は姿勢の基準を変えても直前の2状態からBDF2を続けられるか。 |
-| [IM-03 空力](#im-03-空力) | 13段階中6段階 | [成長後流の検査 #458](https://github.com/YUKIKEDA/UVLAS/pull/458)、[荷重と後流強度 #460](https://github.com/YUKIKEDA/UVLAS/pull/460)、[循環の時間微分 #463](https://github.com/YUKIKEDA/UVLAS/pull/463)、[混在Caseの荷重 #466](https://github.com/YUKIKEDA/UVLAS/pull/466)、[混在Caseの後流 #469](https://github.com/YUKIKEDA/UVLAS/pull/469) | 混在Caseで運動量と後流の残差が許容内に収まるか。V-MULTIの正式格子で全行の残差と16観測を認定できるか。 |
+| [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目がある | [単梁の時刻積分 #457](https://github.com/YUKIKEDA/UVLAS/pull/457)、[刻み変更時の再始動 #464](https://github.com/YUKIKEDA/UVLAS/pull/464)、[荷重の変化点での再始動 #467](https://github.com/YUKIKEDA/UVLAS/pull/467)、[姿勢の基準変更 #471](https://github.com/YUKIKEDA/UVLAS/pull/471) | 平板は現行の作業コピーで64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁はV-BEAMの全系列で受入条件を満たせるか。 |
+| [IM-03 空力](#im-03-空力) | 13段階中6段階 | [成長後流の検査 #458](https://github.com/YUKIKEDA/UVLAS/pull/458)、[荷重と後流強度 #460](https://github.com/YUKIKEDA/UVLAS/pull/460)、[循環の時間微分 #463](https://github.com/YUKIKEDA/UVLAS/pull/463)、[混在Caseの荷重 #466](https://github.com/YUKIKEDA/UVLAS/pull/466)、[混在Caseの後流 #469](https://github.com/YUKIKEDA/UVLAS/pull/469)、[後流の解析解 #472](https://github.com/YUKIKEDA/UVLAS/pull/472) | 混在Caseで運動量と後流の残差が許容内に収まるか。V-MULTIの正式格子で全行の残差と16観測を認定できるか。 |
 | [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | [再開先 #455](https://github.com/YUKIKEDA/UVLAS/pull/455)、[来歴 #456](https://github.com/YUKIKEDA/UVLAS/pull/456)、[実行環境 #459](https://github.com/YUKIKEDA/UVLAS/pull/459)、[右辺の復元 #461](https://github.com/YUKIKEDA/UVLAS/pull/461)、[Newton補正 #462](https://github.com/YUKIKEDA/UVLAS/pull/462)、[保存時の入力照合 #465](https://github.com/YUKIKEDA/UVLAS/pull/465) | 単独で再開する際の入力と時間上限の扱いを決め、CLIとPythonから載荷計算を再開できるか。 |
 
-[観測参照の検証 #420](https://github.com/YUKIKEDA/UVLAS/pull/420)、[調和応答の固定配列修正 #426](https://github.com/YUKIKEDA/UVLAS/pull/426)、[R-05載荷検証 #427](https://github.com/YUKIKEDA/UVLAS/pull/427) を統合した。その後、平板の資源見積もり（#440）、単梁の準備から支持端の計算まで（#449〜451）、実行環境の記録（#446、#453）も統合した。上表のPRは集計時点で統合前のため、完了数に含めていない。
+[観測参照の検証 #420](https://github.com/YUKIKEDA/UVLAS/pull/420)、[調和応答の固定配列修正 #426](https://github.com/YUKIKEDA/UVLAS/pull/426)、[R-05載荷検証 #427](https://github.com/YUKIKEDA/UVLAS/pull/427) を統合した。その後、平板の資源見積もり（#440）、単梁の準備から支持端の計算まで（#449〜451）、実行環境の記録（#446、#453、#454）も統合した。上表のPRは集計時点で統合前のため、完了数に含めていない。
+
+## 12月15日午前0時の状況
+
+- **単梁** #471では偏心自由梁の姿勢の基準を2回続けて切り替え、直前の2状態を保ってBDF2を続けた。Linux Releaseの試験は498.75秒で通った。古い基準を使う変異では12件の不一致を検出した。
+- **混在Caseの後流** #472では一様流の解析解で、後流の移流残差36成分が誤差半径を含めてすべて10⁻⁹ m/s未満だった。保持した1点だけを下流へ1/8 mずらすと、その点のx方向だけが許容差を超え、残差は3/20 m/sと許容差内で一致した。構造・循環・後流を同時に解いたときの収束は未確認。
+- **V-MULTI** 係数は512区画中405区画、連続年齢の証明は2,048区画中618区画を保存した。両方がそろった後にLU分解、逆作用とその誤差の検証、全行の残差と16観測の認定が残る。
+- **再開時の外部入力** #465の `223633e5` で、静的Caseを同じ入力で再演するときにGmsh・Nastranのモデル入力を照合した。移設や改名は受け入れ、節点座標やサイドカーを変更してCaseのSHA-256宣言も更新した場合は拒否した。単独で再開する際に保存時のCaseをどこから取得するかは未決。
 
 ## 12月14日の再開状況
 
