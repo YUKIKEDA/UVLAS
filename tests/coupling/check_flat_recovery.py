@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
@@ -69,7 +68,7 @@ class FlatRecovery(unittest.TestCase):
             self.assertEqual(digest(payload), chunk["sha256"])
         exact = Fraction(1, 3)
         high = float(exact)
-        low = float(exact - Fraction.from_float(high))
+        low = float(exact - Fraction(high))
         for plane, word in (("hi", high), ("lo", low)):
             payload = (folder / f"chunk-flat-rhs-{plane}-v2.bin").read_bytes()
             self.assertEqual(payload, struct.pack("<216d", 0, word, *([0] * 214)))
@@ -109,7 +108,9 @@ class FlatRecovery(unittest.TestCase):
                 by_file = binding.load_case(path)
                 self.assertTrue(by_file.ok)
                 self.assertEqual(by_file.value.source_sha256, hashlib.sha256(receiving).digest())
-                case = json.loads(receiving, parse_float=Decimal)
+                # The dictionary checks declaration and root validation only. Recovery
+                # consumes the saved decimal tokens, never a binary64 round trip.
+                case = json.loads(receiving)
                 self.assertTrue(binding.case_from_dict(case, base).ok)
                 self.assertFalse(binding.case_from_dict(case).ok)
             saved = {p: p.read_bytes() for p in base.rglob("*") if p.is_file()}
