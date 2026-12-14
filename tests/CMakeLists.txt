@@ -1244,6 +1244,11 @@ endif()
 set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
     LABELS "FD-09;R-05;integration;negative;verification"
     TIMEOUT ${pg_flat_owner_timeout})
+add_test(NAME coupling.case_pg_flat_effective_tangent
+    COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-effective-tangent]")
+set_tests_properties(coupling.case_pg_flat_effective_tangent PROPERTIES
+    LABELS "FD-10;J1-D01;ST-08;integration;negative;verification"
+    TIMEOUT ${pg_flat_owner_timeout})
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
     add_test(NAME coupling.case_pg_flat_equilibrium_seed

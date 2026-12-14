@@ -72,4 +72,15 @@ evaluate_pg_flat_momentum(const CasePgChart&, std::span<const CasePgFlatTrialPat
                           const PgFlatBdf2Step&, const PgFlatMomentumLimits&, core::Workspace&,
                           core::ResourcePlan&) noexcept;
 
+struct PgFlatEffectiveLimits {
+    structure::PgReferenceLimits assembly, elastic_call;
+    std::uint64_t maximum_entries{};
+};
+
+/// Fixed chart, constant time step. Assemble K + (3 / (2 h))^2 M before
+/// constraint reduction. Does not include the aerodynamic load derivative.
+[[nodiscard]] core::Result<structure::detail::PgFlatSparseTangent>
+assemble_pg_flat_bdf2_tangent(const CasePgFlatTrial&, const structure::ExactRational& step_seconds,
+                              const PgFlatEffectiveLimits&, core::ResourcePlan&) noexcept;
+
 } // namespace uvlas::coupling::detail
