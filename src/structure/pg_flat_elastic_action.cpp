@@ -1145,20 +1145,7 @@ struct NativeMomentTables {
     std::span<const unsigned> indices;
 };
 
-void add_native_product(Integer& sum, const Integer& a, const Integer& b, ReferenceArithmetic& math,
-                        Integer& product) {
-    if (a == 0 || b == 0)
-        return;
-    math.charge(2);
-    boost::multiprecision::multiply(product, a, b);
-    sum += product;
-}
-
-void add_native_product(Integer& sum, const Integer& a, const Integer& b,
-                        ReferenceArithmetic& math) {
-    Integer product;
-    add_native_product(sum, a, b, math, product);
-}
+void add_native_product(Integer&, const Integer&, const Integer&, ReferenceArithmetic&);
 
 // Clear the denominators of the two gradient rows and the Lamé moduli.
 // Borrow the moment workspace only until the polynomial is complete.
@@ -1457,6 +1444,21 @@ constexpr std::uint32_t tangent_grid_bits = 128;
 
 using ScaledGradient = std::array<Integer, dim>;
 using ScaledDual = std::array<ScaledGradient, gradient_lanes>;
+
+void add_native_product(Integer& sum, const Integer& a, const Integer& b, ReferenceArithmetic& math,
+                        Integer& product) {
+    if (a == 0 || b == 0)
+        return;
+    math.charge(2);
+    boost::multiprecision::multiply(product, a, b);
+    sum += product;
+}
+
+void add_native_product(Integer& sum, const Integer& a, const Integer& b,
+                        ReferenceArithmetic& math) {
+    Integer product;
+    add_native_product(sum, a, b, math, product);
+}
 
 struct NativeDenominator {
     Integer full;
