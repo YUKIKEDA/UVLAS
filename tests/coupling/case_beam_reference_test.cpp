@@ -1275,6 +1275,36 @@ TEST_CASE(
         CHECK_FALSE(take(newton.centerline_motion(trial, mass_generations, q("1", "2"), newton_work,
                                                   workspace))
                         .physical_metres_per_second_squared.has_value());
+        // A converged momentum solve can make physical and algorithmic
+        // accelerations indistinguishable. Isolate the mapping with a common
+        // translation acceleration at fixed position, velocity and spin.
+        c::CaseBeamPhysicalSample prescribed{trial.target(), {}};
+        const auto evaluate_midpoint = [&] {
+            return take(newton.centerline_motion(trial, mass_generations, q("1", "2"), newton_work,
+                                                 workspace, &prescribed));
+        };
+        const auto original_motion = evaluate_midpoint();
+        constexpr std::array shift{2, -1, 3};
+        for (auto& end : prescribed.world)
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                end.translation_metres_per_second_squared[axis] = m::integer(shift[axis]);
+        const auto shifted_motion = evaluate_midpoint();
+        if (!original_motion.physical_metres_per_second_squared ||
+            !shifted_motion.physical_metres_per_second_squared) {
+            FAIL("missing physical acceleration");
+            return;
+        }
+        m::Work mapping_work{0, 1000, {}};
+        const auto tolerance_mapping =
+            m::divide(m::integer(1), m::integer(1'000'000'000'000), mapping_work);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto delta = m::subtract(
+                (*shifted_motion.physical_metres_per_second_squared)[axis],
+                (*original_motion.physical_metres_per_second_squared)[axis], mapping_work);
+            CHECK(m::compare(
+                      m::absolute(m::subtract(delta, m::integer(shift[axis]), mapping_work)).upper,
+                      tolerance_mapping.lower) < 0);
+        }
         auto short_curve = newton_work;
         short_curve.maximum_scalar_work = 1;
         rejects(
@@ -2838,6 +2868,12 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture}, {}});
     if (requested == SupportedBeamStep::Series) {
         extend_beam_observations(input, {"0.00390625", "0.005859375", "0.0078125", "0.00390625"});
+        // The last declared observation is at step two. Keep the four-step
+        // analysis window independent of observation declaration order.
+        input.field("analysis")
+            .field("intervals")
+            .elements.front()
+            .set("end", a::parse("0.0078125"));
         auto& midpoint = input.field("observations").elements.back();
         midpoint.field("point").set("coordinates", a::parse("[0.875,0,0]"));
         midpoint.set("quantity", a::string("acceleration"));
