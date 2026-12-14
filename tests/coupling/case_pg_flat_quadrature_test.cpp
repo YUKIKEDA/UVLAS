@@ -2503,7 +2503,7 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
     const auto other_workers = fixture::take(cp::CheckpointChunk::encode(
         worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, memory, {}));
     publish(3, changed, other_workers);
-    enum class Replay { Normal, StaleArchive, ChangedBudget, Foreign };
+    enum class Replay : std::uint8_t { Normal, StaleArchive, ChangedBudget, Foreign };
     std::size_t corrections = 0;
     const auto replay = [&](unsigned number, bool file, bool cross,
                             Replay variant = Replay::Normal) {
