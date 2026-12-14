@@ -1,4 +1,5 @@
 #include "inspect_result.hpp"
+#include "si_catalog_preview.hpp"
 #include "uvlas/core/build_info.hpp"
 #include "validate_case.hpp"
 
@@ -11,6 +12,7 @@ namespace {
 constexpr std::string_view usage =
     "Usage: uvlas --help | --version | --build-info\n"
     "       uvlas validate case.json\n"
+    "       uvlas si-catalog case.json\n"
     "       uvlas inspect result-dir [--provenance | --resolved-case]\n";
 
 int run(int argc, std::filesystem::path::value_type* argv[]) {
@@ -21,12 +23,14 @@ int run(int argc, std::filesystem::path::value_type* argv[]) {
 
     const auto argument = std::filesystem::path{argv[1]}.u8string();
     const std::string_view option{reinterpret_cast<const char*>(argument.data()), argument.size()};
-    if (option == "validate") {
+    if (option == "validate" || option == "si-catalog") {
         if (argc != 3) {
             std::cerr << "Expected one case path.\n" << usage;
             return 2;
         }
-        return uvlas::app::validate_case(std::filesystem::path{argv[2]});
+        const auto path = std::filesystem::path{argv[2]};
+        return option == "validate" ? uvlas::app::validate_case(path)
+                                    : uvlas::app::print_si_catalog(path);
     }
     if (option == "inspect") {
         using uvlas::app::InspectionOutput;
