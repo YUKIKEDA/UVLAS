@@ -927,22 +927,26 @@ PYBIND11_MODULE(_uvlas, module) {
         "Copy a schema dictionary and validate it with an optional external-reference root.");
     module.def(
         "inspect_result",
-        [](const std::filesystem::path& directory) {
+        [](const std::filesystem::path& directory, bool provenance) {
             return boundary(core::Operation::WriteResults, [&] {
                 const auto result = [&] {
                     const py::gil_scoped_release release;
-                    return uvlas::app::inspect_result_file(directory);
+                    using uvlas::app::InspectionOutput;
+                    return uvlas::app::inspect_result_file(directory,
+                                                           provenance ? InspectionOutput::Provenance
+                                                                      : InspectionOutput::Status);
                 }();
                 if (!result) {
                     return Reply{result.error().failure};
                 }
-                const auto status = result->view();
-                if (!status) {
+                const auto document = result->view();
+                if (!document) {
                     return invalid(core::Operation::WriteResults);
                 }
-                return Reply{py::bytes(reinterpret_cast<const char*>(status->bytes.data()),
-                                       status->bytes.size())};
+                return Reply{py::bytes(reinterpret_cast<const char*>(document->bytes.data()),
+                                       document->bytes.size())};
             });
         },
-        py::arg("directory").none(false), "Return the verified status document as original bytes.");
+        py::arg("directory").none(false), py::kw_only(), py::arg("provenance").noconvert() = false,
+        "Return the verified original status or provenance bytes.");
 }

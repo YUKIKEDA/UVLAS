@@ -504,9 +504,11 @@ class CaseFileOperations(unittest.TestCase):
             directory.mkdir()
             resolved = directory / "resolved-case.json"
             resolved.write_bytes(b'{"sample":"verified"}\r\n')
+            build = json.loads(cli("--build-info").stdout)
+            build["commit"] = "b" * 40
             provenance = json_bytes(
                 {
-                    "build": json.loads(cli("--build-info").stdout),
+                    "build": build,
                     "original_case": {
                         "source_id": "0",
                         "byte_count": "6",
@@ -515,6 +517,7 @@ class CaseFileOperations(unittest.TestCase):
                     "resolved_case_sha256": hashlib.sha256(resolved.read_bytes()).hexdigest(),
                 }
             )
+            provenance += b" \r\n"
             (directory / "provenance.json").write_bytes(provenance)
             raw = (
                 json_bytes(
@@ -537,6 +540,38 @@ class CaseFileOperations(unittest.TestCase):
             self.assertEqual(verified, raw)
             self.assertEqual(output.stdout, raw)
 
+            selected = uvlas.inspect_result(directory, provenance=True)
+            self.assertTrue(selected.ok)
+            owned = selected.value
+            del selected
+            self.assertEqual(owned, provenance)
+            self.assertEqual(uvlas.inspect_result(directory, provenance=False).value, raw)
+            self.assertEqual(
+                hashlib.sha256(owned).hexdigest(), json.loads(raw)["provenance_sha256"]
+            )
+            self.assertEqual(json.loads(owned)["build"]["commit"], "b" * 40)
+            output = cli("inspect", directory, "--provenance")
+            self.assertEqual(output.returncode, 0, output.stderr)
+            self.assertEqual(output.stdout, owned)
+            with self.assertRaises(TypeError):
+                uvlas.inspect_result(directory, True)
+            with self.assertRaises(TypeError):
+                uvlas.inspect_result(directory, provenance="false")
+
+            for name in ("status.json", "provenance.json", "resolved-case.json"):
+                with self.subTest(file=name):
+                    path = directory / name
+                    original = path.read_bytes()
+                    path.write_bytes(b"{}")
+                    rejected = cli("inspect", directory, "--provenance")
+                    self.assertEqual(rejected.returncode, 6)
+                    self.assertEqual(rejected.stdout, b"")
+                    self.assert_failure(
+                        uvlas.inspect_result(directory, provenance=True),
+                        uvlas.FailureCode.InvalidInput,
+                    )
+                    self.assertEqual(owned, provenance)
+                    path.write_bytes(original)
             resolved.write_bytes(b"{}")
             self.assertEqual(cli("inspect", directory).returncode, 6)
             self.assert_failure(uvlas.inspect_result(directory), uvlas.FailureCode.InvalidInput)
