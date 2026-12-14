@@ -3669,7 +3669,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
              {0, 0, -2, 0, 0, 0, 0},
              {2, 1, 0, 0, 0, 0, 0},
              context},
-            {{1e-8, core::ObservationId{20}, core::ScopeId{21}},
+            {{1e-10, core::ObservationId{20}, core::ScopeId{21}},
              {1e-8, core::ObservationId{22}, core::ScopeId{23}},
              {1e-8, core::ObservationId{24}, core::ScopeId{25}},
              eig::NotRequested{}},
@@ -3684,6 +3684,11 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             return c::solve_case_weld_rest_modes(source, members, ids, generations, policy, log,
                                                  chain_limits, mass, 5000000, workspace, plan);
         };
+        auto above_ceiling = request;
+        above_ceiling.accuracy.residual.budget = std::nextafter(1e-10, 1.);
+        const auto invalid = extract(above_ceiling, original);
+        REQUIRE_FALSE(invalid);
+        CHECK(invalid.error().code == core::FailureCode::InvalidInput);
         auto stale = original;
         ++stale.back().revision;
         const auto wrong = extract(request, stale);
@@ -3707,7 +3712,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         REQUIRE(modes->free_coordinates.size() == 6 * count);
         for (std::size_t i = 0; i < 6 * count; ++i)
             CHECK(modes->free_coordinates.values()[i] == i + 6);
-        CHECK(modes->residual_upper <= 1e-8);
+        CHECK(modes->residual_upper <= request.accuracy.residual.budget);
         CHECK(modes->normalization_upper <= 1e-8);
         CHECK(modes->orthogonality_upper <= 1e-8);
         const auto& values = std::get<numerics::TwoWord<double>>(modes->eigenvalues.storage());
@@ -4426,8 +4431,8 @@ void clamp_chain(a::JsonToken& model) {
 }
 
 TEST_CASE("Welded beams retain every free coordinate in one generalized spectrum",
-          "[.beam-weld-spectrum][V-BEAM][BM-D01][BM-D03][EIG-03][CN-D04][FD-05][verification]["
-          "negative]") {
+          "[.beam-weld-spectrum][N4-07][V-BEAM][BM-D01][BM-D03]"
+          "[CN-D04][FD-05][EIG-03][verification][negative]") {
     constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
                                   "6.645658370790637867408353926e-11"};
     for (const auto count : {16U, 32U, 64U}) {
