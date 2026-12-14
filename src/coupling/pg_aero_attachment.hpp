@@ -126,6 +126,8 @@ struct CaseMixedAeroAssembly {
 };
 
 struct PgAeroVertexDirection {
+    PgAeroVertexDirection(aero::detail::PointId id, const NonpenetrationVector& delta) noexcept
+        : point(id), displacement(delta) {}
     aero::detail::PointId point;
     NonpenetrationVector displacement;
 };
