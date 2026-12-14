@@ -74,4 +74,21 @@ solve_case_beam_chain(const io::SiCase&, std::span<const CaseBeamWeldMember>,
                       const CaseFlowClockLimits&, const structure::detail::BeamLogPrecision&,
                       const structure::PgReferenceLimits&, const CaseBeamMassLimits&,
                       CaseBeamInertiaWorkspace&, core::ResourcePlan&) noexcept;
+
+struct CaseBeamWeldAcceleration {
+    core::PlannedBuffer<CaseBeamWorldAccelerationBounds> world;
+    // Each original row is M a + b + f_e - f_L. The transported row at
+    // representative zero is the clamp wrench. Other representatives balance.
+    CaseBeamWeldAssembly balance;
+    std::uint64_t scalar_work{};
+};
+
+/// Initial right limit of a structural cold start at zero velocity. The first
+/// start is clamped in all six components. No history is advanced or committed.
+[[nodiscard]] core::Result<CaseBeamWeldAcceleration> recover_case_weld_acceleration(
+    const io::SiCase&, std::span<const CaseBeamWeldMember>, CaseBeamMassGenerations,
+    const case_clock_detail::Grid&, const CaseFlowClockLimits&,
+    const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
+    const CaseBeamMassLimits&, const CaseBeamInitialStateAccuracy&, CaseBeamInertiaWorkspace&,
+    core::ResourcePlan&) noexcept;
 } // namespace uvlas::coupling::detail
