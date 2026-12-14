@@ -3254,6 +3254,18 @@ void check_tip_balance(const c::CaseBeamChainEquilibrium& result, std::size_t ax
     CHECK(upper <= 1e-8);
 }
 
+// This independent reference stays strictly inside (-pi/2,pi/2).
+// The certified atan_two primitive expects a positive sine.
+c::BeamMassInterval motion_angle(const c::BeamMassInterval& sine, const c::BeamMassInterval& cosine,
+                                 aero::detail::p1::Work& work) {
+    namespace m = aero::detail::p1;
+    REQUIRE(m::compare(cosine.lower, {}) > 0);
+    if (m::exact_zero(sine))
+        return m::integer(0);
+    const auto angle = m::atan_two(m::absolute(sine), cosine, m::pi_constant(work), work);
+    return m::compare(sine.upper, {}) < 0 ? m::negate(angle, work) : angle;
+}
+
 void verify_planar_step(const c::CaseBeamWeldFrame& frame) {
     namespace m = aero::detail::p1;
     using I = m::Interval;
@@ -3307,9 +3319,7 @@ void verify_planar_step(const c::CaseBeamWeldFrame& frame) {
              expected(0));
         near(from(pose.origin_metres[1]), expected(1));
         near(from(pose.origin_metres[2]), m::integer(0));
-        near(
-            m::atan_two(from(pose.rotation[3]), from(pose.rotation[0]), m::pi_constant(work), work),
-            expected(2));
+        near(motion_angle(from(pose.rotation[3]), from(pose.rotation[0]), work), expected(2));
         near(from(pose.rotation[8]), m::integer(1));
         for (std::size_t i = 0; i < 3; ++i) {
             near(hull(rate.translation_metres_per_second[i]),
