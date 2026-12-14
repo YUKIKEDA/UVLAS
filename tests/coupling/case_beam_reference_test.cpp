@@ -1278,14 +1278,14 @@ TEST_CASE(
         // A converged momentum solve can make physical and algorithmic
         // accelerations indistinguishable. Isolate the mapping with a common
         // translation acceleration at fixed position, velocity and spin.
-        c::CaseBeamPhysicalSample prescribed{trial.target(), {}};
+        c::CaseBeamPhysicalSample acceleration_probe{trial.target(), {}};
         const auto evaluate_midpoint = [&] {
             return take(newton.centerline_motion(trial, mass_generations, q("1", "2"), newton_work,
-                                                 workspace, &prescribed));
+                                                 workspace, &acceleration_probe));
         };
         const auto original_motion = evaluate_midpoint();
         constexpr std::array shift{2, -1, 3};
-        for (auto& end : prescribed.world)
+        for (auto& end : acceleration_probe.world)
             for (std::size_t axis = 0; axis < 3; ++axis)
                 end.translation_metres_per_second_squared[axis] = m::integer(shift[axis]);
         const auto shifted_motion = evaluate_midpoint();
