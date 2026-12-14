@@ -2,6 +2,7 @@
 
 #include "aero/p1_interval_private.hpp"
 #include "case_component_precision_private.hpp"
+#include "fixed_wake_transport.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -40,6 +41,15 @@ bool same_rational(p::RationalView a, p::RationalView b, m::Work& work) {
 bool same_identity(const io::SchemaIdentity& x, const io::SchemaIdentity& y) {
     return x.source == y.source && x.contract_revision == y.contract_revision &&
            x.representation_revision == y.representation_revision;
+}
+
+bool same_address(CaseFlowClockQuery x, CaseFlowClockQuery y) {
+    return x.stamp == y.stamp && x.interval == y.interval && x.step == y.step && x.side == y.side;
+}
+
+p::RationalView rational_view(const io::detail::SiRationalWords& value) {
+    const auto words = value.view();
+    return {words.sign, words.numerator, words.denominator};
 }
 
 template <class Sample>
@@ -127,7 +137,15 @@ struct FixedBdf2Circulation::Data {
         a::ScalarWords previous{a::SingleWord{0}}, older{a::SingleWord{0}};
     };
 
-    using Destination = std::variant<CaseClockedFlowSample, CaseClockedKnownFlowSample>;
+    struct FreeWakeDestination {
+        io::SchemaIdentity source;
+        CaseFlowClockQuery address;
+        io::detail::SiRationalWords time;
+        std::array<std::byte, 32> geometry;
+    };
+
+    using Destination =
+        std::variant<CaseClockedFlowSample, CaseClockedKnownFlowSample, FreeWakeDestination>;
     std::optional<Destination> destination;
     std::optional<core::AcceptedStateId> parent;
     std::optional<a::PreparedTopologyOwner> source;
@@ -135,6 +153,27 @@ struct FixedBdf2Circulation::Data {
                                                      core::NumericalGeneration{0}};
     core::PlannedBuffer<Row> rows;
     m::Interval twice_step{};
+
+    template <class Solve>
+    void retain(const Solve& previous_solution, const Solve& older_solution,
+                core::ResourcePlan& memory, m::Work& work) {
+        const auto& last = retained(previous_solution).values();
+        const auto& before = retained(older_solution).values();
+        const auto size = last.shape();
+        if (size.rows != before.shape().rows || before.shape().columns != 1 || size.rows <= 0 ||
+            size.columns != 1 || last.generation() == before.generation())
+            reject(StaleGeneration);
+        rows = read(memory.allocate<Row>(size.rows, operation));
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            work.step();
+            const auto face = read(previous_solution.row(i)).face;
+            if (face != read(older_solution.row(i)).face)
+                reject(StaleGeneration);
+            rows.values()[i] = {face, coefficient(last, i), coefficient(before, i)};
+        }
+        work.step();
+        history = {last.generation(), before.generation()};
+    }
 };
 
 FixedBdf2Circulation::FixedBdf2Circulation(core::PlannedBuffer<Data>&& data) noexcept
@@ -193,31 +232,101 @@ core::Result<FixedBdf2Circulation> FixedBdf2Circulation::prepare_history(
                     m::scale(case_components::rational(h, maximum_integer_bits, work), 1);
                 if (m::compare(twice_h.lower, {}) <= 0)
                     reject(InvalidInput);
-                const auto& last = retained(previous_solution).values();
-                const auto& before = retained(older_solution).values();
-                const auto size = last.shape();
-                if (size.rows != before.shape().rows || before.shape().columns != 1 ||
-                    size.rows <= 0 || size.columns != 1 || last.generation() == before.generation())
-                    reject(StaleGeneration);
-
                 auto data = read(memory.allocate<Data>(1, operation));
-                const auto records = data.values();
-                auto& owner = records.front();
-                owner.rows = read(memory.allocate<Data::Row>(size.rows, operation));
-                for (std::size_t i = 0; i < owner.rows.size(); ++i) {
-                    work.step();
-                    const auto pface = read(previous_solution.row(i)).face;
-                    if (pface != read(older_solution.row(i)).face)
-                        reject(StaleGeneration);
-                    owner.rows.values()[i] = {pface, coefficient(last, i), coefficient(before, i)};
-                }
-                work.step();
-                owner.history = {last.generation(), before.generation()};
+                auto& owner = data.values().front();
+                owner.retain(previous_solution, older_solution, memory, work);
                 owner.source.emplace(std::move(source));
                 owner.parent = parent;
                 owner.twice_step = twice_h;
                 owner.destination.emplace(std::in_place_type<Sample>,
                                           std::forward<decltype(destination)>(destination));
+                return FixedBdf2Circulation{std::move(data)};
+            } catch (const core::Failure& error) {
+                return std::unexpected(error);
+            } catch (const m::ArithmeticFailure& error) {
+                return std::unexpected(core::Failure{error.code, operation});
+            }
+        });
+}
+
+core::Result<FixedBdf2Circulation> FixedBdf2Circulation::prepare_free_wake(
+    const WakeTransportClock& clock, const WakeMaterialTransition& previous_transition,
+    const WakeMaterialTransition& current_transition,
+    const DiscreteKnownCirculation& previous_solution,
+    const DiscreteKnownCirculation& older_solution, core::AcceptedStateId parent,
+    const WakeTransportLimits& limits, core::ResourcePlan& memory,
+    const std::stop_token& stop) noexcept {
+    return core::guard_entry(
+        operation, PrecisionUnresolved, {}, [&]() -> core::Result<FixedBdf2Circulation> {
+            try {
+                m::Work work{0, limits.maximum_steps, stop};
+                work.step();
+                const auto& current = current_transition.binding();
+                const auto& previous = previous_transition.binding();
+                auto previous_node = clock.destination;
+                if (previous_node.step < 2 || !same_address(current.destination, previous_node) ||
+                    !same_identity(current.source, clock.clock.source) ||
+                    !same_identity(previous.source, current.source))
+                    reject(StaleGeneration);
+                --previous_node.step;
+                previous_node.side = p::RequestedSide::Automatic;
+                if (!same_address(previous.destination, previous_node) ||
+                    !previous.current_topology.same_owner(current.parent_topology) ||
+                    previous.current_geometry != current.parent_geometry ||
+                    !current.parent_topology.same_owner(topology(previous_solution)) ||
+                    !previous.parent_topology.same_owner(topology(older_solution)) ||
+                    current.parent_geometry != read(previous_solution.geometry_identity()) ||
+                    previous.parent_geometry != read(older_solution.geometry_identity()))
+                    reject(StaleGeneration);
+                const auto same_reference = [&](const auto& from, const auto& to) {
+                    work.used += read(
+                        from.check_same_bound_reference(to, work.limit - work.used, work.stop));
+                };
+                same_reference(previous.parent_topology, previous.current_topology);
+                same_reference(current.parent_topology, current.current_topology);
+
+                const auto clock_time = [&](CaseFlowClockQuery address) {
+                    const auto instant = read(evaluate_case_reference_clock(
+                        clock.clock, clock.current, address, limits.clock, memory, stop));
+                    return read(io::detail::copy_rational_words(instant.seconds, memory, stop));
+                };
+                auto older_node = previous_node;
+                --older_node.step;
+                older_node.side =
+                    older_node.step == 0 ? p::RequestedSide::Right : p::RequestedSide::Automatic;
+                const auto verify = [&](const auto& solution, CaseFlowClockQuery address) {
+                    const auto time = clock_time(address);
+                    const auto& jet = read(solution.flow(0)).get();
+                    if (!same_identity(current.source, read(solution.case_identity())) ||
+                        read(jet.stamp()) != address.stamp ||
+                        jet.requested_side() != address.side ||
+                        !same_rational(read(jet.time()), rational_view(time), work))
+                        reject(StaleGeneration);
+                };
+                verify(previous_solution, previous_node);
+                verify(older_solution, older_node);
+                auto time = clock_time(clock.destination);
+                const auto& interval =
+                    clock.clock.intervals
+                        .values()[static_cast<std::size_t>(clock.destination.interval)];
+                const auto step =
+                    read(io::detail::copy_rational_words(interval.step, memory, stop));
+                const auto twice_step =
+                    m::scale(case_components::rational(rational_view(step),
+                                                       limits.maximum_integer_bits, work),
+                             1);
+                if (m::compare(twice_step.lower, {}) <= 0)
+                    reject(InvalidInput);
+
+                auto data = read(memory.allocate<Data>(1, operation));
+                auto& owner = data.values().front();
+                owner.retain(previous_solution, older_solution, memory, work);
+                owner.source = current.current_topology;
+                owner.parent = parent;
+                owner.twice_step = twice_step;
+                owner.destination.emplace(std::in_place_type<Data::FreeWakeDestination>,
+                                          current.source, clock.destination, std::move(time),
+                                          current.current_geometry);
                 return FixedBdf2Circulation{std::move(data)};
             } catch (const core::Failure& error) {
                 return std::unexpected(error);
@@ -236,7 +345,7 @@ FixedBdf2Circulation::validate_source(const a::PreparedTopologyOwner& current,
     if (storage.empty())
         reject(InvalidInput);
     const auto& owner = storage.front();
-    if (!owner.source || !owner.destination)
+    if (!owner.source)
         reject(InvalidInput);
     if (!current.same_owner(*owner.source) || owner.rows.size() != size ||
         generation == owner.history[0] || generation == owner.history[1])
@@ -259,6 +368,7 @@ void FixedBdf2Circulation::bind(const a::PreparedTopologyOwner& current,
 }
 
 void FixedBdf2Circulation::bind(const a::PreparedTopologyOwner& current,
+                                const std::array<std::byte, 32>& geometry,
                                 const DiscreteKnownFlowInput& flow, core::AcceptedStateId parent,
                                 core::NumericalGeneration generation, std::size_t size,
                                 m::Work& work) const {
@@ -266,12 +376,23 @@ void FixedBdf2Circulation::bind(const a::PreparedTopologyOwner& current,
     const auto& destination = owner.destination;
     if (!destination)
         reject(InvalidInput);
-    const auto* clock = std::get_if<CaseClockedKnownFlowSample>(&*destination);
-    if (clock == nullptr || owner.parent != parent ||
-        !same_identity(clock->source(), read(flow.source.case_identity())) ||
-        !same_identity(clock->source(), read(flow.current.case_identity())))
+    if (owner.parent != parent)
         reject(StaleGeneration);
-    verify_known_time(*clock, flow.time.stamp, flow.time.side, flow.time.time, work);
+    const auto same_flow_case = [&](const io::SchemaIdentity& source) {
+        return same_identity(source, read(flow.source.case_identity())) &&
+               same_identity(source, read(flow.current.case_identity()));
+    };
+    if (const auto* clock = std::get_if<CaseClockedKnownFlowSample>(&*destination)) {
+        if (!same_flow_case(clock->source()))
+            reject(StaleGeneration);
+        verify_known_time(*clock, flow.time.stamp, flow.time.side, flow.time.time, work);
+        return;
+    }
+    const auto* clock = std::get_if<Data::FreeWakeDestination>(&*destination);
+    if (clock == nullptr || clock->geometry != geometry || !same_flow_case(clock->source) ||
+        clock->address.stamp != flow.time.stamp || clock->address.side != flow.time.side ||
+        !same_rational(rational_view(clock->time), flow.time.time, work))
+        reject(StaleGeneration);
 }
 
 m::Interval FixedBdf2Circulation::value(std::size_t i, a::PhysicalFaceId face,

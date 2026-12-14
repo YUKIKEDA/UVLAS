@@ -109,10 +109,9 @@ bool same_time(p::RationalView x, p::RationalView y, m::Work& work) {
     return x.sign == y.sign && std::ranges::equal(x.numerator, y.numerator, equal) &&
            std::ranges::equal(x.denominator, y.denominator, equal);
 }
-bool same_model(const a::GeometryContext& x, const a::GeometryContext& y) {
-    return x.fingerprint == y.fingerprint && x.model == y.model && x.reference == y.reference &&
-           x.mapping == y.mapping && x.kernel == y.kernel && x.policy == y.policy &&
-           x.radius == y.radius;
+void check_reference(const a::PreparedTopologyOwner& from, const a::PreparedTopologyOwner& to,
+                     m::Work& work) {
+    work.used += read(from.check_same_bound_reference(to, work.limit - work.used, work.stop));
 }
 
 struct RetainedParticle {
@@ -188,7 +187,7 @@ TransportStencil prepare_stencil(const WakeTransportClock& clock,
     auto retained = allocate<RetainedParticle>(memory, count);
     auto visited = allocate<std::uint64_t>(memory, count);
     std::array<io::detail::SiRationalWords, 3> times;
-    const auto& base = read(snapshots.front().contact.geometry()).get();
+    const auto base = read(snapshots.front().contact.reference_topology());
     for (std::size_t k = 0; k < snapshots.size(); ++k) {
         work.step();
         const auto& snapshot = snapshots[k];
@@ -206,10 +205,11 @@ TransportStencil prepare_stencil(const WakeTransportClock& clock,
         times[k] = read(io::detail::copy_rational_words(instant.seconds, memory, work.stop));
         const auto& geometry = read(snapshot.contact.geometry()).get();
         const auto exact = read(geometry.exact_time());
-        if (!exact || !same_model(base.context(), geometry.context()) ||
-            !same_time(view(times[k]), *exact, work))
+        if (!exact || !same_time(view(times[k]), *exact, work))
             reject(StaleGeneration);
         const auto topology = read(snapshot.contact.reference_topology());
+        if (k != 0)
+            check_reference(base, topology, work);
         for (std::size_t i = 0; i < count; ++i) {
             work.step();
             const auto& point = snapshot.points[i];
@@ -338,6 +338,8 @@ struct WakeTransportData {
     std::optional<DiscreteFreeWakeVelocity> parent_free;
     std::optional<WakeBirthHistory> birth_history;
     std::optional<a::ScaledEnclosure> prescribed_time;
+    m::Interval time_numerator; ///< h for the trapezoid, 2h for BDF2.
+    core::Precision representation{};
 };
 
 WakeTransportResult::WakeTransportResult(core::PlannedBuffer<WakeTransportData>&& data) noexcept
@@ -357,6 +359,31 @@ core::Result<WakeTransportRow> WakeTransportResult::row(std::size_t i) const noe
     }
     return std::unexpected(core::Failure{InvalidInput, operation});
 }
+core::Result<WakeTransportCorrection>
+WakeTransportResult::free_correction(std::size_t i, std::uint64_t maximum_steps,
+                                     const std::stop_token& stop) const noexcept {
+    return guarded([&]() -> WakeTransportCorrection {
+        m::Work work{0, maximum_steps, stop};
+        work.step();
+        const auto entry = read(row(i));
+        const auto& data = data_.values().front();
+        if (!data.free)
+            reject(InvalidInput);
+        const auto scale = data.parent_free ? data.time_numerator
+                                            : m::divide(data.time_numerator, m::integer(3), work);
+        auto defect = lift(entry.residual, work);
+        Vector correction;
+        for (std::size_t k = 0; k < defect.size(); ++k) {
+            if (entry.direction)
+                defect[k] = m::add(defect[k], lift((*entry.direction)[k], work), work);
+            correction[k] = m::negate(m::multiply(scale, defect[k], work), work);
+        }
+        a::LocalRootScratch scratch;
+        return {entry.release, keep(defect, data.representation, scratch, work),
+                keep(correction, data.representation, scratch, work)};
+    });
+}
+
 WakeBirthMatch WakeTransportResult::match_birth(a::MaterialReleaseKey key,
                                                 const WakeTransportClock& clock,
                                                 const a::OwnedGeometry& origin,
@@ -537,14 +564,10 @@ struct WakeTransportBuilder {
         };
         auto parent_time = check_geometry_time(y, earlier);
         (void)check_geometry_time(x, clock.destination);
-        if (!same_model(x.context(), y.context()))
-            reject(StaleGeneration);
-
         const auto from = read(parent.contact.reference_topology());
         const auto to = read(trial.contact.reference_topology());
+        check_reference(from, to, work);
         const auto births = from.trailing_point_count();
-        if (births != to.trailing_point_count())
-            reject(StaleGeneration);
 
         auto visited =
             allocate<std::uint64_t>(memory, std::max(parent.points.size(), trial.points.size()));
@@ -584,6 +607,11 @@ struct WakeTransportBuilder {
             return lhs == rhs;
         });
         auto rows = static_cast<std::uint64_t>(distinct.begin() - epochs.begin());
+        // Keys are unique and each release's origin belongs to the checked TE.
+        // Thus the total is complete only when each epoch covers the whole TE.
+        if (rows != 0 &&
+            (parent.points.size() / rows != births || parent.points.size() % rows != 0))
+            reject(StaleGeneration);
         auto elapsed = earlier.step;
         for (std::size_t i = 0; i < static_cast<std::size_t>(earlier.interval); ++i) {
             work.step();
@@ -598,9 +626,7 @@ struct WakeTransportBuilder {
             requirements.emplace(
                 fixed_window_requirements(si, *window, clock, limits, memory, work));
             const auto capacity = requirements->rows;
-            if (rows > capacity || (births != 0 && rows < std::min(elapsed, capacity)) ||
-                (rows != 0 &&
-                 (parent.points.size() / rows != births || parent.points.size() % rows != 0)))
+            if (rows > capacity || (births != 0 && rows < std::min(elapsed, capacity)))
                 reject(StaleGeneration);
             if (rows == capacity && births != 0) {
                 retire.emplace(epochs.front());
@@ -669,12 +695,18 @@ struct WakeTransportBuilder {
         if (previous != parent.points.size())
             reject(StaleGeneration);
         unique_owners(visited.values().first(trial.points.size()));
+        const auto parent_geometry = read(y.identity());
         std::optional<WakeRetirementSource> origin;
         if (retired_count != 0)
-            origin.emplace(read(y.identity()), std::move(parent_time));
+            origin.emplace(parent_geometry, std::move(parent_time));
         work.step();
-        return WakeMaterialTransition{std::move(output), std::move(retired),
-                                      std::move(requirements), std::move(origin), work.used};
+        return WakeMaterialTransition{
+            std::move(output),
+            std::move(retired),
+            std::move(requirements),
+            std::move(origin),
+            {clock.clock.source, clock.destination, from, to, parent_geometry, read(x.identity())},
+            work.used};
     }
 
     static const a::OwnedGeometry& first_geometry(const WakeTransportClock& clock,
@@ -734,11 +766,9 @@ struct WakeTransportBuilder {
             parent_address.step == 0 ? p::RequestedSide::Right : p::RequestedSide::Automatic;
         const auto& x = first_geometry(clock, clock.destination, current, limits, memory, work);
         const auto& y = first_geometry(clock, parent_address, parent, limits, memory, work);
-        if (!same_model(x.context(), y.context()))
-            reject(StaleGeneration);
-
         const auto topology = read(current.source.contact.reference_topology());
         const auto parent_topology = read(parent.source.contact.reference_topology());
+        check_reference(parent_topology, topology, work);
         const auto& interval =
             clock.clock.intervals.values()[static_cast<std::size_t>(clock.destination.interval)];
         const auto step = read(io::detail::copy_rational_words(interval.step, memory, stop));
@@ -839,6 +869,8 @@ struct WakeTransportBuilder {
         work.step();
         out.free.emplace(std::move(trial));
         out.parent_free.emplace(std::move(accepted));
+        out.time_numerator = h;
+        out.representation = limits.representation;
         return WakeTransportResult{std::move(owner)};
     }
 
@@ -886,6 +918,8 @@ struct WakeTransportBuilder {
         finish_free(data.front(), stencil, samples, direction, history, seeds,
                     limits.representation, work);
         data.front().free.emplace(std::move(samples));
+        data.front().time_numerator = stencil.twice_step;
+        data.front().representation = limits.representation;
         return WakeTransportResult{std::move(owner)};
     }
 
