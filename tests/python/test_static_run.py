@@ -570,7 +570,9 @@ class StaticRun(unittest.TestCase):
         self.assertFalse(reply.ok)
         self.assertEqual(reply.failure.code, uvlas.FailureCode.ResourceExceeded)
 
-    def invoke_recovery(self, role, action, folder, *, exhausted=False, invalid=None, timeout=3600):
+    def invoke_recovery(
+        self, role, action, folder, *, exhausted=False, invalid=None, observation=0, timeout=3600
+    ):
         worker = Path(__file__).with_name("static_resume_worker.py")
         base = folder / "input" if action == "resume" else folder
         if role == "cli":
@@ -601,7 +603,9 @@ class StaticRun(unittest.TestCase):
             prefix = b"resume: " if role == "cli" else b""
             self.assertEqual(
                 reply.stderr.rstrip(),
-                prefix + invalid + b" at /observations/0/comparison/reference/source",
+                prefix
+                + invalid
+                + f" at /observations/{observation}/comparison/reference/source".encode(),
             )
             self.assertFalse(output.exists())
             return
@@ -651,6 +655,30 @@ class StaticRun(unittest.TestCase):
         self.assertEqual(values, expected)
         return values
 
+    def reject_changed_support(self, role, folder, source, reference, reordered):
+        # Only the second declaration disagrees. Re-sign the two declarations
+        # and the SI request without rounding the exact load through a float.
+        forged = reference.replace(b'"support":"1"', b'"support":"2"')
+        self.assertNotEqual(forged, reference)
+        digest = hashlib.sha256(reference).hexdigest().encode()
+        self.assertEqual(source.count(digest), 2)
+        rebound = source.replace(digest, hashlib.sha256(forged).hexdigest().encode())
+        request = json.loads(reordered)
+        request.update(
+            source_byte_count=len(rebound), source_sha256=hashlib.sha256(rebound).hexdigest()
+        )
+        inputs = {
+            folder / "input/observations.json": forged,
+            folder / "input/case.json": rebound,
+            folder / "requests.json": encode(request),
+        }
+        for path, data in inputs.items():
+            path.write_bytes(data)
+        self.invoke_recovery(
+            role, "resume", folder, invalid=b"observation reference format", observation=1
+        )
+        self.assertEqual(inputs, {path: path.read_bytes() for path in inputs})
+
     @unittest.skipUnless(CLI.stem == "uvlas_test_resume_cli", "requires both fixture writers")
     def test_loaded_resume(self):
         source, pressure, reference = uniaxial_plate()
@@ -689,6 +717,9 @@ class StaticRun(unittest.TestCase):
                 self.invoke_recovery(role, "resume", folder, invalid=b"reference acquisition")
                 external.write_bytes(reference + b" ")
                 self.invoke_recovery(role, "resume", folder, invalid=b"reference SHA-256 mismatch")
+                self.reject_changed_support(role, folder, source, reference, reordered)
+                path.write_bytes(source)
+                (folder / "requests.json").write_bytes(reordered)
                 self.assertEqual(saved, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
                 external.write_bytes(reference)
                 (folder / "observations.json").write_bytes(b"{}")
