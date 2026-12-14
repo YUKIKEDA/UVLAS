@@ -8,13 +8,17 @@
 
 | 対象 | 残り | 提出済みの到達点 | 次の判定 |
 |---|---|---|---|
-| [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目あり | 軸力を受ける連結梁の剛性・質量・減衰と反力を照合した。平板では変形後の内力と接線を検証した | R-05の3入力で64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁はV-BEAMの全系列に合格するか |
+| [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目あり | 軸力または端部モーメントを受ける連結梁の剛性・質量・減衰と反力を照合した。平板では変形後の内力と接線を検証した | R-05の3入力で64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁はV-BEAMの全系列に合格するか |
 | [IM-03 空力](#im-03-空力) | 13段階中6段階 | 混在Caseで使う変形後の内力と慣性力、位置補正前の動的接線の積を個別に照合した | 構造と後流を同時に解き、両方の残差を許容内に収められるか。V-MULTIの全行と16観測を認定できるか |
-| [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | 無荷重の平板を内部関数で保存し、移設後にCLIとPythonの公開入口から再開した | 配布版で保存を指定し、外部参照を含む載荷計算を再開できるか |
+| [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | 外部参照付きの無荷重平板を内部関数で保存し、移設後にCLIとPythonの公開入口から再開した | 配布版で保存を指定し、外部参照を含む載荷計算を再開できるか |
 
 [提出済みのPR一覧](#提出済みのpr一覧)と[並行作業と先行条件](#並行作業と先行条件)を参照。
 
 ## 12月15日の進捗
+
+- **外部参照付きCaseの再開** #532を#526に積んだ。無荷重平板のCase、変位の参照ファイル、SI変換要求を移設し、要求220件を逆順にした。CLIとPythonで通常実行と再開をそれぞれ試し、4経路で状態、来歴、解決済みCaseの3文書がバイト単位で一致した。変位のCSVは確定番号だけが異なった。試験用の内部関数で初回補正前に保存した。通常のCLIとPython拡張を空の仮想環境にコピーした試験では、外部参照の誤り18件を検出した。
+- **連結梁の純曲げ** #531を#530に積んだ。4本をつないだ梁の先端に、y軸まわりの300 N mまたはz軸まわりの75 N mの偶力を与え、全体で4.5 rad回転した平衡点で剛性、質量、減衰の計2,808成分を照合した。独立計算との絶対差の上界は各SI単位で $10^{-12}$ 未満だった。外力の回転微分を省くと計4成分で不一致を検出した。
+- **R-05の配列領域の再利用** 試験用の実行ファイルで、解放した配列の領域を後続の配列に使った。Nastran入力で684項目が通り、約804 CPU秒の時点で配列に使った領域の末尾は先頭から41,419,184 Bだった。管理用の領域と多倍長整数の外部領域はこの値に含まない。製品の累積確保量の上限を広げた試験であり、64 MiB・10秒の条件は未達である。
 
 - **連結梁の追従力** #530を#527に積んだ。90度回転した梁に、断面とともに向きが変わる力と、世界座標系で一定の力を与えた。固定端反力は世界座標系のy方向に−37 N、先端変位は1.125 mmだった。剛性、質量、減衰の計1,404成分で絶対差の上界が各SI単位で $10^{-12}$ 未満となり、節点の並進と回転の交差項を対称化すると12成分で不一致を検出した。
 
@@ -126,7 +130,7 @@
 - [4要素の純曲げ #483](https://github.com/YUKIKEDA/UVLAS/pull/483)、[梁の接続端の指定 #486](https://github.com/YUKIKEDA/UVLAS/pull/486)、[Caseの接続端 #489](https://github.com/YUKIKEDA/UVLAS/pull/489)、[連結した梁の残差 #488](https://github.com/YUKIKEDA/UVLAS/pull/488)
 - [軸荷重からの形状求解 #493](https://github.com/YUKIKEDA/UVLAS/pull/493)、[端部モーメントからの純曲げ求解 #501](https://github.com/YUKIKEDA/UVLAS/pull/501)、[過渡平板の運動方程式 #502](https://github.com/YUKIKEDA/UVLAS/pull/502)、[先端横力による平面曲げ #503](https://github.com/YUKIKEDA/UVLAS/pull/503)
 - [連結梁の初期加速度 #508](https://github.com/YUKIKEDA/UVLAS/pull/508)、[連結梁の時間積分 #513](https://github.com/YUKIKEDA/UVLAS/pull/513)、[横力による曲げの時間発展 #514](https://github.com/YUKIKEDA/UVLAS/pull/514)、[ねじりと区間の切替 #516](https://github.com/YUKIKEDA/UVLAS/pull/516)
-- [固定自由梁の剛性と質量 #518](https://github.com/YUKIKEDA/UVLAS/pull/518)、[全自由度の固有値解析 #522](https://github.com/YUKIKEDA/UVLAS/pull/522)、[静止時の梁の減衰 #524](https://github.com/YUKIKEDA/UVLAS/pull/524)、[軸力で伸縮した梁 #527](https://github.com/YUKIKEDA/UVLAS/pull/527)、[追従力と非対称接線 #530](https://github.com/YUKIKEDA/UVLAS/pull/530)
+- [固定自由梁の剛性と質量 #518](https://github.com/YUKIKEDA/UVLAS/pull/518)、[全自由度の固有値解析 #522](https://github.com/YUKIKEDA/UVLAS/pull/522)、[静止時の梁の減衰 #524](https://github.com/YUKIKEDA/UVLAS/pull/524)、[軸力で伸縮した梁 #527](https://github.com/YUKIKEDA/UVLAS/pull/527)、[追従力と非対称接線 #530](https://github.com/YUKIKEDA/UVLAS/pull/530)、[純曲げで大きく回転した梁 #531](https://github.com/YUKIKEDA/UVLAS/pull/531)
 
 ### IM-03の提出分
 
@@ -144,7 +148,7 @@
 - [Newton補正 #462](https://github.com/YUKIKEDA/UVLAS/pull/462)、[保存時の入力照合 #465](https://github.com/YUKIKEDA/UVLAS/pull/465)、[解決済みCaseの取得 #473](https://github.com/YUKIKEDA/UVLAS/pull/473)、[別プロセスでの復元 #474](https://github.com/YUKIKEDA/UVLAS/pull/474)
 - [実接線での初回受理 #480](https://github.com/YUKIKEDA/UVLAS/pull/480)、[単独再開の入力と予算 #491](https://github.com/YUKIKEDA/UVLAS/pull/491)、[SI変換要求の別ファイル #494](https://github.com/YUKIKEDA/UVLAS/pull/494)、[SI変換対象の一覧 #495](https://github.com/YUKIKEDA/UVLAS/pull/495)
 - [静的平板の単独再開 #500](https://github.com/YUKIKEDA/UVLAS/pull/500)、[静的平板の通常実行 #506](https://github.com/YUKIKEDA/UVLAS/pull/506)、[解析前の検査 #511](https://github.com/YUKIKEDA/UVLAS/pull/511)、[実行結果の読込み上限 #515](https://github.com/YUKIKEDA/UVLAS/pull/515)
-- [SI変換要求の診断 #519](https://github.com/YUKIKEDA/UVLAS/pull/519)、[再開前の破損検査 #520](https://github.com/YUKIKEDA/UVLAS/pull/520)、[移設後の公開入口からの再開 #526](https://github.com/YUKIKEDA/UVLAS/pull/526)
+- [SI変換要求の診断 #519](https://github.com/YUKIKEDA/UVLAS/pull/519)、[再開前の破損検査 #520](https://github.com/YUKIKEDA/UVLAS/pull/520)、[移設後の公開入口からの再開 #526](https://github.com/YUKIKEDA/UVLAS/pull/526)、[外部参照付きCaseの移設と再開 #532](https://github.com/YUKIKEDA/UVLAS/pull/532)
 
 ## 12月14日の再開状況
 
