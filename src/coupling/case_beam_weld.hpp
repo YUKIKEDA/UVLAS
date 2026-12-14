@@ -91,4 +91,21 @@ struct CaseBeamWeldAcceleration {
     const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
     const CaseBeamMassLimits&, const CaseBeamInitialStateAccuracy&, CaseBeamInertiaWorkspace&,
     core::ResourcePlan&) noexcept;
+
+/// Row-major 6x6 endpoint blocks in node order, with the fixed start retained.
+/// Block 3*i is the diagonal at node i, 3*i+1 and 3*i+2 are the upper and
+/// lower neighbors (i,i+1) and (i+1,i). The first six coordinates are fixed.
+/// Endpoint 2*i maps to node i, endpoint 2*i+1 to node i+1. Restrictions:
+/// no loads, no offset at welds, original rest poses and zero velocities.
+struct CaseBeamWeldRest {
+    using Block = std::array<BeamMassInterval, 36>;
+    core::PlannedBuffer<Block> stiffness, mass;
+    core::PlannedBuffer<CaseBeamWeldNode> nodes;
+    core::PlannedBuffer<CaseBeamWeldEdge> edges;
+    std::uint64_t scalar_work{}, evaluations{};
+    [[nodiscard]] static core::Result<CaseBeamWeldRest>
+    assemble(const io::SiCase&, std::span<const CaseBeamWeldMember>, CaseBeamMassGenerations,
+             const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
+             const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&) noexcept;
+};
 } // namespace uvlas::coupling::detail

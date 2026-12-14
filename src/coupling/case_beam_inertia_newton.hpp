@@ -448,6 +448,17 @@ public:
 private:
     struct Data;
     friend struct CaseBeamWeldIntegrator;
+    friend struct CaseBeamWeldRest;
+
+    // Shared rest calculation. A repeated block is supplied only after exact
+    // translation equivalence has been established for both reference and
+    // current frames. The original force checks still use each member's scales.
+    [[nodiscard]] static core::Result<CaseBeamRestOperators> stationary_member(
+        const io::SiCase&, const CaseBeamCurrentPlacement&, const CaseBeamProjectedWorldVelocity&,
+        const CaseBeamReference&, const CaseBeamConstitutiveReference&, CaseBeamMassGenerations,
+        const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
+        const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&,
+        std::uint64_t& used, const CaseBeamRestOperators* repeated) noexcept;
 
     [[nodiscard]] static core::Result<CaseBeamInertiaNewton> prepare_first_with_history(
         const CaseBeamReference&, const CaseBeamCurrentPlacement&, CaseBeamMassGenerations,

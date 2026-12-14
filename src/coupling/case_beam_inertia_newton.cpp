@@ -2855,15 +2855,28 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::linearize_rest(
     const sd::BeamLogPrecision& precision, const structure::PgReferenceLimits& exact_limits,
     const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace,
     core::ResourcePlan& plan) noexcept {
+    const auto& state = initial.state();
+    if (!state.accepted().active() ||
+        initial.physical().supports.target != state.placement().target)
+        return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
+    std::uint64_t used{};
+    return stationary_member(source, state.placement(), state.velocity(), owner, constitutive,
+                             generations, precision, exact_limits, limits, workspace, plan, used,
+                             nullptr);
+}
+
+core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::stationary_member(
+    const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
+    const CaseBeamProjectedWorldVelocity& velocity, const CaseBeamReference& owner,
+    const CaseBeamConstitutiveReference& constitutive, CaseBeamMassGenerations generations,
+    const sd::BeamLogPrecision& precision, const structure::PgReferenceLimits& exact_limits,
+    const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan,
+    std::uint64_t& used, const CaseBeamRestOperators* repeated) noexcept {
     return guarded([&]() -> core::Result<CaseBeamRestOperators> {
-        const auto& state = initial.state();
-        const auto& placement = state.placement();
-        const auto& velocity = state.velocity();
         const auto& reference = take(owner.view()).get();
         const auto& schema = take(source.source_case()).get();
         const auto root = take(schema.root());
-        if (!state.accepted().active() || placement.generations != generations ||
-            initial.physical().supports.target != placement.target ||
+        if (placement.generations != generations ||
             !io::detail::same_identity(placement.source, reference.case_source) ||
             !io::detail::same_identity(placement.source, take(schema.identity())) ||
             placement.beam != reference.beam || constitutive.data_.size() != 1 ||
@@ -2901,8 +2914,10 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::linearize_rest(
         auto stiffness = take(plan.allocate<BeamMassInterval>(n * n, operation));
         auto mass = take(plan.allocate<BeamMassInterval>(n * n, operation));
         const auto base = apply_direction(nodes, {}, {}, m);
-        const auto physical_mass = assemble_mass_columns(base, section, polynomials, plan);
-        std::ranges::transform(physical_mass, mass.values().begin(), from_grid);
+        if (!repeated) {
+            const auto physical_mass = assemble_mass_columns(base, section, polynomials, plan);
+            std::ranges::transform(physical_mass, mass.values().begin(), from_grid);
+        }
         const auto equilibrium =
             section_response(law.law, beam_motion(base, m), polynomials.material_length, m.s);
         const auto scales = initial_scales(source, root, placement.beam, exact, m.s,
@@ -2922,6 +2937,13 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::linearize_rest(
             if (force.high > permitted.low || -force.low > permitted.low)
                 throw ArithmeticStop{FailureCode::LinearUnconverged};
         }
+        if (repeated) {
+            counter.charge(2 * n * n);
+            std::ranges::copy(repeated->mass.values(), mass.values().begin());
+            std::ranges::copy(repeated->stiffness.values(), stiffness.values().begin());
+            used = counter.operations;
+            return CaseBeamRestOperators{placement.target, std::move(stiffness), std::move(mass)};
+        }
         for (std::size_t column = 0; column < n; ++column) {
             CaseBeamInertiaDirection seed{};
             seed.placement[column] = p1::integer(1);
@@ -2935,6 +2957,7 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::linearize_rest(
             }
         }
         counter.charge();
+        used = counter.operations;
         return CaseBeamRestOperators{placement.target, std::move(stiffness), std::move(mass)};
     });
 }
