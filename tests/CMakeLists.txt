@@ -1240,6 +1240,9 @@ set(pg_flat_owner_timeout "$<IF:$<CONFIG:Release>,300,${pg_flat_case_timeout}>")
 if(WIN32 AND NOT UVLAS_SANITIZERS)
     # The owner check includes two complete, independently prepared solves.
     set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,5400,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+    # Two independent solves exceeded one 900 s Debug slot on the Linux runner.
+    set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,1800,${pg_flat_owner_timeout}>")
 endif()
 set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
     LABELS "FD-09;R-05;integration;negative;verification"
