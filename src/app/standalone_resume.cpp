@@ -86,6 +86,36 @@ CaseCheckpointEnvelopeLimits checkpoint_limits() noexcept {
               16}}};
 }
 
+struct StaticPaths {
+    std::filesystem::path original;
+    std::filesystem::path requirements;
+    std::optional<std::filesystem::path> checkpoint;
+};
+
+std::expected<StaticPaths, CaseValidationFailure>
+static_paths(const std::filesystem::path& original, const std::filesystem::path& requirements,
+             const std::filesystem::path* checkpoint, const std::stop_token& stop) noexcept {
+    if (stop.stop_requested())
+        return reject(FailureCode::Cancelled, "cancelled");
+    try {
+        // Python releases the GIL during preparation. Bind every host path to one
+        // working directory before the first file access, including the output parent.
+        const auto cwd = (checkpoint && checkpoint->is_relative()) || original.is_relative() ||
+                                 requirements.is_relative()
+                             ? std::filesystem::current_path()
+                             : std::filesystem::path{};
+        const auto anchor = [&](const std::filesystem::path& path) {
+            return path.empty() || path.is_absolute() ? path : cwd / path;
+        };
+        return StaticPaths{anchor(original), anchor(requirements),
+                           checkpoint ? std::optional{anchor(*checkpoint)} : std::nullopt};
+    } catch (const std::bad_alloc&) {
+        return reject(FailureCode::ResourceExceeded, "host paths");
+    } catch (...) {
+        return reject(FailureCode::InvalidInput, "host paths");
+    }
+}
+
 struct FlatFiles {
     StandaloneStaticLaunch prepared;
     std::filesystem::path original;
@@ -94,40 +124,25 @@ struct FlatFiles {
 std::expected<FlatFiles, CaseValidationFailure>
 prepare_files(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
               const std::filesystem::path& requirements, const std::stop_token& stop) noexcept {
-    if (stop.stop_requested())
-        return reject(FailureCode::Cancelled, "cancelled");
-    try {
-        // Python releases the GIL during preparation. Bind every host path to one
-        // working directory before the first file access, including the output parent.
-        const auto cwd =
-            checkpoint.is_relative() || original.is_relative() || requirements.is_relative()
-                ? std::filesystem::current_path()
-                : std::filesystem::path{};
-        const auto anchor = [&](const std::filesystem::path& path) {
-            return path.empty() || path.is_absolute() ? path : cwd / path;
-        };
-        auto case_file = anchor(original);
-        const auto si = si_host_limits(stop);
-        const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
-        auto receiving = prepare_standalone_static_case(anchor(checkpoint), case_file,
-                                                        anchor(requirements), {}, wall);
-        if (!receiving)
-            return std::unexpected(std::move(receiving.error()));
-        return FlatFiles{std::move(*receiving), std::move(case_file)};
-    } catch (const std::bad_alloc&) {
-        return reject(FailureCode::ResourceExceeded, "host paths");
-    } catch (...) {
-        return reject(FailureCode::InvalidInput, "host paths");
-    }
-}
 
-Report finish_resume(StandaloneStaticLaunch& receiving, PendingFlatRhs&& pending,
+    auto files = static_paths(original, requirements, &checkpoint, stop);
+    if (!files)
+        return std::unexpected(std::move(files.error()));
+    const auto si = si_host_limits(stop);
+    const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
+    auto receiving = prepare_standalone_static_case(*files->checkpoint, files->original,
+                                                    files->requirements, {}, wall);
+    if (!receiving)
+        return std::unexpected(std::move(receiving.error()));
+    return FlatFiles{std::move(*receiving), std::move(files->original)};
+}
+Report finish_static(StaticCaseRecoveryLaunch& run, PendingFlatRhs* pending,
                      const std::filesystem::path& original,
                      const CaseCheckpointEnvelopeLimits& limits,
                      const std::stop_token& stop) noexcept {
     namespace cp = io::detail;
     namespace flat = coupling::detail;
-    auto& run = receiving.launch;
+
     auto& memory = *run.memory;
     const auto& source = run.prepared.source;
     const auto root = run.validated.input.view();
@@ -147,16 +162,23 @@ Report finish_resume(StandaloneStaticLaunch& receiving, PendingFlatRhs&& pending
         return reject(destination.error().code, "output directory");
     flat::CasePgFlatReplay replay;
     bool authenticated = false;
-    const auto ceiling = pending.execution_limit_ns;
-    const auto solved =
-        resume_flat_equilibrium(run, std::move(pending), limits, replay, stop, &authenticated);
+    const auto policy = run.prepared.clock.resume_limits();
+    if (!policy)
+        return reject(policy.error().code, "execution limits");
+    const auto ceiling = pending ? pending->execution_limit_ns : policy->wall_ns;
+    auto solved = pending ? resume_flat_equilibrium(run, std::move(*pending), limits, replay, stop,
+                                                    &authenticated)
+                          : run_flat_equilibrium(run, replay, stop);
+    if (!pending && !solved && solved.error().operation == core::Operation::Recover)
+        solved.error().operation = core::Operation::LinearizeEquilibrium;
     const auto failure = [](core::Failure value, std::string_view stage) {
         return std::unexpected(CaseValidationFailure{value, stage, {}, {}});
     };
     // No result is emitted for a failed compatibility check.
-    if (!solved && (!authenticated || solved.error().code == FailureCode::CheckpointIncompatible ||
-                    solved.error().code == FailureCode::CheckpointCorrupt ||
-                    solved.error().code == FailureCode::StaleGeneration))
+    if (pending && !solved &&
+        (!authenticated || solved.error().code == FailureCode::CheckpointIncompatible ||
+         solved.error().code == FailureCode::CheckpointCorrupt ||
+         solved.error().code == FailureCode::StaleGeneration))
         return failure(solved.error(), "checkpoint recovery");
     std::optional<core::Failure> error;
     std::optional<std::string_view> csv;
@@ -307,6 +329,38 @@ std::expected<void, CaseValidationFailure> save_initial_flat_case(
 }
 
 std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
+run_case(const std::filesystem::path& original, const std::filesystem::path& requirements,
+         const std::stop_token& stop) noexcept {
+#if defined(_WIN32) || defined(__linux__)
+    const auto fail = [](CaseValidationFailure&& error) {
+        error.failure.operation = core::Operation::PrepareModel;
+        return std::unexpected(std::move(error));
+    };
+    auto files = static_paths(original, requirements, nullptr, stop);
+    if (!files)
+        return fail(std::move(files.error()));
+    auto input = validate_case_file(files->original, stop);
+    if (!input)
+        return fail(std::move(input.error()));
+    const auto si = si_host_limits(stop);
+    const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
+    auto run = prepare_validated_static_case(std::move(*input), files->requirements, {}, wall);
+    if (!run)
+        return fail(std::move(run.error()));
+    auto result = finish_static(*run, nullptr, files->original, checkpoint_limits(), stop);
+    if (!result && result.error().failure.operation == core::Operation::Recover)
+        return fail(std::move(result.error()));
+    return result;
+#else
+    (void)original;
+    (void)requirements;
+    (void)stop;
+    return std::unexpected(CaseValidationFailure{
+        {FailureCode::Unsupported, core::Operation::PrepareModel}, "static platform", {}, {}});
+#endif
+}
+
+std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
 resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
             const std::filesystem::path& requirements, const std::stop_token& stop) noexcept {
 #if defined(_WIN32) || defined(__linux__)
@@ -320,7 +374,7 @@ resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path
     if (!pending)
         return std::unexpected(
             CaseValidationFailure{pending.error(), "checkpoint admission", {}, {}});
-    return finish_resume(receiving, std::move(*pending), files->original, envelope_limits, stop);
+    return finish_static(receiving.launch, &*pending, files->original, envelope_limits, stop);
 #else
     (void)checkpoint;
     (void)original;
@@ -339,17 +393,29 @@ std::string resume_diagnostic(const CaseValidationFailure& error) {
     return message;
 }
 
-int resume(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
-           const std::filesystem::path& requirements) {
-    const auto result = resume_case(checkpoint, original, requirements);
+namespace {
+int finish_command(
+    std::string_view command,
+    const std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>& result) {
     if (result)
         return 0;
     const auto& error = result.error();
-    std::cerr << "resume: " << resume_diagnostic(error) << '\n';
+    std::cerr << command << ": " << resume_diagnostic(error) << '\n';
     if (error.stage == "result publication" &&
         error.failure.code != FailureCode::ResourceExceeded &&
         error.failure.code != FailureCode::Cancelled)
         return static_cast<int>(End::Persistence);
     return static_cast<int>(failure_exit(error.failure.code));
+}
+
+} // namespace
+
+int run_static(const std::filesystem::path& original, const std::filesystem::path& requirements) {
+    return finish_command("run", run_case(original, requirements));
+}
+int resume(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
+           const std::filesystem::path& requirements) {
+
+    return finish_command("resume", resume_case(checkpoint, original, requirements));
 }
 } // namespace uvlas::app

@@ -94,6 +94,11 @@ struct StaticCaseRecoveryLaunch {
     std::unique_ptr<core::ResourcePlan> memory;
 };
 
+[[nodiscard]] std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure>
+prepare_validated_static_case(ValidatedCase&&, const std::filesystem::path& requirements,
+                              StaticCaseRecoveryHostLimits,
+                              const structure::PgReferenceLimits&) noexcept;
+
 struct StandaloneStaticLaunch {
     StaticCaseRecoveryLaunch launch;
     std::filesystem::path checkpoint;
