@@ -2385,13 +2385,26 @@ TEST_CASE("Static recovery launch binds the Case origin and effective resources"
     check_location(*from_bytes);
 }
 
-TEST_CASE("Case restores the retained flat force only after matching Gram execution",
-          "[flat-recovery][FD-08][IO4-06][R-05][integration][verification][negative]") {
+namespace {
+void flat_recovery_process(bool save) {
     namespace cp = io::detail;
     namespace cf = coupling::detail;
     namespace files = test::reference_file_fixture;
     using Code = core::FailureCode;
-    const files::Tree tree;
+    // The test driver gives each process the same private working directory.
+    const auto base = std::filesystem::current_path() / "flat-replay";
+    const auto archive = base / "results";
+    const auto changed_archive = base / "changed-results";
+    if (save) {
+        REQUIRE(std::filesystem::create_directory(base));
+        REQUIRE(std::filesystem::create_directory(archive));
+        REQUIRE(std::filesystem::create_directory(changed_archive));
+    }
+    const auto read_file = [](const std::filesystem::path& path) {
+        std::ifstream stream(path, std::ios::binary);
+        REQUIRE(stream.good());
+        return std::string{std::istreambuf_iterator<char>{stream}, {}};
+    };
     core::ResourcePlan memory{fixture::budget};
     auto work = limits();
     work.maximum_scalar_operations = 300'000'000;
@@ -2438,71 +2451,115 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
                       }};
         groups[i] = {1, std::span{records}.subspan(i, 1)};
     }
-    const auto saved_wire = document.wire();
-    const auto saved = app::validate_case_memory(files::bytes_of(saved_wire), tree.root);
-    REQUIRE(saved);
-    const auto saved_input = fixture::take(app::prepare_static_case_recovery_input(
-        *saved, recovery_si_request, fixture_si_limits(), work, {}, memory));
-    const auto& original = saved_input.source;
-    const files::Tree archive;
-    constexpr cp::ResolvedCaseDocumentLimits output{100000, 2000000, 64000000};
-    const auto publish_results = [&](const io::SiCase& source) {
-        const auto bundle = fixture::take(cp::write_resolved_result_documents(
-            source, fixture::take(cp::ResultStatus::completed()), output, 2000000, memory, {}));
-        files::write_file(archive.root / "status.json", bundle.result.status());
-        files::write_file(archive.root / "provenance.json", bundle.result.provenance());
-        files::write_file(archive.root / "resolved-case.json", bundle.resolved_case.text());
+    const auto correct = [&](const io::SiCase& current, const CasePgChart& chart,
+                             const pg::detail::PgFlatReducedSystem& reduced,
+                             core::ResourcePlan& plan,
+                             const numerics::PrecisionBuffer<double>& retained) {
+        namespace ls = numerics::linear;
+        const auto policy =
+            fixture::take(cf::prepare_case_pg_flat_newton_policy(current, chart, work, plan));
+        auto context = sparse_test::context();
+        context.time = 0;
+        const ls::SparseOperator matrix{reduced.center(), context};
+        const auto scales = fixture::take(policy.scales(reduced.chart(), context));
+        const sparse_test::Evaluator no_physical_linear_checks;
+        const ls::Precision<double> precision{
+            ls::RetainedPrecision{core::NumericalGeneration{74}}, {}, no_physical_linear_checks};
+
+        const ls::Rhs<double> rhs{retained, context, core::RhsGeneration{73}};
+        return fixture::take(pg::detail::solve_pg_flat_correction(
+            {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(), scales}, precision,
+            policy.linear_accuracy(core::ObservationId{31}, core::ObservationId{32}),
+            policy.linear_limits(), work, plan));
     };
+    // The comparison files are test output only and are never checkpoint inputs.
+    const auto report = [&](std::string prefix, const numerics::TwoWord<double>& words) {
+        const auto write = [&](const char* suffix, const auto& plane) {
+            const auto bytes = std::as_bytes(plane.values());
+            files::write_file(base / (prefix + suffix),
+                              {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+        };
+        write("-hi.bin", words.hi);
+        write("-lo.bin", words.lo);
+    };
+    const auto original_path = base / "original.json";
+    if (save)
+        files::write_file(original_path, document.wire());
+    const auto saved = app::validate_case_file(original_path);
+    REQUIRE(saved);
+    constexpr cp::ResolvedCaseDocumentLimits output{100000, 2000000, 64000000};
     const app::StaticCaseSiRequirements altered_policy =
         [](const app::ValidatedCase&, const io::SiCatalog& catalog, const io::SiLimits& bounds,
            core::ResourcePlan& plan, io::SiDiagnostic* diagnostic) noexcept {
             return fixture_si_request(catalog, bounds, plan, diagnostic, true);
         };
-    const auto changed_saved = fixture::take(app::prepare_static_case_recovery_input(
-        *saved, altered_policy, fixture_si_limits(), work, {}, memory));
-    const auto owner = prepare_placement_chart(original, work, workspace, memory);
-    const auto system = reduce(owner, memory);
-    const auto projected =
-        fixture::take(cf::encode_checkpoint_flat_projected_rhs(system, manifest.chunk, memory, {}));
-    const auto execution = fixture::take(owner.patch(0))->fixed_gram_execution();
-    if (!execution)
-        FAIL("Fixed numerical chart has no Gram observations");
-    const auto workers = fixture::take(
-        cp::encode_checkpoint_pg_gram_execution(*execution, manifest.chunk, memory, {}));
-    const auto environment = fixture::take(
-        cf::capture_checkpoint_process_environment(images, manifest.chunk, memory, {}));
-    const auto fingerprints = fixture::take(cp::frame_case_checkpoint_fingerprints(
-        original, groups, caps.fingerprints, core::Operation::SaveCheckpoint, {}));
-    const auto publish = [&](std::uint64_t number, const cp::CheckpointChunk& low,
-                             const cp::CheckpointChunk& controls) {
-        const std::array chunks{
-            cp::NamedCheckpointChunk{cp::checkpoint_build_record_name, environment.build},
-            cp::NamedCheckpointChunk{cp::checkpoint_runtime_images_name, environment.images},
-            cp::NamedCheckpointChunk{cp::checkpoint_thread_controls_name, environment.caller},
-            cp::NamedCheckpointChunk{cp::checkpoint_pg_gram_execution_name, controls},
-            cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_high_name, projected.high},
-            cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_low_name, low}};
-        REQUIRE(cp::save_checkpoint_directory(tree.root, number, chunks, fingerprints, manifest,
-                                              {8, 1'000'000, 2'000'000}, memory, {}));
-    };
-    publish(1, projected.low, workers);
-    const auto& expected = std::get<numerics::TwoWord<double>>(system.projected_rhs().storage());
-    const auto lower = expected.lo.values();
-    REQUIRE(lower[1] == 0x1.5555555555555p-56);
-    std::vector<double> altered(lower.begin(), lower.end());
-    altered.at(1) = std::bit_cast<double>(std::bit_cast<std::uint64_t>(lower[1]) ^ 1);
-    const std::array shape{system.projected_rhs().shape().rows};
-    const auto changed = fixture::take(cp::CheckpointChunk::encode(
-        shape, std::span<const double>{altered}, manifest.chunk, memory, {}));
-    publish(2, changed, workers);
-    auto decoded = fixture::take(workers.decode(memory, {}));
-    const auto words = std::get<core::PlannedBuffer<std::uint64_t>>(decoded).values();
-    std::vector<std::uint64_t> fields(words.begin(), words.end());
-    fields.at(8) ^= 1; // Change only the first Gram task's flush-to-zero flag.
-    const std::array worker_shape{static_cast<core::Index>(fields.size())};
-    const auto other_workers = fixture::take(cp::CheckpointChunk::encode(
-        worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, memory, {}));
-    publish(3, changed, other_workers);
+    if (save) {
+        const auto saved_input = fixture::take(app::prepare_static_case_recovery_input(
+            *saved, recovery_si_request, fixture_si_limits(), work, {}, memory));
+        const auto& original = saved_input.source;
+        const auto publish_results = [&](const std::filesystem::path& folder,
+                                         const io::SiCase& source) {
+            const auto bundle = fixture::take(cp::write_resolved_result_documents(
+                source, fixture::take(cp::ResultStatus::completed()), output, 2000000, memory, {}));
+            files::write_file(folder / "status.json", bundle.result.status());
+            files::write_file(folder / "provenance.json", bundle.result.provenance());
+            files::write_file(folder / "resolved-case.json", bundle.resolved_case.text());
+        };
+        const auto changed_saved = fixture::take(app::prepare_static_case_recovery_input(
+            *saved, altered_policy, fixture_si_limits(), work, {}, memory));
+        publish_results(archive, original);
+        publish_results(changed_archive, changed_saved.source);
+        const auto owner = prepare_placement_chart(original, work, workspace, memory);
+        const auto system = reduce(owner, memory);
+        const auto projected = fixture::take(
+            cf::encode_checkpoint_flat_projected_rhs(system, manifest.chunk, memory, {}));
+        const auto execution = fixture::take(owner.patch(0))->fixed_gram_execution();
+        if (!execution)
+            FAIL("Fixed numerical chart has no Gram observations");
+        const auto workers = fixture::take(
+            cp::encode_checkpoint_pg_gram_execution(*execution, manifest.chunk, memory, {}));
+        const auto environment = fixture::take(
+            cf::capture_checkpoint_process_environment(images, manifest.chunk, memory, {}));
+        const auto fingerprints = fixture::take(cp::frame_case_checkpoint_fingerprints(
+            original, groups, caps.fingerprints, core::Operation::SaveCheckpoint, {}));
+        const auto publish = [&](std::uint64_t number, const cp::CheckpointChunk& low,
+                                 const cp::CheckpointChunk& controls) {
+            const std::array chunks{
+                cp::NamedCheckpointChunk{cp::checkpoint_build_record_name, environment.build},
+                cp::NamedCheckpointChunk{cp::checkpoint_runtime_images_name, environment.images},
+                cp::NamedCheckpointChunk{cp::checkpoint_thread_controls_name, environment.caller},
+                cp::NamedCheckpointChunk{cp::checkpoint_pg_gram_execution_name, controls},
+                cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_high_name,
+                                         projected.high},
+                cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_low_name, low}};
+            REQUIRE(cp::save_checkpoint_directory(base, number, chunks, fingerprints, manifest,
+                                                  {8, 1'000'000, 2'000'000}, memory, {}));
+        };
+        publish(1, projected.low, workers);
+        const auto& expected =
+            std::get<numerics::TwoWord<double>>(system.projected_rhs().storage());
+        const auto lower = expected.lo.values();
+        REQUIRE(lower[1] == 0x1.5555555555555p-56);
+        std::vector<double> altered(lower.begin(), lower.end());
+        altered.at(1) = std::bit_cast<double>(std::bit_cast<std::uint64_t>(lower[1]) ^ 1);
+        const std::array shape{system.projected_rhs().shape().rows};
+        const auto changed = fixture::take(cp::CheckpointChunk::encode(
+            shape, std::span<const double>{altered}, manifest.chunk, memory, {}));
+        publish(2, changed, workers);
+        auto decoded = fixture::take(workers.decode(memory, {}));
+        const auto words = std::get<core::PlannedBuffer<std::uint64_t>>(decoded).values();
+        std::vector<std::uint64_t> fields(words.begin(), words.end());
+        fields.at(8) ^= 1; // Change only the first Gram task's flush-to-zero flag.
+        const std::array worker_shape{static_cast<core::Index>(fields.size())};
+        const auto other_workers = fixture::take(cp::CheckpointChunk::encode(
+            worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, memory, {}));
+        publish(3, changed, other_workers);
+        const auto baseline = correct(original, owner, system, memory, system.projected_rhs());
+        report("continuous",
+               std::get<numerics::TwoWord<double>>(baseline.solution.values().storage()));
+        return;
+    }
+    REQUIRE(std::filesystem::create_directory(base / "received"));
     enum class Replay : std::uint8_t { Normal, StaleArchive, ChangedBudget, Foreign };
     std::size_t corrections = 0;
     const auto replay = [&](unsigned number, bool file, bool cross,
@@ -2510,7 +2567,7 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
         CAPTURE(number, file, cross);
         auto restart = fixture::fragment("Restart");
         const std::string name = "checkpoint-" + std::to_string(number);
-        std::ifstream stream(tree.root / name / "manifest.json", std::ios::binary);
+        std::ifstream stream(base / name / "manifest.json", std::ios::binary);
         REQUIRE(stream.good());
         const std::string bytes{std::istreambuf_iterator<char>{stream}, {}};
         std::string hex;
@@ -2534,18 +2591,23 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
                 .field("geometry")
                 .elements.front()
                 .set("reference_length", fixture::json("3"));
-        const auto wire = candidate.wire();
-        files::write_file(tree.root / "case.json", wire);
-        auto input = file ? app::validate_case_file(tree.root / "case.json")
-                          : app::validate_case_memory(files::bytes_of(wire), tree.root);
+        const auto wire = number == 1 && !cross && variant == Replay::Normal
+                              ? read_file(base / "receiving.json")
+                              : candidate.wire();
+        files::write_file(base / "case.json", wire);
+        auto input = file ? app::validate_case_file(base / "case.json")
+                          : app::validate_case_memory(files::bytes_of(wire), base);
         REQUIRE(input);
-        files::write_file(tree.root / "case.json", "{}");
+        files::write_file(base / "case.json", "{}");
         const auto launch =
             cross ? app::prepare_static_case_recovery_launch(
                         std::move(input), {}, recovery_si_request, fixture_si_limits(), work)
                   : app::prepare_verified_static_case_replay(
                         std::move(input),
-                        {*saved, archive.root,
+                        {*saved,
+                         variant == Replay::StaleArchive || variant == Replay::ChangedBudget
+                             ? changed_archive
+                             : archive,
                          variant == Replay::ChangedBudget ? altered_policy : recovery_si_request,
                          output},
                         {}, recovery_si_request, fixture_si_limits(), work);
@@ -2587,34 +2649,18 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
             CHECK(diagnostic.pointer().empty());
             CHECK(result->generation() == fresh);
             const auto& restored = std::get<numerics::TwoWord<double>>(result->storage());
-            REQUIRE(restored.hi.values().size() == lower.size());
-            REQUIRE(restored.lo.values().size() == lower.size());
+            constexpr std::size_t expected_rows = 216;
+            REQUIRE(restored.hi.values().size() == expected_rows);
+            REQUIRE(restored.lo.values().size() == expected_rows);
             // The exact free-column projection is 1/3 at row one and zero elsewhere.
-            for (std::size_t row = 0; row < lower.size(); ++row) {
+            for (std::size_t row = 0; row < expected_rows; ++row) {
                 CHECK(std::bit_cast<std::uint64_t>(restored.hi.values()[row]) ==
                       std::bit_cast<std::uint64_t>(row == 1 ? 0x1.5555555555555p-2 : 0.0));
                 CHECK(std::bit_cast<std::uint64_t>(restored.lo.values()[row]) ==
                       std::bit_cast<std::uint64_t>(row == 1 ? 0x1.5555555555555p-56 : 0.0));
             }
-            namespace ls = numerics::linear;
-            const auto policy =
-                fixture::take(cf::prepare_case_pg_flat_newton_policy(current, chart, work, plan));
-            auto context = sparse_test::context();
-            context.time = 0;
-            const ls::SparseOperator matrix{reduced.center(), context};
-            const auto scales = fixture::take(policy.scales(reduced.chart(), context));
-            const sparse_test::Evaluator no_physical_linear_checks;
-            const ls::Precision<double> precision{
-                ls::RetainedPrecision{core::NumericalGeneration{74}},
-                {},
-                no_physical_linear_checks};
             const auto solve = [&](const numerics::PrecisionBuffer<double>& retained) {
-                const ls::Rhs<double> rhs{retained, context, core::RhsGeneration{73}};
-                return fixture::take(pg::detail::solve_pg_flat_correction(
-                    {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(), scales},
-                    precision,
-                    policy.linear_accuracy(core::ObservationId{31}, core::ObservationId{32}),
-                    policy.linear_limits(), work, plan));
+                return correct(current, chart, reduced, plan, retained);
             };
             ++corrections;
             const auto resumed = solve(*result);
@@ -2624,6 +2670,7 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
             CHECK(certificate.rhs_buffer_generation() == fresh);
             const auto& lhs =
                 std::get<numerics::TwoWord<double>>(resumed.solution.values().storage());
+            report(file ? "received/file" : "received/memory", lhs);
             const auto& rhs =
                 std::get<numerics::TwoWord<double>>(continuous.solution.values().storage());
             CHECK(
@@ -2635,10 +2682,8 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
             CHECK(stale.error().code == Code::StaleGeneration);
         }
     };
-    publish_results(changed_saved.source);
     replay(1, true, false, Replay::StaleArchive);
     replay(1, false, false, Replay::ChangedBudget);
-    publish_results(original);
     replay(1, true, false, Replay::Foreign);
     CHECK(corrections == 0);
     replay(2, true, false);
@@ -2648,5 +2693,16 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
     replay(1, false, false);
     if (!build_info().uncommitted_changes && build_info().commit != "unknown")
         CHECK(corrections == 2);
+}
+} // namespace
+
+TEST_CASE("Save a flat Case checkpoint and the uninterrupted Newton correction",
+          "[.flat-recovery-save][FD-08][IO4-06][R-05][integration][verification]") {
+    flat_recovery_process(true);
+}
+
+TEST_CASE("A fresh process restores the flat force only after matching Gram execution",
+          "[.flat-recovery-read][FD-08][IO4-06][R-05][integration][verification][negative]") {
+    flat_recovery_process(false);
 }
 #endif
