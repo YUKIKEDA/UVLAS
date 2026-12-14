@@ -2652,7 +2652,7 @@ void flat_recovery_process(bool save, bool physical = false) {
                                           core::NumericalGeneration{71}, workspace, plan,
                                           &boundary);
                 };
-                std::stop_source cancel;
+                const std::stop_source cancel;
                 cancel.request_stop();
                 caps_for_trial.trial.arithmetic.cancellation = cancel.get_token();
                 const auto bytes = plan.allocated_bytes();

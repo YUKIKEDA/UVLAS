@@ -11,7 +11,7 @@ struct CasePgFlatReplayLimits {
     CasePgLateralTractionLimits traction;
     CasePgFlatTrialLimits trial;
     structure::detail::PgFlatReductionLimits reduction;
-    std::uint64_t maximum_stiffness_entries;
+    std::uint64_t maximum_stiffness_entries{};
 };
 
 struct CasePgFlatReplayBoundary {
