@@ -45,15 +45,15 @@ prepare_external_flat_chart(const io::SiCase& source, const rd::ReferencedCase& 
             partition_fail(core::FailureCode::Unsupported);
         const auto id = nastran ? nastran->id.unsigned_value() : gmsh->id.unsigned_value();
         const auto bytes = plan.byte_limit();
-        const auto nodes = std::min<std::uint64_t>(bytes, 256 * 1024);
+        const auto nodes = std::min<std::uint64_t>(bytes, 256ULL * 1024);
         const auto work = limits.maximum_input_work;
-        const auto cap = std::min<std::uint64_t>(bytes, 32 * 1024 * 1024);
+        const auto cap = std::min<std::uint64_t>(bytes, 32ULL * 1024 * 1024);
         const rd::MeshSidecarBindingLimits binding_limits{
             {{cap,
               128,
               nodes,
               nodes,
-              64 * 1024,
+              64ULL * 1024,
               1024,
               cap,
               {io::ParserAllocationMode::EstimateAdmission, bytes}},
@@ -62,7 +62,7 @@ prepare_external_flat_chart(const io::SiCase& source, const rd::ReferencedCase& 
              nodes,
              work},
             {cap, nodes, nodes, 4 * nodes, nodes, nodes, work},
-            {cap, 64 * 1024, nodes, nodes, 8 * nodes, work},
+            {cap, 64ULL * 1024, nodes, nodes, 8 * nodes, work},
             {nodes, nodes, nodes, work},
             {nodes, nodes, work},
             {nodes, nodes, work},
