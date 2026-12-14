@@ -182,7 +182,7 @@ core::Result<StaticCaseRecoveryInput> prepare_static_case_recovery_input(
     return StaticCaseRecoveryInput{std::move(*converted), std::move(clock)};
 }
 
-std::expected<StaticCaseRecoveryInput, ResultInspectionFailure>
+std::expected<VerifiedSavedStaticCase, ResultInspectionFailure>
 prepare_saved_static_case(const ValidatedCase& original, const std::filesystem::path& directory,
                           StaticCaseSiRequirements requirements, const io::SiLimits& limits,
                           const structure::PgReferenceLimits& work,
@@ -216,7 +216,7 @@ prepare_saved_static_case(const ValidatedCase& original, const std::filesystem::
 
     // Re-encode the complete ledger including exact requirements, dimensions,
     // retained low words and the source itself, never using the saved values as inputs.
-    const auto replay =
+    auto replay =
         io::detail::write_resolved_case_document(prepared->source, output, plan, work.cancellation);
     if (const auto admitted = prepared->clock.admit(); !admitted)
         return fail(admitted.error(), "resolved-case.json");
@@ -225,7 +225,7 @@ prepare_saved_static_case(const ValidatedCase& original, const std::filesystem::
     const auto regenerated = replay->provenance();
     if (!regenerated || regenerated->resolved_case != saved.resolved_case)
         return fail({core::FailureCode::InvalidInput, operation}, "resolved-case.json");
-    return std::move(*prepared);
+    return VerifiedSavedStaticCase{std::move(*prepared), std::move(*replay)};
 }
 
 std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure> prepare_static_case_recovery_launch(
@@ -276,6 +276,51 @@ std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure> prepare_static_ca
     } catch (...) {
         return fail({core::FailureCode::InvalidInput, operation});
     }
+}
+
+std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure> prepare_verified_static_case_replay(
+    std::expected<ValidatedCase, CaseValidationFailure>&& validated,
+    const SavedStaticCaseRequest& archive, StaticCaseRecoveryHostLimits host,
+    StaticCaseSiRequirements requirements, const io::SiLimits& si_limits,
+    const structure::PgReferenceLimits& work, io::SiDiagnostic* diagnostic) noexcept {
+    auto launch = prepare_static_case_recovery_launch(std::move(validated), host, requirements,
+                                                      si_limits, work, diagnostic);
+    if (!launch)
+        return launch;
+    const auto fail = [](const core::Failure& failure, std::string_view stage) {
+        return std::unexpected(CaseValidationFailure{recovery_failure(failure), stage, {}, {}});
+    };
+    const auto saved = prepare_saved_static_case(
+        archive.original, archive.directory, archive.requirements, si_limits, work, archive.limits,
+        host.maximum_wall_nanoseconds, *launch->memory, diagnostic);
+    const auto& clock = launch->prepared.clock;
+    if (const auto admitted = clock.admit(); !admitted)
+        return fail(admitted.error(), "saved Case");
+    if (!saved)
+        return fail(saved.error().failure, saved.error().subject);
+    const auto current = io::detail::write_resolved_case_document(
+        launch->prepared.source, archive.limits, *launch->memory, work.cancellation);
+    if (const auto admitted = clock.admit(); !admitted)
+        return fail(admitted.error(), "receiving Case");
+    if (!current)
+        return fail(current.error(), "receiving Case");
+    auto left = saved->document.quantity_records();
+    auto right = current->quantity_records();
+    constexpr auto incompatible = core::FailureCode::CheckpointIncompatible;
+    if (left.empty() || left.size() != right.size())
+        return fail({incompatible, operation}, "saved SI quantities");
+    while (!left.empty()) {
+        if (const auto admitted = clock.admit(); !admitted)
+            return fail(admitted.error(), "saved SI quantities");
+        const auto count = std::min(left.size(), std::size_t{64} * 1024);
+        if (left.substr(0, count) != right.substr(0, count))
+            return fail({incompatible, operation}, "saved SI quantities");
+        left.remove_prefix(count);
+        right.remove_prefix(count);
+    }
+    if (const auto admitted = clock.admit(); !admitted)
+        return fail(admitted.error(), "saved SI quantities");
+    return launch;
 }
 
 } // namespace uvlas::app
