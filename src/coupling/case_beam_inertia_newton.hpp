@@ -371,11 +371,11 @@ struct CaseBeamFrameResult {
     std::uint64_t used_work{};
 };
 
-enum class CaseBeamCutNormal : std::uint8_t { Increasing, Decreasing };
+enum class CaseBeamCutNormal : std::uint8_t { Increasing, Decreasing, Unspecified };
 
 struct CaseBeamSectionCut {
     structure::ExactRational fraction;
-    CaseBeamCutNormal normal;
+    CaseBeamCutNormal normal{CaseBeamCutNormal::Unspecified};
     std::array<BeamMassInterval, 3> world_origin_metres;
 };
 
@@ -388,7 +388,7 @@ struct CaseBeamCutWrench {
 
 struct CaseBeamSectionRecovery {
     core::EvaluationTarget target;
-    CaseBeamCutNormal normal;
+    CaseBeamCutNormal normal{CaseBeamCutNormal::Unspecified};
     BeamMassInterval fraction;
     std::array<BeamMassInterval, 3> world_origin_metres;
     CaseBeamFrameValue frame{};
