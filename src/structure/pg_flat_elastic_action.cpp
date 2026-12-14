@@ -1445,19 +1445,13 @@ constexpr std::uint32_t tangent_grid_bits = 128;
 using ScaledGradient = std::array<Integer, dim>;
 using ScaledDual = std::array<ScaledGradient, gradient_lanes>;
 
-void add_native_product(Integer& sum, const Integer& a, const Integer& b, ReferenceArithmetic& math,
-                        Integer& product) {
+void add_native_product(Integer& sum, const Integer& a, const Integer& b,
+                        ReferenceArithmetic& math) {
     if (a == 0 || b == 0)
         return;
     math.charge(2);
-    boost::multiprecision::multiply(product, a, b);
+    const Integer product = a * b;
     sum += product;
-}
-
-void add_native_product(Integer& sum, const Integer& a, const Integer& b,
-                        ReferenceArithmetic& math) {
-    Integer product;
-    add_native_product(sum, a, b, math, product);
 }
 
 struct NativeDenominator {
@@ -1902,6 +1896,13 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
     // Both contractions have the same product-width bound. Retain the
     // temporary limbs until this volume is complete, never across calls.
     Integer product;
+    const auto accumulate = [&](Integer& sum, const Integer& x, const Integer& y) {
+        if (x == 0 || y == 0)
+            return;
+        math.charge(2);
+        boost::multiprecision::multiply(product, x, y);
+        sum += product;
+    };
     NativeProbePowers probes;
     std::size_t used = 0;
     for (std::size_t right = 0; right < columns.size(); ++right) {
@@ -1933,9 +1934,8 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
                                     moments.indices[packed_key(a * dim + j, b * dim + l)];
                                 const auto& table = scaled_moments[table_index];
                                 if (table.size() != 0)
-                                    add_native_product(response[a * dim + b][j],
-                                                       right_coefficients[index][l], table[key],
-                                                       math, product);
+                                    accumulate(response[a * dim + b][j],
+                                               right_coefficients[index][l], table[key]);
                             }
                     }
                 }
@@ -1953,8 +1953,8 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
                 for (unsigned b = 0; b < dim; ++b)
                     for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a)
                         for (unsigned j = 0; j < dim; ++j)
-                            add_native_product(block[a * dim + b], left_coefficients[index][j],
-                                               response[a * dim + b][j], math, product);
+                            accumulate(block[a * dim + b], left_coefficients[index][j],
+                                       response[a * dim + b][j]);
             }
             for (unsigned b = 0; b < dim; ++b)
                 for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a) {
