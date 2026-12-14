@@ -200,6 +200,56 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         SOURCES io/checkpoint_directory_test.cpp
         LIBS uvlas_io nlohmann_json::nlohmann_json)
     target_include_directories(uvlas_test_io_checkpoint_directory PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
+
+    foreach(variant IN ITEMS A B)
+        set(probe "uvlas_checkpoint_runtime_probe_${variant}")
+        if(WIN32 AND MSVC)
+            # Put the actual observer in the DLL so its UVLAS role is sourced from
+            # the DLL under test, rather than from the importing executable.
+            set(image "uvlas_checkpoint_runtime_image_${variant}")
+            add_library(${image} SHARED io/checkpoint_runtime_process_probe.cpp)
+            target_compile_definitions(${image} PRIVATE UVLAS_RUNTIME_PROCESS_DLL)
+            add_executable(${probe} io/checkpoint_runtime_process_main.cpp)
+            uvlas_configure_target(${probe})
+            target_link_libraries(${probe} PRIVATE ${image})
+        else()
+            set(image ${probe})
+            add_executable(${image} io/checkpoint_runtime_process_probe.cpp)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                if(variant STREQUAL "A")
+                    target_compile_options(${image} PRIVATE -fno-pie)
+                    target_link_options(${image} PRIVATE -no-pie)
+                elseif(TARGET uvlas_python OR CMAKE_POSITION_INDEPENDENT_CODE)
+                    # A PIE probe requires linkable PIC dependencies on a non-PIE toolchain.
+                    target_compile_options(${image} PRIVATE -fPIE)
+                    target_link_options(${image} PRIVATE -pie)
+                endif()
+            endif()
+        endif()
+        uvlas_configure_target(${image})
+        target_include_directories(${image} PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
+        target_link_libraries(${image} PRIVATE uvlas_io uvlas_numerics Boost::hash2 Threads::Threads)
+        target_compile_definitions(${image} PRIVATE UVLAS_RUNTIME_PROCESS_MARKER="UVLAS runtime probe ${variant}")
+    endforeach()
+    add_test(NAME io.checkpoint_runtime_process COMMAND "${CMAKE_COMMAND}"
+        "-DPROBE=$<TARGET_FILE:uvlas_checkpoint_runtime_probe_A>"
+        "-DVARIANT=$<TARGET_FILE:uvlas_checkpoint_runtime_probe_B>"
+        "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/io/check_checkpoint_runtime_process.cmake")
+    set_tests_properties(io.checkpoint_runtime_process PROPERTIES
+        LABELS "IO4-06;N4-06;QA-06;integration;negative;verification" TIMEOUT 120
+        SKIP_REGULAR_EXPRESSION "Runtime image process probe architecture is unsupported")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(uvlas_checkpoint_runtime_canonical_plt io/checkpoint_runtime_canonical_plt.cpp)
+        uvlas_configure_target(uvlas_checkpoint_runtime_canonical_plt)
+        target_compile_options(uvlas_checkpoint_runtime_canonical_plt PRIVATE -fno-pie)
+        target_link_options(uvlas_checkpoint_runtime_canonical_plt PRIVATE -no-pie)
+        target_include_directories(uvlas_checkpoint_runtime_canonical_plt PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
+        target_link_libraries(uvlas_checkpoint_runtime_canonical_plt PRIVATE uvlas_io)
+        add_test(NAME io.checkpoint_runtime_canonical_plt COMMAND uvlas_checkpoint_runtime_canonical_plt)
+        set_tests_properties(io.checkpoint_runtime_canonical_plt PROPERTIES
+            LABELS "IO4-06;QA-06;integration;negative;verification" SKIP_RETURN_CODE 77 TIMEOUT 20)
+    endif()
 endif()
 
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
