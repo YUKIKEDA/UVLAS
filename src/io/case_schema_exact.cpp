@@ -1038,6 +1038,23 @@ void generic_record_checks(SemanticCheck& check, std::uint64_t node) {
         positive("length");
         positive("arc_scale");
     }
+    if (family == "Joint" && check.tag(node) == "weld") {
+        const auto endpoint = [&](std::string_view side, std::string_view key) {
+            const auto target = check.field(node, side);
+            const auto end = present(key);
+            if (check.tag(target) == "beam") {
+                if (!end) {
+                    c.current = node;
+                    c.reject(SchemaReason::MissingField);
+                }
+            } else if (end) {
+                c.current = *end;
+                c.reject(SchemaReason::UnknownField);
+            }
+        };
+        endpoint("first", "first_end");
+        endpoint("second", "second_end");
+    }
     if (family == "Joint" && check.tag(node) == "adhesive")
         check.nonempty(check.field(node, "mapping"));
     if (family == "TraceMap") {
