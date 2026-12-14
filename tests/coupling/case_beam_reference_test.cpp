@@ -4299,7 +4299,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                     CAPTURE(charged, audit.residual.convert_to<double>(),
                             audit.normalization.convert_to<double>(),
                             audit.gram_row.convert_to<double>());
-                    CHECK(audit.residual <= tolerance);
+                    CHECK(audit.residual <= Rat{1} / 10000000000LL);
                     CHECK(audit.normalization <= tolerance);
                     CHECK(audit.gram_row <= tolerance);
                     const auto& clamp = modes->clamp_reactions.values()[i];
