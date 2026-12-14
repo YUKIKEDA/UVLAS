@@ -824,8 +824,9 @@ TEST_CASE("Bound reference compatibility walks original IDs across a growing wak
     const auto one_short = parent.check_same_bound_reference(extended, *work - 1);
     REQUIRE_FALSE(one_short);
     CHECK(one_short.error().code == core::FailureCode::ResourceExceeded);
-    const std::stop_source stop;
-    static_cast<void>(stop.request_stop());
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC request_stop() is non-const.
+    std::stop_source stop;
+    REQUIRE(stop.request_stop());
     const auto stopped = parent.check_same_bound_reference(extended, *work, stop.get_token());
     REQUIRE_FALSE(stopped);
     CHECK(stopped.error().code == core::FailureCode::Cancelled);
