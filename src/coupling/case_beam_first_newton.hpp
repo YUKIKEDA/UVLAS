@@ -2,6 +2,8 @@
 
 #include "case_beam_loaded_startup.hpp"
 
+#include <variant>
+
 namespace uvlas::coupling::detail {
 
 struct CaseBeamFirstPoint {
@@ -83,6 +85,26 @@ struct CaseBeamLoadedBdf2 {
     core::NumericalGeneration, const CaseFlowClockLimits&,
     const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
     const CaseBeamMassLimits&, const CaseBeamEndpointBalanceRequest& correction,
+    const CaseBeamEndpointBalanceRequest& physical_endpoint, CaseBeamInertiaWorkspace&,
+    core::ResourcePlan&) noexcept;
+
+using CaseBeamLoadedStep = std::variant<CaseBeamLoadedFirst, CaseBeamLoadedBdf2>;
+
+/// Accepted steps in chronological order, retaining at most the last three.
+/// Each requested point is also retained once in Case declaration order.
+struct CaseBeamLoadedInterval {
+    core::PlannedBuffer<std::optional<CaseBeamLoadedStep>> history;
+    core::PlannedBuffer<std::optional<CaseBeamFirstPoint>> observations;
+};
+
+/// Run a single fixed-step interval from its immutable, qualified cold start.
+/// Return no partial series on cancellation, missed samples, or an exhausted budget.
+[[nodiscard]] core::Result<CaseBeamLoadedInterval> run_case_beam_loaded_interval(
+    const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,
+    const case_clock_detail::Grid&, CaseBeamMassGenerations, const CaseBeamLoadedInitial&,
+    const CaseFlowClockLimits&, const structure::detail::BeamLogPrecision&,
+    const structure::PgReferenceLimits&, const CaseBeamMassLimits&,
+    const CaseBeamEndpointBalanceRequest& correction,
     const CaseBeamEndpointBalanceRequest& physical_endpoint, CaseBeamInertiaWorkspace&,
     core::ResourcePlan&) noexcept;
 

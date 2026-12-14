@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 
 namespace {
 using namespace uvlas;
@@ -2307,18 +2308,76 @@ void check_loaded_beam_endpoints(bool continue_series) {
     std::array<linear::UnitDimensions, 12> chart_units{};
     for (std::size_t i = 0; i < chart_units.size(); ++i)
         chart_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
-    constexpr auto h = 0.001953125;
     correction.scales.unknown_units = chart_units;
-    correction.scales.context.time = h;
-    auto physical = recovery;
-    physical.scales.context.time = h;
-    auto advanced = c::advance_case_beam_first_newton(
-        source, beam, law, clock, generations, initial, core::TrialId{2},
-        core::NumericalGeneration{2}, clock_limits, log, limits, mass, correction, physical,
-        workspace, plan);
+    const auto run = [&](const c::CaseFlowClockLimits& allowed) {
+        return c::run_case_beam_loaded_interval(source, beam, law, clock, generations, initial,
+                                                allowed, log, limits, mass, correction, recovery,
+                                                workspace, plan);
+    };
+    const auto original = initial.state().accepted().payload();
+    const std::vector<std::byte> unchanged{original.begin(), original.end()};
+    auto insufficient = clock_limits;
+    insufficient.maximum_steps_per_interval = continue_series ? 2 : 0;
+    const auto rejected = run(insufficient);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(std::ranges::equal(initial.state().accepted().payload(), unchanged));
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
+    stop.request_stop();
+    auto stopped_geometry = limits;
+    auto stopped_mass = mass;
+    stopped_geometry.cancellation = stop.get_token();
+    stopped_mass.cancellation = stop.get_token();
+    const auto interrupted = c::run_case_beam_loaded_interval(
+        source, beam, law, clock, generations, initial, clock_limits, log, stopped_geometry,
+        stopped_mass, correction, recovery, workspace, plan);
+    REQUIRE_FALSE(interrupted);
+    CHECK(interrupted.error().code == core::FailureCode::Cancelled);
+    CHECK(std::ranges::equal(initial.state().accepted().payload(), unchanged));
+    auto advanced = run(clock_limits);
     if (!advanced)
-        FAIL("First loaded beam endpoint failed with " << static_cast<int>(advanced.error().code));
-    const auto result = take(std::move(advanced));
+        FAIL("Loaded beam interval failed with " << static_cast<int>(advanced.error().code));
+    const auto interval = take(std::move(advanced));
+    CHECK(std::ranges::equal(initial.state().accepted().payload(), unchanged));
+    const auto history = interval.history.values();
+    const auto samples = interval.observations.values();
+    REQUIRE(history.size() == (continue_series ? 3 : 1));
+    REQUIRE(samples.size() == history.size());
+    for (std::size_t i = 0; i < history.size(); ++i) {
+        const auto& slot = history[i];
+        const auto& sample = samples[i];
+        if (!slot || !sample) {
+            FAIL("missing interval state or observation");
+            return;
+        }
+        const auto& local = std::visit(
+            [&](const auto& step) -> const auto& {
+                CHECK(step.state.velocity().time.step == i + 1);
+                return step.observations.values()[i];
+            },
+            *slot);
+        if (!local) {
+            FAIL("missing accepted observation");
+            return;
+        }
+        CHECK(sample->observation.value() == i + 1);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto& x = std::get<io::ScaledTwoWord>(sample->world_position[axis]);
+            const auto& y = std::get<io::ScaledTwoWord>(local->world_position[axis]);
+            CHECK(x.high == y.high);
+            CHECK(x.low == y.low);
+            CHECK(x.radius == y.radius);
+            CHECK(x.exponent2 == y.exponent2);
+        }
+    }
+    const auto retained = [&](std::size_t index) -> const c::CaseBeamLoadedStep& {
+        const auto& step = history[index];
+        if (!step)
+            throw std::runtime_error("missing accepted step");
+        return *step;
+    };
+    const auto& result = std::get<c::CaseBeamLoadedFirst>(retained(0));
     CHECK(result.state.accepted().id().value() == 2);
     CHECK(result.state.history().velocity.predecessor ==
           initial.state().history().velocity.accepted);
@@ -2339,20 +2398,7 @@ void check_loaded_beam_endpoints(bool continue_series) {
     if (!continue_series)
         return;
 
-    auto second_correction = correction;
-    auto second_physical = physical;
-    second_correction.scales.context.time = 2 * h;
-    second_physical.scales.context.time = 2 * h;
-    const auto first_target = result.state.placement().target;
-    auto advanced_second = c::advance_case_beam_second_newton(
-        source, beam, law, clock, generations, initial, result,
-        core::TrialId{first_target.trial.value() + 1},
-        core::NumericalGeneration{first_target.numerical_generation.value() + 1}, clock_limits, log,
-        limits, mass, second_correction, second_physical, workspace, plan);
-    if (!advanced_second)
-        FAIL("Second loaded beam endpoint failed with "
-             << static_cast<int>(advanced_second.error().code));
-    const auto second = take(std::move(advanced_second));
+    const auto& second = std::get<c::CaseBeamLoadedBdf2>(retained(1));
     CHECK(second.state.accepted().id().value() == 3);
     CHECK(second.state.history().velocity.predecessor == result.state.history().velocity.accepted);
     CHECK(second.endpoint.algorithmic.target == second.state.placement().target);
@@ -2373,18 +2419,7 @@ void check_loaded_beam_endpoints(bool continue_series) {
     for (const auto& scalar : second_point->world_position)
         CHECK(std::holds_alternative<io::ScaledTwoWord>(scalar));
 
-    const auto target = second.state.placement().target;
-    correction.scales.context.time = 3 * h;
-    physical.scales.context.time = 3 * h;
-    auto advanced_third = c::advance_case_beam_next_newton(
-        source, beam, law, clock, generations, initial, result.state, second,
-        core::TrialId{target.trial.value() + 1},
-        core::NumericalGeneration{target.numerical_generation.value() + 1}, clock_limits, log,
-        limits, mass, correction, physical, workspace, plan);
-    if (!advanced_third)
-        FAIL("Third loaded beam endpoint failed with "
-             << static_cast<int>(advanced_third.error().code));
-    const auto third = take(std::move(advanced_third));
+    const auto& third = std::get<c::CaseBeamLoadedBdf2>(retained(2));
     CHECK(third.state.accepted().id().value() == 4);
     CHECK(third.state.history().velocity.predecessor == second.state.history().velocity.accepted);
     CHECK(third.state.velocity().time.side == pchip::RequestedSide::Left);
