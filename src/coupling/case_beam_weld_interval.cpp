@@ -29,6 +29,19 @@ using Clock = case_clock_detail::Grid;
 using Coordinates = CaseBeamFirstChartCoordinates;
 constexpr auto operation = core::Operation::AdvanceTrial;
 
+template <class T>
+T& require_value(std::optional<T>& slot) {
+    if (!slot)
+        partition_fail(FailureCode::StaleGeneration);
+    return *slot;
+}
+template <class T>
+const T& require_value(const std::optional<T>& slot) {
+    if (!slot)
+        partition_fail(FailureCode::StaleGeneration);
+    return *slot;
+}
+
 struct Candidate {
     core::PlannedBuffer<std::optional<bn::Evaluated>> members;
     core::PlannedBuffer<I> residual;
@@ -112,7 +125,7 @@ struct CaseBeamWeldIntegrator {
             partition_fail(FailureCode::InvalidInput);
         return en::outward_word(p::divide(p::absolute(value), cap, work).upper);
     }
-    const bn::Scales& scale(std::size_t i) const {
+    [[nodiscard]] const bn::Scales& scale(std::size_t i) const {
         return scales.values()[i / 6];
     }
     double force_norm(std::span<const I> values) {
@@ -122,7 +135,7 @@ struct CaseBeamWeldIntegrator {
                               norm(values[j], p::multiply(balance, scale(j).force[j % 6], work)));
         return result;
     }
-    const Clock::Interval& grid() const {
+    [[nodiscard]] const Clock::Interval& grid() const {
         return clock.intervals.values().front();
     }
     void prepare() {
@@ -135,6 +148,19 @@ struct CaseBeamWeldIntegrator {
             grid().steps > limits.maximum_total_iterations.unsigned_value() ||
             plan.byte_limit() > limits.maximum_memory_bytes.unsigned_value())
             partition_fail(FailureCode::ResourceExceeded);
+        // Grid owns writable buffers. Reconstruct the Case grid before using
+        // it as both the requested and the current clock at individual stages.
+        const auto expected = partition_take(prepare_case_reference_clock(
+            source, clock.stamp, clock_limits, geometry.maximum_scalar_operations, plan,
+            mass.cancellation));
+        if (expected.intervals.size() != 1)
+            partition_fail(FailureCode::StaleGeneration);
+        const auto& interval = expected.intervals.values().front();
+        if (!io::detail::same_identity(expected.source, clock.source) ||
+            grid().begin != interval.begin || grid().end != interval.end ||
+            grid().step != interval.step || grid().steps != interval.steps ||
+            grid().restart != interval.restart)
+            partition_fail(FailureCode::StaleGeneration);
         const auto& declared = correction.scales;
         if (declared.unknown.size() != order || declared.residual.size() != order ||
             declared.unknown_units.size() != order || declared.residual_units.size() != order)
@@ -219,10 +245,10 @@ struct CaseBeamWeldIntegrator {
             check();
             const auto& member = chain[i];
             const auto& ref = member.reference;
-            const auto& prev = *parent.states.values()[i];
-            const auto& old = older ? *older->states.values()[i] : prev;
+            const auto& prev = require_value(parent.states.values()[i]);
+            const auto& old = older ? require_value(older->states.values()[i]) : prev;
             const auto& s = scales.values()[i];
-            CaseBeamFirstProjectionLimits budget{angular(s.placement), angular(s.velocity)};
+            const CaseBeamFirstProjectionLimits budget{angular(s.placement), angular(s.velocity)};
             std::array<Coordinates, 2> local;
             for (std::size_t n = 0; n < 2; ++n)
                 for (std::size_t j = 0; j < 3; ++j) {
@@ -245,7 +271,7 @@ struct CaseBeamWeldIntegrator {
                 {clock.stamp, 0, step, step == grid().steps ? Side::Left : Side::Automatic},
                 std::move(nodes), rep, geometry, plan, &clock));
             if (i)
-                require_coincident(out.members.values()[i - 1]->trial.placement(),
+                require_coincident(require_value(out.members.values()[i - 1]).trial.placement(),
                                    trial.placement());
             const std::array poses{prev.history(), old.history()};
             const std::array velocities{poses[0].velocity, poses[1].velocity};
@@ -294,7 +320,7 @@ struct CaseBeamWeldIntegrator {
         auto load = buffer<Slot>(order);
         auto assembled = buffer<I>(sd::partition_mul(order, order));
         for (std::size_t i = 0; i < chain.size(); ++i) {
-            const auto& item = *state.members.values()[i];
+            const auto& item = require_value(state.members.values()[i]);
             const std::size_t first = i == 0 ? 6 : 0;
             for (std::size_t k = first; k < 12; ++k) {
                 check();
@@ -321,7 +347,7 @@ struct CaseBeamWeldIntegrator {
         system.mass = matrix.values();
         system.force = load.values();
         const auto time = a::enclose_p1_value(from(seconds), core::Precision::Binary64, rounding);
-        const auto target = state.members.values().back()->trial.trial().target();
+        const auto target = require_value(state.members.values().back()).trial.trial().target();
         auto policy = correction;
         policy.original.matrix_projection =
             std::min(policy.original.matrix_projection, declared_absolute);
@@ -381,7 +407,7 @@ struct CaseBeamWeldIntegrator {
             [&](std::size_t i, const std::array<CaseBeamAccelerationDirection, 2>& direction,
                 const CaseBeamInitialDenseScales* dense) {
                 check();
-                const auto& candidate = state.members.values()[i]->trial;
+                const auto& candidate = require_value(state.members.values()[i]).trial;
                 auto out = partition_take(CaseBeamInertiaNewton::evaluate_initial(
                     source, chain[i].reference, chain[i].law, candidate.placement(), generations,
                     clock, candidate.trial(), candidate.velocity(), direction, clock_limits, log,
@@ -454,7 +480,8 @@ struct CaseBeamWeldIntegrator {
             }
         }
         // At theta=0 the right chart torque transforms by the clamp rotation.
-        const auto& rotation = state.members.values()[0]->trial.placement().ends[0].rotation;
+        const auto& rotation =
+            require_value(state.members.values()[0]).trial.placement().ends[0].rotation;
         for (std::size_t j = 0; j < 3; ++j) {
             reaction[j] = original.values()[j];
             reaction[j + 3] = {};
@@ -468,7 +495,7 @@ struct CaseBeamWeldIntegrator {
     double kinematics(const Candidate& state) {
         double bound{};
         for (std::size_t i = 0; i < chain.size(); ++i) {
-            const auto& item = *state.members.values()[i];
+            const auto& item = require_value(state.members.values()[i]);
             if (item.trial.trial().target() != item.kinematic.target ||
                 item.momentum.target != item.kinematic.target)
                 partition_fail(FailureCode::StaleGeneration);
@@ -486,13 +513,13 @@ struct CaseBeamWeldIntegrator {
         frame.observations = buffer<std::optional<CaseBeamFirstPoint>>(root.observations.size());
         const auto sample = [](const Candidate& c, std::size_t i) {
             return CaseBeamPhysicalSample{
-                c.members.values()[i]->trial.trial().target(),
+                require_value(c.members.values()[i]).trial.trial().target(),
                 {c.physical.values()[2 * i], c.physical.values()[2 * i + 1]}};
         };
         for (std::size_t i = 0; i < chain.size(); ++i) {
             const auto& ref = partition_take(chain[i].reference.view()).get();
-            const auto& now = *state.members.values()[i];
-            const auto* before = previous ? &*previous->members.values()[i] : nullptr;
+            const auto& now = require_value(state.members.values()[i]);
+            const auto* before = previous ? &require_value(previous->members.values()[i]) : nullptr;
             std::optional<CaseBeamPhysicalSample> old;
             if (previous && previous->physical.size())
                 old.emplace(sample(*previous, i));
@@ -502,7 +529,7 @@ struct CaseBeamWeldIntegrator {
             frame.qualification[3] = std::max(frame.qualification[3], result.maximum);
             for (std::size_t j = 0; j < result.points.size(); ++j)
                 if (result.points.values()[j])
-                    frame.observations.values()[j] = std::move(result.points.values()[j]);
+                    frame.observations.values()[j] = result.points.values()[j];
         }
     }
     void advance(Frame& out, const Frame& parent, const Frame* older, std::uint64_t step,
@@ -514,8 +541,8 @@ struct CaseBeamWeldIntegrator {
         auto x = buffer<Coordinates>(chain.size() + 1);
         auto state = evaluate(x.values(), parent, older, step);
         const auto time = partition_take(evaluate_case_reference_clock(
-            clock, clock, state.members.values()[0]->trial.velocity().time, clock_limits, plan,
-            mass.cancellation));
+            clock, clock, require_value(state.members.values()[0]).trial.velocity().time,
+            clock_limits, plan, mass.cancellation));
         std::optional<Candidate> previous;
         const auto limit = std::min(newton.maximum_iterations.unsigned_value(), total - spent);
         for (std::uint64_t iteration = 0; iteration < limit; ++iteration) {
@@ -535,6 +562,17 @@ struct CaseBeamWeldIntegrator {
                             partition_take(root.observations.at(partition_index(k))).record();
                         const auto* point = std::get_if<io::schema::ObservationPoint>(&entry);
                         if (point && point->quantity.text() == "acceleration") {
+                            const auto window = point->comparison.record().window;
+                            const auto field = partition_take(window.at(0));
+                            const auto recipe = partition_take(source.quantity(field)).recipe;
+                            const io::SchemaDimension seconds{{0, 0, 1, 0}};
+                            if (recipe.pi_power != 0 ||
+                                recipe.dimensions.exponents != seconds.exponents)
+                                partition_fail(FailureCode::Unsupported);
+                            const auto instant = partition_take(
+                                io::materialize_rational(recipe, math.leaf_limits, plan));
+                            if (instant != time.seconds)
+                                continue;
                             std::array<I, 6> unused;
                             if (recover(*previous, unused) > 1.)
                                 partition_fail(FailureCode::LinearUnconverged);
@@ -549,10 +587,10 @@ struct CaseBeamWeldIntegrator {
                     out.physical = std::move(state.physical);
                     out.iterations = iteration + 1;
                     for (std::size_t i = 0; i < chain.size(); ++i) {
-                        auto& trial = state.members.values()[i]->trial;
+                        auto& trial = require_value(state.members.values()[i]).trial;
                         auto report = measure(trial, upper);
-                        out.states.values()[i].emplace(partition_take(
-                            trial.commit(*parent.states.values()[i], report, mass.cancellation)));
+                        out.states.values()[i].emplace(partition_take(trial.commit(
+                            require_value(parent.states.values()[i]), report, mass.cancellation)));
                     }
                     check();
                     return;

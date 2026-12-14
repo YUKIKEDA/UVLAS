@@ -105,9 +105,7 @@ Scales case_scales(const io::SiCase& source, const schema::Case& root, std::uint
                 partition_fail(FailureCode::Unsupported);
     return out;
 }
-} // namespace beam_newton
-namespace {} // namespace
-namespace beam_newton {
+
 const p::Interval& force_row(const std::array<CaseBeamMassRow, 2>& rows, std::size_t i) {
     return i % 6 < 3 ? rows[i / 6].world_newtons[i % 6]
                      : rows[i / 6].right_chart_newton_metres[i % 6 - 3];
@@ -192,9 +190,7 @@ structure::ExactRational retained(const p::Interval& word, core::Precision rep,
     const auto pair = std::get<a::DoubleWord>(center);
     return math.add(widen(pair.high), widen(pair.low));
 }
-} // namespace beam_newton
-namespace {} // namespace
-namespace beam_newton {
+
 CaseBeamStructuralAction eliminated_action(const CaseBeamInertiaNewton& stage,
                                            const core::TrialState& trial,
                                            CaseBeamMassGenerations generations,
