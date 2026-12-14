@@ -579,9 +579,9 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                     system.mass = jacobian.values();
                     system.force = rhs.values();
                     auto policy = correction;
-                    std::array<double, original_rows> unknown_scale, residual_scale;
-                    std::array<numerics::linear::UnitDimensions, original_rows> unknown_units,
-                        residual_units;
+                    std::array<double, original_rows> unknown_scale{}, residual_scale{};
+                    std::array<numerics::linear::UnitDimensions, original_rows> unknown_units{},
+                        residual_units{};
                     for (std::size_t i = 0; i < free.size(); ++i) {
                         const auto row = free[i];
                         unknown_scale[i] = correction.scales.unknown[row];

@@ -44,10 +44,11 @@ core::EvaluationReport measured_initial_report(const CaseBeamStepTrial& step,
     double maximum{};
     const auto tolerance = en::finite_word(request.original.original_absolute);
     for (std::size_t i = 0; i < residual.size(); ++i) {
-        if (!residual[i])
+        const auto& row = residual[i];
+        if (!row)
             partition_fail(FailureCode::PrecisionUnresolved);
         const auto scale = en::finite_word(request.scales.residual[i]);
-        const auto norm = p::divide(p::absolute(en::physical_enclosure(*residual[i], work)),
+        const auto norm = p::divide(p::absolute(en::physical_enclosure(*row, work)),
                                     p::multiply(scale, tolerance, work), work);
         maximum = std::max(maximum, en::outward_word(norm.upper));
     }

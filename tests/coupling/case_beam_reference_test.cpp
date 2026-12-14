@@ -2078,7 +2078,7 @@ TEST_CASE("A free beam Case retains its real two-state BDF2 ancestry and termina
     const auto law = take(c::CaseBeamConstitutiveReference::prepare(
         beam, {generations.reference, generations.precision}, log, limits, mass, plan));
     auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
-    std::array<double, 12> scale;
+    std::array<double, 12> scale{};
     scale.fill(1.);
     std::array<linear::UnitDimensions, 12> acceleration_units{}, force_units{};
     for (std::size_t i = 0; i < 12; ++i) {
@@ -2124,8 +2124,12 @@ TEST_CASE("A free beam Case retains its real two-state BDF2 ancestry and termina
     for (const auto& row : solution.endpoint.physical.original_residual.values())
         CHECK(row.has_value());
     REQUIRE(solution.observations.size() == 1);
-    REQUIRE(solution.observations.values()[0].has_value());
-    const auto& observation = *solution.observations.values()[0];
+    const auto& point = solution.observations.values()[0];
+    if (!point) {
+        FAIL("missing beam observation");
+        return;
+    }
+    const auto& observation = *point;
     // The endpoint starts at (7/4,0,0), travels 1/8 s at (1/8,-1/4,1/16) m/s.
     constexpr std::array expected{1.765625, -0.03125, 0.0078125};
     for (std::size_t i = 0; i < expected.size(); ++i) {
@@ -2196,7 +2200,7 @@ void check_loaded_beam_endpoints(bool continue_to_second) {
     const auto law = take(c::CaseBeamConstitutiveReference::prepare(
         beam, {generations.reference, generations.precision}, log, limits, mass, plan));
     auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
-    std::array<double, 12> scale;
+    std::array<double, 12> scale{};
     scale.fill(1.);
     std::array<linear::UnitDimensions, 12> acceleration_units{}, force_units{};
     for (std::size_t i = 0; i < 12; ++i) {
@@ -2254,8 +2258,12 @@ void check_loaded_beam_endpoints(bool continue_to_second) {
     for (const auto upper : result.qualification_upper)
         CHECK(upper <= 1.);
     REQUIRE(result.observations.size() == (continue_to_second ? 2 : 1));
-    REQUIRE(result.observations.values().front());
-    for (const auto& scalar : result.observations.values().front()->world_position)
+    const auto& first_point = result.observations.values().front();
+    if (!first_point) {
+        FAIL("missing beam observation");
+        return;
+    }
+    for (const auto& scalar : first_point->world_position)
         CHECK(std::holds_alternative<io::ScaledTwoWord>(scalar));
     if (!continue_to_second)
         return;
@@ -2285,8 +2293,12 @@ void check_loaded_beam_endpoints(bool continue_to_second) {
         CHECK(upper <= 1.);
     REQUIRE(second.observations.size() == 2);
     CHECK_FALSE(second.observations.values().front());
-    REQUIRE(second.observations.values().back());
-    for (const auto& scalar : second.observations.values().back()->world_position)
+    const auto& second_point = second.observations.values().back();
+    if (!second_point) {
+        FAIL("missing beam observation");
+        return;
+    }
+    for (const auto& scalar : second_point->world_position)
         CHECK(std::holds_alternative<io::ScaledTwoWord>(scalar));
 }
 } // namespace
@@ -2302,7 +2314,15 @@ TEST_CASE("A loaded free beam qualifies its second BDF2 endpoint from two accept
 }
 
 namespace {
-enum class SupportedBeamStep { Initial, First, Series, Modes, LoadedModes, ShortRest, FixedFree };
+enum class SupportedBeamStep : std::uint8_t {
+    Initial,
+    First,
+    Series,
+    Modes,
+    LoadedModes,
+    ShortRest,
+    FixedFree
+};
 
 void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0) {
     namespace linear = numerics::linear;
@@ -2322,7 +2342,9 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
             auto point = observations.front();
             const auto id = a::string(std::to_string(observations.size() + 1));
             point.set("id", id);
-            point.field("comparison").set("window", a::parse("[" + time + "," + time + "]"));
+            auto window = a::array();
+            window.elements = {a::parse(time), a::parse(time)};
+            point.field("comparison").set("window", std::move(window));
             observations.push_back(std::move(point));
             input.field("output")
                 .field("observations")
@@ -2438,7 +2460,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     const auto law = take(c::CaseBeamConstitutiveReference::prepare(
         beam, {generations.reference, generations.precision}, log, limits, mass, plan));
     auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
-    std::array<double, 13> unknown_scale, residual_scale;
+    std::array<double, 13> unknown_scale{}, residual_scale{};
     unknown_scale.fill(1.);
     residual_scale.fill(1.);
     if (invalid_reaction_scale)
@@ -2528,10 +2550,10 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         namespace eig = numerics::eigen;
         auto modal_context = context;
         modal_context.cache.representation = core::Precision::TwoWord;
-        std::array<double, 11> components;
+        std::array<double, 11> components{};
         components.fill(1.);
         const auto modal_units = std::span{unknown_units}.subspan(1, 11);
-        std::array<linear::UnitDimensions, 11> position;
+        std::array<linear::UnitDimensions, 11> position{};
         for (std::size_t index = 0; index < position.size(); ++index)
             position[index] = {modal_units[index][0], 0, 0, 0, 0, 0, 0};
         const eig::GeneralizedRequest request{
