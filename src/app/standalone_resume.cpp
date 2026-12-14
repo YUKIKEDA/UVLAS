@@ -124,18 +124,20 @@ struct FlatFiles {
 std::expected<FlatFiles, CaseValidationFailure>
 prepare_files(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
               const std::filesystem::path& requirements, const std::stop_token& stop) noexcept {
-
     auto files = static_paths(original, requirements, &checkpoint, stop);
     if (!files)
         return std::unexpected(std::move(files.error()));
     const auto si = si_host_limits(stop);
     const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
+    if (!files->checkpoint)
+        return reject(FailureCode::InvalidInput, "missing checkpoint directory");
     auto receiving = prepare_standalone_static_case(*files->checkpoint, files->original,
                                                     files->requirements, {}, wall);
     if (!receiving)
         return std::unexpected(std::move(receiving.error()));
     return FlatFiles{std::move(*receiving), std::move(files->original)};
 }
+
 Report finish_static(StaticCaseRecoveryLaunch& run, PendingFlatRhs* pending,
                      const std::filesystem::path& original,
                      const CaseCheckpointEnvelopeLimits& limits,
