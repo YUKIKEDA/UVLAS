@@ -19,10 +19,21 @@ Python の `json` と `hashlib` でも試験が作成したファイルを読み
 
 再生成した文書の SHA-256 との比較を取り除く変異では、ホスト側の絶対係数の変更を見落とし、試験が失敗した。結果文書の再生成に必要なバイト数より上限が 1 バイト小さい場合は `ResourceExceeded`、処理開始前に取り消した場合は `Cancelled` を返した。
 
+## 保存時の入力と再開時の数量を照合して補正を求める
+
+`prepare_verified_static_case_replay` は保存時の Case と再開時の Case を別々に受け取る。再開時の Case には保存先とマニフェストの SHA-256 が加わるため、両者の原文は異なる。元の Case から保存時の記録を再生成して検証した後、保存時と再開時の数量記録を全件照合する。照合には再開時のメモリと実行時間の上限を適用する。この処理は同じ数量の記録を使う場合に限る。別の表記や異なる単位で同じ物理量を表せるかどうかは判定しない。
+
+`coupling.case_pg_flat_quadrature.recovery` は平板の Case を使って次の結果を確認した。
+
+- 保存時の二つ目の数量だけ、絶対係数を `1e-25` から `2e-25` に変更して結果文書を作り直した。ホストが変更前の要求を渡すと、元 Case から再生成した文書との照合で拒否した。
+- ホストが保存時の要求にも `2e-25` を指定すると、保存時の記録は再現できた。再開時の要求は `1e-25` のままなので、数量の照合で拒否した。再開時の基準長だけを変更した場合も、補正を求める前に拒否した。
+- 再開時の数量との比較を省く変異では、絶対係数の違いを見落とし、試験が失敗した。
+- 数量が一致した場合は、チェックポイントと実行環境を照合した後、ファイルと辞書の両方で復元した右辺から Newton 補正を求めた。再計算した右辺を使った補正と上位語・下位語が全成分でビット単位で一致した。
+
 ## 実行環境
 
-Linux x86_64、GCC 14.2 Release で次の 7 件が通った。Windows は未実行。
+Linux x86_64、GCC 14.2 Release で次の 8 件が通った。Windows は未実行。
 
 ```sh
-ctest --preset linux-release -j2 -R '^(io.(saved_static_case|result_documents|resolved_case_document)|cli.inspect|python.(case_file_operations|ownership)|coupling.case_pg_flat_quadrature.recovery-launch)$'
+ctest --preset linux-release -j2 -R '^(io.(saved_static_case|result_documents|resolved_case_document)|cli.inspect|python.(case_file_operations|ownership)|coupling.case_pg_flat_quadrature.(recovery-launch|recovery))$'
 ```
