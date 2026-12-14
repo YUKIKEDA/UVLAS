@@ -2207,10 +2207,19 @@ core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_first_candid
     const std::array<CaseBeamFirstChartCoordinates, 2>& increment, core::Precision representation,
     const CaseBeamFirstProjectionLimits& projection, const structure::PgReferenceLimits& limits,
     const CaseBeamMassLimits& mass, core::ResourcePlan& plan) noexcept {
-    if (!initial.state().accepted().active())
+    return resolve_case_beam_first_candidate(initial.state(), step_seconds, increment,
+                                             representation, projection, limits, mass, plan);
+}
+
+core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_first_candidate(
+    const CaseBeamStepState& initial, const structure::ExactRational& step_seconds,
+    const std::array<CaseBeamFirstChartCoordinates, 2>& increment, core::Precision representation,
+    const CaseBeamFirstProjectionLimits& projection, const structure::PgReferenceLimits& limits,
+    const CaseBeamMassLimits& mass, core::ResourcePlan& plan) noexcept {
+    if (!initial.accepted().active())
         return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
-    return resolve_loaded_beam_candidate(initial.state().placement(), initial.state().velocity(),
-                                         nullptr, step_seconds, &increment, nullptr, representation,
+    return resolve_loaded_beam_candidate(initial.placement(), initial.velocity(), nullptr,
+                                         step_seconds, &increment, nullptr, representation,
                                          projection, limits, mass, plan);
 }
 

@@ -1,5 +1,6 @@
 #include "case_beam_first_newton.hpp"
 
+#include "case_beam_newton_private.hpp"
 #include "case_pg_interval_private.hpp"
 #include "enclosed_linear_private.hpp"
 #include "io/si_case_detail.hpp"
@@ -22,6 +23,13 @@ struct CaseBeamFirstNewtonCommit {
     }
 };
 
+using beam_newton::case_scales;
+using beam_newton::eliminated_action;
+using beam_newton::Evaluated;
+using beam_newton::force_row;
+using beam_newton::PointAssessment;
+using beam_newton::retained;
+using beam_newton::Scales;
 namespace {
 namespace sd = structure::detail;
 namespace p = aero::detail::p1;
@@ -44,10 +52,8 @@ structure::ExactRational exact_si(const io::SiCase& source, Field field, io::Sch
     return partition_take(io::materialize_rational(recipe, math.leaf_limits, math.plan));
 }
 
-struct Scales {
-    std::array<p::Interval, original_rows> placement, velocity, force;
-};
-
+} // namespace
+namespace beam_newton {
 Scales case_scales(const io::SiCase& source, const schema::Case& root, std::uint64_t beam,
                    sd::ReferenceArithmetic& math, p::Work& work) {
     using Tag = decltype(std::declval<schema::ScaleUniformComponents>().field.selected());
@@ -99,11 +105,15 @@ Scales case_scales(const io::SiCase& source, const schema::Case& root, std::uint
                 partition_fail(FailureCode::Unsupported);
     return out;
 }
-
+} // namespace beam_newton
+namespace {} // namespace
+namespace beam_newton {
 const p::Interval& force_row(const std::array<CaseBeamMassRow, 2>& rows, std::size_t i) {
     return i % 6 < 3 ? rows[i / 6].world_newtons[i % 6]
                      : rows[i / 6].right_chart_newton_metres[i % 6 - 3];
 }
+} // namespace beam_newton
+namespace {
 
 struct FreeBeamRows {
     std::array<bool, original_rows> fixed{};
@@ -165,6 +175,8 @@ bool original_converged(const CaseBeamStructuralAction& action,
     return true;
 }
 
+} // namespace
+namespace beam_newton {
 structure::ExactRational retained(const p::Interval& word, core::Precision rep,
                                   a::LocalRootScratch& scratch, sd::ReferenceArithmetic& math) {
     const auto scaled = a::enclose_p1_value(word, rep, scratch);
@@ -180,7 +192,9 @@ structure::ExactRational retained(const p::Interval& word, core::Precision rep,
     const auto pair = std::get<a::DoubleWord>(center);
     return math.add(widen(pair.high), widen(pair.low));
 }
-
+} // namespace beam_newton
+namespace {} // namespace
+namespace beam_newton {
 CaseBeamStructuralAction eliminated_action(const CaseBeamInertiaNewton& stage,
                                            const core::TrialState& trial,
                                            CaseBeamMassGenerations generations,
@@ -223,26 +237,22 @@ CaseBeamStructuralAction eliminated_action(const CaseBeamInertiaNewton& stage,
     }
     return result;
 }
+} // namespace beam_newton
+namespace {
 
 struct PriorObservationState {
     CaseBeamStepTrial trial;
     CaseBeamInertiaNewton stage;
 };
 
-struct PointAssessment {
-    core::PlannedBuffer<std::optional<CaseBeamFirstPoint>> points;
-    double maximum;
-};
-
 PointAssessment assess_first_points(
     const io::SiCase& source, const schema::Case& root, const CaseBeamReferenceData& reference,
     const structure::ExactRational& time, const CaseBeamStepTrial& candidate,
     const CaseBeamInertiaNewton& stage, CaseBeamMassGenerations generations,
-    const CaseBeamMassLimits& mass, CaseBeamInertiaWorkspace& workspace,
-    const std::optional<PriorObservationState>& preceding, bool exact_zero_correction,
-    core::Precision rep, const structure::PgReferenceLimits& geometry,
+    const CaseBeamMassLimits& mass, CaseBeamInertiaWorkspace& workspace, const auto& preceding,
+    bool exact_zero_correction, core::Precision rep, const structure::PgReferenceLimits& geometry,
     sd::ReferenceArithmetic& math, p::Work& work, core::ResourcePlan& plan, const auto& recover,
-    double context_time) {
+    double context_time, bool per_member = false) {
     std::optional<CaseBeamPhysicalSample> now_physical, previous_physical;
     a::LocalRootScratch scratch;
     double upper{};
@@ -271,6 +281,8 @@ PointAssessment assess_first_points(
         const auto basis = point->basis.record();
         const auto* world = std::get_if<schema::BasisWorldMaterial>(&basis);
         const auto material = point->point.record();
+        if (per_member && !case_beam_matches_target(material.target.record(), reference.beam))
+            continue;
         const bool velocity =
             point->quantity.selected() == decltype(point->quantity.selected())::ItemVelocity;
         const bool acceleration =
@@ -404,13 +416,29 @@ PointAssessment assess_first_points(
     return {std::move(observations), upper};
 }
 
-struct Evaluated {
-    CaseBeamStepTrial trial;
-    CaseBeamInertiaNewton stage;
-    CaseBeamBdf2Kinematics kinematic;
-    CaseBeamStructuralAction momentum;
-};
 } // namespace
+
+namespace beam_newton {
+PointAssessment assess_member_points(
+    const io::SiCase& source, const io::schema::Case& root, const CaseBeamReferenceData& reference,
+    const structure::ExactRational& time, const Evaluated& current, const Evaluated* previous,
+    CaseBeamMassGenerations generations, const CaseBeamMassLimits& mass,
+    CaseBeamInertiaWorkspace& workspace, bool exact_zero_correction, core::Precision rep,
+    const structure::PgReferenceLimits& geometry, structure::detail::ReferenceArithmetic& math,
+    aero::detail::p1::Work& work, core::ResourcePlan& plan, const CaseBeamPhysicalSample& now,
+    const CaseBeamPhysicalSample* before) {
+    const auto recover = [&](const CaseBeamStepTrial& step, const CaseBeamInertiaNewton&, double) {
+        if (step.trial().target() == now.target)
+            return now;
+        if (before && before->target == step.trial().target())
+            return *before;
+        partition_fail(FailureCode::StaleGeneration);
+    };
+    return assess_first_points(source, root, reference, time, current.trial, current.stage,
+                               generations, mass, workspace, previous, exact_zero_correction, rep,
+                               geometry, math, work, plan, recover, 0., true);
+}
+} // namespace beam_newton
 
 namespace {
 struct BeamHistory {
