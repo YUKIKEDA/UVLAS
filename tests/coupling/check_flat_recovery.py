@@ -87,15 +87,22 @@ class FlatRecovery(unittest.TestCase):
         path.unlink()
         values = [Fraction(x) for x in data.decode("ascii").splitlines()]
         self.assertEqual(len(values), 1 + 327 + 2 + 6)
-        self.assertGreater(values[0], 0)
-        self.assertLessEqual(values[0], 1)
+        self.assertEqual(values[0], 1)
         lower, upper = values[-8:-6]
         self.assertLessEqual(lower, upper)
         # Dead traction times lateral area and reference length is 2 * .02 * 1.
         self.assertLess(upper, Fraction(-1, 25))
-        self.assertGreater(values[-6], 0)
-        for i in (-6, -4, -2):
-            self.assertEqual(values[i], values[i + 1])
+        # The first linearization is uniform extension for zero Poisson ratio.
+        # Compare against the Case's algebra allocation, not the total budget.
+        case = json.loads((source / "original.json").read_bytes(), parse_float=Decimal)
+        point = case["observations"][0]
+        algebra = next(g for g in point["budget"]["groups"] if g["kind"] == "algebra")
+        extension = Fraction(2, 200)
+        expected = (Fraction(3, 4) * extension, Fraction(0), Fraction(0))
+        for axis, target in enumerate(expected):
+            index = -6 + 2 * axis
+            self.assertEqual(values[index], values[index + 1])
+            self.assertLessEqual(abs(values[index] - target), Fraction(algebra["absolute"][axis]))
         return {"accepted.txt": data}
 
     def check_candidate(self, source):
