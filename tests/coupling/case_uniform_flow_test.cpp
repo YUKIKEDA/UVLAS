@@ -4710,6 +4710,126 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
             const auto& words = std::get<numerics::TwoWord<double>>(coefficients.storage());
             return a::DoubleWord{words.hi.values()[0], words.lo.values()[0]};
         };
+        {
+            // An actual initial contact has the bound TE and no wake facet or
+            // material history. The first release must still carry signed T Gamma.
+            auto bare_input = input_geometry;
+            bare_input.points = bare_input.points.first(4);
+            bare_input.bindings = bare_input.bindings.first(4);
+            const a::SinglePositions bare_xyz{std::span{xyz}.first(12)};
+            bare_input.reference = bare_xyz;
+            bare_input.current = bare_xyz;
+            bare_input.edges = bare_input.edges.first(5);
+            bare_input.faces = bare_input.faces.first(1);
+            bare_input.bands = bare_input.bands.first(1);
+            bare_input.quads = bare_input.quads.first(1);
+            bare_input.context.time = 1.;
+            bare_input.exact_time = start_time.view();
+            const auto bare_geometry = test_geometry::take(a::prepare_owned_geometry(
+                bare_input, test_geometry::limits(), *geometry_work, memory));
+            const std::array<a::TrailingEdgeInput, 1> bare_trailing{{{e[2].id, {id[3], id[2]}}}};
+            const a::GlobalTopologyInput bare_layout{std::span{fixture.roles}.first(1),
+                                                     std::span{ownership}.first(5), bare_trailing};
+            const auto bare_topology = take_global(
+                a::build_global_topology(bare_geometry, bare_layout, cap, *global, memory));
+            const auto bare_contact = take_global(
+                a::check_global_geometry(bare_topology, bare_geometry, cap, *global, memory));
+            const auto bare_query = earlier_collocation(bare_geometry);
+            const auto low = std::ldexp(1., -90);
+            const std::array bare_rows{cf::DiscreteCollocation{a::FacetId{200}, bare_query, frame,
+                                                               zero, a::DoubleWord{.5, low},
+                                                               a::SingleWord{0}}};
+            cf::DiscreteNonpenetrationInput bare{bare_contact,
+                                                 bare_rows,
+                                                 {},
+                                                 {input.history.parent, {}},
+                                                 start_source.trial_stamp,
+                                                 stamp,
+                                                 p::RequestedSide::Right};
+            bare.wake_extent = cf::DiscreteWakeExtent::InitialUnreleased;
+            std::array newborn{cf::FrozenWakeTrace{old_id, a::DoubleWord{.5, low}}};
+            auto with_birth = previous_source;
+            with_birth.history = {input.history.parent, newborn};
+            const auto release_once = [&] {
+                return cf::prepare_wake_strength_transition(wake_si, first_interval, {bare, {}},
+                                                            {with_birth, growth_points},
+                                                            release.epoch, growth_limits, memory);
+            };
+            const auto first_strength = take(release_once());
+            REQUIRE(first_strength.history().size() == 1);
+            CHECK(first_strength.history().front().id == old_id);
+            const auto exact_strength =
+                std::get<a::DoubleWord>(first_strength.history().front().strength);
+            CHECK(exact_strength.high == .5);
+            CHECK(exact_strength.low == low);
+            CHECK(first_strength.parents().front().id ==
+                  a::P1StrengthId::bound(fixture.faces[0].id));
+            CHECK_FALSE(first_strength.parents().front().reversed);
+            const std::array trailing_origin{id[2]};
+            const auto initial_velocity = [&](const auto& endpoint, auto probes) {
+                return cf::evaluate_discrete_free_wake_velocity(endpoint, start_flow, probes,
+                                                                nullptr, {}, cap_velocity, shared,
+                                                                *local, *kernel, memory);
+            };
+            const auto origin_velocity = take(initial_velocity(bare, std::span{trailing_origin}));
+            residual_expected(take(origin_velocity.row(0)).velocity[0], Rat{0});
+            const std::array non_trailing{id[0]};
+            reject(initial_velocity(bare, std::span{non_trailing}),
+                   core::FailureCode::InvalidInput);
+            auto incomplete = bare;
+            incomplete.wake_extent = cf::DiscreteWakeExtent::Complete;
+            reject(initial_velocity(incomplete, std::span{trailing_origin}),
+                   core::FailureCode::InvalidInput);
+            const cf::FreeWakeTrialLimits initial_limits{growth_limits, growth_limits,
+                                                         cap_velocity};
+            const auto startup = take(cf::evaluate_free_wake_trial(
+                wake_si, first_interval, {{bare, {}}, start_flow, {}},
+                {{with_birth, growth_points}, previous_flow, {}}, {}, release.epoch, {},
+                initial_limits, shared, *local, *kernel, memory));
+            CHECK_FALSE(startup.bdf2);
+            if (startup.trapezoid) {
+                REQUIRE(startup.trapezoid->size() == 2);
+                residual_expected(take(startup.trapezoid->row(0)).residual[0], Rat{7});
+                residual_expected(take(startup.trapezoid->row(1)).residual[0], Rat{8});
+            } else {
+                FAIL("Initial release must produce a trapezoid row");
+            }
+            incomplete.wake_extent = cf::DiscreteWakeExtent::InitialUnreleased;
+            incomplete.flow_side = p::RequestedSide::Left;
+            reject(initial_velocity(incomplete, std::span{trailing_origin}),
+                   core::FailureCode::StaleGeneration);
+            auto left_field = start_flow;
+            left_field.time.side = p::RequestedSide::Left;
+            reject(cf::evaluate_discrete_free_wake_velocity(incomplete, left_field, trailing_origin,
+                                                            nullptr, {}, cap_velocity, shared,
+                                                            *local, *kernel, memory),
+                   core::FailureCode::InvalidInput);
+            const cf::DiscreteKnownFlowInput initial_field{provider,
+                                                           provider,
+                                                           start_flow.time,
+                                                           start_flow.projection,
+                                                           start_flow.flow_limits,
+                                                           start_flow.coordinate_limits,
+                                                           *geometry_work,
+                                                           flow_workspace};
+            const auto initial_loads =
+                solve_loads(bare, initial_field, core::NumericalGeneration{79});
+            auto solved_rows = bare_rows;
+            solved_rows.front().circulation = gamma_words(initial_loads);
+            auto solved = bare;
+            solved.collocations = solved_rows;
+            auto draft = with_birth;
+            draft.history = {input.history.parent, {}};
+            const auto emitted = take(cf::derive_wake_strength_transition(
+                wake_si, first_interval, {solved, {}}, initial_loads, {draft, growth_points},
+                release.epoch, growth_limits, same_trial_memory));
+            REQUIRE(emitted.history().size() == 1);
+            CHECK(emitted.history().front().id == old_id);
+            CHECK(sum_words(emitted.history().front().strength) ==
+                  sum_words(solved_rows.front().circulation));
+            newborn.front().strength = a::DoubleWord{.5, -low};
+            reject(release_once(), core::FailureCode::StaleGeneration);
+        }
         const cf::DiscreteKnownFlowInput parent_field{provider,
                                                       provider,
                                                       previous_flow.time,
@@ -4732,7 +4852,26 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
         const std::array carried{cf::FrozenWakeTrace{newest_id, actual_parent_gamma[0].circulation},
                                  cf::FrozenWakeTrace{mapped_old_id, parent_trace[0].strength}};
         auto actual_current = with_owned_history;
-        actual_current.history = {input.history.parent, carried};
+        actual_current.history = {input.history.parent, {}};
+        const auto derive = [&](const auto& verified_parent, const auto& draft) {
+            return cf::derive_wake_strength_transition(
+                wake_si, transport_clock, {verified_parent, growth_points}, parent_loads,
+                {draft, extended_points}, next_epoch, trial_limits.material, same_trial_memory);
+        };
+        reject(derive(parent_strength, actual_current), core::FailureCode::StaleGeneration);
+        reject(derive(actual_parent, with_owned_history), core::FailureCode::InvalidInput);
+        auto wrong_side = actual_current;
+        wrong_side.flow_side = p::RequestedSide::Left;
+        reject(derive(actual_parent, wrong_side), core::FailureCode::StaleGeneration);
+        const auto derived = take(derive(actual_parent, actual_current));
+        REQUIRE(derived.history().size() == carried.size());
+        for (std::size_t i = 0; i < carried.size(); ++i) {
+            CHECK(derived.history()[i].id == carried[i].id);
+            CHECK(sum_words(derived.history()[i].strength) == sum_words(carried[i].strength));
+        }
+        const auto low = std::get<a::DoubleWord>(derived.history()[1].strength);
+        CHECK(low.low == -low_word);
+        actual_current.history = {input.history.parent, derived.history()};
         const auto current_loads =
             solve_loads(actual_current, current_field, core::NumericalGeneration{81});
         auto actual_trial_gamma = trial_gamma;

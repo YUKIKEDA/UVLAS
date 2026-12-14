@@ -84,6 +84,10 @@ struct FrozenWakeTraces {
     std::span<const FrozenWakeTrace> columns; ///< Strictly increasing independent history IDs.
 };
 
+/// InitialUnreleased is the right-sided initial bound lattice with declared
+/// trailing edges and empty wake panels and history.
+enum class DiscreteWakeExtent : std::uint8_t { Complete, InitialUnreleased };
+
 struct DiscreteNonpenetrationInput {
     DiscreteNonpenetrationInput(const aero::detail::GlobalContactState& qualified,
                                 std::span<const DiscreteCollocation> rows,
@@ -105,6 +109,7 @@ struct DiscreteNonpenetrationInput {
     aero::detail::P1ActionStamp trial_stamp;
     aero::detail::pchip::PchipInputStamp flow_stamp;
     aero::detail::pchip::RequestedSide flow_side;
+    DiscreteWakeExtent wake_extent{DiscreteWakeExtent::Complete};
 };
 
 struct DiscreteNonpenetrationLimits {

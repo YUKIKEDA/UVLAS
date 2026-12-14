@@ -1036,6 +1036,7 @@ KnownLoadWakeBinding known_load_wake_binding(const a::GlobalContactState& contac
 struct KnownLoadRun {
     std::optional<DiscreteLoadSource> source;
     core::AcceptedStateId history_parent{0};
+    DiscreteWakeExtent wake_extent{DiscreteWakeExtent::Complete};
     core::PlannedBuffer<FrozenWakeTrace> history;
     core::PlannedBuffer<KnownLoadWakeBinding> bindings;
     std::optional<DiscreteKnownCirculation> circulation;
@@ -1125,9 +1126,14 @@ struct NonpenetrationBuilder {
         const bool steady_closure =
             !input.wake.empty() &&
             std::holds_alternative<SteadyWakeClosure>(input.wake.front().trailing);
-        if (steady_closure && !input.history.columns.empty())
+        const bool unreleased = input.wake_extent == DiscreteWakeExtent::InitialUnreleased;
+        if ((!unreleased && input.wake_extent != DiscreteWakeExtent::Complete) ||
+            (steady_closure && !input.history.columns.empty()) ||
+            (unreleased &&
+             (input.contact.trailing_edge_count() == 0 || !input.wake.empty() ||
+              !input.history.columns.empty() || input.flow_side != a::pchip::RequestedSide::Right)))
             reject(core::FailureCode::InvalidInput);
-        if (!steady_closure && !input.wake.empty() &&
+        if ((unreleased || (!steady_closure && !input.wake.empty())) &&
             geometry.context().diagnostics.parent != input.history.parent)
             reject(core::FailureCode::StaleGeneration);
 
@@ -1136,8 +1142,9 @@ struct NonpenetrationBuilder {
         if (counts.quads != face_count || counts.triangles != 0)
             reject(core::FailureCode::InvalidInput);
         const auto bound_count = input.collocations.size();
+        const auto attachments_required = unreleased ? 0U : input.contact.trailing_edge_count();
         if (bound_count > face_count || input.wake.size() != face_count - bound_count ||
-            input.contact.trailing_edge_count() > input.wake.size())
+            attachments_required > input.wake.size())
             reject(core::FailureCode::InvalidInput);
         const auto maximum = static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max());
         if (face_count > maximum || input.history.columns.size() > maximum - face_count)
@@ -1145,7 +1152,7 @@ struct NonpenetrationBuilder {
         auto bound = allocate<PanelRow>(memory, bound_count);
         auto maps = allocate<a::P1FaceStrengths>(memory, face_count);
         auto traces = allocate<Trace>(memory, face_count + input.history.columns.size());
-        auto attachments = allocate<std::uint64_t>(memory, input.contact.trailing_edge_count());
+        auto attachments = allocate<std::uint64_t>(memory, attachments_required);
         const auto trace = traces.values();
         std::size_t num_traces = 0;
         for (std::size_t i = 0; i < bound_count; ++i) {
@@ -4326,6 +4333,9 @@ struct NonpenetrationBuilder {
         if (input.wake.size() >
             static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max()) / 6)
             reject(core::FailureCode::ResourceExceeded);
+        std::optional<a::PreparedTopologyOwner> unreleased;
+        if (input.wake_extent == DiscreteWakeExtent::InitialUnreleased)
+            unreleased.emplace(require(input.contact.reference_topology()));
         auto points = allocate<std::uint64_t>(memory, 6 * input.wake.size());
         std::size_t visited = 0;
         for (const auto& row : input.wake) {
@@ -4350,8 +4360,18 @@ struct NonpenetrationBuilder {
         for (std::size_t i = 0; i < particles.size(); ++i) {
             work.step();
             const auto owner = require(geometry.owner(particles[i]));
-            if (!std::binary_search(points.values().begin(), points.values().end(), owner.value(),
-                                    less))
+            const auto eligible = [&] {
+                if (unreleased) {
+                    // Meter the binary lookup in the retained canonical TE book.
+                    const auto logarithmic = static_cast<std::uint64_t>(
+                        std::bit_width(unreleased->trailing_point_count()));
+                    account(work, 1 + logarithmic);
+                    return require(unreleased->is_trailing_point(owner));
+                }
+                return std::binary_search(points.values().begin(), points.values().end(),
+                                          owner.value(), less);
+            };
+            if (!eligible())
                 reject(core::FailureCode::InvalidInput);
             canonical.values()[i] = owner.value();
             sorted.values()[i] = owner.value();
@@ -4495,7 +4515,8 @@ struct NonpenetrationBuilder {
             seed_scale != FreeWakeSeedScale::Negative &&
             seed_scale != FreeWakeSeedScale::NegativeHalf)
             reject(core::FailureCode::InvalidInput);
-        if (particles.empty() || input.wake.empty() ||
+        if (particles.empty() ||
+            (input.wake.empty() && input.wake_extent != DiscreteWakeExtent::InitialUnreleased) ||
             (!seeds.empty() && seeds.size() != particles.size()))
             reject(core::FailureCode::InvalidInput);
         if (particles.size() > limits.max_particles)
@@ -4677,6 +4698,7 @@ struct NonpenetrationBuilder {
         account(admission, computed.steps);
         admission.step();
         result.history_parent = input.history.parent;
+        result.wake_extent = input.wake_extent;
         result.history = allocate<FrozenWakeTrace>(memory, input.history.columns.size());
         for (std::size_t i = 0; i < result.history.size(); ++i) {
             admission.step();
@@ -5718,6 +5740,7 @@ DiscreteKnownLoads::verify_wake_endpoint(const DiscreteNonpenetrationInput& inpu
                     frames.size() != input.collocations.size() ||
                     input.trial_stamp != stamp.stamp ||
                     input.history.parent != original.history_parent ||
+                    input.wake_extent != original.wake_extent ||
                     !std::cmp_equal(words.shape().rows, input.collocations.size()) ||
                     words.shape().columns != 1 ||
                     input.history.columns.size() != original.history.size() ||
