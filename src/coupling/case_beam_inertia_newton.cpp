@@ -3115,12 +3115,13 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_ini
     const structure::PgReferenceLimits& exact_limits, const CaseBeamMassLimits& limits,
     CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan,
     const CaseBeamInitialDenseScales* dense_scales,
-    const CaseBeamInitialStateAccuracy* state_accuracy) noexcept {
+    const CaseBeamInitialStateAccuracy* state_accuracy,
+    const std::array<BeamMassInterval, 12>* stationary_seed) noexcept {
     auto geometry = exact_limits;
     return evaluate_acceleration_balance(source, owner, constitutive, placement, generations, clock,
                                          trial, current, acceleration_direction, clock_limits,
                                          precision, geometry, limits, workspace, plan, dense_scales,
-                                         state_accuracy, false);
+                                         state_accuracy, false, stationary_seed);
 }
 
 core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acceleration_balance(
@@ -3133,7 +3134,8 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acc
     structure::PgReferenceLimits& geometry, const CaseBeamMassLimits& limits,
     CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan,
     const CaseBeamInitialDenseScales* dense_scales,
-    const CaseBeamInitialStateAccuracy* state_accuracy, bool require_free_beam) noexcept {
+    const CaseBeamInitialStateAccuracy* state_accuracy, bool require_free_beam,
+    const std::array<BeamMassInterval, 12>* stationary_seed) noexcept {
     return guarded([&]() -> core::Result<CaseBeamInitialStructureResult> {
         const auto& reference = take(owner.view()).get();
         if (constitutive.data_.size() != 1 || workspace.data_.size() != 1)
@@ -3178,7 +3180,8 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acc
                                                      {},
                                                      0,
                                                      std::nullopt,
-                                                     state_residual};
+                                                     state_residual,
+                                                     std::nullopt};
         if (dense_scales != nullptr) {
             const auto rows = result.constraints.rows.size();
             if (dense_scales->constraint_acceleration.size() != rows)
@@ -3195,8 +3198,30 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acc
             result.dense_mass.emplace(CaseBeamInitialMassMatrix{
                 {}, dense_scales->acceleration, std::move(constraint_scales)});
         }
-        const auto stage =
-            initial_direction(nodes, acceleration_direction, result.angular_acceleration, m);
+        const auto stage = [&]() {
+            if (!stationary_seed)
+                return initial_direction(nodes, acceleration_direction, result.angular_acceleration,
+                                         m);
+            if (dense_scales)
+                throw ArithmeticStop{FailureCode::InvalidInput};
+            for (std::size_t i = 0; i < nodes.size(); ++i) {
+                const auto& rate = current.ends[i];
+                const auto& acceleration = acceleration_direction[i];
+                const auto moving = [](const auto& x) {
+                    return x.lower.sign() != 0 || x.upper.sign() != 0;
+                };
+                const auto driven = [](const auto& x) {
+                    return x.lower.mantissa != 0 || x.upper.mantissa != 0;
+                };
+                if (std::ranges::any_of(rate.translation_metres_per_second, moving) ||
+                    std::ranges::any_of(rate.spatial_rotation_radians_per_second, moving) ||
+                    std::ranges::any_of(acceleration.world_metres_per_second_squared, driven) ||
+                    std::ranges::any_of(acceleration.right_chart_radians_per_second_squared,
+                                        driven))
+                    throw ArithmeticStop{FailureCode::InvalidInput};
+            }
+            return apply_direction(nodes, {*stationary_seed, {}}, {}, m);
+        }();
         const auto mass = projected_section(reference.section.spatial_inertia, limits, m.s);
         std::optional<PrescribedLoads> loads;
         if (reference.applicable_load_count != 0)
@@ -3208,9 +3233,13 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acc
                                 {buffers.convolution, buffers.accumulator},
                                 {buffers.work},
                                 from_case(reference.material_length_metres, m.s)};
-        const auto original = solve(stage, mass, polynomials, &prepared.law,
-                                    loads ? &*loads : nullptr, ElementDirection::Acceleration);
-        result.mass_action = original_rows(original.derivative);
+        const auto original =
+            solve(stage, mass, polynomials, &prepared.law, loads ? &*loads : nullptr,
+                  stationary_seed ? ElementDirection::Trial : ElementDirection::Acceleration);
+        if (stationary_seed)
+            result.stationary_tangent = original_rows(original.derivative);
+        else
+            result.mass_action = original_rows(original.derivative);
         result.residual_at_zero_acceleration = original_rows(original.force);
         if (result.dense_mass) {
             const auto matrix = assemble_mass_columns(stage, mass, polynomials, plan);

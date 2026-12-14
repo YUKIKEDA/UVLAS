@@ -158,6 +158,8 @@ struct CaseBeamInitialStructureResult {
     std::uint64_t used_work{};
     std::optional<CaseBeamInitialMassMatrix> dense_mass;
     std::optional<CaseBeamInitialStateResidual> qualified_state;
+    /// Full derivative of the stationary residual in the fixed placement chart.
+    std::optional<std::array<CaseBeamMassRow, 2>> stationary_tangent;
 };
 
 /// Initial ceiling for each original component of the force balance (N4-05).
@@ -375,6 +377,8 @@ public:
     /// Evaluate the same original structural and support rows at an initial
     /// clock node, with a pure mass action and no synthetic BDF history.
     /// Supply state accuracy to certify the input before assembling the block.
+    /// A placement seed requests a static tangent at zero rates and acceleration.
+    /// It cannot be combined with a mass direction or an acceleration block.
     [[nodiscard]] static core::Result<CaseBeamInitialStructureResult> evaluate_initial(
         const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,
         const CaseBeamCurrentPlacement&, CaseBeamMassGenerations, const case_clock_detail::Grid&,
@@ -383,7 +387,8 @@ public:
         const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
         const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&,
         const CaseBeamInitialDenseScales* dense_scales = nullptr,
-        const CaseBeamInitialStateAccuracy* state_accuracy = nullptr) noexcept;
+        const CaseBeamInitialStateAccuracy* state_accuracy = nullptr,
+        const std::array<BeamMassInterval, 12>* stationary_seed = nullptr) noexcept;
 
     /// Recover initial physical acceleration and any fixed Cartesian reactions.
     /// A supported structural beam must qualify its retained position and velocity.
@@ -478,7 +483,8 @@ private:
         const std::array<CaseBeamAccelerationDirection, 2>&, const CaseFlowClockLimits&,
         const structure::detail::BeamLogPrecision&, structure::PgReferenceLimits&,
         const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&,
-        const CaseBeamInitialDenseScales*, const CaseBeamInitialStateAccuracy*, bool) noexcept;
+        const CaseBeamInitialDenseScales*, const CaseBeamInitialStateAccuracy*, bool,
+        const std::array<BeamMassInterval, 12>* stationary_seed = nullptr) noexcept;
 
     [[nodiscard]] core::Result<CaseBeamStructuralAction>
     apply_bound(const core::TrialState&, CaseBeamMassGenerations,

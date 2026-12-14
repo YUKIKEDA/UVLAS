@@ -127,38 +127,107 @@ void connect(const io::SiCase& source, const io::schema::Model& model, Members m
         node.representative = root(node.representative);
 }
 
-// Virtual work under a common world twist at the representative. At the
-// current anchor the right-chart moment is conjugate to body rotation.
-void transport(const CaseBeamReferenceEndpoint& pose, const CaseBeamReferenceEndpoint& origin,
-               const CaseBeamMassRow& row, CaseBeamWeldNode& result, std::uint64_t bits,
-               m::Work& work) {
-    const auto from = [&](const auto& x) { return case_pg_intervals::rational(x, bits, work); };
-    std::array<m::Interval, 3> arm{};
-    for (std::size_t i = 0; i < 3; ++i)
-        arm[i] = m::subtract(from(pose.origin_metres[i]), from(origin.origin_metres[i]), work);
-    const auto& force = row.world_newtons;
+using Vector = std::array<m::Interval, 3>;
+
+Vector cross(const Vector& a, const Vector& b, m::Work& work) {
+    Vector result{};
     for (std::size_t i = 0; i < 3; ++i) {
         const auto j = (i + 1) % 3, k = (i + 2) % 3;
-        auto moment = m::subtract(m::multiply(arm[j], force[k], work),
-                                  m::multiply(arm[k], force[j], work), work);
-        for (std::size_t col = 0; col < 3; ++col)
-            moment = m::add(moment,
-                            m::multiply(from(pose.rotation[3 * i + col]),
-                                        row.right_chart_newton_metres[col], work),
-                            work);
-        result.moment_newton_metres[i] = m::add(result.moment_newton_metres[i], moment, work);
-        result.force_newtons[i] = m::add(result.force_newtons[i], force[i], work);
+        result[i] = m::subtract(m::multiply(a[j], b[k], work), m::multiply(a[k], b[j], work), work);
+    }
+    return result;
+}
+
+struct EndpointMap {
+    Vector arm{};
+    std::array<m::Interval, 9> rotation{};
+
+    EndpointMap(const CaseBeamReferenceEndpoint& pose, const CaseBeamReferenceEndpoint& origin,
+                std::uint64_t bits, m::Work& work) {
+        const auto from = [&](const auto& x) { return case_pg_intervals::rational(x, bits, work); };
+        for (std::size_t i = 0; i < 3; ++i)
+            arm[i] = m::subtract(from(pose.origin_metres[i]), from(origin.origin_metres[i]), work);
+        std::ranges::transform(pose.rotation, rotation.begin(), from);
+    }
+
+    // x_i = x + u + Exp(w) r_i and R_i(w) = Exp(w) R_i.
+    void lift(const CaseBeamWeldStep& step, std::span<m::Interval, 6> local, m::Work& work) const {
+        const auto motion = cross(step.rotation_radians, arm, work);
+        for (std::size_t i = 0; i < 3; ++i) {
+            local[i] = m::add(step.translation_metres[i], motion[i], work);
+            for (std::size_t j = 0; j < 3; ++j)
+                local[3 + i] =
+                    m::add(local[3 + i],
+                           m::multiply(rotation[3 * j + i], step.rotation_radians[j], work), work);
+        }
+    }
+
+    // Virtual work under a common world twist at the representative. At the
+    // current anchor the right-chart moment is conjugate to body rotation.
+    template <class Row>
+    void transport(const CaseBeamMassRow& row, Row& result, m::Work& work) const {
+        auto moment = cross(arm, row.world_newtons, work);
+        for (std::size_t i = 0; i < 3; ++i) {
+            for (std::size_t j = 0; j < 3; ++j)
+                moment[i] = m::add(
+                    moment[i],
+                    m::multiply(rotation[3 * i + j], row.right_chart_newton_metres[j], work), work);
+            result.moment_newton_metres[i] =
+                m::add(result.moment_newton_metres[i], moment[i], work);
+            result.force_newtons[i] = m::add(result.force_newtons[i], row.world_newtons[i], work);
+        }
+    }
+
+    void differentiate(const CaseBeamMassRow& row, const CaseBeamMassRow& derivative,
+                       const Vector& w, CaseBeamWeldTangent& result, m::Work& work) const {
+        transport(derivative, result, work);
+        // Contract F with D² Exp(0)[w,v] r. A body rotation increment
+        // is exactly R_i^T w, so its second derivative vanishes.
+        const auto& force = row.world_newtons;
+        const auto moving = cross(cross(w, arm, work), force, work);
+        const auto chart = cross(w, cross(arm, force, work), work);
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto extra = m::subtract(moving[i], m::scale(chart[i], -1), work);
+            result.moment_newton_metres[i] = m::add(result.moment_newton_metres[i], extra, work);
+        }
+    }
+};
+
+void validate_seed(std::span<const CaseBeamWeldStep> seed, std::span<CaseBeamWeldNode> nodes,
+                   m::Work& work) {
+    if (seed.empty())
+        return;
+    if (seed.size() != nodes.size())
+        partition_fail(FailureCode::InvalidInput);
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        work.step();
+        if (nodes[i].target != seed[i].target)
+            partition_fail(FailureCode::StaleGeneration);
+        const bool root = nodes[i].representative == i;
+        const auto valid = [&](const m::Interval& x) {
+            const auto bound = [&](const m::Bound& v) {
+                const auto bits = m::bits(v.mantissa);
+                return (root || bits == 0) &&
+                       (bits <= 256 ||
+                        (bits == 257 && m::magnitude(v.mantissa) == (m::Integer{1} << 256)));
+            };
+            return bound(x.lower) && bound(x.upper) && m::compare(x.lower, x.upper) <= 0;
+        };
+        if (!std::ranges::all_of(seed[i].translation_metres, valid) ||
+            !std::ranges::all_of(seed[i].rotation_radians, valid))
+            partition_fail(FailureCode::InvalidInput);
+        if (root)
+            nodes[i].tangent.emplace();
     }
 }
 } // namespace
 
-core::Result<CaseBeamWeldAssembly>
-evaluate_case_beam_welds(const io::SiCase& source, Members members,
-                         CaseBeamMassGenerations generations, const case_clock_detail::Grid& clock,
-                         const CaseFlowClockLimits& clock_limits, const q::BeamLogPrecision& log,
-                         const structure::PgReferenceLimits& geometry,
-                         const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace,
-                         core::ResourcePlan& plan) noexcept {
+core::Result<CaseBeamWeldAssembly> evaluate_case_beam_welds(
+    const io::SiCase& source, Members members, CaseBeamMassGenerations generations,
+    const case_clock_detail::Grid& clock, const CaseFlowClockLimits& clock_limits,
+    const q::BeamLogPrecision& log, const structure::PgReferenceLimits& geometry,
+    const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan,
+    std::span<const CaseBeamWeldStep> seed) noexcept {
     auto result = q::partition_entry([&]() -> core::Result<CaseBeamWeldAssembly> {
         q::ReferenceArithmetic math{geometry, plan};
         math.admit(512);
@@ -178,25 +247,42 @@ evaluate_case_beam_welds(const io::SiCase& source, Members members,
         const auto graph = math.info();
         m::Work work{0, limits.maximum_scalar_work, limits.cancellation};
         try {
+            validate_seed(seed, nodes.values(), work);
             for (std::size_t i = 0; i < members.size(); ++i) {
                 work.step();
                 const auto& member = members[i];
                 const auto& trial = member.trial;
+                const auto map = [&](std::size_t j) {
+                    const auto root = nodes.values()[2 * i + j].representative;
+                    return EndpointMap{trial.placement().ends[j], current(members, root),
+                                       geometry.algebra.maximum_value_bits, work};
+                };
+                const std::array maps{map(0), map(1)};
+                std::array<BeamMassInterval, 12> direction{};
+                if (!seed.empty()) {
+                    for (std::size_t j = 0; j < 2; ++j)
+                        maps[j].lift(seed[nodes.values()[2 * i + j].representative],
+                                     std::span<BeamMassInterval, 6>{direction.data() + 6 * j, 6},
+                                     work);
+                }
                 auto local = limits;
                 local.maximum_scalar_work -= work.used;
                 const auto response = partition_take(CaseBeamInertiaNewton::evaluate_initial(
                     source, member.reference, member.law, trial.placement(), generations, clock,
                     trial.trial(), trial.velocity(), {}, clock_limits, log, geometry, local,
-                    workspace, plan));
+                    workspace, plan, nullptr, nullptr, seed.empty() ? nullptr : &direction));
                 if (response.used_work > local.maximum_scalar_work)
                     partition_fail(FailureCode::ResourceExceeded);
                 work.used += response.used_work;
                 for (std::size_t j = 0; j < 2; ++j) {
                     auto& node = nodes.values()[2 * i + j];
                     node.original = response.residual_at_zero_acceleration[j];
-                    transport(trial.placement().ends[j], current(members, node.representative),
-                              node.original, nodes.values()[node.representative],
-                              geometry.algebra.maximum_value_bits, work);
+                    auto& root = nodes.values()[node.representative];
+                    maps[j].transport(node.original, root, work);
+                    if (root.tangent)
+                        maps[j].differentiate(node.original, (*response.stationary_tangent)[j],
+                                              seed[node.representative].rotation_radians,
+                                              *root.tangent, work);
                 }
             }
         } catch (const m::ArithmeticFailure& failure) {

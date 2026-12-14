@@ -3129,13 +3129,22 @@ a::JsonToken weld_input(const BendSection& section, bool chain) {
     return input;
 }
 
-enum class WeldCheck : std::uint8_t { Normal, Invalid, Shift, Resources, BodyCouple };
+enum class WeldCheck : std::uint8_t {
+    Normal,
+    Invalid,
+    Shift,
+    Resources,
+    BodyCouple,
+    Stretch,
+    Stretched
+};
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
                  WeldCheck check = WeldCheck::Normal) {
     namespace m = aero::detail::p1;
     namespace pchip = aero::detail::pchip;
     namespace linear = numerics::linear;
     CAPTURE(section.height, axis);
+    const bool axial = check == WeldCheck::Stretch || check == WeldCheck::Stretched;
     const auto source = checked_case_root(input);
     core::ResourcePlan plan{budget};
     const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
@@ -3177,6 +3186,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                     take(ref.endpoints[n].origin_metres[j].clone(exact_limits, plan));
             if (axis != 0)
                 place_bend_node(node.pose, q("9", "2"), axis, half_tangents.at(i + n), plan);
+            if (check == WeldCheck::Stretched)
+                node.pose.origin_metres[0] = take(
+                    node.pose.origin_metres[0].multiply(q("1001", "1000"), exact_limits, plan));
             if (check == WeldCheck::Shift && i == 1)
                 node.pose.origin_metres[2] = q("1", "100");
             for (std::size_t j = 0; j < 9; ++j)
@@ -3189,15 +3201,47 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         original.push_back(trial.trial().target());
         members.push_back({std::move(beam), std::move(law), std::move(trial)});
     }
+    std::vector<c::CaseBeamWeldStep> seed;
+    m::Work work{0, 100000, {}};
+    const auto from = [&](const R& x) {
+        return c::case_pg_intervals::rational(x, limits.algebra.maximum_value_bits, work);
+    };
+    for (std::size_t n = 0; n < 8; ++n) {
+        auto& step = seed.emplace_back(c::CaseBeamWeldStep{original[n / 2]});
+        const bool dependent =
+            axis != 0 || axial ? n > 0 && n % 2 == 0 : n == 2 || n == 4 || n == 7;
+        if (dependent)
+            continue;
+        const auto& origin = members[n / 2].trial.placement().ends[n % 2].origin_metres;
+        if (axial) {
+            // P/(EA) = 20 / (10^6 * 0.1 * 0.2) = 0.001.
+            step.translation_metres[0] = from(q(std::to_string((n + 1) / 2), "4000"));
+        } else {
+            // Rigid rotation of the complete structure about world x.
+            step.rotation_radians[0] = m::integer(1);
+            step.translation_metres[1] = m::subtract(m::integer(0), from(origin[2]), work);
+            step.translation_metres[2] = from(origin[1]);
+        }
+    }
     const auto evaluate = [&](const auto& geometry, const auto& local) {
         return c::evaluate_case_beam_welds(source, members, generations, clock, clock_limits, log,
-                                           geometry, local, workspace, plan);
+                                           geometry, local, workspace, plan, seed);
     };
     const auto unchanged = [&]() {
         for (std::size_t i = 0; i < members.size(); ++i)
             CHECK(members[i].trial.trial().target() == original[i]);
     };
     if (check == WeldCheck::Resources) {
+        seed[2].rotation_radians[1] = m::integer(1);
+        const auto duplicate = evaluate(limits, mass);
+        REQUIRE_FALSE(duplicate);
+        CHECK(duplicate.error().code == core::FailureCode::InvalidInput);
+        seed[2].rotation_radians[1] = m::integer(0);
+        seed[3].target = original[0];
+        const auto wrong_trial = evaluate(limits, mass);
+        REQUIRE_FALSE(wrong_trial);
+        CHECK(wrong_trial.error().code == core::FailureCode::StaleGeneration);
+        seed[3].target = original[1];
         auto edited = input;
         edited.field("model").field("joints").elements[0].set("first_end", a::string("start"));
         const auto other = checked_case_root(edited);
@@ -3238,12 +3282,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const auto nodes = assembled->nodes.values();
     const auto edges = assembled->edges.values();
     REQUIRE(nodes.size() == 8);
-    REQUIRE(edges.size() == (axis == 0 ? 4 : 3));
+    REQUIRE(edges.size() == (axis == 0 && !axial ? 4 : 3));
     CHECK(assembled->scalar_work <= mass.maximum_scalar_work);
-    m::Work work{0, 10000, {}};
-    const auto from = [&](const R& x) {
-        return c::case_pg_intervals::rational(x, limits.algebra.maximum_value_bits, work);
-    };
     const auto zero = m::integer(0);
     const auto close = [&](const auto& measured, const auto& expected) {
         CHECK(m::compare(m::absolute(m::subtract(measured, expected, work)).upper,
@@ -3252,6 +3292,33 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     for (std::size_t i = 0; i < 8; ++i) {
         REQUIRE(nodes[i].target == original[i / 2]);
         CHECK(nodes[i].beam == 1 + i / 2);
+        REQUIRE(nodes[i].tangent.has_value() == (nodes[i].representative == i));
+    }
+    if (axial) {
+        // Balanced external loads. Each element has stiffness EA/L=80000 N/m.
+        // The incremental 0.25 mm stretch per element induces 20 N at either end.
+        const auto residual = c::evaluate_case_beam_welds(
+            source, members, generations, clock, clock_limits, log, limits, mass, workspace, plan);
+        REQUIRE(residual);
+        unchanged();
+        for (std::size_t i = 0; i < 8; ++i) {
+            const auto& node = nodes[i];
+            if (node.representative != i)
+                continue;
+            const auto& plain = residual->nodes.values()[i];
+            CHECK_FALSE(plain.tangent);
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto expected = m::integer(j != 0 ? 0 : i == 0 ? -20 : i == 7 ? 20 : 0);
+                close(node.tangent->force_newtons[j], expected);
+                close(node.tangent->moment_newton_metres[j], zero);
+                close(node.force_newtons[j],
+                      check == WeldCheck::Stretch ? m::subtract(zero, expected, work) : zero);
+                close(plain.force_newtons[j], node.force_newtons[j]);
+                close(node.moment_newton_metres[j], zero);
+                close(plain.moment_newton_metres[j], zero);
+            }
+        }
+        return;
     }
     if (axis == 0) {
         constexpr std::array representatives{0U, 1U, 1U, 3U, 1U, 5U, 6U, 1U};
@@ -3267,6 +3334,13 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             if (representatives[i] != i)
                 continue;
             for (std::size_t j = 0; j < 3; ++j) {
+                // The dead force gives dM_y = -1/2 from the mixed term
+                // x y / 2 of Exp([x,y,0]) e_y. The follower couple gives
+                // dM_z = -1/2 from the right Jacobian of the fixed chart.
+                const auto coordinate = check == WeldCheck::BodyCouple ? 2U : 1U;
+                close(nodes[i].tangent->force_newtons[j], zero);
+                close(nodes[i].tangent->moment_newton_metres[j],
+                      i == 1 && j == coordinate ? m::scale(m::integer(-1), -1) : zero);
                 if (check == WeldCheck::BodyCouple) {
                     // Local +x maps to world +y under the quarter turn.
                     close(nodes[i].force_newtons[j], zero);
@@ -3306,12 +3380,34 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             close(nodes[i].original.right_chart_newton_metres[j],
                   i % 2 == 0 ? m::subtract(zero, torque, work) : torque);
             if (i == root) {
+                // The rigid rotation carries each end moment with it. In the
+                // fixed chart the derivative is half of e_x cross M.
+                const auto spin = m::scale(moment, -1);
+                const auto signed_spin = axis == 1 ? spin : m::subtract(zero, spin, work);
+                const auto right = j == 3 - axis ? signed_spin : zero;
+                close(nodes[i].tangent->force_newtons[j], zero);
+                close(nodes[i].tangent->moment_newton_metres[j],
+                      i == 0   ? m::subtract(zero, right, work)
+                      : i == 7 ? right
+                               : zero);
                 close(nodes[i].force_newtons[j], zero);
                 close(nodes[i].moment_newton_metres[j],
                       i == 0 ? m::subtract(zero, torque, work) : (i == 7 ? torque : zero));
             }
         }
     }
+}
+
+TEST_CASE("A balanced axial load matches the welded tangent and extended equilibrium",
+          "[.beam-weld][V-BEAM][BM-D06][CN-D04][FD-05][verification]") {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true);
+    input.field("analysis").set("loads", a::parse(R"([
+       {"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[-20,0,0]}},
+       {"kind":"point_force","id":"2","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[20,0,0]}}
+    ])"));
+    verify_weld(input, section, 0, WeldCheck::Stretch);
+    verify_weld(input, section, 0, WeldCheck::Stretched);
 }
 
 TEST_CASE("Beam end welds retain a branch and close a rotated offset cycle",
