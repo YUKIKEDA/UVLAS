@@ -2147,28 +2147,96 @@ void configure_beam_wall_budget(a::JsonToken& input) {
             .set("maximum_wall_seconds", a::parse(std::to_string(UVLAS_BEAM_WALL_SECONDS)));
 }
 
-void check_loaded_beam_endpoints(bool continue_to_second) {
+template <std::size_t N>
+void extend_beam_observations(a::JsonToken& input, const char* const (&times)[N]) {
+    auto& observations = input.field("observations").elements;
+    for (const auto* time : times) {
+        auto point = observations.front();
+        const auto id = a::string(std::to_string(observations.size() + 1));
+        point.set("id", id);
+        auto window = a::array();
+        window.elements = {a::parse(time), a::parse(time)};
+        point.field("comparison").set("window", std::move(window));
+        observations.push_back(std::move(point));
+        input.field("output").field("observations").field("observations").elements.push_back(id);
+    }
+    input.field("analysis").field("intervals").elements.front().set("end", a::parse(times[N - 1]));
+}
+
+void verify_free_beam_history(const c::CaseBeamStepState& oldest, const c::CaseBeamStepState& last,
+                              const c::CaseBeamLoadedBdf2& current,
+                              const c::CaseBeamFirstPoint& observation) {
+    namespace m = aero::detail::p1;
+    namespace enclosed_linear = coupling::detail::enclosed_linear;
+    m::Work work{0, 100'000, {}};
+    const auto threshold = m::divide(m::integer(1), m::integer(1'000'000'000'000), work);
+    const auto near = [&](const c::BeamMassInterval& actual, const c::BeamMassInterval& expected) {
+        CHECK(m::compare(m::absolute(m::subtract(actual, expected, work)).upper, threshold.lower) <
+              0);
+    };
+    const auto interval = [&](const R& value) {
+        return c::case_pg_intervals::rational(value, limits.algebra.maximum_value_bits, work);
+    };
+    const auto hull = [&](const auto& value) -> c::BeamMassInterval {
+        return {interval(value.lower).lower, interval(value.upper).upper};
+    };
+    // h = 1/512 s. Differentiate the retained world data, independently of the
+    // solver's exact rational stencil and the trial's angular chart.
+    const auto derivative = [&](const auto& x, const auto& y, const auto& z) {
+        const auto recent = m::subtract(x, y, work);
+        const auto prior = m::subtract(y, z, work);
+        return m::scale(m::subtract(m::multiply(m::integer(3), recent, work), prior, work), 8);
+    };
+    REQUIRE(current.endpoint.supports.rows.size() == 0);
+    REQUIRE(current.endpoint.physical.original_residual.size() == 12);
+    for (const auto& row : current.endpoint.physical.original_residual.values()) {
+        REQUIRE(row);
+        near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
+    }
+    for (const auto& row : current.endpoint.algorithmic_original_momentum)
+        near(row, m::integer(0));
+    for (std::size_t node = 0; node < 2; ++node) {
+        const auto& x = current.state.velocity().ends[node];
+        const auto& y = last.velocity().ends[node];
+        const auto& z = oldest.velocity().ends[node];
+        const auto& acceleration = current.endpoint.algorithmic.ends[node];
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            CAPTURE(node, axis, current.state.velocity().time.step);
+            const auto position =
+                interval(current.state.placement().ends[node].origin_metres[axis]);
+            const auto velocity = hull(x.translation_metres_per_second[axis]);
+            near(velocity,
+                 derivative(position, interval(last.placement().ends[node].origin_metres[axis]),
+                            interval(oldest.placement().ends[node].origin_metres[axis])));
+            near(hull(acceleration.translation_metres_per_second_squared[axis]),
+                 derivative(velocity, hull(y.translation_metres_per_second[axis]),
+                            hull(z.translation_metres_per_second[axis])));
+            near(hull(acceleration.spatial_rotation_radians_per_second_squared[axis]),
+                 derivative(hull(x.spatial_rotation_radians_per_second[axis]),
+                            hull(y.spatial_rotation_radians_per_second[axis]),
+                            hull(z.spatial_rotation_radians_per_second[axis])));
+            if (node == 1) {
+                const auto& observed =
+                    std::get<io::ScaledTwoWord>(observation.world_position[axis]);
+                near(m::scale(enclosed_linear::word_enclosure(
+                                  aero::detail::DoubleWord{observed.high, observed.low}, work),
+                              m::exponent(observed.exponent2)),
+                     position);
+            }
+        }
+    }
+}
+
+void check_loaded_beam_endpoints(bool continue_series) {
     namespace linear = numerics::linear;
     namespace pchip = aero::detail::pchip;
     const BeamAlgebraicConsumer consumer;
     std::ifstream fixture_file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(fixture_file.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
-    if (continue_to_second) {
-        input.field("analysis")
-            .field("intervals")
-            .elements.front()
-            .set("end", a::parse("0.00390625"));
+    if (continue_series) {
         input.field("resources").set("maximum_wall_seconds", a::parse("420"));
-        auto& observations = input.field("observations").elements;
-        auto terminal = observations.front();
-        terminal.set("id", a::string("2"));
-        terminal.field("comparison").set("window", a::parse("[0.00390625, 0.00390625]"));
-        observations.push_back(std::move(terminal));
-        input.field("output")
-            .field("observations")
-            .field("observations")
-            .elements.push_back(a::string("2"));
+        extend_beam_observations(input, {"0.00390625", "0.005859375"});
     }
     configure_beam_wall_budget(input);
     const auto source = checked_case_root(input);
@@ -2189,7 +2257,7 @@ void check_loaded_beam_endpoints(bool continue_to_second) {
     const c::CaseFlowClockLimits clock_limits{
         {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
         1,
-        2};
+        3};
     const auto clock =
         take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
     const auto width = take(R::from_decimal("1e-35", exact_limits, plan));
@@ -2257,7 +2325,7 @@ void check_loaded_beam_endpoints(bool continue_to_second) {
         CHECK(row.has_value());
     for (const auto upper : result.qualification_upper)
         CHECK(upper <= 1.);
-    REQUIRE(result.observations.size() == (continue_to_second ? 2 : 1));
+    REQUIRE(result.observations.size() == (continue_series ? 3 : 1));
     const auto& first_point = result.observations.values().front();
     if (!first_point) {
         FAIL("missing beam observation");
@@ -2265,7 +2333,7 @@ void check_loaded_beam_endpoints(bool continue_to_second) {
     }
     for (const auto& scalar : first_point->world_position)
         CHECK(std::holds_alternative<io::ScaledTwoWord>(scalar));
-    if (!continue_to_second)
+    if (!continue_series)
         return;
 
     auto second_correction = correction;
@@ -2291,15 +2359,45 @@ void check_loaded_beam_endpoints(bool continue_to_second) {
         CHECK(row.has_value());
     for (const auto upper : second.qualification_upper)
         CHECK(upper <= 1.);
-    REQUIRE(second.observations.size() == 2);
+    REQUIRE(second.observations.size() == 3);
+    CHECK_FALSE(second.observations.values().back());
     CHECK_FALSE(second.observations.values().front());
-    const auto& second_point = second.observations.values().back();
+    const auto& second_point = second.observations.values()[1];
     if (!second_point) {
         FAIL("missing beam observation");
         return;
     }
     for (const auto& scalar : second_point->world_position)
         CHECK(std::holds_alternative<io::ScaledTwoWord>(scalar));
+
+    const auto target = second.state.placement().target;
+    correction.scales.context.time = 3 * h;
+    physical.scales.context.time = 3 * h;
+    auto advanced_third = c::advance_case_beam_next_newton(
+        source, beam, law, clock, generations, initial, result.state, second,
+        core::TrialId{target.trial.value() + 1},
+        core::NumericalGeneration{target.numerical_generation.value() + 1}, clock_limits, log,
+        limits, mass, correction, physical, workspace, plan);
+    if (!advanced_third)
+        FAIL("Third loaded beam endpoint failed with "
+             << static_cast<int>(advanced_third.error().code));
+    const auto third = take(std::move(advanced_third));
+    CHECK(third.state.accepted().id().value() == 4);
+    CHECK(third.state.history().velocity.predecessor == second.state.history().velocity.accepted);
+    CHECK(third.state.velocity().time.side == pchip::RequestedSide::Left);
+    CHECK(third.total_iterations == second.total_iterations + third.iterations);
+    REQUIRE(third.observations.size() == 3);
+    CHECK_FALSE(third.observations.values()[0]);
+    CHECK_FALSE(third.observations.values()[1]);
+    const auto& third_point = third.observations.values()[2];
+    if (!third_point) {
+        FAIL("missing third beam observation");
+        return;
+    }
+    for (const auto upper : third.qualification_upper)
+        CHECK(upper <= 1.);
+    verify_free_beam_history(initial.state(), result.state, second, *second_point);
+    verify_free_beam_history(result.state, second.state, third, *third_point);
 }
 } // namespace
 
@@ -2308,7 +2406,7 @@ TEST_CASE("A loaded free beam qualifies its actual first Newton endpoint",
     check_loaded_beam_endpoints(false);
 }
 
-TEST_CASE("A loaded free beam qualifies its second BDF2 endpoint from two accepted states",
+TEST_CASE("An eccentric loaded free beam advances with world velocity and spin histories",
           "[.beam-loaded-second][V-BEAM][J1-D01][J1-D06][J1-D08][N4-05][verification]") {
     check_loaded_beam_endpoints(true);
 }
@@ -2332,26 +2430,8 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     std::ifstream fixture(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(fixture.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture}, {}});
-    if (requested == SupportedBeamStep::Series) {
-        input.field("analysis")
-            .field("intervals")
-            .elements.front()
-            .set("end", a::parse("0.0078125"));
-        auto& observations = input.field("observations").elements;
-        for (const std::string time : {"0.00390625", "0.005859375", "0.0078125"}) {
-            auto point = observations.front();
-            const auto id = a::string(std::to_string(observations.size() + 1));
-            point.set("id", id);
-            auto window = a::array();
-            window.elements = {a::parse(time), a::parse(time)};
-            point.field("comparison").set("window", std::move(window));
-            observations.push_back(std::move(point));
-            input.field("output")
-                .field("observations")
-                .field("observations")
-                .elements.push_back(id);
-        }
-    }
+    if (requested == SupportedBeamStep::Series)
+        extend_beam_observations(input, {"0.00390625", "0.005859375", "0.0078125"});
     auto& model_input = input.field("model");
     model_input.field("beams").elements.front().field("section").set("center", a::parse("[0,0,0]"));
     model_input.set("supports", a::parse(R"([{"id":"2","kind":"constraint",
