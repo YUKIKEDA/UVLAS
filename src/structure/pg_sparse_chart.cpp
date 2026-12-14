@@ -7,6 +7,38 @@
 #include <chrono>
 #include <uvlas/structure/pg_sparse_chart.hpp>
 
+namespace uvlas::structure::detail {
+const ExactRational* PgFlatLowerView::match(std::size_t row, const Integer& sum,
+                                            const Integer& denominator, std::uint64_t cap,
+                                            ReferenceArithmetic& math) const {
+    if (sum == 0 || offsets.empty() || row >= offsets.size() - 1)
+        return nullptr;
+    const auto column = partition_index(offsets.size() - 1);
+    const auto start = static_cast<std::size_t>(offsets[row]);
+    const auto prior = indices.subspan(start, static_cast<std::size_t>(offsets[row + 1]) - start);
+    const auto at = std::lower_bound(prior.begin(), prior.end(), column, [&](auto a, auto b) {
+        math.charge();
+        return a < b;
+    });
+    if (at == prior.end() || *at != column)
+        return nullptr;
+
+    // The transposed entry is only a candidate. Both cross products must fit
+    // and agree exactly before its already reduced fraction can be copied.
+    const auto& candidate = values[start + static_cast<std::size_t>(at - prior.begin())];
+    if (candidate.sign() == 0 ||
+        partition_add(rank_bits(sum), candidate.denominator_bits()) > cap ||
+        partition_add(rank_bits(denominator), candidate.numerator_bits()) > cap)
+        return nullptr;
+    math.charge(2);
+    const auto& raw = ExactFactory::value(candidate).backend();
+    if (sum * rank_copy_integer<Integer>(raw.denom()) !=
+        denominator * rank_copy_integer<Integer>(raw.num()))
+        return nullptr;
+    return &candidate;
+}
+} // namespace uvlas::structure::detail
+
 namespace uvlas::structure {
 namespace {
 using namespace detail;
@@ -322,8 +354,12 @@ struct PgSparseChart::Data {
         for (std::size_t i = 0; i < reduced.size(); ++i) {
             math.visit(1);
             const auto j = static_cast<std::size_t>(free.values()[i]);
-            for (std::size_t k = 0; k < 3; ++k)
-                reduced[i][k] = reduced_integer(std::move(rows[3 * j + k].sum), denominator, math);
+            for (std::size_t k = 0; k < 3; ++k) {
+                auto& sum = rows[3 * j + k].sum;
+                const auto* prior = scratch.lower.match(3 * i + k, sum, denominator, cap, math);
+                reduced[i][k] =
+                    prior ? math.copy(*prior) : reduced_integer(std::move(sum), denominator, math);
+            }
         }
         return true;
     }

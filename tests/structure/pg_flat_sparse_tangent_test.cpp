@@ -1,4 +1,6 @@
+#include "pg_flat_column_scratch.hpp"
 #include "pg_flat_sparse_tangent.hpp"
+#include "pg_reference_arithmetic.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -221,3 +223,45 @@ TEST_CASE("Whole patch assembly stages overlaps before publishing every sparsity
     }
 }
 } // namespace
+
+TEST_CASE("Flat transpose reuses a lower fraction only after an exact signed comparison",
+          "[R-05][N4-05][negative]") {
+    constexpr auto bytes = std::uint64_t{64} << 20;
+    core::ResourcePlan memory{bytes};
+    const PgReferenceLimits limits{{256, 256, 256, 8, 8, 8192, 32768, ExactEstimateAdmission{bytes},
+                                    ExactTimingMode::Disabled},
+                                   10000,
+                                   1000,
+                                   {}};
+    ReferenceArithmetic math{limits, memory};
+    // Columns 0..3 are complete. Column 1 lacks row 4, column 2 stores
+    // an explicit zero there, and column 3 has a negative coefficient.
+    const std::array<core::Index, 5> offsets{0, 2, 3, 4, 6};
+    const std::array<core::Index, 6> rows{0, 4, 2, 4, 3, 4};
+    const auto fraction = [&](std::string_view numerator) {
+        return take(ExactRational::from_integer_pair(numerator, "7", limits.algebra, memory));
+    };
+    const std::array values{fraction("1"),   fraction("3"), fraction("3"),
+                            ExactRational{}, fraction("1"), fraction("-3")};
+    const PgFlatLowerView lower{offsets, rows, values};
+    const auto before = memory.allocated_bytes();
+    const Integer factor = Integer{1} << 511;
+    const Integer denominator = 7 * factor;
+    const Integer numerator = 3 * factor;
+    const auto lookup = [&](std::size_t row, const Integer& sum, std::uint64_t cap = 8192) {
+        return lower.match(row, sum, denominator, cap, math);
+    };
+    CHECK(lookup(0, numerator) == &values[1]);
+    CHECK(lookup(3, -numerator) == &values[5]);
+    CHECK(lookup(3, numerator) == nullptr);
+    CHECK(lookup(0, numerator + 1) == nullptr);
+    CHECK(lookup(0, numerator - 1) == nullptr);
+    CHECK(lookup(0, 0) == nullptr);
+    CHECK(lookup(1, numerator) == nullptr);
+    CHECK(lookup(2, numerator) == nullptr);
+    CHECK(lookup(4, numerator) == nullptr);
+    CHECK(lookup(5, numerator) == nullptr);
+    CHECK(lookup(0, numerator, 515) == nullptr);
+    CHECK(lookup(0, numerator, 516) == &values[1]);
+    CHECK(memory.allocated_bytes() == before);
+}

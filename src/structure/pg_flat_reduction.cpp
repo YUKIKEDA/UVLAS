@@ -50,6 +50,11 @@ public:
           radii_(allocate<double>(plan, capacity)),
           lower_(allocate<R>(plan, capacity)) {}
 
+    [[nodiscard]] PgFlatLowerView completed(std::size_t column) const {
+        return {offsets_.values().first(column + 1), rows_.values().first(count_),
+                lower_.values().first(count_)};
+    }
+
     void append(std::size_t column, std::span<const Cartesian> reduced, const R& uniform_radius,
                 std::span<const PgFlatResidualZeroProof> proofs, ReferenceArithmetic& arithmetic) {
         auto offsets = offsets_.values();
@@ -274,6 +279,7 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
             {chart_identity, native_direction.values()}, tangent_budget, plan, &scratch));
         if (native_action.size() != native_count)
             partition_fail(FailureCode::InvalidInput);
+        scratch.lower = columns.completed(column);
         auto dual = partition_take(chart.transpose_impl({chart_identity, native_action.values()},
                                                         chart_budget, workspace, plan, &scratch));
         if (dual.independent_force.size() != free_count)
