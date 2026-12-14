@@ -10,6 +10,10 @@ namespace uvlas::coupling::detail {
 
 class CaseMaterialSurfaceModel;
 struct CaseAeroSurfacePanels;
+struct WakeMaterialSnapshot;
+struct WakeMaterialPoint;
+struct WakeTransportLimits;
+class WakeMaterialTransition;
 
 /// Physical face and its fixed structural collocation. Location uses the
 /// actual PG coordinates without claiming a piecewise-affine material stencil.
@@ -102,6 +106,15 @@ struct PgPrescribedAeroStage {
     PrescribedAeroSamplingLimits limits;
 };
 
+/// Material points belong to the current mixed chart. The trial checks
+/// releases and retained points against the parent at the preceding Case node.
+struct CaseMixedAeroWake {
+    const WakeMaterialSnapshot& parent;
+    std::span<const WakeMaterialPoint> points;
+    aero::detail::ReleaseEpoch epoch;
+    const WakeTransportLimits& limits;
+};
+
 struct CaseMixedAeroAssembly {
     const PgAeroChart& chart;
     std::span<const CaseAeroSurfacePanels> surfaces;
@@ -109,6 +122,7 @@ struct CaseMixedAeroAssembly {
     const case_clock_detail::Grid& current_clock;
     CaseFlowClockQuery address;
     const CaseFlowClockLimits& clock_limits;
+    const CaseMixedAeroWake* wake{};
 };
 
 struct PgAeroTrialData;
@@ -134,6 +148,11 @@ public:
     [[nodiscard]] core::Result<CaseUniformFlowQuery> known_flow_time() const& noexcept;
     [[nodiscard]] core::Result<CaseUniformFlowQuery> known_flow_time() const&& = delete;
     [[nodiscard]] std::optional<CaseFlowClockQuery> clock_address() const noexcept;
+    /// Correspondence owned by a mixed wake trial, absent on a bound-only trial.
+    [[nodiscard]] core::Result<std::reference_wrapper<const WakeMaterialTransition>>
+    wake_material() const& noexcept;
+    [[nodiscard]] core::Result<std::reference_wrapper<const WakeMaterialTransition>>
+    wake_material() const&& = delete;
 
     /// Scatter canonical assembled point forces for a single-owner trial.
     /// A mixed trial routes its original contributions through CaseMaterialSurfaceModel.
