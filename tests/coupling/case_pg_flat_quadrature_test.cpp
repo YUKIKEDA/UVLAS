@@ -6,6 +6,8 @@
 #include "coupling/case_pg_flat_equilibrium.hpp"
 #include "coupling/case_pg_flat_line_search.hpp"
 #include "coupling/case_pg_flat_newton_policy.hpp"
+#include "coupling/case_pg_flat_observation_budget.hpp"
+#include "coupling/case_pg_flat_observation_csv.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
 #include "coupling/case_pg_flat_reaction.hpp"
 #include "coupling/case_pg_flat_reaction_observation.hpp"
@@ -1202,6 +1204,42 @@ fixture::JsonToken flat_trial_document(FlatCaseTrialCheck check) {
     return input;
 }
 
+void verify_static_csv(const io::SiCase& source,
+                       const coupling::detail::CasePgFlatEquilibriumAccepted& accepted,
+                       const pg::PgReferenceLimits& work) {
+    using coupling::detail::encode_flat_observations;
+    core::ResourcePlan plan{fixture::budget};
+    auto stopped = work;
+    stopped.cancellation = partition_test::requested_stop_token();
+    const auto cancelled = encode_flat_observations(source, accepted, 19, stopped, plan);
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+    core::ResourcePlan empty{0};
+    const auto no_memory = encode_flat_observations(source, accepted, 19, work, empty);
+    REQUIRE_FALSE(no_memory);
+    CHECK(no_memory.error().code == core::FailureCode::ResourceExceeded);
+    const auto other = flat_trial_document(FlatCaseTrialCheck::Loaded);
+    const auto unrelated = si(other, plan);
+    const auto stale = encode_flat_observations(unrelated, accepted, 19, work, plan);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    const auto csv = fixture::take(encode_flat_observations(source, accepted, 19, work, plan));
+    std::string_view text(csv.values().data(), csv.values().size());
+    REQUIRE(text.find("\r\n") != text.npos);
+    text.remove_prefix(text.find("\r\n") + 2);
+    for (std::size_t i = 0; i < 9; ++i) {
+        const auto expected = std::string("0,0,19,0,") + (i < 3 ? "1," : "2,") +
+                              std::to_string(i < 3 ? i : i - 3) + "," +
+                              (i < 3   ? "displacement,m,world,/observations/0/point"
+                               : i < 6 ? "reaction_force,N,world,/observations/1/origin"
+                                       : "reaction_moment,N*m,world,/observations/1/origin");
+        const auto line = expected + ",,none,two_word,0,0,0,0\r\n";
+        REQUIRE(text.starts_with(line));
+        text.remove_prefix(line.size());
+    }
+    CHECK(text.empty());
+}
+
 void verify_flat_case_trial(FlatCaseTrialCheck check) {
     using namespace coupling::detail;
     const bool unloaded =
@@ -1267,6 +1305,7 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         CHECK(accepted->iterate().placement().identity == id);
         CHECK(std::ranges::equal(accepted->iterate().placement().values, reference));
         if (check == FlatCaseTrialCheck::ObservationOwners) {
+            verify_static_csv(source, *accepted, work);
             core::ResourcePlan second_memory{fixture::budget};
             core::Workspace second_workspace{core::PlannedBuffer<std::byte>{}};
             const auto second_source = si(input, second_memory);
@@ -1955,6 +1994,37 @@ TEST_CASE("Unloaded flat Case qualifies the physical reference equilibrium",
 TEST_CASE("Independent flat Case results cannot authorize one another's observations",
           "[.flat-equilibrium-owner][R-05][FD-09][negative][verification]") {
     verify_flat_case_trial(FlatCaseTrialCheck::ObservationOwners);
+}
+
+TEST_CASE("Retained CSV words enclose both rational endpoints under the output allowance",
+          "[flat-displacement][FD-09][IO4-05][verification][negative]") {
+    using coupling::detail::flat_observation_budget::enclose;
+    core::ResourcePlan memory{fixture::budget};
+    const auto work = limits();
+    pg::detail::ReferenceArithmetic math{work, memory};
+    math.admit();
+    const Q mid{1, 3};
+    for (const auto& half_width : std::array<Q, 3>{Q{0}, Q{1, 10}, Q{1, 6}}) {
+        const Q lower = mid - half_width, upper = mid + half_width;
+        const pg::PgMaterialEnclosure interval{own(lower, work, memory), own(upper, work, memory)};
+        const auto value = enclose(interval, own(Q{1}, work, memory), math);
+        REQUIRE(value.exponent2 == 0);
+        REQUIRE(value.low != 0);
+        const Q center = Q{value.high} + Q{value.low};
+        const Q radius{value.radius};
+        CHECK(center - radius <= lower);
+        CHECK(center + radius >= upper);
+        const Q smaller{std::nextafter(value.radius, 0.0)};
+        const bool insufficient = center - smaller > lower || center + smaller < upper;
+        CHECK(insufficient);
+        bool rejected = false;
+        try {
+            static_cast<void>(enclose(interval, own(smaller, work, memory), math));
+        } catch (const pg::detail::PartitionAbort& error) {
+            rejected = error.failure.code == core::FailureCode::PrecisionUnresolved;
+        }
+        CHECK(rejected);
+    }
 }
 
 TEST_CASE("Typed flat Case observes exact physical world displacement in the accepted chart",
