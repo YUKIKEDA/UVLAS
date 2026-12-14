@@ -3431,6 +3431,8 @@ enum class WeldCheck : std::uint8_t {
     Damping,
     Spectrum,
     ParticleSpectrum,
+    RigidSpectrum,
+    RotatedRigidSpectrum,
     ParticleInvalid,
     ParticleUnsupported,
     RestChain,
@@ -4018,9 +4020,11 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         curved_case || junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
     const bool particles = check == WeldCheck::ParticleSpectrum;
+    const bool rotated_tip = check == WeldCheck::RotatedRigidSpectrum;
+    const bool rigid_tip = rotated_tip || check == WeldCheck::RigidSpectrum;
     const bool bad_particle =
         check == WeldCheck::ParticleInvalid || check == WeldCheck::ParticleUnsupported;
-    const bool rest_chain = particles || bad_particle || linear_tip ||
+    const bool rest_chain = particles || rigid_tip || bad_particle || linear_tip ||
                             check == WeldCheck::Damping || check == WeldCheck::Spectrum ||
                             check == WeldCheck::ChangedLast || check == WeldCheck::WrongClamp ||
                             check == WeldCheck::RestChain || check == WeldCheck::BrokenChain;
@@ -4176,7 +4180,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             {},
             false};
     };
-    if (check == WeldCheck::Spectrum || particles) {
+    if (check == WeldCheck::Spectrum || particles || rigid_tip) {
         const auto request = modes_request(original.front());
         const auto extract = [&](const auto& policy, const auto& ids) {
             return c::solve_case_weld_rest_modes(source, members, ids, generations, policy, log,
@@ -4217,14 +4221,23 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         REQUIRE(values.hi.values().size() == 6 * count);
         const auto& basis = std::get<numerics::TwoWord<double>>(modes->basis.storage());
         REQUIRE(basis.hi.values().size() == 36 * count * count);
-        const test::weld_spectrum::Reference<50> reference(count, particles);
-        const test::weld_spectrum::Reference<75> refined(count, particles);
-        if (particles) {
+        const test::weld_spectrum::Reference<50> reference(count, particles, rigid_tip);
+        const test::weld_spectrum::Reference<75> refined(count, particles, rigid_tip);
+        if (particles || rigid_tip) {
             namespace en = coupling::detail::enclosed_linear;
             const auto& assembly = modes->original;
-            REQUIRE(assembly.added_particles.size() == 2 * count);
+            REQUIRE(assembly.added_particles.size() == (particles ? 2 * count : 0));
+            REQUIRE(assembly.tip_body.has_value() == rigid_tip);
+            if (assembly.tip_body) {
+                const auto& body = *assembly.tip_body;
+                CHECK(body.mass_id == 19);
+                CHECK(body.beam == 4);
+                CHECK(body.mass_kg == q("1", "50000"));
+                CHECK(body.centre_metres[0] == q("1", "10"));
+                CHECK(std::ranges::equal(body.source.values(), std::string_view{"tip"}));
+            }
             CHECK(assembly.evaluations == 1);
-            for (std::size_t k = 0; k < 2 * count; ++k) {
+            for (std::size_t k = 0; k < assembly.added_particles.size(); ++k) {
                 const auto& row = assembly.added_particles.values()[k];
                 CHECK(row.mass_id == k + 1);
                 CHECK(row.beam == k / 2 + 1);
@@ -4239,14 +4252,22 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 const auto node = k / 3;
                 for (std::size_t r = 0; r < 6; ++r)
                     for (std::size_t col = 0; col < 6; ++col) {
-                        auto expected = reference.particle_element_mass(r + (k % 3 == 2 ? 6 : 0),
-                                                                        col + (k % 3 == 1 ? 6 : 0));
+                        // A quarter turn around world z only transforms translations.
+                        // Right rotation components remain in the end frame.
+                        const auto row = rotated_tip && r < 2 ? 1 - r : r;
+                        const auto column = rotated_tip && col < 2 ? 1 - col : col;
+                        auto expected = reference.particle_element_mass(
+                            row + (k % 3 == 2 ? 6 : 0), column + (k % 3 == 1 ? 6 : 0));
                         if (k % 3 == 0) {
                             if (node == count)
                                 expected = 0;
                             if (node > 0)
-                                expected += reference.particle_element_mass(r + 6, col + 6);
+                                expected += reference.particle_element_mass(row + 6, column + 6);
                         }
+                        if (node == count && rigid_tip)
+                            expected += reference.body_entry(row, column);
+                        if (rotated_tip && ((r == 0) != (col == 0)))
+                            expected = -expected;
                         const auto& actual = assembly.mass.values()[k][6 * r + col];
                         const auto delta = m::subtract(
                             actual, en::finite_word(expected.convert_to<double>()), work);
@@ -5222,6 +5243,88 @@ TEST_CASE(
                                   [4,8,-12,20,-20,24],[-5,-10,15,-20,30,-30],[6,12,-18,24,-30,42]])"));
     configure_beam_wall_budget(input);
     verify_weld(input, section, 0, WeldCheck::Damping);
+}
+
+TEST_CASE("A rigid body attached in the same tip frame adds central and offset inertia",
+          "[.beam-tip-body][V-BEAM][V-JOINT][CN-D05][CN-D06][BM-D06][EIG-03][FD-05][verification]["
+          "negative]") {
+    constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
+                                  "6.645658370790637867408353926e-11"};
+    auto input = weld_input(section, true, 4);
+    auto& model = input.field("model");
+    clamp_chain(model);
+    configure_beam_wall_budget(input);
+    auto& scales = input.field("numerics").field("scales").elements;
+    scales.push_back(a::parse(
+        R"({"kind":"uniform_components","field":"rigid_translation","targets":[],"values":[1,1,1]})"));
+    scales.push_back(a::parse(
+        R"({"kind":"uniform_components","field":"rigid_rotation","targets":[],"values":[1,1,1]})"));
+    auto body = a::parse(
+        R"({"kind":"rigid","id":"19","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"mass":0.00002,"center":[0.1,0,0],"inertia":[[1.2e-7,0,0],[0,1.5e-7,0],[0,0,2e-7]],"frame":{"origin":[1,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},"ledger":{"kind":"add","source":"tip","owner":{"kind":"beam","id":"4"}}})");
+    auto initial = a::parse(
+        R"({"rigid":"19","state":{"position":[1,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]],"linear_velocity":[0,0,0],"angular_velocity":[0,0,0]}})");
+    auto check = WeldCheck::ParticleInvalid;
+    SECTION("Full tip mass and all eigenvalues") {
+        check = WeldCheck::RigidSpectrum;
+    }
+    SECTION("Quarter turn of the beam, clamp and body in the world frame") {
+        check = WeldCheck::RotatedRigidSpectrum;
+        const auto rotation = a::parse("[[0,-1,0],[1,0,0],[0,0,1]]");
+        auto& beams = model.field("beams").elements;
+        auto& states = input.field("initial").field("state").field("beams").elements;
+        for (std::size_t i = 0; i < beams.size(); ++i)
+            for (std::size_t j = 0; j < 2; ++j) {
+                auto& node = beams[i].field("nodes").elements[j];
+                auto& state = states[i].field("nodes").elements[j];
+                node.set("rotation", rotation);
+                state.set("rotation", rotation);
+                auto& x = node.field("origin").elements;
+                std::swap(x[0], x[1]);
+                state.set("position", node.field("origin"));
+            }
+        model.field("supports")
+            .elements.front()
+            .field("motion")
+            .field("origin")
+            .set("rotation", rotation);
+        body.field("frame").set("origin", a::parse("[0,1,0]"));
+        body.field("frame").set("rotation", rotation);
+        initial.field("state").set("position", a::parse("[0,1,0]"));
+        initial.field("state").set("rotation", rotation);
+    }
+    SECTION("Wrong declared beam despite identical frame") {
+        body.field("target").field("target").set("id", a::string("3"));
+        check = WeldCheck::ParticleUnsupported;
+    }
+    SECTION("Near tip does not imply tip attachment") {
+        body.field("target").set("coordinates", a::parse("[0.2499999999999999999999,0,0]"));
+        check = WeldCheck::ParticleUnsupported;
+    }
+    SECTION("Different frame despite identical origin") {
+        body.field("frame").set("rotation", a::parse("[[1,0,0],[0,0,-1],[0,1,0]]"));
+        check = WeldCheck::ParticleUnsupported;
+    }
+    SECTION("Wrong owner") {
+        body.field("ledger").field("owner").set("id", a::string("3"));
+    }
+    SECTION("Asymmetric tensor") {
+        body.set("inertia", a::parse("[[1.2e-7,1e-8,0],[0,1.5e-7,0],[0,0,2e-7]]"));
+    }
+    SECTION("Singular tensor") {
+        body.set("inertia", a::parse("[[1e-7,1e-7,0],[1e-7,1e-7,0],[0,0,2e-7]]"));
+    }
+    SECTION("Principal triangle violation despite admissible diagonal") {
+        body.set("inertia", a::parse("[[2e-7,1.5e-7,0],[1.5e-7,2e-7,0],[0,0,2e-7]]"));
+    }
+    SECTION("Initial body frame disagrees with attachment") {
+        initial.field("state").set("position", a::parse("[1,0.00001,0]"));
+    }
+    SECTION("Nonzero rigid spin at rest") {
+        initial.field("state").set("angular_velocity", a::parse("[0,0,0.1]"));
+    }
+    model.field("masses").elements.push_back(std::move(body));
+    input.field("initial").field("state").field("rigids").elements.push_back(std::move(initial));
+    verify_weld(input, section, 0, check);
 }
 
 TEST_CASE("Particle masses on welded beams contribute only through centerline velocity",
