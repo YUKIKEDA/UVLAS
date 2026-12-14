@@ -4,7 +4,10 @@
 #include "io/observation_csv.hpp"
 #include "structure/pg_reference_projection.hpp"
 
+#include <algorithm>
+#include <bit>
 #include <charconv>
+#include <limits>
 
 namespace uvlas::coupling::detail {
 namespace {
@@ -91,7 +94,7 @@ void append_observation(const io::SiCase& source, const io::schema::ObservationB
                                       : "reaction_moment",
                          displacement ? "m"
                          : axis < 3   ? "N"
-                                      : "N m",
+                                      : "N*m",
                          "world",
                          point,
                          {},
