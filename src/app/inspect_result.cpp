@@ -44,7 +44,6 @@ constexpr std::uint64_t kib = 1024;
 constexpr std::uint64_t mib = 1024 * kib;
 constexpr std::uint64_t metadata_cap = mib;
 constexpr std::uint64_t resolved_cap = 64 * mib;
-constexpr std::uint64_t payload_cap = 128 * mib;
 
 [[nodiscard]] core::Result<ReferenceFileSnapshot>
 read(const ReadRoot& root, std::string_view filename, ReferenceFileLimits limits,
@@ -69,15 +68,14 @@ read(const ReadRoot& root, std::string_view filename, ReferenceFileLimits limits
 
 } // namespace
 
-std::expected<io::detail::ReferenceFileSnapshot, ResultInspectionFailure>
-inspect_result_file(const std::filesystem::path& directory, InspectionOutput output,
-                    const std::stop_token& stop) noexcept {
+std::expected<VerifiedResultFiles, ResultInspectionFailure>
+read_verified_result_files(const std::filesystem::path& directory, core::ResourcePlan& plan,
+                           const std::stop_token& stop) noexcept {
 #if defined(_WIN32) || defined(__linux__)
     const auto root = ReadRoot::open(directory, stop);
     if (!root) {
         return inspection_failure(root.error(), "result directory");
     }
-    core::ResourcePlan plan{payload_cap};
     constexpr ReferenceFileLimits metadata_file{metadata_cap, metadata_cap + 1, 4096, metadata_cap};
     auto status_file = read(*root, "status.json", metadata_file, plan, stop);
     if (!status_file) {
@@ -113,16 +111,27 @@ inspect_result_file(const std::filesystem::path& directory, InspectionOutput out
         return inspection_failure({core::FailureCode::Cancelled, core::Operation::WriteResults},
                                   "result metadata");
     }
-    if (output == InspectionOutput::Provenance)
-        return std::move(*provenance_file);
-    return std::move(*status_file);
+    return VerifiedResultFiles{std::move(*status_file), std::move(*provenance_file),
+                               checked->provenance()};
 #else
-    static_cast<void>(output);
+    static_cast<void>(plan);
     static_cast<void>(directory);
     static_cast<void>(stop);
     return inspection_failure({core::FailureCode::Unsupported, core::Operation::WriteResults},
                               "this platform's result directory reader");
 #endif
+}
+
+std::expected<io::detail::ReferenceFileSnapshot, ResultInspectionFailure>
+inspect_result_file(const std::filesystem::path& directory, InspectionOutput output,
+                    const std::stop_token& stop) noexcept {
+    core::ResourcePlan plan{128ULL * 1024 * 1024};
+    auto files = read_verified_result_files(directory, plan, stop);
+    if (!files)
+        return std::unexpected(files.error());
+    if (output == InspectionOutput::Provenance)
+        return std::move(files->provenance);
+    return std::move(files->status);
 }
 
 int inspect_result(const std::filesystem::path& directory, InspectionOutput output) {

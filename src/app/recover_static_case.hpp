@@ -1,5 +1,7 @@
 #pragma once
 
+#include "inspect_result.hpp"
+#include "resolved_case_document.hpp"
 #include "validate_case.hpp"
 
 #include <chrono>
@@ -49,6 +51,17 @@ prepare_static_case_recovery_input(const ValidatedCase&, StaticCaseSiRequirement
                                    const io::SiLimits&, const structure::PgReferenceLimits&,
                                    std::optional<std::uint64_t> host_wall_nanoseconds,
                                    core::ResourcePlan&, io::SiDiagnostic* = nullptr) noexcept;
+
+/// Reproduce the saved run's input ledger using its original acquired Case and
+/// explicit host requirements. This checks exact source provenance, not physical
+/// compatibility with a different Case declaring a restart.
+[[nodiscard]] std::expected<StaticCaseRecoveryInput, ResultInspectionFailure>
+prepare_saved_static_case(const ValidatedCase&, const std::filesystem::path& result_directory,
+                          StaticCaseSiRequirements, const io::SiLimits&,
+                          const structure::PgReferenceLimits&,
+                          io::detail::ResolvedCaseDocumentLimits,
+                          std::optional<std::uint64_t> host_wall_nanoseconds, core::ResourcePlan&,
+                          io::SiDiagnostic* = nullptr) noexcept;
 
 struct StaticCaseRecoveryHostLimits {
     std::optional<std::uint64_t> maximum_memory_bytes;

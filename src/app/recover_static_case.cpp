@@ -182,6 +182,52 @@ core::Result<StaticCaseRecoveryInput> prepare_static_case_recovery_input(
     return StaticCaseRecoveryInput{std::move(*converted), std::move(clock)};
 }
 
+std::expected<StaticCaseRecoveryInput, ResultInspectionFailure>
+prepare_saved_static_case(const ValidatedCase& original, const std::filesystem::path& directory,
+                          StaticCaseSiRequirements requirements, const io::SiLimits& limits,
+                          const structure::PgReferenceLimits& work,
+                          io::detail::ResolvedCaseDocumentLimits output,
+                          std::optional<std::uint64_t> host_wall_nanoseconds,
+                          core::ResourcePlan& plan, io::SiDiagnostic* diagnostic) noexcept {
+    const auto fail = [](const core::Failure& failure, std::string_view subject) {
+        return std::unexpected(ResultInspectionFailure{recovery_failure(failure), subject});
+    };
+    if (diagnostic)
+        diagnostic->reset();
+    if (work.cancellation.stop_requested())
+        return fail({core::FailureCode::Cancelled, operation}, "saved Case");
+    const auto references = original.references.identity();
+    if (!references || !io::detail::same_identity(*references, original.identity))
+        return fail({core::FailureCode::StaleGeneration, operation}, "Case references");
+    auto prepared = prepare_static_case_recovery_input(original, requirements, limits, work,
+                                                       host_wall_nanoseconds, plan, diagnostic);
+    if (!prepared)
+        return fail(prepared.error(), "saved Case");
+    const auto files = read_verified_result_files(directory, plan, work.cancellation);
+    if (const auto admitted = prepared->clock.admit(); !admitted)
+        return fail(admitted.error(), "result metadata");
+    if (!files)
+        return fail(files.error().failure, files.error().subject);
+    const auto& saved = files->identities;
+    if (saved.original_case != original.identity.source)
+        return fail({core::FailureCode::InvalidInput, operation}, "original_case");
+    if (!saved.resolved_case)
+        return fail({core::FailureCode::InvalidInput, operation}, "resolved_case_sha256");
+
+    // Re-encode the complete ledger including exact requirements, dimensions,
+    // retained low words and the source itself, never using the saved values as inputs.
+    const auto replay =
+        io::detail::write_resolved_case_document(prepared->source, output, plan, work.cancellation);
+    if (const auto admitted = prepared->clock.admit(); !admitted)
+        return fail(admitted.error(), "resolved-case.json");
+    if (!replay)
+        return fail(replay.error(), "resolved-case.json");
+    const auto regenerated = replay->provenance();
+    if (!regenerated || regenerated->resolved_case != saved.resolved_case)
+        return fail({core::FailureCode::InvalidInput, operation}, "resolved-case.json");
+    return std::move(*prepared);
+}
+
 std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure> prepare_static_case_recovery_launch(
     std::expected<ValidatedCase, CaseValidationFailure>&& validated,
     StaticCaseRecoveryHostLimits host, StaticCaseSiRequirements requirements,
