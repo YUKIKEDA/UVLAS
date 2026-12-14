@@ -1,0 +1,70 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "checkpoint-closed-contour-workers",
+  "ids": [
+    "IO4-06",
+    "N4-06",
+    "QA-06",
+    "V-AERO"
+  ],
+  "package": "IM-06",
+  "issue": 22,
+  "date": "2026-12-11",
+  "source_commit": "b5aadbccd58ec5799916a501559278299579f493",
+  "claimed_state": "定常閉輪郭で実稼働するワーカーの来歴を、構造とは独立の環境チャンクに保存して照合する。",
+  "fixture": {
+    "name": "FW-V01 M2/N4",
+    "source": "tests/aero/fixtures/finite-wing-drag-refinement-v1.json",
+    "sha256": "29b7cf5fd5301a0b4ebfc684e81b9cf70a90fa7305f34451a88e9da5cbd15878"
+  },
+  "linux_release": {
+    "environment": "Linux x86-64, GCC 14.2.0, CMake Ninja Release",
+    "targeted_ctest_passed": 2,
+    "worker_count_per_stage": 4,
+    "circulation_assembly_ranges": [
+      0,
+      2,
+      4,
+      6,
+      8
+    ],
+    "native_residual_ranges": [
+      0,
+      2,
+      4,
+      6,
+      8
+    ],
+    "load_midpoint_induction_ranges": [
+      0,
+      5,
+      10,
+      14,
+      18
+    ],
+    "binary64_and_c_rounding": "nearest",
+    "ftz": false,
+    "daz": false,
+    "physical_words_equal": 314,
+    "physical_word_tolerance": 0,
+    "checkpoint_save_assertions": 279,
+    "parallel_replay_assertions": 289,
+    "serial_comparison_assertions": 251,
+    "finite_wing_regression_assertions": 1869,
+    "serial_same_words": "CheckpointIncompatible",
+    "authenticated_ftz_difference": "CheckpointIncompatible",
+    "authenticated_midpoint_range_change": "CheckpointCorrupt",
+    "worker_match_guard_removal_replay_exit": 1
+  },
+  "scope_remaining": "公開CLI・PythonのCase再開への接続とWindowsの実行は未確認。",
+  "evidence": [
+    {
+      "path": "checkpoint-closed-contour-workers/linux-release.log",
+      "sha256": "8ea4d93495f8edd6482624331143d3810c34b15d88db877b39f16f404b9615bd"
+    },
+    {
+      "path": "checkpoint-closed-contour-workers/worker-match-guard-removal.log",
+      "sha256": "bb98f9b53af5b42886f97f91a4552373c7878122607ad083a858c23ac62884f4"
+    }
+  ]
+}

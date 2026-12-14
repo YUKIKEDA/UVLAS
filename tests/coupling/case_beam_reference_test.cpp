@@ -1,0 +1,2676 @@
+#include "aero/p1_shared_kernel.hpp"
+#include "coupling/case_beam_bdf2.hpp"
+#include "coupling/case_beam_first_newton.hpp"
+#include "coupling/case_beam_inertia_newton.hpp"
+#include "coupling/case_beam_j1_rows.hpp"
+#include "coupling/case_beam_mass_action.hpp"
+#include "coupling/case_beam_uniform_translation.hpp"
+#include "coupling/case_pg_interval_private.hpp"
+#include "coupling/enclosed_linear_private.hpp"
+#include "io/case_schema_test_adapter.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <compare>
+#include <cstdint>
+#include <fstream>
+#include <iterator>
+
+namespace {
+using namespace uvlas;
+namespace c = coupling::detail;
+namespace a = test::schema_adapter;
+using R = structure::ExactRational;
+using structure::detail::BeamSectionSymmetry;
+constexpr auto budget = std::uint64_t{1} << 42U;
+const structure::ExactLimits exact_limits{10000,
+                                          10000,
+                                          10000,
+                                          64,
+                                          64,
+                                          16384,
+                                          32768,
+                                          structure::ExactEstimateAdmission{budget},
+                                          structure::ExactTimingMode::Disabled};
+const structure::PgReferenceLimits limits{exact_limits, 1'000'000, 100, {}};
+
+class BeamAlgebraicConsumer final : public numerics::linear::ConsumerEvaluator<double> {
+public:
+    [[nodiscard]] numerics::SupportedPrecision supported_precision() const noexcept override {
+        return numerics::SupportedPrecision::Binary64AndTwoWord;
+    }
+    [[nodiscard]] core::Result<core::ErrorCertificate>
+    assess(const numerics::PrecisionBuffer<double>&, const numerics::PrecisionBuffer<double>&,
+           const numerics::linear::Context&, const numerics::linear::ConsumerCheck& check,
+           core::CertificateContext context) const override {
+        return core::ErrorCertificate::unevaluated(context, check.budget);
+    }
+};
+
+template <class T>
+T take(core::Result<T> value) {
+    REQUIRE(value.has_value());
+    return std::move(*value);
+}
+
+R q(std::string_view numerator, std::string_view denominator = "1") {
+    core::ResourcePlan memory{budget};
+    return take(R::from_integer_pair(numerator, denominator, exact_limits, memory));
+}
+
+a::JsonToken beam_case_input(a::JsonToken beam, std::string_view length_unit, bool transient,
+                             a::JsonToken analysis_loads, bool second_beam,
+                             a::JsonToken supports = a::array(),
+                             const a::JsonToken* block_scales = nullptr) {
+    auto root = a::root("structural_static");
+    root.field("units").set("length", a::string(length_unit));
+    auto& model = root.field("model");
+    model.field("beams").elements.push_back(std::move(beam));
+    bool has_orientation_constraint = false;
+    for (auto& support : supports.elements) {
+        for (const auto& component : support.field("components").elements)
+            has_orientation_constraint |= std::stoul(component.wire()) >= 3;
+        model.field("supports").elements.push_back(std::move(support));
+    }
+    if (second_beam) {
+        auto another = a::fragment("Beam");
+        another.set("id", a::string("2"));
+        model.field("beams").elements.push_back(std::move(another));
+    }
+    root.field("analysis").set("loads", std::move(analysis_loads));
+    auto& scales = root.field("numerics").field("scales");
+    if (has_orientation_constraint) {
+        for (auto& scale : scales.elements)
+            if (scale.field("kind").text() == "physical_layout_policy")
+                scale.field("constraint")
+                    .set("orientation", a::parse(R"({"kind":"values","values":[1,1,1]})"));
+    }
+    for (auto key : {"beam_translation", "beam_rotation", "moment_balance"})
+        scales.elements.push_back(a::scale(key));
+    if (transient) {
+        root.set("initial",
+                 a::parse(R"({"kind":"equilibrium","branch":"1","perturbation":{"kind":"none"}})"));
+        auto& analysis = root.field("analysis");
+        analysis.set("kind", a::string("transient"));
+        analysis.erase("speed");
+        analysis.set("physics", a::string("structural"));
+        analysis.set(
+            "intervals",
+            a::parse(R"([{"start":0.0625,"end":0.1875,"step":0.0625,"restart":"initial"}])"));
+        scales.elements.push_back(a::scale("structural_velocity"));
+        scales.elements.push_back(a::scale("structural_angular_velocity"));
+    }
+    if (block_scales != nullptr) {
+        root.field("units").set("angle", a::string("deg"));
+        auto other = a::array();
+        for (auto& scale : scales.elements) {
+            const auto kind = scale.field("kind").text();
+            if (kind == "physical_layout_policy") {
+                auto& policy = scale.field("constraint");
+                for (auto group : {"position", "orientation"})
+                    policy.field(group).set("values", block_scales->field(group));
+                for (auto key : {"reaction_force", "reaction_moment", "multiplier_work_scale"})
+                    policy.set(key, block_scales->field(key));
+            } else if (kind == "uniform_components") {
+                const auto field = scale.field("field").text();
+                if (block_scales->contains(field))
+                    scale.set("values", block_scales->field(field));
+                if (second_beam && field == "beam_rotation") {
+                    scale.set("targets", a::parse(R"([{"kind":"beam","id":"1"}])"));
+                    auto alternative = scale;
+                    alternative.set("targets", a::parse(R"([{"kind":"beam","id":"2"}])"));
+                    alternative.set("values", a::parse("[211,223,227]"));
+                    other.elements.push_back(std::move(alternative));
+                }
+            }
+        }
+        for (auto& scale : other.elements)
+            scales.elements.push_back(std::move(scale));
+    }
+    return root;
+}
+
+core::Result<io::SchemaCase> beam_schema(const a::JsonToken& root, core::ResourcePlan& plan,
+                                         io::SchemaDiagnostic& schema_diagnostic) {
+    const auto wire = root.wire();
+    const io::InputLimits syntax{
+        1000000, 256,     100000,  100000,
+        1000000, 1000000, 1000000, {io::ParserAllocationMode::EstimateAdmission, budget}};
+    std::optional<io::InputDiagnostic> diagnostic;
+    const auto document =
+        take(io::read_input_document(std::as_bytes(std::span{wire.data(), wire.size()}),
+                                     io::SourceId{73}, syntax, plan, diagnostic));
+    std::array<std::uint64_t, static_cast<std::size_t>(io::SchemaQuota::Count)> quotas{};
+    quotas.fill(budget);
+    return io::validate_case_schema(document, io::SchemaLimits{quotas}, plan, &schema_diagnostic);
+}
+
+io::SiCase checked_case_root(const a::JsonToken& root) {
+    core::ResourcePlan plan{budget};
+    io::SchemaDiagnostic schema_diagnostic;
+    auto checked = beam_schema(root, plan, schema_diagnostic);
+    if (!checked)
+        FAIL("Beam fixture at " << schema_diagnostic.path().value_or(""));
+    std::array<std::uint64_t, static_cast<std::size_t>(io::SiQuota::Count)> si_quotas{};
+    si_quotas.fill(budget);
+    const io::SiLimits si_limits{si_quotas, exact_limits};
+    const auto catalog = take(io::make_si_catalog(*checked, si_limits, plan, nullptr));
+    std::vector<io::SiRequirementRow> requirements;
+    for (std::uint64_t i = 0; i < take(catalog.size()); ++i) {
+        const auto quantity = take(catalog.entry(i));
+        requirements.push_back({quantity.key,
+                                {io::SiDecimalInput{"1"}, quantity.recipe.dimensions},
+                                io::SiDecimalInput{"1e-22"},
+                                io::SiDecimalInput{"1e-22"}});
+    }
+    const auto projection =
+        take(io::make_si_request(catalog, requirements, si_limits, plan, nullptr));
+    return take(io::convert_case_to_si(*checked, catalog, projection, si_limits, plan, nullptr));
+}
+
+io::SiCase checked_case(a::JsonToken beam, std::string_view length_unit = "m",
+                        bool transient = false, a::JsonToken analysis_loads = a::array(),
+                        bool second_beam = false, a::JsonToken supports = a::array(),
+                        const a::JsonToken* block_scales = nullptr) {
+    return checked_case_root(beam_case_input(std::move(beam), length_unit, transient,
+                                             std::move(analysis_loads), second_beam,
+                                             std::move(supports), block_scales));
+}
+
+a::JsonToken fixture() {
+    std::ifstream input(UVLAS_BEAM_SECTION_FIXTURE);
+    REQUIRE(input.good());
+    return a::parse(std::string{std::istreambuf_iterator<char>{input}, {}});
+}
+
+a::JsonToken coupled_matrix() {
+    const auto r = fixture();
+    REQUIRE(r.field("reference_sha256").text() ==
+            "bc74e3e92fd299d38ade1c4d20f0d9eb6ba3f67f9983b7e70d5f0c642736f796");
+    const auto& frozen = r.field("data").field("section_request");
+    auto beam = a::fragment("Beam");
+    auto& section = beam.field("section");
+    section.set("stiffness", frozen.field("K"));
+    section.set("line_density", frozen.field("mass_per_length"));
+    section.set("center", frozen.field("centroid"));
+    section.set("inertia", frozen.field("centroid_inertia_per_length"));
+    section.set("source", frozen.field("source_id"));
+    beam.set("initial_strain", frozen.field("initial_generalized_strain"));
+    return beam;
+}
+
+c::CaseBeamReference prepared(a::JsonToken input, std::string_view length_unit = "m") {
+    auto model = checked_case(std::move(input), length_unit);
+    core::ResourcePlan plan{budget};
+    return take(c::prepare_case_beam_reference_input(
+        model, 1, BeamSectionSymmetry::ArcScaledFrobenius, limits, plan));
+}
+
+void fails(a::JsonToken input, core::FailureCode failure) {
+    auto model = checked_case(std::move(input));
+    core::ResourcePlan plan{budget};
+    const auto result = c::prepare_case_beam_reference_input(
+        model, 1, BeamSectionSymmetry::ArcScaledFrobenius, limits, plan);
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == failure);
+}
+} // namespace
+
+TEST_CASE("Case beam reference owns the frozen coupled section and eccentric mass",
+          "[BM-D02][BM-D03][BM-D09][FD-04][V-BEAM][verification]") {
+    auto beam = coupled_matrix();
+    beam.field("nodes").elements[0].set("rotation",
+                                        a::parse("[[1,0,0],[0,0.28,-0.96],[0,0.96,0.28]]"));
+    const auto owner = prepared(std::move(beam));
+    const auto& out = take(owner.view()).get();
+    REQUIRE(out.section_kind == c::CaseBeamSectionKind::Matrix);
+    CHECK(out.beam == 1);
+    CHECK(out.section_symmetry_policy == BeamSectionSymmetry::ArcScaledFrobenius);
+    CHECK(out.material_length_metres == q("1"));
+    CHECK(out.endpoints[0].rotation[5] == q("-24", "25"));
+    CHECK(out.endpoints[1].origin_metres[0] == q("1"));
+    CHECK(out.initial_strain[3] == q("3", "1000"));
+    CHECK(out.section.stiffness[4].rational == q("-4200000000000001", "10000000000000"));
+    CHECK(out.section.stiffness[4].rational == out.section.stiffness[24].rational);
+    CHECK(out.section.stiffness[29].rational == q("29400000000000011", "2000000000000000"));
+    CHECK(out.section.stiffness_correction_squared.sign() > 0);
+    CHECK(out.section.line_density.rational == q("46000000000000006", "1000000000000000000"));
+    CHECK(out.section.spatial_inertia[4].rational ==
+          q("-966000000000000126", "1000000000000000000000"));
+    CHECK(out.section.spatial_inertia[24].rational == out.section.spatial_inertia[4].rational);
+    const auto text = out.declared_section_source.values();
+    CHECK(std::string_view(text.data(), text.size()) == "synthetic-rectangle-free-SV");
+}
+
+TEST_CASE("Case beam circle and rectangle keep the section measure and shear data",
+          "[BM-D02][BM-D07][FD-04][V-BEAM][verification]") {
+    auto beam = a::fragment("Beam");
+    SECTION("Exact circular pi coefficients") {
+        beam.set("section", a::parse(R"({"kind":"circle","radius":2,"young":12,"poisson":0.25,
+            "density":7,"effective_shear":[3,4],"warping":"free"})"));
+        const auto owner = prepared(beam);
+        const auto& out = take(owner.view()).get();
+        CHECK(out.section_kind == c::CaseBeamSectionKind::Circle);
+        CHECK(out.section.stiffness[0].rational == q("48"));
+        CHECK(out.section.stiffness[0].times_pi);
+        CHECK(out.section.stiffness[7].rational == q("72", "5"));
+        CHECK_FALSE(out.section.stiffness[7].times_pi);
+        CHECK(out.section.stiffness[21].rational == q("192", "5"));
+        CHECK(out.section.stiffness[21].times_pi);
+        CHECK(out.section.line_density.rational == q("28"));
+        CHECK(out.section.line_density.times_pi);
+        CHECK(out.section.centroid_inertia[0].rational == q("56"));
+        CHECK(out.section.centroid_inertia[0].times_pi);
+        CHECK(out.section.spatial_inertia[21].rational == q("56"));
+    }
+    SECTION("Millimetre input arrives in the same SI circle coefficients") {
+        beam.set("section", a::parse(R"({"kind":"circle","radius":2000,"young":0.012,"poisson":0.25,
+            "density":0.000000007,"effective_shear":[3000000,4000000],"warping":"free"})"));
+        beam.set("coordinate", a::parse(R"({"kind":"arclength","length":2000})"));
+        beam.field("nodes").elements[1].set("origin", a::parse("[2000,0,0]"));
+        const auto owner = prepared(beam, "mm");
+        const auto& out = take(owner.view()).get();
+        CHECK(out.material_length_metres == q("2"));
+        CHECK(out.endpoints[1].origin_metres[0] == q("2"));
+        CHECK(out.section.stiffness[0].rational == q("48"));
+        CHECK(out.section.stiffness[7].rational == q("72", "5"));
+        CHECK(out.section.line_density.rational == q("28"));
+        CHECK(out.section.centroid_inertia[0].rational == q("56"));
+    }
+    SECTION("Rectangular scaled material coordinate") {
+        beam.set("section", a::parse(R"({"kind":"rectangle","sides":[2,3],"young":12,"poisson":0.25,
+            "density":7,"effective_shear":[3,4],"torsion":5,"warping":"free"})"));
+        beam.set("coordinate", a::parse(R"({"kind":"scaled","length":2,"arc_scale":1.5})"));
+        beam.set("initial_strain", a::parse("[1,2,3,4,5,6]"));
+        beam.set("residual_energy", a::parse("3"));
+        beam.field("viscosity").elements[0].elements[0] = a::parse("9");
+        const auto owner = prepared(beam);
+        const auto& out = take(owner.view()).get();
+        CHECK(out.section_kind == c::CaseBeamSectionKind::Rectangle);
+        CHECK(out.material_length_metres == q("2"));
+        CHECK(out.arc_scale == q("3", "2"));
+        CHECK(out.section.stiffness[0].rational == q("48"));
+        CHECK(out.section.stiffness[7].rational == q("48", "5"));
+        CHECK(out.section.stiffness[21].rational == q("16"));
+        CHECK(out.section.stiffness[28].rational == q("36"));
+        CHECK(out.section.stiffness[35].rational == q("16"));
+        CHECK(out.section.line_density.rational == q("63"));
+        CHECK(out.section.centroid_inertia[0].rational == q("273", "4"));
+        CHECK(out.section.envelope[1] == q("3", "2"));
+        CHECK(out.initial_strain[5] == q("9"));
+        CHECK(out.residual_energy_per_metre == q("9", "2"));
+        CHECK(out.viscosity[0] == q("6"));
+    }
+}
+
+TEST_CASE("Case beam physical preparation refuses invalid frames, sections and work",
+          "[BM-D02][BM-D09][FD-04][V-BEAM][negative]") {
+    auto beam = a::fragment("Beam");
+    SECTION("Reflected frame") {
+        beam.field("nodes").elements[1].set("rotation", a::parse("[[1,0,0],[0,1,0],[0,0,-1]]"));
+        fails(beam, core::FailureCode::GeometryInvalid);
+    }
+    SECTION("Rotation matrix is not silently orthogonalized") {
+        beam.field("nodes").elements[1].set("rotation",
+                                            a::parse("[[1,0,0],[0,1,0],[0,0,1.000000001]]"));
+        fails(beam, core::FailureCode::GeometryInvalid);
+    }
+    SECTION("Centroid principal inertia triangle") {
+        beam.field("section").set("inertia", a::parse("[[3,0,0],[0,1,0],[0,0,1]]"));
+        fails(beam, core::FailureCode::InvalidInput);
+    }
+    SECTION("Large stiffness asymmetry") {
+        beam.field("section").field("stiffness").elements[0].elements[1] = a::parse("0.01");
+        fails(beam, core::FailureCode::InvalidInput);
+    }
+    SECTION("Positive but unresolved stiffness") {
+        auto& K = beam.field("section").field("stiffness");
+        K.elements[0].elements[1] = a::parse("0.9999999999995");
+        K.elements[1].elements[0] = a::parse("0.9999999999995");
+        fails(beam, core::FailureCode::PrecisionUnresolved);
+    }
+    SECTION("Indefinite viscosity with a zero pivot") {
+        auto& visc = beam.field("viscosity");
+        visc.elements[0].elements[1] = a::parse("1");
+        visc.elements[1].elements[0] = a::parse("1");
+        fails(beam, core::FailureCode::InvalidInput);
+    }
+    SECTION("Insufficient work and cancellation preserve input") {
+        const auto original = checked_case(beam);
+        core::ResourcePlan plan{budget};
+        const auto out = take(c::prepare_case_beam_reference_input(
+            original, 1, BeamSectionSymmetry::ArcScaledFrobenius, limits, plan));
+        auto short_limit = limits;
+        short_limit.maximum_scalar_operations = take(out.view()).get().work.scalar_operations - 1;
+        const auto shortened = c::prepare_case_beam_reference_input(
+            original, 1, BeamSectionSymmetry::ArcScaledFrobenius, short_limit, plan);
+        REQUIRE_FALSE(shortened);
+        CHECK(shortened.error().code == core::FailureCode::ResourceExceeded);
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+        std::stop_source stop;
+        stop.request_stop();
+        short_limit = limits;
+        short_limit.cancellation = stop.get_token();
+        const auto cancelled = c::prepare_case_beam_reference_input(
+            original, 1, BeamSectionSymmetry::ArcScaledFrobenius, short_limit, plan);
+        REQUIRE_FALSE(cancelled);
+        CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+        const auto replay = take(c::prepare_case_beam_reference_input(
+            original, 1, BeamSectionSymmetry::ArcScaledFrobenius, limits, plan));
+        CHECK(take(replay.view()).get().initial_strain[2].sign() == 0);
+    }
+}
+
+namespace {
+using structure::detail::BeamLogInterval;
+using structure::detail::BeamLogPrecision;
+
+a::JsonToken log_fixture() {
+    std::ifstream input(UVLAS_BEAM_LOG_FIXTURE);
+    REQUIRE(input.good());
+    return a::parse(std::string{std::istreambuf_iterator<char>{input}, {}});
+}
+
+enum class LogCase : std::uint8_t { Inside, Outside, Pi, Conjugate, WorldChange };
+
+a::JsonToken near_cut_beam(LogCase control) {
+    auto beam = a::fragment("Beam");
+    beam.set("coordinate", a::parse(R"({"kind":"scaled","length":2,"arc_scale":1.5})"));
+    beam.field("section").set("envelope", a::parse("[0.0001,0.0001]"));
+    auto& nodes = beam.field("nodes").elements;
+    auto rotation = a::parse("[[1,0,0],[0,1,0],[0,0,1]]");
+    auto& matrix = rotation.elements;
+    if (control == LogCase::Pi) {
+        rotation = a::parse("[[1,0,0],[0,-1,0],[0,0,-1]]");
+    } else {
+        const auto fixture = log_fixture();
+        const auto& exact_rotation =
+            fixture.field(control == LogCase::Outside ? "outside" : "inside").field("rotation");
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto row = control == LogCase::Conjugate ? j : i;
+                const auto column = control == LogCase::Conjugate ? i : j;
+                matrix[i].elements[j] =
+                    a::parse(exact_rotation.elements[row].elements[column].text());
+            }
+    }
+    if (control == LogCase::WorldChange) {
+        nodes[0].set("rotation", a::parse("[[1,0,0],[0,0,-1],[0,1,0]]"));
+        nodes[0].set("origin", a::parse("[10,-13,24]"));
+        const auto fixture = log_fixture();
+        const auto& exact_rotation = fixture.field("inside").field("rotation");
+        for (std::size_t j = 0; j < 3; ++j) {
+            const auto last = exact_rotation.elements[2].elements[j].text();
+            const auto negated =
+                last.front() == '-' ? std::string(last.substr(1)) : "-" + std::string(last);
+            matrix[2].elements[j] = matrix[1].elements[j];
+            matrix[1].elements[j] = a::parse(negated);
+        }
+        nodes[1].set("origin", a::parse("[11.75,-12.875,24.4]"));
+    } else {
+        nodes[1].set("origin", a::parse("[1.75,0.4,-0.125]"));
+    }
+    nodes[1].set("rotation", std::move(rotation));
+    return beam;
+}
+
+R exact_decimal(std::string_view digits) {
+    core::ResourcePlan plan{budget};
+    return take(R::from_decimal(digits, exact_limits, plan));
+}
+
+void contains(const BeamLogInterval& interval, std::string_view low, std::string_view high) {
+    core::ResourcePlan plan{budget};
+    CHECK(std::is_lteq(take(interval.lower.compare(exact_decimal(low), exact_limits, plan))));
+    CHECK(std::is_gteq(take(interval.upper.compare(exact_decimal(high), exact_limits, plan))));
+}
+
+void exact_interval(const BeamLogInterval& interval, const R& target) {
+    CHECK(interval.lower == target);
+    CHECK(interval.upper == target);
+}
+} // namespace
+
+TEST_CASE("Case beam matrix symmetry correction requires explicit candidate policy",
+          "[BM-D02][V-BEAM][verification]") {
+    core::ResourcePlan plan{budget};
+    const auto skewed = checked_case(coupled_matrix());
+    const auto denied =
+        c::prepare_case_beam_reference_input(skewed, 1, BeamSectionSymmetry::Exact, limits, plan);
+    REQUIRE_FALSE(denied);
+    CHECK(denied.error().code == core::FailureCode::PrecisionUnresolved);
+    const auto exact = checked_case(a::fragment("Beam"));
+    const auto owner = take(
+        c::prepare_case_beam_reference_input(exact, 1, BeamSectionSymmetry::Exact, limits, plan));
+    const auto& result = take(owner.view()).get();
+    CHECK(result.section_symmetry_policy == BeamSectionSymmetry::Exact);
+    CHECK(result.section.stiffness_correction_squared.sign() == 0);
+}
+
+TEST_CASE("Owned Case beam reference encloses the near-cut screw and physical tube",
+          "[BM-D01][BM-D09][V-BEAM][verification]") {
+    const auto width = exact_decimal("1e-39");
+    const BeamLogPrecision precision{width, width};
+    core::ResourcePlan plan{budget};
+    const auto owner = prepared(near_cut_beam(LogCase::Inside));
+    const auto result = take(c::qualify_case_beam_reference_log(owner, precision, limits, plan));
+    // Independently enclose the twist via axial/perpendicular translation and Machin sums.
+    const auto fixture = log_fixture();
+    const auto& inside = fixture.field("inside");
+    auto oracle_check = [](const BeamLogInterval& actual, const a::JsonToken& reference) {
+        contains(actual, reference.elements[0].text(), reference.elements[1].text());
+    };
+    for (std::size_t i = 0; i < 3; ++i) {
+        oracle_check(result.rotation_radians[i], inside.field("spin").elements[i]);
+        oracle_check(result.translation_metres[i], inside.field("translation").elements[i]);
+    }
+    oracle_check(result.tube_margin, inside.field("margin"));
+    CHECK(result.tube_margin.lower.sign() > 0);
+    CAPTURE(result.work.scalar_operations, result.work.allocated_owned_payload_bytes);
+
+    const auto moved_owner = prepared(near_cut_beam(LogCase::WorldChange));
+    const auto moved =
+        take(c::qualify_case_beam_reference_log(moved_owner, precision, limits, plan));
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK(moved.rotation_radians[i].lower == result.rotation_radians[i].lower);
+        CHECK(moved.rotation_radians[i].upper == result.rotation_radians[i].upper);
+        CHECK(moved.translation_metres[i].lower == result.translation_metres[i].lower);
+        CHECK(moved.translation_metres[i].upper == result.translation_metres[i].upper);
+    }
+    CHECK(moved.tube_margin.lower == result.tube_margin.lower);
+    CHECK(moved.tube_margin.upper == result.tube_margin.upper);
+
+    auto short_limit = limits;
+    short_limit.maximum_scalar_operations = result.work.scalar_operations - 1;
+    const auto short_work = c::qualify_case_beam_reference_log(owner, precision, short_limit, plan);
+    REQUIRE_FALSE(short_work);
+    CHECK(short_work.error().code == core::FailureCode::ResourceExceeded);
+
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
+    stop.request_stop();
+    short_limit = limits;
+    short_limit.cancellation = stop.get_token();
+    const auto cancelled = c::qualify_case_beam_reference_log(owner, precision, short_limit, plan);
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+
+    const auto extra_width = exact_decimal("1e-45");
+    const BeamLogPrecision impossible{extra_width, extra_width};
+    const auto too_narrow = c::qualify_case_beam_reference_log(owner, impossible, limits, plan);
+    REQUIRE_FALSE(too_narrow);
+    CHECK(too_narrow.error().code == core::FailureCode::PrecisionUnresolved);
+    const auto replay = take(c::qualify_case_beam_reference_log(owner, precision, limits, plan));
+    CHECK(replay.tube_margin.lower == result.tube_margin.lower);
+}
+
+TEST_CASE("Case beam Log separates zero rotation, cut rejection and tube failures",
+          "[BM-D01][BM-D09][V-BEAM][negative]") {
+    const auto width = exact_decimal("1e-39");
+    const BeamLogPrecision precision{width, width};
+    core::ResourcePlan plan{budget};
+    auto fails_log = [&](a::JsonToken frame, core::FailureCode expected) {
+        const auto owner = prepared(std::move(frame));
+        const auto observed = c::qualify_case_beam_reference_log(owner, precision, limits, plan);
+        REQUIRE_FALSE(observed);
+        CHECK(observed.error().code == expected);
+    };
+    SECTION("Zero angle and unit regularity") {
+        const auto owner = prepared(a::fragment("Beam"));
+        const auto zero = take(c::qualify_case_beam_reference_log(owner, precision, limits, plan));
+        for (const auto& component : zero.rotation_radians)
+            exact_interval(component, q("0"));
+        exact_interval(zero.translation_metres[0], q("1"));
+        exact_interval(zero.tube_margin, q("1"));
+    }
+    SECTION("Precut negative axial component uses the canonical positive real quaternion") {
+        const auto owner = prepared(near_cut_beam(LogCase::Conjugate));
+        const auto result =
+            take(c::qualify_case_beam_reference_log(owner, precision, limits, plan));
+        const auto fixture = log_fixture();
+        const auto& spin = fixture.field("inside").field("spin");
+        for (std::size_t i = 0; i < 3; ++i)
+            contains(result.rotation_radians[i],
+                     "-" + std::string(spin.elements[i].elements[1].text()),
+                     "-" + std::string(spin.elements[i].elements[0].text()));
+    }
+    SECTION("Cut exceeded by less than 1e-13 rad") {
+        fails_log(near_cut_beam(LogCase::Outside), core::FailureCode::ChartSingular);
+    }
+    SECTION("Exact pi") {
+        fails_log(near_cut_beam(LogCase::Pi), core::FailureCode::ChartSingular);
+    }
+    SECTION("Reversed centreline") {
+        auto reversed = a::fragment("Beam");
+        reversed.field("nodes").elements[1].set("origin", a::parse("[-1,0,0]"));
+        fails_log(std::move(reversed), core::FailureCode::GeometryInvalid);
+    }
+    SECTION("Matrix section envelope proves no actual inversion") {
+        auto wide = near_cut_beam(LogCase::Inside);
+        wide.field("section").set("envelope", a::parse("[2,2]"));
+        fails_log(std::move(wide), core::FailureCode::PrecisionUnresolved);
+    }
+    SECTION("A known rectangle has an inverted material corner") {
+        auto wide = near_cut_beam(LogCase::Inside);
+        wide.set("section", a::parse(R"({"kind":"rectangle","sides":[4,4],"young":12,"poisson":0.25,
+            "density":7,"effective_shear":[3,4],"torsion":5,"warping":"free"})"));
+        fails_log(std::move(wide), core::FailureCode::GeometryInvalid);
+    }
+}
+
+namespace {
+namespace pchip = aero::detail::pchip;
+
+core::QualificationPacket approve_fixture_trial(const core::TrialState& trial) {
+    const auto target = trial.target();
+    auto assess = [&](std::size_t i) {
+        const auto& r = trial.model().requirements()[i];
+        return take(core::ErrorCertificate::assess(
+            {r.observation, r.scope, target.numerical_generation, r.representation}, r.budget, 0));
+    };
+    return take(core::qualify(
+        trial, take(core::EvaluationReport::create(trial.model(), target,
+                                                   {assess(0), assess(1), assess(2), assess(3)}))));
+}
+
+c::CaseBeamPhysicalInterval interval_pair(const a::JsonToken& token) {
+    const auto& lo = token.elements[0].elements;
+    const auto& hi = token.elements[1].elements;
+    return {q(lo[0].text(), lo[1].text()), q(hi[0].text(), hi[1].text())};
+}
+
+c::CaseBeamProjectedWorldVelocity
+unpack_fixture_velocity(std::span<const std::byte> payload,
+                        const c::CaseBeamReferenceData& reference,
+                        const c::CaseBeamBdf2Generations& generations, c::CaseFlowClockQuery at,
+                        const core::EvaluationTarget& state) {
+    const std::string_view json(reinterpret_cast<const char*>(payload.data()), payload.size());
+    const auto data = a::parse(json);
+    c::CaseBeamProjectedWorldVelocity out{reference.case_source,
+                                          reference.beam,
+                                          reference.section_symmetry_policy,
+                                          generations,
+                                          state.model,
+                                          state.model_generation,
+                                          state.numerical_generation,
+                                          state.payload,
+                                          at,
+                                          {}};
+    for (std::size_t node = 0; node < out.ends.size(); ++node)
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto& values = data.elements[node].elements;
+            out.ends[node].translation_metres_per_second[i] = interval_pair(values[i]);
+            out.ends[node].spatial_rotation_radians_per_second[i] = interval_pair(values[i + 3]);
+        }
+    return out;
+}
+} // namespace
+
+TEST_CASE("Beam and Analysis declarations share one Case LoadId namespace",
+          "[FD-07][SI-D04][negative]") {
+    auto beam = a::fragment("Beam");
+    const auto load = a::parse(R"({"kind":"gravity","id":"12",
+                                   "acceleration":{"kind":"constant","value":[0,0,-1]}})");
+    beam.field("loads").elements.push_back(load);
+    auto analysis = a::array();
+    analysis.elements.push_back(load);
+    core::ResourcePlan plan{budget};
+    io::SchemaDiagnostic diagnostic;
+    const auto result = beam_schema(
+        beam_case_input(std::move(beam), "m", true, std::move(analysis), false), plan, diagnostic);
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == core::FailureCode::InvalidInput);
+    const auto reason =
+        diagnostic.detail().transform([](const auto& detail) { return detail.reason; });
+    CHECK(reason == io::SchemaReason::DuplicateIdentifier);
+}
+
+TEST_CASE("Beam initial support qualifies the retained state on the right clock side",
+          "[BM-D06][CN-D03][J1-D03][FD-09][N4-05][V-BEAM][verification][negative]") {
+    namespace m = uvlas::aero::detail::p1;
+    auto beam = a::fragment("Beam");
+    beam.field("coordinate").set("length", a::parse("2"));
+    beam.field("nodes").elements[1].set("origin", a::parse("[2,0,0]"));
+    beam.field("section").set("envelope", a::parse("[0.02,0.03]"));
+    const auto supports = a::parse(R"([
+      {"kind":"constraint","id":"2",
+       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
+       "components":[3,0,4,2,1,5],
+       "motion":{"origin":{"origin":[3,-2,3],"rotation":[[0,-1,0],[1,0,0],[0,0,1]]},
+                 "translation":{"kind":"constant","value":[1,1,0]},
+                 "rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}},
+      {"kind":"constraint","id":"3",
+       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[2,0,0],"side":"interior"},
+       "components":[0],
+       "motion":{"origin":{"origin":[2,0,9],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
+                 "translation":{"kind":"constant","value":[0,0,0]},
+                 "rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}
+    ])");
+    const auto scale_declarations = a::parse(R"({
+      "position":[59,61,67],"orientation":[71,73,79],
+      "structural_velocity":[3,5,7],"structural_angular_velocity":[1,2,4],
+      "reaction_force":[83,89,97],"reaction_moment":[101,103,107],"multiplier_work_scale":109
+    })");
+    const auto si =
+        checked_case(std::move(beam), "m", true, a::array(), false, supports, &scale_declarations);
+    core::ResourcePlan plan{budget};
+    const auto owner =
+        take(c::prepare_case_beam_reference_input(si, 1, BeamSectionSymmetry::Exact, limits, plan));
+    const auto& reference = take(owner.view()).get();
+    const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
+    const c::CaseFlowClockLimits clock_limits{
+        {exact_limits,
+         {{256, 100000, budget, 10000}, numerics::linear::EstimateAdmission{budget}},
+         100},
+        1,
+        2};
+    const auto clock = take(c::prepare_case_reference_clock(si, stamp, clock_limits, 100000, plan));
+    const c::CaseBeamMassGenerations generations{
+        core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
+    const c::CaseBeamBdf2Generations projection_generations{generations.reference,
+                                                            generations.precision};
+    const core::AcceptancePlan conditions = {
+        {{core::ObservationId{1}, core::ScopeId{1}, 1, core::Precision::Binary64},
+         {core::ObservationId{2}, core::ScopeId{2}, 1, core::Precision::Binary64},
+         {core::ObservationId{3}, core::ScopeId{3}, 1, core::Precision::Binary64},
+         {core::ObservationId{4}, core::ScopeId{4}, 1, core::Precision::Binary64}}};
+    const auto model = take(core::Model::create(reference.case_source.source.digest.bytes,
+                                                core::ModelGeneration{1}, conditions, plan));
+    const c::CaseBeamMassLimits work{768, 30'000'000, {}};
+    const c::CaseBeamCaseTranslationRateScales case_rates{
+        {m::integer(8), m::integer(11), m::integer(13)}};
+    const c::CaseBeamInitialStateAccuracy accuracy{m::scale(m::integer(1), -9),
+                                                   m::scale(m::integer(1), -6), case_rates};
+
+    const auto held = a::parse(R"([
+      [[["0","1"],["0","1"]],[["0","1"],["0","1"]],[["0","1"],["0","1"]],[["0","1"],["0","1"]],[["0","1"],["0","1"]],[["0","1"],["0","1"]]],
+      [[["0","1"],["0","1"]],[["1","2"],["1","2"]],[["-1","4"],["-1","4"]],[["1","8"],["1","8"]],[["1","4"],["1","4"]],[["1","2"],["1","2"]]],
+      [{"origin":[2,-1,3],"rotation":[[0,-1,0],[1,0,0],[0,0,1]]},
+       {"origin":[2,1,3],"rotation":[[0,-1,0],[1,0,0],[0,0,1]]}]
+    ])");
+    struct Candidate {
+        core::TrialState trial;
+        c::CaseBeamCurrentPlacement placement;
+        c::CaseBeamProjectedWorldVelocity velocity;
+    };
+    const auto candidate = [&](const a::JsonToken& input, const c::CaseFlowClockQuery& at) {
+        const auto payload = input.wire();
+        auto trial = take(core::TrialState::initial(
+            model, core::TrialId{8}, core::NumericalGeneration{1},
+            std::as_bytes(std::span{payload.data(), payload.size()}), plan));
+        const auto target = trial.target();
+        const auto raw = a::parse(std::string_view(
+            reinterpret_cast<const char*>(trial.payload().data()), trial.payload().size()));
+        c::CaseBeamCurrentPlacement placement{target,
+                                              reference.case_source,
+                                              reference.beam,
+                                              reference.section_symmetry_policy,
+                                              generations,
+                                              {},
+                                              {}};
+        const auto& endpoints = raw.elements[2].elements;
+        for (std::size_t n = 0; n < endpoints.size(); ++n)
+            for (std::size_t i = 0; i < 3; ++i) {
+                placement.ends[n].origin_metres[i] =
+                    exact_decimal(endpoints[n].field("origin").elements[i].wire());
+                for (std::size_t j = 0; j < 3; ++j) {
+                    placement.ends[n].rotation[3 * i + j] = exact_decimal(
+                        endpoints[n].field("rotation").elements[i].elements[j].wire());
+                    placement.chart_anchors[n][3 * i + j] = q(i == j ? "1" : "0");
+                }
+            }
+        auto velocity =
+            unpack_fixture_velocity(trial.payload(), reference, projection_generations, at, target);
+        return Candidate{std::move(trial), std::move(placement), std::move(velocity)};
+    };
+    const c::CaseFlowClockQuery right{stamp, 0, 0, pchip::RequestedSide::Right};
+    const auto qualify = [&](const Candidate& node,
+                             const c::CaseBeamInitialStateAccuracy& allowed) {
+        return c::qualify_case_beam_initial_state(si, owner, node.placement, generations, clock,
+                                                  node.trial, node.velocity, allowed, clock_limits,
+                                                  limits, work, plan);
+    };
+    const auto rejects = [](const auto& result, core::FailureCode code) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == code);
+    };
+    const auto encloses = [](const c::BeamMassInterval& actual, const c::BeamMassInterval& known) {
+        CHECK(m::compare(actual.lower, known.lower) <= 0);
+        CHECK(m::compare(actual.upper, known.upper) >= 0);
+    };
+
+    const auto valid = candidate(held, right);
+    const auto accepted = take(qualify(valid, accuracy));
+    CHECK(accepted.constraints.target == valid.trial.target());
+    CHECK(accepted.constraints.time.address.side == pchip::RequestedSide::Right);
+    CHECK(accepted.constraints.time.seconds == q("1", "16"));
+    REQUIRE(accepted.constraints.rows.size() == 7);
+    const auto tiny = m::scale(m::integer(1), -80);
+    CHECK(m::compare(accepted.residual.maximum_position_fraction.upper, tiny.upper) < 0);
+    CHECK(m::compare(accepted.residual.maximum_velocity_fraction.upper, tiny.upper) < 0);
+    CHECK(valid.placement.ends[0].origin_metres[0] == q("2"));
+    CHECK(valid.velocity.ends[1].translation_metres_per_second[1].lower == q("1", "2"));
+    const auto wire = held.wire();
+    CHECK(std::ranges::equal(valid.trial.payload(),
+                             std::as_bytes(std::span{wire.data(), wire.size()})));
+
+    // The first supported endpoint has R*=Rz(+pi/2) and anchor I. Its
+    // y-world angular velocity is the x-reference angle rate at R=R*.
+    auto near = held;
+    near.elements[2].elements[0].field("origin").elements[0] =
+        a::parse("2.000000000116415321826934814453125");
+    near.elements[0].elements[0] = a::parse(R"([["1","68719476736"],["1","68719476736"]])");
+    near.elements[0].elements[4] = a::parse(R"([["1","68719476736"],["1","68719476736"]])");
+    const auto near_candidate = candidate(near, right);
+    const auto close = take(qualify(near_candidate, accuracy));
+    m::Work reference_work{0, 100, {}};
+    encloses(close.residual.maximum_position_fraction,
+             m::divide(m::scale(m::integer(1), -33), m::integer(59), reference_work));
+    // The translational residual is the fixed support's world X velocity.
+    // The Case scale is 3 m/s, although the support's target axes are rotated.
+    const auto expected_velocity_fraction =
+        m::divide(m::scale(m::integer(1), -36), m::integer(3), reference_work);
+    encloses(close.residual.maximum_velocity_fraction, expected_velocity_fraction);
+    encloses(close.constraints.rows.values()[0].velocity, m::scale(m::integer(1), -36));
+    const c::CaseBeamInitialStateAccuracy all_explicit{
+        accuracy.position_fraction, accuracy.velocity_fraction,
+        c::CaseBeamExplicitSupportRateScales{{m::integer(2), m::integer(3), m::integer(5),
+                                              m::integer(8), m::integer(11), m::integer(13)}}};
+    const auto checked_explicit = take(qualify(near_candidate, all_explicit));
+    encloses(checked_explicit.residual.maximum_velocity_fraction, m::scale(m::integer(1), -37));
+    auto tighter = accuracy;
+    tighter.velocity_fraction = m::scale(m::integer(1), -40);
+    rejects(qualify(near_candidate, tighter), core::FailureCode::LinearUnconverged);
+
+    const auto original_support = [&](const Candidate& node) {
+        return take(c::evaluate_case_beam_fixed_supports(si, owner, node.placement, generations,
+                                                         clock, node.trial, node.velocity,
+                                                         clock_limits, limits, work, plan));
+    };
+    auto displaced = held;
+    displaced.elements[2].elements[0].field("origin").elements[0] =
+        a::parse("2.000000000931322574615478515625");
+    const auto wrong_position = candidate(displaced, right);
+    const auto dislocated = original_support(wrong_position);
+    encloses(dislocated.rows.values()[1].position, m::scale(m::integer(1), -30));
+    encloses(dislocated.rows.values()[1].velocity, m::integer(0));
+    rejects(qualify(wrong_position, accuracy), core::FailureCode::LinearUnconverged);
+    auto rotated = held;
+    rotated.elements[2].elements[0].set("rotation", a::parse("[[0,0,1],[1,0,0],[0,1,0]]"));
+    rejects(qualify(candidate(rotated, right), accuracy), core::FailureCode::LinearUnconverged);
+    auto spinning = held;
+    spinning.elements[0].elements[4] = a::parse(R"([["1","8589934592"],["1","8589934592"]])");
+    const auto wrong_velocity = candidate(spinning, right);
+    const auto spinning_rows = original_support(wrong_velocity);
+    encloses(spinning_rows.rows.values()[0].position, m::integer(0));
+    encloses(spinning_rows.rows.values()[0].velocity, m::scale(m::integer(1), -33));
+    rejects(qualify(wrong_velocity, accuracy), core::FailureCode::LinearUnconverged);
+    spinning.elements[0].elements[4] = a::parse(R"([["0","1"],["1","8589934592"]])");
+    rejects(qualify(candidate(spinning, right), accuracy), core::FailureCode::PrecisionUnresolved);
+    rejects(qualify(candidate(held, {stamp, 0, 0, pchip::RequestedSide::Left}), accuracy),
+            core::FailureCode::InvalidInput);
+    rejects(qualify(candidate(held, {stamp, 0, 1, pchip::RequestedSide::Right}), accuracy),
+            core::FailureCode::InvalidInput);
+    auto stale_clock = right;
+    stale_clock.stamp.generation = pchip::PchipInputGeneration{10};
+    rejects(qualify(candidate(held, stale_clock), accuracy), core::FailureCode::StaleGeneration);
+    auto stale = candidate(held, right);
+    stale.velocity.state_payload = wrong_velocity.trial.target().payload;
+    rejects(qualify(stale, accuracy), core::FailureCode::StaleGeneration);
+    const c::CaseBeamInitialStateAccuracy missing_rotation_rates{
+        accuracy.position_fraction, accuracy.velocity_fraction,
+        c::CaseBeamCaseTranslationRateScales{}};
+    rejects(qualify(valid, missing_rotation_rates), core::FailureCode::InvalidInput);
+    auto sliding = held;
+    sliding.elements[0].elements[0] = a::parse(R"([["1","17179869184"],["1","17179869184"]])");
+    const auto wrong_translation_rate = candidate(sliding, right);
+    const auto sliding_rows = original_support(wrong_translation_rate);
+    encloses(sliding_rows.rows.values()[1].velocity, m::scale(m::integer(1), -34));
+    rejects(qualify(wrong_translation_rate, accuracy), core::FailureCode::LinearUnconverged);
+
+    const auto width = exact_decimal("1e-39");
+    const structure::detail::BeamLogPrecision precision{width, width};
+    const auto constitutive = take(c::CaseBeamConstitutiveReference::prepare(
+        owner, projection_generations, precision, limits, work, plan));
+    auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
+    auto dense_work = work;
+    dense_work.maximum_scalar_work = 100'000'000;
+    const std::array rhs_scales{m::integer(43), m::integer(47), m::integer(53), m::integer(59),
+                                m::integer(61), m::integer(67), m::integer(71)};
+    const c::CaseBeamInitialDenseScales dense{{m::integer(3), m::integer(5), m::integer(7),
+                                               m::integer(11), m::integer(13), m::integer(17),
+                                               m::integer(19), m::integer(23), m::integer(29),
+                                               m::integer(31), m::integer(37), m::integer(41)},
+                                              rhs_scales};
+    const auto initialize = [&](const Candidate& node) {
+        return c::CaseBeamInertiaNewton::evaluate_initial(
+            si, owner, constitutive, node.placement, generations, clock, node.trial, node.velocity,
+            {}, clock_limits, precision, limits, dense_work, workspace, plan, &dense, &accuracy);
+    };
+    rejects(initialize(wrong_translation_rate), core::FailureCode::LinearUnconverged);
+    auto initial = take(initialize(near_candidate));
+    const auto block =
+        take(c::qualify_case_beam_initial_block(si, std::move(initial), limits, work, plan));
+    CHECK(block.original.constraints.target == near_candidate.trial.target());
+    if (const auto& state = block.original.qualified_state; state.has_value()) {
+        encloses(state->maximum_position_fraction,
+                 m::divide(m::scale(m::integer(1), -33), m::integer(59), reference_work));
+        encloses(state->maximum_velocity_fraction, expected_velocity_fraction);
+    } else {
+        FAIL("Expected a qualification of the state used for the initial block");
+    }
+    REQUIRE(block.normalized.size() == 7);
+    CHECK(block.independent.values()[1] == 1);
+    encloses(block.scales.physical_velocity[0], m::integer(3));
+    encloses(block.normalized.values()[1].velocity,
+             m::divide(m::scale(m::integer(1), -36), m::integer(59), reference_work));
+
+    const auto projected = take(c::project_case_beam_j1_rows(block, work, plan));
+    c::J1InitialRows pending{};
+    pending.layout = {12, 1, 0};
+    const auto bind = [&](const core::EvaluationTarget& target, const c::CaseFlowClockQuery& time) {
+        return projected.bind(pending, reference.case_source, target, time);
+    };
+    auto other_target = near_candidate.trial.target();
+    other_target.numerical_generation = core::NumericalGeneration{725};
+    rejects(bind(other_target, right), core::FailureCode::StaleGeneration);
+    auto left = right;
+    left.side = pchip::RequestedSide::Left;
+    rejects(bind(near_candidate.trial.target(), left), core::FailureCode::StaleGeneration);
+    const auto ready = take(bind(near_candidate.trial.target(), right));
+    CHECK(ready.layout.acceleration == 12);
+    CHECK(ready.layout.circulation == 1);
+    CHECK(ready.layout.constraint == 7);
+    CHECK(ready.mass.size() == 144);
+    CHECK(ready.constraint.size() == 84);
+    CHECK(ready.force.size() == 12);
+    CHECK(ready.acceleration_rhs.size() == 7);
+    rejects(projected.bind(ready, reference.case_source, near_candidate.trial.target(), right),
+            core::FailureCode::InvalidInput);
+    const auto scales = projected.scales();
+    encloses(scales.acceleration[11], m::integer(41));
+    encloses(scales.constraint_acceleration[6], m::integer(71));
+    encloses(scales.original_constraint[6], m::integer(59));
+    encloses(scales.multiplier_work, m::integer(109));
+}
+
+TEST_CASE(
+    "Physical beam BDF2 uses the committed Case history and its exact clock",
+    "[BM-D05][BM-D06][CN-D03][CN-D04][SI-D04][J1-D01][J1-D03][J1-D08][FD-09][V-BEAM][verification]["
+    "negative]") {
+    std::ifstream input(UVLAS_BEAM_BDF2_WORLD_FIXTURE);
+    REQUIRE(input.good());
+    const auto fixture = a::parse(std::string{std::istreambuf_iterator<char>{input}, {}});
+    REQUIRE(fixture.field("schema").text() == "uvlas.beam-world-bdf2/1");
+    const auto& velocity = fixture.field("velocity").elements;
+    const auto& acceleration = fixture.field("acceleration").elements;
+    std::ifstream constitutive_input(UVLAS_BEAM_CURRENT_STRUCTURE_FIXTURE);
+    REQUIRE(constitutive_input.good());
+    const auto structural_oracle =
+        a::parse(std::string{std::istreambuf_iterator<char>{constitutive_input}, {}});
+    REQUIRE(structural_oracle.field("schema").text() == "uvlas.beam-current-structure/1");
+    const auto& calibration = structural_oracle.field("calibration");
+    auto beam = a::fragment("Beam");
+    beam.set("coordinate", a::parse(R"({"kind":"scaled","length":2,"arc_scale":1.5})"));
+    beam.field("section").set("envelope", a::parse("[0.0001,0.0001]"));
+    beam.field("section").set("stiffness", calibration.field("stiffness"));
+    beam.set("viscosity", calibration.field("viscosity"));
+    beam.set("initial_strain", calibration.field("initial_strain"));
+    beam.set("residual_energy", calibration.field("residual_energy"));
+    std::ifstream load_input(UVLAS_BEAM_CURRENT_LOADS_FIXTURE);
+    REQUIRE(load_input.good());
+    const auto loads_oracle = a::parse(std::string{std::istreambuf_iterator<char>{load_input}, {}});
+    REQUIRE(loads_oracle.field("schema").text() == "uvlas.beam-current-loads/1");
+    enum class Loads : std::uint8_t { None, Beam, Analysis, Mixed };
+    bool eccentric = false;
+    auto load_scope = Loads::None;
+    SECTION("Centred section") {
+        SECTION("Unloaded") {}
+        SECTION("With prescribed loads") {
+            load_scope = Loads::Beam;
+        }
+    }
+    SECTION("Thin section with eccentric anisotropic inertia") {
+        eccentric = true;
+        beam.field("section").set("line_density", a::parse("1.25"));
+        beam.field("section").set("center", a::parse("[0,0.000030517578125,-0.0000152587890625]"));
+        beam.field("section").set("inertia", a::parse("[[0.0000000004656612873077392578125,0,0],"
+                                                      "[0,0.00000000069849193096160888671875,0],"
+                                                      "[0,0,0.000000000931322574615478515625]]"));
+        SECTION("Unloaded") {}
+        SECTION("With prescribed loads") {
+            load_scope = Loads::Beam;
+        }
+        SECTION("With Analysis loads only and a force owned by another beam") {
+            load_scope = Loads::Analysis;
+        }
+        SECTION("With independent declarations in both scopes") {
+            load_scope = Loads::Mixed;
+        }
+    }
+    const auto& prescribed_loads = loads_oracle.field("loads");
+    auto analysis = a::array();
+    const bool loaded = load_scope != Loads::None;
+    const bool has_analysis_loads = load_scope == Loads::Analysis || load_scope == Loads::Mixed;
+    if (load_scope == Loads::Beam) {
+        beam.set("loads", prescribed_loads);
+    } else if (has_analysis_loads) {
+        analysis = prescribed_loads;
+        if (load_scope == Loads::Mixed) {
+            // The oracle gravity [1,-2,-4] is split across two different IDs.
+            // Move one point force and one couple to the member as declared.
+            beam.field("loads").elements.push_back(analysis.elements[0]);
+            beam.field("loads").elements.push_back(analysis.elements[3]);
+            analysis.elements.erase(analysis.elements.begin() + 3);
+            analysis.elements.erase(analysis.elements.begin());
+            auto member_gravity = analysis.elements.back();
+            member_gravity.set("id", a::string("6"));
+            member_gravity.field("acceleration").set("value", a::parse("[3,1,-1]"));
+            beam.field("loads").elements.push_back(std::move(member_gravity));
+            analysis.elements.back().field("acceleration").set("value", a::parse("[-2,-3,-3]"));
+        }
+        auto foreign = prescribed_loads.elements[1];
+        foreign.set("id", a::string("7"));
+        foreign.field("target").field("target").set("id", a::string("2"));
+        analysis.elements.push_back(std::move(foreign));
+    }
+    auto supports = a::array();
+    auto fixed_support = a::parse("{}");
+    auto block_oracle = a::parse("{}");
+    if (load_scope == Loads::Mixed) {
+        std::ifstream support_input(UVLAS_BEAM_FIXED_SUPPORT_FIXTURE);
+        REQUIRE(support_input.good());
+        fixed_support = a::parse(std::string{std::istreambuf_iterator<char>{support_input}, {}});
+        REQUIRE(fixed_support.field("schema").text() == "uvlas.beam-fixed-support/1");
+        supports.elements.push_back(fixed_support.field("declaration"));
+        std::ifstream block_input(UVLAS_BEAM_INITIAL_BLOCK_FIXTURE);
+        REQUIRE(block_input.good());
+        block_oracle = a::parse(std::string{std::istreambuf_iterator<char>{block_input}, {}});
+        REQUIRE(block_oracle.field("schema").text() == "uvlas.beam-initial-block/1");
+    }
+    const auto si = checked_case(
+        std::move(beam), "m", true, std::move(analysis), has_analysis_loads, std::move(supports),
+        load_scope == Loads::Mixed ? &block_oracle.field("declarations") : nullptr);
+    core::ResourcePlan plan{budget};
+    const auto owner =
+        take(c::prepare_case_beam_reference_input(si, 1, BeamSectionSymmetry::Exact, limits, plan));
+    const auto& reference = take(owner.view()).get();
+
+    const pchip::PchipInputStamp clock_stamp{pchip::PchipIssuerId{83},
+                                             pchip::PchipInputGeneration{9}};
+    const c::CaseFlowClockLimits clock_limits{
+        {exact_limits,
+         {{256, 100000, budget, 10000}, numerics::linear::EstimateAdmission{budget}},
+         100},
+        1,
+        2};
+    const auto clock =
+        take(c::prepare_case_reference_clock(si, clock_stamp, clock_limits, 100000, plan));
+    const c::CaseBeamBdf2Generations generations{core::GeometryGeneration{81},
+                                                 core::PrecisionGeneration{2}};
+
+    const core::AcceptancePlan conditions = {
+        {{core::ObservationId{1}, core::ScopeId{1}, 1, core::Precision::Binary64},
+         {core::ObservationId{2}, core::ScopeId{2}, 1, core::Precision::Binary64},
+         {core::ObservationId{3}, core::ScopeId{3}, 1, core::Precision::Binary64},
+         {core::ObservationId{4}, core::ScopeId{4}, 1, core::Precision::Binary64}}};
+    const auto model = take(core::Model::create(reference.case_source.source.digest.bytes,
+                                                core::ModelGeneration{1}, conditions, plan));
+    const auto oldest_data = velocity[0].wire();
+    const auto middle_data = velocity[1].wire();
+    auto payload = velocity[2];
+    const auto placement_data = near_cut_beam(LogCase::Inside);
+    payload.elements.push_back(placement_data.field("nodes"));
+    const auto current_data = payload.wire();
+    const auto bytes = [](const std::string& text) {
+        return std::as_bytes(std::span{text.data(), text.size()});
+    };
+    const auto initial_state = [&](const std::string& text) {
+        auto trial = take(core::TrialState::initial(
+            model, core::TrialId{8}, core::NumericalGeneration{1}, bytes(text), plan));
+        const auto target = trial.target();
+        auto qualified = approve_fixture_trial(trial);
+        auto state = take(core::commit_initial(trial, qualified, core::AcceptedStateId{11}));
+        return std::pair{std::move(state), target};
+    };
+    const auto [oldest, oldest_target] = initial_state(oldest_data);
+    auto middle_trial = take(core::TrialState::begin(
+        oldest, core::TrialId{9}, core::NumericalGeneration{2}, bytes(middle_data), plan));
+    const auto middle_target = middle_trial.target();
+    auto proof = approve_fixture_trial(middle_trial);
+    const auto middle = take(core::commit(oldest, middle_trial, proof));
+    auto trial = take(core::TrialState::begin(
+        middle, core::TrialId{10}, core::NumericalGeneration{3}, bytes(current_data), plan));
+    const core::ParentIdentity first_key{oldest.id(), oldest.numerical_generation(),
+                                         oldest_target.payload};
+    const core::ParentIdentity second_key{middle.id(), middle.numerical_generation(),
+                                          middle_target.payload};
+    const auto trial_key = trial.target();
+    CHECK_FALSE(oldest_target.parent);
+    REQUIRE(middle_target.parent == first_key);
+    const auto before =
+        unpack_fixture_velocity(oldest.payload(), reference, generations,
+                                {clock_stamp, 0, 0, pchip::RequestedSide::Right}, oldest_target);
+    const auto previous = unpack_fixture_velocity(
+        middle.payload(), reference, generations,
+        {clock_stamp, 0, 1, pchip::RequestedSide::Automatic}, middle_target);
+    auto current =
+        unpack_fixture_velocity(trial.payload(), reference, generations,
+                                {clock_stamp, 0, 2, pchip::RequestedSide::Left}, trial_key);
+    const std::array history{
+        c::CaseBeamAcceptedWorldVelocity{second_key, middle_target.parent, previous},
+        c::CaseBeamAcceptedWorldVelocity{first_key, oldest_target.parent, before}};
+    const auto evaluate = [&](std::span<const c::CaseBeamAcceptedWorldVelocity> past,
+                              const structure::PgReferenceLimits& work) {
+        return c::evaluate_case_beam_bdf2(owner, clock, trial, current, past, generations,
+                                          clock_limits, work, plan);
+    };
+    const auto good = take(evaluate(history, limits));
+    CHECK(good.target == trial_key);
+    CAPTURE(good.work.scalar_operations, good.work.allocated_owned_payload_bytes);
+    const auto span_cap = exact_decimal("1e-48");
+    auto check = [&](const auto& obtained, const a::JsonToken& known) {
+        const auto ref = interval_pair(known);
+        CHECK(std::is_lteq(take(obtained.lower.compare(ref.lower, exact_limits, plan))));
+        CHECK(std::is_gteq(take(obtained.upper.compare(ref.upper, exact_limits, plan))));
+        const auto width = take(obtained.upper.subtract(obtained.lower, exact_limits, plan));
+        CHECK(std::is_lt(take(width.compare(span_cap, exact_limits, plan))));
+    };
+    for (std::size_t node = 0; node < good.ends.size(); ++node)
+        for (std::size_t i = 0; i < 3; ++i) {
+            check(good.ends[node].translation_metres_per_second_squared[i],
+                  acceleration[node].elements[i]);
+            check(good.ends[node].spatial_rotation_radians_per_second_squared[i],
+                  acceleration[node].elements[i + 3]);
+        }
+
+    {
+        namespace m = uvlas::aero::detail::p1;
+        const c::CaseBeamMassGenerations mass_generations{
+            generations.reference, core::ChartGeneration{3}, generations.precision};
+        c::CaseBeamCurrentPlacement placement{trial_key,
+                                              reference.case_source,
+                                              reference.beam,
+                                              reference.section_symmetry_policy,
+                                              mass_generations,
+                                              {},
+                                              {}};
+        const std::string_view stored(reinterpret_cast<const char*>(trial.payload().data()),
+                                      trial.payload().size());
+        const auto decoded = a::parse(stored);
+        const auto& nodes = decoded.elements[2].elements;
+        const std::array<std::array<std::size_t, 3>, 2> axes{{{0, 2, 1}, {2, 1, 0}}};
+        for (std::size_t node = 0; node < placement.ends.size(); ++node) {
+            const auto& rotation = nodes[node].field("rotation");
+            for (std::size_t i = 0; i < 3; ++i) {
+                placement.ends[node].origin_metres[i] =
+                    exact_decimal(nodes[node].field("origin").elements[i].wire());
+                for (std::size_t j = 0; j < 3; ++j) {
+                    placement.ends[node].rotation[3 * i + j] =
+                        exact_decimal(rotation.elements[i].elements[j].wire());
+                    auto anchor =
+                        exact_decimal(rotation.elements[i].elements[axes[node][j]].wire());
+                    // Anchor = current rotated by -pi/2 about x or y.
+                    placement.chart_anchors[node][3 * i + j] =
+                        j == node + 1 ? take(R{}.subtract(anchor, exact_limits, plan))
+                                      : std::move(anchor);
+                }
+            }
+        }
+        const auto width = exact_decimal("1e-39");
+        const BeamLogPrecision precision{width, width};
+        const c::CaseBeamMassLimits mass_work{768, 15'000'000, {}};
+        const auto mass = [&](const auto& state, const auto& past, const auto& work) {
+            return c::CaseBeamMassAction::evaluate_physical_bdf2(
+                owner, state, mass_generations, clock, trial, current, past, clock_limits,
+                precision, limits, work, plan);
+        };
+        const auto actual = take(mass(placement, history, mass_work));
+        CHECK(actual.target == trial_key);
+        const auto full = [&](const auto& state, const auto& past, const auto& work) {
+            return c::CaseBeamMassAction::evaluate_physical_bdf2_inertia(
+                owner, state, mass_generations, clock, trial, current, past, clock_limits,
+                precision, limits, work, plan);
+        };
+        const auto inertia = take(full(placement, history, mass_work));
+        CHECK(inertia.target == trial_key);
+        std::ifstream full_input(UVLAS_BEAM_CURRENT_INERTIA_FIXTURE);
+        REQUIRE(full_input.good());
+        const auto full_oracle =
+            a::parse(std::string{std::istreambuf_iterator<char>{full_input}, {}});
+        REQUIRE(full_oracle.field("schema").text() == "uvlas.beam-current-inertia/1");
+
+        const auto at = [](const auto& ends, std::size_t row) -> const c::BeamMassInterval& {
+            const auto& end = ends[row / 6];
+            const auto right = row % 6;
+            return right < 3 ? end.world_newtons[right] : end.right_chart_newton_metres[right - 3];
+        };
+        const auto compare_rows = [&](const auto& observed, const auto& expected, bool bias) {
+            const auto& rows = expected.elements;
+            REQUIRE(rows.size() == 12);
+            m::Work compare{0, 1000, {}};
+            for (std::size_t row = 0; row < rows.size(); ++row) {
+                CAPTURE(row);
+                const auto& known = rows[row].elements;
+                REQUIRE(known.size() == 2);
+                const m::Bound lower{m::Integer{std::string(known[0].text())}, -256};
+                const m::Bound upper{m::Integer{std::string(known[1].text())}, -256};
+                const auto& value = at(observed, row);
+                CHECK(m::compare(value.lower, lower) <= 0);
+                CHECK(m::compare(value.upper, upper) >= 0);
+                CHECK(m::compare(m::subtract(value, {value.lower, value.lower}, compare).upper,
+                                 m::scale(m::integer(1), -80).upper) < 0);
+                if (bias) {
+                    const auto& mass_only = at(actual.ends, row);
+                    CHECK((m::compare(mass_only.upper, lower) < 0 ||
+                           m::compare(mass_only.lower, upper) > 0));
+                }
+            }
+        };
+        if (eccentric) {
+            compare_rows(actual.ends, full_oracle.field("eccentric_mass"), false);
+        } else {
+            std::ifstream input_mass(UVLAS_BEAM_CURRENT_MASS_FIXTURE);
+            REQUIRE(input_mass.good());
+            const auto oracle =
+                a::parse(std::string{std::istreambuf_iterator<char>{input_mass}, {}});
+            REQUIRE(oracle.field("schema").text() == "uvlas.beam-current-mass/1");
+            compare_rows(actual.ends, oracle.field("rows"), false);
+        }
+        compare_rows(inertia.ends, full_oracle.field(eccentric ? "eccentric_full" : "centred_full"),
+                     true);
+        const auto rejects = [](const auto& result, core::FailureCode code) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == code);
+        };
+        const auto& newton_work = mass_work;
+        const auto prepare_newton = [&](std::span<const c::CaseBeamAcceptedWorldVelocity> past) {
+            return c::CaseBeamInertiaNewton::prepare(owner, placement, mass_generations, clock,
+                                                     trial, current, past, clock_limits, precision,
+                                                     limits, newton_work, plan);
+        };
+        const auto newton = take(prepare_newton(history));
+        auto foreign = history;
+        foreign[1].accepted.payload = current.state_payload;
+        rejects(prepare_newton(foreign), core::FailureCode::StaleGeneration);
+
+        core::ResourcePlan workspace_plan{budget};
+        auto workspace = take(c::CaseBeamInertiaWorkspace::create(workspace_plan));
+        core::ResourcePlan short_storage{workspace_plan.allocated_bytes() - 1};
+        rejects(c::CaseBeamInertiaWorkspace::create(short_storage),
+                core::FailureCode::ResourceExceeded);
+        CHECK(short_storage.allocated_bytes() == 0);
+
+        c::CaseBeamInertiaDirection direction;
+        m::Work seeds{0, 100, {}};
+        for (std::size_t i = 0; i < direction.placement.size(); ++i) {
+            const auto numerator = static_cast<std::int64_t>(i + 1);
+            direction.placement[i] = m::divide(m::integer((i / 3) % 2 ? -numerator : numerator),
+                                               m::integer(36 + numerator), seeds);
+            direction.chart_velocity[i] =
+                m::divide(m::integer((i / 2) % 2 ? -numerator : numerator),
+                          m::integer(30 + numerator), seeds);
+        }
+        auto same_revision = [&](const auto& work) {
+            return newton.apply(trial, mass_generations, direction, work, workspace);
+        };
+        const auto tangent = take(same_revision(newton_work));
+        REQUIRE(tangent.target == trial_key);
+        CAPTURE(tangent.used_work, workspace_plan.allocated_bytes());
+        std::ifstream tangent_input(UVLAS_BEAM_CURRENT_NEWTON_FIXTURE);
+        REQUIRE(tangent_input.good());
+        const auto tangent_fixture =
+            a::parse(std::string{std::istreambuf_iterator<char>{tangent_input}, {}});
+        REQUIRE(tangent_fixture.field("schema").text() == "uvlas.beam-current-newton/1");
+        const auto& sources = tangent_fixture.field("source_sha256").elements;
+        REQUIRE(sources.size() == 3);
+        CHECK(sources[0].text() ==
+              "fe5efb321c2ed91cee2b695a5d87af40a5aba9a1b1e66dcfc56c0682b580a54d");
+        CHECK(sources[1].text() ==
+              "a65cd8061414a4248b2c6dc53c290c7e058f6733e07132b5ad937e9a2f5058eb");
+        CHECK(sources[2].text() ==
+              "a0a3ace4ca66b44b11fa5e0ebca93c2e4d7828ba6244845e082d69c14b776195");
+        const auto& tangent_rows =
+            tangent_fixture.field("rows").field(eccentric ? "eccentric" : "centred");
+        compare_rows(tangent.ends, tangent_rows, false);
+
+        auto short_newton = newton_work;
+        short_newton.maximum_scalar_work = tangent.used_work - 1;
+        rejects(same_revision(short_newton), core::FailureCode::ResourceExceeded);
+        auto exact_newton = newton_work;
+        exact_newton.maximum_scalar_work = tangent.used_work;
+        const auto repeated = take(same_revision(exact_newton));
+        CHECK(repeated.used_work == tangent.used_work);
+        for (std::size_t row = 0; row < 12; ++row) {
+            const auto& before_retry = at(tangent.ends, row);
+            const auto& after_retry = at(repeated.ends, row);
+            CHECK(m::compare(before_retry.lower, after_retry.lower) == 0);
+            CHECK(m::compare(before_retry.upper, after_retry.upper) == 0);
+        }
+        const auto updated_data = current_data + "\n";
+        const auto updated = take(core::TrialState::begin(
+            middle, core::TrialId{10}, core::NumericalGeneration{3}, bytes(updated_data), plan));
+        rejects(newton.apply(updated, mass_generations, direction, newton_work, workspace),
+                core::FailureCode::StaleGeneration);
+        const auto law = take(c::CaseBeamConstitutiveReference::prepare(
+            owner, generations, precision, limits, newton_work, plan));
+        const c::CaseBeamMassLimits subtotal_work{768, 30'000'000, {}};
+        const auto apply_loaded = [&](const c::CaseBeamInertiaNewton& stage) {
+            return stage.apply_structure(trial, mass_generations, law, direction, subtotal_work,
+                                         workspace);
+        };
+        const auto apply_with_case_loads = [&](const io::SiCase& source,
+                                               const c::CaseBeamProjectedWorldVelocity& speed) {
+            return c::CaseBeamInertiaNewton::prepare(owner, placement, mass_generations, clock,
+                                                     trial, speed, history, clock_limits, precision,
+                                                     limits, newton_work, plan, &source);
+        };
+        auto observed = apply_loaded(newton);
+        if (loaded) {
+            rejects(observed, core::FailureCode::Unsupported);
+            const auto foreign_case = checked_case(a::fragment("Beam"), "m", true);
+            rejects(apply_with_case_loads(foreign_case, current),
+                    core::FailureCode::StaleGeneration);
+            const auto wrong_side = unpack_fixture_velocity(
+                trial.payload(), reference, generations,
+                {clock_stamp, 0, 2, pchip::RequestedSide::Right}, trial_key);
+            rejects(apply_with_case_loads(si, wrong_side), core::FailureCode::InvalidInput);
+            auto prepared_loads = apply_with_case_loads(si, current);
+            if (!prepared_loads)
+                UNSCOPED_INFO("Load preparation failure "
+                              << static_cast<int>(prepared_loads.error().code) << " in operation "
+                              << static_cast<int>(prepared_loads.error().operation));
+            const auto prescribed = take(std::move(prepared_loads));
+            observed = apply_loaded(prescribed);
+        }
+        const auto subtotal = take(std::move(observed));
+        REQUIRE(subtotal.target == trial_key);
+        CHECK(subtotal.clock.stamp == clock_stamp);
+        CHECK(subtotal.clock.interval == 0);
+        CHECK(subtotal.clock.step == 2);
+        CHECK(subtotal.clock.side == pchip::RequestedSide::Left);
+        CAPTURE(subtotal.used_work);
+        const auto& structure_expected =
+            (loaded ? loads_oracle : structural_oracle).field(eccentric ? "eccentric" : "centred");
+        compare_rows(subtotal.ends, structure_expected.field("force"), true);
+        compare_rows(subtotal.direction, structure_expected.field("direction"), true);
+        auto compare_scalar = [&](const auto& value, const auto& words) {
+            REQUIRE(words.elements.size() == 2);
+            const m::Bound lower{m::Integer{std::string(words.elements[0].text())}, -256};
+            const m::Bound upper{m::Integer{std::string(words.elements[1].text())}, -256};
+            CHECK(m::compare(value.lower, lower) <= 0);
+            CHECK(m::compare(value.upper, upper) >= 0);
+        };
+        compare_scalar(subtotal.stored_energy_joules, structural_oracle.field("stored_energy"));
+        compare_scalar(subtotal.dissipated_power_watts,
+                       structural_oracle.field("dissipated_power"));
+        CHECK(m::compare(subtotal.dissipated_power_watts.lower, {}) > 0);
+        if (eccentric && load_scope == Loads::Beam) {
+            // A fresh anchor can put both rotation increments at zero. The original
+            // world forces and energy are independent of the chart used for rotation.
+            c::CaseBeamCurrentPlacement anchored{trial_key,
+                                                 reference.case_source,
+                                                 reference.beam,
+                                                 reference.section_symmetry_policy,
+                                                 mass_generations,
+                                                 {},
+                                                 {}};
+            for (std::size_t node = 0; node < anchored.ends.size(); ++node) {
+                for (std::size_t i = 0; i < 3; ++i)
+                    anchored.ends[node].origin_metres[i] =
+                        take(placement.ends[node].origin_metres[i].clone(exact_limits, plan));
+                for (std::size_t i = 0; i < 9; ++i) {
+                    const auto& entry = placement.ends[node].rotation[i];
+                    anchored.ends[node].rotation[i] = take(entry.clone(exact_limits, plan));
+                    anchored.chart_anchors[node][i] = take(entry.clone(exact_limits, plan));
+                }
+            }
+            const auto stage = take(c::CaseBeamInertiaNewton::prepare(
+                owner, anchored, mass_generations, clock, trial, current, history, clock_limits,
+                precision, limits, newton_work, plan, &si));
+            const auto physical = take(apply_loaded(stage));
+            REQUIRE(physical.target == trial_key);
+            for (std::size_t node = 0; node < physical.ends.size(); ++node)
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    compare_scalar(physical.ends[node].world_newtons[axis],
+                                   structure_expected.field("force").elements[6 * node + axis]);
+            compare_scalar(physical.stored_energy_joules, structural_oracle.field("stored_energy"));
+            compare_scalar(physical.dissipated_power_watts,
+                           structural_oracle.field("dissipated_power"));
+        }
+        auto stale_reference = generations;
+        stale_reference.reference = core::GeometryGeneration{99};
+        const auto stale_law = take(c::CaseBeamConstitutiveReference::prepare(
+            owner, stale_reference, precision, limits, newton_work, plan));
+        rejects(newton.apply_structure(trial, mass_generations, stale_law, direction, subtotal_work,
+                                       workspace),
+                core::FailureCode::StaleGeneration);
+
+        if (load_scope == Loads::Mixed) {
+            const auto initial_velocity = unpack_fixture_velocity(
+                trial.payload(), reference, generations,
+                {clock_stamp, 0, 0, pchip::RequestedSide::Right}, trial_key);
+            const auto constraints = [&](const c::CaseBeamProjectedWorldVelocity& sample,
+                                         const c::CaseBeamCurrentPlacement& poses,
+                                         const c::CaseBeamMassLimits& work) {
+                return c::evaluate_case_beam_fixed_supports(si, owner, poses, mass_generations,
+                                                            clock, trial, sample, clock_limits,
+                                                            limits, work, plan);
+            };
+            std::ifstream initial_input(UVLAS_BEAM_INITIAL_STRUCTURE_FIXTURE);
+            REQUIRE(initial_input.good());
+            const auto initial_oracle =
+                a::parse(std::string{std::istreambuf_iterator<char>{initial_input}, {}});
+            REQUIRE(initial_oracle.field("schema").text() == "uvlas.beam-initial-structure/1");
+            std::array<c::CaseBeamAccelerationDirection, 2> initial_delta{};
+            const auto& delta = initial_oracle.field("chart_direction_sixteenths").elements;
+            REQUIRE(delta.size() == 12);
+            for (std::size_t i = 0; i < initial_delta.size(); ++i)
+                for (std::size_t j = 0; j < 3; ++j) {
+                    const auto enclosure = [&](std::size_t local) {
+                        const auto coefficient =
+                            static_cast<std::int64_t>(std::stoll(delta[6 * i + local].wire()));
+                        return m::scale(m::integer(coefficient), -4);
+                    };
+                    initial_delta[i].world_metres_per_second_squared[j] = enclosure(j);
+                    initial_delta[i].right_chart_radians_per_second_squared[j] = enclosure(j + 3);
+                }
+            std::ifstream dense_input(UVLAS_BEAM_DENSE_INITIAL_FIXTURE);
+            REQUIRE(dense_input.good());
+            const auto dense_oracle =
+                a::parse(std::string{std::istreambuf_iterator<char>{dense_input}, {}});
+            REQUIRE(dense_oracle.field("schema").text() == "uvlas.beam-dense-initial/1");
+            std::array<c::BeamMassInterval, 6> constraint_acceleration_scales{};
+            c::CaseBeamInitialDenseScales dense_scales{{}, constraint_acceleration_scales};
+            for (std::size_t j = 0; j < dense_scales.acceleration.size(); ++j) {
+                const auto coefficient =
+                    std::stoll(dense_oracle.field("acceleration_scales").elements[j].wire());
+                dense_scales.acceleration[j] = m::integer(coefficient);
+            }
+            for (std::size_t j = 0; j < constraint_acceleration_scales.size(); ++j) {
+                const auto coefficient = std::stoll(
+                    dense_oracle.field("constraint_acceleration_scales").elements[j].wire());
+                constraint_acceleration_scales[j] = m::integer(coefficient);
+            }
+            auto dense_work = subtotal_work;
+            dense_work.maximum_scalar_work = 100'000'000;
+            const auto initial_evaluation = [&](const c::CaseBeamConstitutiveReference& section,
+                                                const c::CaseBeamMassLimits& work,
+                                                const c::CaseBeamInitialDenseScales* dense =
+                                                    nullptr) {
+                return c::CaseBeamInertiaNewton::evaluate_initial(
+                    si, owner, section, placement, mass_generations, clock, trial, initial_velocity,
+                    initial_delta, clock_limits, precision, limits, work, workspace, plan, dense);
+            };
+            auto initial = take(initial_evaluation(law, dense_work, &dense_scales));
+            CAPTURE(initial.used_work);
+            CHECK(initial.generations == mass_generations);
+            CHECK(initial.beam == 1);
+            compare_rows(initial.mass_action, initial_oracle.field("mass_action"), false);
+            compare_rows(initial.residual_at_zero_acceleration,
+                         initial_oracle.field("residual_at_zero_acceleration"), false);
+            for (std::size_t i = 0; i < initial.angular_acceleration.size(); ++i)
+                for (std::size_t j = 0; j < 3; ++j) {
+                    CAPTURE(i, j);
+                    compare_scalar(initial.angular_acceleration[i].world_bias[j],
+                                   initial_oracle.field("angular_world_bias").elements[3 * i + j]);
+                    compare_scalar(
+                        initial.angular_acceleration[i].world_direction[j],
+                        initial_oracle.field("angular_world_direction").elements[3 * i + j]);
+                }
+            rejects(initial_evaluation(stale_law, subtotal_work),
+                    core::FailureCode::StaleGeneration);
+            auto missing_scale = dense_scales;
+            missing_scale.acceleration[3] = {};
+            rejects(initial_evaluation(law, dense_work, &missing_scale),
+                    core::FailureCode::InvalidInput);
+            missing_scale = dense_scales;
+            missing_scale.constraint_acceleration = {};
+            rejects(initial_evaluation(law, dense_work, &missing_scale),
+                    core::FailureCode::InvalidInput);
+            auto short_initial_work = dense_work;
+            short_initial_work.maximum_scalar_work = initial.used_work - 1;
+            rejects(initial_evaluation(law, short_initial_work, &dense_scales),
+                    core::FailureCode::ResourceExceeded);
+            const auto& support_rows = initial.constraints;
+            CHECK(support_rows.target == trial_key);
+            CHECK(support_rows.time.address.step == 0);
+            CHECK(support_rows.time.address.side == pchip::RequestedSide::Right);
+            const auto& rows = fixed_support.field("rows").elements;
+            REQUIRE(support_rows.rows.size() == rows.size());
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                CAPTURE(i);
+                const auto& actual_row = support_rows.rows.values()[i];
+                const auto& row = rows[i];
+                CHECK(actual_row.support == 2);
+                CHECK(actual_row.component == std::stoul(row.field("component").wire()));
+                compare_scalar(actual_row.position, row.field("position"));
+                compare_scalar(actual_row.velocity, row.field("velocity"));
+                compare_scalar(actual_row.acceleration_rhs, row.field("acceleration_rhs"));
+                for (std::size_t j = 0; j < actual_row.chart_gradient.size(); ++j) {
+                    CAPTURE(j);
+                    compare_scalar(actual_row.chart_gradient[j], row.field("gradient").elements[j]);
+                }
+            }
+            auto short_work = newton_work;
+            short_work.maximum_scalar_work = support_rows.used_work - 1;
+            rejects(constraints(initial_velocity, placement, short_work),
+                    core::FailureCode::ResourceExceeded);
+            auto wrong_side =
+                unpack_fixture_velocity(trial.payload(), reference, generations,
+                                        {clock_stamp, 0, 0, pchip::RequestedSide::Left}, trial_key);
+            rejects(constraints(wrong_side, placement, newton_work),
+                    core::FailureCode::InvalidInput);
+            wrong_side.time.side = pchip::RequestedSide::Right;
+            auto& inverted = wrong_side.ends[0].translation_metres_per_second[0];
+            inverted = {q("1"), q("0")};
+            rejects(constraints(wrong_side, placement, newton_work),
+                    core::FailureCode::InvalidInput);
+            wrong_side.state_payload = first_key.payload;
+            rejects(constraints(wrong_side, placement, newton_work),
+                    core::FailureCode::StaleGeneration);
+
+            auto original_rotation = std::move(placement.ends[0].rotation);
+            placement.ends[0].rotation = {q("1"), q("0"), q("0"), q("0"), q("-1"),
+                                          q("0"), q("0"), q("0"), q("-1")};
+            rejects(constraints(initial_velocity, placement, newton_work),
+                    core::FailureCode::PrecisionUnresolved);
+            placement.ends[0].rotation = std::move(original_rotation);
+
+            const auto certify = [&]() {
+                return c::qualify_case_beam_initial_block(si, std::move(initial), limits,
+                                                          newton_work, plan);
+            };
+            auto& duplicate_row = initial.constraints.rows.values()[1];
+            const auto original_row = duplicate_row;
+            duplicate_row = support_rows.rows.values()[0];
+            duplicate_row.support = 3;
+            rejects(certify(), core::FailureCode::RankUnresolved);
+            duplicate_row = original_row;
+
+            const auto block = take(certify());
+            const auto& declarations = block_oracle.field("declarations");
+            const auto compare_scale = [](const auto& scale, const a::JsonToken& literal) {
+                const auto known = m::integer(std::stoll(literal.wire()));
+                CHECK(m::compare(scale.lower, known.lower) == 0);
+                CHECK(m::compare(scale.upper, known.upper) == 0);
+            };
+            const auto compare_axis_scales = [&](const auto& scales, std::string_view translation,
+                                                 std::string_view rotation) {
+                for (std::size_t j = 0; j < 3; ++j) {
+                    compare_scale(scales[j], declarations.field(translation).elements[j]);
+                    compare_scale(scales[j + 3], declarations.field(rotation).elements[j]);
+                }
+            };
+            const auto projected = take(c::project_case_beam_j1_rows(block, newton_work, plan));
+            const auto j1 = projected.structure();
+            constexpr std::size_t beam_columns = 12;
+            REQUIRE(j1.mass.size() == beam_columns * beam_columns);
+            REQUIRE(j1.force.size() == beam_columns);
+            REQUIRE(j1.constraint.size() == block.independent.size() * beam_columns);
+            REQUIRE(j1.acceleration_rhs.size() == block.independent.size());
+            const auto original_clock = block.original.constraints.time.address;
+            c::J1InitialRows pending{};
+            pending.layout = {beam_columns, 1, 0};
+            rejects(projected.bind(pending, block.original.source, trial_key, original_clock),
+                    core::FailureCode::InvalidInput);
+            auto small_projection = newton_work;
+            small_projection.maximum_scalar_work = 3;
+            rejects(c::project_case_beam_j1_rows(block, small_projection, plan),
+                    core::FailureCode::ResourceExceeded);
+
+            m::Work words_work{0, 100'000, {}};
+            const auto decode = [&](const c::J1Enclosures& storage, std::size_t i) {
+                const auto* entry = storage.value(i);
+                REQUIRE(entry != nullptr);
+                const auto midpoint = entry->center();
+                const auto* pair = std::get_if<aero::detail::DoubleWord>(&midpoint);
+                if (!pair)
+                    FAIL("Expected a two-word midpoint for the beam J1 coefficient");
+                const auto high = aero::detail::decode_p1_word(pair->high);
+                const auto low = aero::detail::decode_p1_word(pair->low);
+                const auto radius = aero::detail::decode_p1_word(entry->radius());
+                const auto center = m::add(high, low, words_work);
+                return m::Interval{
+                    m::scale(m::subtract(center, radius, words_work), entry->exponent()).lower,
+                    m::scale(m::add(center, radius, words_work), entry->exponent()).upper};
+            };
+            for (std::size_t i = 0; i < j1.mass.size(); ++i)
+                compare_scalar(decode(j1.mass, i), dense_oracle.field("original_mass").elements[i]);
+            for (std::size_t i = 0; i < j1.force.size(); ++i)
+                compare_scalar(m::negate(decode(j1.force, i), words_work),
+                               initial_oracle.field("residual_at_zero_acceleration").elements[i]);
+            const auto retained_scales = projected.scales();
+            compare_scale(retained_scales.multiplier_work,
+                          declarations.field("multiplier_work_scale"));
+            for (std::size_t i = 0; i < beam_columns; ++i)
+                compare_scale(retained_scales.acceleration[i],
+                              dense_oracle.field("acceleration_scales").elements[i]);
+            const auto& angular_scales = block_oracle.field("si_angular_scales");
+            for (std::size_t j = 0; j < 3; ++j) {
+                compare_scale(block.scales.position[j],
+                              declarations.field("beam_translation").elements[j]);
+                compare_scale(block.scales.physical_velocity[j],
+                              declarations.field("structural_velocity").elements[j]);
+                compare_scalar(block.scales.position[j + 3],
+                               angular_scales.field("beam_rotation").elements[j]);
+                compare_scalar(block.scales.physical_velocity[j + 3],
+                               angular_scales.field("structural_angular_velocity").elements[j]);
+            }
+            compare_axis_scales(block.scales.force, "force_balance", "moment_balance");
+            compare_axis_scales(block.scales.reaction, "reaction_force", "reaction_moment");
+            compare_scale(block.scales.multiplier_work,
+                          declarations.field("multiplier_work_scale"));
+            const auto& block_expected = block_oracle.field("support").elements;
+            REQUIRE(block.normalized.size() == block_expected.size());
+            REQUIRE(block.independent.size() == block_expected.size());
+            std::array<c::BeamMassInterval, 6> multipliers{};
+            REQUIRE(block.independent.size() == multipliers.size());
+            const auto& multiplier_values =
+                block_oracle.field("dimensionless_multiplier_eighths").elements;
+            for (std::size_t i = 0; i < block_expected.size(); ++i) {
+                CAPTURE(i);
+                CHECK(block.independent.values()[i] == i);
+                const auto& normalized = block.normalized.values()[i];
+                const auto& expected = block_expected[i];
+                compare_scalar(normalized.original_scale, expected.field("original_scale"));
+                compare_scalar(retained_scales.original_constraint[i],
+                               expected.field("original_scale"));
+                compare_scalar(normalized.position, expected.field("position"));
+                compare_scalar(normalized.velocity, expected.field("velocity"));
+                compare_scalar(normalized.acceleration_rhs, expected.field("acceleration_rhs"));
+                compare_scalar(normalized.acceleration_action,
+                               expected.field("acceleration_action"));
+                compare_scalar(decode(j1.acceleration_rhs, i), expected.field("acceleration_rhs"));
+                compare_scale(retained_scales.constraint_acceleration[i],
+                              dense_oracle.field("constraint_acceleration_scales").elements[i]);
+                for (std::size_t j = 0; j < normalized.gradient.size(); ++j) {
+                    compare_scalar(normalized.gradient[j], expected.field("gradient").elements[j]);
+                    compare_scalar(decode(j1.constraint, i * beam_columns + j),
+                                   expected.field("gradient").elements[j]);
+                }
+                multipliers[i] = m::scale(m::integer(std::stoll(multiplier_values[i].wire())), -3);
+            }
+            const auto dual =
+                take(c::apply_case_beam_initial_multipliers(block, multipliers, newton_work));
+            compare_rows(dual, block_oracle.field("multiplier_action"), false);
+            for (std::size_t i = 0; i < block.scaled_mass_action.size(); ++i) {
+                compare_scalar(block.scaled_mass_action[i],
+                               block_oracle.field("mass_action").elements[i]);
+                compare_scalar(block.scaled_residual_at_zero_acceleration[i],
+                               block_oracle.field("residual_at_zero_acceleration").elements[i]);
+            }
+            REQUIRE(block.original.dense_mass.has_value());
+            REQUIRE(block.scaled_dense.has_value());
+            if (block.original.dense_mass && block.scaled_dense) {
+                const auto& raw_dense = *block.original.dense_mass;
+                const auto& scaled_dense = *block.scaled_dense;
+                constexpr std::size_t n = 12;
+                REQUIRE(raw_dense.row_major.size() == n * n);
+                REQUIRE(scaled_dense.mass.size() == n * n);
+                REQUIRE(scaled_dense.constraints.size() == n * block.independent.size());
+                REQUIRE(scaled_dense.multiplier_force.size() == n * block.independent.size());
+                REQUIRE(scaled_dense.right_hand_side.size() == n + block.independent.size());
+                for (std::size_t i = 0; i < n; ++i)
+                    for (std::size_t j = 0; j < n; ++j) {
+                        CAPTURE(i, j);
+                        const auto entry = i * n + j;
+                        const auto& row = raw_dense.row_major.values()[entry];
+                        const auto& column = raw_dense.row_major.values()[j * n + i];
+                        CHECK(m::compare(row.lower, column.lower) == 0);
+                        CHECK(m::compare(row.upper, column.upper) == 0);
+                        compare_scalar(row, dense_oracle.field("original_mass").elements[entry]);
+                        compare_scalar(scaled_dense.mass.values()[entry],
+                                       dense_oracle.field("scaled_mass").elements[entry]);
+                    }
+                for (std::size_t i = 0; i < scaled_dense.constraints.size(); ++i)
+                    compare_scalar(scaled_dense.constraints.values()[i],
+                                   dense_oracle.field("scaled_constraint").elements[i]);
+                for (std::size_t i = 0; i < scaled_dense.multiplier_force.size(); ++i)
+                    compare_scalar(scaled_dense.multiplier_force.values()[i],
+                                   dense_oracle.field("scaled_multiplier_force").elements[i]);
+                for (std::size_t i = 0; i < scaled_dense.right_hand_side.size(); ++i)
+                    compare_scalar(scaled_dense.right_hand_side.values()[i],
+                                   dense_oracle.field("scaled_rhs").elements[i]);
+            }
+        }
+
+        auto wrong_chart = mass_generations;
+        wrong_chart.chart = core::ChartGeneration{99};
+        rejects(newton.apply(trial, wrong_chart, direction, newton_work, workspace),
+                core::FailureCode::StaleGeneration);
+
+        rejects(mass(placement, std::span{history}.first(1), mass_work),
+                core::FailureCode::StaleGeneration);
+        placement.generations.chart = core::ChartGeneration{2};
+        rejects(mass(placement, history, mass_work), core::FailureCode::StaleGeneration);
+        placement.generations = mass_generations;
+        auto& rotation_word = placement.ends[0].rotation[0];
+        auto proper_word = std::move(rotation_word);
+        rotation_word = q("2");
+        rejects(mass(placement, history, mass_work), core::FailureCode::GeometryInvalid);
+        rotation_word = std::move(proper_word);
+        auto& origin_word = placement.ends[0].origin_metres[0];
+        auto valid_origin = std::move(origin_word);
+        origin_word = q("10");
+        rejects(mass(placement, history, mass_work), core::FailureCode::GeometryInvalid);
+        origin_word = std::move(valid_origin);
+        auto short_mass = mass_work;
+        short_mass.maximum_scalar_work = actual.scalar_work - 1;
+        rejects(mass(placement, history, short_mass), core::FailureCode::ResourceExceeded);
+        short_mass.maximum_scalar_work = inertia.scalar_work - 1;
+        rejects(full(placement, history, short_mass), core::FailureCode::ResourceExceeded);
+    }
+
+    const auto fails = [&](const auto& bad, core::FailureCode code) {
+        REQUIRE_FALSE(bad);
+        CHECK(bad.error().code == code);
+        CHECK(bad.error().operation == core::Operation::EvaluateStep);
+    };
+    fails(evaluate({}, limits), core::FailureCode::StaleGeneration);
+    fails(evaluate(std::span{history}.first(1), limits), core::FailureCode::StaleGeneration);
+    const std::array reversed{history[1], history[0]};
+    fails(evaluate(reversed, limits), core::FailureCode::StaleGeneration);
+    const auto [other_oldest, other_target] = initial_state(oldest_data + "\n");
+    const core::ParentIdentity wrong_payload{other_oldest.id(), other_oldest.numerical_generation(),
+                                             other_target.payload};
+    CHECK(other_oldest.id() == oldest.id());
+    CHECK(other_oldest.numerical_generation() == oldest.numerical_generation());
+    REQUIRE(wrong_payload != first_key);
+    const std::array foreign{
+        history[0], c::CaseBeamAcceptedWorldVelocity{wrong_payload, other_target.parent, before}};
+    fails(evaluate(foreign, limits), core::FailureCode::StaleGeneration);
+
+    current.time.interval = 1;
+    fails(evaluate(history, limits), core::FailureCode::StaleGeneration);
+    current.time.interval = 0;
+    current.time.side = pchip::RequestedSide::Right;
+    fails(evaluate(history, limits), core::FailureCode::InvalidInput);
+    current.time.side = pchip::RequestedSide::Left;
+    current.generations.precision = core::PrecisionGeneration{3};
+    fails(evaluate(history, limits), core::FailureCode::StaleGeneration);
+    current.generations = generations;
+    current.model_generation = core::ModelGeneration{9};
+    fails(evaluate(history, limits), core::FailureCode::StaleGeneration);
+    current.model_generation = trial_key.model_generation;
+    ++current.source.source.byte_count;
+    fails(evaluate(history, limits), core::FailureCode::StaleGeneration);
+    current.source = reference.case_source;
+    current.time.stamp.generation = pchip::PchipInputGeneration{10};
+    fails(evaluate(history, limits), core::FailureCode::StaleGeneration);
+    current.time.stamp = clock_stamp;
+    auto& rate = current.ends[1].spatial_rotation_radians_per_second[2];
+    std::swap(rate.lower, rate.upper);
+    fails(evaluate(history, limits), core::FailureCode::InvalidInput);
+    std::swap(rate.lower, rate.upper);
+    auto short_limits = limits;
+    short_limits.maximum_scalar_operations = good.work.scalar_operations - 1;
+    fails(evaluate(history, short_limits), core::FailureCode::ResourceExceeded);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source stop;
+    stop.request_stop();
+    short_limits = limits;
+    short_limits.cancellation = stop.get_token();
+    fails(evaluate(history, short_limits), core::FailureCode::Cancelled);
+    CHECK(trial.target() == trial_key);
+    REQUIRE(trial.replace_payload(bytes(current_data), plan));
+    fails(evaluate(history, limits), core::FailureCode::StaleGeneration);
+    CHECK(std::ranges::equal(middle.payload(), bytes(middle_data)));
+    CHECK(std::ranges::equal(oldest.payload(), bytes(oldest_data)));
+}
+
+TEST_CASE("Owned beam mass action integrates weighted velocity columns in their fixed chart",
+          "[BM-D05][V-BEAM][verification][negative]") {
+    namespace m = uvlas::aero::detail::p1;
+    auto beam = a::fragment("Beam");
+    std::array<int, 6> models{};
+    bool times_pi = false;
+    SECTION("A calibrated matrix section") {
+        beam.field("section").set("line_density", a::parse("3"));
+        beam.field("section").set("inertia", a::parse("[[3,0,0],[0,4,0],[0,0,5]]"));
+        models = {3, 3, 3, 3, 4, 5};
+    }
+    SECTION("A rectangular section") {
+        beam.set("section", a::parse(R"({"kind":"rectangle","sides":[2,3],"young":12,
+            "poisson":0.25,"density":2,"effective_shear":[3,4],"torsion":5,"warping":"free"})"));
+        models = {12, 12, 12, 13, 9, 4};
+    }
+    SECTION("A circular section retains the symbolic pi factor") {
+        beam.set("section", a::parse(R"({"kind":"circle","radius":2,"young":12,
+            "poisson":0.25,"density":7,"effective_shear":[3,4],"warping":"free"})"));
+        models = {28, 28, 28, 56, 28, 28};
+        times_pi = true;
+    }
+    beam.set("coordinate", a::parse(R"({"kind":"arclength","length":2})"));
+    const auto owner = prepared(std::move(beam));
+    const auto& qualified = take(owner.view()).get();
+    core::ResourcePlan plan{budget};
+    const core::AcceptancePlan conditions = {
+        {{core::ObservationId{1}, core::ScopeId{1}, 1, core::Precision::Binary64},
+         {core::ObservationId{2}, core::ScopeId{2}, 1, core::Precision::Binary64},
+         {core::ObservationId{3}, core::ScopeId{3}, 1, core::Precision::Binary64},
+         {core::ObservationId{4}, core::ScopeId{4}, 1, core::Precision::Binary64}}};
+    const auto model = take(core::Model::create(qualified.case_source.source.digest.bytes,
+                                                core::ModelGeneration{1}, conditions, plan));
+    const std::array payload{std::byte{32}};
+    auto trial = take(core::TrialState::initial(model, core::TrialId{3},
+                                                core::NumericalGeneration{5}, payload, plan));
+    const c::CaseBeamMassGenerations generations{
+        core::GeometryGeneration{81}, core::ChartGeneration{9}, core::PrecisionGeneration{2}};
+    const c::CaseBeamMassLimits work{4096, 1'000'000, {}};
+    c::CaseBeamMassKinematics input{trial.target(), qualified.case_source,
+                                    qualified.beam, qualified.section_symmetry_policy,
+                                    generations,    {}};
+    std::array leading{m::integer(1), m::integer(-1)};
+    std::array trailing{m::integer(0), m::integer(1)};
+    const auto radius = m::scale(m::integer(1), -5).upper;
+    for (std::size_t j = 0; j < 6; ++j) {
+        input.columns[j][j] = {leading, {}};
+        input.columns[6 + j][j] = {trailing, {}};
+    }
+    const auto exact =
+        take(c::CaseBeamMassAction::prepare(owner, trial, generations, input, work, plan));
+    input.columns[10][4].uniform_tail = radius;
+    const auto uncertain =
+        take(c::CaseBeamMassAction::prepare(owner, trial, generations, input, work, plan));
+    std::array<c::CaseBeamAccelerationDirection, 2> direction;
+    const std::array<long long, 6> a0{2, -3, 5, -7, 11, -13}, a1{17, -19, 23, -29, 31, -37};
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        direction[0].world_metres_per_second_squared[axis] = m::integer(a0[axis]);
+        direction[1].world_metres_per_second_squared[axis] = m::integer(a1[axis]);
+        direction[0].right_chart_radians_per_second_squared[axis] = m::integer(a0[axis + 3]);
+        direction[1].right_chart_radians_per_second_squared[axis] = m::integer(a1[axis + 3]);
+    }
+    const m::Bound carry{m::Integer{1} << 256, -255};
+    direction[0].world_metres_per_second_squared[0] = {carry, carry};
+    // The consumer owns its polynomial words, even if the producer reuses its storage.
+    std::ranges::fill(leading, m::integer(99));
+    std::ranges::fill(trailing, m::integer(-99));
+    const auto observed = take(exact.apply(trial, generations, direction, work, plan));
+    const auto widened = take(uncertain.apply(trial, generations, direction, work, plan));
+    CHECK(observed.target == trial.target());
+    const auto wrong_owner = exact.apply_reference(direction, work, plan);
+    REQUIRE_FALSE(wrong_owner);
+    CHECK(wrong_owner.error().code == core::FailureCode::StaleGeneration);
+    m::Work compare{0, 1000, {}};
+    // The consecutive decimal endpoints independently enclose pi.
+    const m::Integer pi_digits{
+        "314159265358979323846264338327950288419716939937510582097494459230781640628620899"};
+    m::Integer decimal_scale{1};
+    for (unsigned i = 0; i < 80; ++i)
+        decimal_scale *= 10;
+    const m::Interval independent_pi = m::divide({{pi_digits, 0}, {m::Integer{pi_digits + 1}, 0}},
+                                                 {{decimal_scale, 0}, {decimal_scale, 0}}, compare);
+    const auto value = [](const c::CaseBeamMassActionResult& rows, std::size_t node,
+                          std::size_t index) -> const c::BeamMassInterval& {
+        return index < 3 ? rows.ends[node].world_newtons[index]
+                         : rows.ends[node].right_chart_newton_metres[index - 3];
+    };
+    for (std::size_t j = 0; j < 6; ++j) {
+        for (std::size_t end = 0; end < 2; ++end) {
+            // Integrate the closed-form linear shape products exactly.
+            const auto n =
+                end == 0 ? (2 * a0[j] + a1[j]) * models[j] : (a0[j] + 2 * a1[j]) * models[j];
+            auto rational = m::divide(m::integer(n), m::integer(3), compare);
+            if (times_pi)
+                rational = m::multiply(rational, independent_pi, compare);
+            const auto& computed = value(observed, end, j);
+            CHECK(m::compare(computed.lower, rational.lower) <= 0);
+            CHECK(m::compare(computed.upper, rational.upper) >= 0);
+            CHECK(m::compare(m::subtract(computed, {computed.lower, computed.lower}, compare).upper,
+                             m::scale(m::integer(1), -200).upper) < 0);
+            const auto& bound = value(widened, end, j);
+            CHECK(m::compare(bound.lower, computed.lower) <= 0);
+            CHECK(m::compare(bound.upper, computed.upper) >= 0);
+        }
+    }
+    CHECK(m::compare(value(widened, 1, 4).lower, value(observed, 1, 4).lower) < 0);
+    CHECK(m::compare(value(widened, 1, 4).upper, value(observed, 1, 4).upper) > 0);
+
+    // A particular omitted term epsilon*t^2 has the supplied uniform bound.
+    // Its independent cross and self integrals are epsilon/12 and
+    // epsilon/2 + epsilon^2/5, respectively.
+    const auto epsilon = m::scale(m::integer(1), -5);
+    const auto cross = m::divide(epsilon, m::integer(12), compare);
+    const auto self =
+        m::add(m::scale(epsilon, -1),
+               m::divide(m::multiply(epsilon, epsilon, compare), m::integer(5), compare), compare);
+    auto physical_mass = m::integer(2LL * models[4]);
+    if (times_pi)
+        physical_mass = m::multiply(physical_mass, independent_pi, compare);
+    const auto first_change =
+        m::multiply(physical_mass, m::multiply(cross, m::integer(a1[4]), compare), compare);
+    const auto second_change =
+        m::multiply(physical_mass,
+                    m::add(m::multiply(cross, m::integer(a0[4]), compare),
+                           m::multiply(self, m::integer(a1[4]), compare), compare),
+                    compare);
+    for (std::size_t end = 0; end < 2; ++end) {
+        const auto changed =
+            m::add(value(observed, end, 4), end == 0 ? first_change : second_change, compare);
+        CHECK(m::compare(value(widened, end, 4).lower, changed.lower) <= 0);
+        CHECK(m::compare(value(widened, end, 4).upper, changed.upper) >= 0);
+    }
+
+    auto short_work = work;
+    short_work.maximum_scalar_work = observed.scalar_work - 1;
+    const auto shortened = exact.apply(trial, generations, direction, short_work, plan);
+    REQUIRE_FALSE(shortened);
+    CHECK(shortened.error().code == core::FailureCode::ResourceExceeded);
+    core::ResourcePlan zero{0};
+    const auto short_arena = exact.apply(trial, generations, direction, work, zero);
+    REQUIRE_FALSE(short_arena);
+    CHECK(short_arena.error().code == core::FailureCode::ResourceExceeded);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source cancel;
+    cancel.request_stop();
+    short_work = work;
+    short_work.cancellation = cancel.get_token();
+    const auto stopped = exact.apply(trial, generations, direction, short_work, plan);
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code == core::FailureCode::Cancelled);
+    auto other_generations = generations;
+    other_generations.chart = core::ChartGeneration{10};
+    const auto wrong_chart = exact.apply(trial, other_generations, direction, work, plan);
+    REQUIRE_FALSE(wrong_chart);
+    CHECK(wrong_chart.error().code == core::FailureCode::StaleGeneration);
+    std::array<m::Interval, c::CaseBeamMassAction::maximum_coefficients + 1> oversized;
+    input.columns[0][0].coefficients = oversized;
+    const auto over = c::CaseBeamMassAction::prepare(owner, trial, generations, input, work, plan);
+    REQUIRE_FALSE(over);
+    CHECK(over.error().code == core::FailureCode::ResourceExceeded);
+    const auto replay = take(exact.apply(trial, generations, direction, work, plan));
+    CHECK(m::compare(value(replay, 1, 4).lower, value(observed, 1, 4).lower) == 0);
+    REQUIRE(trial.replace_payload(payload, plan));
+    const auto stale = exact.apply(trial, generations, direction, work, plan);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+}
+
+TEST_CASE("Case beam reference generates the twelve original mass rows",
+          "[BM-D05][V-BEAM][verification][negative]") {
+    namespace m = uvlas::aero::detail::p1;
+    const auto width = exact_decimal("1e-39");
+    const BeamLogPrecision precision{width, width};
+    const c::CaseBeamMassLimits work{768, 15'000'000, {}};
+    core::ResourcePlan plan{budget};
+    auto input = a::fragment("Beam");
+    bool finite = false;
+    SECTION("straight") {}
+    SECTION("thin and near the Log cut") {
+        finite = true;
+        input = near_cut_beam(LogCase::Inside);
+    }
+    const auto source = [&] {
+        const auto owner = prepared(input);
+        return take(owner.view()).get().case_source;
+    }();
+    const auto action = [&] {
+        const auto owner = prepared(std::move(input));
+        return take(c::CaseBeamMassAction::prepare_reference(owner, precision, limits, work, plan));
+    }();
+    const std::array<std::array<long long, 6>, 2> seed{
+        {{2, -3, 5, 17, -19, 23}, {-7, 11, -13, -29, 31, -37}}};
+    std::array<c::CaseBeamAccelerationDirection, 2> direction;
+    for (std::size_t end = 0; end < 2; ++end) {
+        for (std::size_t i = 0; i < 3; ++i) {
+            direction[end].world_metres_per_second_squared[i] = m::integer(seed[end][i]);
+            direction[end].right_chart_radians_per_second_squared[i] = m::integer(seed[end][3 + i]);
+        }
+    }
+    const auto result = take(action.apply_reference(direction, work, plan));
+    CAPTURE(result.scalar_work);
+    REQUIRE(result.beam == 1);
+    CHECK(result.source.source.digest.bytes == source.source.digest.bytes);
+    // At the straight reference, the spatial spin interpolates linearly.
+    // The translational velocity adds t(1-t)(w_A-w_B)×e_x/2 to the linear
+    // interpolation. Multiply these degree-two column polynomials and
+    // integrate each monomial exactly on the unit interval.
+    const std::array<std::array<long long, 2>, 12> expected{{{-1, 2},
+                                                             {10, 3},
+                                                             {19, 12},
+                                                             {5, 6},
+                                                             {-5, 4},
+                                                             {7, 3},
+                                                             {-2, 1},
+                                                             {17, 3},
+                                                             {-17, 12},
+                                                             {-41, 6},
+                                                             {29, 4},
+                                                             {-28, 3}}};
+    m::Work compare{0, 1000, {}};
+    a::JsonToken finite_rows;
+    if (finite) {
+        std::ifstream fixture(UVLAS_BEAM_REFERENCE_MASS_FIXTURE);
+        REQUIRE(fixture.good());
+        const auto read = a::parse(std::string{std::istreambuf_iterator<char>{fixture}, {}});
+        REQUIRE(read.field("schema").text() == "uvlas.beam-reference-mass/1");
+        REQUIRE(read.field("source_sha256").text() ==
+                "fe5efb321c2ed91cee2b695a5d87af40a5aba9a1b1e66dcfc56c0682b580a54d");
+        REQUIRE(read.field("binary_exponent").wire() == "-256");
+        finite_rows = read.field("rows");
+        REQUIRE(finite_rows.elements.size() == expected.size());
+    }
+    for (std::size_t row = 0; row < expected.size(); ++row) {
+        CAPTURE(row);
+        const auto index = row % 6;
+        const auto& end = result.ends[row / 6];
+        const auto& observed =
+            index < 3 ? end.world_newtons[index] : end.right_chart_newton_metres[index - 3];
+        auto oracle =
+            m::divide(m::integer(expected[row][0]), m::integer(expected[row][1]), compare);
+        if (finite) {
+            const auto& words = finite_rows.elements[row].elements;
+            REQUIRE(words.size() == 2);
+            oracle = {{m::Integer{std::string(words[0].text())}, -256},
+                      {m::Integer{std::string(words[1].text())}, -256}};
+        }
+        CHECK(m::compare(observed.lower, oracle.lower) <= 0);
+        CHECK(m::compare(observed.upper, oracle.upper) >= 0);
+        CHECK(m::compare(m::subtract(observed, {observed.lower, observed.lower}, compare).upper,
+                         m::scale(m::integer(1), -80).upper) < 0);
+    }
+    auto short_work = work;
+    short_work.maximum_scalar_work = result.scalar_work - 1;
+    const auto shortened = action.apply_reference(direction, short_work, plan);
+    REQUIRE_FALSE(shortened);
+    CHECK(shortened.error().code == core::FailureCode::ResourceExceeded);
+}
+
+TEST_CASE("Case beam reference mass rejects invalid geometry and interrupted preparation",
+          "[BM-D05][V-BEAM][negative]") {
+    const auto width = exact_decimal("1e-39");
+    const BeamLogPrecision precision{width, width};
+    const c::CaseBeamMassLimits work{768, 15'000'000, {}};
+    core::ResourcePlan plan{budget};
+    const auto outside = prepared(near_cut_beam(LogCase::Outside));
+    const auto denied =
+        c::CaseBeamMassAction::prepare_reference(outside, precision, limits, work, plan);
+    REQUIRE_FALSE(denied);
+    CHECK(denied.error().code == core::FailureCode::ChartSingular);
+
+    auto stretched = a::fragment("Beam");
+    stretched.field("nodes").elements[1].set("origin", a::parse("[10,0,0]"));
+    const auto long_screw = prepared(std::move(stretched));
+    REQUIRE(c::qualify_case_beam_reference_log(long_screw, precision, limits, plan));
+    const auto unbounded =
+        c::CaseBeamMassAction::prepare_reference(long_screw, precision, limits, work, plan);
+    REQUIRE_FALSE(unbounded);
+    CHECK(unbounded.error().code == core::FailureCode::PrecisionUnresolved);
+
+    const auto owner = prepared(a::fragment("Beam"));
+    const auto log = take(c::qualify_case_beam_reference_log(owner, precision, limits, plan));
+    auto geometry = limits;
+    geometry.maximum_scalar_operations = log.work.scalar_operations;
+    const auto exhausted_geometry =
+        c::CaseBeamMassAction::prepare_reference(owner, precision, geometry, work, plan);
+    REQUIRE_FALSE(exhausted_geometry);
+    CHECK(exhausted_geometry.error().code == core::FailureCode::ResourceExceeded);
+
+    auto stopped = work;
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+    std::stop_source cancel;
+    cancel.request_stop();
+    stopped.cancellation = cancel.get_token();
+    const auto interrupted =
+        c::CaseBeamMassAction::prepare_reference(owner, precision, limits, stopped, plan);
+    REQUIRE_FALSE(interrupted);
+    CHECK(interrupted.error().code == core::FailureCode::Cancelled);
+}
+
+TEST_CASE("A free beam Case retains its real two-state BDF2 ancestry and terminal observation",
+          "[V-BEAM][J1-D01][J1-D03][J1-D06][J1-D08][N4-05][verification][negative]") {
+    namespace linear = numerics::linear;
+    namespace pchip = aero::detail::pchip;
+    const BeamAlgebraicConsumer consumer;
+    std::ifstream fixture_file(UVLAS_BEAM_UNIFORM_TRANSIENT_FIXTURE);
+    REQUIRE(fixture_file.good());
+    auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
+    auto expected_failure = std::optional<core::FailureCode>{};
+    SECTION("A common translation leaves a stress-free beam at zero strain") {}
+    SECTION("A different initial velocity at one end needs another startup") {
+        input.field("initial")
+            .field("state")
+            .field("beams")
+            .elements.front()
+            .field("nodes")
+            .elements.back()
+            .set("linear_velocity", a::parse("[0.25,-0.25,0.0625]"));
+        expected_failure = core::FailureCode::Unsupported;
+    }
+    SECTION("The declared Case step budget cannot be exceeded") {
+        input.field("resources").set("maximum_steps", a::parse("1"));
+        expected_failure = core::FailureCode::ResourceExceeded;
+    }
+    SECTION("An expired Case wall budget cannot confirm a candidate") {
+        input.field("resources").set("maximum_wall_seconds", a::parse("1e-13"));
+        expected_failure = core::FailureCode::ResourceExceeded;
+    }
+    const auto source = checked_case_root(input);
+    const auto& source_case = take(source.source_case()).get();
+    const auto capacity =
+        take(source_case.root()).resources.record().maximum_memory_bytes.unsigned_value();
+    core::ResourcePlan plan{capacity};
+    const auto beam = take(
+        c::prepare_case_beam_reference_input(source, 1, BeamSectionSymmetry::Exact, limits, plan));
+    const core::AcceptancePlan assessments{
+        {{core::ObservationId{101}, core::ScopeId{1}, 1, core::Precision::Binary64},
+         {core::ObservationId{102}, core::ScopeId{2}, 1, core::Precision::Binary64},
+         {core::ObservationId{103}, core::ScopeId{3}, 1, core::Precision::Binary64},
+         {core::ObservationId{104}, core::ScopeId{4}, 1, core::Precision::Binary64}}};
+    const auto model =
+        take(c::prepare_case_beam_step_model(beam, core::ModelGeneration{1}, assessments, plan));
+    const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
+    const c::CaseFlowClockLimits clock_limits{
+        {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
+        1,
+        2};
+    const auto clock =
+        take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
+    const auto width = take(R::from_decimal("1e-35", exact_limits, plan));
+    const structure::detail::BeamLogPrecision log{width, width};
+    const c::CaseBeamMassGenerations generations{
+        core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
+    const c::CaseBeamMassLimits mass{768, 70'000'000, {}};
+    const auto law = take(c::CaseBeamConstitutiveReference::prepare(
+        beam, {generations.reference, generations.precision}, log, limits, mass, plan));
+    auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
+    std::array<double, 12> scale{};
+    scale.fill(1.);
+    std::array<linear::UnitDimensions, 12> acceleration_units{}, force_units{};
+    for (std::size_t i = 0; i < 12; ++i) {
+        acceleration_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, -2, 0, 0, 0, 0};
+        force_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 2), 1, -2, 0, 0, 0, 0};
+    }
+    const linear::Context context{
+        {model.fingerprint(), model.generation(), generations.reference, generations.chart,
+         core::SparsityGeneration{4}, core::NumericalGeneration{3}, core::ScaleGeneration{6},
+         generations.precision, core::Precision::Binary64, core::WakePolicyGeneration{8},
+         core::TimeIntervalGeneration{9}, core::BackendGeneration{10}},
+        core::TrialId{3},
+        core::ScopeId{12},
+        core::ScopeId{13},
+        0.1875};
+    const c::CaseBeamEndpointBalanceRequest recovery{
+        {scale, scale, acceleration_units, force_units, context},
+        {linear::RetainedPrecision{core::NumericalGeneration{31}}, {}, consumer},
+        {linear::Norm::Infinity, 1e-25, 0., 1e-23, core::ObservationId{20},
+         core::ObservationId{21}},
+        {12, 1, 5, 5, linear::EstimateAdmission{1U << 20U}},
+        {1e-12, 1e-12, 1e-25, 0.},
+        core::RhsGeneration{32},
+        100'000,
+        c::J1EndpointRefinement{core::RhsGeneration{33}, core::NumericalGeneration{34}}};
+    auto run = c::run_case_beam_uniform_translation(source, beam, law, clock, generations, model,
+                                                    clock_limits, log, limits, mass, recovery,
+                                                    workspace, plan);
+    if (expected_failure) {
+        REQUIRE_FALSE(run);
+        CHECK(run.error().code == *expected_failure);
+        return;
+    }
+    const auto solution = take(std::move(run));
+    const auto first = solution.first.history(), second = solution.second.history();
+    CHECK(solution.initial.accepted().id().value() == 1);
+    CHECK(first.velocity.accepted.id.value() == 2);
+    CHECK(second.velocity.accepted.id.value() == 3);
+    CHECK(first.velocity.predecessor == solution.initial.history().velocity.accepted);
+    CHECK(second.velocity.predecessor == first.velocity.accepted);
+    CHECK(solution.endpoint.algorithmic.target == solution.second.placement().target);
+    REQUIRE(solution.endpoint.physical.original_residual.size() == 12);
+    for (const auto& row : solution.endpoint.physical.original_residual.values())
+        CHECK(row.has_value());
+    REQUIRE(solution.observations.size() == 1);
+    const auto& point = solution.observations.values()[0];
+    if (!point) {
+        FAIL("missing beam observation");
+        return;
+    }
+    const auto& observation = *point;
+    // The endpoint starts at (7/4,0,0), travels 1/8 s at (1/8,-1/4,1/16) m/s.
+    constexpr std::array expected{1.765625, -0.03125, 0.0078125};
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto* value = std::get_if<io::ScaledBinary64>(&observation.world_position[i]);
+        REQUIRE(value != nullptr);
+        CHECK(value->radius == 0.);
+        CHECK(std::scalbn(value->center, static_cast<int>(value->exponent2)) == expected[i]);
+    }
+}
+
+namespace {
+void configure_beam_wall_budget(a::JsonToken& input) {
+    if constexpr (UVLAS_BEAM_WALL_SECONDS > 0)
+        input.field("resources")
+            .set("maximum_wall_seconds", a::parse(std::to_string(UVLAS_BEAM_WALL_SECONDS)));
+}
+
+void check_loaded_beam_endpoints(bool continue_to_second) {
+    namespace linear = numerics::linear;
+    namespace pchip = aero::detail::pchip;
+    const BeamAlgebraicConsumer consumer;
+    std::ifstream fixture_file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
+    REQUIRE(fixture_file.good());
+    auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
+    if (continue_to_second) {
+        input.field("analysis")
+            .field("intervals")
+            .elements.front()
+            .set("end", a::parse("0.00390625"));
+        input.field("resources").set("maximum_wall_seconds", a::parse("420"));
+        auto& observations = input.field("observations").elements;
+        auto terminal = observations.front();
+        terminal.set("id", a::string("2"));
+        terminal.field("comparison").set("window", a::parse("[0.00390625, 0.00390625]"));
+        observations.push_back(std::move(terminal));
+        input.field("output")
+            .field("observations")
+            .field("observations")
+            .elements.push_back(a::string("2"));
+    }
+    configure_beam_wall_budget(input);
+    const auto source = checked_case_root(input);
+    const auto& source_case = take(source.source_case()).get();
+    const auto capacity =
+        take(source_case.root()).resources.record().maximum_memory_bytes.unsigned_value();
+    core::ResourcePlan plan{capacity};
+    const auto beam = take(
+        c::prepare_case_beam_reference_input(source, 1, BeamSectionSymmetry::Exact, limits, plan));
+    const core::AcceptancePlan assessments{
+        {{core::ObservationId{101}, core::ScopeId{1}, 1, core::Precision::TwoWord},
+         {core::ObservationId{102}, core::ScopeId{2}, 1, core::Precision::TwoWord},
+         {core::ObservationId{103}, core::ScopeId{3}, 1, core::Precision::TwoWord},
+         {core::ObservationId{104}, core::ScopeId{4}, 1, core::Precision::TwoWord}}};
+    const auto model =
+        take(c::prepare_case_beam_step_model(beam, core::ModelGeneration{1}, assessments, plan));
+    const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
+    const c::CaseFlowClockLimits clock_limits{
+        {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
+        1,
+        2};
+    const auto clock =
+        take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
+    const auto width = take(R::from_decimal("1e-35", exact_limits, plan));
+    const structure::detail::BeamLogPrecision log{width, width};
+    const c::CaseBeamMassGenerations generations{
+        core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
+    const c::CaseBeamMassLimits mass{768, 70'000'000, {}};
+    const auto law = take(c::CaseBeamConstitutiveReference::prepare(
+        beam, {generations.reference, generations.precision}, log, limits, mass, plan));
+    auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
+    std::array<double, 12> scale{};
+    scale.fill(1.);
+    std::array<linear::UnitDimensions, 12> acceleration_units{}, force_units{};
+    for (std::size_t i = 0; i < 12; ++i) {
+        acceleration_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, -2, 0, 0, 0, 0};
+        force_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 2), 1, -2, 0, 0, 0, 0};
+    }
+    const linear::Context context{
+        {model.fingerprint(), model.generation(), generations.reference, generations.chart,
+         core::SparsityGeneration{4}, core::NumericalGeneration{1}, core::ScaleGeneration{6},
+         generations.precision, core::Precision::Binary64, core::WakePolicyGeneration{8},
+         core::TimeIntervalGeneration{9}, core::BackendGeneration{10}},
+        core::TrialId{1},
+        core::ScopeId{12},
+        core::ScopeId{13},
+        0.};
+    const c::CaseBeamEndpointBalanceRequest recovery{
+        {scale, scale, acceleration_units, force_units, context},
+        {linear::RetainedPrecision{core::NumericalGeneration{31}}, {}, consumer},
+        {linear::Norm::Infinity, 1e-12, 0., 1e-12, core::ObservationId{20},
+         core::ObservationId{21}},
+        {12, 1, 5, 5, linear::EstimateAdmission{1U << 20U}},
+        {1e-12, 1e-12, 5e-13, 0.},
+        core::RhsGeneration{32},
+        100'000,
+        c::J1EndpointRefinement{core::RhsGeneration{33}, core::NumericalGeneration{34}}};
+    const auto initial = take(c::CaseBeamLoadedInitial::initialize(
+        source, beam, law, clock, generations, model,
+        {core::TrialId{1}, core::NumericalGeneration{1}, core::AcceptedStateId{1}}, clock_limits,
+        log, limits, mass, recovery, workspace, plan));
+    REQUIRE(initial.physical().physical.original_residual.size() == 12);
+    CHECK(initial.physical().supports.target == initial.state().placement().target);
+    auto correction = recovery;
+    std::array<linear::UnitDimensions, 12> chart_units{};
+    for (std::size_t i = 0; i < chart_units.size(); ++i)
+        chart_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
+    constexpr auto h = 0.001953125;
+    correction.scales.unknown_units = chart_units;
+    correction.scales.context.time = h;
+    auto physical = recovery;
+    physical.scales.context.time = h;
+    auto advanced = c::advance_case_beam_first_newton(
+        source, beam, law, clock, generations, initial, core::TrialId{2},
+        core::NumericalGeneration{2}, clock_limits, log, limits, mass, correction, physical,
+        workspace, plan);
+    if (!advanced)
+        FAIL("First loaded beam endpoint failed with " << static_cast<int>(advanced.error().code));
+    const auto result = take(std::move(advanced));
+    CHECK(result.state.accepted().id().value() == 2);
+    CHECK(result.state.history().velocity.predecessor ==
+          initial.state().history().velocity.accepted);
+    CHECK(result.endpoint.physical.supports.target == result.state.placement().target);
+    REQUIRE(result.endpoint.physical.physical.original_residual.size() == 12);
+    for (const auto& row : result.endpoint.physical.physical.original_residual.values())
+        CHECK(row.has_value());
+    for (const auto upper : result.qualification_upper)
+        CHECK(upper <= 1.);
+    REQUIRE(result.observations.size() == (continue_to_second ? 2 : 1));
+    const auto& first_point = result.observations.values().front();
+    if (!first_point) {
+        FAIL("missing beam observation");
+        return;
+    }
+    for (const auto& scalar : first_point->world_position)
+        CHECK(std::holds_alternative<io::ScaledTwoWord>(scalar));
+    if (!continue_to_second)
+        return;
+
+    auto second_correction = correction;
+    auto second_physical = physical;
+    second_correction.scales.context.time = 2 * h;
+    second_physical.scales.context.time = 2 * h;
+    const auto first_target = result.state.placement().target;
+    auto advanced_second = c::advance_case_beam_second_newton(
+        source, beam, law, clock, generations, initial, result,
+        core::TrialId{first_target.trial.value() + 1},
+        core::NumericalGeneration{first_target.numerical_generation.value() + 1}, clock_limits, log,
+        limits, mass, second_correction, second_physical, workspace, plan);
+    if (!advanced_second)
+        FAIL("Second loaded beam endpoint failed with "
+             << static_cast<int>(advanced_second.error().code));
+    const auto second = take(std::move(advanced_second));
+    CHECK(second.state.accepted().id().value() == 3);
+    CHECK(second.state.history().velocity.predecessor == result.state.history().velocity.accepted);
+    CHECK(second.endpoint.algorithmic.target == second.state.placement().target);
+    CHECK(second.endpoint.supports.target == second.state.placement().target);
+    REQUIRE(second.endpoint.physical.original_residual.size() == 12);
+    for (const auto& row : second.endpoint.physical.original_residual.values())
+        CHECK(row.has_value());
+    for (const auto upper : second.qualification_upper)
+        CHECK(upper <= 1.);
+    REQUIRE(second.observations.size() == 2);
+    CHECK_FALSE(second.observations.values().front());
+    const auto& second_point = second.observations.values().back();
+    if (!second_point) {
+        FAIL("missing beam observation");
+        return;
+    }
+    for (const auto& scalar : second_point->world_position)
+        CHECK(std::holds_alternative<io::ScaledTwoWord>(scalar));
+}
+} // namespace
+
+TEST_CASE("A loaded free beam qualifies its actual first Newton endpoint",
+          "[.beam-loaded-startup][V-BEAM][J1-D01][J1-D03][J1-D06][J1-D08][N4-05][verification]") {
+    check_loaded_beam_endpoints(false);
+}
+
+TEST_CASE("A loaded free beam qualifies its second BDF2 endpoint from two accepted states",
+          "[.beam-loaded-second][V-BEAM][J1-D01][J1-D06][J1-D08][N4-05][verification]") {
+    check_loaded_beam_endpoints(true);
+}
+
+namespace {
+enum class SupportedBeamStep : std::uint8_t { Initial, First, Second };
+
+void check_supported_beam(SupportedBeamStep requested) {
+    namespace linear = numerics::linear;
+    namespace enclosed_linear = coupling::detail::enclosed_linear;
+    namespace m = aero::detail::p1;
+    namespace pchip = aero::detail::pchip;
+    std::ifstream fixture(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
+    REQUIRE(fixture.good());
+    auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture}, {}});
+    if (requested == SupportedBeamStep::Second) {
+        input.field("analysis")
+            .field("intervals")
+            .elements.front()
+            .set("end", a::parse("0.00390625"));
+        auto& observations = input.field("observations").elements;
+        auto second = observations.front();
+        second.set("id", a::string("2"));
+        second.field("comparison").set("window", a::parse("[0.00390625,0.00390625]"));
+        observations.push_back(std::move(second));
+        input.field("output")
+            .field("observations")
+            .field("observations")
+            .elements.push_back(a::string("2"));
+    }
+    auto& model_input = input.field("model");
+    model_input.field("beams").elements.front().field("section").set("center", a::parse("[0,0,0]"));
+    model_input.set("supports", a::parse(R"([{"id":"2","kind":"constraint",
+      "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
+      "components":[0],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
+      "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+    input.field("analysis").set("loads", a::parse(R"([{"id":"1","kind":"point_force",
+      "target":{"target":{"kind":"beam","id":"1"},"coordinates":[1.75,0,0],"side":"interior"},
+      "frame":"world","series":{"kind":"constant","value":[7,0,0]}}])"));
+    auto& nodes =
+        input.field("initial").field("state").field("beams").elements.front().field("nodes");
+    for (auto& node : nodes.elements) {
+        node.set("rotation", a::parse("[[1,0,0],[0,1,0],[0,0,1]]"));
+        node.set("linear_velocity", a::parse("[0,0,0]"));
+        node.set("angular_velocity", a::parse("[0,0,0]"));
+    }
+    nodes.elements[1].set("position", a::parse("[1.75,0,0]"));
+    for (auto& scale : input.field("numerics").field("scales").elements) {
+        if (scale.field("kind").text() == "physical_layout_policy") {
+            scale.set("constraint", a::parse(R"({"kind":"physical",
+              "position":{"kind":"values","values":[1,1,1]},"orientation":{"kind":"none"},
+              "multiplier_work_scale":1,"reaction_force":[1,1,1],"reaction_moment":[1,1,1]})"));
+        }
+    }
+    auto expected_error = std::optional<core::FailureCode>{};
+    bool invalid_reaction_scale = false;
+    bool invalid_support_units = false;
+    bool invalid_state_accuracy = false;
+    bool require_free_beam = false;
+    SECTION("the exact axial reference") {}
+    if (requested == SupportedBeamStep::Initial) {
+        SECTION("position outside the original support tolerance") {
+            nodes.elements[0].set("position", a::parse("[0.000001,0,0]"));
+            expected_error = core::FailureCode::LinearUnconverged;
+        }
+        SECTION("velocity outside the original support tolerance") {
+            nodes.elements[0].set("linear_velocity", a::parse("[0.000001,0,0]"));
+            expected_error = core::FailureCode::LinearUnconverged;
+        }
+        SECTION("reaction scale exceeds the Case declaration") {
+            invalid_reaction_scale = true;
+            expected_error = core::FailureCode::InvalidInput;
+        }
+        SECTION("support acceleration units are wrong") {
+            invalid_support_units = true;
+            expected_error = core::FailureCode::InvalidInput;
+        }
+        SECTION("initial support tolerance exceeds the Case declaration") {
+            invalid_state_accuracy = true;
+            expected_error = core::FailureCode::InvalidInput;
+        }
+        SECTION("support accuracy is missing") {
+            require_free_beam = true;
+            expected_error = core::FailureCode::Unsupported;
+        }
+    }
+
+    configure_beam_wall_budget(input);
+    const auto source = checked_case_root(input);
+    core::ResourcePlan plan{take(take(source.source_case()).get().root())
+                                .resources.record()
+                                .maximum_memory_bytes.unsigned_value()};
+    const auto beam = take(
+        c::prepare_case_beam_reference_input(source, 1, BeamSectionSymmetry::Exact, limits, plan));
+    const core::AcceptancePlan assessments{
+        {{core::ObservationId{101}, core::ScopeId{1}, 1, core::Precision::TwoWord},
+         {core::ObservationId{102}, core::ScopeId{2}, 1, core::Precision::TwoWord},
+         {core::ObservationId{103}, core::ScopeId{3}, 1, core::Precision::TwoWord},
+         {core::ObservationId{104}, core::ScopeId{4}, 1, core::Precision::TwoWord}}};
+    const auto model =
+        take(c::prepare_case_beam_step_model(beam, core::ModelGeneration{1}, assessments, plan));
+    const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
+    const c::CaseFlowClockLimits clock_limits{
+        {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
+        1,
+        2};
+    const auto clock =
+        take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
+    const auto width = take(R::from_decimal("1e-35", exact_limits, plan));
+    const structure::detail::BeamLogPrecision log{width, width};
+    const c::CaseBeamMassGenerations generations{
+        core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
+    const c::CaseBeamMassLimits mass{768, 70'000'000, {}};
+    const auto law = take(c::CaseBeamConstitutiveReference::prepare(
+        beam, {generations.reference, generations.precision}, log, limits, mass, plan));
+    auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
+    std::array<double, 13> unknown_scale{}, residual_scale{};
+    unknown_scale.fill(1.);
+    residual_scale.fill(1.);
+    if (invalid_reaction_scale)
+        unknown_scale.back() = 2.;
+    std::array<linear::UnitDimensions, 13> unknown_units{}, residual_units{};
+    for (std::size_t i = 0; i < 12; ++i) {
+        unknown_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, -2, 0, 0, 0, 0};
+        residual_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 2), 1, -2, 0, 0, 0, 0};
+    }
+    unknown_units.back() = residual_units.front();
+    residual_units.back() = invalid_support_units ? residual_units.front() : unknown_units.front();
+    const linear::Context context{
+        {model.fingerprint(), model.generation(), generations.reference, generations.chart,
+         core::SparsityGeneration{4}, core::NumericalGeneration{1}, core::ScaleGeneration{6},
+         generations.precision, core::Precision::Binary64, core::WakePolicyGeneration{8},
+         core::TimeIntervalGeneration{9}, core::BackendGeneration{10}},
+        core::TrialId{1},
+        core::ScopeId{12},
+        core::ScopeId{13},
+        0.};
+    const BeamAlgebraicConsumer consumer;
+    const c::CaseBeamEndpointBalanceRequest recovery{
+        {unknown_scale, residual_scale, unknown_units, residual_units, context},
+        {linear::RetainedPrecision{core::NumericalGeneration{31}}, {}, consumer},
+        {linear::Norm::Infinity, 1e-12, 0., 1e-12, core::ObservationId{20},
+         core::ObservationId{21}},
+        {13, 1, 5, 5, linear::EstimateAdmission{1U << 20U}},
+        {1e-12, 1e-12, 5e-13, 0.},
+        core::RhsGeneration{32},
+        100'000,
+        c::J1EndpointRefinement{core::RhsGeneration{33}, core::NumericalGeneration{34}}};
+    m::Work work{0, 10'000, {}};
+    const auto threshold = m::divide(m::integer(1), m::integer(10'000'000'000'000), work);
+    const auto position_fraction = invalid_state_accuracy ? m::integer(1) : threshold;
+    const c::CaseBeamInitialStateAccuracy accuracy{position_fraction, threshold,
+                                                   c::CaseBeamCaseTranslationRateScales{}};
+    const auto initial = c::CaseBeamLoadedInitial::initialize(
+        source, beam, law, clock, generations, model,
+        {core::TrialId{1}, core::NumericalGeneration{1}, core::AcceptedStateId{1}}, clock_limits,
+        log, limits, mass, recovery, workspace, plan, require_free_beam ? nullptr : &accuracy);
+    if (expected_error) {
+        REQUIRE_FALSE(initial);
+        CHECK(initial.error().code == *expected_error);
+        return;
+    }
+    REQUIRE(initial);
+    CHECK(initial->state().accepted().id().value() == 1);
+    const auto& physical = initial->physical();
+    CHECK(physical.supports.target == initial->state().placement().target);
+    CHECK(physical.supports.time.address.side == pchip::RequestedSide::Right);
+    REQUIRE(physical.supports.rows.size() == 1);
+    const auto& support = physical.supports.rows.values().front();
+    CHECK(support.support == 2);
+    CHECK(support.endpoint == 0);
+    CHECK(support.component == 0);
+    REQUIRE(physical.physical.original_residual.size() == 13);
+    for (const auto& row : physical.physical.original_residual.values()) {
+        if (!row) {
+            FAIL("missing original beam residual");
+            continue;
+        }
+        CHECK(m::compare(m::absolute(enclosed_linear::physical_enclosure(*row, work)).upper,
+                         threshold.lower) < 0);
+    }
+    const auto near = [&](const c::BeamMassInterval& value, const c::BeamMassInterval& exact) {
+        CHECK(m::compare(m::absolute(m::subtract(value, exact, work)).upper, threshold.lower) < 0);
+    };
+    if (!physical.qualified_initial_support) {
+        FAIL("missing initial support qualification");
+        return;
+    }
+    near(physical.qualified_initial_support->maximum_position_fraction, m::integer(0));
+    near(physical.qualified_initial_support->maximum_velocity_fraction, m::integer(0));
+    near(support.position, m::integer(0));
+    near(support.velocity, m::integer(0));
+    // Consistent axial mass is (rho*L/6)*[[2,1],[1,2]], with rho*L=7/2 kg.
+    // Root acceleration is zero; tip force 7 N gives a_tip=6 m/s² and lambda=-7/2 N
+    // in M*a+G^T*lambda=f. The physical support reaction on the beam is +7/2 N.
+    for (std::size_t end = 0; end < 2; ++end)
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            near(physical.physical_world[end].translation_metres_per_second_squared[axis],
+                 m::integer(end == 1 && axis == 0 ? 6 : 0));
+            near(physical.physical_world[end].spatial_rotation_radians_per_second_squared[axis],
+                 m::integer(0));
+        }
+    const auto exact_root_force = m::divide(m::integer(7), m::integer(2), work);
+    for (std::size_t end = 0; end < 2; ++end)
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            near(physical.support_force_newtons[end][axis],
+                 end == 0 && axis == 0 ? exact_root_force : m::integer(0));
+    REQUIRE(physical.physical.original_multipliers.size() == 1);
+    const auto lambda = physical.physical.original_multipliers.values().front();
+    near(enclosed_linear::word_enclosure(aero::detail::DoubleWord{lambda[0], lambda[1]}, work),
+         m::divide(m::integer(-7), m::integer(2), work));
+
+    if (requested == SupportedBeamStep::Initial)
+        return;
+
+    const auto bytes = initial->state().accepted().payload();
+    const std::vector<std::byte> parent_payload{bytes.begin(), bytes.end()};
+    auto correction = recovery;
+    std::array<linear::UnitDimensions, 12> placement_units{};
+    for (std::size_t i = 0; i < placement_units.size(); ++i)
+        placement_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
+    correction.scales = {std::span{unknown_scale}.first(12), std::span{residual_scale}.first(12),
+                         placement_units, std::span{residual_units}.first(12), context};
+    if (requested == SupportedBeamStep::First) {
+        auto wrong_recovery_scale = recovery;
+        auto inflated = unknown_scale;
+        inflated.back() = 2.;
+        wrong_recovery_scale.scales.unknown = inflated;
+        const auto rejected = c::advance_case_beam_first_newton(
+            source, beam, law, clock, generations, *initial, core::TrialId{2},
+            core::NumericalGeneration{2}, clock_limits, log, limits, mass, correction,
+            wrong_recovery_scale, workspace, plan);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == core::FailureCode::InvalidInput);
+        CHECK(std::ranges::equal(initial->state().accepted().payload(), parent_payload));
+    }
+    const auto terminal = take(c::advance_case_beam_first_newton(
+        source, beam, law, clock, generations, *initial, core::TrialId{2},
+        core::NumericalGeneration{2}, clock_limits, log, limits, mass, correction, recovery,
+        workspace, plan));
+    CHECK(std::ranges::equal(initial->state().accepted().payload(), parent_payload));
+    CHECK(terminal.state.accepted().id().value() == 2);
+    CHECK(terminal.state.history().velocity.predecessor ==
+          initial->state().history().velocity.accepted);
+    CHECK(terminal.endpoint.physical.supports.target == terminal.state.placement().target);
+    REQUIRE(terminal.endpoint.physical.supports.rows.size() == 1);
+    if (requested == SupportedBeamStep::First)
+        CHECK(terminal.endpoint.physical.supports.time.address.side == pchip::RequestedSide::Left);
+    near(terminal.endpoint.physical.supports.rows.values().front().position, m::integer(0));
+    near(terminal.endpoint.physical.supports.rows.values().front().velocity, m::integer(0));
+    REQUIRE(terminal.endpoint.physical.physical.original_residual.size() == 13);
+    for (const auto& row : terminal.endpoint.physical.physical.original_residual.values()) {
+        if (!row) {
+            FAIL("missing original beam residual");
+            continue;
+        }
+        near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
+    }
+    for (const auto& row : terminal.endpoint.algorithmic_original_momentum)
+        near(row, m::integer(0));
+    for (const auto bound : terminal.qualification_upper)
+        CHECK(bound <= 1.);
+
+    // A constant 7 N tip force with K=EA/L, consistent axial mass, and
+    // the first BDF2 Taylor starter gives (K + 9*m/(4*h^2)) q = 7 + m*a0/2.
+    const auto ratio = [&](int numerator, int denominator) {
+        return m::divide(m::integer(numerator), m::integer(denominator), work);
+    };
+    const auto h = ratio(1, 512), mass_tip = ratio(7, 6), stiffness = ratio(200, 7);
+    const auto rate = m::divide(ratio(3, 2), h, work);
+    const auto denominator =
+        m::add(stiffness, m::multiply(mass_tip, m::multiply(rate, rate, work), work), work);
+    const auto q_tip = m::divide(ratio(21, 2), denominator, work);
+    const auto elastic = m::multiply(stiffness, q_tip, work);
+    const auto a_tip = m::divide(m::subtract(m::integer(7), elastic, work), mass_tip, work);
+    const auto velocity = c::case_pg_intervals::rational(
+        terminal.state.velocity().ends[1].translation_metres_per_second[0].lower,
+        limits.algebra.maximum_value_bits, work);
+    near(velocity, m::multiply(rate, q_tip, work));
+    const auto reaction = m::subtract(m::multiply(ratio(7, 12), a_tip, work), elastic, work);
+    near(terminal.endpoint.algorithmic_support_force_newtons[0][0], reaction);
+    near(terminal.endpoint.physical.support_force_newtons[0][0], reaction);
+    near(terminal.endpoint.algorithmic[1].translation_metres_per_second_squared[0], a_tip);
+    near(terminal.endpoint.physical.physical_world[1].translation_metres_per_second_squared[0],
+         a_tip);
+    const auto tip =
+        c::case_pg_intervals::rational(terminal.state.placement().ends[1].origin_metres[0],
+                                       limits.algebra.maximum_value_bits, work);
+    near(tip, m::add(ratio(7, 4), q_tip, work));
+    REQUIRE(terminal.observations.size() == (requested == SupportedBeamStep::Second ? 2 : 1));
+    REQUIRE(terminal.observations.values().front().has_value());
+    if (requested != SupportedBeamStep::Second)
+        return;
+
+    const auto second = take(c::advance_case_beam_second_newton(
+        source, beam, law, clock, generations, *initial, terminal, core::TrialId{30},
+        core::NumericalGeneration{30}, clock_limits, log, limits, mass, correction, recovery,
+        workspace, plan));
+    CHECK(initial->state().accepted().id().value() == 1);
+    CHECK(terminal.state.accepted().id().value() == 2);
+    CHECK(second.state.accepted().id().value() == 3);
+    CHECK(second.state.history().velocity.predecessor ==
+          terminal.state.history().velocity.accepted);
+    CHECK(second.endpoint.supports.target == second.state.placement().target);
+    CHECK(second.endpoint.algorithmic.target == second.state.placement().target);
+    REQUIRE(second.endpoint.supports.rows.size() == 1);
+    CHECK(second.endpoint.supports.time.address.side == pchip::RequestedSide::Left);
+    near(second.endpoint.supports.rows.values().front().position, m::integer(0));
+    near(second.endpoint.supports.rows.values().front().velocity, m::integer(0));
+    REQUIRE(second.endpoint.physical.original_residual.size() == 13);
+    for (const auto& row : second.endpoint.physical.original_residual.values()) {
+        if (!row) {
+            FAIL("missing original beam residual");
+            continue;
+        }
+        near(enclosed_linear::physical_enclosure(*row, work), m::integer(0));
+    }
+    for (const auto& row : second.endpoint.algorithmic_original_momentum)
+        near(row, m::integer(0));
+    for (const auto bound : second.qualification_upper)
+        CHECK(bound <= 1.);
+
+    // D_h q2 = (3*q2 - 4*q1 + q0)/(2*h), with q0=u0=0. The
+    // independent expected values use q1 from the closed form above.
+    const auto two_over_h = m::divide(m::integer(2), h, work);
+    const auto u1 = m::multiply(rate, q_tip, work);
+    const auto rhs_rate =
+        m::multiply(two_over_h, m::add(m::multiply(rate, q_tip, work), u1, work), work);
+    const auto q2 = m::divide(m::add(m::integer(7), m::multiply(mass_tip, rhs_rate, work), work),
+                              denominator, work);
+    const auto u2 =
+        m::subtract(m::multiply(rate, q2, work), m::multiply(two_over_h, q_tip, work), work);
+    const auto elastic2 = m::multiply(stiffness, q2, work);
+    const auto a2 = m::divide(m::subtract(m::integer(7), elastic2, work), mass_tip, work);
+    const auto reaction2 = m::subtract(m::multiply(ratio(7, 12), a2, work), elastic2, work);
+    near(second.endpoint.algorithmic_support_force_newtons[0][0], reaction2);
+    near(second.endpoint.physical_support_force_newtons[0][0], reaction2);
+    near(second.endpoint.physical_world[1].translation_metres_per_second_squared[0], a2);
+    const auto interval = [&](const R& exact) {
+        return c::case_pg_intervals::rational(exact, limits.algebra.maximum_value_bits, work);
+    };
+    const auto& algorithmic =
+        second.endpoint.algorithmic.ends[1].translation_metres_per_second_squared[0];
+    near({interval(algorithmic.lower).lower, interval(algorithmic.upper).upper}, a2);
+    near(interval(second.state.placement().ends[1].origin_metres[0]),
+         m::add(ratio(7, 4), q2, work));
+    near(interval(second.state.velocity().ends[1].translation_metres_per_second[0].lower), u2);
+    REQUIRE(second.observations.size() == 2);
+    REQUIRE(second.observations.values()[1].has_value());
+}
+} // namespace
+
+TEST_CASE("A supported loaded beam commits its original right-limit balance and reaction",
+          "[V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification][negative]") {
+    check_supported_beam(SupportedBeamStep::Initial);
+}
+
+TEST_CASE(
+    "A supported loaded beam commits its first physical time step",
+    "[.beam-supported-first][V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification][negative]") {
+    check_supported_beam(SupportedBeamStep::First);
+}
+
+TEST_CASE("A supported loaded beam commits its second BDF2 time step",
+          "[.beam-supported-second][V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification]") {
+    check_supported_beam(SupportedBeamStep::Second);
+}

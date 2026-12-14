@@ -289,10 +289,43 @@ TEST_CASE("PG nonconforming full trace owns coefficient rows and the original du
             as.front().edge, as.front().first, split_eta, as.front().along_first, split_along, {}},
         PgTraceEdgeSpan{
             as.front().edge, split_eta, as.front().last, split_along, as.front().along_last, {}}};
-    const auto support =
-        take(PgFullTrace::prepare_support(a, support_spans, info.left, ca, limits, ws, plan));
+    core::ResourcePlan support_budget{profile};
+    const auto support = take(
+        PgFullTrace::prepare_support(a, support_spans, info.left, ca, limits, ws, support_budget));
     const auto fixed = take(support.info());
     REQUIRE(fixed.overlaps == 2);
+    REQUIRE(fixed.nonzeros > 0);
+    auto exact_trace_limits = limits;
+    exact_trace_limits.maximum_nonzeros = fixed.nonzeros - 1;
+    core::ResourcePlan short_nonzeros{profile};
+    check_failure(PgFullTrace::prepare_support(a, support_spans, info.left, ca, exact_trace_limits,
+                                               ws, short_nonzeros),
+                  core::FailureCode::ResourceExceeded);
+    exact_trace_limits.maximum_nonzeros = fixed.nonzeros;
+    core::ResourcePlan replay_budget{support_budget.allocated_bytes()};
+    const auto replay = take(PgFullTrace::prepare_support(a, support_spans, info.left, ca,
+                                                          exact_trace_limits, ws, replay_budget));
+    CHECK(replay_budget.allocated_bytes() == support_budget.allocated_bytes());
+    REQUIRE(replay.original_rows().size() == support.original_rows().size());
+    for (std::size_t i = 0; i < support.original_rows().size(); ++i) {
+        const auto& original = support.original_rows()[i];
+        const auto& row = replay.original_rows()[i];
+        CHECK(row.overlap == original.overlap);
+        CHECK(row.field == original.field);
+        CHECK(row.power == original.power);
+        CHECK(row.unique_row == original.unique_row);
+        CHECK(row.scale == original.scale);
+        CHECK(row.prescribed == original.prescribed);
+    }
+    REQUIRE(take(replay.info()).unique_rows == fixed.unique_rows);
+    for (std::size_t i = 0; i < fixed.unique_rows; ++i) {
+        const auto ordinal = static_cast<core::Index>(i);
+        const auto original = take(support.unique_row(ordinal));
+        const auto row = take(replay.unique_row(ordinal));
+        CHECK(std::ranges::equal(original, row, [](const auto& expected, const auto& actual) {
+            return expected.column == actual.column && expected.coefficient == actual.coefficient;
+        }));
+    }
     const auto bending_slope = [](const PgTraceOriginalRow& row) {
         return row.field == PgCoefficientField::C && row.power == 1;
     };
@@ -607,6 +640,23 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
     CHECK(report.pivot_capacity <= chart_limits.maximum_pivots);
     CHECK(report.work_row_capacity <= chart_limits.maximum_row_terms);
     CHECK(report.arithmetic.allocated_owned_payload_bytes > 0);
+    auto actual_limits = chart_limits;
+    const auto factor_terms = report.lower_terms + report.upper_terms;
+    REQUIRE(factor_terms > 0);
+    actual_limits.maximum_factor_terms = factor_terms - 1;
+    check_failure(prepare_chart(just_enough, actual_limits), core::FailureCode::ResourceExceeded);
+    REQUIRE(just_enough.info().has_value());
+    actual_limits.maximum_factor_terms = factor_terms;
+    core::ResourcePlan factor_budget{report.arithmetic.allocated_owned_payload_bytes};
+    const auto budgeted = take(
+        PgSparseChart::prepare(std::move(just_enough), actual_limits, workspace, factor_budget));
+    const auto budgeted_report = take(budgeted.preparation());
+    CHECK(factor_budget.allocated_bytes() == report.arithmetic.allocated_owned_payload_bytes);
+    CHECK(budgeted_report.factor_term_capacity == factor_terms);
+    CHECK(budgeted_report.lower_terms == report.lower_terms);
+    CHECK(budgeted_report.upper_terms == report.upper_terms);
+    CHECK(take(budgeted.identity()) == take(chart.identity()));
+    CHECK(std::ranges::equal(budgeted.free_columns(), chart.free_columns()));
     CHECK(report.timing.value_or(core::StageTiming{}).calls == 1);
     CHECK(report.timing.value_or(core::StageTiming{}).elapsed_nanoseconds > 0);
     CHECK(
