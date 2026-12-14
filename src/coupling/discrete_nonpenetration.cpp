@@ -1139,6 +1139,7 @@ struct WakePositionData {
     core::PlannedBuffer<NativeCirculationRows> bound;
     core::PlannedBuffer<Sample> samples;
     core::PlannedBuffer<a::P1ComplexWords> values;
+    core::PlannedBuffer<p::Interval> normal_velocity;
     Staging backing;
     std::span<NonpenetrationVector> displacement;
     p::Interval h;
@@ -6317,7 +6318,7 @@ core::Result<WakePositionAction> WakePositionAction::prepare(
     const WakeTransportClock& clock, const FreeWakeTrialLimits& limits,
     linear::FixedPreconditionerIdentity identity, a::SharedP1Workspace& shared,
     a::LocalPacketWorkspace& local, a::P1Workspace& kernel, core::ResourcePlan& memory,
-    const std::stop_token& stop) noexcept {
+    const std::stop_token& stop, std::span<const WakeKinematicVelocity> velocity_columns) noexcept {
     return core::guard_entry(
         evaluate, core::FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<WakePositionAction> {
@@ -6327,12 +6328,13 @@ core::Result<WakePositionAction> WakePositionAction::prepare(
                 p::Work work{0, budget.steps, stop};
                 work.step();
                 const auto count = links.size(), n = input.collocations.size();
-                if (!count || !n ||
+                if (!count || !n || velocity_columns.size() % n != 0 ||
                     budget.induction_accuracy.representation != core::Precision::TwoWord)
                     reject(core::FailureCode::InvalidInput);
                 if (count > limits.velocity.max_particles ||
                     count > limits.transport.maximum_particles ||
-                    sum_budget(n, multiply_budget(3, count)) >
+                    sum_budget(sum_budget(n, multiply_budget(3, count)),
+                               velocity_columns.size() / n) >
                         static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max()))
                     reject(core::FailureCode::ResourceExceeded);
                 const auto& geometry = require(input.contact.geometry()).get();
@@ -6384,6 +6386,8 @@ core::Result<WakePositionAction> WakePositionAction::prepare(
                 WakePositionData::Staging nodes;
                 const auto particles = stage_vectors(nodes, count, memory, a::PointId{0});
                 data.samples = allocate<WakePositionData::Sample>(memory, n + count);
+                if (!velocity_columns.empty())
+                    data.normal_velocity = allocate<p::Interval>(memory, velocity_columns.size());
                 const auto samples = data.samples.values();
                 for (std::size_t i = 0; i < count; ++i) {
                     work.step();
@@ -6404,6 +6408,14 @@ core::Result<WakePositionAction> WakePositionAction::prepare(
                         for (auto& component : normal)
                             component = projected_midpoint(component, work);
                         saved.rows.values()[i].normal = normal;
+                        for (std::size_t j = 0; j < velocity_columns.size() / n; ++j) {
+                            work.step();
+                            const auto& column = velocity_columns[j * n + panel.caller];
+                            if (column.facet != input.collocations[panel.caller].facet)
+                                reject(core::FailureCode::StaleGeneration);
+                            data.normal_velocity.values()[j * n + i] =
+                                dot(normal, import(column.response, work), work);
+                        }
                         sample.query = std::move(saved.rows.values()[i].query);
                     } else {
                         sample.query = std::move(queries.resolved.values()[i - n]);
@@ -6457,7 +6469,8 @@ core::Index WakePositionAction::order() const noexcept {
         return 0;
     const auto& data = data_.values().front();
     const auto n = data.bound.values().front().rows.size();
-    return static_cast<core::Index>(n + 3 * (data.samples.size() - n));
+    return static_cast<core::Index>(n + 3 * (data.samples.size() - n) +
+                                    data.normal_velocity.size() / n);
 }
 
 core::Result<void> WakePositionAction::validate_frozen_state() const noexcept {
@@ -6516,8 +6529,9 @@ core::Result<void> WakePositionAction::apply(std::span<const double> input,
                 for (std::size_t i = 0; i < input.size(); ++i) {
                     work.step();
                     const double factor =
-                        i < n ? 1.
-                              : (data.samples.values()[n + (i - n) / 3].first ? first : retained);
+                        i < n || i >= input.size() - data.normal_velocity.size() / n
+                            ? 1.
+                            : (data.samples.values()[n + (i - n) / 3].first ? first : retained);
                     if (!std::isfinite(input[i]))
                         reject(core::FailureCode::Nonfinite);
                     output[i] = factor * input[i];
@@ -6595,6 +6609,12 @@ core::Result<void> WakePositionAction::action(std::span<const double> input, std
                         error[index] = parts[2];
                     }
                 };
+                const auto speeds = input.last(data.normal_velocity.size() / n);
+                for (std::size_t j = 0; j < speeds.size(); ++j) {
+                    work.step();
+                    publish(input.size() - speeds.size() + j,
+                            import(a::SingleWord{speeds[j]}, work));
+                }
                 for (std::size_t i = 0; i < samples.size(); ++i) {
                     work.step();
                     const auto& sample = samples[i];
@@ -6616,7 +6636,15 @@ core::Result<void> WakePositionAction::action(std::span<const double> input, std
                     for (std::size_t k = 0; k < 3; ++k)
                         induced[k] = import(result.velocity_direction[k].real, work);
                     if (i < n) {
-                        publish(i, dot(saved.rows.values()[i].normal, induced, work));
+                        auto residual = dot(saved.rows.values()[i].normal, induced, work);
+                        for (std::size_t j = 0; j < speeds.size(); ++j) {
+                            work.step();
+                            const auto speed = import(a::SingleWord{speeds[j]}, work);
+                            const auto change =
+                                p::multiply(data.normal_velocity.values()[j * n + i], speed, work);
+                            residual = p::subtract(residual, change, work);
+                        }
+                        publish(i, residual);
                     } else {
                         const auto dx = import(data.displacement[sample.column], work);
                         for (std::size_t k = 0; k < 3; ++k) {
