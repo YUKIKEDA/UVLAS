@@ -1268,6 +1268,13 @@ TEST_CASE(
         rejects(
             newton.centerline_motion(trial, mass_generations, q("5", "4"), newton_work, workspace),
             core::FailureCode::InvalidInput);
+        const c::CaseBeamPhysicalSample stale{updated.target(), {}};
+        rejects(newton.centerline_motion(trial, mass_generations, q("1", "2"), newton_work,
+                                         workspace, &stale),
+                core::FailureCode::StaleGeneration);
+        CHECK_FALSE(take(newton.centerline_motion(trial, mass_generations, q("1", "2"), newton_work,
+                                                  workspace))
+                        .physical_metres_per_second_squared.has_value());
         auto short_curve = newton_work;
         short_curve.maximum_scalar_work = 1;
         rejects(
@@ -2408,6 +2415,40 @@ void verify_material_samples(const c::CaseBeamLoadedFirst& first, std::span<Worl
         return std::pair{point, speed};
     };
     const auto [middle, middle_rate] = midpoint(left, right, left_rate, right_rate);
+    // Differentiate t' once more, using the physical acceleration solved
+    // at this endpoint, not the algorithmic derivative of the BDF velocity.
+    const auto& physical = first.endpoint.physical.physical_world;
+    const auto& a0 = physical[0].translation_metres_per_second_squared;
+    const auto& a1 = physical[1].translation_metres_per_second_squared;
+    const auto& alpha0 = physical[0].spatial_rotation_radians_per_second_squared;
+    const auto& alpha1 = physical[1].spatial_rotation_radians_per_second_squared;
+    WorldPoint chord{}, rate{}, acceleration_difference{}, spin_sum_rate{}, spin_difference_rate{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        chord[i] = sub(right[i], left[i]);
+        rate[i] = sub(right_rate[i], left_rate[i]);
+        acceleration_difference[i] = sub(a1[i], a0[i]);
+        spin_difference_rate[i] = sub(alpha1[i], alpha0[i]);
+        spin_sum_rate[i] = add(alpha1[i], alpha0[i]);
+    }
+    const auto projection = dot(tangent, spin_difference);
+    const auto projection_rate =
+        add(dot(tangent_rate, spin_difference), dot(tangent, spin_difference_rate));
+    const auto factor_rate = m::scale(mul(sub(factor, one), projection), -1);
+    WorldPoint tangent_second{}, middle_acceleration{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto linear =
+            add(mul(factor_rate, spin_difference[i]), mul(factor, spin_difference_rate[i]));
+        const auto angular =
+            add(cross(spin_sum_rate, tangent, i), cross(spin_sum, tangent_rate, i));
+        const auto radial = add(mul(tangent_rate[i], projection), mul(tangent[i], projection_rate));
+        tangent_second[i] = m::scale(add(add(linear, angular), radial), -1);
+    }
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto curve =
+            add(add(cross(tangent_second, chord, i), m::scale(cross(tangent_rate, rate, i), 1)),
+                cross(tangent, acceleration_difference, i));
+        middle_acceleration[i] = m::scale(sub(add(a0[i], a1[i]), curve), -1);
+    }
     const auto root = m::square_root(squared, work);
     const auto half = add(one, root);
     const auto half_rate = m::divide(dot(tangent, tangent_rate), root, work);
@@ -2417,8 +2458,9 @@ void verify_material_samples(const c::CaseBeamLoadedFirst& first, std::span<Worl
     }
     const auto [quarter, quarter_rate] = midpoint(left, middle, left_rate, middle_rate);
     const auto [third, third_rate] = midpoint(middle, right, middle_rate, right_rate);
-    const std::array expected{quarter,      middle,      third,      left_rate,
-                              quarter_rate, middle_rate, third_rate, right_rate};
+    const std::array expected{quarter,     middle,     third,      left_rate, quarter_rate,
+                              middle_rate, third_rate, right_rate, a0,        middle_acceleration,
+                              a1};
     REQUIRE(output.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& sample = first.observations.values()[i];
@@ -2427,8 +2469,9 @@ void verify_material_samples(const c::CaseBeamLoadedFirst& first, std::span<Worl
             return;
         }
         CHECK(sample->observation.value() == i + 1);
-        CHECK(sample->quantity ==
-              (i < 3 ? c::CaseBeamPointQuantity::Position : c::CaseBeamPointQuantity::Velocity));
+        CHECK(sample->quantity == (i < 3   ? c::CaseBeamPointQuantity::Position
+                                   : i < 8 ? c::CaseBeamPointQuantity::Velocity
+                                           : c::CaseBeamPointQuantity::Acceleration));
         for (std::size_t axis = 0; axis < 3; ++axis) {
             CAPTURE(i, axis);
             const auto& x = std::get<io::ScaledTwoWord>(sample->world_components[axis]);
@@ -2458,6 +2501,7 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
     if (interior) {
         extend_beam_observations(input, {"0.001953125", "0.001953125", "0.001953125", "0.001953125",
                                          "0.001953125", "0.001953125", "0.001953125"});
+        extend_beam_observations(input, {"0.001953125", "0.001953125", "0.001953125"});
         auto& samples = input.field("observations").elements;
         samples[0].field("point").set("coordinates", a::parse("[0.4375,0,0]"));
         samples[1].field("point").set("coordinates", a::parse("[0.875,0,0]"));
@@ -2467,6 +2511,10 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
         for (std::size_t i = 0; i < stations.size(); ++i) {
             samples[i + 3].field("point").set("coordinates", a::parse(stations[i]));
             samples[i + 3].set("quantity", a::string("velocity"));
+        }
+        for (std::size_t i = 0; i < 3; ++i) {
+            samples[i + 8].field("point").set("coordinates", a::parse(stations[2 * i]));
+            samples[i + 8].set("quantity", a::string("acceleration"));
         }
         if (series == FreeSeries::Shifted) {
             auto& reference =
@@ -2606,7 +2654,7 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
     const auto history = interval.history.values();
     const auto samples = interval.observations.values();
     REQUIRE(history.size() == (continue_series ? 3 : 1));
-    REQUIRE(samples.size() == (interior ? 8 : history.size()));
+    REQUIRE(samples.size() == (interior ? 11 : history.size()));
     for (std::size_t i = 0; i < samples.size(); ++i) {
         const auto index = interior ? std::size_t{0} : i;
         const auto& slot = history[index];
@@ -2739,7 +2787,7 @@ TEST_CASE("A loaded free beam qualifies its actual first Newton endpoint",
 TEST_CASE("An eccentric beam observes its screw centerline in translated world frames",
           "[.beam-material][V-BEAM][BM-D01][BM-D06][BM-D08][N4-05][verification]") {
     namespace m = aero::detail::p1;
-    std::array<WorldPoint, 8> original{}, shifted{};
+    std::array<WorldPoint, 11> original{}, shifted{};
     check_loaded_beam_endpoints(FreeSeries::Material, original);
     check_loaded_beam_endpoints(FreeSeries::Shifted, shifted);
     m::Work work{0, 10'000, {}};
