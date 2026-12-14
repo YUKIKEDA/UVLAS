@@ -2837,6 +2837,7 @@ void flat_recovery_process(bool save, bool physical = false) {
                 const auto rejected = std::move(reduced).with_restored_rhs(std::move(wrong), stop);
                 REQUIRE_FALSE(rejected);
                 CHECK(rejected.error().code == failure);
+                // NOLINTNEXTLINE(bugprone-use-after-move): rejection preserves the source system.
                 CHECK(reduced.projected_rhs().generation() == core::NumericalGeneration{71});
             };
             reject(true, fresh, Code::CheckpointIncompatible);
