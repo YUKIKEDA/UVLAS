@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <uvlas/structure/pg_boundary_position.hpp>
 #include <uvlas/structure/pg_discrete_gram.hpp>
@@ -20,6 +21,7 @@ struct PgPreparedPatchInfo {
     PgReferenceIdentity geometry;
     PgConditioningInfo basis;
     PgReferenceCallInfo preparation;
+    std::optional<std::uint32_t> fixed_rule_workers{}; ///< Finite Gram workers, when retained.
 };
 
 using PgCartesianExactPosition = std::array<ExactRational, 3>;

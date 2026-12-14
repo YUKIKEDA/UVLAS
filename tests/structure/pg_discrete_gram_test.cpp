@@ -719,6 +719,7 @@ TEST_CASE("PG curved discrete Gram encloses the selected rule and certifies its 
     const auto recorded = execution.value_or(structure::PgDiscreteGramExecution{});
     REQUIRE(recorded.tasks().size() == 1);
     CHECK(recorded.lanes() == calculation.lanes());
+    CHECK(take(patch.info()).fixed_rule_workers == recorded.lanes());
     CHECK(recorded.tasks().front().lane == calculation.tasks().front().lane);
     CHECK(recorded.tasks().front().first_point == calculation.tasks().front().first_point);
     CHECK(recorded.tasks().front().after_last_point ==

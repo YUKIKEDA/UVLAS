@@ -76,6 +76,9 @@ public:
     [[nodiscard]] PgDiscreteGramExecution execution() const noexcept {
         return rule_.size() == 0 ? PgDiscreteGramExecution{} : execution_;
     }
+    [[nodiscard]] std::uint32_t worker_count() const noexcept {
+        return static_cast<std::uint32_t>(execution().lanes());
+    }
 
 private:
     friend class PgDiscreteGram;
@@ -96,12 +99,14 @@ struct PgDiscreteGramGrid {
 struct PgDiscreteGramLimits {
     PgReferenceLimits arithmetic;
     std::uint64_t maximum_integer_steps = 0;
+    std::uint64_t maximum_workers = 4; ///< Positive worker cap for the finite rule.
 };
 
 struct PgDiscreteGramInfo {
     PgReferenceCallInfo arithmetic;
     std::uint64_t integer_steps;
     std::size_t points;
+    std::uint32_t worker_count = 1; ///< Actual workers. One denotes serial evaluation.
 };
 
 /// Encloses the density-one inner product for an explicit finite quadrature rule.
