@@ -55,6 +55,7 @@ enum class CaseCheckpointDirectoryStage : std::uint8_t {
     Open,
     ManifestDigest,
     Envelope,
+    Compatibility,
 };
 
 struct CaseCheckpointDirectoryDiagnostic {

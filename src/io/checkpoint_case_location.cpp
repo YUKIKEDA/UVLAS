@@ -15,6 +15,8 @@ std::string_view CaseCheckpointDirectoryDiagnostic::pointer() const noexcept {
     switch (*stage) {
     case CaseCheckpointDirectoryStage::Restart:
         return "/restart";
+    case CaseCheckpointDirectoryStage::Compatibility:
+        return "/restart/compatibility";
     case CaseCheckpointDirectoryStage::ManifestDigest:
         return "/restart/manifest_sha256";
     case CaseCheckpointDirectoryStage::Path:
