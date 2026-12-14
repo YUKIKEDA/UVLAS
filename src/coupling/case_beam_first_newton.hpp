@@ -104,7 +104,7 @@ struct CaseBeamLoadedInterval {
     core::PlannedBuffer<std::optional<CaseBeamFirstPoint>> observations;
 };
 
-/// Run fixed-step intervals separated only by explicit step changes.
+/// Run fixed-step intervals separated by declared events or step changes.
 /// Return no partial series on cancellation, missed samples, or an exhausted budget.
 [[nodiscard]] core::Result<CaseBeamLoadedInterval> run_case_beam_loaded_interval(
     const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,
