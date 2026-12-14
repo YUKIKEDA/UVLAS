@@ -76,9 +76,21 @@ def check(root, a, dims):
     b = np.hstack([np.load(p, allow_pickle=False) for p in sorted(stage.glob("inverse-*.npy"))])
     oracle = Oracle(a, b)
 
-    def run(limit, control=None):
-        return defect.compute(columns, stage, out, n, owner, arb(0), limit, *dims, control)
+    def run(limit, control=None, workers=4):
+        return defect.compute(columns, stage, out, n, owner, arb(0), limit, *dims, control, workers=workers)
 
+    serial = root / f"serial-{n}"
+    serial.mkdir()
+    reference = defect.compute(columns, stage, serial, n, owner, arb(0), n, *dims)
+    for bad in (0, -1, 5, True, 2.5):
+        reject(lambda: run(1, workers=bad), "Invalid defect worker")
+
+    def interruption(*args):
+        raise ValueError("No public record during control")
+
+    reject(lambda: run(n, interruption), "No public record")
+    if list(out.glob("rows-*.json")):
+        raise ValueError("Incomplete batch was published")
     partial = run(1, oracle.check)
     if partial["complete"] or partial["verified_rows"] != dims[0]:
         raise ValueError("Invalid partial coverage")
@@ -88,6 +100,19 @@ def check(root, a, dims):
     if (not oracle.seen.all() or result["elements"] != n*n or fixed != recover.digest(first)
             or not result["complete"] or run(0) != result):
         raise ValueError("Lost original element or inconsistent restart")
+
+    def contents(folder):
+        return {path.name: path.read_bytes() for path in folder.glob("*.json")}
+
+    if reference != result or contents(serial) != contents(out):
+        raise ValueError("Changed defect records after parallel resume")
+    for workers in (2, 3, 4):
+        comparison = root / f"parallel-{n}-{workers}"
+        comparison.mkdir()
+        defect.compute(columns, stage, comparison, n, owner, arb(0), n, *dims,
+                       workers=workers)
+        if contents(comparison) != contents(serial):
+            raise ValueError("Changed groups in parallel calculation")
 
     def tamper(path, phrase):
         data = path.read_bytes()
@@ -109,7 +134,7 @@ def check(root, a, dims):
     rejected.mkdir()
     reject(lambda: defect.compute(lambda i, j: a[::-1, i:j], stage, rejected, n, "swapped",
                                   arb(0), n, *dims), "Uncertified stored")
-    return dict(n=n, checked_components=int(2*oracle.seen.sum()), rejected=7,
+    return dict(n=n, checked_components=int(2*oracle.seen.sum()), rejected=13, serial_and_parallel_records=len(contents(serial)),
                 input_sha256=owner, result=result)
 
 
@@ -145,6 +170,9 @@ def main(repo):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         physical = check(root, grid, (23, 29, 13))
+        parallel = root / "four"
+        parallel.mkdir()
+        four = check(parallel, grid, (13, 17, 11))
         inverse = acb_mat(grid.tolist()).inv()
         ref = max(sum(abs(inverse[i, j]) for j in range(len(grid))).upper()
                   for i in range(len(grid)))
@@ -152,7 +180,7 @@ def main(repo):
             raise ValueError("Independent ball inverse exceeds the stored inverse bound")
         physical["independent_acb_inverse_norm_upper"] = str(ref)
         return dict(scope="quantized defect against the stored operator; no supplied age error",
-                    m4n16=physical, boundary=boundary(),
+                    m4n16=physical, four_workers=four, boundary=boundary(),
                     split_518=check(root, synthetic, (256, 512, 127)))
 
 
