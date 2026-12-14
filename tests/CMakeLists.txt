@@ -1252,8 +1252,19 @@ add_test(NAME coupling.case_pg_flat_effective_tangent
 set_tests_properties(coupling.case_pg_flat_effective_tangent PROPERTIES
     LABELS "FD-10;J1-D01;ST-08;integration;negative;verification"
     TIMEOUT ${pg_flat_owner_timeout})
+add_test(NAME coupling.case_pg_flat_structural_step
+    COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-structural-step]")
+set_tests_properties(coupling.case_pg_flat_structural_step PROPERTIES
+    LABELS "FD-10;J1-D01;ST-08;integration;negative;verification"
+    TIMEOUT ${pg_flat_owner_timeout})
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
+    # Reintegrating the complete correction in exact arithmetic took 216 s on Linux Release.
+    add_test(NAME coupling.case_pg_flat_structural_direct
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-structural-direct]")
+    set_tests_properties(coupling.case_pg_flat_structural_direct PROPERTIES
+        LABELS "FD-10;J1-D01;ST-08;integration;negative;verification"
+        TIMEOUT "$<IF:$<CONFIG:Release>,1200,5400>")
     add_test(NAME coupling.case_pg_flat_equilibrium_seed
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-reference]")
     set_tests_properties(coupling.case_pg_flat_equilibrium_seed PROPERTIES

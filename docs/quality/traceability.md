@@ -98,7 +98,7 @@
 | FD-07 | [case-schema-fields.md:136](../specs/foundation/case-schema-fields.md) | 6 | 5 | 0 |
 | FD-08 | [case-schema-fields.md:161](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
 | FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 9 | 0 | 5 |
-| FD-10 | [case-schema-fields.md:233](../specs/foundation/case-schema-fields.md) | 17 | 0 | 5 |
+| FD-10 | [case-schema-fields.md:233](../specs/foundation/case-schema-fields.md) | 19 | 0 | 5 |
 | FD-11 | [case-schema-fields.md:321](../specs/foundation/case-schema-fields.md) | 0 | 0 | 0 |
 | FD-12 | [case-schema-fields.md:335](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
 | IO4-01 | [case-schema-contract.md:93](../specs/foundation/case-schema-contract.md) | 190 | 56 | 0 |
@@ -108,7 +108,7 @@
 | IO4-05 | [io-execution-adoption-specification.md:66](../specs/foundation/io-execution-adoption-specification.md) | 17 | 7 | 0 |
 | IO4-06 | [io-execution-adoption-specification.md:72](../specs/foundation/io-execution-adoption-specification.md) | 26 | 9 | 0 |
 | IO4-07 | [io-execution-adoption-specification.md:82](../specs/foundation/io-execution-adoption-specification.md) | 1 | 8 | 0 |
-| J1-D01 | [j1-discrete-equilibrium-and-chart-contract.md:5](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 13 | 3 | 0 |
+| J1-D01 | [j1-discrete-equilibrium-and-chart-contract.md:5](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 15 | 3 | 0 |
 | J1-D02 | [j1-discrete-equilibrium-and-chart-contract.md:10](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 5 | 0 | 0 |
 | J1-D03 | [j1-discrete-equilibrium-and-chart-contract.md:11](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 7 | 0 | 0 |
 | J1-D04 | [j1-discrete-equilibrium-and-chart-contract.md:12](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 0 | 0 | 0 |
@@ -174,7 +174,7 @@
 | ST-05 | [design-decisions.md:43](../specs/design-decisions.md) | 0 | 0 | 0 |
 | ST-06 | [design-decisions.md:44](../specs/design-decisions.md) | 0 | 0 | 0 |
 | ST-07 | [design-decisions.md:45](../specs/design-decisions.md) | 2 | 0 | 0 |
-| ST-08 | [design-decisions.md:46](../specs/design-decisions.md) | 11 | 0 | 0 |
+| ST-08 | [design-decisions.md:46](../specs/design-decisions.md) | 13 | 0 | 0 |
 | ST-09 | [design-decisions.md:47](../specs/design-decisions.md) | 0 | 0 | 0 |
 | ST-10 | [design-decisions.md:48](../specs/design-decisions.md) | 0 | 0 | 0 |
 | UI-D01 | [uvlm-induction-adopted-specification.md:9](../specs/aero/uvlm-induction-adopted-specification.md) | 20 | 9 | 0 |

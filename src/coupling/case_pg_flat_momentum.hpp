@@ -83,4 +83,19 @@ struct PgFlatEffectiveLimits {
 assemble_pg_flat_bdf2_tangent(const CasePgFlatTrial&, const structure::ExactRational& step_seconds,
                               const PgFlatEffectiveLimits&, core::ResourcePlan&) noexcept;
 
+struct PgFlatStructuralLimits {
+    PgFlatMomentumLimits motion;
+    PgFlatEffectiveLimits effective;
+    structure::detail::PgFlatReductionLimits reduction;
+};
+
+/// Original fixed-support structural block after exact velocity elimination.
+/// Includes the inhomogeneous kinematic correction on the right-hand side.
+/// The caller must add any aerodynamic residuals and coupling derivatives.
+[[nodiscard]] core::Result<structure::detail::PgFlatReducedSystem> prepare_pg_flat_structural_step(
+    const CasePgChart&, std::span<const CasePgFlatTrialPatch>, const PgFlatMotionSample& current,
+    const PgFlatMotionSample& previous, const PgFlatMotionSample& older,
+    core::NumericalGeneration rhs_generation, const PgFlatStructuralLimits&, core::Workspace&,
+    core::ResourcePlan&) noexcept;
+
 } // namespace uvlas::coupling::detail
