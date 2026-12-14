@@ -2836,8 +2836,12 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     std::ifstream fixture(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(fixture.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture}, {}});
-    if (requested == SupportedBeamStep::Series)
-        extend_beam_observations(input, {"0.00390625", "0.005859375", "0.0078125"});
+    if (requested == SupportedBeamStep::Series) {
+        extend_beam_observations(input, {"0.00390625", "0.005859375", "0.0078125", "0.00390625"});
+        auto& midpoint = input.field("observations").elements.back();
+        midpoint.field("point").set("coordinates", a::parse("[0.875,0,0]"));
+        midpoint.set("quantity", a::string("acceleration"));
+    }
     const bool load_event = requested == SupportedBeamStep::LoadEvent;
     if (load_event || requested == SupportedBeamStep::UnsplitLoad) {
         extend_beam_observations(input, {"0.00390625", "0.005859375"});
@@ -3413,7 +3417,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         c::case_pg_intervals::rational(terminal.state.placement().ends[1].origin_metres[0],
                                        limits.algebra.maximum_value_bits, work);
     near(tip, m::add(ratio(7, 4), q_tip, work));
-    REQUIRE(terminal.observations.size() == (requested == SupportedBeamStep::Series ? 4 : 1));
+    REQUIRE(terminal.observations.size() == (requested == SupportedBeamStep::Series ? 5 : 1));
     REQUIRE(terminal.observations.values().front().has_value());
     if (requested != SupportedBeamStep::Series)
         return;
@@ -3471,7 +3475,26 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     near(interval(second.state.placement().ends[1].origin_metres[0]),
          m::add(ratio(7, 4), q2, work));
     near(interval(second.state.velocity().ends[1].translation_metres_per_second[0].lower), u2);
-    REQUIRE(second.observations.size() == 4);
+    REQUIRE(second.observations.size() == 5);
+    // Straight axial motion, root fixed in x. The second BDF2 endpoint
+    // has physical tip acceleration (7 - K*q2)/M and a linear axial field.
+    const auto& acceleration_sample = second.observations.values()[4];
+    if (!acceleration_sample) {
+        FAIL("missing supported point acceleration");
+        return;
+    }
+    CHECK(acceleration_sample->observation.value() == 5);
+    CHECK(acceleration_sample->quantity == c::CaseBeamPointQuantity::Acceleration);
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        const auto& x = std::get<io::ScaledTwoWord>(acceleration_sample->world_components[axis]);
+        const auto words =
+            enclosed_linear::word_enclosure(aero::detail::DoubleWord{x.high, x.low}, work);
+        const auto error = enclosed_linear::finite_word(x.radius);
+        const m::Interval enclosed{m::subtract(words, error, work).lower,
+                                   m::add(words, error, work).upper};
+        near(m::scale(enclosed, m::exponent(x.exponent2)),
+             axis == 0 ? m::scale(a2, -1) : m::integer(0));
+    }
     REQUIRE(second.observations.values()[1].has_value());
     CHECK(second.total_iterations == terminal.iterations + second.iterations);
 
@@ -3551,7 +3574,8 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
             near(row, m::integer(0));
         for (const auto upper : actual.qualification_upper)
             CHECK(upper <= 1.);
-        REQUIRE(actual.observations.size() == 4);
+        REQUIRE(actual.observations.size() == 5);
+        CHECK_FALSE(actual.observations.values()[4]);
         for (std::size_t i = 0; i < 4; ++i)
             REQUIRE(actual.observations.values()[i].has_value() == (i + 1 == index));
         const auto& point = actual.observations.values()[index - 1];
