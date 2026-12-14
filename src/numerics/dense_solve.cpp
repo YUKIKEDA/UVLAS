@@ -28,11 +28,14 @@ using ComplexMatrix = Eigen::Matrix<Complex, Eigen::Dynamic, Eigen::Dynamic, Eig
 using RealLu = Eigen::PartialPivLU<RealMatrix, Index>;
 using ComplexLu = Eigen::PartialPivLU<ComplexMatrix, Index>;
 constexpr auto operation = core::Operation::SolveLinear;
-constexpr unsigned max_dense_residual_workers = 4;
+constexpr auto max_dense_residual_workers = DenseResidualExecution::capacity;
 auto fail(FailureCode code) noexcept {
     return std::unexpected(core::Failure{code, operation});
 }
 
+} // namespace
+
+namespace detail {
 // The same worker set serves all RHS columns, refinement rounds and projections.
 class DenseResidualTeam {
 public:
@@ -84,6 +87,27 @@ public:
         return count_;
     }
 
+    Result<void> observe(Index worker, DenseResidualWorker record) noexcept {
+        const auto slot = static_cast<std::size_t>(worker);
+        auto& saved = execution_.workers_[slot];
+        if (observed_[slot] && saved != record) {
+            return fail(FailureCode::PrecisionUnsupported);
+        }
+        saved = record;
+        observed_[slot] = true;
+        return {};
+    }
+
+    [[nodiscard]] std::optional<DenseResidualExecution> execution() const noexcept {
+        const auto count = static_cast<std::size_t>(count_);
+        if (!std::ranges::all_of(std::span{observed_}.first(count), [](bool ran) { return ran; })) {
+            return {};
+        }
+        auto result = execution_;
+        result.count_ = count;
+        return result;
+    }
+
 private:
     void loop(Index worker) noexcept {
         std::uint64_t seen = 0;
@@ -104,8 +128,15 @@ private:
     std::atomic<Index> pending_{0};
     std::atomic<std::uint64_t> generation_{0};
     std::atomic<bool> finished_{false};
+    DenseResidualExecution execution_{};
+    std::array<bool, max_dense_residual_workers> observed_{};
     std::array<std::jthread, max_dense_residual_workers - 1> threads_;
 };
+} // namespace detail
+
+namespace {
+using detail::DenseResidualTeam;
+
 template <class Value>
 Result<Value> with_context(Result<Value> result, const Context& context) noexcept {
     if (!result) {
@@ -713,7 +744,8 @@ Result<bool> evaluate(Data& data, const DenseMatrix<Scalar>& hi, const DenseMatr
                 return std::unexpected(x.error());
             data.x_magnitude.values()[offset + static_cast<std::size_t>(j)] = *x;
         }
-        const auto rows = [&](Index first_row, Index last_row) noexcept -> Result<void> {
+        const auto rows = [&](Index worker, Index first_row,
+                              Index last_row) noexcept -> Result<void> {
             if (first_row == last_row)
                 return {};
             // Floating-point state is thread-local. Nothing in the row range
@@ -721,6 +753,9 @@ Result<bool> evaluate(Data& data, const DenseMatrix<Scalar>& hi, const DenseMatr
             const auto eft = CheckedEft::prepare();
             if (!eft)
                 return std::unexpected(eft.error());
+            const auto observed = team.observe(worker, {first_row, last_row, eft->environment()});
+            if (!observed)
+                return std::unexpected(observed.error());
             for (Index i = first_row; i < last_row; ++i) {
                 const auto at = offset + static_cast<std::size_t>(i);
                 Accumulator real, imag;
@@ -783,7 +818,7 @@ Result<bool> evaluate(Data& data, const DenseMatrix<Scalar>& hi, const DenseMatr
         };
         const auto workers = team.count();
         if (workers <= 1) {
-            const auto result = rows(0, n);
+            const auto result = rows(0, 0, n);
             if (!result)
                 return std::unexpected(result.error());
         } else {
@@ -795,7 +830,7 @@ Result<bool> evaluate(Data& data, const DenseMatrix<Scalar>& hi, const DenseMatr
             team.run([&](Index worker) noexcept {
                 const auto first = block * worker + std::min(worker, rest);
                 const auto last = first + block + static_cast<Index>(worker < rest);
-                results[static_cast<std::size_t>(worker)] = rows(first, last);
+                results[static_cast<std::size_t>(worker)] = rows(worker, first, last);
             });
             for (const auto& result : results)
                 if (!result)
@@ -1033,10 +1068,18 @@ Result<Solution<Scalar>> solve(Data& data, const Rhs<Scalar>& rhs, const Scales&
             return std::unexpected(p.error());
         projected_buffer.emplace(std::move(*p));
     }
-    return detail::SolutionFactory::finalize(
-        std::move(*retained), std::move(projected_buffer), precision, std::move(*metadata),
-        detail::Finalization{data.context, rhs.cache_request().rhs, rhs.values().generation(),
-                             accuracy, data.admission, *admitted, refinements, path, condition});
+    detail::Finalization finalization{data.context,
+                                      rhs.cache_request().rhs,
+                                      rhs.values().generation(),
+                                      accuracy,
+                                      data.admission,
+                                      *admitted,
+                                      refinements,
+                                      path,
+                                      condition};
+    finalization.dense_residual_execution = team.execution();
+    return detail::SolutionFactory::finalize(std::move(*retained), std::move(projected_buffer),
+                                             precision, std::move(*metadata), finalization);
 }
 } // namespace
 Result<Solution<double>> solve_linear(const DenseOperator& op, const Rhs<double>& rhs,
