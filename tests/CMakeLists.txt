@@ -200,6 +200,70 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         SOURCES io/checkpoint_directory_test.cpp
         LIBS uvlas_io nlohmann_json::nlohmann_json)
     target_include_directories(uvlas_test_io_checkpoint_directory PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
+
+    add_executable(uvlas_checkpoint_pg_gram_probe io/checkpoint_pg_gram_process.cpp)
+    uvlas_configure_target(uvlas_checkpoint_pg_gram_probe)
+    target_include_directories(uvlas_checkpoint_pg_gram_probe PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure")
+    target_link_libraries(uvlas_checkpoint_pg_gram_probe PRIVATE
+        uvlas_io Catch2::Catch2 Boost::headers Boost::hash2 Threads::Threads)
+    add_test(NAME io.checkpoint_pg_gram_process COMMAND "${CMAKE_COMMAND}"
+        "-DPROBE=$<TARGET_FILE:uvlas_checkpoint_pg_gram_probe>"
+        "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/io/check_checkpoint_pg_gram_process.cmake")
+    set_tests_properties(io.checkpoint_pg_gram_process PROPERTIES
+        LABELS "IO4-06;N4-06;QA-06;integration;negative;verification" TIMEOUT 600
+        SKIP_REGULAR_EXPRESSION "Actual parallel Gram work is unavailable on this host")
+
+    foreach(variant IN ITEMS A B)
+        set(probe "uvlas_checkpoint_runtime_probe_${variant}")
+        if(WIN32 AND MSVC)
+            # Put the actual observer in the DLL so its UVLAS role is sourced from
+            # the DLL under test, rather than from the importing executable.
+            set(image "uvlas_checkpoint_runtime_image_${variant}")
+            add_library(${image} SHARED io/checkpoint_runtime_process_probe.cpp)
+            target_compile_definitions(${image} PRIVATE UVLAS_RUNTIME_PROCESS_DLL)
+            add_executable(${probe} io/checkpoint_runtime_process_main.cpp)
+            uvlas_configure_target(${probe})
+            target_link_libraries(${probe} PRIVATE ${image})
+        else()
+            set(image ${probe})
+            add_executable(${image} io/checkpoint_runtime_process_probe.cpp)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                if(variant STREQUAL "A")
+                    target_compile_options(${image} PRIVATE -fno-pie)
+                    target_link_options(${image} PRIVATE -no-pie)
+                elseif(TARGET uvlas_python OR CMAKE_POSITION_INDEPENDENT_CODE)
+                    # A PIE probe requires linkable PIC dependencies on a non-PIE toolchain.
+                    target_compile_options(${image} PRIVATE -fPIE)
+                    target_link_options(${image} PRIVATE -pie)
+                endif()
+            endif()
+        endif()
+        uvlas_configure_target(${image})
+        target_include_directories(${image} PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
+        target_link_libraries(${image} PRIVATE uvlas_io uvlas_numerics Boost::hash2 Threads::Threads)
+        target_compile_definitions(${image} PRIVATE UVLAS_RUNTIME_PROCESS_MARKER="UVLAS runtime probe ${variant}")
+    endforeach()
+    add_test(NAME io.checkpoint_runtime_process COMMAND "${CMAKE_COMMAND}"
+        "-DPROBE=$<TARGET_FILE:uvlas_checkpoint_runtime_probe_A>"
+        "-DVARIANT=$<TARGET_FILE:uvlas_checkpoint_runtime_probe_B>"
+        "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/io/check_checkpoint_runtime_process.cmake")
+    set_tests_properties(io.checkpoint_runtime_process PROPERTIES
+        LABELS "IO4-06;N4-06;QA-06;integration;negative;verification" TIMEOUT 120
+        SKIP_REGULAR_EXPRESSION "Runtime image process probe architecture is unsupported")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(uvlas_checkpoint_runtime_canonical_plt io/checkpoint_runtime_canonical_plt.cpp)
+        uvlas_configure_target(uvlas_checkpoint_runtime_canonical_plt)
+        target_compile_options(uvlas_checkpoint_runtime_canonical_plt PRIVATE -fno-pie)
+        target_link_options(uvlas_checkpoint_runtime_canonical_plt PRIVATE -no-pie)
+        target_include_directories(uvlas_checkpoint_runtime_canonical_plt PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
+        target_link_libraries(uvlas_checkpoint_runtime_canonical_plt PRIVATE uvlas_io)
+        add_test(NAME io.checkpoint_runtime_canonical_plt COMMAND uvlas_checkpoint_runtime_canonical_plt)
+        set_tests_properties(io.checkpoint_runtime_canonical_plt PROPERTIES
+            LABELS "IO4-06;QA-06;integration;negative;verification" SKIP_RETURN_CODE 77 TIMEOUT 20)
+    endif()
 endif()
 
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -225,7 +289,10 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
     set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,300,60>")
-    if(WIN32)
+    if(MSVC)
+        # The cross-format, SPCADD and material recovery cases all prepare exact PG data.
+        set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,1200,300>")
+    elseif(WIN32)
         set(external_shell_cross_format_timeout "$<IF:$<CONFIG:Debug>,450,60>")
     endif()
     uvlas_add_test(io.external_shell_cross_format
@@ -261,9 +328,14 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         TIMEOUT "$<IF:$<CONFIG:Debug>,300,60>")
     add_test(NAME io.external_case_chart
         COMMAND uvlas_test_io_external_shell_cross_format "[.external-case-chart]")
+    set(external_case_chart_timeout "$<IF:$<CONFIG:Debug>,300,120>")
+    if(MSVC)
+        # Both authenticated chart routes exercise component or joint preparation.
+        set(external_case_chart_timeout "$<IF:$<CONFIG:Debug>,1200,120>")
+    endif()
     set_tests_properties(io.external_case_chart PROPERTIES
         LABELS "V-USE;V-PG;integration;negative;verification"
-        TIMEOUT "$<IF:$<CONFIG:Debug>,300,120>")
+        TIMEOUT ${external_case_chart_timeout})
 endif()
 
 if(WIN32)
@@ -922,9 +994,9 @@ target_include_directories(uvlas_test_structure_pg_product_quadrature
 if(UVLAS_SANITIZERS AND NOT MSVC)
     set_tests_properties(structure.pg_product_quadrature PROPERTIES TIMEOUT 420)
 elseif(MSVC)
-    # Debug evaluates the powered, explicit and narrow-limit curved Gram paths.
+    # Debug evaluates the curved Gram paths and all three worker admission cases.
     set_tests_properties(structure.pg_product_quadrature PROPERTIES
-        TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
+        TIMEOUT "$<IF:$<CONFIG:Debug>,1800,300>")
 endif()
 
 uvlas_add_test(structure.pg_prepared_patch
@@ -1131,31 +1203,61 @@ uvlas_add_test(coupling.case_pg_flat_elastic
 target_include_directories(uvlas_test_coupling_case_pg_flat_elastic PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 
-set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,900,120>")
+# Each flat-shell check has its own CTest entry so a timeout identifies the
+# operation and cannot prevent the remaining Catch cases from running.
+set(pg_flat_case_timeout "$<IF:$<CONFIG:Debug>,900,120>")
 if(UVLAS_SANITIZERS)
-    set(pg_flat_quadrature_timeout 1800)
+    set(pg_flat_case_timeout 1800)
+elseif(MSVC)
+    # The full exact quadrature passed in 2141 s in MSVC Debug and exceeded 120 s in Release.
+    set(pg_flat_case_timeout "$<IF:$<CONFIG:Debug>,2400,600>")
 elseif(WIN32)
-    # The Windows Debug runner exceeded 900 s while Linux Debug completed in 340 s.
-    set(pg_flat_quadrature_timeout "$<IF:$<CONFIG:Debug>,2400,120>")
+    set(pg_flat_case_timeout "$<IF:$<CONFIG:Debug>,2400,120>")
 endif()
 uvlas_add_test(coupling.case_pg_flat_quadrature
     LABELS FD-10 V-LOAD integration negative verification
     SOURCES coupling/case_pg_flat_quadrature_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json
-    TIMEOUT ${pg_flat_quadrature_timeout})
+    TEST_SPEC "[flat-rule]"
+    TIMEOUT ${pg_flat_case_timeout})
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+add_test(NAME coupling.case_pg_flat_quadrature.gram-workers
+    COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-gram-workers]")
+set_tests_properties(coupling.case_pg_flat_quadrature.gram-workers PROPERTIES
+    LABELS "FD-09;N4-08;integration;verification"
+    TIMEOUT ${pg_flat_case_timeout})
+foreach(check gradient line-search reduction newton-scales reaction loaded-trial displacement convergence)
+    add_test(NAME coupling.case_pg_flat_quadrature.${check}
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-${check}]")
+    set_tests_properties(coupling.case_pg_flat_quadrature.${check} PROPERTIES
+        LABELS "FD-10;V-LOAD;integration;negative;verification"
+        TIMEOUT ${pg_flat_case_timeout})
+endforeach()
 add_test(NAME coupling.case_pg_flat_equilibrium_owner
     COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-owner]")
+set(pg_flat_owner_timeout "$<IF:$<CONFIG:Release>,300,${pg_flat_case_timeout}>")
+if(WIN32 AND NOT UVLAS_SANITIZERS)
+    # The owner check includes two complete, independently prepared solves.
+    set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,5400,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+    # Two independent solves exceeded one 900 s Debug slot on the Linux runner.
+    set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,1800,${pg_flat_owner_timeout}>")
+endif()
 set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
     LABELS "FD-09;R-05;integration;negative;verification"
-    TIMEOUT "$<IF:$<CONFIG:Release>,300,${pg_flat_quadrature_timeout}>")
+    TIMEOUT ${pg_flat_owner_timeout})
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
     add_test(NAME coupling.case_pg_flat_equilibrium_seed
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-reference]")
     set_tests_properties(coupling.case_pg_flat_equilibrium_seed PROPERTIES
         LABELS "FD-10;R-05;integration;verification" TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
+    add_test(NAME coupling.case_pg_flat_native_merge
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-native-merge]")
+    set_tests_properties(coupling.case_pg_flat_native_merge PROPERTIES
+        LABELS "N4-05;R-05;ST-08;integration;negative;verification"
+        TIMEOUT ${pg_flat_case_timeout})
 endif()
 
 uvlas_add_test(coupling.case_uniform_flow
@@ -1268,6 +1370,16 @@ foreach(wing_index RANGE 0 1)
             UVLAS_FINITE_WING_SPAN_LINES_FIXTURE="${PROJECT_SOURCE_DIR}/tests/aero/fixtures/finite-wing-span-lines-v1.json"
             UVLAS_FINITE_WING_REFINEMENT_FIXTURE="${refinement_fixture}"
             UVLAS_HARMONIC_M2N4_FIXTURE="${PROJECT_SOURCE_DIR}/tests/aero/fixtures/finite-wing-harmonic-m2n4-v1.json")
+        if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND wing_index EQUAL 0 AND
+           grid STREQUAL "m2n4")
+            target_sources(${target} PRIVATE coupling/checkpoint_closed_contour_test_support.cpp)
+            target_compile_definitions(${target} PRIVATE UVLAS_CONTOUR_WORKER_CHECKPOINT_PROBE)
+            add_test(NAME io.checkpoint_closed_contour_process COMMAND "${CMAKE_COMMAND}"
+                "-DPROBE=$<TARGET_FILE:${target}>" "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/io/check_checkpoint_closed_contour.cmake")
+            set_tests_properties(io.checkpoint_closed_contour_process PROPERTIES
+                LABELS "IO4-06;N4-06;QA-06;V-AERO;integration;negative;verification" TIMEOUT 720)
+        endif()
         if(UVLAS_FORMAL_HARMONIC_FIXTURE AND wing_index EQUAL 0 AND grid STREQUAL "m2n4")
             target_compile_definitions(${target} PRIVATE
                 UVLAS_FORMAL_HARMONIC_FIXTURE="${formal_harmonic_fixture}")
@@ -1340,6 +1452,86 @@ uvlas_add_test(coupling.case_structural_pg_support
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_structural_pg_support PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/tests")
+
+# Newton endpoint checks include a Case wall clock as well as the CTest timeout.
+# Keep the Release fixture limits. Instrumented runs require both budgets to
+# cover the same arithmetic, including a rejected solve before the supported step.
+set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,900,120>")
+set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,2400,480>")
+set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,2280,0>")
+if(UVLAS_SANITIZERS)
+    set(beam_reference_timeout 1800)
+    set(beam_endpoint_timeout 3600)
+    set(beam_wall_seconds 3480)
+elseif(WIN32)
+    set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,2400,180>")
+    set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,7200,480>")
+    set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,7080,0>")
+endif()
+set(beam_bdf2_reference "Physical beam BDF2 uses the committed Case history and its exact clock")
+uvlas_add_test(coupling.case_beam_reference
+    LABELS V-BEAM property negative verification
+    TEST_SPEC "~${beam_bdf2_reference}"
+    TIMEOUT ${beam_reference_timeout}
+    SOURCES coupling/case_beam_reference_test.cpp
+    LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
+target_include_directories(uvlas_test_coupling_case_beam_reference PRIVATE
+    "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+if(MSVC)
+    # The fixed-width beam jets and live Case state exceed the default PE stack.
+    target_link_options(uvlas_test_coupling_case_beam_reference PRIVATE /STACK:16777216)
+endif()
+target_compile_definitions(uvlas_test_coupling_case_beam_reference PRIVATE
+    UVLAS_BEAM_WALL_SECONDS=${beam_wall_seconds}
+    UVLAS_BEAM_SECTION_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-section-v1.json"
+    UVLAS_BEAM_LOG_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-reference-log-v1.json"
+    UVLAS_BEAM_REFERENCE_MASS_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-reference-mass-v1.json"
+    UVLAS_BEAM_CURRENT_MASS_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-current-mass-v1.json"
+    UVLAS_BEAM_CURRENT_INERTIA_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-current-inertia-v1.json"
+    UVLAS_BEAM_CURRENT_NEWTON_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-current-newton-v1.json"
+    UVLAS_BEAM_CURRENT_STRUCTURE_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-current-structure-v1.json"
+    UVLAS_BEAM_CURRENT_LOADS_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-current-loads-v1.json"
+    UVLAS_BEAM_FIXED_SUPPORT_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-fixed-support-v1.json"
+    UVLAS_BEAM_INITIAL_STRUCTURE_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-initial-structure-v1.json"
+    UVLAS_BEAM_INITIAL_BLOCK_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-initial-block-v1.json"
+    UVLAS_BEAM_DENSE_INITIAL_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-dense-initial-v1.json"
+    UVLAS_BEAM_BDF2_WORLD_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-bdf2-world-v1.json"
+    UVLAS_BEAM_UNIFORM_TRANSIENT_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-uniform-transient-v1.json"
+    UVLAS_BEAM_LOADED_FIRST_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-loaded-first-v1.json")
+function(uvlas_add_beam_bdf2_reference suffix)
+    set(name "coupling.case_beam_reference_bdf2_${suffix}")
+    add_test(NAME "${name}" COMMAND uvlas_test_coupling_case_beam_reference
+        "${beam_bdf2_reference}" ${ARGN})
+    set_tests_properties("${name}" PROPERTIES
+        LABELS "V-BEAM;property;negative;verification" TIMEOUT ${beam_reference_timeout})
+endfunction()
+uvlas_add_beam_bdf2_reference(centred --section "Centred section")
+uvlas_add_beam_bdf2_reference(eccentric_unloaded
+    --section "Thin section with eccentric anisotropic inertia" --section "Unloaded")
+uvlas_add_beam_bdf2_reference(eccentric_member_loads
+    --section "Thin section with eccentric anisotropic inertia" --section "With prescribed loads")
+uvlas_add_beam_bdf2_reference(eccentric_analysis_loads
+    --section "Thin section with eccentric anisotropic inertia"
+    --section "With Analysis loads only and a force owned by another beam")
+uvlas_add_beam_bdf2_reference(eccentric_mixed_loads
+    --section "Thin section with eccentric anisotropic inertia"
+    --section "With independent declarations in both scopes")
+add_test(NAME coupling.case_beam_loaded_first
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-startup]")
+set_tests_properties(coupling.case_beam_loaded_first PROPERTIES
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_supported_first
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-first]")
+set_tests_properties(coupling.case_beam_supported_first PROPERTIES
+    LABELS "V-BEAM;N4-05;verification;negative" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_supported_second
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-second]")
+set_tests_properties(coupling.case_beam_supported_second PROPERTIES
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_loaded_second
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-second]")
+set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
 
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
