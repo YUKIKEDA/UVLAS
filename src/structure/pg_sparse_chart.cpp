@@ -95,6 +95,8 @@ std::size_t merge_eliminated(ReferenceArithmetic& math, std::span<const Term> ac
                              std::span<const Term> upper, const ExactRational& multiplier,
                              std::span<Term> output) {
     std::size_t a = 0, b = 0, size = 0;
+    const ExactRational zero;
+    ExactRational product;
     while (a < active.size() || b < upper.size()) {
         math.visit(1);
         const bool use_a =
@@ -102,13 +104,23 @@ std::size_t merge_eliminated(ReferenceArithmetic& math, std::span<const Term> ac
         const bool use_b =
             a == active.size() || (b < upper.size() && upper[b].column < active[a].column);
         const auto column = use_b ? upper[b].column : active[a].column;
+        // The output row holds the previous iteration's private work. Keep
+        // its charged storage, including when a cancellation leaves no term.
+        // At capacity, an exact cancellation is still admissible.
         ExactRational value;
+        auto& spare = size < output.size() ? output[size].coefficient : value;
+        math.charge();
         if (use_a) {
-            value = math.copy(active[a++].coefficient);
-        } else if (use_b) {
-            value = math.neg(math.mul(multiplier, upper[b++].coefficient));
+            value = partition_take(ExactFactory::sum_or_copy(active[a++].coefficient, nullptr,
+                                                             math.leaf_limits, math.plan, &spare));
         } else {
-            value = math.sub(active[a++].coefficient, math.mul(multiplier, upper[b++].coefficient));
+            product = partition_take(ExactFactory::product(multiplier, upper[b++].coefficient,
+                                                           math.leaf_limits, math.plan, product));
+            math.charge();
+            const auto& left = use_b ? zero : active[a++].coefficient;
+            value = partition_take(
+                ExactFactory::difference(left, product, math.leaf_limits, math.plan, spare));
+            ExactFactory::retire(product);
         }
         if (value.sign() == 0)
             continue;

@@ -576,7 +576,11 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
     CHECK_FALSE(take(empty_chart.preparation()).timing.has_value());
     check_failure(prepare_chart(global, no_pivots), core::FailureCode::ResourceExceeded);
     REQUIRE(global.info().has_value());
-    auto chart = take(PgSparseChart::prepare(std::move(global), chart_limits, workspace, plan));
+    // This limit covers just the chart, including all eliminated rows.
+    // The preassembled original constraints have a separate owner.
+    core::ResourcePlan chart_budget{3ULL << 20};
+    auto chart =
+        take(PgSparseChart::prepare(std::move(global), chart_limits, workspace, chart_budget));
     auto permuted =
         take(PgSparseChart::prepare(std::move(reordered), chart_limits, workspace, plan));
     auto preferred =
@@ -592,6 +596,7 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
     CHECK(report.pivot_capacity <= chart_limits.maximum_pivots);
     CHECK(report.work_row_capacity <= chart_limits.maximum_row_terms);
     CHECK(report.arithmetic.allocated_owned_payload_bytes > 0);
+    CHECK(report.arithmetic.allocated_owned_payload_bytes == chart_budget.allocated_bytes());
     auto actual_limits = chart_limits;
     const auto factor_terms = report.lower_terms + report.upper_terms;
     REQUIRE(factor_terms > 0);
