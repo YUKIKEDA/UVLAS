@@ -1,5 +1,7 @@
 #include "pg_flat_sparse_tangent.hpp"
 
+#include "pg_flat_column_scratch.hpp"
+#include "pg_flat_scaled_integer.hpp"
 #include "pg_reference_arithmetic.hpp"
 
 #include <algorithm>
@@ -10,6 +12,81 @@ using Entry = PgFlatNativeStiffnessEntry;
 using core::FailureCode;
 constexpr auto operation = core::Operation::EvaluateStructure;
 constexpr std::uint64_t dimensions = 3;
+
+// Form a common denominator for the immutable tangent once per reduction,
+// then accumulate both halves of K*x as integers and normalize once per row.
+bool grid_action(std::span<const Entry> entries, PgSparseChartInput x,
+                 std::span<PgCartesianExactPosition> output, PgFlatColumnScratch& scratch,
+                 ReferenceArithmetic& math) {
+    constexpr auto limb = IntegerBackend::limb_bits;
+    const auto cap = (math.limits.algebra.maximum_work_bits / limb - 2) * limb;
+    if (!scratch.inspected) {
+        scratch.inspected = true;
+        for (const auto& entry : entries) {
+            math.visit(1);
+            const auto& value = entry.newtons_per_metre;
+            if (partition_bits(value) > math.limits.algebra.maximum_value_bits ||
+                partition_add(rank_bits(scratch.denominator), value.denominator_bits()) > cap) {
+                // Unrelated large denominators may fit only the rational path.
+                scratch.denominator = 0;
+                break;
+            }
+            include_denominator(scratch.denominator, value, math);
+            scratch.numerator_bits = std::max(scratch.numerator_bits, value.numerator_bits());
+        }
+    }
+    if (scratch.denominator == 0)
+        return false;
+    Integer common = 1;
+    std::uint64_t bits = 0;
+    for (const auto& triple : x.values)
+        for (const auto& value : triple) {
+            if (partition_bits(value) > math.limits.algebra.maximum_value_bits ||
+                partition_add(rank_bits(common), value.denominator_bits()) > cap)
+                return false;
+            include_denominator(common, value, math);
+            bits = std::max(bits, value.numerator_bits());
+        }
+    const auto count = partition_mul(dimensions, output.size());
+    const auto width = partition_add(
+        partition_add(rank_bits(common), bits),
+        partition_add(scratch.numerator_bits,
+                      partition_add(rank_bits(scratch.denominator), partition_log(count))));
+    if (width > cap)
+        return false;
+    if (scratch.rows.size() == 0)
+        scratch.rows = partition_take(
+            math.plan.allocate<PgFlatColumnScratch::Row>(partition_index(count), operation));
+    auto rows = scratch.rows.values();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        rows[i].direction = scale_native(common, x.values[i / dimensions][i % dimensions], math);
+        rows[i].sum = 0;
+    }
+    for (const auto& entry : entries) {
+        math.visit(1);
+        auto& a = rows[static_cast<std::size_t>(entry.row)];
+        auto& b = rows[static_cast<std::size_t>(entry.column)];
+        if (a.direction == 0 && b.direction == 0)
+            continue;
+        const auto& value = entry.newtons_per_metre;
+        const auto coefficient = scale_native(scratch.denominator, value, math);
+        if (b.direction != 0) {
+            math.charge(2);
+            a.sum += coefficient * b.direction;
+        }
+        if (entry.row != entry.column && a.direction != 0) {
+            math.charge(2);
+            b.sum += coefficient * a.direction;
+        }
+    }
+    common *= scratch.denominator;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        output[i / dimensions][i % dimensions] =
+            reduced_integer(std::move(rows[i].sum), common, math);
+        rows[i] = {};
+    }
+    return true;
+}
 
 auto key(const Entry& x, core::Index offset = 0) {
     return std::pair{x.column + offset, x.row + offset};
@@ -204,6 +281,13 @@ core::Result<PgReferenceCallInfo> PgFlatSparseTangent::append_owned(
 core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
 PgFlatSparseTangent::apply(PgSparseChartInput direction, const PgReferenceLimits& limits,
                            core::ResourcePlan& memory) const noexcept {
+    return apply_column(direction, limits, memory, nullptr);
+}
+
+core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
+PgFlatSparseTangent::apply_column(PgSparseChartInput direction, const PgReferenceLimits& limits,
+                                  core::ResourcePlan& memory,
+                                  PgFlatColumnScratch* scratch) const noexcept {
     using Output = core::PlannedBuffer<PgCartesianExactPosition>;
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Output> {
@@ -220,6 +304,10 @@ PgFlatSparseTangent::apply(PgSparseChartInput direction, const PgReferenceLimits
                     partition_add(partition_add(entries_.size(), staging_.size()), vectors)));
                 auto output =
                     partition_take(memory.allocate<PgCartesianExactPosition>(triples_, operation));
+                if (scratch && grid_action(entries(), direction, output.values(), *scratch, math)) {
+                    math.cancel();
+                    return output;
+                }
                 for (const auto& entry : entries()) {
                     math.visit(1);
                     const auto row = static_cast<std::size_t>(entry.row);

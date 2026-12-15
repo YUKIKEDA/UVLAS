@@ -213,20 +213,21 @@ template <class I>
 
 template <class I>
 [[nodiscard]] ExactRational rank_exact(const RankFraction<I>& fraction, const ExactLimits& limits,
-                                       core::ResourcePlan& plan) {
+                                       core::ResourcePlan& plan, ExactRational* scratch = nullptr) {
     if (fraction.numerator == 0)
         return {};
     const auto width = std::max(rank_bits(fraction.numerator), rank_bits(fraction.denominator));
     if (width > limits.maximum_value_bits)
         partition_fail(core::FailureCode::ResourceExceeded);
-    if (sizeof(RationalStorage) > plan.remaining_bytes())
+    if ((!scratch || scratch->sign() == 0) && sizeof(RationalStorage) > plan.remaining_bytes())
         partition_fail(core::FailureCode::ResourceExceeded);
     const auto admission = partition_take(exact_rational_admission(limits, width, 0));
     try {
         Rational raw;
         raw.backend().num() = fraction.numerator.backend();
         raw.backend().denom() = fraction.denominator.backend();
-        return partition_take(ExactFactory::rational(std::move(raw), limits, plan, admission));
+        return partition_take(
+            ExactFactory::rational(std::move(raw), limits, plan, admission, scratch));
     } catch (const std::overflow_error&) {
         partition_fail(core::FailureCode::ResourceExceeded);
     } catch (const std::range_error&) {
@@ -235,9 +236,9 @@ template <class I>
 }
 
 template <class I>
-[[nodiscard]] ExactRational rank_materialize_dyadic(const I& units, std::uint32_t scale,
-                                                    const ExactLimits& limits,
-                                                    core::ResourcePlan& plan) {
+[[nodiscard]] ExactRational
+rank_materialize_dyadic(const I& units, std::uint32_t scale, const ExactLimits& limits,
+                        core::ResourcePlan& plan, ExactRational* scratch = nullptr) {
     if (units == 0)
         return {};
     const auto magnitude = rank_abs(units);
@@ -246,7 +247,7 @@ template <class I>
     if (units < 0)
         numerator = -numerator;
     return rank_exact(RankFraction<I>{std::move(numerator), I{I{1} << (scale - trailing)}}, limits,
-                      plan);
+                      plan, scratch);
 }
 
 struct RankSizer {

@@ -51,6 +51,7 @@ public:
 
 private:
     friend class CaseComponentPgChart;
+    friend class CasePgFlatPreparedPatch;
     friend class CasePgChart;
     friend struct case_pg_chart_detail::Builder;
     CaseStaticPgPointPatch(io::SchemaIdentity source, numerics::PatchId shell,
@@ -198,6 +199,9 @@ private:
     core::PlannedBuffer<std::optional<structure::PgPreparedPatch>> patches_;
     std::variant<structure::PgChartOwner, CaseStructuralSupport> chart_;
     std::optional<io::SchemaIdentity> static_source_;
+    // Expose this owner only to the fixed-support transient material path.
+    friend class CasePgFlatPreparedPatch;
+    std::optional<io::SchemaIdentity> transient_source_;
 };
 
 /// Prepare every PG shell, fixed full-position edge support and compatible
