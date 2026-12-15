@@ -15,6 +15,7 @@
 #include "coupling/fixed_bdf2_circulation.hpp"
 #include "coupling/fixed_wake_transport.hpp"
 #include "coupling/pg_aero_attachment.hpp"
+#include "coupling/wake_schur_gmres.hpp"
 #include "coupling/wake_strength_transition.hpp"
 #include "io/case_schema_test_adapter.hpp"
 #include "structure/pg_conditioning_test_support.hpp"
@@ -743,18 +744,91 @@ auto solve_wake_schur(std::span<const double> jacobian, std::span<const double> 
         ls::RetainedPrecision{core::NumericalGeneration{88}}, {}, algebraic};
     const auto solved = take(ls::solve_linear(op, ls::Rhs{right, context, core::RhsGeneration{89}},
                                               scales, precision, accuracy, limits, prepared, plan));
-    std::vector<ae::ScalarWords> result;
-    result.reserve(wake_order);
-    const auto& storage = solved.values().storage();
-    if (const auto* one = std::get_if<numerics::Binary64<double>>(&storage)) {
-        for (std::size_t i = 0; i < wake_order; ++i)
-            result.emplace_back(ae::SingleWord{one->values.values()[i]});
-    } else {
-        const auto& stored = std::get<numerics::TwoWord<double>>(storage);
-        for (std::size_t i = 0; i < wake_order; ++i)
-            result.emplace_back(ae::DoubleWord{stored.hi.values()[i], stored.lo.values()[i]});
+    const auto extract = [](const ls::Solution<double>& solution) {
+        std::vector<ae::ScalarWords> result;
+        result.reserve(wake_order);
+        const auto& storage = solution.values().storage();
+        if (const auto* one = std::get_if<numerics::Binary64<double>>(&storage)) {
+            for (std::size_t i = 0; i < wake_order; ++i)
+                result.emplace_back(ae::SingleWord{one->values.values()[i]});
+        } else {
+            const auto& stored = std::get<numerics::TwoWord<double>>(storage);
+            for (std::size_t i = 0; i < wake_order; ++i)
+                result.emplace_back(ae::DoubleWord{stored.hi.values()[i], stored.lo.values()[i]});
+        }
+        return result;
+    };
+    const auto reference = extract(solved);
+    // Material order alternates retained BDF2 and newly detached trapezoid points.
+    std::array<double, wake_order / 3> factors{};
+    for (std::size_t i = 0; i < factors.size(); ++i)
+        factors[i] = i % 2 == 0 ? 5. / 6. : 5. / 4.;
+    auto key = context.cache;
+    key.matrix = core::NumericalGeneration{91};
+    const ls::FixedPreconditionerIdentity identity{context, key};
+    auto projected = std::vector<double>(jacobian.begin(), jacobian.end());
+    const auto system = take(c::WakeSchurSystem::prepare(projected, factors, identity, plan));
+    std::ranges::fill(projected, 0.);
+    factors.fill(0.);
+    check_failure(c::WakeSchurSystem::prepare(jacobian, factors, identity, plan),
+                  core::FailureCode::InvalidInput);
+    std::array<double, wake_order> x{}, hi{}, lo{}, errors{}, lower{}, preconditioned{};
+    for (std::size_t j = 0; j < wake_order; ++j)
+        x[j] = (static_cast<double>(j) + 1.) / 32.;
+    const auto held = plan.allocated_bytes();
+    REQUIRE(system.apply_word(x, hi, lo, errors));
+    REQUIRE(system.absolute_action_lower(x, lower));
+    REQUIRE(system.apply(x, preconditioned));
+    CHECK(plan.allocated_bytes() == held);
+    for (std::size_t i = 0; i < wake_order; ++i) {
+        Q action = 0, denominator = 0;
+        for (std::size_t j = 0; j < wake_order; ++j) {
+            const Q term = Q{jacobian[j * wake_order + i]} * Q{x[j]};
+            action += term;
+            denominator += abs(term);
+        }
+        CHECK(abs(action - Q{hi[i]} - Q{lo[i]}) <= Q{errors[i]});
+        CHECK(lower[i] > 0.);
+        CHECK(Q{lower[i]} <= denominator);
+        const Q inverse = (i / 3) % 2 == 0 ? Q{5} / 6 : Q{5} / 4;
+        CHECK(abs(Q{preconditioned[i]} - inverse * Q{x[i]}) < Q{1e-15});
     }
-    return result;
+    x[0] = -1.;
+    check_failure(system.absolute_action_lower(x, lower), core::FailureCode::InvalidInput);
+    check_failure(system.apply_word({}, hi, lo, errors), core::FailureCode::InvalidInput);
+    check_failure(system.apply(x, {}), core::FailureCode::InvalidInput);
+    x[0] = std::numeric_limits<double>::infinity();
+    check_failure(system.apply(x, preconditioned), core::FailureCode::Nonfinite);
+    const ls::GmresLimits gmres{n, 1, ls::EstimateAdmission{1U << 20U}};
+    auto workspace = ls::GmresPrepared::prepare(system, system, scales, gmres, plan);
+    REQUIRE(workspace);
+    const ls::Precision<double> retain{
+        ls::RetainedPrecision{core::NumericalGeneration{92}}, {}, algebraic};
+    const auto run = [&](const ls::GmresLimits& budget) {
+        return ls::solve_linear(system, system, ls::Rhs{right, context, core::RhsGeneration{89}},
+                                scales, retain, accuracy, budget, *workspace, plan);
+    };
+    auto insufficient = gmres;
+    insufficient.maximum_operator_actions = 1;
+    const auto rejected = run(insufficient);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().diagnostics().stop == ls::GmresStopReason::OperatorLimit);
+    const auto iterative = run(gmres);
+    if (!iterative) {
+        FAIL("GMRES failure " << static_cast<int>(iterative.error().diagnostics().stop)
+                              << " actions " << iterative.error().diagnostics().operator_actions);
+    }
+    const auto counts = iterative->diagnostics();
+    CHECK(counts.stop == ls::GmresStopReason::Qualified);
+    CHECK(counts.operator_actions <= 512);
+    CHECK(counts.operator_actions == counts.forward_actions + counts.absolute_actions);
+    CHECK(counts.absolute_actions > 0);
+    CHECK(counts.preconditioner_actions > 0);
+    CHECK(counts.total_action_callbacks == counts.operator_actions + counts.preconditioner_actions);
+    const auto answer = extract(iterative->solution());
+    for (std::size_t i = 0; i < wake_order; ++i)
+        CHECK(abs(mixed_wake_word(answer[i]) - mixed_wake_word(reference[i])) < Q{1e-22});
+    return answer;
 }
 
 struct MixedWakeNumerics {
@@ -3541,6 +3615,6 @@ TEST_CASE("Case material assembly qualifies every surface and its shared origina
 }
 
 TEST_CASE("A mixed Case converges its wake and circulation in a gust",
-          "[verification][negative][UW-D03][UW-D04][J1-D02][V-MULTI][mixed-gust-newton]") {
+          "[verification][negative][UW-D03][UW-D04][J1-D02][V-MULTI][N4-05][mixed-gust-newton]") {
     check_material_assembly(true);
 }
