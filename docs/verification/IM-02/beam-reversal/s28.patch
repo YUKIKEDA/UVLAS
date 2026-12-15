@@ -1,0 +1,277 @@
+--- a/tests/coupling/case_beam_reference_test.cpp
++++ b/tests/coupling/case_beam_reference_test.cpp
+@@ -7867,3 +7867,274 @@
+         CHECK(result.error().code == core::FailureCode::ResourceExceeded);
+     }
+ }
++namespace {
++enum class ReverseCheck { Solve, Prescribed, BadFrame, BadLoad, BadEndpoint };
++void compare_reversed_member(bool bend, bool reverse, ReverseCheck check) {
++    namespace m = aero::detail::p1;
++    namespace pchip = aero::detail::pchip;
++    namespace linear = numerics::linear;
++    CAPTURE(bend, reverse, check);
++    auto input = weld_input(bend_sections.front(), true, 2);
++    auto& geometry = input.field("model");
++    if (check == ReverseCheck::Solve)
++        clamp_chain(geometry);
++    auto load = a::parse(
++        R"({"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.5,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[20,0,0]}})");
++    if (bend) {
++        load.set("kind", a::string("couple"));
++        load.field("series").set("value", a::parse("[0,300,0]"));
++    }
++    if (reverse) {
++        constexpr auto half_turn = "[[-1,0,0],[0,-1,0],[0,0,1]]";
++        auto& ref_nodes = geometry.field("beams").elements[1].field("nodes").elements;
++        auto& poses = input.field("initial")
++                          .field("state")
++                          .field("beams")
++                          .elements[1]
++                          .field("nodes")
++                          .elements;
++        std::swap(ref_nodes[0], ref_nodes[1]);
++        std::swap(poses[0], poses[1]);
++        for (auto* pair : {&ref_nodes, &poses})
++            for (auto& item : *pair)
++                item.set("rotation", a::parse(half_turn));
++        auto& joint = geometry.field("joints").elements[0];
++        if (check != ReverseCheck::BadEndpoint)
++            joint.set("second_end", a::string("end"));
++        if (check != ReverseCheck::BadFrame)
++            joint.field("relative").set("rotation", a::parse(half_turn));
++        if (check != ReverseCheck::BadLoad)
++            load.field("target").set("coordinates", a::parse("[0,0,0]"));
++    }
++    input.field("analysis").field("loads").elements.push_back(std::move(load));
++    const auto source = checked_case_root(input);
++    const auto capacity = take(take(source.source_case()).get().root())
++                              .resources.record()
++                              .maximum_memory_bytes.unsigned_value();
++    core::ResourcePlan plan{capacity};
++    const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
++    const c::CaseFlowClockLimits clock_limits{
++        {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
++        1U,
++        3};
++    const auto clock =
++        take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
++    const auto width = exact_decimal("1e-35");
++    const structure::detail::BeamLogPrecision log{width, width};
++    const c::CaseBeamMassGenerations generations{
++        core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
++    const auto count = take(take(source.source_case()).get().root()).model.record().beams.size();
++
++    const c::CaseBeamMassLimits mass{768, 280'000'000, {}};
++    auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
++    std::vector<c::CaseBeamWeldMember> members;
++    std::vector<core::EvaluationTarget> original;
++    CAPTURE(count);
++    for (std::size_t i = 0; i < count; ++i) {
++        auto beam = take(c::prepare_case_beam_reference_input(
++            source, i + 1, BeamSectionSymmetry::Exact, limits, plan, nullptr));
++        const auto& ref = take(beam.view()).get();
++        auto law = take(c::CaseBeamConstitutiveReference::prepare(
++            beam, {generations.reference, generations.precision}, log, limits, mass, plan));
++        const core::AcceptancePlan assessments{
++            {{core::ObservationId{101}, core::ScopeId{1}, 1, core::Precision::TwoWord},
++             {core::ObservationId{102}, core::ScopeId{2}, 1, core::Precision::TwoWord},
++             {core::ObservationId{103}, core::ScopeId{3}, 1, core::Precision::TwoWord},
++             {core::ObservationId{104}, core::ScopeId{4}, 1, core::Precision::TwoWord}}};
++        const auto model = take(
++            c::prepare_case_beam_step_model(beam, core::ModelGeneration{1}, assessments, plan));
++        std::array<c::CaseBeamPhysicalNode, 2> nodes{};
++        for (std::size_t n = 0; n < 2; ++n) {
++            auto& node = nodes[n];
++            for (std::size_t j = 0; j < 9; ++j)
++                node.pose.rotation[j] =
++                    take(ref.endpoints[n].rotation[j].clone(exact_limits, plan));
++            for (std::size_t j = 0; j < 3; ++j)
++                node.pose.origin_metres[j] =
++                    take(ref.endpoints[n].origin_metres[j].clone(exact_limits, plan));
++            if (check != ReverseCheck::Solve) {
++                const std::size_t physical = i == 1 && reverse ? 2 - n : i + n;
++                if (bend) {
++                    node.pose.rotation[4] = q("1");
++                    place_bend_node(node.pose, q("9", "2"), 1, half_tangents[2 * physical], plan);
++                    if (reverse && i == 1)
++                        for (std::size_t j = 0; j < 9; ++j)
++                            if (j % 3 != 2)
++                                node.pose.rotation[j] =
++                                    take(R{}.subtract(node.pose.rotation[j], exact_limits, plan));
++                } else {
++                    node.pose.origin_metres[0] = take(
++                        node.pose.origin_metres[0].multiply(q("1001", "1000"), exact_limits, plan));
++                }
++            }
++            for (std::size_t j = 0; j < 9; ++j)
++                node.anchor[j] = take(node.pose.rotation[j].clone(exact_limits, plan));
++        }
++        auto trial = take(c::CaseBeamStepTrial::initial(
++            model, core::TrialId{1 + i}, core::NumericalGeneration{1}, beam, generations,
++            {stamp, 0, 0, pchip::RequestedSide::Right}, std::move(nodes), core::Precision::TwoWord,
++            limits, plan));
++        original.push_back(trial.trial().target());
++        members.push_back({std::move(beam), std::move(law), std::move(trial)});
++    }
++    m::Work work{0, 100000, {}};
++    const auto from = [&](const R& x) {
++        return c::case_pg_intervals::rational(x, limits.algebra.maximum_value_bits, work);
++    };
++    constexpr const char* reference[3][3]{
++        {"0", "0", "0"},
++        {"0.17290515486398249809132592790839051573432460953560475943389506712", "0",
++         "-0.36181636060505313086964201275475629039751450693160739736320335458"},
++        {"-0.21722891503668823453091889211080661730319589736089215810470908246", "0",
++         "-0.26906573320683993466232929439862897622461933352004329336552100316"},
++    };
++    using I = m::Interval;
++    using Vec = std::array<I, 3>;
++    const auto add = [&](const I& x, const I& y) { return m::add(x, y, work); };
++    const auto sub = [&](const I& x, const I& y) { return m::subtract(x, y, work); };
++    const auto mul = [&](const I& x, const I& y) { return m::multiply(x, y, work); };
++    const auto dot = [&](const Vec& x, const Vec& y) {
++        return add(add(mul(x[0], y[0]), mul(x[1], y[1])), mul(x[2], y[2]));
++    };
++    const auto cross = [&](const Vec& x, const Vec& y) {
++        Vec z{};
++        for (std::size_t i = 0; i < 3; ++i) {
++            const auto j = (i + 1) % 3, k = (i + 2) % 3;
++            z[i] = sub(mul(x[j], y[k]), mul(x[k], y[j]));
++        }
++        return z;
++    };
++    const auto close = [&](const I& x, int expected) {
++        CHECK(m::compare(m::absolute(sub(x, m::integer(expected))).upper,
++                         from(exact_decimal("1e-12")).lower) < 0);
++    };
++    const auto examine = [&](const auto& rows, const auto& placement) {
++        REQUIRE(rows.nodes.size() == 4);
++        REQUIRE(rows.edges.size() == 1);
++        REQUIRE(rows.edges.values()[0].first == 1);
++        REQUIRE(rows.edges.values()[0].second == (reverse ? 3U : 2U));
++        const Vec origin{m::integer(0), m::integer(-1), m::integer(-2)};
++        const Vec delta{m::integer(1), m::integer(2), m::integer(-1)};
++        const Vec angular{m::integer(1), m::integer(2), m::integer(1)};
++        for (std::size_t local = 0; local < 4; ++local) {
++            const auto physical = reverse && local >= 2 ? 5 - local : local;
++            const auto station = (physical + 1) / 2;
++            CAPTURE(local, physical, station);
++            const auto& pose = placement(local);
++            const auto sine =
++                bend ? mul(from(q("9", "2")), from(exact_decimal(reference[station][0])))
++                     : m::integer(0);
++            const auto cosine =
++                bend ? add(m::integer(1),
++                           mul(from(q("9", "2")), from(exact_decimal(reference[station][2]))))
++                     : m::integer(1);
++            const auto zero = m::integer(0);
++            const std::array rotation_target{
++                cosine, zero, sine, zero, m::integer(1), zero, sub(zero, sine), zero, cosine};
++            const auto& node = rows.nodes.values()[local];
++            REQUIRE(node.representative == (physical == 2 ? 1 : local));
++            const auto& f = node.original.world_newtons;
++            const auto& tau = node.original.right_chart_newton_metres;
++            Vec arm{}, world{}, body{};
++            // The half-turn reverses the first two axes, leaving the third fixed.
++            for (std::size_t i = 0; i < 3; ++i) {
++                const auto x = from(pose.origin_metres[i]);
++                const auto expected =
++                    bend ? from(exact_decimal(reference[station][i]))
++                         : from(q(std::to_string(i == 0 ? 1001 * station : 0), "2000"));
++                CHECK(m::compare(m::absolute(sub(x, expected)).upper,
++                                 from(exact_decimal("1e-20")).lower) < 0);
++                arm[i] = sub(x, origin[i]);
++                for (std::size_t j = 0; j < 3; ++j) {
++                    const auto rotation = from(pose.rotation[3 * i + j]);
++                    const auto& axis_value = rotation_target[3 * i + j];
++                    const auto oriented =
++                        reverse && local >= 2 && j != 2 ? sub(zero, axis_value) : axis_value;
++                    CHECK(m::compare(m::absolute(sub(rotation, oriented)).upper,
++                                     from(exact_decimal("1e-20")).lower) < 0);
++                    world[i] = add(world[i], mul(rotation, tau[j]));
++                    body[j] = add(body[j], mul(rotation, angular[i]));
++                }
++            }
++            const int sign = physical == 0 || physical == 2 ? -1 : physical == 1 ? 1 : 0;
++            const int expected_force = bend ? 0 : 20 * sign;
++            const int expected_moment = bend ? 300 * sign : 0;
++            const auto offset = cross(arm, f);
++            const auto spin = cross(angular, arm);
++            Vec moment{}, motion{};
++            for (std::size_t i = 0; i < 3; ++i) {
++                moment[i] = add(world[i], offset[i]);
++                motion[i] = add(delta[i], spin[i]);
++                close(f[i], i == 0 ? expected_force : 0);
++                close(world[i], i == 1 ? expected_moment : 0);
++                close(moment[i], i == 1   ? expected_moment + 2 * expected_force
++                                 : i == 2 ? -expected_force
++                                          : 0);
++                if (node.representative == local) {
++                    close(node.force_newtons[i], physical == 0 && i == 0 ? expected_force : 0);
++                    close(node.moment_newton_metres[i],
++                          physical == 0 && i == 1 ? expected_moment : 0);
++                }
++            }
++            close(add(dot(delta, f), dot(angular, moment)),
++                  4 * expected_force + 2 * expected_moment);
++            close(add(dot(motion, f), dot(body, tau)), 4 * expected_force + 2 * expected_moment);
++        }
++    };
++    if (check == ReverseCheck::Solve) {
++        const auto solved = c::solve_case_beam_chain(
++            source, members, generations, clock, clock_limits, log, limits, mass, workspace, plan);
++        if (reverse) {
++            REQUIRE_FALSE(solved);
++            CHECK(solved.error().code == core::FailureCode::Unsupported);
++        } else {
++            if (!solved)
++                FAIL("solve failed " << static_cast<int>(solved.error().code));
++            for (std::size_t j = 0; j < 3; ++j) {
++                close(from(solved->reaction_newtons[j]), !bend && j == 0 ? -20 : 0);
++                close(from(solved->reaction_newton_metres[j]), bend && j == 1 ? -300 : 0);
++            }
++            examine(solved->equilibrium, [&](std::size_t index) -> const auto& {
++                const auto& trial = solved->trials.values()[index / 2];
++                if (!trial)
++                    FAIL("missing solved member");
++                return trial->placement().ends[index % 2];
++            });
++        }
++    } else {
++        const auto evaluated = c::evaluate_case_beam_welds(
++            source, members, generations, clock, clock_limits, log, limits, mass, workspace, plan);
++        if (check == ReverseCheck::BadFrame || check == ReverseCheck::BadEndpoint) {
++            REQUIRE_FALSE(evaluated);
++            CHECK(evaluated.error().code == core::FailureCode::InvalidInput);
++        } else {
++            if (!evaluated)
++                FAIL("weld failed " << static_cast<int>(evaluated.error().code));
++            if (check == ReverseCheck::BadLoad) {
++                const auto& free = evaluated->nodes.values()[2].original;
++                close(bend ? free.right_chart_newton_metres[1] : free.world_newtons[0],
++                      bend ? -300 : 20);
++            } else {
++                examine(*evaluated, [&](std::size_t index) -> const auto& {
++                    return members[index / 2].trial.placement().ends[index % 2];
++                });
++            }
++        }
++    }
++    for (std::size_t i = 0; i < 2; ++i)
++        CHECK(members[i].trial.trial().target() == original[i]);
++}
++} // namespace
++
++TEST_CASE("Reverse the second welded beam while retaining world loads and work",
++          "[.beam-s28][V-BEAM][BM-D06][CN-D04][FD-05][verification][negative]") {
++    for (bool bend : {false, true}) {
++        for (bool reverse : {false, true}) {
++            compare_reversed_member(bend, reverse, ReverseCheck::Solve);
++            compare_reversed_member(bend, reverse, ReverseCheck::Prescribed);
++        }
++        for (const auto invalid :
++             {ReverseCheck::BadFrame, ReverseCheck::BadEndpoint, ReverseCheck::BadLoad})
++            compare_reversed_member(bend, true, invalid);
++    }
++}
