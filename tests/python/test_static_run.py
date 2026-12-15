@@ -4,6 +4,7 @@ import csv
 import hashlib
 import importlib
 import json
+import math
 import runpy
 import struct
 import subprocess
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from pathlib import Path
 
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
@@ -51,6 +53,29 @@ def flat_input(iterations):
         checkpoint_temporary_bytes=0,
     )
     return case
+
+
+def uniaxial_plate():
+    case = flat_input(4)
+    case["resources"]["checkpoint_temporary_bytes"] = 1 << 20
+    case["observations"][0]["budget"].update(
+        absolute=[1e-12] * 3, relative=[1e-12] * 3, scale=[1] * 3
+    )
+    fixture = Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1/parametric"
+    reaction = json.loads((fixture / "case.json").read_bytes())["observations"][1]
+    reaction["comparison"]["reference"] = {"kind": "none"}
+    case["observations"].append(reaction)
+    case["output"]["observations"]["observations"].append("2")
+    # Poisson ratio zero and Young's modulus 200 Pa. Prescribe the nominal
+    # traction of the exact uniaxial StVK solution without a binary64 detour.
+    stretch = 1 + Fraction(1, 2**28)
+    pressure = 100 * stretch * (stretch**2 - 1)
+    digits = pressure.denominator.bit_length() - 1
+    token = f"0.{pressure.numerator * 5**digits:0{digits}d}"
+    if Fraction(token) != pressure:
+        raise ValueError("The exact prescribed traction must be a terminating decimal")
+    case["model"]["shells"][0]["loads"][0]["spatial"]["value"][0] = "TRACTION"
+    return encode(case).replace(b'"TRACTION"', token.encode()), pressure
 
 
 def zero_displacement_reference(case):
@@ -483,6 +508,151 @@ class StaticRun(unittest.TestCase):
         self.assertFalse(reply.ok)
         self.assertEqual(reply.failure.code, uvlas.FailureCode.ResourceExceeded)
 
+    def invoke_recovery(self, role, action, folder, *, exhausted=False, invalid=None, timeout=3600):
+        worker = Path(__file__).with_name("static_resume_worker.py")
+        base = folder / "input" if action == "resume" else folder
+        if role == "cli":
+            args = [CLI, action]
+            if action == "save":
+                args = [CLI, "fixture-initial-system"]
+            elif action == "resume":
+                args.extend(
+                    [
+                        "checkpoint-7",
+                        "--case",
+                        "input/case.json",
+                        "--si-requirements",
+                        "requests.json",
+                    ]
+                )
+            else:
+                args.extend(["case.json", "--si-requirements", "requests.json"])
+        else:
+            args = [sys.executable, "-I", worker, Path(uvlas.__file__).parent, action]
+        reply = subprocess.run(args, cwd=folder, capture_output=True, timeout=timeout, check=False)
+        output = base / "results"
+        if action == "resume":
+            self.assertFalse((folder / "results").exists())
+        if invalid:
+            self.assertEqual(reply.returncode, 2, reply.stderr)
+            self.assertEqual(reply.stdout, b"")
+            prefix = b"resume: " if role == "cli" else b""
+            self.assertEqual(
+                reply.stderr.rstrip(),
+                prefix + invalid + b" at /observations/0/comparison/reference/source",
+            )
+            self.assertFalse(output.exists())
+            return
+        self.assertEqual(reply.returncode, 5 if exhausted else 0, reply.stderr)
+        if exhausted:
+            self.assertIn(b"checkpoint admission", reply.stderr)
+        if exhausted or action == "save":
+            self.assertFalse(output.exists())
+        elif role == "python":
+            self.assertEqual(reply.stdout, (output / "status.json").read_bytes())
+        else:
+            self.assertEqual(reply.stdout, b"")
+
+    @unittest.skipUnless(CLI.stem == "uvlas_test_resume_cli", "requires both fixture writers")
+    def test_loaded_resume(self):
+        source, pressure = uniaxial_plate()
+        self.case.write_bytes(source)
+        documents = requests(self.case)
+        self.assertEqual(len(documents["quantities"]), 264)
+        original = encode(documents)
+        documents["quantities"].reverse()
+        reordered = encode(documents)
+
+        def trial(role, action):
+            folder = self.root / f"{role}-{action}"
+            folder.mkdir()
+            path = folder / "case.json"
+            path.write_bytes(source)
+            (folder / "requests.json").write_bytes(original)
+            rhs = None
+            self.invoke_recovery(role, action, folder, timeout=7300)
+            self.assertEqual(path.read_bytes(), source)
+            self.assertEqual((folder / "requests.json").read_bytes(), original)
+            if action == "save":
+                folder = folder.rename(self.root / f"{role}-relocated")
+                (folder / "input").mkdir()
+                path = (folder / "case.json").rename(folder / "input/case.json")
+                (folder / "requests.json").write_bytes(reordered)
+                checkpoint = folder / "checkpoint-7"
+                saved = {p.name: p.read_bytes() for p in checkpoint.iterdir()}
+                rhs = self.check_loaded_rhs(saved)
+                self.invoke_recovery(role, "resume", folder, timeout=7300)
+                self.assertEqual(saved, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
+                self.assertEqual(path.read_bytes(), source)
+                self.assertEqual((folder / "requests.json").read_bytes(), reordered)
+            return {p.name: p.read_bytes() for p in (path.parent / "results").iterdir()}, rhs
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            tasks = {
+                (role, action): pool.submit(trial, role, action)
+                for role in ("cli", "python")
+                for action in ("run", "save")
+            }
+            results = {key: task.result() for key, task in tasks.items()}
+        self.assertEqual(results["cli", "save"][1], results["python", "save"][1])
+        self.check_loaded_plate({k: v[0] for k, v in results.items()}, pressure, source)
+
+    def check_loaded_rhs(self, saved):
+        chunks = json.loads(saved["manifest.json"])["chunks"]
+        self.assertEqual(len(chunks), 7)
+        for item in chunks:
+            data = saved[f"chunk-{item['name']}.bin"]
+            self.assertEqual(len(data), item["bytes"])
+            self.assertEqual(hashlib.sha256(data).hexdigest(), item["sha256"])
+        limit, elapsed, steps, consumed = struct.unpack("<4Q", saved["chunk-resume-budget-v1.bin"])
+        self.assertEqual((limit, steps, consumed), (7_200_000_000_000, 4, 1))
+        self.assertTrue(0 < elapsed < limit)
+        rhs = tuple(saved[f"chunk-flat-rhs-{word}-v2.bin"] for word in ("hi", "lo"))
+        for payload in rhs:
+            values = struct.unpack("<216d", payload)
+            self.assertTrue(all(map(math.isfinite, values)))
+            self.assertTrue(any(values[::3]))
+            self.assertFalse(any(values[1::3]) or any(values[2::3]))
+        return rhs
+
+    def check_loaded_plate(self, outputs, pressure, source):
+        continuous = outputs["cli", "run"]
+        self.assertEqual(outputs["python", "run"], continuous)
+        self.assertTrue(json.loads(continuous["status.json"])["completed"])
+        self.assertEqual(
+            json.loads(continuous["resolved-case.json"])["original_case_utf8"].encode(), source
+        )
+        # A tensile force F along +x at y=1/2, z=0 has moment (0,-3F,F/2)
+        # about (2,1,3). The original support supplies the opposite wrench.
+        force = pressure / 50
+        expected = (Fraction(3, 4 * 2**28), 0, 0, -force, 0, 0, 0, 3 * force, -force / 2)
+        data = continuous["observations.csv"]
+        rows = list(csv.DictReader(data.decode().splitlines()))
+        self.assertEqual(len(rows), len(expected))
+        for i, (row, exact) in enumerate(zip(rows, expected, strict=True)):
+            declaration = 0 if i < 3 else 1
+            self.assertEqual(row["observation"], str(declaration + 1))
+            self.assertEqual(int(row["component"]), i if i < 3 else i - 3)
+            self.assertEqual(row["basis"], "world")
+            label = "point" if i < 3 else "origin"
+            self.assertEqual(row["reference_point"], f"/observations/{declaration}/{label}")
+            quantity = ("displacement", "reaction_force", "reaction_moment")[i // 3]
+            self.assertEqual(row["quantity"], quantity)
+            self.assertEqual(row["unit"], ("m", "N", "N*m")[i // 3])
+            self.assertEqual(row["representation"], "two_word")
+            self.assertEqual(row["exponent2"], "0")
+            self.assertEqual(row["checkpoint"], "0")
+            # CSV stores shortest round trips, not the exact decimal values of binary words.
+            hi, lo, radius = (Fraction(float(row[k])) for k in ("value_hi", "value_lo", "radius"))
+            self.assertGreaterEqual(radius, 0)
+            # The absolute part of the Case algebra allowance in m, N and N*m.
+            self.assertLessEqual(abs(hi + lo - exact) + radius, Fraction(1, 10**14), row)
+        resumed = b"".join(
+            line.replace(b"0,0,0,0,", b"0,0,7,0,", 1) for line in data.splitlines(keepends=True)
+        )
+        for role in ("cli", "python"):
+            self.assertEqual(outputs[role, "save"], continuous | {"observations.csv": resumed})
+
     @unittest.skipUnless(CLI.stem == "uvlas_test_resume_cli", "requires both fixture writers")
     def test_public_resume(self):
         # Four fresh processes initially: CLI and Python for both uninterrupted
@@ -495,52 +665,8 @@ class StaticRun(unittest.TestCase):
         self.inputs(case)
         original = self.case.read_bytes()
         documents = self.si.read_bytes()
-        worker = Path(__file__).with_name("static_resume_worker.py")
+        invoke = self.invoke_recovery
         roles = ("cli", "python")
-
-        def invoke(role, action, folder, *, exhausted=False, invalid=None):
-            base = folder / "input" if action == "resume" else folder
-            if role == "cli":
-                args = [CLI, action]
-                if action == "save":
-                    args = [CLI, "fixture-initial-system"]
-                elif action == "resume":
-                    args.extend(
-                        [
-                            "checkpoint-7",
-                            "--case",
-                            "input/case.json",
-                            "--si-requirements",
-                            "requests.json",
-                        ]
-                    )
-                else:
-                    args.extend(["case.json", "--si-requirements", "requests.json"])
-            else:
-                args = [sys.executable, "-I", worker, Path(uvlas.__file__).parent, action]
-            reply = subprocess.run(args, cwd=folder, capture_output=True, timeout=3600, check=False)
-            output = base / "results"
-            if action == "resume":
-                self.assertFalse((folder / "results").exists())
-            if invalid:
-                self.assertEqual(reply.returncode, 2, reply.stderr)
-                self.assertEqual(reply.stdout, b"")
-                prefix = b"resume: " if role == "cli" else b""
-                self.assertEqual(
-                    reply.stderr.rstrip(),
-                    prefix + invalid + b" at /observations/0/comparison/reference/source",
-                )
-                self.assertFalse(output.exists())
-                return
-            self.assertEqual(reply.returncode, 5 if exhausted else 0, reply.stderr)
-            if exhausted:
-                self.assertIn(b"checkpoint admission", reply.stderr)
-            if exhausted or action == "save":
-                self.assertFalse(output.exists())
-            elif role == "python":
-                self.assertEqual(reply.stdout, (output / "status.json").read_bytes())
-            else:
-                self.assertEqual(reply.stdout, b"")
 
         def trial(role, action):
             folder = self.root / f"{role}-{action}"
