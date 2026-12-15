@@ -91,6 +91,12 @@ public:
     CasePgFlatReplay(const CasePgFlatReplay&) = delete;
     CasePgFlatReplay& operator=(const CasePgFlatReplay&) = delete;
 
+    /// Check the same reference, scales and observations without entering Newton.
+    [[nodiscard]] static core::Result<void>
+    check_reference(const io::SiCase&, const CasePgRuleBinding&, const CasePgFlatReplayLimits&,
+                    const CasePgFlatEquilibriumLimits&, core::Workspace&,
+                    core::ResourcePlan&) noexcept;
+
     /// The Gram rule is explicit. Material and traction quadratures come from the Case.
     /// Once a state is published a second preparation cannot invalidate its parents.
     [[nodiscard]] core::Result<CasePgFlatReplayState>
@@ -104,6 +110,12 @@ public:
           core::ResourcePlan&) & noexcept;
 
 private:
+    /// Build and check the physical reference configuration without entering Newton.
+    [[nodiscard]] core::Result<void> prepare_reference(const io::SiCase&, const CasePgRuleBinding&,
+                                                       const CasePgFlatReplayLimits&,
+                                                       core::Workspace&,
+                                                       core::ResourcePlan&) & noexcept;
+
     std::optional<CasePgChart> chart_;
     std::optional<CasePgFlatPreparedPatch> patch_;
     std::optional<CasePgFlatIterate> seed_;

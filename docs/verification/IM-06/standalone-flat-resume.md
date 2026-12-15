@@ -116,3 +116,19 @@ ctest --preset linux-release --output-on-failure -R '^python[.]static_run_(input
 総反復上限を0回にすると、CLIの終了コードは5、Pythonの失敗は `ResourceExceeded` となった。どちらも最後の確定状態がないことを記録し、観測CSVを出力しなかった。既存の結果を上書きせず、元のCaseと要求ファイルも変わらなかった。SI変換要求に記載したCaseのSHA-256を変えた場合と、チェックポイント保存を有効にした場合は出力前に拒否した。
 
 `2980bf4b` の先行試験では、上記のC++保存試験から無荷重のCaseとSI変換要求を取り出した。このCaseの一時保存上限は1,048,576 Bである。実CLIとPython拡張から、それぞれチェックポイント保存を無効にして実行した。状態、来歴、SI変換後のCase、観測CSVの4ファイルがバイト単位で一致した。変位3成分の上位語、下位語、誤差半径はすべてゼロだった。Linux ReleaseでCLIは418.04秒、Pythonは455.86秒かかった。
+
+## 反復前の準備
+
+[準備の試験](../../../tests/python/test_static_run.py)では、通常実行の無荷重平板で総反復上限を0回とした。正方形の辺は互いに直交し、右手系の単位基底を指定している。CLIとPythonの `prepare` はどちらも参照配置を検査できた。通常実行は最初のNewton反復に入れずに終了した。準備の前後でCaseと要求ファイルは変わらず、ほかのファイルも増えなかった。
+
+回転行列の第2行を第1行と同じにすると、回転行列の行列式は0となる。CLIの `validate` で構文と参照の検査を通過した同じ入力が、`prepare` ではCLIの終了コード3、Pythonの `GeometryInvalid` で拒否された。メモリ上限を8 MiBに下げると、両入口でSI変換後の参照配置の準備に進み、CLIの終了コード5、Pythonの `ResourceExceeded` で終了した。
+
+検査には、通常実行と同じ主求積によるGram行列、基底の階数と幾何の検査、拘束、層、参照配置の試行、尺度、観測の準備を使う。呼出しをまたいで準備結果を保存または再利用する機能は含まない。
+
+```sh
+ctest --preset linux-release --output-on-failure -R '^python[.]static_(run_inputs|prepare_reference)$'
+```
+
+`d96622ac` の変更した翻訳単位をLinux Releaseでコンパイルし、`cdb6faa8` のライブラリとリンクしてCLIとPython拡張を検査した。準備と通常実行の入力試験と、反復上限に達したときの出力試験は合わせて3件が通った。参照配置の準備失敗を無視する変異を入れると、メモリ不足でもCLIが0を返し、終了コードを調べる試験が失敗した。平衡計算と再開の準備に関するC++試験は5件、150項目が通った。
+
+CLIとPythonを並行して呼び出した `StaticRun.test_prepare_reference` は389.521秒で通った。

@@ -841,6 +841,30 @@ struct InitialReplay {
     CasePgFlatReplayAdmission admission;
 };
 
+struct EquilibriumChecks {
+    CasePgFlatNewtonPolicy policy;
+    CasePgFlatConvergence convergence;
+    core::PlannedBuffer<Observation> observations;
+};
+
+EquilibriumChecks prepare_checks(const io::SiCase& source, const CasePgChart& owner,
+                                 const CasePgFlatEquilibriumLimits& limits,
+                                 bool force_reference_available, core::Workspace& workspace,
+                                 core::ResourcePlan& plan) {
+    const auto& arithmetic = limits.trial.arithmetic;
+    auto policy =
+        partition_take(prepare_case_pg_flat_newton_policy(source, owner, arithmetic, plan));
+    // A relative stopping rule also requires a verified force reference.
+    if (!force_reference_available && policy.newton().relative.sign() != 0)
+        partition_fail(FailureCode::Unsupported);
+    auto convergence =
+        partition_take(CasePgFlatConvergence::prepare(source, policy, arithmetic, plan));
+    auto prepared = prepare_observations(source, owner, convergence.observation_limits(), limits,
+                                         workspace, plan);
+
+    return {std::move(policy), std::move(convergence), std::move(prepared)};
+}
+
 core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
     const io::SiCase& source, const CasePgChart& owner,
     std::span<const CasePgFlatTrialPatch> inputs, const pg::ExactRational& force_reference,
@@ -861,15 +885,8 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                 };
                 admit();
                 const auto& arithmetic = limits.trial.arithmetic;
-                const auto policy = partition_take(
-                    prepare_case_pg_flat_newton_policy(source, owner, arithmetic, plan));
-                // A relative stopping rule also requires a verified force reference.
-                if (restart && policy.newton().relative.sign() != 0)
-                    partition_fail(FailureCode::Unsupported);
-                auto convergence = partition_take(
-                    CasePgFlatConvergence::prepare(source, policy, arithmetic, plan));
-                const auto prepared = prepare_observations(
-                    source, owner, convergence.observation_limits(), limits, workspace, plan);
+                auto [policy, convergence, prepared] =
+                    prepare_checks(source, owner, limits, restart == nullptr, workspace, plan);
                 const auto& chart = owner.chart();
                 auto reduction_limits = limits.reduction;
                 reduction_limits.assembly.cancellation = arithmetic.cancellation;
@@ -988,6 +1005,28 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
     core::Workspace& workspace, core::ResourcePlan& plan) noexcept {
     return iterate_equilibrium(source, owner, inputs, force_reference, linear, limits, workspace,
                                plan, nullptr);
+}
+
+core::Result<void> CasePgFlatReplay::check_reference(const io::SiCase& source,
+                                                     const CasePgRuleBinding& gram,
+                                                     const CasePgFlatReplayLimits& limits,
+                                                     const CasePgFlatEquilibriumLimits& equilibrium,
+                                                     core::Workspace& workspace,
+                                                     core::ResourcePlan& plan) noexcept {
+    CasePgFlatReplay owner;
+    if (auto ready = owner.prepare_reference(source, gram, limits, workspace, plan); !ready)
+        return ready;
+    constexpr auto check = core::Operation::PrepareModel;
+    return core::guard_entry(
+        check, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<void> {
+            try {
+                (void)prepare_checks(source, *owner.chart_, equilibrium, false, workspace, plan);
+                return {};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, check, error.failure.details});
+            }
+        });
 }
 
 core::Result<CasePgFlatEquilibriumOutcome>

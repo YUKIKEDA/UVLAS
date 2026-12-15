@@ -13,6 +13,7 @@ namespace {
 constexpr std::string_view usage =
     "Usage: uvlas --help | --version | --build-info\n"
     "       uvlas validate case.json\n"
+    "       uvlas prepare case.json --si-requirements requirements.json\n"
     "       uvlas run case.json --si-requirements requirements.json\n"
     "       uvlas resume checkpoint-dir --case case.json --si-requirements requirements.json\n"
     "       uvlas si-catalog case.json\n"
@@ -35,17 +36,18 @@ int run(int argc, std::filesystem::path::value_type* argv[]) {
         return option == "validate" ? uvlas::app::validate_case(path)
                                     : uvlas::app::print_si_catalog(path);
     }
-    if (option == "resume" || option == "run") {
+    if (option == "resume" || option == "run" || option == "prepare") {
         const auto value = [](const std::filesystem::path& path) {
             return !path.empty() && path != "--case" && path != "--si-requirements";
         };
-        if (option == "run") {
+        if (option != "resume") {
             if (argc != 5 || std::filesystem::path{argv[3]} != "--si-requirements" ||
                 !value(argv[2]) || !value(argv[4])) {
                 std::cerr << "Expected one Case path and --si-requirements.\n" << usage;
                 return 2;
             }
-            return uvlas::app::run_static(argv[2], argv[4]);
+            return option == "prepare" ? uvlas::app::prepare_static(argv[2], argv[4])
+                                       : uvlas::app::run_static(argv[2], argv[4]);
         }
         if (argc != 7 || std::filesystem::path{argv[3]} != "--case" ||
             std::filesystem::path{argv[5]} != "--si-requirements" || !value(argv[2]) ||
