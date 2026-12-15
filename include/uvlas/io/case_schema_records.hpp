@@ -482,6 +482,7 @@ enum class FieldType : std::uint16_t {
     T453, // EdgePairing
     T454, // List<EdgePairingKnot>
     T455, // EdgePairingKnot
+    T456, // Tag{start,end}
 };
 inline constexpr std::array field_kinds{
     FieldKind::Enumeration,   FieldKind::Object,      FieldKind::Object,
@@ -636,6 +637,7 @@ inline constexpr std::array field_kinds{
     FieldKind::Object,        FieldKind::Array,       FieldKind::Object,
     FieldKind::Array,         FieldKind::Object,      FieldKind::Array,
     FieldKind::Object,        FieldKind::Array,       FieldKind::Object,
+    FieldKind::Enumeration,
 };
 inline constexpr std::array field_is_signed{
     false, false, false, false, false, false, false, false, false, false, false, false, false,
@@ -673,11 +675,15 @@ inline constexpr std::array field_is_signed{
     false, false, false, false, false, false, false, false, false, false, false, false, false,
     false, false, false, false, false, false, false, false, false, false, false, false, false,
     false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false,
+    false, false,
 };
 template <FieldType>
 struct Enumeration {
     enum class Value : std::uint8_t {};
+};
+template <>
+struct Enumeration<FieldType::T456> {
+    enum class Value : std::uint8_t { ItemStart, ItemEnd };
 };
 template <>
 struct Enumeration<FieldType::T446> {
@@ -1466,7 +1472,7 @@ inline constexpr std::array field_elements{
     FieldType::T0,   FieldType::T0,   FieldType::T0,   FieldType::T0,   FieldType::T0,
     FieldType::T0,   FieldType::T0,   FieldType::T0,   FieldType::T449, FieldType::T0,
     FieldType::T451, FieldType::T0,   FieldType::T62,  FieldType::T0,   FieldType::T455,
-    FieldType::T0,
+    FieldType::T0,   FieldType::T0,
 };
 template <FieldType>
 struct RecordAccess;
@@ -2589,19 +2595,27 @@ struct JointWeld {
     /// Bind every declared field explicitly; no missing value is silently defaulted.
     JointWeld(Field<detail::FieldType::T139> kind_value, Field<detail::FieldType::T132> id_value,
               Field<detail::FieldType::T30> first_value, Field<detail::FieldType::T30> second_value,
-              Field<detail::FieldType::T52> relative_value) noexcept
+              Field<detail::FieldType::T52> relative_value,
+              std::optional<Field<detail::FieldType::T456>> first_end_value,
+              std::optional<Field<detail::FieldType::T456>> second_end_value) noexcept
         : kind(kind_value),
           id(id_value),
           first(first_value),
           second(second_value),
-          relative(relative_value) {}
+          relative(relative_value),
+          first_end(first_end_value),
+          second_end(second_end_value) {}
     Field<detail::FieldType::T139> kind; ///< Kind; choose one of weld.
     Field<detail::FieldType::T132> id; ///< Id in the Joint identifier namespace; equal IDs in other
                                        ///< namespaces remain distinct.
-    Field<detail::FieldType::T30> first;  ///< First earlier operand node index.
-    Field<detail::FieldType::T30> second; ///< Second earlier operand node index.
+    Field<detail::FieldType::T30> first;  ///< First welded target.
+    Field<detail::FieldType::T30> second; ///< Second welded target.
     Field<detail::FieldType::T52>
         relative; ///< Relative payload; record() selects its checked concrete structure.
+    std::optional<Field<detail::FieldType::T456>>
+        first_end; ///< Endpoint only for a first beam target.
+    std::optional<Field<detail::FieldType::T456>>
+        second_end; ///< Endpoint only for a second beam target.
 };
 /// Checked Support constraint payload; all fields retain one immutable case owner.
 struct SupportConstraint {
