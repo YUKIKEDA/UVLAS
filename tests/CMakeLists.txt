@@ -1571,7 +1571,7 @@ set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
     TIMEOUT 180
-    TEST_SPEC "~[case-pg-chart-entry]~[mixed-gust-newton]~[mixed-jvp-newton]~[mixed-kinematic]"
+    TEST_SPEC "~[case-pg-chart-entry]~[mixed-gust-newton]~[mixed-jvp-newton]~[mixed-kinematic]~[mixed-displacement]"
     SOURCES coupling/case_pg_support_motion_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_pg_support_motion PRIVATE
@@ -1579,17 +1579,19 @@ target_include_directories(uvlas_test_coupling_case_pg_support_motion PRIVATE
 # The Schur test re-solves circulation for 24 directions. The joint tests probe
 # their 26 or 27 actions only after the solve, as an independent LU comparison.
 # Keep their independent time allowances separate from the short assembly checks.
+add_test(NAME coupling.mixed_displacement
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-displacement]")
 add_test(NAME coupling.mixed_kinematic
     COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-kinematic]")
 add_test(NAME coupling.mixed_jvp_newton
     COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-jvp-newton]")
 add_test(NAME coupling.mixed_gust_newton
     COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-gust-newton]")
-set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic PROPERTIES
+set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic coupling.mixed_displacement PROPERTIES
     LABELS "integration;negative;verification;V-PG;V-AERO"
     TIMEOUT "$<IF:$<CONFIG:Debug>,3600,900>")
 if(UVLAS_SANITIZERS AND NOT MSVC)
-    set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic PROPERTIES TIMEOUT 5400)
+    set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic coupling.mixed_displacement PROPERTIES TIMEOUT 5400)
 endif()
 add_test(NAME coupling.case_pg_chart_entry
     COMMAND uvlas_test_coupling_case_pg_support_motion "[case-pg-chart-entry]")

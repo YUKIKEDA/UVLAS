@@ -125,6 +125,21 @@ struct CaseMixedAeroAssembly {
     const CaseMixedAeroWake* wake{};
 };
 
+struct PgAeroVertexDirection {
+    PgAeroVertexDirection(aero::detail::PointId id, const NonpenetrationVector& delta) noexcept
+        : point(id), displacement(delta) {}
+    aero::detail::PointId point;
+    NonpenetrationVector displacement;
+};
+
+/// PG vertices only. Prescribed motion and wake positions are held fixed.
+/// Vertex IDs and edge IDs are ascending. Rows follow trial collocations.
+struct PgAeroMotion {
+    core::PlannedBuffer<std::optional<PgAeroVertexDirection>> vertices;
+    core::PlannedBuffer<std::optional<CirculationCollocationDirection>> rows;
+    core::PlannedBuffer<std::optional<EdgeMidpointVelocity>> midpoints;
+};
+
 struct PgAeroTrialData;
 
 class PgAeroTrial {
@@ -153,6 +168,12 @@ public:
     wake_material() const& noexcept;
     [[nodiscard]] core::Result<std::reference_wrapper<const WakeMaterialTransition>>
     wake_material() const&& = delete;
+
+    /// Apply the frozen PG map to a coefficient variation at the named trial.
+    /// Includes all prescribed rows and edges as zero directions.
+    [[nodiscard]] core::Result<PgAeroMotion>
+    structural_direction(const PgAeroState&, const PgAeroLimits&, core::Workspace&,
+                         core::ResourcePlan&, const std::stop_token& = {}) const noexcept;
 
     /// Scatter canonical assembled point forces for a single-owner trial.
     /// A mixed trial routes its original contributions through CaseMaterialSurfaceModel.
