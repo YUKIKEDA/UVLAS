@@ -1,0 +1,164 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-horizontal-fixed-n128-chord-continuation-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "e1ef55704ce5f56bb74e8ea6d08ab46b2a69bf59",
+  "scope": "One fixed N128 refinement at ideal core and 128 m straight wake. Finite-grid verification and a conditional spatial-phase-bound test.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "openblas": "0.3.30",
+    "openblas_threads": 1,
+    "quadrature_order_and_subdivision": [
+      [
+        24,
+        2
+      ],
+      [
+        48,
+        4
+      ]
+    ]
+  },
+  "verification": {
+    "final_grid": [
+      0,
+      64,
+      128
+    ],
+    "original_rows": 16384,
+    "original_rhs_columns": 4,
+    "direct_receiver_rows_per_rule": 6,
+    "observation_count": 16,
+    "runs_of_final_grid": 1,
+    "archived_phase_first_increment_above_single_rate_threshold": 9,
+    "negative_control": "Removing the final row-batch marker from the last all-row replay makes the independent check fail."
+  },
+  "sources": [
+    {
+      "id": "vmulti-horizontal-ideal-m16-n128",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-span-extension-v1/d0-m16-n128.json",
+      "sha256": "17316dd1cd770010bb54f327c4766ea07caa4aa6155122cf5228fe12dc8aaa39"
+    },
+    {
+      "id": "vmulti-horizontal-ideal-m32-n128",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/d0-m32-n128.json",
+      "sha256": "8026aa60fac00a1075a2095956d063e35fa81224dc5dba20c535afbfe78e464b"
+    },
+    {
+      "id": "vmulti-horizontal-m32-qualification-driver",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-m32-qualification-v1/qualification.py",
+      "sha256": "d59cc7841ca853960ebfac4784e6449794d7331701dd7490674e12226d89ecdf"
+    },
+    {
+      "id": "vmulti-horizontal-m32-qualification-gap",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-m32-qualification-v1/verification.md",
+      "sha256": "cce3d1851b706e91356ea562abb5bfe8679a827879cdb50f0bc7747c41167bb0"
+    },
+    {
+      "id": "vmulti-reference-generator",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/reference.py",
+      "sha256": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332"
+    },
+    {
+      "id": "uvlas.vmulti-harmonic-ideal-observations/1",
+      "hint": "tests/aero/fixtures/vmulti-harmonic-ideal-v1.json",
+      "sha256": "847cc69595dfddd66f4acb445f74c13f1bdc8f5423ac867e18241b603b580115"
+    },
+    {
+      "id": "vmulti-horizontal-closed-wake-driver",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/horizontal_wake.py",
+      "sha256": "5bfda7238f6308449dff0238929e8d803d41dd2ae7973c1a2e1ef0824080407e"
+    },
+    {
+      "id": "vmulti-grid-refinement-driver",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/refine_grid.py",
+      "sha256": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17"
+    },
+    {
+      "id": "vmulti-file-backed-preflight-driver",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/joint_preflight.py",
+      "sha256": "44d61b33c3321e67a62f5e3328e5347302aa4213d0b78c38ada0535ff840effe"
+    },
+    {
+      "id": "vmulti-full-monitor-driver",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/monitored_full.py",
+      "sha256": "c10ee2bcc7da4cf1f0aee6483801a1fa3ab1020e3c05f34a172bc199a2d9b5bc"
+    },
+    {
+      "id": "vmulti-full-record-driver",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/record_execution.py",
+      "sha256": "c824b4abcff263535c941934f3c8fe73213ee4c3b0bfa507bbb356f8ed2b7adb"
+    }
+  ],
+  "drivers": [
+    {
+      "file": "horizontal_wake.py",
+      "source_id": "vmulti-horizontal-closed-wake-driver",
+      "sha256": "5bfda7238f6308449dff0238929e8d803d41dd2ae7973c1a2e1ef0824080407e"
+    },
+    {
+      "file": "refine_grid.py",
+      "source_id": "vmulti-grid-refinement-driver",
+      "sha256": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17"
+    },
+    {
+      "file": "joint_preflight.py",
+      "source_id": "vmulti-file-backed-preflight-driver",
+      "sha256": "4950c621fec3e2d693210b780db6b0943bb70e749cab62ef4f89815a498a8747",
+      "grid_tokens": [
+        "0,32,128",
+        "0,64,128"
+      ],
+      "token_count": 3
+    },
+    {
+      "file": "monitored_full.py",
+      "source_id": "vmulti-full-monitor-driver",
+      "sha256": "c10ee2bcc7da4cf1f0aee6483801a1fa3ab1020e3c05f34a172bc199a2d9b5bc"
+    },
+    {
+      "file": "record_execution.py",
+      "source_id": "vmulti-full-record-driver",
+      "sha256": "c824b4abcff263535c941934f3c8fe73213ee4c3b0bfa507bbb356f8ed2b7adb"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-horizontal-ideal-m64-n128",
+      "file": "d0-m64-n128.json",
+      "sha256": "dca2292f84251762698546cc8fbf8ba0298aa9164295b5998abd3335a52c0e8d"
+    },
+    {
+      "id": "vmulti-m64-n128-full-execution",
+      "file": "execution.json",
+      "sha256": "7d437ef71bf68ad91c3f4da1d37c9ff2c60db0fe0c89ae9de850afb73cafc467"
+    },
+    {
+      "id": "vmulti-m64-n128-chord-observations",
+      "file": "chord.json",
+      "sha256": "94a405b16118bd78c76bbbc073eb7f16060a0bfeb041ce8fc73ea51eac79872f"
+    },
+    {
+      "id": "vmulti-m64-n128-independent-comparison",
+      "file": "compare_chord.py",
+      "sha256": "f774e0bcea81fce16c9dac53410346248795e1d4954bcfd687b23d083c55bad4"
+    },
+    {
+      "id": "vmulti-m64-n128-evidence-driver",
+      "file": "evidence.py",
+      "sha256": "81b14cd31b59c9028bdba87e04b48a6609cfc3ad15586bb47bb550744e786d8f"
+    },
+    {
+      "id": "vmulti-m64-n128-verification",
+      "file": "verification.md",
+      "sha256": "369d13c7fd8741a437d982ad4c315f463307c005a05f8b7f40b1fc0f4244673f"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "source_case": [
+    5,
+    2,
+    8
+  ],
+  "fresh_result_sha256": "9d134a59a8145b5b0b4d9113bbadac857b7dfc7e44e0a0b0c1e04c533c3bcbc2",
+  "restored_result_sha256": "9d134a59a8145b5b0b4d9113bbadac857b7dfc7e44e0a0b0c1e04c533c3bcbc2",
+  "restored_checks": 152,
+  "wake_bit_mutation_rejected": true,
+  "blocks": {
+    "circulation-high.bin": {
+      "bytes": 2048,
+      "sha256": "7dfe819b4554c0a69ecd918f43d0361722ebd3795b4694f2ed3c58bdde388d81"
+    },
+    "circulation-low.bin": {
+      "bytes": 2048,
+      "sha256": "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+    },
+    "folded-real-base.bin": {
+      "bytes": 2048,
+      "sha256": "bcedd0ada7f61a9c0f40a19f0e6eec92de2b88471462d38745d672f573c10642"
+    },
+    "original-cross-products.bin": {
+      "bytes": 16,
+      "sha256": "374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb"
+    },
+    "wake-coefficients.bin": {
+      "bytes": 16384,
+      "sha256": "37e5a327f58f3538b9e1b4dba1214f6e2fc7f9a3c8408c88280a5c5c621b2999"
+    }
+  }
+}

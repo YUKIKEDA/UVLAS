@@ -1,0 +1,24 @@
+{
+  "verified_dynamic_sha256": "182ea31bee342076d53a269566d499338a052d2e2c2df9f1be1f136b6efbf7e9",
+  "verified_static_sha256": "ab62b93ceb2f7b99a93d9d9bbe4444269b89dbca0015f48e5e57283934acbaa7",
+  "checked_rows": 128,
+  "checked_release_coefficients": 32768,
+  "largest_dynamic_plus_addition": [
+    [
+      7944,
+      "1.487884794947822868758523494287E-7"
+    ],
+    [
+      8055,
+      "1.487884793488414746792550451477E-7"
+    ]
+  ],
+  "max_analytic_age_row_l1_upper": "1.487868759008504160362118283417E-7",
+  "largest_combined_row": [
+    8064,
+    "1.5040887031095064153557562359227094444765343723702244460582733154296875E-7"
+  ],
+  "ample_margin_lower": "0.00007169709112968904935846442437640772905555234656276297755539417266845703125",
+  "static_left_dynamic_plus_addition_budget": "0.00007184454815196699955989638857194352905555234656276297755539417266845703125",
+  "wrong_mirror_missing_column_missing_remainder_controls": 3
+}

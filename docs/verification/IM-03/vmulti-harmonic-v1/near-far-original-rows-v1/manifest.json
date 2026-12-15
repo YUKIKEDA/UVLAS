@@ -1,0 +1,148 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-horizontal-near-far-original-rows-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "3b2e754a2851a4d14f568fac5db7ad18631a2797",
+  "scope": "Eight complete original rows with hybrid continuous age enclosure. No global phase bound inferred from samples.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "python_flint": "0.8.0",
+    "arb_precision_bits": 96,
+    "openblas_threads": 1
+  },
+  "verification": {
+    "grid": [
+      0,
+      32,
+      128
+    ],
+    "original_rows": [
+      7845,
+      3756,
+      0,
+      1983,
+      4095,
+      4096,
+      6079,
+      8127
+    ],
+    "original_columns_per_row": 8192,
+    "independent_closed_integral_samples": 28,
+    "unsampled_original_rows": 8184,
+    "full_field_certified": false
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "vmulti-frozen-generator",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/reference.py",
+      "sha256": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332"
+    },
+    {
+      "id": "vmulti-independent-closed-ring-integration",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/continuous-age-phase-pilot-v1/certify_phase.py",
+      "sha256": "42cb5eb9a50edf7d3a91b75c297de6b11a79ad76920464d365eab42e5eb4e8ba"
+    },
+    {
+      "id": "vmulti-original-horizontal-grid",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/refine_grid.py",
+      "sha256": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17"
+    },
+    {
+      "id": "vmulti-original-horizontal-wake",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/horizontal_wake.py",
+      "sha256": "5bfda7238f6308449dff0238929e8d803d41dd2ae7973c1a2e1ef0824080407e"
+    },
+    {
+      "id": "vmulti-oriented-shared-edge",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/closed-edge-reuse-pilot-v1/closed_edge_reuse.py",
+      "sha256": "f87a0ffd8455c3f8f11dd5f67ef18bd2ae41304e3421d3772bc41965547950fb"
+    },
+    {
+      "id": "vmulti-grouped-age-remainder",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grouped-age-remainder-pilot-v1/group_age_bound.py",
+      "sha256": "5d2363049cbf9a58172f543657b41e8fb6881108f875af6119f5f7b65b69e545"
+    },
+    {
+      "id": "vmulti-observable-four-original-rows",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/observable-continuous-rows-v1/rows.json",
+      "sha256": "f872ddb8111b92eaf3d468791b9ece6b1b53616646910bfe9d5f91c9fa8d3840"
+    },
+    {
+      "id": "vmulti-stored-inverse-operator-budget",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/stored-inverse-defect-v1/operator-budget.json",
+      "sha256": "00c13733a7e4bbebf5d4275208a50eef172bbc054f53f7d9754a5a8a4ec95d15"
+    }
+  ],
+  "external_matrices": [
+    {
+      "id": "vmulti-horizontal-m32-n128-original-gauss48-matrix",
+      "shape": [
+        8192,
+        8192
+      ],
+      "dtype": "complex128",
+      "bytes": 1073741952,
+      "sha256": "5bed4574023ffad46005a4c5dcf18cca7cdf2c60dd0390f0fc77cee6631334be",
+      "regeneration_hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/verification.md"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-near-far-rows-check_replay",
+      "file": "check_replay.py",
+      "sha256": "9b79a06b79b3a203c46729de75b0521efaabe0ffe3efbf6f717ae02d59fb0910"
+    },
+    {
+      "id": "vmulti-near-far-rows-eight",
+      "file": "eight.json",
+      "sha256": "ad0b1ac6040e29ba7d17e55a367d2197ce7b54e78d5daea475fe1e6356dfb268"
+    },
+    {
+      "id": "vmulti-near-far-rows-near_far_rows",
+      "file": "near_far_rows.py",
+      "sha256": "2fbcf8ccc21b24bad563372fba7fdebbbac55b3cc318897161ff3ba7a272769e"
+    },
+    {
+      "id": "vmulti-near-far-rows-pilot",
+      "file": "pilot.json",
+      "sha256": "5d8d789d03b9dc2e84d825e4ac9ea2195e31970b363ec97cad946c096941335a"
+    },
+    {
+      "id": "vmulti-near-far-rows-plan",
+      "file": "plan.md",
+      "sha256": "62e66524ad2de65cb8227b3de7a9f0412f51c45326d5a9b12ad0e3abae8d071e"
+    },
+    {
+      "id": "vmulti-near-far-rows-replay",
+      "file": "replay.sh",
+      "sha256": "ed72ad77ec9e5f0c5303ddda77699134b6cc00f84ab6addaf2e181735a37006b"
+    },
+    {
+      "id": "vmulti-near-far-rows-subdivision-tally",
+      "file": "subdivision-tally.json",
+      "sha256": "1299adeb4cc3c7837114747be5dff31cc3eeefead92b738d73bda341e28ab5de"
+    },
+    {
+      "id": "vmulti-near-far-rows-subdivision_tally",
+      "file": "subdivision_tally.py",
+      "sha256": "23c1988771ec49757d813318d9fa7d3a111ae458b4f3ab3f793020b98e9c3dae"
+    },
+    {
+      "id": "vmulti-near-far-rows-verification",
+      "file": "verification.md",
+      "sha256": "1f0b7246d99c3b35826e5b71eae0c27e30f79df334369ff73c62f65e24348529"
+    }
+  ]
+}

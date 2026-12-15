@@ -1,0 +1,165 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-horizontal-observable-continuous-rows-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "01cf068ad7794e6611ffb27c1e326b9d92c23b10",
+  "scope": "Four selected original M32/N128 rows over all source columns; approximate-dual mass and runtime projections. No complete continuous operator, forward-error, or phase certification.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "scipy": "1.16.3",
+    "python_flint": "0.8.0",
+    "arb_precision_bits": 96,
+    "openblas_threads": 1
+  },
+  "verification": {
+    "grid": [
+      0,
+      32,
+      128
+    ],
+    "observation": "tail My/main-pitch",
+    "all_original_rows": 8192,
+    "verified_original_rows": [
+      3756,
+      3795,
+      7845,
+      7898
+    ],
+    "verified_columns_per_row": 8192,
+    "mirrored_coverage_counts": {
+      "0.5": 565,
+      "0.9": 1654
+    },
+    "all_at_coverage_thresholds_executed": false,
+    "controls": [
+      "zero dual changes selection",
+      "wrong Q48 mirror row",
+      "preflight rejection"
+    ]
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "vmulti-frozen-generator",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/reference.py",
+      "sha256": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332"
+    },
+    {
+      "id": "vmulti-continuous-closed-ring-operator",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/continuous-age-phase-pilot-v1/certify_phase.py",
+      "sha256": "42cb5eb9a50edf7d3a91b75c297de6b11a79ad76920464d365eab42e5eb4e8ba"
+    },
+    {
+      "id": "vmulti-horizontal-closed-edge-reuse-pilot-v1",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/closed-edge-reuse-pilot-v1/manifest.json",
+      "sha256": "5297074e42c21e746541d9dd003cf36d2d0f66c7f42884bf23d2b707aa64e513"
+    },
+    {
+      "id": "vmulti-shared-edge-continuous-driver",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/closed-edge-reuse-pilot-v1/closed_edge_reuse.py",
+      "sha256": "f87a0ffd8455c3f8f11dd5f67ef18bd2ae41304e3421d3772bc41965547950fb"
+    },
+    {
+      "id": "vmulti-horizontal-observable-dual-phase-pilot-v1",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/observable-dual-phase-pilot-v1/manifest.json",
+      "sha256": "4a21a61630e0603ff00170e7414077302ac9f16d7e28a690e0b1e8a38b5262c4"
+    },
+    {
+      "id": "vmulti-horizontal-finite-refinement-rectangle-v1",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/manifest.json",
+      "sha256": "be69f9fefb4844f5f44f05597d4b6ec2f375421da99370b45aaf9646de3017dd"
+    },
+    {
+      "id": "vmulti-horizontal-ideal-m32-n128",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/d0-m32-n128.json",
+      "sha256": "8026aa60fac00a1075a2095956d063e35fa81224dc5dba20c535afbfe78e464b"
+    }
+  ],
+  "external_matrices": [
+    {
+      "id": "vmulti-horizontal-m32-n128-original-gauss48-matrix",
+      "grid": [
+        0,
+        32,
+        128
+      ],
+      "shape": [
+        8192,
+        8192
+      ],
+      "dtype": "complex128",
+      "bytes": 1073741952,
+      "sha256": "5bed4574023ffad46005a4c5dcf18cca7cdf2c60dd0390f0fc77cee6631334be",
+      "regeneration_hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/verification.md",
+      "regenerated_filename": "full/gauss-48.npy"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-continuous-rows-check_replay",
+      "file": "check_replay.py",
+      "sha256": "30223e89e33299e74a6e36230fa3026b90330a7399f8cde8330fe1ee3f205870"
+    },
+    {
+      "id": "vmulti-continuous-rows-cost",
+      "file": "cost.json",
+      "sha256": "1af100b63eac6118a25a133a5a28bc1b342a4dc62e0a10221516e48ca361544c"
+    },
+    {
+      "id": "vmulti-continuous-rows-coverage",
+      "file": "coverage.json",
+      "sha256": "bb74f7a2497cc0f1b3524cd52cb913671d802df191c40f9ad049285cdff2b081"
+    },
+    {
+      "id": "vmulti-continuous-rows-observation_rows",
+      "file": "observation_rows.py",
+      "sha256": "62a0ad372e19fad0e7cfa0a18d3288eecf5cc4890c1ba6165af53c5b6cede6f9"
+    },
+    {
+      "id": "vmulti-continuous-rows-plan",
+      "file": "plan.md",
+      "sha256": "c150a5d195c441d2b14254225297afe0bf0728d2ee28ff67c4a0aaf12e3bc750"
+    },
+    {
+      "id": "vmulti-continuous-rows-preflight",
+      "file": "preflight.json",
+      "sha256": "a884debfe9e2e6e04fd75bb5c82818d3991307d6b987f49f51904b284366035c"
+    },
+    {
+      "id": "vmulti-continuous-rows-replay",
+      "file": "replay.sh",
+      "sha256": "8e36f0955efa46736a8f7459de00d8c91a882057884d6a0004dac51323548e57"
+    },
+    {
+      "id": "vmulti-continuous-rows-rows",
+      "file": "rows.json",
+      "sha256": "f872ddb8111b92eaf3d468791b9ece6b1b53616646910bfe9d5f91c9fa8d3840"
+    },
+    {
+      "id": "vmulti-continuous-rows-selection",
+      "file": "selection.json",
+      "sha256": "1f5c8645d6070e7133e479145664f94bdb71baf42e65dc0b9f305e999760b028"
+    },
+    {
+      "id": "vmulti-continuous-rows-verification",
+      "file": "verification.md",
+      "sha256": "fa953a6f94aee4b7bf07ec7bf45454f46d3280e61cb02a0e55860abe7dc1ec05"
+    },
+    {
+      "id": "vmulti-continuous-rows-weight_coverage",
+      "file": "weight_coverage.py",
+      "sha256": "34d64fd17fa679b8a7a0163f5c0bd576b017fd5a13c0cdec6bb273970ad96b9f"
+    }
+  ]
+}

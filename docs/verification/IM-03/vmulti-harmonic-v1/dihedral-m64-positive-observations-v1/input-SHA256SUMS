@@ -1,0 +1,7 @@
+86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332  docs/verification/IM-03/vmulti-harmonic-v1/reference.py
+e85886987f7e97af42e254d3a8d50105b934919cddf3180cad6fcbe42e4a9655  docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-product-case-v1/prepare_case.py
+78fa3bdbf334fc85452955b28c8a8c164d32905750818646f76c8ae6048240a7  docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-even-chord-v1/half_archive.py
+989740ece5293a98d1d252c18f86393e435f8c2c995252165e4b1a85480a4cc1  docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-even-chord-v1/materialize_proof.py
+322140f47311f302003689820222afb390ae4123223f7dc1b25ed71739b9cc80  docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m16n64-continuous-v1/certify_dihedral.py
+13165200e4e658cdd66b0b2300059f834925f8d5b23180fd478bd00b7455999c  docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-even-chord-v1/even_solver.py
+76e8152d31f2e0f397257b5d8d950f3603a080222fdef9b35a3c47706aedd023  docs/verification/IM-03/vmulti-harmonic-v1/positive-core-observable-m32-v1/positive_observations.py

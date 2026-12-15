@@ -1,0 +1,47 @@
+{
+  "observation": {
+    "wing_quantity": "tail_My",
+    "drive": "main-pitch"
+  },
+  "known_ideal_128_to_infinite_abs_upper_nm": "[0.04772651460365562328251391357 +/- 2.74e-30]",
+  "known_ideal_128_to_infinite_phase_deg_upper": "[0.0003352417768128020058232917493 +/- 3.78e-32]",
+  "same_grid_ideal_infinite_amplitude_lower_nm": "[8156.882724080987474544530388 +/- 2.51e-25]",
+  "candidate_m64_spatial_plus_other_after_known_cutoff_rhs_nm": "[81.52110072620621912216278996 +/- 2.51e-27]",
+  "candidate_m64_optimistic_space_only_ceiling_nm": "[80.71396111505566249719088114 +/- 2.32e-27]",
+  "m64_later_rate_using_entire_phase_budget": {
+    "lower": "[0.5803506392712113224311417874 +/- 3.67e-29]",
+    "upper": "[0.5812437748117479272528237638 +/- 4.51e-29]"
+  },
+  "m64_later_rate_with_only_known_cutoff_reserved": {
+    "lower": "[0.5802145183858163190466668012 +/- 1.05e-29]",
+    "upper": "[0.5811077345248639002834762933 +/- 7.68e-31]"
+  },
+  "m64_next_phase_increment_using_entire_budget": {
+    "lower": "[0.2512537351125874457675965704 +/- 3.93e-29]",
+    "upper": "[0.2517896164376370044220240988 +/- 2.06e-29]"
+  },
+  "m64_next_phase_increment_with_only_known_cutoff_reserved": {
+    "lower": "[0.2511949290973185234254040021 +/- 3.41e-29]",
+    "upper": "[0.2517305593381657636275328893 +/- 1.06e-29]"
+  },
+  "m32_stricter_rate_starting_after_known_m64_step": {
+    "lower": "[0.2769037643447518348693847656 +/- 2.50e-29]",
+    "upper": "[0.2795514706522226333618164063 +/- 5.00e-29]"
+  },
+  "new_required_axes": {
+    "chord_first": [
+      128,
+      128
+    ],
+    "span_first": [
+      64,
+      256
+    ],
+    "mixed_corner": [
+      128,
+      256
+    ]
+  },
+  "amp_percent_budget": "1",
+  "phase_deg_budget": "0.6"
+}

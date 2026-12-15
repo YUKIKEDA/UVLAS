@@ -1,0 +1,22 @@
+{
+  "mode": "full",
+  "rows": 4096,
+  "load_complex_count": 16,
+  "all_archived_load_bits_equal": true,
+  "frozen_rhs_and_rule_checks_equal": true,
+  "old_report_sha256": "17316dd1cd770010bb54f327c4766ea07caa4aa6155122cf5228fe12dc8aaa39",
+  "matrix_sha256": "01d6d49b1b12b3b4d11c57f34f8c55a2a27401d82ba5163373d1d869f2f4039a",
+  "matrix_bytes": 268435584,
+  "rule_batches": {
+    "24": 64,
+    "48": 64
+  },
+  "moving_seconds": {
+    "24": 76.46036536881002,
+    "48": 306.2212881439482
+  },
+  "assembly_seconds": 386.5713030920015,
+  "both_original_solves_seconds": 8.587474845990073,
+  "total_seconds": 395.33952920197044,
+  "worker_peak_rss_kib": 1099892
+}

@@ -1,0 +1,58 @@
+{
+  "case": [
+    5,
+    32,
+    128
+  ],
+  "original_archive_sha256": "b07447b8b45f0b6ee2459c13969a14cbcdbcdbccd890a3768b4a6d8669cb7191",
+  "earlier_full_original": {
+    "wing_quantity": "tail_My",
+    "drive": "main-pitch",
+    "center": {
+      "real": "[1301.9680 +/- 4.68e-5]",
+      "imag": "[-8074.2346 +/- 7.71e-5]"
+    },
+    "radius": "[0.01429744128492524411115875409 +/- 1.70e-30]",
+    "finite_center": {
+      "real": "[1301.9257 +/- 2.44e-5]",
+      "imag": "[-8074.2488 +/- 4.34e-5]"
+    },
+    "finite_radius": "[0.01113746081673086903044955225 +/- 2.06e-30]",
+    "signed_cutoff_center": {
+      "real": "[0.0423224538116942695117151 +/- 4.41e-26]",
+      "imag": "[0.0141662727236009270628727 +/- 4.43e-26]"
+    },
+    "cutoff_remaining_radius": "[0.003159980468194375080709201840 +/- 4.16e-31]",
+    "cutoff_linear_remainder": "[0.003159468934210370312353808730 +/- 2.21e-31]",
+    "cutoff_inverse_remainder": "[5.115339840047683553931097875e-7 +/- 4.09e-35]"
+  },
+  "even_observation": {
+    "wing_quantity": "tail_My",
+    "drive": "main-pitch",
+    "center": {
+      "real": "[1301.9680 +/- 2.08e-5]",
+      "imag": "[-8074.2346 +/- 5.76e-5]"
+    },
+    "radius": "[0.01429718705536705144167811405 +/- 9.61e-31]",
+    "finite_center": {
+      "real": "[1301.92569 +/- 8.31e-6]",
+      "imag": "[-8074.2488 +/- 2.39e-5]"
+    },
+    "finite_radius": "[0.01113746921992800314207154368 +/- 1.93e-30]",
+    "tail_center": {
+      "real": "[0.0423224538116832852406560 +/- 2.03e-26]",
+      "imag": "[0.0141662727235992396790615 +/- 2.63e-26]"
+    },
+    "tail_radius": "[0.003159717835439048299606570373 +/- 2.68e-31]",
+    "original_archived_rows": 8192,
+    "representative_rows": 4096,
+    "signed_release_coefficient_count": 1048576,
+    "finite_continuous_even_inverse_upper": "[3.436154581616214755728182199 +/- 7.19e-29]",
+    "infinite_even_inverse_upper": "[3.436172573129144455523188537 +/- 4.79e-28]",
+    "tail_remainder_row_l1_upper": "[7.315641677177500476202795247e-8 +/- 1.97e-36]",
+    "signed_tail_elapsed_seconds": 25.593666239001323,
+    "signed_tail_aggregate_rss_kib": 439236
+  },
+  "center_gap_upper": "[0.0001507111492173862643539905548 +/- 9.58e-33]",
+  "radius_sum_upper": "[0.02859462834029229555283686814 +/- 3.25e-30]"
+}

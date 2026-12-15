@@ -1,0 +1,28 @@
+{
+  "case": [
+    0,
+    2,
+    8
+  ],
+  "observation": "tail My/main-pitch",
+  "continuous_proof": {
+    "residual_norminf": "[4.848281204572490749732383009e-13 +/- 4.37e-41]",
+    "dual_defect_norm1": "[9.991312417430848863834772424e-12 +/- 3.26e-40]",
+    "dual_correction_norm1": "[9.633770571961623018365349774e-12 +/- 2.84e-40]",
+    "nominal_archive_gap": "[7.860265824982240478288586137e-11 +/- 7.41e-40]",
+    "dual_residual_action": "[6.182163526761985661295284444e-11 +/- 3.50e-39]",
+    "certified_dual_remainder": "[1.037469340980644819035157111e-24 +/- 2.85e-52]",
+    "load_radius": "[1.404242936258534389709223196e-10 +/- 7.04e-39]",
+    "phase_deg": "[9.612363774452071913719856894e-13 +/- 4.57e-41]",
+    "interval_dual_correction_seconds": 0.0036925150197930634
+  },
+  "prior_global_defect_upper": "[2.274542876438126331983086096e-14 +/- 1.15e-42]",
+  "prior_global_certificate_phase_deg": "[1.068601634625061144797205836e-12 +/- 5.31e-41]",
+  "prior_global_certificate_seconds": 0.0023391679860651493,
+  "continuous_assembly_seconds": 26.029873021005187,
+  "negative": {
+    "primal_residual": "9.094947017729282379150390625e-13",
+    "omitted": "0",
+    "restored": "1.000000000000000000000000000"
+  }
+}

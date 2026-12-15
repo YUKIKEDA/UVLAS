@@ -1,0 +1,51 @@
+{
+  "case": [
+    5,
+    64,
+    128
+  ],
+  "unknowns": 16384,
+  "te_columns": 256,
+  "original_control_members": [
+    0,
+    1951,
+    8076,
+    8192,
+    12191,
+    16261,
+    127,
+    2016,
+    8179,
+    8319,
+    12256,
+    16378
+  ],
+  "checked_static": 196608,
+  "checked_release": 3072,
+  "matched_original_and_mirrored": [
+    {
+      "order": 24,
+      "retained_max_relative": 5.190945768237001e-17,
+      "reconstructed_max_relative": 2.999065885318635e-14,
+      "independent_rows_relative": 5.198099984786631e-17,
+      "terminal_sign_gap_lower": 7.020492150866635e-09
+    },
+    {
+      "order": 48,
+      "retained_max_relative": 5.1422236285152785e-17,
+      "reconstructed_max_relative": 2.999065930702957e-14,
+      "independent_rows_relative": 5.1447077348710646e-17,
+      "terminal_sign_gap_lower": 7.020492150865256e-09
+    }
+  ],
+  "interval_per_column_target": "3e-8",
+  "sampled_full_row_l1_upper": "[1.320416569854040893033648048e-6 +/- 1.53e-34]",
+  "interval_12_original_seconds": 2.8759220089996234,
+  "one_64_rep_block_bytes": 16777216,
+  "one_64_rep_block_seconds": 7.195610175025649,
+  "one_64_rep_block_worker_rss_kib": 466908,
+  "independent_closure_seconds": 11.553261506021954,
+  "representative_archive_bytes": 2147483776,
+  "binary64_environment_checked": true,
+  "full_process_sample_rss_kib": 197548
+}

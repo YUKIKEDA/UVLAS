@@ -1,0 +1,38 @@
+--- a/tests/coupling/case_wing_geometry_test.cpp
++++ b/tests/coupling/case_wing_geometry_test.cpp
+@@ -961,7 +961,8 @@
+ }
+
+ long double compare_ideal_harmonic_load(const a::ScaledEnclosure& real,
+-                                        const a::ScaledEnclosure& imaginary, const Json& frozen) {
++                                        const a::ScaledEnclosure& imaginary, const Json& frozen,
++                                         HarmonicCore core) {
+     using boost::multiprecision::cpp_int;
+     using boost::multiprecision::cpp_rational;
+     const auto exact_error = [](const a::ScaledEnclosure& enclosure, const cpp_rational& target) {
+@@ -997,6 +998,11 @@
+     // A disk of relative radius 1% implies both (asin(0.01) < 0.6 degrees).
+     // This comparison covers the matched frozen grid and wake only.
+     CHECK(relative_squared <= cpp_rational{1} / 10000);
++    // Retain the reference-grid acceptance check and certify a narrower diagnostic disk.
++    const cpp_rational radius = core == HarmonicCore::Small
++                                   ? cpp_rational{3} / 500'000'000'000LL
++                                   : cpp_rational{3} / 50'000'000;
++    CHECK(relative_squared <= radius * radius);
+     return std::sqrt(relative_squared.convert_to<long double>());
+ }
+
+@@ -1500,11 +1506,11 @@
+                   compare(got.totals.moment_real, got.totals.moment_imaginary, moment)},
+                  {"ideal_fz_relative", compare_ideal_harmonic_load(
+                                            got.totals.force_real[2], got.totals.force_imaginary[2],
+-                                           ideal.at(wing).at(0).at(drive_index))},
++                                           ideal.at(wing).at(0).at(drive_index), core)},
+                  {"ideal_my_relative",
+                   compare_ideal_harmonic_load(got.totals.moment_real[1],
+                                               got.totals.moment_imaginary[1],
+-                                              ideal.at(wing).at(1).at(drive_index))}});
++                                              ideal.at(wing).at(1).at(drive_index), core)}});
+         }
+         verify_original_loads(prepared, load, ref, reference, drive_index, m, n);
+         metrics["drives"].push_back(std::move(drive_record));

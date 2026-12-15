@@ -1,0 +1,37 @@
+{
+  "quantity": "tail My/main-pitch",
+  "phase_limit_deg": "0.036008",
+  "relative_radius_lower": "[0.000628458115688849510641 +/- 2.93e-25]",
+  "observations": [
+    {
+      "case": [
+        0,
+        16,
+        128
+      ],
+      "sha256": "17316dd1cd770010bb54f327c4766ea07caa4aa6155122cf5228fe12dc8aaa39",
+      "abs_archived_load": "[7649.8888214985887345 +/- 3.66e-17]",
+      "sufficient_disk_radius_nm": "[4.80763471398819672237 +/- 7.44e-22]"
+    },
+    {
+      "case": [
+        0,
+        32,
+        128
+      ],
+      "sha256": "8026aa60fac00a1075a2095956d063e35fa81224dc5dba20c535afbfe78e464b",
+      "abs_archived_load": "[7611.8372898438578362 +/- 2.24e-17]",
+      "sufficient_disk_radius_nm": "[4.78372092010538993224 +/- 2.30e-21]"
+    },
+    {
+      "case": [
+        0,
+        64,
+        128
+      ],
+      "sha256": "dca2292f84251762698546cc8fbf8ba0298aa9164295b5998abd3335a52c0e8d",
+      "abs_archived_load": "[7591.5826267860597614 +/- 2.93e-17]",
+      "sufficient_disk_radius_nm": "[4.77099171272617360340 +/- 2.88e-22]"
+    }
+  ]
+}

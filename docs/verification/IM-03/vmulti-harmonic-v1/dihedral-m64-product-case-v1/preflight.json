@@ -1,0 +1,93 @@
+{
+  "product_revision": "df8ec5a09c347a5eb41dd028bb0716e9eacc0e7c",
+  "platform": "Linux x86-64, GCC 14.2.0 Release",
+  "case_sha256": "f5304a4da1e7adc81ab3bb9df8b7bfeb5ecbbe7a9dbfdd8e4b4da0022619450c",
+  "small": {
+    "geometry_cumulative_bytes": 1633686,
+    "geometry_seconds": 0.0700184,
+    "global_contact": {
+      "candidates": 555,
+      "payload_bytes": 16112,
+      "reserved_fixed_capacity_steps": 2331594573152,
+      "executed_fixed_capacity_steps": 80941765640
+    },
+    "drives": [
+      {
+        "drive": 0,
+        "physical_rows": 32,
+        "pairs": 16,
+        "entry_cumulative_bytes": 219465,
+        "elapsed_seconds": 0.0709748
+      },
+      {
+        "drive": 1,
+        "physical_rows": 32,
+        "pairs": 16,
+        "entry_cumulative_bytes": 219465,
+        "elapsed_seconds": 0.0716066
+      },
+      {
+        "drive": 2,
+        "physical_rows": 32,
+        "pairs": 16,
+        "entry_cumulative_bytes": 219465,
+        "elapsed_seconds": 0.0722028
+      },
+      {
+        "drive": 3,
+        "physical_rows": 32,
+        "pairs": 16,
+        "entry_cumulative_bytes": 219465,
+        "elapsed_seconds": 0.0728281
+      }
+    ],
+    "wrong_pair": "InvalidInput",
+    "assertions": 16,
+    "log_sha256": "23ec697f12b3e16416d3ccca8ca78988216df3333f9436a3b0692d36e4bfdfd7"
+  },
+  "formal": {
+    "geometry_cumulative_bytes": 212770686,
+    "geometry_seconds": 46.4188,
+    "global_contact": {
+      "candidates": 487160,
+      "payload_bytes": 5326128,
+      "reserved_fixed_capacity_steps": 2991966876503328,
+      "executed_fixed_capacity_steps": 57597225948524
+    },
+    "drives": [
+      {
+        "drive": 0,
+        "physical_rows": 16384,
+        "pairs": 8192,
+        "entry_cumulative_bytes": 14791881,
+        "elapsed_seconds": 46.6418
+      },
+      {
+        "drive": 1,
+        "physical_rows": 16384,
+        "pairs": 8192,
+        "entry_cumulative_bytes": 14791881,
+        "elapsed_seconds": 46.8719
+      },
+      {
+        "drive": 2,
+        "physical_rows": 16384,
+        "pairs": 8192,
+        "entry_cumulative_bytes": 14791881,
+        "elapsed_seconds": 47.0907
+      },
+      {
+        "drive": 3,
+        "physical_rows": 16384,
+        "pairs": 8192,
+        "entry_cumulative_bytes": 14791881,
+        "elapsed_seconds": 47.3287
+      }
+    ],
+    "wrong_pair": "InvalidInput",
+    "assertions": 16,
+    "log_sha256": "ce70f63cd886b2b41f4ebc6a403e80537f4ebabf7ffda89558955e7ae74d03dd",
+    "peak_rss_kib": 92528,
+    "wall_seconds": 47.44
+  }
+}

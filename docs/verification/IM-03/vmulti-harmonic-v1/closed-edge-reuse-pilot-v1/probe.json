@@ -1,0 +1,50 @@
+{
+  "grid": [
+    64,
+    128
+  ],
+  "cases": [
+    {
+      "receiver": 8191,
+      "source_faces": [
+        8188,
+        8189,
+        8190,
+        8191,
+        16380,
+        16381,
+        16382,
+        16383
+      ],
+      "gap_upper": "[1.167166872529690912650354728e-15 +/- 2.64e-43]",
+      "shared_counts": {
+        "closed": 26,
+        "variable": 36644,
+        "integrals": 18,
+        "terminal": 0
+      },
+      "direct_dynamic_calls": 74712
+    },
+    {
+      "receiver": 16383,
+      "source_faces": [
+        8188,
+        8189,
+        8190,
+        8191,
+        16380,
+        16381,
+        16382,
+        16383
+      ],
+      "gap_upper": "[1.096066673819897500962491227e-15 +/- 9.43e-44]",
+      "shared_counts": {
+        "closed": 26,
+        "variable": 43332,
+        "integrals": 18,
+        "terminal": 0
+      },
+      "direct_dynamic_calls": 84978
+    }
+  ]
+}

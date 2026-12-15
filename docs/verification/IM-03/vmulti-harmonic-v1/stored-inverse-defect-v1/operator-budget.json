@@ -1,0 +1,12 @@
+{
+  "scope": "Conditional sufficient bound on the entire continuous-minus-Q48 operator infinity norm; unknown actual continuous width. Exact same already reconstructed rhs and observation assumed.",
+  "candidate_sha256": "1384db7ee392c273498688e16617d0c81fd147f44a08a0df0c5fcba69c2e8931",
+  "original_Q48_inverse_norm_upper": "[5.504240082321723791524313652 +/- 3.56e-28]",
+  "represented_gamma_inf_upper": "[50.98864064823821843336569517 +/- 4.42e-27]",
+  "dual_candidate_l1_upper": "[1305.284771683818836607357702 +/- 1.44e-25]",
+  "epsilon_infty_sufficient_lower": "[7.184755555444222534957460745e-5 +/- 1.36e-33]",
+  "epsilon_infty_first_unproven_upper": "[7.184755555444222556133284426e-5 +/- 2.22e-33]",
+  "certified_gain_if_epsilon_passes_upper": "[5.506417684371991520500576862 +/- 2.78e-28]",
+  "phase_disk_radius_lower": "[4.783720920105389932242295260 +/- 2.84e-28]",
+  "whole_sufficient_load_radius_upper": "[4.783720920105389930407209787 +/- 4.56e-28]"
+}

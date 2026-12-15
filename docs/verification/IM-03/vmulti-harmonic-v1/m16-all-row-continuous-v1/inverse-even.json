@@ -1,0 +1,18 @@
+{
+  "sign": 1,
+  "n": 2048,
+  "source_sha256": "01d6d49b1b12b3b4d11c57f34f8c55a2a27401d82ba5163373d1d869f2f4039a",
+  "inner_block": 4096,
+  "ordinary_inverse_quantized_norm_upper": "[3.327013785444250970613211393 +/- 3.57e-28]",
+  "eta_upper": "[1.290943475117576380166656627e-5 +/- 1.99e-33]",
+  "projection_to_parity_roundoff_upper": "[5.105117194344289008354114836e-13 +/- 4.58e-41]",
+  "quantization_upper": "[3.814697265625000000000000000e-6 +/- 9.64e-35]",
+  "archive_mirror_defect_upper": "[1.761507997731442955788967016e-10 +/- 1.96e-38]",
+  "quantized_defect_upper": "[2.178826626653710089994129854e-7 +/- 4.66e-35]",
+  "capped_integer_sum": 843412699508736,
+  "inverse_norm_upper": "[3.327056735866096093798347635 +/- 3.60e-28]",
+  "setup_seconds": 1.5478240249794908,
+  "approximate_inverse_seconds": 1.0334566649980843,
+  "defect_seconds": 3.9007576549774967,
+  "peak_rss_kib": 865904
+}

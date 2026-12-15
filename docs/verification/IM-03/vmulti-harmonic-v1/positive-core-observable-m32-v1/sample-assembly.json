@@ -1,0 +1,31 @@
+{
+  "mode": "probe",
+  "rows": [
+    0,
+    1983,
+    3756,
+    4095,
+    4096,
+    6079,
+    7845,
+    8064,
+    8127
+  ],
+  "core_m": 1e-05,
+  "compact_rows_sha256": "f2540ee1482c1defcece68a531ab8bdb818d888974491c1e2415570f003cf675",
+  "same_core_direct_row_relative": [
+    7.175956318599785e-16,
+    7.368254849158685e-16
+  ],
+  "relative_other_rule_diagnostic": [
+    7.176383027228748e-16,
+    7.368254849158685e-16
+  ],
+  "sampled_max_inf_difference": 0.3719817379432491,
+  "sampled_max_single_difference": 0.24108486446448296,
+  "component_row_argmax": 8064,
+  "positive_paired_seconds": 0.6944994989898987,
+  "elapsed_seconds": 6.34520074800821,
+  "peak_rss_kib": 271816,
+  "angle": 0
+}

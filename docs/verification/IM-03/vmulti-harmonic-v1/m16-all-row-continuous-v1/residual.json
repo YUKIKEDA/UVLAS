@@ -1,0 +1,47 @@
+{
+  "case": [
+    0,
+    16,
+    128
+  ],
+  "original_rows": 4096,
+  "even_candidate_rows": 2048,
+  "scope": "Binary64 Q48 matrix residual enclosures; no inverse or continuous operator certificate",
+  "archive_load_sha256": "17316dd1cd770010bb54f327c4766ea07caa4aa6155122cf5228fe12dc8aaa39",
+  "archive_matrix_bytes": 268435584,
+  "prep_seconds": 0.283480163954664,
+  "factor_and_two_solves_seconds": 0.5401114349951968,
+  "residual_and_bound_seconds": 1.4128853870206513,
+  "phase_disk_radius_nm": "[4.807634713988196722370743752 +/- 2.60e-28]",
+  "residual_norminf": "[1.937562261744574243493843824e-7 +/- 3.29e-35]",
+  "dual_defect_norm1": "[4.722876076891928084977372807e-7 +/- 1.80e-35]",
+  "dual_norm1": "[1308.852848403749783639622960 +/- 4.06e-25]",
+  "represented_gamma_te_norm1": "[6795.195068613188233439606408 +/- 2.30e-25]",
+  "nominal_load_gap": "[1.069521093058552486342172483e-11 +/- 3.18e-39]",
+  "dual_residual_action": "[9.422194452213261683937162161e-6 +/- 1.27e-34]",
+  "inverse_sensitivity_required": [
+    {
+      "hypothetical_wake_entry_radius": "0",
+      "largest_sufficient_kappa_lower": "[52537377921777.62646158088773 +/- 1.49e-16]"
+    },
+    {
+      "hypothetical_wake_entry_radius": "1e-10",
+      "largest_sufficient_kappa_lower": "[161990405082.9928426666603402 +/- 2.65e-17]"
+    },
+    {
+      "hypothetical_wake_entry_radius": "1e-8",
+      "largest_sufficient_kappa_lower": "[20662867.74954288598911698715 +/- 4.31e-21]"
+    },
+    {
+      "hypothetical_wake_entry_radius": "1e-6",
+      "largest_sufficient_kappa_lower": null
+    },
+    {
+      "hypothetical_wake_entry_radius": "1e-4",
+      "largest_sufficient_kappa_lower": null
+    }
+  ],
+  "rounding_control": true,
+  "peak_rss_KiB": 418876,
+  "archive_matrix_sha256": "01d6d49b1b12b3b4d11c57f34f8c55a2a27401d82ba5163373d1d869f2f4039a"
+}

@@ -1,0 +1,465 @@
+{
+  "case": [
+    5,
+    16,
+    64
+  ],
+  "operator_delta_upper": {
+    "ideal": "[8.275368290747953823631483844e-8 +/- 3.95e-36]",
+    "positive": "[8.275368502256627486814446168e-8 +/- 3.61e-36]"
+  },
+  "inverse_upper": {
+    "ideal": "[5.645221778226351344606733785 +/- 4.12e-28]",
+    "positive": "[5.645222327275702885562259692 +/- 4.13e-28]"
+  },
+  "observations": [
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-heave",
+      "ideal_center": "[-50.972940 +/- 4.40e-7] + [-2719.491172 +/- 8.21e-7]j",
+      "ideal_radius": "[0.0005390061657740070028401381470 +/- 3.48e-32]",
+      "positive_center": "[-50.972917 +/- 3.22e-7] + [-2719.491362 +/- 7.74e-7]j",
+      "positive_radius": "[0.0005390062424124240207503779692 +/- 1.31e-32]",
+      "contrast": {
+        "absolute_upper": "[0.001271073060195511536970984008 +/- 1.29e-31]",
+        "amplitude_relative_percent_upper": "[4.673117188309291327849808256e-5 +/- 3.05e-33]",
+        "phase_deg_upper": "[2.677498920601740974884831989e-5 +/- 2.30e-34]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.4692755 +/- 7.51e-8]",
+          "signed_phase_deg": "[0.1036585 +/- 4.45e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.7087499 +/- 7.21e-8]",
+          "signed_phase_deg": "[-0.7857378 +/- 5.50e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.1857993 +/- 3.33e-8]",
+          "signed_phase_deg": "[-0.6840790 +/- 3.80e-8]"
+        },
+        "mixed_over_joint_percent": "[0.0193236 +/- 7.58e-8]"
+      }
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-pitch",
+      "ideal_center": "[7755.60641 +/- 5.52e-6] + [4319.286854 +/- 7.35e-7]j",
+      "ideal_radius": "[0.001647956009175792498422671330 +/- 3.96e-32]",
+      "positive_center": "[7755.60692 +/- 4.71e-6] + [4319.287319 +/- 8.65e-7]j",
+      "positive_radius": "[0.001647956251476037728982028032 +/- 3.27e-31]",
+      "contrast": {
+        "absolute_upper": "[0.003994719915423201971977815665 +/- 1.49e-31]",
+        "amplitude_relative_percent_upper": "[4.499949951001190194722718735e-5 +/- 1.82e-33]",
+        "phase_deg_upper": "[2.578281402124784883290973044e-5 +/- 1.18e-33]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.6153885 +/- 7.22e-8]",
+          "signed_phase_deg": "[-0.0238153 +/- 5.44e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.6904191 +/- 7.66e-8]",
+          "signed_phase_deg": "[-0.7552851 +/- 6.75e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.3095505 +/- 9.74e-8]",
+          "signed_phase_deg": "[-0.7803485 +/- 2.75e-8]"
+        },
+        "mixed_over_joint_percent": "[0.0160637 +/- 4.93e-8]"
+      }
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-heave",
+      "ideal_center": "[-22.5647815 +/- 2.44e-8] + [-24.0512864 +/- 2.22e-8]j",
+      "ideal_radius": "[0.0004214086455232304388104075272 +/- 3.51e-33]",
+      "positive_center": "[-22.5647860 +/- 4.93e-8] + [-24.0512920 +/- 5.40e-8]j",
+      "positive_radius": "[0.0004214087200321820657669780753 +/- 1.39e-32]",
+      "contrast": {
+        "absolute_upper": "[0.0008501066644479002545586138647 +/- 2.52e-32]",
+        "amplitude_relative_percent_upper": "[0.002577731238508113498294564641 +/- 1.82e-32]",
+        "phase_deg_upper": "[0.001476931207019017577196326411 +/- 3.42e-31]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.201335 +/- 3.94e-7]",
+          "signed_phase_deg": "[0.1704440 +/- 8.32e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.961289 +/- 4.70e-7]",
+          "signed_phase_deg": "[-1.2852446 +/- 6.44e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-2.159434 +/- 3.27e-7]",
+          "signed_phase_deg": "[-1.1169152 +/- 6.89e-8]"
+        },
+        "mixed_over_joint_percent": "[0.0393227 +/- 8.03e-8]"
+      }
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-pitch",
+      "ideal_center": "[82.5824452 +/- 7.38e-8] + [-47.4434512 +/- 4.43e-8]j",
+      "ideal_radius": "[0.001205758676501794340379341331 +/- 3.38e-32]",
+      "positive_center": "[82.5824647 +/- 3.37e-8] + [-47.4434597 +/- 6.43e-8]j",
+      "positive_radius": "[0.001205758892402933009992448059 +/- 8.11e-32]",
+      "contrast": {
+        "absolute_upper": "[0.002432931367368936671908844465 +/- 2.41e-31]",
+        "amplitude_relative_percent_upper": "[0.002554547400141135539557453200 +/- 3.77e-31]",
+        "phase_deg_upper": "[0.001463647846101230877526383783 +/- 3.93e-31]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.215088 +/- 5.14e-7]",
+          "signed_phase_deg": "[0.1310620 +/- 6.34e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.942714 +/- 5.57e-7]",
+          "signed_phase_deg": "[-1.2928124 +/- 8.64e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-2.154648 +/- 3.62e-7]",
+          "signed_phase_deg": "[-1.1639391 +/- 7.39e-8]"
+        },
+        "mixed_over_joint_percent": "[0.039170 +/- 4.44e-7]"
+      }
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-heave",
+      "ideal_center": "[56.022932 +/- 7.07e-7] + [3100.83705 +/- 2.24e-6]j",
+      "ideal_radius": "[0.0006447856704308327186160462242 +/- 1.93e-32]",
+      "positive_center": "[56.022885 +/- 4.43e-7] + [3100.83724 +/- 3.48e-6]j",
+      "positive_radius": "[0.0006447857626689433995021025512 +/- 4.48e-33]",
+      "contrast": {
+        "absolute_upper": "[0.001491107335633354455288332434 +/- 3.60e-32]",
+        "amplitude_relative_percent_upper": "[4.807941598460399515679361221e-5 +/- 2.25e-33]",
+        "phase_deg_upper": "[2.754747617371742381434025795e-5 +/- 3.67e-33]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.917999 +/- 9.65e-8]",
+          "signed_phase_deg": "[0.1144898 +/- 1.97e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.849230 +/- 3.49e-7]",
+          "signed_phase_deg": "[-1.0715912 +/- 2.23e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.7757471 +/- 9.02e-8]",
+          "signed_phase_deg": "[-0.9516277 +/- 4.89e-8]"
+        },
+        "mixed_over_joint_percent": "[0.029333 +/- 1.25e-7]"
+      }
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-pitch",
+      "ideal_center": "[-8736.94423 +/- 4.42e-6] + [-6069.21758 +/- 3.03e-6]j",
+      "ideal_radius": "[0.001971365983710178119584292344 +/- 1.10e-32]",
+      "positive_center": "[-8736.94468 +/- 4.13e-6] + [-6069.21825 +/- 2.09e-6]j",
+      "positive_radius": "[0.001971366275272161048624601386 +/- 2.18e-31]",
+      "contrast": {
+        "absolute_upper": "[0.004758826476935262086111363365 +/- 2.38e-31]",
+        "amplitude_relative_percent_upper": "[4.473372526619406510096388077e-5 +/- 1.31e-33]",
+        "phase_deg_upper": "[2.563053659650740388555492750e-5 +/- 3.40e-33]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.0043076 +/- 6.42e-8]",
+          "signed_phase_deg": "[0.0585576 +/- 4.62e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.8777300 +/- 5.32e-8]",
+          "signed_phase_deg": "[-0.9268840 +/- 6.98e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.8861662 +/- 8.33e-8]",
+          "signed_phase_deg": "[-0.8663723 +/- 3.45e-8]"
+        },
+        "mixed_over_joint_percent": "[0.0270323 +/- 7.37e-8]"
+      }
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-heave",
+      "ideal_center": "[27.9212406 +/- 2.33e-8] + [30.5988838 +/- 4.44e-8]j",
+      "ideal_radius": "[0.0005041097361826709738952995014 +/- 1.35e-32]",
+      "positive_center": "[27.9212460 +/- 5.62e-8] + [30.5988912 +/- 4.90e-8]j",
+      "positive_radius": "[0.0005041098257513484537041598975 +/- 3.78e-32]",
+      "contrast": {
+        "absolute_upper": "[0.001017502383428613345631937940 +/- 8.71e-32]",
+        "amplitude_relative_percent_upper": "[0.002456384411573996842993451140 +/- 1.66e-32]",
+        "phase_deg_upper": "[0.001407404596590695670609231715 +/- 2.54e-31]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.484326 +/- 1.97e-7]",
+          "signed_phase_deg": "[0.1889786 +/- 7.27e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.956696 +/- 2.58e-7]",
+          "signed_phase_deg": "[-1.4801177 +/- 8.69e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-2.449554 +/- 2.23e-7]",
+          "signed_phase_deg": "[-1.2887583 +/- 7.51e-8]"
+        },
+        "mixed_over_joint_percent": "[0.056898 +/- 5.00e-7]"
+      }
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-pitch",
+      "ideal_center": "[-104.5479649 +/- 8.16e-8] + [58.0554099 +/- 4.84e-8]j",
+      "ideal_radius": "[0.001442387798087494031335046398 +/- 4.09e-32]",
+      "positive_center": "[-104.5479899 +/- 4.74e-8] + [58.0554195 +/- 6.63e-8]j",
+      "positive_radius": "[0.001442388057610583009855082230 +/- 4.16e-31]",
+      "contrast": {
+        "absolute_upper": "[0.002911717052818399654235701862 +/- 1.03e-31]",
+        "amplitude_relative_percent_upper": "[0.002434869252212548679108089074 +/- 7.59e-32]",
+        "phase_deg_upper": "[0.001395077318317385488250216570 +/- 3.98e-31]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.4981753 +/- 8.08e-8]",
+          "signed_phase_deg": "[0.1495373 +/- 8.13e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.939670 +/- 2.33e-7]",
+          "signed_phase_deg": "[-1.4876926 +/- 8.37e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-2.4464135 +/- 8.96e-8]",
+          "signed_phase_deg": "[-1.3358356 +/- 4.97e-8]"
+        },
+        "mixed_over_joint_percent": "[0.0560882 +/- 8.27e-8]"
+      }
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-heave",
+      "ideal_center": "[498.948697 +/- 6.04e-7] + [-117.371814 +/- 2.70e-7]j",
+      "ideal_radius": "[0.0003630131244517162418901107691 +/- 2.05e-33]",
+      "positive_center": "[498.948777 +/- 2.73e-7] + [-117.371831 +/- 4.54e-7]j",
+      "positive_radius": "[0.0003630131984857848279762205127 +/- 6.06e-33]",
+      "contrast": {
+        "absolute_upper": "[0.0008088202535111446625182647134 +/- 2.76e-32]",
+        "amplitude_relative_percent_upper": "[0.0001577977638552140525821889447 +/- 2.72e-32]",
+        "phase_deg_upper": "[9.041145885509527358221863396e-5 +/- 3.40e-33]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.470832 +/- 3.64e-7]",
+          "signed_phase_deg": "[0.1675805 +/- 7.24e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.878897 +/- 3.83e-7]",
+          "signed_phase_deg": "[-1.4749982 +/- 4.99e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.359524 +/- 4.97e-7]",
+          "signed_phase_deg": "[-1.3178024 +/- 9.26e-8]"
+        },
+        "mixed_over_joint_percent": "[0.038253 +/- 3.50e-7]"
+      }
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-pitch",
+      "ideal_center": "[-267.183741 +/- 5.12e-7] + [1562.875717 +/- 8.74e-7]j",
+      "ideal_radius": "[0.001109875355490283190144992884 +/- 3.20e-31]",
+      "positive_center": "[-267.183805 +/- 6.41e-7] + [1562.87597 +/- 2.28e-6]j",
+      "positive_radius": "[0.001109875587220410001483474790 +/- 4.80e-31]",
+      "contrast": {
+        "absolute_upper": "[0.002484049807005380710478436584 +/- 5.75e-32]",
+        "amplitude_relative_percent_upper": "[0.0001566681664173285975566605311 +/- 2.30e-32]",
+        "phase_deg_upper": "[8.976424719769819621836479345e-5 +/- 4.40e-33]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.6943817 +/- 6.55e-8]",
+          "signed_phase_deg": "[-0.0784330 +/- 4.66e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.8833395 +/- 7.83e-8]",
+          "signed_phase_deg": "[-1.4825133 +/- 5.30e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.5761245 +/- 8.51e-8]",
+          "signed_phase_deg": "[-1.5661423 +/- 5.19e-8]"
+        },
+        "mixed_over_joint_percent": "[0.0295683 +/- 3.98e-8]"
+      }
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-heave",
+      "ideal_center": "[-40.110926 +/- 3.77e-7] + [-1278.092351 +/- 3.15e-7]j",
+      "ideal_radius": "[0.0002838128370253056755658598263 +/- 4.03e-32]",
+      "positive_center": "[-40.110919 +/- 4.49e-7] + [-1278.092508 +/- 4.65e-7]j",
+      "positive_radius": "[0.0002838129047339145265965395161 +/- 2.32e-32]",
+      "contrast": {
+        "absolute_upper": "[0.0007255976136450404940987968950 +/- 4.65e-32]",
+        "amplitude_relative_percent_upper": "[5.674399899266064344756418418e-5 +/- 2.71e-33]",
+        "phase_deg_upper": "[3.251191654974224022147924620e-5 +/- 3.68e-33]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.6092604 +/- 3.81e-8]",
+          "signed_phase_deg": "[0.0704642 +/- 6.24e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.3576154 +/- 4.23e-8]",
+          "signed_phase_deg": "[-0.5788612 +/- 2.62e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.9697915 +/- 6.95e-8]",
+          "signed_phase_deg": "[-0.5079393 +/- 6.46e-8]"
+        },
+        "mixed_over_joint_percent": "[0.0099771 +/- 6.11e-8]"
+      }
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-pitch",
+      "ideal_center": "[3612.64782 +/- 9.19e-7] + [784.233239 +/- 5.32e-7]j",
+      "ideal_radius": "[0.0008120616280213148716671976343 +/- 8.79e-33]",
+      "positive_center": "[3612.64826 +/- 2.69e-6] + [784.233407 +/- 4.49e-7]j",
+      "positive_radius": "[0.0008120618235794688183587541537 +/- 4.66e-32]",
+      "contrast": {
+        "absolute_upper": "[0.002098816076776304933389570639 +/- 1.81e-31]",
+        "amplitude_relative_percent_upper": "[5.677404792284793562677371286e-5 +/- 1.17e-33]",
+        "phase_deg_upper": "[3.252913331852839395623279869e-5 +/- 9.47e-34]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.6218101 +/- 5.56e-8]",
+          "signed_phase_deg": "[0.0370679 +/- 2.10e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.3465443 +/- 3.37e-8]",
+          "signed_phase_deg": "[-0.5725393 +/- 4.43e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.9711801 +/- 6.88e-8]",
+          "signed_phase_deg": "[-0.5353097 +/- 1.36e-8]"
+        },
+        "mixed_over_joint_percent": "[0.0097908 +/- 6.49e-8]"
+      }
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-heave",
+      "ideal_center": "[-2598.05003 +/- 3.61e-6] + [605.27931 +/- 5.11e-6]j",
+      "ideal_radius": "[0.001889350543115852652522216115 +/- 3.21e-31]",
+      "positive_center": "[-2598.05044 +/- 5.58e-6] + [605.279394 +/- 6.38e-7]j",
+      "positive_radius": "[0.001889350920835308935083976363 +/- 1.29e-31]",
+      "contrast": {
+        "absolute_upper": "[0.004207369422609641207377434620 +/- 3.95e-31]",
+        "amplitude_relative_percent_upper": "[0.0001577197420364286060457660838 +/- 4.71e-32]",
+        "phase_deg_upper": "[9.036675564583181186365033229e-5 +/- 7.04e-34]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.502419 +/- 5.26e-7]",
+          "signed_phase_deg": "[0.165197 +/- 5.04e-7]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.890586 +/- 2.48e-7]",
+          "signed_phase_deg": "[-1.510411 +/- 4.10e-7]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.402981 +/- 3.04e-7]",
+          "signed_phase_deg": "[-1.354962 +/- 3.10e-7]"
+        },
+        "mixed_over_joint_percent": "[0.038939 +/- 6.78e-7]"
+      }
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-pitch",
+      "ideal_center": "[1435.26254 +/- 5.93e-6] + [-8127.37780 +/- 8.52e-6]j",
+      "ideal_radius": "[0.005776495295737926042367555651 +/- 8.86e-32]",
+      "positive_center": "[1435.26287 +/- 3.83e-6] + [-8127.37909 +/- 7.98e-6]j",
+      "positive_radius": "[0.005776496478569837323398983422 +/- 1.90e-32]",
+      "contrast": {
+        "absolute_upper": "[0.01290292261133060247983647773 +/- 2.74e-30]",
+        "amplitude_relative_percent_upper": "[0.0001563397497120588805446585703 +/- 1.37e-32]",
+        "phase_deg_upper": "[8.957607828636249930595624271e-5 +/- 3.58e-33]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.726911 +/- 4.91e-7]",
+          "signed_phase_deg": "[-0.0765493 +/- 7.95e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.899614 +/- 5.36e-7]",
+          "signed_phase_deg": "[-1.515913 +/- 1.95e-7]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.624987 +/- 2.29e-7]",
+          "signed_phase_deg": "[-1.5972332 +/- 8.85e-8]"
+        },
+        "mixed_over_joint_percent": "[0.030323 +/- 5.33e-7]"
+      }
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-heave",
+      "ideal_center": "[188.940015 +/- 8.78e-7] + [6652.09586 +/- 5.48e-6]j",
+      "ideal_radius": "[0.001477142014044073686916195811 +/- 4.99e-31]",
+      "positive_center": "[188.939969 +/- 5.20e-7] + [6652.09665 +/- 2.66e-6]j",
+      "positive_radius": "[0.001477142360500126280370152483 +/- 4.41e-31]",
+      "contrast": {
+        "absolute_upper": "[0.003753810432106816155365467024 +/- 4.24e-31]",
+        "amplitude_relative_percent_upper": "[5.640775625434962925628511161e-5 +/- 4.45e-33]",
+        "phase_deg_upper": "[3.231926365177078031973066051e-5 +/- 9.27e-34]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.648853 +/- 9.98e-8]",
+          "signed_phase_deg": "[0.0734802 +/- 3.49e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.370407 +/- 3.63e-7]",
+          "signed_phase_deg": "[-0.6098086 +/- 1.61e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.022256 +/- 5.28e-7]",
+          "signed_phase_deg": "[-0.5357173 +/- 1.69e-8]"
+        },
+        "mixed_over_joint_percent": "[0.010785 +/- 2.01e-7]"
+      }
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-pitch",
+      "ideal_center": "[-18788.27527 +/- 8.98e-6] + [-4224.047337 +/- 6.67e-7]j",
+      "ideal_radius": "[0.004226483767668198582860961692 +/- 1.00e-31]",
+      "positive_center": "[-18788.2775 +/- 1.93e-5] + [-4224.048243 +/- 6.61e-7]j",
+      "positive_radius": "[0.004226484768473864102096961348 +/- 4.89e-31]",
+      "contrast": {
+        "absolute_upper": "[0.01086812972308768733448261176 +/- 1.15e-31]",
+        "amplitude_relative_percent_upper": "[5.643655967700497597630869041e-5 +/- 3.47e-33]",
+        "phase_deg_upper": "[3.233576679730761160442629231e-5 +/- 3.27e-33]"
+      },
+      "spatial_stored_diagnostics": {
+        "m16n32_to_m16n64": {
+          "signed_amplitude_percent": "[-0.6602222 +/- 9.12e-8]",
+          "signed_phase_deg": "[0.0421383 +/- 5.04e-8]"
+        },
+        "m8n64_to_m16n64": {
+          "signed_amplitude_percent": "[-0.3617908 +/- 9.21e-8]",
+          "signed_phase_deg": "[-0.5981893 +/- 3.30e-8]"
+        },
+        "m8n32_to_m16n64": {
+          "signed_amplitude_percent": "[-1.0248978 +/- 6.30e-8]",
+          "signed_phase_deg": "[-0.5558118 +/- 4.31e-8]"
+        },
+        "mixed_over_joint_percent": "[0.0106291 +/- 7.09e-8]"
+      }
+    }
+  ]
+}

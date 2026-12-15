@@ -1,0 +1,96 @@
+{
+  "representative_probe": {
+    "wall": "0:45.88",
+    "peak_rss_kib": 867524,
+    "exit_status": 0,
+    "log_sha256": "66806796f5a35387004ab3dae537e343538f15f29fb876ce0793ff118e78fb02",
+    "stages": [
+      {
+        "stage": "dynamic_prepare",
+        "seconds": 0.315523,
+        "cumulative_plan_bytes": 369974887,
+        "internal_work": 17996580906
+      },
+      {
+        "stage": "dynamic_64_rows",
+        "seconds": 4.175612,
+        "cumulative_plan_bytes": 369974887,
+        "internal_work": 20192784742
+      },
+      {
+        "stage": "total_dynamic",
+        "seconds": 4.49121,
+        "cumulative_plan_bytes": 369974887,
+        "internal_work": 20192784743
+      },
+      {
+        "stage": "static_prepare",
+        "seconds": 0.471055,
+        "cumulative_plan_bytes": 1032039727,
+        "internal_work": 38191811293
+      },
+      {
+        "stage": "static_32_rows",
+        "seconds": 0.115222,
+        "cumulative_plan_bytes": 1032039727,
+        "internal_work": 39280456023
+      }
+    ]
+  },
+  "product": {
+    "wall": "53:06.41",
+    "peak_rss_kib": 1999824,
+    "exit_status": 42,
+    "log_sha256": "fd31d6e5223154310e69462f7f5037a4a56f6b7629587abd4cacbfab28158a03",
+    "stages": [
+      {
+        "stage": "full_wake",
+        "seconds": 1841.748486,
+        "cumulative_plan_bytes": 369974887,
+        "internal_work": 1235499905009
+      },
+      {
+        "stage": "full_static_and_block",
+        "seconds": 54.26381,
+        "cumulative_plan_bytes": 1032809775,
+        "internal_work": 1806024307163
+      },
+      {
+        "stage": "updated_factor",
+        "seconds": 390.172277,
+        "cumulative_plan_bytes": 1624194607,
+        "internal_work": 1806024307163
+      },
+      {
+        "stage": "solve_four",
+        "seconds": 744.825057,
+        "cumulative_plan_bytes": 1625489135,
+        "internal_work": 1806024307164
+      }
+    ]
+  },
+  "independent_positive_archive": {
+    "wall": "8:50.03",
+    "peak_rss_kib": 2138348,
+    "exit_status": 0,
+    "log_sha256": "18463b85de49f86c2e2234ed967bb93d2b3e739dc742f40068a507da6bdd72bb"
+  },
+  "independent_positive_continuous_operator": {
+    "wall": "25:03.66",
+    "peak_rss_kib": 749548,
+    "exit_status": 0,
+    "log_sha256": "0ccfb780a9ba3e78056a41e25e1b275b88f75d57fc8d8cd15efa540a08794ae9"
+  },
+  "independent_ideal_observations": {
+    "wall": "1:19.91",
+    "peak_rss_kib": 3285276,
+    "exit_status": 0,
+    "log_sha256": "b1684098e094df601e31b96871992f8d1ae1d3efadc3e649f307fd8891652bdd"
+  },
+  "independent_positive_observations": {
+    "wall": "5:47.78",
+    "peak_rss_kib": 9544636,
+    "exit_status": 0,
+    "log_sha256": "7226bdbdcbe7806f28ea0de881d63154c0479c28db041f598a7c176b7a94c68e"
+  }
+}

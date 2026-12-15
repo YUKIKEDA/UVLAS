@@ -1,0 +1,7 @@
+{
+  "archive_preassembly_block": 64,
+  "static_proof_batch": 32,
+  "exact_te_frozen_bits_compared": 2097152,
+  "sorted_chord_receipts_sha256": "e18c5b9932879a01695e5ec438ec3fc92d8a9e4ac460b2815c38e64c1e67af16",
+  "elapsed_seconds": 17.94235365599161
+}
