@@ -5814,8 +5814,33 @@ void verify_dynamic_motion(const c::CasePgChart& owner, const MixedWakeContinuat
     foreign.previous.position_metres.identity.bytes.front() ^= std::byte{1};
     check_failure(c::solve_pg_mixed_newton(foreign, air_input, settings, workspaces, plan),
                   core::FailureCode::StaleGeneration);
-    if (mode == MixedSolveCheck::Inputs)
+    if (mode == MixedSolveCheck::Inputs) {
+        // Both time levels have the same fixed constraint chart. Only the
+        // values themselves distinguish the deliberately crossed rows below.
+        auto replay = air_input.history;
+        auto& past = std::get<c::PgMixedEarlier>(replay.earlier);
+        past.motion.emplace(std::array{structure_input.previous, structure_input.older});
+        const c::PgMixedStage replay_stage{
+            typed,  air_input.map,  air_input.predictor,   air_input.prescribed, air_input.stamp,
+            replay, air_input.load, air_input.circulation, air_input.transport,  air_input.aero};
+        const auto predict = [&](const c::PgMixedStructure& test_input) {
+            return c::predict_pg_mixed_step(test_input, replay_stage, settings, workspaces, plan);
+        };
+        for (const auto older : {false, true}) {
+            auto wrong_position = structure_input;
+            auto& position_row = older ? wrong_position.older : wrong_position.previous;
+            position_row.position_metres = {id, none};
+            check_failure(predict(wrong_position), core::FailureCode::StaleGeneration);
+            auto wrong_speed = structure_input;
+            auto& speed_row = older ? wrong_speed.older : wrong_speed.previous;
+            speed_row.velocity_metres_per_second = {id, prev};
+            check_failure(predict(wrong_speed), core::FailureCode::StaleGeneration);
+        }
+        const auto prediction = take(predict(structure_input));
+        REQUIRE(prediction.transport.trapezoid);
+        REQUIRE(prediction.transport.bdf2);
         return;
+    }
     const auto answer =
         take(c::solve_pg_mixed_newton(structure_input, air_input, settings, workspaces, plan));
     const auto following = take(answer.following(history, steps, plan));
