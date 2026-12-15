@@ -125,6 +125,13 @@ core::Result<PendingFlatRhs> admit_standalone_flat_rhs(const StaticCaseRecoveryL
                                                 limits.directory.container, memory, stop);
     if (!snapshot)
         return std::unexpected(snapshot.error());
+    const auto current = clock.resume_limits();
+    if (!current)
+        return std::unexpected(current.error());
+    auto budget =
+        ResumeBudget::restore(snapshot->budget(), {0, true}, *current, clock.elapsed_ns(), stop);
+    if (!budget)
+        return std::unexpected(budget.error());
     // Input-independent invariants of pg-flat-rhs-v2 are available before
     // constructing a basis or tangent. Never expose physical bytes here.
     using Type = cp::CheckpointDtype;
@@ -143,13 +150,6 @@ core::Result<PendingFlatRhs> admit_standalone_flat_rhs(const StaticCaseRecoveryL
                                                  ? core::FailureCode::Cancelled
                                                  : core::FailureCode::CheckpointCorrupt,
                                              operation});
-    const auto current = clock.resume_limits();
-    if (!current)
-        return std::unexpected(current.error());
-    auto budget =
-        ResumeBudget::restore(snapshot->budget(), {0, true}, *current, clock.elapsed_ns(), stop);
-    if (!budget)
-        return std::unexpected(budget.error());
     return PendingFlatRhs{std::move(*snapshot), budget->execution_limit_ns()};
 }
 

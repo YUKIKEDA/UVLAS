@@ -279,6 +279,19 @@ class CaseFileOperations(unittest.TestCase):
                     if name != "resume-budget-v1":
                         install(vectors | {name: (dtype, count - 1)})
                         corrupt()
+            # Keep both planes synchronized and all manifest digests correct.
+            # A single missing or superfluous coordinate breaks the XYZ layout.
+            for rows in (215, 217):
+                with self.subTest(rows=rows):
+                    install(
+                        vectors | {"flat-rhs-hi-v2": ("f64", rows), "flat-rhs-lo-v2": ("f64", rows)}
+                    )
+                    corrupt()
+            # Even a properly declared and hashed eighth file is not part of this codec.
+            with self.subTest(chunk="flat-rhs-lo-v1"):
+                install(vectors | {"flat-rhs-lo-v1": ("f64", 216)})
+                corrupt()
+            (checkpoint / "chunk-flat-rhs-lo-v1.bin").unlink()
             install(vectors)
             before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
             check(other, request, unsupported, b"checkpoint recovery")

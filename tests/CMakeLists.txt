@@ -1335,12 +1335,6 @@ if(TARGET uvlas_app_recovery)
             LoadedImport.test_thickness_mismatch LoadedImport.test_material_mismatch)
         set_tests_properties(python.static_import_consistency PROPERTIES
             LABELS "IO4-01;IO4-02;IO4-04;integration;negative;verification" TIMEOUT 240)
-        add_test(NAME python.static_checkpoint_layout COMMAND "${Python3_EXECUTABLE}" -I
-            "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_checkpoint.py"
-            "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>"
-            LoadedCheckpoint.test_state_layout)
-        set_tests_properties(python.static_checkpoint_layout PROPERTIES
-            LABELS "IO4-01;IO4-02;IO4-06;V-STATE;integration;negative;verification" TIMEOUT 90)
         add_test(NAME python.static_inspection_capacity COMMAND ${static_run_test}
             StaticRun.test_inspection_capacity)
         set_tests_properties(python.static_inspection_capacity PROPERTIES
