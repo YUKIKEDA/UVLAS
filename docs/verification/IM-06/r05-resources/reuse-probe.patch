@@ -1,0 +1,13 @@
+--- a/src/structure/pg_partition_prepare.hpp
++++ b/src/structure/pg_partition_prepare.hpp
+@@ -135,0 +136,10 @@
++    std::fprintf(stderr, "RESULT %llu %llu %llu %llu %llu %llu %llu %llu ",
++        (unsigned long long)report.owned_payload_bytes,
++        (unsigned long long)report.allocated_owned_payload_bytes,
++        (unsigned long long)budget.scratch_capacity,
++        (unsigned long long)d.vertex_count, (unsigned long long)d.piece_count,
++        (unsigned long long)d.edge_count, (unsigned long long)d.volume_count,
++        (unsigned long long)report.observed_value_bits);
++    for (const auto x : d.identity.bytes)
++        std::fprintf(stderr,"%02x",std::to_integer<unsigned>(x));
++    std::fprintf(stderr,"\n");

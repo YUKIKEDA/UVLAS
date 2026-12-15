@@ -1,0 +1,26 @@
+--- a/src/structure/pg_partition_geometry.hpp
++++ b/src/structure/pg_partition_geometry.hpp
+@@ -295 +295 @@
+-            scratch.remap.values()[static_cast<std::size_t>(raw)] =
++            scratch.merge.values()[static_cast<std::size_t>(raw)] =
+@@ -299 +299 @@
+-            index = scratch.remap.values()[static_cast<std::size_t>(index)];
++            index = scratch.merge.values()[static_cast<std::size_t>(index)];
+@@ -342 +342 @@
+-            scratch.remap.values()[static_cast<std::size_t>(raw)] =
++            scratch.merge.values()[static_cast<std::size_t>(raw)] =
+@@ -347 +347 @@
+-                index = scratch.remap.values()[static_cast<std::size_t>(index)];
++                index = scratch.merge.values()[static_cast<std::size_t>(index)];
+--- a/src/structure/pg_partition_prepare.hpp
++++ b/src/structure/pg_partition_prepare.hpp
+@@ -55 +54,0 @@
+-    scratch.remap = partition_allocate<core::Index>(plan, budget.scratch_capacity);
+@@ -106 +105 @@
+-        scratch.merge = {};
++        scratch.remap = std::move(scratch.merge);
+--- a/src/structure/pg_partition_plan.hpp
++++ b/src/structure/pg_partition_plan.hpp
+@@ -265 +265 @@
+-    charge(mul(3, p.scratch_capacity), sizeof(core::Index));
++    charge(mul(2, p.scratch_capacity), sizeof(core::Index));
