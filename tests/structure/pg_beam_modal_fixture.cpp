@@ -139,7 +139,7 @@ TEST_CASE("A prepared rigid trace and flat patch supply the joined beam spectrum
         check_rates(f.r("0"), f.r("0"));
         // Project two separate homogeneous triangles (elasticity and
         // viscosity), admitting the original preparation budget for each.
-        constexpr std::uint64_t interval_steps = 2 * 5'000'000;
+        constexpr std::uint64_t interval_steps = std::uint64_t{2} * 5'000'000;
         const auto prepare = [&](const auto& l, std::uint64_t entry_limit,
                                  core::ResourcePlan& budget) {
             return coupling::detail::PgBeamRestShell::prepare(
