@@ -345,8 +345,43 @@ struct CaseBeamRestOperators {
     core::PlannedBuffer<BeamMassInterval> stiffness, mass, damping;
 };
 
+class CaseBeamStepTrial;
+
+struct CaseBeamFrameInput {
+    structure::ExactRational fraction;
+    std::array<structure::ExactRational, 2> section_yz_metres;
+    std::array<BeamMassInterval, 3> world_newtons{}, body_newton_metres{};
+    std::array<BeamMassInterval, 12> placement_direction{};
+};
+
+struct CaseBeamFrameValue {
+    std::array<BeamMassInterval, 3> world_metres{};
+    std::array<BeamMassInterval, 9> rotation{}; // Row-major, local axes in world components.
+};
+
+struct CaseBeamFrameColumn {
+    CaseBeamFrameValue gradient, directional_gradient;
+    BeamMassInterval generalized_load, directional_load;
+};
+
+struct CaseBeamFrameResult {
+    core::EvaluationTarget target;
+    CaseBeamFrameValue value;
+    core::PlannedBuffer<CaseBeamFrameColumn> columns;
+    std::uint64_t used_work{};
+};
+
 class CaseBeamInertiaNewton {
 public:
+    /// BM-D06 rigid cross-section point on the supplied trial. Each column
+    /// gives its derivative in one original endpoint coordinate, the mixed
+    /// second derivative with the requested direction, and the dual load.
+    [[nodiscard]] static core::Result<CaseBeamFrameResult>
+    section_frame(const CaseBeamReference&, const CaseBeamStepTrial&, CaseBeamMassGenerations,
+                  const CaseBeamFrameInput&, const structure::detail::BeamLogPrecision&,
+                  const structure::PgReferenceLimits&, const CaseBeamMassLimits&,
+                  CaseBeamInertiaWorkspace&, core::ResourcePlan&) noexcept;
+
     [[nodiscard]] static core::Result<CaseBeamInertiaNewton>
     prepare(const CaseBeamReference&, const CaseBeamCurrentPlacement&, CaseBeamMassGenerations,
             const case_clock_detail::Grid&, const core::TrialState&,
