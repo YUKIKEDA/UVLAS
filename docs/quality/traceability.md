@@ -73,7 +73,7 @@
 | CN-D05 | [connection-adopted-specification.md:13](../specs/structure/connection-adopted-specification.md) | 7 | 0 | 0 |
 | CN-D06 | [connection-adopted-specification.md:14](../specs/structure/connection-adopted-specification.md) | 7 | 0 | 0 |
 | CN-D07 | [connection-adopted-specification.md:15](../specs/structure/connection-adopted-specification.md) | 20 | 0 | 0 |
-| CN-D08 | [connection-adopted-specification.md:16](../specs/structure/connection-adopted-specification.md) | 18 | 0 | 0 |
+| CN-D08 | [connection-adopted-specification.md:16](../specs/structure/connection-adopted-specification.md) | 19 | 0 | 0 |
 | CN-D09 | [connection-adopted-specification.md:17](../specs/structure/connection-adopted-specification.md) | 3 | 0 | 0 |
 | EIG-01 | [eigen-extraction-contract.md:7](../specs/foundation/eigen-extraction-contract.md) | 18 | 3 | 0 |
 | EIG-02 | [eigen-extraction-contract.md:28](../specs/foundation/eigen-extraction-contract.md) | 12 | 4 | 0 |
@@ -133,7 +133,7 @@
 | N4-01 | [numerical-foundation-adoption-specification.md:6](../specs/foundation/numerical-foundation-adoption-specification.md) | 14 | 4 | 0 |
 | N4-02 | [numerical-foundation-adoption-specification.md:19](../specs/foundation/numerical-foundation-adoption-specification.md) | 301 | 120 | 4 |
 | N4-03 | [numerical-foundation-adoption-specification.md:37](../specs/foundation/numerical-foundation-adoption-specification.md) | 156 | 69 | 2 |
-| N4-04 | [numerical-foundation-adoption-specification.md:47](../specs/foundation/numerical-foundation-adoption-specification.md) | 15 | 14 | 0 |
+| N4-04 | [numerical-foundation-adoption-specification.md:47](../specs/foundation/numerical-foundation-adoption-specification.md) | 16 | 14 | 0 |
 | N4-05 | [numerical-foundation-adoption-specification.md:57](../specs/foundation/numerical-foundation-adoption-specification.md) | 174 | 27 | 6 |
 | N4-06 | [numerical-foundation-adoption-specification.md:75](../specs/foundation/numerical-foundation-adoption-specification.md) | 230 | 96 | 0 |
 | N4-07 | [numerical-foundation-adoption-specification.md:85](../specs/foundation/numerical-foundation-adoption-specification.md) | 104 | 7 | 1 |

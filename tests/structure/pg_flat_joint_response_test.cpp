@@ -2,6 +2,7 @@
 #include "pg_flat_joint_response.hpp"
 #include "pg_joint_fold.hpp"
 #include "pg_joint_panel.hpp"
+#include "pg_sparse_scaled_elimination.hpp"
 
 namespace {
 using namespace pg_trace_test;
@@ -592,5 +593,89 @@ TEST_CASE("Original residual corrects the thinner two-layer response",
           "[pg-refinement][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04][N4-05]["
           "verification][negative]") {
     verify(1, 2, 1, Check::Response);
+}
+
+TEST_CASE("Integer elimination preserves the original sparse LU multipliers",
+          "[pg-scaled-row][N4-04][CN-D08][verification][negative]") {
+    using Entry = PgTraceSparseEntry;
+    Fixture f;
+    core::ResourcePlan plan{profile};
+    {
+        const auto limits = query_limits();
+        core::ResourcePlan empty{0};
+        ReferenceArithmetic no_space{limits, empty};
+        no_space.admit();
+        PgScaledElimination work;
+        REQUIRE_FALSE(work.prepare(no_space, 4, 2, 4));
+        CHECK(empty.allocated_bytes() == 0);
+        ReferenceArithmetic narrow{limits, plan};
+        narrow.admit();
+        std::get<ExactEstimateAdmission>(narrow.leaf_limits.external_memory).bytes =
+            narrow.external_integer_payload(4);
+        REQUIRE_FALSE(work.prepare(narrow, 4, 2, 4));
+        CHECK(plan.allocated_bytes() == 0);
+    }
+    const auto reduce = [&](const PgReferenceLimits& limits, bool large, bool dependent) {
+        ReferenceArithmetic math{limits, plan};
+        math.admit();
+        PgScaledElimination work;
+        REQUIRE(work.prepare(math, 4, 2, 4));
+        // Pivot order is 1 then 0. The second elimination cancels column 0.
+        const std::array<Entry, 2> one{{{1, f.r("-1", "6")}, {2, f.r("1", "2")}}};
+        const std::array<Entry, 2> zero{{{0, f.r("2", "9")}, {2, f.r("1", "3")}}};
+        const auto upper = [&](std::size_t i) {
+            return std::span<const Entry>{i == 0 ? one : zero};
+        };
+        constexpr std::array<core::Index, 4> owners{1, 0, -1, -1};
+        std::array<Entry, 4> row{
+            {{0, f.r("1", "3")}, {1, f.r("-1", "4")}, {2, f.r("5", "4")}, {3, f.r("5", "2")}}};
+        if (!dependent)
+            row[2] = {3, large ? f.r("1152921504606846976") : f.r("5", "2")};
+        std::size_t count = 0, size = 3;
+        std::array<Entry, 2> lower;
+        const bool ok = work.reduce(math, row, size, lower, count, owners, upper);
+        if (large) {
+            REQUIRE_FALSE(ok);
+            CHECK(count == 0);
+            CHECK(size == 3);
+            CHECK(q(row[0].coefficient) == Q{1} / 3);
+            CHECK(q(row[1].coefficient) == -Q{1} / 4);
+            CHECK(q(row[2].coefficient) == Q{1152921504606846976LL});
+            // Now the conversion fits, but the first elimination does not.
+            // The tentative multiplier must not be published on retry.
+            row[2].coefficient = f.r("576460752303423488");
+            REQUIRE_FALSE(work.reduce(math, row, size, lower, count, owners, upper));
+            CHECK(count == 0);
+            CHECK(q(lower[0].coefficient) == Q{3} / 2);
+            CHECK(size == 3);
+            CHECK(q(row[0].coefficient) == Q{1} / 3);
+            CHECK(q(row[1].coefficient) == -Q{1} / 4);
+            CHECK(q(row[2].coefficient) == Q{576460752303423488LL});
+            return;
+        }
+        REQUIRE(ok);
+        REQUIRE(count == 2);
+        for (std::size_t k = 0; k < count; ++k) {
+            CHECK(lower[k].column == static_cast<core::Index>(k));
+            CHECK(q(lower[k].coefficient) == Q{3} / 2);
+        }
+        if (dependent) {
+            CHECK(size == 0);
+            return;
+        }
+        REQUIRE(size == 2);
+        CHECK(row[0].column == 2);
+        CHECK(q(row[0].coefficient) == -Q{5} / 4);
+        CHECK(row[1].column == 3);
+        CHECK(q(row[1].coefficient) == Q{5} / 2);
+    };
+    auto limits = query_limits();
+    reduce(limits, false, false);
+    reduce(limits, false, true);
+    // A 64-bit allowance for common integer work is too small. Preserve
+    // the row so the caller can repeat elimination with ordinary fractions.
+    limits.algebra.maximum_work_bits = 64 + 2 * IntegerBackend::limb_bits;
+    limits.algebra.maximum_value_bits = 64;
+    reduce(limits, true, false);
 }
 } // namespace

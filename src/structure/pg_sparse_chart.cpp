@@ -1,6 +1,7 @@
 #include "pg_flat_column_scratch.hpp"
 #include "pg_flat_scaled_integer.hpp"
 #include "pg_reference_hash.hpp"
+#include "pg_sparse_scaled_elimination.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -508,6 +509,14 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
     auto first = allocate<Term>(math, wc);
     auto second = allocate<Term>(math, wc);
     auto lower_row = allocate<Term>(math, pc);
+    const bool layered =
+        pc != 0 && std::ranges::any_of(original.overlaps(), [&](const auto& overlap) {
+            math.visit(1);
+            return overlap.left_edge == -1 && overlap.right_edge == -1;
+        });
+    const auto ordinary_limits = math.leaf_limits;
+    PgScaledElimination scaled;
+    const bool use_integers = layered && scaled.prepare(math, wc, pc, fc);
     std::size_t retained = 0, retained_lower = 0;
     for (const auto source : order.values()) {
         math.visit(1);
@@ -544,7 +553,12 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
             });
 
             std::size_t lower_size = 0;
-            while (size != 0) {
+            const bool converted = use_integers && size != 0 && data.rank != 0 &&
+                                   scaled.reduce(math, active, size, lower_row.values(), lower_size,
+                                                 pivot_lookup.values(), [&](std::size_t pivot) {
+                                                     return data.upper(pivot);
+                                                 });
+            while (!converted && size != 0) {
                 // Earlier U rows never contain an earlier pivot. Eliminate the
                 // least existing pivot that is actually present, from the sparse row.
                 core::Index earliest = static_cast<core::Index>(data.rank);
@@ -597,6 +611,7 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
         if (pivot_lookup.values()[i] < 0)
             data.free.values()[data.free_size++] = data.stable_to_global.values()[i];
     }
+    math.leaf_limits = ordinary_limits;
     return {retained_lower, retained - retained_lower};
 }
 
