@@ -1634,6 +1634,11 @@ add_test(NAME coupling.case_beam_reference_bending
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-bending]")
 set_tests_properties(coupling.case_beam_reference_bending PROPERTIES
     LABELS "V-BEAM;BM-D01;BM-D06;BM-D08;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_weld_linear_tip
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-linear-tip]")
+set_tests_properties(coupling.case_beam_weld_linear_tip PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D02;BM-D06;CN-D04;FD-05;verification"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_weld_spectrum
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-spectrum]")
 set_tests_properties(coupling.case_beam_weld_spectrum PROPERTIES

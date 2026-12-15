@@ -107,7 +107,7 @@ jobs:
             'beam-weld-bend-time' { $filters = @('-R', '^coupling[.]case_beam_weld_bend_time$') }
             'beam-weld-step' { $filters = @('-R', '^coupling[.]case_beam_weld_step$') }
             'beam-weld-event' { $filters = @('-R', '^coupling[.]case_beam_weld_event$') }
-            'beam-weld-curved' { $filters = @('-R', '^coupling[.]case_beam_weld_(curved|compression)$') }
+            'beam-weld-curved' { $filters = @('-R', '^coupling[.]case_beam_weld_(curved|compression|linear_tip)$') }
             'beam-weld-spectrum' { $filters = @('-R', '^coupling[.]case_beam_weld_spectrum$') }
             'beam-weld-rest' { $filters = @('-R', '^coupling[.]case_beam_weld_(rest|damping|preload|follower)$') }
             'beam-weld-chart' { $filters = @('-R', '^coupling[.]case_beam_weld_chart$') }

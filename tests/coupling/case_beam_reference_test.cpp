@@ -4,6 +4,7 @@
 #include "beam_fixed_free_test_support.hpp"
 #include "beam_preload_reference.hpp"
 #include "beam_section_poisson.hpp"
+#include "beam_tip_linear.hpp"
 #include "beam_weld_spectrum_reference.hpp"
 #include "coupling/case_beam_bdf2.hpp"
 #include "coupling/case_beam_first_newton.hpp"
@@ -3752,8 +3753,13 @@ void verify_rest_damping(const c::CaseBeamWeldRest& result) {
 struct TipError {
     double position{}, angle{};
 };
+struct LinearTip {
+    std::int64_t inverse_height{};
+    double relative{};
+};
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
-                 WeldCheck check = WeldCheck::Normal, TipError* previous = nullptr) {
+                 WeldCheck check = WeldCheck::Normal, TipError* previous = nullptr,
+                 LinearTip* linear_tip = nullptr) {
     namespace m = aero::detail::p1;
     namespace pchip = aero::detail::pchip;
     namespace linear = numerics::linear;
@@ -3767,9 +3773,10 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool bend =
         curved_case || junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
-    const bool rest_chain = check == WeldCheck::Damping || check == WeldCheck::Spectrum ||
-                            check == WeldCheck::ChangedLast || check == WeldCheck::WrongClamp ||
-                            check == WeldCheck::RestChain || check == WeldCheck::BrokenChain;
+    const bool rest_chain = linear_tip || check == WeldCheck::Damping ||
+                            check == WeldCheck::Spectrum || check == WeldCheck::ChangedLast ||
+                            check == WeldCheck::WrongClamp || check == WeldCheck::RestChain ||
+                            check == WeldCheck::BrokenChain;
     const bool torsion = check == WeldCheck::SpinStep || check == WeldCheck::SpinEvent ||
                          check == WeldCheck::SpinChart;
     const bool timed = torsion || check == WeldCheck::WeldTime || check == WeldCheck::PlanarTime;
@@ -3998,6 +4005,11 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             const auto& node = result->nodes.values()[i];
             CHECK(node.target == original[i / 2]);
             CHECK(node.representative == ((i && i % 2 == 0) ? i - 1 : i));
+        }
+        if (linear_tip) {
+            linear_tip->relative =
+                test::beam_tip::verify(*result, count, linear_tip->inverse_height);
+            return;
         }
         // Axial rows including the clamped coordinate. EA/L and rho*A*L/6
         // use independent exact SI values for each element. The last
@@ -4839,6 +4851,34 @@ void clamp_chain(a::JsonToken& model) {
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
       "components":[0,1,2,3,4,5],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+}
+
+TEST_CASE("Fixed-free linear tip deflections converge across three thicknesses",
+          "[.beam-weld-linear-tip][V-BEAM][BM-D01][BM-D02][BM-D06][CN-D04][FD-05][verification]") {
+    constexpr std::array<std::int64_t, 3> inverse_heights{10, 100, 10000};
+    std::array<double, 3> previous{1., 1., 1.};
+    for (const auto count : {4U, 8U, 16U, 32U}) {
+        for (std::size_t i = 0; i < bend_sections.size(); ++i) {
+            const auto& section = bend_sections[i];
+            auto input = weld_input(section, true, count);
+            clamp_chain(input.field("model"));
+            input.field("resources")
+                .field("input")
+                .set("maximum_typed_bytes", a::parse(std::to_string(1000000 * (count / 4))));
+            configure_beam_wall_budget(input);
+            LinearTip tip{inverse_heights[i]};
+            verify_weld(input, section, 0, WeldCheck::RestChain, nullptr, &tip);
+            CAPTURE(count, section.height, tip.relative, previous[i]);
+            REQUIRE(tip.relative > 0.);
+            CHECK(tip.relative <= previous[i]);
+            if (count == 32)
+                CHECK(tip.relative <= .01);
+            previous[i] = tip.relative;
+        }
+        const auto spread = std::ranges::minmax(previous);
+        CAPTURE(count, spread.min, spread.max);
+        CHECK(spread.max <= 2 * spread.min);
+    }
 }
 
 TEST_CASE(
