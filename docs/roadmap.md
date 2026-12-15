@@ -6,7 +6,7 @@
 
 [再設計と比較試験の計画](plans/solver-redesign.md)で、既存の実装を基準にした構造・空力・資源管理の比較手順と採用条件を確認する。
 
-[実装中の3パッケージの進捗と残作業](plans/active-package-progress.md)で、完了段階数、レビュー中の成果、終了審査までの全工程を確認できる。
+[実装中の3パッケージの進捗と残作業](plans/active-package-progress.md)で、タスクの総数と完了数、先行条件、終了審査までの作業を確認できる。
 
 目的は、実務で利用できる品質のUVLM–ANCFソルバー。[IM-00終了審査](plans/im00-completion-review.md)に、共通数値基盤と凍結参照の製品検証を記録した。後続は[作業分解](plans/next-package-work-breakdown.md)に従い、次の3系統を並行して進める。
 
