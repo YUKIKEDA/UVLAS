@@ -37,6 +37,22 @@ derivative(const CaseBeamPhysicalInterval& current, const CaseBeamPhysicalInterv
 }
 } // namespace
 
+bool case_beam_consecutive(const case_clock_detail::Grid* grid, const CaseFlowClockQuery& previous,
+                           const CaseFlowClockQuery& next) noexcept {
+    if (next.stamp != previous.stamp)
+        return false;
+    if (previous.interval == next.interval)
+        return next.step > 0 && next.step - 1 == previous.step;
+    if (!grid || grid->stamp != next.stamp || next.interval >= grid->intervals.size() ||
+        next.interval == 0 || previous.interval != next.interval - 1 || next.step != 1 ||
+        previous.side != aero::detail::pchip::RequestedSide::Left)
+        return false;
+    const auto& left = grid->intervals.values()[previous.interval];
+    const auto& right = grid->intervals.values()[next.interval];
+    return right.restart == CaseClockRestart::ItemChartChange && previous.step == left.steps &&
+           left.end == right.begin && left.step == right.step;
+}
+
 core::Result<CaseBeamBdf2Acceleration> evaluate_case_beam_bdf2(
     const CaseBeamReference& owner, const case_clock_detail::Grid& clock,
     const core::TrialState& trial, const CaseBeamProjectedWorldVelocity& current,
@@ -67,9 +83,8 @@ core::Result<CaseBeamBdf2Acceleration> evaluate_case_beam_bdf2(
             !case_beam_velocity_matches(ref, o, generations, target, older_key.generation,
                                         older_key.payload))
             m::partition_fail(FailureCode::StaleGeneration);
-        if (current.time.interval != p.time.interval || current.time.interval != o.time.interval ||
-            current.time.step < 2 || p.time.step != current.time.step - 1 ||
-            o.time.step != current.time.step - 2)
+        if (!case_beam_consecutive(&clock, o.time, p.time) ||
+            !case_beam_consecutive(&clock, p.time, current.time))
             m::partition_fail(FailureCode::StaleGeneration);
 
         auto time = [&](const CaseFlowClockQuery& at) {

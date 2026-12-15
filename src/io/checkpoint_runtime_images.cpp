@@ -39,6 +39,7 @@ constexpr std::uint64_t version = 1;
 #endif
 constexpr std::size_t image_count = 5;
 constexpr core::Index field_count = 1 + 5 * image_count;
+static_assert(field_count == checkpoint_runtime_images_words);
 constexpr std::array shape{field_count};
 using Fields = std::array<std::uint64_t, field_count>;
 
