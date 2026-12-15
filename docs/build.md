@@ -124,10 +124,15 @@ kernelの計測は [benchmarks/README.md](../benchmarks/README.md) の独立し�
 | `validate case.json` | 構文・スキーマ・ケース内参照の検査完了を表示 | 失敗した工程と、取得できた元入力上の位置 | 成功は0、入力不正・未対応は2、資源上限は5 |
 | `prepare case.json --si-requirements requirements.json` | 準備の検査完了を表示 | 検査が止まった工程と、取得できた入力位置 | 成功は0、入力不正・未対応は2、幾何・拘束の不適格は3、精度未解決は4、資源上限は5、中断は130 |
 | `run case.json --si-requirements requirements.json` | 空 | 失敗した工程と、取得できた入力位置 | 成功は0、入力不正・未対応は2、幾何・拘束の不適格は3、数値未収束・精度未解決は4、資源上限は5、保存失敗は6、中断は130 |
+| `resume checkpoint-dir --case case.json --si-requirements requirements.json` | 空 | 失敗した工程と、取得できた入力位置 | `run` と同じ |
 | `inspect result-dir` | 既定では `status.json`、`--provenance` で `provenance.json`、`--resolved-case` で `resolved-case.json` | 取得や照合に失敗したファイル、または資源上限の診断 | 照合成功は0、引数不正は2、資源上限は5、保存結果の不整合は6 |
 | 引数なし・余分な引数 | 空 | 引数個数の診断と利用方法 | 2 |
 | 想定外の例外 | 不定 | 不定 | 1 |
 | 未知のオプション | 空 | 未知のオプションの診断と利用方法 | 2 |
+
+`prepare`、`run`、`resume` の処理中に Ctrl+C を押すと、CLI は中断を要求する。Linux では SIGINT を使い、親プロセスが SIGINT を無視する設定は引き継ぐ。Windows のコンソールでは Ctrl+Break も使える。中断を受け付けた場合は標準エラーに工程を表示し、終了コード 130 を返す。
+
+中断時にチェックポイントを自動作成する機能はない。`run` と `resume` は結果ディレクトリを確定する直前まで中断要求を確認する。最後の確認を過ぎて確定に成功した場合は、結果を残し、本来の終了コードを返す。
 
 `validate` は読取り専用のコマンドである。全スキーマとケース内の参照を検査し、外部参照があればマニフェスト直下のファイルを宣言順に処理する。ファイルごとに元バイト列の SHA-256 を照合する。
 
