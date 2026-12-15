@@ -114,6 +114,13 @@ public:
             structure::detail::PgFlatForceGrid = structure::detail::PgFlatForceGrid::Standard,
             structure::detail::PgFlatActionScratch* = nullptr) noexcept;
 
+    /// Evaluate a line-search candidate after the directional energy is complete.
+    [[nodiscard]] static core::Result<CasePgFlatTrial>
+    prepare_candidate(const CasePgChart&, std::span<const CasePgFlatTrialPatch>,
+                      structure::PgSparseChartInput, const CasePgFlatTrialLimits&, core::Workspace&,
+                      core::ResourcePlan&, structure::detail::PgFlatForceGrid,
+                      CasePgFlatStepScratch*) noexcept;
+
     [[nodiscard]] structure::detail::PgFlatOriginalResidual residual() const& noexcept {
         return {chart_, residual_.values(), reflection_invariant_ ? this : nullptr};
     }

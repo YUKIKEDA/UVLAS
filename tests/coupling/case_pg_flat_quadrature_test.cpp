@@ -2361,6 +2361,67 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
                     candidate_coordinates[i][axis] =
                         own(exact(reference[i][axis]) + alpha * exact(direction[i][axis]), work,
                             memory);
+            const auto candidate_trial = [&](core::ResourcePlan& plan) {
+                return CasePgFlatTrial::prepare_candidate(
+                    chart, inputs, {id, candidate_coordinates}, caps, workspace, plan,
+                    pg::detail::PgFlatForceGrid::Standard, &step);
+            };
+            // Even a subspan of the force scratch must stay read-only if
+            // a caller mistakenly supplies it as the original placement.
+            for (const bool raw : {true, false}) {
+                pg::detail::PgFlatActionScratch scratch{memory};
+                auto& buffer = raw ? scratch.raw_force : scratch.shape_dual;
+                buffer = fixture::take(memory.allocate<pg::PgCartesianExactPosition>(
+                    static_cast<core::Index>(candidate_coordinates.size() + 1),
+                    core::Operation::EvaluateStructure));
+                auto overlap = buffer.values().subspan(1);
+                for (std::size_t j = 0; j < overlap.size(); ++j)
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                        overlap[j][axis] = own(exact(candidate_coordinates[j][axis]), work, memory);
+                const auto before_alias = memory.allocated_bytes();
+                const auto conflict =
+                    CasePgFlatTrial::prepare(chart, inputs, {id, overlap}, caps, workspace, memory,
+                                             pg::detail::PgFlatForceGrid::Standard, &scratch);
+                REQUIRE_FALSE(conflict);
+                CHECK(conflict.error().code == core::FailureCode::InvalidInput);
+                REQUIRE(memory.allocated_bytes() == before_alias);
+                for (std::size_t j = 0; j < overlap.size(); ++j)
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                        CHECK(overlap[j][axis] == candidate_coordinates[j][axis]);
+            }
+            const auto* gram_slots = step.energy.gram.values.values().data();
+            const auto refused_candidate = candidate_trial(foreign);
+            REQUIRE_FALSE(refused_candidate);
+            CHECK(refused_candidate.error().code == core::FailureCode::InvalidInput);
+            CHECK(step.energy.gram.values.values().data() == gram_slots);
+            const auto before_candidate = memory.allocated_bytes();
+            const auto shared = fixture::take(candidate_trial(memory));
+            const auto shared_bytes = memory.allocated_bytes() - before_candidate;
+            CHECK(step.action.green.values.size() == 0);
+            CHECK(step.action.projected_green.values.size() == 0);
+            CHECK(step.action.products.size() == 0);
+            CHECK(step.action.gradient.size() == 0);
+            CHECK(step.energy.gram.values.size() > 0);
+            const auto fresh_start = memory.allocated_bytes();
+            const auto fresh = fixture::take(CasePgFlatTrial::prepare(
+                chart, inputs, {id, candidate_coordinates}, caps, workspace, memory));
+            CHECK(shared_bytes < memory.allocated_bytes() - fresh_start);
+            CHECK(shared.potential().lower == fresh.potential().lower);
+            CHECK(shared.potential().upper == fresh.potential().upper);
+            const auto after_candidate = fixture::take(
+                trial.directional_potential({id, direction}, work, memory, &step.energy));
+            for (std::size_t k = 0; k < coefficients.size(); ++k) {
+                CHECK(after_candidate.coefficients[k].lower == coefficients[k].lower);
+                CHECK(after_candidate.coefficients[k].upper == coefficients[k].upper);
+            }
+            const auto shared_rows = shared.residual().values;
+            const auto fresh_rows = fresh.residual().values;
+            REQUIRE(shared_rows.size() == fresh_rows.size());
+            for (std::size_t j = 0; j < shared_rows.size(); ++j)
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    CHECK(shared_rows[j][axis].lower == fresh_rows[j][axis].lower);
+                    CHECK(shared_rows[j][axis].upper == fresh_rows[j][axis].upper);
+                }
             const auto evaluate = [&](core::ResourcePlan& plan) {
                 return CasePgFlatTrial::prepare(
                     chart, inputs, {id, candidate_coordinates}, caps, workspace, plan,

@@ -7,6 +7,8 @@
 #include "structure/pg_reference_arithmetic.hpp"
 
 #include <cstdint>
+#include <functional>
+#include <utility>
 
 namespace uvlas::coupling::detail {
 namespace {
@@ -309,8 +311,18 @@ CasePgFlatTrial::prepare(const CasePgChart& owner, std::span<const CasePgFlatTri
                 math.cancel();
                 const auto& chart = owner.chart();
                 const auto id = partition_take(chart.identity());
-                if (scratch && &scratch->memory != &plan)
-                    partition_fail(FailureCode::InvalidInput);
+                if (scratch) {
+                    // Applied work still reads the placement after the force pullback.
+                    const auto q = placement_metres.values;
+                    const auto overlaps = [q](std::span<const pg::PgCartesianExactPosition> rows) {
+                        const std::less<> before;
+                        return !rows.empty() && !q.empty() && !before(&rows.back(), q.data()) &&
+                               !before(&q.back(), rows.data());
+                    };
+                    if (&scratch->memory != &plan || overlaps(scratch->raw_force.values()) ||
+                        overlaps(scratch->shape_dual.values()))
+                        partition_fail(FailureCode::InvalidInput);
+                }
                 if (placement_metres.identity != id)
                     partition_fail(FailureCode::StaleGeneration);
                 const auto layouts = chart.original().layout();
@@ -891,6 +903,31 @@ CasePgFlatIterate::reference(const io::SiCase& source, const CasePgChart& owner,
         });
 }
 
+core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare_candidate(
+    const CasePgChart& owner, std::span<const CasePgFlatTrialPatch> inputs,
+    pg::PgSparseChartInput placement, const CasePgFlatTrialLimits& limits,
+    core::Workspace& workspace, core::ResourcePlan& plan, pg::detail::PgFlatForceGrid grid,
+    CasePgFlatStepScratch* scratch) noexcept {
+    if (!scratch)
+        return prepare(owner, inputs, placement, limits, workspace, plan, grid);
+
+    // The line search owns its coefficients. The direction and its Gram
+    // products are no longer live until the next Newton iteration.
+    const auto exchange_storage = [&]() noexcept {
+        auto& energy = scratch->energy;
+        auto& action = scratch->action;
+        std::swap(energy.gram, action.green);
+        std::swap(energy.projected_gram, action.projected_green);
+        std::swap(energy.direction, action.gradient);
+        std::swap(energy.products, action.products);
+    };
+    exchange_storage();
+    auto trial = prepare(owner, inputs, placement, limits, workspace, plan, grid, &scratch->action);
+    // prepare is noexcept. Return the arrays even on rejection or cancellation.
+    exchange_storage();
+    return trial;
+}
+
 core::Result<CasePgFlatIterate> CasePgFlatIterate::advance(
     const io::SiCase& source, const CasePgChart& owner,
     std::span<const CasePgFlatTrialPatch> inputs, const pg::detail::PgFlatReducedSystem& reduced,
@@ -970,9 +1007,9 @@ core::Result<CasePgFlatIterate> CasePgFlatIterate::advance(
                                                   limits.maximum_subdivisions, live, math);
                         continue;
                     }
-                    auto evaluated = CasePgFlatTrial::prepare(
+                    auto evaluated = CasePgFlatTrial::prepare_candidate(
                         owner, inputs, {parent.identity, candidate.values()}, limits, workspace,
-                        plan, grid, scratch ? &scratch->action : nullptr);
+                        plan, grid, scratch);
                     if (!evaluated) {
                         switch (evaluated.error().code) {
                         case FailureCode::GeometryInvalid:
