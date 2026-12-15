@@ -1,0 +1,90 @@
+{
+  "scope": "quantized defect against the stored operator; no supplied age error",
+  "m4n16": {
+    "n": 64,
+    "checked_components": 8192,
+    "rejected": 13,
+    "serial_and_parallel_records": 5,
+    "input_sha256": "12530f39f20ced764077e5f2ec7c0b68912e0f38a6b469d91c236545cc9c9e18",
+    "result": {
+      "complete": true,
+      "elements": 4096,
+      "owner": "b48dd444211e0c58048b8ca641d3b3856673e2fe1d8d0b406f2ec04f1f1893be",
+      "groups": "4b05de769a3e9b9b9ca78eefde23337dfd6014f27f132c61cd3f84d46fd0b05f",
+      "exact_integer_cap": 5007394568280,
+      "quantization_upper": "[3.725290298461914062500000000e-9 +/- 9.41e-38]",
+      "fold_upper": "[3.143384059482968680352397380e-13 +/- 2.04e-41]",
+      "age_upper": "0",
+      "quantized_defect_upper": "[1.295771272534187478334283264e-9 +/- 1.09e-37]",
+      "quantized_inverse_norm_upper": "[3.378248363409511512145400047 +/- 4.04e-28]",
+      "stored": {
+        "eta_upper": "[1.388072712653847934112531504e-8 +/- 1.91e-37]",
+        "inverse_norm_upper": "[3.378248410302055861210641672 +/- 8.36e-29]"
+      },
+      "continuous": {
+        "eta_upper": "[1.388178903974393092967833838e-8 +/- 2.15e-36]",
+        "inverse_norm_upper": "[3.378248410305643267858636884 +/- 3.25e-28]"
+      }
+    },
+    "independent_acb_inverse_norm_upper": "[2.815559813467843182366970016 +/- 1.81e-28]"
+  },
+  "four_workers": {
+    "n": 64,
+    "checked_components": 8192,
+    "rejected": 13,
+    "serial_and_parallel_records": 7,
+    "input_sha256": "12530f39f20ced764077e5f2ec7c0b68912e0f38a6b469d91c236545cc9c9e18",
+    "result": {
+      "complete": true,
+      "elements": 4096,
+      "owner": "f51ec2ec80152c30f2dc2d8f0e099e624834b2c890c0e4ffff5f4dec9a85f0ab",
+      "groups": "3cb49d41a46bccb744570238d88a7ad683bcc579d776d0708f0b777535ab25ba",
+      "exact_integer_cap": 4259146330483,
+      "quantization_upper": "[3.725290298461914062500000000e-9 +/- 9.41e-38]",
+      "fold_upper": "[3.143384059482968680352397380e-13 +/- 2.04e-41]",
+      "age_upper": "0",
+      "quantized_defect_upper": "[1.295771867495952981271442198e-9 +/- 8.78e-38]",
+      "quantized_inverse_norm_upper": "[3.378248363409511512145400047 +/- 4.04e-28]",
+      "stored": {
+        "eta_upper": "[1.388072772150024484406247397e-8 +/- 4.22e-36]",
+        "inverse_norm_upper": "[3.378248410302057871139308072 +/- 5.16e-30]"
+      },
+      "continuous": {
+        "eta_upper": "[1.388178963470569643261549731e-8 +/- 1.89e-36]",
+        "inverse_norm_upper": "[3.378248410305645277787303288 +/- 4.95e-30]"
+      }
+    }
+  },
+  "boundary": {
+    "inner": 8193,
+    "checked_components": 30,
+    "cap": 6692168293416960
+  },
+  "split_518": {
+    "n": 518,
+    "checked_components": 536648,
+    "rejected": 13,
+    "serial_and_parallel_records": 5,
+    "input_sha256": "1b4c2546f239c4dd7b25d5082eabfcb7032ff7fc77b395e92a1bc6c5f9ce6b56",
+    "result": {
+      "complete": true,
+      "elements": 268324,
+      "owner": "f9d6d5dce3ee68077812ae92348e98b6994e4be6b155c6c38133fcfa57eaa9f4",
+      "groups": "34dcadab82554c05e9bb7c8306f6e64f0a09c586f7b12f076d071da2aa6cde53",
+      "exact_integer_cap": 52203108460097,
+      "quantization_upper": "[3.768946044147014617919921875e-9 +/- 9.41e-38]",
+      "fold_upper": "[2.312450536419713157223448313e-13 +/- 6.00e-42]",
+      "age_upper": "0",
+      "quantized_defect_upper": "[2.681221768074783990402839271e-9 +/- 3.20e-37]",
+      "quantized_inverse_norm_upper": "[2.710782016933080740272998810 +/- 2.19e-28]",
+      "stored": {
+        "eta_upper": "[1.289801292733958424167096167e-8 +/- 2.96e-36]",
+        "inverse_norm_upper": "[2.710782051896782688837825668 +/- 1.13e-28]"
+      },
+      "continuous": {
+        "eta_upper": "[1.289863978227250162312224638e-8 +/- 3.62e-36]",
+        "inverse_norm_upper": "[2.710782051898481955961039302 +/- 4.73e-29]"
+      }
+    }
+  }
+}

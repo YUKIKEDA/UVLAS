@@ -1,0 +1,96 @@
+{
+  "scope": "four synthetic row tiles and one shared operator panel",
+  "seed": 20261215,
+  "shape": [
+    256,
+    32768,
+    512
+  ],
+  "numpy": "2.3.5",
+  "os": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "blas_threads": 1,
+  "proof": "0c0867ab3fb0e91d6a97f52aaa7568b1059ebe50f2e47540b5249b343a156d4e",
+  "arithmetic": "12585d2c3c13fed3abdfc1f3fe17756be55935cb15125c862a5efa2cdce7f0fa",
+  "measurements": [
+    {
+      "workers": 1,
+      "wall_seconds": 17.42671133499971,
+      "cpu_seconds": 17.040094569,
+      "process_peak_kib": 1614560
+    },
+    {
+      "workers": 4,
+      "wall_seconds": 8.406298624999181,
+      "cpu_seconds": 22.908291964,
+      "process_peak_kib": 2868592
+    },
+    {
+      "workers": 4,
+      "wall_seconds": 7.459662374996697,
+      "cpu_seconds": 19.566967221999995,
+      "process_peak_kib": 2868592
+    },
+    {
+      "workers": 1,
+      "wall_seconds": 17.887892251004814,
+      "cpu_seconds": 15.549049253000007,
+      "process_peak_kib": 2868592
+    },
+    {
+      "workers": 1,
+      "wall_seconds": 17.2880320040058,
+      "cpu_seconds": 17.09563632599999,
+      "process_peak_kib": 2868592
+    },
+    {
+      "workers": 4,
+      "wall_seconds": 6.879710829998658,
+      "cpu_seconds": 21.198095498,
+      "process_peak_kib": 2868592
+    }
+  ],
+  "comparison": {
+    "bounds_sha256": [
+      [
+        0,
+        0,
+        "5f684470bdf6c04908261d1e8bfc3bb07b8aadc64c1202715e0ca85a174241ac",
+        "6b7811a50b98b67befe37bd7ea5260827308b88bad7e99c9260ae19b6051d962",
+        "ff76c5677ca2ea8d141fe3c1e7e86ec918e16e1230c49a6ce582503de81a666c",
+        "000bfb81346742ed14c19e2198416addd1e3763c47c893d31928e7e123fbcb4a"
+      ],
+      [
+        256,
+        0,
+        "5abbe97d1cf91df8a8b72af326c382aafd30d9a305f579deed1bda7e39840ae2",
+        "1a934393c7f9c97bd1dfd23d8cd7737d4f0959109d4e010273ff3647922383bb",
+        "6538539a758896cc4785a5d2acf3ffffb274dbf28e2c922941df2db323d912ee",
+        "0495311c3bc4e1772ea89b1402e88139d611b394659c2aaf2c237e024b592d32"
+      ],
+      [
+        512,
+        0,
+        "d507e402c42c30aa6ff81105ee5627fc02b5adb89c4e06cd667b6748760f3c44",
+        "d66f04143504a5295ac758e706cb4231f9ad56bf5d1e9c76ec1cdeb495547730",
+        "a5f821b4f7a2d627ee22008f3b903fe36ad165b38cf8fe37b9ff40fc5fa762e6",
+        "1f8c0ac1e987fb84a33645ef8e68a05be5be6e2429720ed065128d015669aae8"
+      ],
+      [
+        768,
+        0,
+        "c1aa09e6c96af42c290fe5b4daf17369a84b1c947116d470c90f54803dbef8d1",
+        "dbe91dab96cc269c5d0932c56adb0fedd2aefde46c8b6050f908bcd8e8201db2",
+        "4af77358792cc48f6830fef597f3986079dc0f4b06d2210fe4a4b0ef76e3a1ef",
+        "575471f38c6d9131584f327ba021c257e6c0fae52a01248767ccd53e2d2136df"
+      ]
+    ],
+    "integer_caps": [
+      6751317431980032,
+      6751061906739200,
+      6753280039231488,
+      6752313993990144
+    ],
+    "widths_sha256": "62c4a44a33f8b57220b8156a7d23d67116d0ecbdb3c13edd18e5528bd604de2a"
+  }
+}

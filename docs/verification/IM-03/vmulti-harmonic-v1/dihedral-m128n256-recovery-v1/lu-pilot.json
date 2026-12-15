@@ -1,0 +1,83 @@
+{
+  "synthetic": [
+    {
+      "n": 7,
+      "errors": {
+        "primal": 1.1490400570450284e-15,
+        "dual": 2.559397226534344e-15,
+        "inverse": 5.019800125307995e-16
+      },
+      "exact_nine_max": 6.766273560288651e-16,
+      "words_sha256": "3d27dd4ec8b5d55ee161f4cc8cf868816947718336a816bcf541f58b90376203"
+    },
+    {
+      "n": 65,
+      "errors": {
+        "primal": 7.169846001512097e-14,
+        "dual": 6.886977786816177e-14,
+        "inverse": 7.84488235292524e-15
+      },
+      "exact_nine_max": 4.638474986009339e-15,
+      "words_sha256": "fbc003e06fe07cea01afd95ec17c22121407cd0a9f4d0cfa1f90b16735199574"
+    },
+    {
+      "n": 129,
+      "errors": {
+        "primal": 2.7881717640590215e-13,
+        "dual": 5.773325388697498e-13,
+        "inverse": 7.308085580172608e-14
+      },
+      "exact_nine_max": 1.4403676425145927e-14,
+      "words_sha256": "eea0431132c95f35d39b424c1a8f3a1860cb8cafadef59d7f5ab52ba721cab3a"
+    },
+    {
+      "n": 257,
+      "errors": {
+        "primal": 2.0870485453928306e-12,
+        "dual": 9.847423480431159e-13,
+        "inverse": 1.1875585141199058e-13
+      },
+      "exact_nine_max": 6.039280527518889e-14,
+      "words_sha256": "626cfb13c6177dbe7bdf9a1751285bcf655f3a375e8171d608217833b715978b"
+    }
+  ],
+  "physical": {
+    "n": 256,
+    "errors": {
+      "primal": 2.215788244534217e-13,
+      "dual": 8.324865260302726e-14,
+      "inverse": 9.24379939908988e-16
+    },
+    "exact_nine_max": 2.682645145084401e-16,
+    "words_sha256": "f5eaa57752c4c9560766981044861dd8d7dbe6ebe1e9fed56bda7a3c64c18cec",
+    "case": "M8/N32",
+    "all_16_load_error": 1.0913936421275139e-11,
+    "load_limit": 1e-08,
+    "eight_original_row_error": 3.92907588176356e-11
+  },
+  "formal_tile": {
+    "n": 512,
+    "errors": {
+      "primal": 4.9821612482039113e-14,
+      "dual": 2.781403644845471e-18,
+      "inverse": 7.05570179970312e-16
+    },
+    "exact_nine_max": 7.183825338041368e-17,
+    "words_sha256": "1c1678c9ee95117c560944845c8e6e5fa128fa71d329fbec1704cdc9b59e9b15",
+    "case": "M128/N256 leading 512 only",
+    "committed_files": 26,
+    "restored_files": 29,
+    "owner": {
+      "id": "formal-leading-block-only",
+      "matrix": "fc935a79144adb141d2750a804d69fa96a733a94e5ce859017d27a683b186420"
+    }
+  },
+  "controls": [
+    "swap inverse columns",
+    "wrong owner",
+    "changed LU",
+    "changed inverse",
+    "singular pivot"
+  ],
+  "tolerance": 1e-09
+}
