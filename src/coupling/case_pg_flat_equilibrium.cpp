@@ -918,6 +918,7 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                 std::optional<core::TrialId> previous_id;
                 std::optional<CasePgFlatConvergenceReport> report;
                 using Stage = CasePgFlatEquilibriumStage;
+                CasePgFlatTangentScratch scratch{plan};
                 auto stage = Stage::AssembleTangent;
                 try {
                     for (std::uint64_t i = 0; i < policy.newton().maximum_iterations; ++i) {
@@ -935,7 +936,7 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                                 restored ? std::move(restart->tangent)
                                          : partition_take(current.trial().assemble_native_tangent(
                                                limits.maximum_original_stiffness_entries,
-                                               arithmetic, plan, mode));
+                                               arithmetic, plan, mode, &scratch));
                             stage = Stage::ReduceSystem;
                             admit();
                             auto reduced =

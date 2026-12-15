@@ -668,7 +668,7 @@ CasePgFlatTrial::directional_potential(pg::PgSparseChartInput direction,
 
 core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_tangent(
     std::uint64_t maximum_entries, const pg::PgReferenceLimits& limits, core::ResourcePlan& plan,
-    pg::detail::PgFlatTangentAssembly mode) const noexcept {
+    pg::detail::PgFlatTangentAssembly mode, CasePgFlatTangentScratch* scratch) const noexcept {
     using Tangent = pg::detail::PgFlatSparseTangent;
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Tangent> {
@@ -679,10 +679,10 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                     partition_fail(FailureCode::StaleGeneration);
                 if (maximum_entries == 0)
                     partition_fail(FailureCode::ResourceExceeded);
+                if (scratch && &scratch->plan_ != &plan)
+                    partition_fail(FailureCode::InvalidInput);
                 auto tangent = partition_take(Tangent::prepare(
                     chart_, partition_index(residual_.size()), maximum_entries, plan));
-                auto basis_workspace =
-                    partition_take(pg::detail::PgFlatOriginalBasisWorkspace::prepare(limits, plan));
                 std::uint64_t maximum_triangle = 0;
                 for (const auto& saved : patches_.values()) {
                     math.visit(1);
@@ -695,9 +695,20 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                 }
                 if (maximum_triangle > maximum_entries)
                     partition_fail(FailureCode::ResourceExceeded);
+                const bool reuse = scratch && scratch->capacity_ == maximum_triangle &&
+                                   scratch->basis_ && scratch->tangent_;
+                auto basis_workspace =
+                    reuse ? std::move(*scratch->basis_)
+                          : partition_take(
+                                pg::detail::PgFlatOriginalBasisWorkspace::prepare(limits, plan));
                 auto tangent_workspace =
-                    partition_take(pg::detail::PgFlatNativeTangentWorkspace::prepare(
-                        maximum_triangle, limits, plan));
+                    reuse ? std::move(*scratch->tangent_)
+                          : partition_take(pg::detail::PgFlatNativeTangentWorkspace::prepare(
+                                maximum_triangle, limits, plan));
+                if (reuse) {
+                    scratch->basis_.reset();
+                    scratch->tangent_.reset();
+                }
                 for (const auto& saved : patches_.values()) {
                     if (!saved.bound || saved.elasticity == nullptr || saved.layout.count <= 0)
                         partition_fail(FailureCode::StaleGeneration);
@@ -751,6 +762,11 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                     }
                 }
                 math.cancel();
+                if (scratch) {
+                    scratch->basis_.emplace(std::move(basis_workspace));
+                    scratch->tangent_.emplace(std::move(tangent_workspace));
+                    scratch->capacity_ = maximum_triangle;
+                }
                 return tangent;
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(

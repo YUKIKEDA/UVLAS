@@ -70,6 +70,20 @@ struct CasePgFlatChartMassAction {
     structure::PgReferenceCallInfo work;
 };
 
+/// Storage for one solve, independent of the assembled matrices. An
+/// interrupted assembly never returns a partially written buffer here.
+class CasePgFlatTangentScratch {
+public:
+    explicit CasePgFlatTangentScratch(core::ResourcePlan& plan) noexcept : plan_(plan) {}
+
+private:
+    friend class CasePgFlatTrial;
+    core::ResourcePlan& plan_;
+    std::uint64_t capacity_{};
+    std::optional<structure::detail::PgFlatOriginalBasisWorkspace> basis_;
+    std::optional<structure::detail::PgFlatNativeTangentWorkspace> tangent_;
+};
+
 /// Own the gradients and original residual of one admissible fixed-chart trial.
 /// The chart's patches and prepared material/rule owners remain borrowed and
 /// immutable for the life of this object. The trial owns the dead load bounds.
@@ -117,11 +131,10 @@ public:
 
     /// Assemble one original upper triangle for every native scalar column.
     /// The result can be reused by the chart reducer without reintegrating elasticity.
-    [[nodiscard]] core::Result<structure::detail::PgFlatSparseTangent>
-    assemble_native_tangent(std::uint64_t maximum_entries, const structure::PgReferenceLimits&,
-                            core::ResourcePlan&,
-                            structure::detail::PgFlatTangentAssembly =
-                                structure::detail::PgFlatTangentAssembly::Exact) const noexcept;
+    [[nodiscard]] core::Result<structure::detail::PgFlatSparseTangent> assemble_native_tangent(
+        std::uint64_t maximum_entries, const structure::PgReferenceLimits&, core::ResourcePlan&,
+        structure::detail::PgFlatTangentAssembly = structure::detail::PgFlatTangentAssembly::Exact,
+        CasePgFlatTangentScratch* = nullptr) const noexcept;
 
     /// The same Case's consistent mass in the original Cartesian chart, with
     /// constant reference geometry and the qualified SI density of each layer.

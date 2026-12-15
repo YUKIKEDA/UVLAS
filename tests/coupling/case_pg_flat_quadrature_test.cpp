@@ -2148,8 +2148,30 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         using Assembly = pg::detail::PgFlatTangentAssembly;
         const auto original_order = 3 * reference.size();
         const auto maximum_entries = original_order * (original_order + 1) / 2;
-        const auto matrix =
-            fixture::take(trial.assemble_native_tangent(maximum_entries, work, memory));
+        coupling::detail::CasePgFlatTangentScratch scratch{memory};
+        const auto start = memory.allocated_bytes();
+        const auto matrix = fixture::take(trial.assemble_native_tangent(
+            maximum_entries, work, memory, Assembly::Exact, &scratch));
+        const auto cold = memory.allocated_bytes() - start;
+        core::ResourcePlan foreign{0};
+        const auto mismatched = trial.assemble_native_tangent(maximum_entries, work, foreign,
+                                                              Assembly::Exact, &scratch);
+        REQUIRE_FALSE(mismatched);
+        CHECK(mismatched.error().code == core::FailureCode::InvalidInput);
+        CHECK(foreign.allocated_bytes() == 0);
+        const auto repeat = memory.allocated_bytes();
+        const auto replayed = fixture::take(trial.assemble_native_tangent(
+            maximum_entries, work, memory, Assembly::Exact, &scratch));
+        CHECK(memory.allocated_bytes() - repeat < cold);
+        REQUIRE(matrix.entries().size() == replayed.entries().size());
+        REQUIRE(matrix.entries().data() != replayed.entries().data());
+        for (std::size_t k = 0; k < matrix.entries().size(); ++k) {
+            const auto& a = matrix.entries()[k];
+            const auto& b = replayed.entries()[k];
+            CHECK(a.column == b.column);
+            CHECK(a.row == b.row);
+            CHECK(a.newtons_per_metre == b.newtons_per_metre);
+        }
         REQUIRE_FALSE(matrix.entries().empty());
         CHECK(matrix.absolute_entry_radius()->sign() == 0);
         std::pair<core::Index, core::Index> previous{-1, -1};
