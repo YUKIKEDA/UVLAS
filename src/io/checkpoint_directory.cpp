@@ -1,7 +1,7 @@
 #include "checkpoint_directory.hpp"
 
 #include "checkpoint_directory_name.hpp"
-#include "source_digest.hpp"
+#include "checkpoint_resume_budget.hpp"
 
 #if defined(_WIN32)
 #include "windows_checkpoint_query.hpp"
@@ -269,7 +269,8 @@ struct CheckpointDirectoryReader {
          const CheckpointFingerprints& expected, const CheckpointManifestLimits& limits,
          CheckpointDirectoryLimits files, core::ResourcePlan& plan, const std::stop_token& stop,
          const std::optional<SourceDigest>& manifest_digest,
-         CaseCheckpointDirectoryDiagnostic* diagnostic = nullptr) {
+         CaseCheckpointDirectoryDiagnostic* diagnostic = nullptr,
+         CheckpointFingerprints* pending = nullptr) {
         if (stop.stop_requested())
             reject(cancelled);
         if (diagnostic)
@@ -284,8 +285,8 @@ struct CheckpointDirectoryReader {
                 diagnostic->stage = CaseCheckpointDirectoryStage::ManifestDigest;
             reject(corrupt);
         }
-        auto manifest =
-            checked(CheckpointManifest::read(original.bytes, source, expected, limits, plan, stop));
+        auto manifest = checked(CheckpointManifest::read_checked(original.bytes, source, expected,
+                                                                 limits, plan, stop, pending));
         DirectoryEntries entries{manifest, files.maximum_entries, stop};
         inspect_directory(root.directory_.get(), entries);
         entries.finish();
@@ -306,12 +307,49 @@ struct CheckpointDirectoryReader {
     }
 };
 
+core::Result<PendingCheckpoint> PendingCheckpoint::read(const std::filesystem::path& directory,
+                                                        SourceId source, SourceDigest version,
+                                                        const CheckpointManifestLimits& limits,
+                                                        CheckpointDirectoryLimits files,
+                                                        core::ResourcePlan& plan,
+                                                        const std::stop_token& stop) noexcept {
+    return core::guard_entry(recover, corrupt, {}, [&]() -> core::Result<PendingCheckpoint> {
+        try {
+            if (stop.stop_requested())
+                reject(cancelled);
+            const auto number = checked(checkpoint_number(directory));
+            const auto root = checked(NativeRoot::open(directory, stop));
+            CheckpointFingerprints actual{}, expected{};
+            expected.version = version;
+            auto loaded = CheckpointDirectoryReader::read(root, number, source, expected, limits,
+                                                          files, plan, stop, {}, nullptr, &actual);
+            const auto budget = checked(read_checkpoint_resume_budget(loaded, plan, stop));
+            return PendingCheckpoint{std::move(loaded), actual, budget};
+        } catch (const core::Failure& error) {
+            return std::unexpected(error);
+        }
+    });
+}
+
+core::Result<LoadedCheckpointDirectory>
+PendingCheckpoint::release(const CheckpointFingerprints& expected,
+                           const std::stop_token& stop) && noexcept {
+    if (stop.stop_requested())
+        return std::unexpected(core::Failure{cancelled, recover});
+    if (saved_.manifest.size() == 0)
+        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, recover});
+    if (actual_ != expected)
+        return std::unexpected(core::Failure{core::FailureCode::CheckpointIncompatible, recover});
+    return std::move(saved_);
+}
+
 core::Result<void> save_checkpoint_directory(
     const std::filesystem::path& parent, std::uint64_t number,
     std::span<const NamedCheckpointChunk> chunks, const CheckpointFingerprints& identity,
     const CheckpointManifestLimits& limits, CheckpointPublicationLimits publication,
     core::ResourcePlan& plan, const std::stop_token& stop,
-    std::optional<CheckpointPublicationDiagnostic>* diagnostic) noexcept {
+    std::optional<CheckpointPublicationDiagnostic>* diagnostic,
+    const PublicationDeadline* deadline) noexcept {
     constexpr auto save = core::Operation::SaveCheckpoint;
     constexpr auto invalid = core::FailureCode::InvalidInput;
     if (diagnostic != nullptr)
@@ -332,7 +370,7 @@ core::Result<void> save_checkpoint_directory(
     }
     return publish_checkpoint_directory(parent, number, entries->values(),
                                         std::as_bytes(manifest->values()), publication, plan, stop,
-                                        diagnostic);
+                                        diagnostic, deadline);
 }
 
 core::Result<LoadedCheckpointDirectory>
@@ -354,22 +392,6 @@ read_checkpoint_directory(const std::filesystem::path& directory, SourceId sourc
                 return std::unexpected(failure);
             }
         });
-}
-
-std::string_view CaseCheckpointDirectoryDiagnostic::pointer() const noexcept {
-    if (!stage)
-        return {};
-    switch (*stage) {
-    case CaseCheckpointDirectoryStage::Restart:
-        return "/restart";
-    case CaseCheckpointDirectoryStage::ManifestDigest:
-        return "/restart/manifest_sha256";
-    case CaseCheckpointDirectoryStage::Path:
-    case CaseCheckpointDirectoryStage::Open:
-    case CaseCheckpointDirectoryStage::Envelope:
-        return "/restart/directory";
-    }
-    return {};
 }
 
 core::Result<LoadedCheckpointDirectory> read_case_checkpoint_directory(
@@ -397,42 +419,16 @@ core::Result<LoadedCheckpointDirectory> read_case_checkpoint_directory(
                 const auto acquired = input.view();
                 if (!acquired)
                     reject(invalid);
-                const auto model = acquired->schema.root();
-                if (!model || !model->restart)
-                    reject(invalid);
-                const auto restart = model->restart->record();
-                mark(Stage::ManifestDigest);
-                const auto digest = decode_source_digest(restart.manifest_sha256.text());
-                if (!digest)
-                    reject(invalid);
-
-                mark(Stage::Path);
-                if (!acquired->root)
-                    reject(invalid);
-                const auto path =
-                    normalize_reference_path(restart.directory.text(), files.path, plan, stop,
-                                             diagnostic ? &diagnostic->path : nullptr);
-                if (!path) {
-                    auto failure = path.error();
-                    failure.operation = recover;
-                    throw failure;
-                }
-                const auto normalized = path->text();
-                const auto slash = normalized.rfind('/');
-                const auto leaf =
-                    slash == normalized.npos ? normalized : normalized.substr(slash + 1);
-                const auto number = parse_checkpoint_directory_name(leaf);
-                if (!number) {
-                    if (diagnostic)
-                        diagnostic->path.emplace(ReferencePathReason::InvalidPath, std::nullopt);
-                    reject(invalid);
-                }
+                const auto location =
+                    locate_case_checkpoint(*acquired, files.path, plan, stop, diagnostic);
+                if (!location)
+                    throw location.error();
                 mark(Stage::Open);
                 const auto directory = checked(acquired->root->open_directory(
-                    *path, plan, stop, diagnostic ? &diagnostic->open : nullptr));
-                return CheckpointDirectoryReader::read(directory, *number, manifest_source,
+                    location->directory, plan, stop, diagnostic ? &diagnostic->open : nullptr));
+                return CheckpointDirectoryReader::read(directory, location->number, manifest_source,
                                                        expected, limits, files.container, plan,
-                                                       stop, digest, diagnostic);
+                                                       stop, location->manifest, diagnostic);
             } catch (const core::Failure& failure) {
                 return std::unexpected(failure);
             }
