@@ -1,4 +1,6 @@
+#include "pg_beam_axial.hpp"
 #include "pg_conditioning_test_support.hpp"
+#include "pg_flat_elastic_action.hpp"
 #include "pg_rigid_trace_action.hpp"
 
 #include <algorithm>
@@ -1287,4 +1289,154 @@ TEST_CASE("PG attachment transfers a full trace to a finite right rotation",
             variation(u, false);
         }
     variation({2, -3, 5}, true);
+}
+
+TEST_CASE(
+    "Axial beam and shell equilibrium balances every original row",
+    "[beam-axial][CN-D02][CN-D03][CN-D04][SH-D05][BM-D01][V-JOINT][V-PG][negative][verification]") {
+    using namespace uvlas::structure::detail;
+    using V = PgCartesianExactPosition;
+    Fixture f;
+    const auto one = f.r("1"), zero = f.r("0"), young = f.r("1000"), rigidity = f.r("50"),
+               tol = f.r("1", "100000000000000000000");
+    for (auto& h : f.heights)
+        h = f.r("1", "10");
+    std::array<ExactRational, 9> identity;
+    for (auto i : {0U, 4U, 8U})
+        identity[i] = f.r("1");
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    core::ResourcePlan plan{profile};
+    const V root{}, end{f.r("1"), {}, {}}, origin{f.r("1"), f.r("-1", "2"), {}};
+    auto model = patch(f, {identity, origin, one}, workspace, plan);
+    auto limits = query_limits();
+    limits.maximum_scalar_operations = 300'000'000;
+    limits.maximum_partition_visits = 100'000'000;
+    const auto basis = take(model.info()).identity;
+    const auto face = [&](const Q& s) {
+        const auto edges = vertical_edges(f, model, s, Q{1});
+        const auto spans = edge_spans(edges, zero, one);
+        return take(PgFullTrace::prepare_support(model, spans, basis, model.reference_coordinates(),
+                                                 {limits, 30000}, workspace, plan));
+    };
+    const auto left = face(0), right = face(1);
+    constexpr PgConstraintId id{71};
+    const std::array patches{PgConstraintPatchBinding{numerics::PatchId{12}, model}};
+    const std::array sources{PgConstraintTraceBinding{id, left, 0, {}}};
+    auto global = take(PgGlobalConstraints::prepare(patches, sources, {limits, 1, 1, 4096, 30000},
+                                                    workspace, plan));
+    limits.algebra.maximum_value_bits = 65536;
+    limits.algebra.maximum_work_bits = 262144;
+    auto chart =
+        take(PgSparseChart::prepare(std::move(global), {limits, 140, 140, 12000}, workspace, plan));
+    const auto support = take(PgRigidSupportRows::prepare(
+        std::move(chart), patches, std::array{id}, {limits, limits, left.original_rows().size()},
+        workspace, plan));
+    const auto input = [&](const PgFullTrace& load, const V& endpoint, const ExactRational& force) {
+        return PgBeamAxialInput{
+            model, support, load, {identity, root}, {identity, endpoint}, rigidity, young,
+            force, tol,     8};
+    };
+    const auto x = input(right, end, one);
+    core::ResourcePlan none{0};
+    auto stopped = limits;
+    stopped.cancellation = requested_stop_token();
+    check_failure(solve_pg_beam_axial(x, stopped, workspace, none), core::FailureCode::Cancelled);
+    check_failure(solve_pg_beam_axial(x, limits, workspace, none),
+                  core::FailureCode::ResourceExceeded);
+    check_failure(solve_pg_beam_axial(input(left, end, one), limits, workspace, plan),
+                  core::FailureCode::Unsupported);
+    check_failure(solve_pg_beam_axial(input(right, origin, one), limits, workspace, plan),
+                  core::FailureCode::Unsupported);
+    check_failure(solve_pg_beam_axial(input(right, end, zero), limits, workspace, plan),
+                  core::FailureCode::InvalidInput);
+    auto short_run = x;
+    short_run.maximum_updates = 1;
+    check_failure(solve_pg_beam_axial(short_run, limits, workspace, plan),
+                  core::FailureCode::NonlinearUnconverged);
+    const auto moments = take(PgFlatMoments::prepare(limits, plan));
+    const auto law = take(
+        PgShellElasticLaw::prepare(PgIsotropicElasticity{young, zero}, f.r("2"), limits, plan));
+    const auto half = f.r("1", "2");
+    for (const auto* load : {&one, &half}) {
+        const auto result =
+            take(solve_pg_beam_axial(input(right, end, *load), limits, workspace, plan));
+        const auto force = q(*load);
+        CAPTURE(force, result.updates);
+        CHECK(result.chart == take(support.chart().identity()));
+        CHECK(q(result.beam_extension) == force / 50);
+        CHECK(q(result.shell_entry_displacement) == force / 50);
+        CHECK(q(result.root_reaction) == -force);
+        CHECK(q(result.joint_tension) == force);
+        CHECK(q(result.attachment.world_force[0]) == -force);
+        CHECK(abs(q(result.shell_resultant) - force) <= q(tol));
+        for (const auto& row : result.attachment.gap.values())
+            for (const auto& v : row)
+                CHECK(v.sign() == 0);
+        for (const auto& v : result.attachment.local_moment)
+            CHECK(v.sign() == 0);
+        // Independent elimination with a dyadic bracket on the tensile branch.
+        Q lo = 1, hi = 2;
+        for (int i = 0; i < 100; ++i) {
+            const Q mid = (lo + hi) / 2;
+            if (50 * (mid * mid * mid - mid) < force)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        const Q tip = q(result.loaded_face_displacement);
+        const Q bound = q(tol) / 100;
+        CHECK(tip >= force / 50 + lo - 1 - bound);
+        CHECK(tip <= force / 50 + hi - 1 + bound);
+        if (force == 1) {
+            const Q frozen = q(f.r("29853873369681146", "1000000000000000000"));
+            CHECK(abs(tip - frozen) < frozen / 100000000);
+        }
+        const auto ref = model.reference_coordinates();
+        REQUIRE(result.coordinates.size() == ref.size());
+        REQUIRE(result.external_force.size() == ref.size());
+        REQUIRE(result.attachment.shell_force.size() == ref.size());
+        const auto work_on_displacement = [&](const auto& field) {
+            return Q(work(field.values(), result.coordinates.values()) - work(field.values(), ref));
+        };
+        CHECK(work_on_displacement(result.external_force) == force * tip);
+        CHECK(work_on_displacement(result.attachment.shell_force) == force * force / 50);
+        std::vector<std::array<Q, 3>> residual(ref.size());
+        for (std::size_t i = 0; i < ref.size(); ++i) {
+            const auto b = q(model.translation()[i]);
+            const Q distance = q(ref[i][0]) - b;
+            const Q expected = q(ref[i][0]) + b * force / 50 + distance * (lo - 1);
+            CHECK(abs(q(result.coordinates.values()[i][0]) - expected) <=
+                  abs(distance) * (hi - lo + bound));
+            for (std::size_t k = 1; k < 3; ++k)
+                CHECK(q(result.coordinates.values()[i][k]) == q(ref[i][k]));
+            for (std::size_t k = 0; k < 3; ++k)
+                residual[i][k] = q(result.attachment.shell_force.values()[i][k]) -
+                                 q(result.external_force.values()[i][k]);
+        }
+        const auto placement = take(
+            PgFlatPlacement::prepare(model, {basis, result.coordinates.values()}, limits, plan));
+        const auto volumes = take(partition(model).volumes());
+        for (std::size_t j = 0; j < volumes.size(); ++j) {
+            const auto gradient =
+                take(placement.gradient(model, static_cast<core::Index>(j), limits, plan));
+            const auto action = take(integrate_pg_flat_original_elastic_action(
+                model, moments, law, gradient, nullptr, limits, plan));
+            REQUIRE_FALSE(action.force_projection_fractional_bits);
+            REQUIRE(action.original_force.size() == ref.size());
+            for (std::size_t i = 0; i < ref.size(); ++i)
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto& component = action.original_force.values()[i][k];
+                    REQUIRE(q(component.lower) == q(component.upper));
+                    residual[i][k] += q(component.lower);
+                }
+        }
+        Q largest = 0;
+        for (const auto& row : residual)
+            for (const auto& v : row)
+                largest = std::max(largest, Q(abs(v)));
+        const Q scaled = largest * q(f.r("1000000000000000000000000000000"));
+        CAPTURE(scaled.convert_to<double>(), ref.size(), result.attachment.gap.size(),
+                volumes.size(), tip.convert_to<double>());
+        CHECK(largest < force / 100000000);
+    }
 }
