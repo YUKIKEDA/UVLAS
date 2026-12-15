@@ -189,12 +189,13 @@ void check_shell(const PgPreparedPatch& patch, const pg_mixed::Model& data,
     const auto volumes = take(part.volumes());
     const auto layers = take(part.layers());
     std::vector<std::array<Q, 3>> inertia(reference.size()), stiffness(reference.size());
+    PgFlatMassScratch scratch{plan};
     Q total{};
     for (std::size_t j = 0; j < volumes.size(); ++j) {
         const auto index = static_cast<core::Index>(j);
         const auto layer = layers[static_cast<std::size_t>(volumes[j].layer)].id;
         const auto mass =
-            take(direction.mass_volume(patch, index, layer, density, moments, limits, plan));
+            take(direction.mass_volume(patch, index, layer, density, moments, limits, scratch));
         total += q(mass.mass_kg);
         const auto state = take(placement.gradient(patch, index, limits, plan));
         const auto probe = take(direction.gradient(patch, index, limits, plan));
