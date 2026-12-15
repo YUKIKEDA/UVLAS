@@ -323,7 +323,7 @@ a::JsonToken material_chart_fixture() {
     return wire;
 }
 enum class MixedAdvection : std::uint8_t { Gust, Axial, Shifted };
-enum class MaterialQuadWake : std::uint8_t { None, BareParent, FirstRow, SecondRow };
+enum class MaterialQuadWake : std::uint8_t { None, BareParent, FirstRow, SecondRow, ThirdRow };
 
 Q mixed_wake_word(const aero::detail::ScalarWords& words);
 using MixedCorrection = std::span<const c::NonpenetrationVector>;
@@ -338,39 +338,44 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
     namespace ae = uvlas::aero::detail;
     const bool disjoint = disjoint_translation.has_value();
     const bool with_te = wake != MaterialQuadWake::None;
-    const bool second = wake == MaterialQuadWake::SecondRow;
+    const bool third = wake == MaterialQuadWake::ThirdRow;
+    const bool second = third || wake == MaterialQuadWake::SecondRow;
     const bool growth = second || wake == MaterialQuadWake::FirstRow;
     std::optional<p::RationalView> exact_time;
-    constexpr std::array<std::uint32_t, 1> one{1}, two{2}, four{4}, five{5};
+    constexpr std::array<std::uint32_t, 1> one{1}, two{2}, four{4}, five{5}, fifteen{15};
     if (wake == MaterialQuadWake::BareParent) {
         context.time = 0.;
         context.current = core::GeometryGeneration{2};
         exact_time = p::RationalView{0, {}, one};
     } else if (second) {
-        context.time = 2.5;
+        context.time = third ? 3.75 : 2.5;
         context.current = core::GeometryGeneration{generation};
         context.diagnostics.trial = core::TrialId{generation};
-        exact_time = p::RationalView{1, five, two};
+        exact_time = third ? p::RationalView{1, fifteen, four} : p::RationalView{1, five, two};
     } else if (growth) {
         exact_time = p::RationalView{1, five, four};
     }
     const std::array ids{ae::PointId{101}, ae::PointId{102}, ae::PointId{103}, ae::PointId{104},
                          ae::PointId{105}, ae::PointId{106}, ae::PointId{107}, ae::PointId{108},
                          ae::PointId{109}, ae::PointId{110}, ae::PointId{111}, ae::PointId{112},
-                         ae::PointId{113}, ae::PointId{114}, ae::PointId{115}, ae::PointId{116}};
+                         ae::PointId{113}, ae::PointId{114}, ae::PointId{115}, ae::PointId{116},
+                         ae::PointId{117}, ae::PointId{118}, ae::PointId{119}, ae::PointId{120}};
     const auto binding = test_geometry::binding();
-    const std::array<ae::PointBinding, 16> bindings{
-        binding, binding, binding, binding, binding, binding, binding, binding,
-        binding, binding, binding, binding, binding, binding, binding, binding};
+    const std::array<ae::PointBinding, 20> bindings{
+        binding, binding, binding, binding, binding, binding, binding, binding, binding, binding,
+        binding, binding, binding, binding, binding, binding, binding, binding, binding, binding};
     const auto first = std::size_t{disjoint ? 6U : 1U};
     const auto last = std::size_t{disjoint ? 7U : 4U};
     const double y_end = disjoint ? 0. : -2.;
-    const double old_x = second ? 6.5 : 5.5;
-    const std::array<double, 48> xyz{
-        3.75,  -4., 4.9375, 3.75,  -3.,   5.,     3.75,  y_end, 5.0625, 4.5,   -4., 4.9375,
-        4.5,   -3., 5.,     4.5,   y_end, 5.0625, 3.75,  -1.,   5.,     4.5,   -1., 5.,
-        old_x, -4., 4.9375, old_x, -3.,   5.,     old_x, -1.,   5.,     old_x, 0.,  5.0625,
-        5.5,   -4., 4.9375, 5.5,   -3.,   5.,     5.5,   -1.,   5.,     5.5,   0.,  5.0625};
+    const double old_x = third ? 7.5 : second ? 6.5 : 5.5;
+    const double middle_x = third ? 6.5 : 5.5;
+    const std::array<double, 60> xyz{
+        3.75,   -4.,    4.9375,   3.75,  -3.,   5.,       3.75,     y_end,  5.0625, 4.5,
+        -4.,    4.9375, 4.5,      -3.,   5.,    4.5,      y_end,    5.0625, 3.75,   -1.,
+        5.,     4.5,    -1.,      5.,    old_x, -4.,      4.9375,   old_x,  -3.,    5.,
+        old_x,  -1.,    5.,       old_x, 0.,    5.0625,   middle_x, -4.,    4.9375, middle_x,
+        -3.,    5.,     middle_x, -1.,   5.,    middle_x, 0.,       5.0625, 5.5,    -4.,
+        4.9375, 5.5,    -3.,      5.,    5.5,   -1.,      5.,       5.5,    0.,     5.0625};
     auto current = xyz;
     if (disjoint_translation)
         for (const auto i : {2U, 5U, 6U, 7U})
@@ -412,8 +417,8 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
     }
     if (!shift.empty()) {
         REQUIRE(second);
-        REQUIRE(shift.size() == ids.size());
-        for (std::size_t i = 8; i < ids.size(); ++i) {
+        REQUIRE(shift.size() == 16);
+        for (std::size_t i = 8; i < shift.size(); ++i) {
             for (std::size_t k = 0; k < 3; ++k) {
                 auto& coordinate = current[3 * i + k];
                 const Q moved = Q{coordinate} + mixed_wake_word(shift[i][k]);
@@ -479,7 +484,14 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
                            std::array{ae::FacetId{facet_id}, ae::FacetId{facet_id + 1}});
         return outline[2];
     };
-    if (second) {
+    if (third) {
+        const auto left = add_wake(71, 13, 300, ae::EdgeId{3}, {ids[3], ids[4], ids[17], ids[16]});
+        const auto right = add_wake(72, 14, 302, ae::EdgeId{8}, {ids[7], ids[5], ids[19], ids[18]});
+        const auto mid_left = add_wake(73, 15, 304, left, {ids[16], ids[17], ids[13], ids[12]});
+        const auto mid_right = add_wake(74, 16, 306, right, {ids[18], ids[19], ids[15], ids[14]});
+        add_wake(75, 17, 308, mid_left, {ids[12], ids[13], ids[9], ids[8]});
+        add_wake(76, 18, 310, mid_right, {ids[14], ids[15], ids[11], ids[10]});
+    } else if (second) {
         const auto left = add_wake(71, 13, 300, ae::EdgeId{3}, {ids[3], ids[4], ids[13], ids[12]});
         const auto right = add_wake(72, 14, 302, ae::EdgeId{8}, {ids[7], ids[5], ids[15], ids[14]});
         add_wake(73, 15, 304, left, {ids[12], ids[13], ids[9], ids[8]});
@@ -492,7 +504,11 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
                               ae::TrailingEdgeInput{ae::EdgeId{8}, {ids[7], ids[5]}}};
     const std::span<const ae::TrailingEdgeInput> releases =
         with_te ? std::span{trailing} : std::span<const ae::TrailingEdgeInput>{};
-    const auto count = second ? ids.size() : growth ? std::size_t{12} : disjoint ? 8U : 6U;
+    const auto count = third      ? ids.size()
+                       : second   ? std::size_t{16}
+                       : growth   ? std::size_t{12}
+                       : disjoint ? 8U
+                                  : 6U;
     const ae::GeometryInput input{std::span{ids}.first(count),
                                   std::span{bindings}.first(count),
                                   ae::SinglePositions{std::span{xyz}.first(3 * count)},
@@ -668,7 +684,8 @@ void verify_mixed_wake_bdf2(const c::FreeWakeTrial& trial,
                             const c::DiscreteNonpenetrationInput& initial,
                             const c::DiscreteNonpenetrationInput& previous,
                             const c::DiscreteNonpenetrationInput& current,
-                            std::span<const c::WakeMaterialPoint> retained) {
+                            std::span<const c::WakeMaterialPoint> retained,
+                            std::span<const c::WakeMaterialPoint> origins = {}) {
     namespace ae = aero::detail;
     if (!trial.bdf2) {
         FAIL("Existing material needs the same-interval BDF2 stencil");
@@ -684,6 +701,7 @@ void verify_mixed_wake_bdf2(const c::FreeWakeTrial& trial,
     CHECK(take(velocity.source()).geometry == current_geometry->get().context());
     CHECK(take(velocity.source()).stamp == current.trial_stamp);
     REQUIRE(bdf2.size() == retained.size());
+    REQUIRE((origins.empty() || origins.size() == retained.size()));
     REQUIRE(velocity.size() == retained.size());
     const auto point = [](const auto& geometry, ae::PointId id) {
         return test_geometry::take(geometry.get().point_words(id, ae::Configuration::Current));
@@ -694,7 +712,8 @@ void verify_mixed_wake_bdf2(const c::FreeWakeTrial& trial,
         const auto speed = take(velocity.row(i));
         CHECK(row.release == retained[i].release);
         CHECK(speed.owner == retained[i].point);
-        const auto x0 = point(*initial_geometry, retained[i].release.point);
+        const auto x0 = point(*initial_geometry,
+                              origins.empty() ? retained[i].release.point : origins[i].point);
         const auto x1 = point(*previous_geometry, retained[i].point);
         const auto x2 = point(*current_geometry, retained[i].point);
         for (std::size_t axis = 0; axis < x2.size(); ++axis) {
@@ -4243,6 +4262,157 @@ void verify_dynamic_motion(const c::CasePgChart& owner, const MixedWakeContinuat
         return;
     const auto answer =
         take(c::solve_pg_mixed_newton(structure_input, air_input, settings, workspaces, plan));
+    const auto following = take(answer.following(history, steps, plan));
+    check_failure(answer.following(history, 1, plan), core::FailureCode::ResourceExceeded);
+    REQUIRE(following.current.points.size() == 8);
+    REQUIRE(following.older.points.size() == 8);
+    REQUIRE(following.older.preceding_births);
+    REQUIRE(following.boundary.collocations.size() == 2);
+    REQUIRE(following.boundary.history.columns.size() == 4);
+    CHECK(q(following.motion.seconds) == Q{5} / 2);
+    const auto now_geometry = following.current.contact.geometry();
+    const auto last_geometry = following.older.contact.geometry();
+    REQUIRE(now_geometry);
+    REQUIRE(last_geometry);
+    std::array<Q, 3> total{}, torque{}, errors{}, torque_errors{}, origin{};
+    for (std::size_t k = 0; k < 3; ++k)
+        origin[k] = mixed_wake_envelope(following.origin_metres[k]).first;
+    for (std::size_t i = 0; i < following.loads.original_count(); ++i) {
+        const auto contribution = take(following.loads.original(i));
+        const auto x = test_geometry::take(
+            now_geometry->get().point_words(contribution.canonical, ae::Configuration::Current));
+        for (std::size_t k = 0; k < 3; ++k) {
+            const auto [force, error] = mixed_wake_envelope(contribution.force[k]);
+            total[k] += force;
+            errors[k] += error;
+            const auto j = (k + 1) % 3;
+            const auto l = (k + 2) % 3;
+            const Q arm = mixed_wake_word(x[j]) - origin[j];
+            const Q other = mixed_wake_word(x[l]) - origin[l];
+            torque[l] -= arm * force;
+            torque[j] += other * force;
+            torque_errors[l] += abs(arm) * error;
+            torque_errors[j] += abs(other) * error;
+        }
+    }
+    for (std::size_t k = 0; k < 3; ++k) {
+        const auto [force, force_error] = mixed_wake_envelope(following.force_newtons[k]);
+        const auto [moment, moment_error] = mixed_wake_envelope(following.moment_newton_metres[k]);
+        CHECK(abs(force - total[k]) <= force_error + errors[k]);
+        CHECK(abs(moment - torque[k]) <= moment_error + torque_errors[k]);
+        CHECK(force_error + errors[k] < Q{1} / 1000000000);
+        CHECK(moment_error + torque_errors[k] < Q{1} / 1000000000);
+    }
+    const auto third_seconds = f.r("15", "4");
+    const auto third_rates = take(c::PgFlatBdf2Correction::solve(
+        owner, {third_seconds, following.motion.position_metres, {id, none}}, following.motion,
+        structure_input.previous, {id, none}, work, plan));
+    for (std::size_t j = 0; j < free.size(); ++j)
+        for (std::size_t k = 0; k < 3; ++k) {
+            const Q prior = q(prev[j][k]);
+            const Q now = q(answer.position.values()[j][k]);
+            CHECK(q(third_rates.step().delta_velocity.values[j][k]) == (prior - now) * 2 / 5);
+        }
+    auto address = next.clock.destination;
+    ++address.step;
+    address.side = ae::pchip::RequestedSide::Left;
+    const c::WakeTransportClock third_clock{next.clock.clock, next.clock.current, address};
+    constexpr auto epoch = ae::ReleaseEpoch{9003};
+    std::vector<c::WakeMaterialPoint> advancing;
+    constexpr std::array<std::uint64_t, 4> targets{117, 118, 120, 119};
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto facet = i < 2 ? 300U : 302U;
+        auto old = following.current.points[2 * i];
+        auto recent = following.current.points[2 * i + 1];
+        const auto& retained = following.older.points[2 * i];
+        const auto& origin_point = following.older.points[2 * i + 1];
+        CHECK(retained.release == old.release);
+        CHECK(retained.point == history.parent.wake.material[i].point);
+        CHECK(origin_point.release == recent.release);
+        CHECK(origin_point.point == recent.release.point);
+        CHECK_FALSE(origin_point.wake_facet);
+        CHECK(following.older.preceding_births->match_birth(
+                  recent.release, third_clock, last_geometry->get(), now_geometry->get(),
+                  recent.point) == c::WakeBirthMatch::Verified);
+        old.wake_facet = ae::FacetId{facet + 8};
+        recent.wake_facet = ae::FacetId{facet + 4};
+        advancing.push_back(old);
+        advancing.push_back(recent);
+        advancing.push_back(
+            {{recent.release.point, epoch}, ae::PointId{targets[i]}, ae::FacetId{facet}});
+    }
+    auto caps3 = next.release.limits;
+    caps3.maximum_particles = 12;
+    const std::array panels3{
+        c::DiscreteWakePanel{ae::FacetId{300}, c::AttachedWakeFront{}, ae::P1StrengthId{121}},
+        c::DiscreteWakePanel{ae::FacetId{302}, c::AttachedWakeFront{}, ae::P1StrengthId{122}},
+        c::DiscreteWakePanel{ae::FacetId{304}, ae::P1StrengthId{121}, ae::P1StrengthId{131}},
+        c::DiscreteWakePanel{ae::FacetId{306}, ae::P1StrengthId{122}, ae::P1StrengthId{132}},
+        c::DiscreteWakePanel{ae::FacetId{308}, ae::P1StrengthId{131}, ae::P1StrengthId{141}},
+        c::DiscreteWakePanel{ae::FacetId{310}, ae::P1StrengthId{132}, ae::P1StrengthId{142}}};
+    const auto third_history = following.history(panels3);
+    with_material_quad(
+        plan, 0., nullptr,
+        [&](const ae::GeometryInput& input, const ae::GlobalTopology& topology,
+            const ae::GlobalContactState&, const ae::GlobalLimits& bounds,
+            ae::GeometryWorkspace& coordinates, ae::GlobalWorkspace& global) {
+            const auto& a = air_input.predictor;
+            const c::PgAeroChart chart{topology, input, a.chart.load_edges};
+            const c::CaseMixedAeroWake release3{following.current, advancing, epoch, caps3};
+            const c::CaseMixedAeroAssembly assembly{
+                chart, a.surfaces, a.clock, a.current_clock, address, a.clock_limits, &release3};
+            auto aero3 = air_input.aero;
+            aero3.contact = bounds;
+            auto transport3 = air_input.transport;
+            transport3.material = caps3;
+            transport3.transport = caps3;
+            transport3.velocity.max_particles = 12;
+            const c::PgMixedStage air3{
+                typed,       air_input.map, assembly,       air_input.prescribed,
+                {714, 1000}, third_history, air_input.load, air_input.circulation,
+                transport3,  aero3};
+            const c::PgMixedStructure model3{owner,
+                                             parts.front(),
+                                             following.motion,
+                                             structure_input.previous,
+                                             third_seconds,
+                                             following.motion.position_metres};
+            c::PgMixedWorkspace work3{
+                workspaces.curves, workspaces.kinematics, coordinates,       global,
+                workspaces.shared, workspaces.local,      workspaces.kernel, workspaces.structure};
+            const auto prediction =
+                take(c::predict_pg_mixed_step(model3, air3, settings, work3, plan));
+            const auto& strength = prediction.transport.strength;
+            REQUIRE(strength.history().size() == 6);
+            REQUIRE(strength.material().size() == 12);
+            for (std::size_t i = 0; i < 6; ++i) {
+                const auto expected = i < 2 ? following.boundary.collocations[i].circulation
+                                            : following.boundary.history.columns[i - 2].strength;
+                CHECK(mixed_wake_word(strength.history()[i].strength) == mixed_wake_word(expected));
+            }
+            const auto& contact = take(prediction.stage.contact()).get();
+            const std::array rows{take(prediction.stage.collocation(0)),
+                                  take(prediction.stage.collocation(1))};
+            const c::DiscreteNonpenetrationInput third{
+                contact,     rows,
+                panels3,     {following.boundary.history.parent, strength.history()},
+                {714, 1000}, following.boundary.flow_stamp,
+                address.side};
+            std::vector<c::WakeMaterialPoint> births, retained;
+            for (const auto& point : advancing)
+                (point.release.epoch == epoch ? births : retained).push_back(point);
+            verify_mixed_wake_trapezoid(prediction.transport, following.boundary, third, births);
+            verify_mixed_wake_bdf2(prediction.transport, history.parent.wake.source,
+                                   following.boundary, third, retained, following.older.points);
+            const auto& solved = take(third_history.parent_loads.circulation()).get();
+            REQUIRE(c::FixedBdf2Circulation::prepare_free_wake(
+                third_clock, third_history.previous_transition, strength.material(), solved,
+                third_history.older_circulation, following.boundary.history.parent, caps3, plan));
+            CHECK_FALSE(c::FixedBdf2Circulation::prepare_free_wake(
+                third_clock, third_history.previous_transition, strength.material(), solved,
+                history.older_circulation, following.boundary.history.parent, caps3, plan));
+        },
+        MaterialQuadWake::ThirdRow, MixedAdvection::Gust, 0., test_geometry::context(), {}, 1000);
     REQUIRE(answer.evaluations > 1);
     CHECK(answer.actions == 39 * (answer.evaluations - 1) + 1);
     const auto& final = answer.history.values()[answer.evaluations - 1];

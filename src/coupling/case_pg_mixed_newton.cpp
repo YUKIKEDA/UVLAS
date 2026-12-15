@@ -72,6 +72,8 @@ NonpenetrationVector vector(double x = 0., double y = 0., double z = 0.) {
 struct Action {
     DiscreteKnownLoads loads;
     FreeWakeTrial transport;
+    core::PlannedBuffer<std::byte> storage;
+    std::span<const DiscreteCollocation> rows;
 };
 struct Solver {
     const PgMixedStructure& model;
@@ -150,19 +152,19 @@ struct Solver {
             std::construct_at(&rows.values[i], partition_take(trial.collocation(i)));
         const auto& parent = h.parent.wake.source;
         const auto accepted = parent.history.parent;
+        auto ambient = h.parent.flow;
+        ambient.time = partition_take(trial.known_flow_time());
         DiscreteNonpenetrationInput data{partition_take(trial.contact()).get(),
                                          rows.values,
                                          h.panels,
                                          {accepted, {}},
                                          current.stamp,
-                                         parent.flow_stamp,
-                                         parent.flow_side};
+                                         ambient.time.stamp,
+                                         ambient.time.side};
         const auto transition = partition_take(
             derive_wake_strength_transition(input.source, clock, h.parent.wake, h.parent_loads,
                                             {data, wake.points}, wake.epoch, wake.limits, plan));
         data.history = {accepted, transition.history()};
-        auto ambient = h.parent.flow;
-        ambient.time = partition_take(trial.known_flow_time());
         const auto history = partition_take(FixedBdf2Circulation::prepare_free_wake(
             clock, h.previous_transition, partition_take(trial.wake_material()).get(),
             partition_take(h.parent_loads.circulation()).get(), h.older_circulation, accepted,
@@ -232,7 +234,7 @@ struct Solver {
             {{data, wake.points}, ambient, tangent ? &*tangent : nullptr},
             {&h.older, {zeros.values, zeros.values}}, wake.epoch, {}, {h.parent_loads, loads},
             input.transport, work.shared, work.local, work.kernel, plan));
-        return {std::move(loads), std::move(transport)};
+        return {std::move(loads), std::move(transport), std::move(rows.bytes), rows.values};
     }
 
     Buffer solve(Values matrix, Values rhs, const PgAeroState& current, std::size_t order,
@@ -382,7 +384,7 @@ struct Solver {
         return sample(evaluate(trial, current, &joint), map, true);
     }
 
-    PgMixedResult run() {
+    Values initial_positions() {
         const auto& geometry = input.predictor.chart.geometry;
         const auto* start = std::get_if<ae::SinglePositions>(&geometry.current);
         if (!start || start->words.size() != partition_mul(geometry.points.size(), 3) || !n ||
@@ -393,8 +395,31 @@ struct Solver {
         if (math.compare(model.seconds,
                          pg::detail::reference_binary64(math, geometry.context.time)) != 0)
             partition_fail(FailureCode::StaleGeneration);
-        auto positions = allocate<double>(plan, start->words.size());
-        std::ranges::copy(start->words, positions.values().begin());
+        return start->words;
+    }
+    auto rate(pg::PgSparseChartInput position, pg::PgSparseChartInput zeros) {
+        return partition_take(PgFlatBdf2Correction::solve(
+            model.owner, {model.seconds, position, zeros}, model.previous, model.older, zeros,
+            limits.projection, plan));
+    }
+    PgMixedPrediction predict() {
+        const auto positions = initial_positions();
+        const auto zeros = allocate<Field>(plan, n / 3);
+        const auto rates = rate(model.predictor, {id, zeros.values()});
+        auto context = input.predictor.chart.geometry.context;
+        context.current = core::GeometryGeneration{input.stamp.generation};
+        context.diagnostics.trial = core::TrialId{input.stamp.generation};
+        const auto now =
+            state(model.predictor, rates.step().delta_velocity, true, context, input.stamp);
+        auto trial = stage(now.state, positions);
+        auto air = evaluate(trial, now.state, nullptr);
+        return {std::move(trial), std::move(air.loads), std::move(air.transport)};
+    }
+    PgMixedResult run() {
+        const auto& geometry = input.predictor.chart.geometry;
+        const auto start = initial_positions();
+        auto positions = allocate<double>(plan, start.size());
+        std::ranges::copy(start, positions.values().begin());
         auto indices = allocate<std::size_t>(plan, nw / 3);
         for (std::size_t j = 0; j < nw / 3; ++j) {
             const auto point = std::ranges::find(geometry.points, wake.points[j].point);
@@ -419,9 +444,7 @@ struct Solver {
             stamp.generation = partition_add(stamp.generation, iteration);
             context.current = core::GeometryGeneration{stamp.generation};
             context.diagnostics.trial = core::TrialId{stamp.generation};
-            const auto rates = partition_take(PgFlatBdf2Correction::solve(
-                model.owner, {model.seconds, {id, q.values()}, {id, zeros.values()}},
-                model.previous, model.older, {id, zeros.values()}, limits.projection, plan));
+            const auto rates = rate({id, q.values()}, {id, zeros.values()});
             for (std::size_t j = 0; j < n; ++j)
                 u.values()[j / 3][j % 3] =
                     math.copy(rates.step().delta_velocity.values[j / 3][j % 3]);
@@ -502,6 +525,35 @@ struct Solver {
                 auto residual = allocate<double>(plan, n);
                 for (std::size_t i = 0; i < n; ++i)
                     residual.values()[i] = -rhs.values()[i];
+                const auto& material = air.transport.strength.material();
+                if (material.size() != nw / 3 || input.history.panels.empty())
+                    partition_fail(FailureCode::InvalidInput);
+                PgMixedSavedEndpoint endpoint;
+                endpoint.previous_stamp = input.history.parent.wake.source.trial_stamp;
+                endpoint.parent = input.history.parent.wake.source.history.parent;
+                endpoint.chart = id;
+                endpoint.seconds = math.copy(model.seconds);
+                endpoint.row_storage = std::move(air.storage);
+                endpoint.rows = air.rows;
+                Items<DiscreteWakePanel> panels;
+                panels.prepare(input.history.panels.size(), input.history.panels.front(), plan);
+                std::ranges::copy(input.history.panels, panels.values.begin());
+                endpoint.panels = panels.values;
+                endpoint.panel_storage = std::move(panels.bytes);
+                Items<WakeMaterialPoint> points, older;
+                points.prepare(material.size(), wake.points.front(), plan);
+                older.prepare(material.size(), wake.points.front(), plan);
+                for (std::size_t j = 0; j < material.size(); ++j) {
+                    const auto tracked = partition_take(material.row(j));
+                    points.values[j] = tracked.current;
+                    const auto key = tracked.current.release;
+                    older.values[j] =
+                        tracked.parent.value_or(WakeMaterialPoint{key, key.point, {}});
+                }
+                endpoint.points = points.values;
+                endpoint.older = older.values;
+                endpoint.point_storage = std::move(points.bytes);
+                endpoint.older_storage = std::move(older.bytes);
                 return {std::move(q),
                         std::move(u),
                         std::move(particles),
@@ -511,7 +563,8 @@ struct Solver {
                         std::move(air.transport),
                         std::move(history),
                         iteration + 1,
-                        actions};
+                        actions,
+                        std::move(endpoint)};
             }
             if (iteration + 1 == history.size())
                 break;
@@ -596,13 +649,66 @@ struct Solver {
     }
 };
 } // namespace
-core::Result<PgMixedResult> solve_pg_mixed_newton(const PgMixedStructure& model,
-                                                  const PgMixedStage& input,
-                                                  const PgMixedLimits& limits,
-                                                  PgMixedWorkspace& work,
-                                                  core::ResourcePlan& plan) noexcept {
+core::Result<PgMixedFollowing> PgMixedResult::following(const PgMixedHistory& previous,
+                                                        std::uint64_t maximum_steps,
+                                                        core::ResourcePlan& plan) const& noexcept {
     return core::guard_entry(
-        operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<PgMixedResult> {
+        operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<PgMixedFollowing> {
+            try {
+                if (!saved.row_storage.size() || !position.size() ||
+                    velocity.size() != position.size() || previous.parent.direction)
+                    partition_fail(FailureCode::InvalidInput);
+                const auto& endpoint = saved;
+                const auto& material = transport.strength.material();
+                const auto& before = previous.parent.wake.source;
+                const auto current = partition_take(loads.source());
+                const auto prior = partition_take(previous.parent_loads.source());
+                if (endpoint.previous_stamp != prior.stamp ||
+                    material.binding().parent_geometry != prior.geometry ||
+                    material.binding().current_geometry != current.geometry)
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto used = partition_take(
+                    previous.parent_loads.verify_wake_endpoint(before, maximum_steps, plan));
+                if (used >= maximum_steps)
+                    partition_fail(FailureCode::ResourceExceeded);
+                auto flow = previous.parent.flow;
+                flow.time = partition_take(stage.known_flow_time());
+                const auto& contact = partition_take(stage.contact()).get();
+                const DiscreteNonpenetrationInput source{
+                    contact,         endpoint.rows,
+                    endpoint.panels, {endpoint.parent, transport.strength.history()},
+                    current.stamp,   flow.time.stamp,
+                    flow.time.side};
+                partition_take(loads.verify_wake_endpoint(source, maximum_steps - used, plan));
+                const auto& prior_solution =
+                    partition_take(previous.parent_loads.circulation()).get();
+                return PgMixedFollowing{{endpoint.seconds,
+                                         {endpoint.chart, position.values()},
+                                         {endpoint.chart, velocity.values()}},
+                                        source,
+                                        flow,
+                                        {contact, endpoint.points},
+                                        {before.contact, endpoint.older,
+                                         transport.trapezoid ? &*transport.trapezoid : nullptr},
+                                        material,
+                                        loads,
+                                        prior_solution,
+                                        partition_take(loads.total_force()),
+                                        partition_take(loads.total_moment()),
+                                        partition_take(loads.moment_origin())};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
+}
+namespace {
+template <class Output>
+core::Result<Output> advance(const PgMixedStructure& model, const PgMixedStage& input,
+                             const PgMixedLimits& limits, PgMixedWorkspace& work,
+                             core::ResourcePlan& plan) noexcept {
+    return core::guard_entry(
+        operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Output> {
             try {
                 if (!input.predictor.wake || !limits.maximum_iterations ||
                     !limits.maximum_actions || limits.linear.maximum_refinements > 5 ||
@@ -635,11 +741,29 @@ core::Result<PgMixedResult> solve_pg_mixed_newton(const PgMixedStructure& model,
                               n,
                               partition_mul(3, wake.points.size()),
                               partition_take(chart.identity())};
-                return solver.run();
+                if constexpr (std::is_same_v<Output, PgMixedPrediction>)
+                    return solver.predict();
+                else
+                    return solver.run();
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(
                     core::Failure{error.failure.code, operation, error.failure.details});
             }
         });
+}
+} // namespace
+core::Result<PgMixedResult> solve_pg_mixed_newton(const PgMixedStructure& model,
+                                                  const PgMixedStage& input,
+                                                  const PgMixedLimits& limits,
+                                                  PgMixedWorkspace& work,
+                                                  core::ResourcePlan& plan) noexcept {
+    return advance<PgMixedResult>(model, input, limits, work, plan);
+}
+core::Result<PgMixedPrediction> predict_pg_mixed_step(const PgMixedStructure& model,
+                                                      const PgMixedStage& input,
+                                                      const PgMixedLimits& limits,
+                                                      PgMixedWorkspace& work,
+                                                      core::ResourcePlan& plan) noexcept {
+    return advance<PgMixedPrediction>(model, input, limits, work, plan);
 }
 } // namespace uvlas::coupling::detail
