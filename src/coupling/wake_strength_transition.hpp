@@ -55,11 +55,7 @@ public:
     [[nodiscard]] std::span<const WakeStrengthParent> parents() const&& = delete;
 
 private:
-    friend core::Result<WakeStrengthTransition>
-    prepare_wake_strength_transition(const io::SiCase&, const WakeTransportClock&,
-                                     const WakeStrengthEndpoint&, const WakeStrengthEndpoint&,
-                                     aero::detail::ReleaseEpoch, const WakeTransportLimits&,
-                                     core::ResourcePlan&, const std::stop_token&) noexcept;
+    friend struct WakeStrengthBuilder;
     WakeStrengthTransition(WakeMaterialTransition&& material,
                            core::PlannedBuffer<FrozenWakeTrace>&& history,
                            core::PlannedBuffer<WakeTraceMaterial>&& identities,
@@ -85,6 +81,14 @@ private:
     const io::SiCase&, const WakeTransportClock&, const WakeStrengthEndpoint& parent,
     const WakeStrengthEndpoint& trial, aero::detail::ReleaseEpoch, const WakeTransportLimits&,
     core::ResourcePlan&, const std::stop_token& = {}) noexcept;
+
+/// Prepare the current frozen columns without accepting caller-supplied strengths.
+/// The draft has an empty history; the parent is matched to its actual load solve.
+[[nodiscard]] core::Result<WakeStrengthTransition> derive_wake_strength_transition(
+    const io::SiCase&, const WakeTransportClock&, const WakeStrengthEndpoint& parent,
+    const DiscreteKnownLoads& parent_loads, const WakeStrengthEndpoint& draft,
+    aero::detail::ReleaseEpoch, const WakeTransportLimits&, core::ResourcePlan&,
+    const std::stop_token& = {}) noexcept;
 
 /// Missing parent keys have zero variation. Supplied IDs are in source order
 /// and may include bound circulation IDs as well as accepted wake strengths.
@@ -140,6 +144,18 @@ struct FreeWakeTrial {
     WakeStrengthTransition strength;
     std::optional<WakeTransportResult> trapezoid;
     std::optional<WakeTransportResult> bdf2;
+
+    /// Transport residual and optional tangent in the material order used by the seeds.
+    /// This reads the trial, without deciding convergence or accepting the step.
+    [[nodiscard]] core::Result<WakeTransportRow> material_row(std::size_t) const noexcept;
+    /// Evaluate the same trial's linear defect and time-block correction in material order.
+    [[nodiscard]] core::Result<WakeTransportCorrection>
+    material_correction(std::size_t, std::uint64_t maximum_steps,
+                        const std::stop_token& = {}) const noexcept;
+    /// Seeded position terms in that same order, for current, previous and older
+    /// positions. Velocity pullbacks remain on their respective transport endpoints.
+    [[nodiscard]] core::Result<WakeTransportPositionDual>
+    material_position_dual(std::size_t) const noexcept;
 };
 
 /// New releases use the trapezoid; retained points do so only at an interval
@@ -150,5 +166,21 @@ struct FreeWakeTrial {
     std::span<const NonpenetrationVector> seeds, const FreeWakeTrialLimits&,
     aero::detail::SharedP1Workspace&, aero::detail::LocalPacketWorkspace&,
     aero::detail::P1Workspace&, core::ResourcePlan&, const std::stop_token& = {}) noexcept;
+
+/// Associate the free-wake result with the same solved endpoint loads, including
+/// the retained words of the parent's release and the current derived history.
+struct CheckedFreeWakeLoads {
+    const DiscreteKnownLoads& parent;
+    const DiscreteKnownLoads& trial;
+};
+
+[[nodiscard]] core::Result<FreeWakeTrial>
+evaluate_free_wake_trial(const io::SiCase&, const WakeTransportClock&,
+                         const FreeWakeTrialEndpoint& parent, const FreeWakeTrialEndpoint& trial,
+                         const FreeWakeTrialHistory&, aero::detail::ReleaseEpoch,
+                         std::span<const NonpenetrationVector> seeds, const CheckedFreeWakeLoads&,
+                         const FreeWakeTrialLimits&, aero::detail::SharedP1Workspace&,
+                         aero::detail::LocalPacketWorkspace&, aero::detail::P1Workspace&,
+                         core::ResourcePlan&, const std::stop_token& = {}) noexcept;
 
 } // namespace uvlas::coupling::detail
