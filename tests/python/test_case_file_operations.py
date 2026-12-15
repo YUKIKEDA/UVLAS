@@ -866,6 +866,60 @@ class CaseFileOperations(unittest.TestCase):
                 uvlas.FailureCode.Unsupported,
             )
 
+    def test_unrecognized_reference_formats_require_matching_digest_first(self):
+        # IO4-01/02. Isolate each unsupported role behind valid prerequisites.
+        fixture = Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1/gmsh"
+        fragments = EXAMPLES["fragments"]
+        cases = (
+            ("Geometry.gmsh", "/model/geometry/1/reference/file"),
+            ("BranchSeed.prepared", "/analysis/branch/seed/history"),
+            ("Initial.prepared_history", "/initial/file"),
+        )
+        for variant, pointer in cases:
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as workspace:
+                root = Path(workspace)
+                case = copy.deepcopy(EXAMPLES["schema_examples"]["coupled_transient"])
+                row = copy.deepcopy(fragments[variant])
+                if variant == "Geometry.gmsh":
+                    case["model"]["geometry"].append(row)
+                    for key, name in (("mesh", "plate.msh"), ("sidecar", "plate-gmsh.json")):
+                        data = (fixture / name).read_bytes()
+                        (root / name).write_bytes(data)
+                        row[key].update(path=name, sha256=hashlib.sha256(data).hexdigest())
+                    reference = row["reference"]["file"]
+                elif variant == "BranchSeed.prepared":
+                    case["analysis"]["branch"]["seed"] = row
+                    reference = row["history"]
+                else:
+                    case["initial"] = row
+                    reference = row["file"]
+                reference.update(
+                    source_id="44", path="source.dat", sha256=hashlib.sha256(b"abc").hexdigest()
+                )
+                path = root / "case.json"
+                path.write_bytes(json_bytes(case))
+                for payload, code, message in (
+                    (
+                        b"abc",
+                        uvlas.FailureCode.Unsupported,
+                        "external reference dependency validation is unsupported",
+                    ),
+                    (b"abd", uvlas.FailureCode.InvalidInput, "reference SHA-256 mismatch"),
+                ):
+                    with self.subTest(payload=payload):
+                        (root / "source.dat").write_bytes(payload)
+                        expected = f"{message} at {pointer}"
+                        result = cli("validate", path)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertEqual(result.stdout, b"")
+                        self.assertEqual(result.stderr.rstrip(), f"validate: {expected}".encode())
+                        for reply in (
+                            uvlas.load_case(path),
+                            uvlas.case_from_dict(case, reference_root=root),
+                        ):
+                            self.assert_failure(reply, code)
+                            self.assertEqual(reply.diagnostic, expected)
+
     def test_sidecar_roles_are_read_at_the_shared_case_entry(self):
         case = copy.deepcopy(EXAMPLES["schema_examples"]["coupled_transient"])
         geometry = copy.deepcopy(EXAMPLES["fragments"]["Geometry.nastran"])

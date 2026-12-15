@@ -1,0 +1,10 @@
+time_hi_s,time_lo_s,checkpoint,segment,observation,component,quantity,unit,basis,reference_point,layer,side,representation,value_hi,value_lo,radius,exponent2
+0,0,0,0,1,0,displacement,m,world,/observations/0/point,,none,two_word,2.7939677238464355e-09,3.098273080606602e-33,2.0889459962206127e-49,0
+0,0,0,0,1,1,displacement,m,world,/observations/0/point,,none,two_word,3.255520509267041e-33,2.45662414596565e-49,7.331632194329867e-66,0
+0,0,0,0,1,2,displacement,m,world,/observations/0/point,,none,two_word,-7.383670249288234e-100,-1.1323648291591049e-116,3.564918867058704e-133,0
+0,0,0,0,2,0,reaction_force,N,world,/observations/1/origin,,none,two_word,-1.4901161277114383e-08,-1.0339758954661286e-25,7.581898688032764e-42,0
+0,0,0,0,2,1,reaction_force,N,world,/observations/1/origin,,none,two_word,1.93717382436392e-40,7.080341268918479e-58,1.223324321637307e-74,0
+0,0,0,0,2,2,reaction_force,N,world,/observations/1/origin,,none,two_word,1.1618354941417578e-154,-5.120587646869516e-171,4.472824277447166e-150,0
+0,0,0,0,2,3,reaction_moment,N*m,world,/observations/1/origin,,none,two_word,5.811521473091761e-40,-3.8659050544315236e-56,1.4516495857157932e-72,0
+0,0,0,0,2,4,reaction_moment,N*m,world,/observations/1/origin,,none,two_word,4.470348383134315e-08,3.101927686398386e-25,2.2745696064098293e-41,0
+0,0,0,0,2,5,reaction_moment,N*m,world,/observations/1/origin,,none,two_word,-7.450580638557192e-09,-5.169879459936286e-26,2.5325800662220483e-42,0

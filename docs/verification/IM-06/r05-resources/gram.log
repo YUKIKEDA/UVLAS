@@ -1,0 +1,18 @@
+nastran
+ADMIT work=262016 raw=0 borrowed=109381025792 slots=6 limbs=4096 capacity=16384 total=109382697008 permission->bytes=34359738368
+run: flat equilibrium
+gmsh
+ADMIT work=262016 raw=0 borrowed=109381025792 slots=6 limbs=4096 capacity=16384 total=109382697008 permission->bytes=34359738368
+run: flat equilibrium
+parametric
+ADMIT work=262016 raw=0 borrowed=109381025792 slots=6 limbs=4096 capacity=16384 total=109382697008 permission->bytes=34359738368
+run: flat equilibrium
+nastran
+COUNTS rank=109 size=101232 entries=5995 held_rationals=416918 live_rationals=417255
+run: flat equilibrium
+gmsh
+COUNTS rank=109 size=101232 entries=5995 held_rationals=416918 live_rationals=417255
+run: flat equilibrium
+parametric
+COUNTS rank=109 size=101232 entries=5995 held_rationals=416918 live_rationals=417255
+run: flat equilibrium

@@ -1,0 +1,9 @@
+--- a/src/structure/exact_polynomial.cpp
++++ b/src/structure/exact_polynomial.cpp
+@@ -143,0 +144,2 @@
++        std::fprintf(stderr,"ADMIT work=%llu raw=%llu borrowed=%llu slots=%llu limbs=%llu capacity=%llu total=%llu permission->bytes=%llu\n",(unsigned long long)work,(unsigned long long)raw,(unsigned long long)borrowed,(unsigned long long)slots,(unsigned long long)limbs,(unsigned long long)capacity,(unsigned long long)total,(unsigned long long)permission->bytes);
++    if (total > permission->bytes)
+--- a/src/structure/pg_discrete_gram.cpp
++++ b/src/structure/pg_discrete_gram.cpp
+@@ -424,0 +425 @@
++            std::fprintf(stderr,"COUNTS rank=%llu size=%llu entries=%llu held_rationals=%llu live_rationals=%llu\n",(unsigned long long)rank,(unsigned long long)size,(unsigned long long)entries,(unsigned long long)held_rationals,(unsigned long long)live_rationals);

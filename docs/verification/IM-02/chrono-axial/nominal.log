@@ -1,0 +1,11 @@
+
+Nonlinear statics
+   max iterations:     40
+   stopping test:      residual
+      tolerance:       1e-13
+
+--- Nonlinear statics iteration 0  |R|_inf = 3.72529e-09  |Qc|_inf = 0
+--- Nonlinear statics iteration 1  |R|_inf = 1.75867e-15  |Qc|_inf = 0
++++ Newton procedure converged in 2 iterations
+
+{'i': 3, 'j': 1, 'ux': 2.7939677238464355e-09, 'uy': 0.0, 'uz': 0.0, 'exact': ['3/1073741824', '0', '0'], 'dx': 0.0} 4.2134665543062136e-24
