@@ -1277,7 +1277,8 @@ if(TARGET uvlas_app_recovery)
             "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
         add_test(NAME python.static_run_inputs COMMAND ${static_run_test}
             StaticRun.test_inputs StaticRun.test_exhausted StaticRun.test_prepare_inputs
-            StaticRun.test_inspection StaticRun.test_external_reference_admission)
+            StaticRun.test_inspection StaticRun.test_external_reference_admission
+            StaticRun.test_loaded_reference)
         add_test(NAME python.static_inspection_capacity COMMAND ${static_run_test}
             StaticRun.test_inspection_capacity)
         set_tests_properties(python.static_inspection_capacity PROPERTIES
