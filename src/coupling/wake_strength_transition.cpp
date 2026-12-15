@@ -489,6 +489,35 @@ core::Result<core::PlannedBuffer<FrozenWakeTrace>> apply_wake_strength_transfer(
         });
 }
 
+core::Result<WakeTransportRow> FreeWakeTrial::material_row(std::size_t i) const noexcept {
+    const auto& links = strength.material();
+    const auto point = links.row(i);
+    if (!point)
+        return std::unexpected(point.error());
+    const bool first = links.binding().destination.step == 1 || !point->parent;
+    const auto& part = first ? trapezoid : bdf2;
+    if (!part)
+        return std::unexpected(core::Failure{StaleGeneration, operation});
+
+    // Each partition preserves release-key order. Locate the exact epoch even
+    // when the same trailing-edge point has released several particles.
+    const auto key = point->current.release;
+    std::size_t lower = 0, upper = part->size();
+    while (lower < upper) {
+        const auto mid = lower + (upper - lower) / 2;
+        const auto row = part->row(mid);
+        if (!row)
+            return std::unexpected(row.error());
+        if (row->release < key)
+            lower = mid + 1;
+        else if (row->release > key)
+            upper = mid;
+        else
+            return row;
+    }
+    return std::unexpected(core::Failure{StaleGeneration, operation});
+}
+
 core::Result<FreeWakeStrengthCovector> WakeStrengthPullback::row(std::size_t i) const noexcept {
     const auto rows = rows_.values();
     if (i < rows.size()) {

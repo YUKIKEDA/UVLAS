@@ -144,6 +144,10 @@ struct FreeWakeTrial {
     WakeStrengthTransition strength;
     std::optional<WakeTransportResult> trapezoid;
     std::optional<WakeTransportResult> bdf2;
+
+    /// Transport residual and optional tangent in the material order used by the seeds.
+    /// This reads the trial, without deciding convergence or accepting the step.
+    [[nodiscard]] core::Result<WakeTransportRow> material_row(std::size_t) const noexcept;
 };
 
 /// New releases use the trapezoid; retained points do so only at an interval
