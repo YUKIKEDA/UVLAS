@@ -614,6 +614,7 @@ TEST_CASE("Case gust and retained BDF2 circulation drive endpoint loads and impl
     reject(empty.verify(step, {}, 4096, verify_steps), core::FailureCode::InvalidInput);
     CHECK(take(saved.verify(step, fields, 4096, cost)) == cost);
     reject(saved.verify(step, fields, 4096, cost - 1), core::FailureCode::ResourceExceeded);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
     std::stop_source cancelled;
     REQUIRE(cancelled.request_stop());
     reject(saved.verify(step, fields, 4096, cost, cancelled.get_token()),
