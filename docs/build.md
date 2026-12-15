@@ -183,6 +183,16 @@ if not checked.ok:
 
 シェルの材料点を世界座標で観測するには、`observations` の要素に `kind: "point"` と `basis: {"kind":"world"}` を指定する。`quantity` が `"position"` なら現在位置、`"displacement"` なら同じ点の参照位置からの変位を得る。`output.observations.observations` に観測 ID を列挙すると、その順に各点の x、y、z 成分を `observations.csv` に m 単位で出力する。[上面・下面・内部の例](verification/IM-06/standalone-flat-resume.md#材料点の現在位置と変位)では、一つの Case で両方の量を観測する。現在位置の観測には外部の比較参照を指定できない。
 
+材料点の位置と変位、支持の反力とモーメントには、世界座標のほかに観測ごとの軸を指定できる。次の例では、観測の x 軸が世界座標の $(0.6,0.8,0)$ を向く。
+
+```json
+{"kind":"explicit","rotation":[[0.6,0,-0.8],[0.8,0,0.6],[0,-1,0]]}
+```
+
+このオブジェクトを観測の `basis` に指定する。行列は行ごとに記述し、各列が世界座標で表した観測軸になる。3 軸は長さ 1 で、互いに直交し、右手系をなす必要がある。判定は入力値を有理数にして行い、丸めた軸を自動で正規化しない。基底を変えても世界座標で指定したモーメントの基準点は動かない。
+
+CSV の `basis` 欄は世界座標なら `world`、軸を指定した場合は `/observations/0/basis` のように Case 内の指定位置を示す。添字は Case の観測の宣言順で 0 から数える。[計算例](verification/IM-06/standalone-flat-resume.md#観測ごとに指定した軸での位置変位反力モーメント)で、両方の基底を同時に使う。外部参照との比較は世界座標での点変位と支持レンチに限る。
+
 `model.geometry` の PG 形状に加え、対応する Gmsh または Nastran の宣言を一つ指定できる。メッシュと対応表の相対パスは Case の親ディレクトリを起点とする。[一様引張の例](verification/IM-06/standalone-flat-resume.md#一様引張の平板を-gmsh-と-nastran-で指定する)では、Gmsh は MSH 4.1 ASCII と対応表、Nastran は単一の Bulk Data ファイルと対応表を使う。外部入力の厚さや材料が Case と一致しない場合、`prepare` は結果を作らずに停止し、`run` は失敗を記録して停止する。
 
 ```sh
