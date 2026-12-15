@@ -635,7 +635,8 @@ class CaseFileOperations(unittest.TestCase):
             directory = Path(workspace) / "結果 case"
             directory.mkdir()
             resolved = directory / "resolved-case.json"
-            resolved.write_bytes(b'{"sample":"verified"}\r\n')
+            case_bytes = '{"sample":"変換済み","n":"18446744073709551615"} \r\n'.encode()
+            resolved.write_bytes(case_bytes)
             build = json.loads(cli("--build-info").stdout)
             build["commit"] = "b" * 40
             provenance = json_bytes(
@@ -685,6 +686,25 @@ class CaseFileOperations(unittest.TestCase):
             output = cli("inspect", directory, "--provenance")
             self.assertEqual(output.returncode, 0, output.stderr)
             self.assertEqual(output.stdout, owned)
+            result = uvlas.inspect_result(directory, resolved_case=True)
+            self.assertTrue(result.ok)
+            saved = result.value
+            del result
+            self.assertIsInstance(saved, bytes)
+            self.assertEqual(saved, case_bytes)
+            self.assertEqual(
+                hashlib.sha256(saved).hexdigest(), json.loads(owned)["resolved_case_sha256"]
+            )
+            selected_case = cli("inspect", directory, "--resolved-case")
+            self.assertEqual(selected_case.returncode, 0, selected_case.stderr)
+            self.assertEqual(selected_case.stdout, saved)
+            self.assertEqual(uvlas.inspect_result(directory, resolved_case=False).value, raw)
+            self.assert_failure(
+                uvlas.inspect_result(directory, resolved_case=True, provenance=True),
+                uvlas.FailureCode.InvalidInput,
+            )
+            with self.assertRaises(TypeError):
+                uvlas.inspect_result(directory, resolved_case="false")
             with self.assertRaises(TypeError):
                 uvlas.inspect_result(directory, True)
             with self.assertRaises(TypeError):
@@ -702,12 +722,35 @@ class CaseFileOperations(unittest.TestCase):
                         uvlas.inspect_result(directory, provenance=True),
                         uvlas.FailureCode.InvalidInput,
                     )
+                    rejected = cli("inspect", directory, "--resolved-case")
+                    self.assertEqual(rejected.returncode, 6)
+                    self.assertEqual(rejected.stdout, b"")
+                    self.assert_failure(
+                        uvlas.inspect_result(directory, resolved_case=True),
+                        uvlas.FailureCode.InvalidInput,
+                    )
                     self.assertEqual(owned, provenance)
+                    self.assertEqual(saved, case_bytes)
                     path.write_bytes(original)
             resolved.write_bytes(b"{}")
             self.assertEqual(cli("inspect", directory).returncode, 6)
             self.assert_failure(uvlas.inspect_result(directory), uvlas.FailureCode.InvalidInput)
             self.assertEqual(verified, raw)
+
+            # A leftover file is not part of a run without a declared digest.
+            metadata = json.loads(provenance)
+            metadata["resolved_case_sha256"] = None
+            detached = json_bytes(metadata)
+            (directory / "provenance.json").write_bytes(detached)
+            status = json.loads(raw)
+            status["provenance_sha256"] = hashlib.sha256(detached).hexdigest()
+            (directory / "status.json").write_bytes(json_bytes(status))
+            self.assertTrue(uvlas.inspect_result(directory).ok)
+            self.assert_failure(
+                uvlas.inspect_result(directory, resolved_case=True),
+                uvlas.FailureCode.InvalidInput,
+            )
+            self.assertEqual(saved, case_bytes)
 
 
 if __name__ == "__main__":
