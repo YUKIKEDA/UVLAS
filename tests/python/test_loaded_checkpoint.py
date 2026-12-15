@@ -223,6 +223,83 @@ class LoadedCheckpoint(unittest.TestCase):
         if role == "python":
             self.assertEqual(counts, {"kind": "Iterations", "required": 1, "observed": 1})
 
+    def test_state_layout(self):
+        # Only the version and the manifest layout are used at this stage.
+        # Derive the version independently from the three framed records.
+        def frame(data):
+            return struct.pack("<Q", len(data)) + data
+
+        codec = b"pg-flat-rhs-v2"
+        planes = (b"flat-rhs-hi-v2", b"flat-rhs-lo-v2")
+        digest = hashlib.sha256(codec + b"".join(map(frame, planes))).digest()
+        version = hashlib.sha256(
+            frame(b"uvlas.checkpoint.fingerprint")
+            + frame(b"version")
+            + struct.pack("<QQ", 2, 3)
+            + frame(b"container.schema")
+            + frame(b"uvlas.checkpoint/1")
+            + frame(codec)
+            + frame(digest)
+            + frame(b"resume.budget")
+            + frame(b"resume-budget-v1")
+        ).hexdigest()
+
+        def fixture(rows, extra=False):
+            chunks = []
+            files = {}
+
+            def put(name, dtype, data):
+                chunks.append(
+                    {
+                        "name": name,
+                        "dtype": dtype,
+                        "shape": [len(data) // 8],
+                        "bytes": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                    }
+                )
+                files[f"chunk-{name}.bin"] = data
+
+            for name, count in (
+                ("build", 72),
+                ("pg-gram", 31),
+                ("runtime-images", 26),
+                ("thread-fp", 5),
+            ):
+                put(f"environment-{name}", "u64", bytes(8 * count))
+            for plane in planes:
+                put(plane.decode(), "f64", bytes(8 * rows))
+            put("resume-budget-v1", "u64", struct.pack("<4Q", 7_200_000_000_000, 1, 4, 1))
+            if extra:
+                put("flat-rhs-lo-v1", "f64", bytes(8 * rows))
+            keys = ("model", "basis", "material", "constraint", "algorithm", "precision")
+            files["manifest.json"] = encode(
+                {
+                    "schema": "uvlas.checkpoint/1",
+                    "byte_order": "little",
+                    "fingerprints": dict.fromkeys(keys, "0" * 64) | {"version": version},
+                    "chunks": chunks,
+                }
+            )
+            return files
+
+        # A zero receiving budget prevents any tangent assembly. The valid XYZ
+        # shape must reach that check. Malformed shapes fail before it, even
+        # when shape, payload size and SHA-256 agree in the generic container.
+        with tempfile.TemporaryDirectory() as directory:
+            for role in ROLES:
+                for rows, extra in ((216, False), (215, False), (217, False), (216, True)):
+                    with self.subTest(role=role, rows=rows, extra=extra):
+                        folder = Path(directory) / f"{role}-{rows}-{extra}"
+                        inputs(folder, iterations=0)
+                        valid = rows == 216 and not extra
+                        code = "ResourceExceeded" if valid else "CheckpointCorrupt"
+                        counts = self.reject(role, folder, fixture(rows, extra), code)
+                        if valid and role == "python":
+                            self.assertEqual(
+                                counts, {"kind": "Iterations", "required": 1, "observed": 0}
+                            )
+
     def test_loaded_boundaries(self):
         with tempfile.TemporaryDirectory() as temporary, ThreadPoolExecutor(max_workers=4) as pool:
             root = Path(temporary)

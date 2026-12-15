@@ -3559,20 +3559,20 @@ void flat_recovery_process(bool save, bool physical = false) {
             cf::capture_checkpoint_process_environment(images, manifest.chunk, plan, {}));
         const auto fingerprints = fixture::take(cp::frame_case_checkpoint_fingerprints(
             original, groups, caps.fingerprints, core::Operation::SaveCheckpoint, {}));
-        const auto publish = [&](std::uint64_t number, const cp::CheckpointChunk& low,
+        const auto publish = [&](std::uint64_t number, const cp::CheckpointChunk& high,
+                                 const cp::CheckpointChunk& low,
                                  const cp::CheckpointChunk& controls) {
             const std::array chunks{
                 cp::NamedCheckpointChunk{cp::checkpoint_build_record_name, environment.build},
                 cp::NamedCheckpointChunk{cp::checkpoint_runtime_images_name, environment.images},
                 cp::NamedCheckpointChunk{cp::checkpoint_thread_controls_name, environment.caller},
                 cp::NamedCheckpointChunk{cp::checkpoint_pg_gram_execution_name, controls},
-                cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_high_name,
-                                         projected.high},
+                cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_high_name, high},
                 cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_low_name, low}};
             REQUIRE(cp::save_checkpoint_directory(base, number, chunks, fingerprints, manifest,
                                                   {8, 1'000'000, 2'000'000}, plan, {}));
         };
-        publish(1, projected.low, workers);
+        publish(1, projected.high, projected.low, workers);
         const auto& expected =
             std::get<numerics::TwoWord<double>>(system.projected_rhs().storage());
         const auto lower = expected.lo.values();
@@ -3582,7 +3582,7 @@ void flat_recovery_process(bool save, bool physical = false) {
         const std::array shape{system.projected_rhs().shape().rows};
         const auto changed = fixture::take(cp::CheckpointChunk::encode(
             shape, std::span<const double>{altered}, manifest.chunk, plan, {}));
-        publish(2, changed, workers);
+        publish(2, projected.high, changed, workers);
         auto decoded = fixture::take(workers.decode(plan, {}));
         const auto words = std::get<core::PlannedBuffer<std::uint64_t>>(decoded).values();
         std::vector<std::uint64_t> fields(words.begin(), words.end());
@@ -3590,7 +3590,32 @@ void flat_recovery_process(bool save, bool physical = false) {
         const std::array worker_shape{static_cast<core::Index>(fields.size())};
         const auto other_workers = fixture::take(cp::CheckpointChunk::encode(
             worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, plan, {}));
-        publish(3, changed, other_workers);
+        publish(3, projected.high, changed, other_workers);
+
+        // Complete XYZ triples alone cannot establish the number of free
+        // columns. Keep both planes synchronized and rehash the actual bytes.
+        REQUIRE(owner.chart().free_columns().size() == 72);
+        for (const core::Index rows : {213, 219}) {
+            CAPTURE(rows);
+            const auto resize = [&](std::span<const double> components) {
+                std::vector<double> copy(components.begin(), components.end());
+                copy.resize(static_cast<std::size_t>(rows), 0.0);
+                return fixture::take(cp::CheckpointChunk::encode(
+                    std::array{rows}, std::span<const double>{copy}, manifest.chunk, plan, {}));
+            };
+            const auto high = resize(expected.hi.values());
+            const auto low = resize(expected.lo.values());
+            const auto number = static_cast<std::uint64_t>(rows);
+            publish(number, high, low, workers);
+            const auto loaded = fixture::take(cp::read_checkpoint_directory(
+                base / ("checkpoint-" + std::to_string(rows)), io::SourceId{91}, fingerprints,
+                manifest, directory, plan, {}));
+            const auto mismatch = cf::read_checkpoint_flat_projected_rhs(
+                loaded, system, core::NumericalGeneration{72}, manifest.chunk, plan, {});
+            REQUIRE_FALSE(mismatch);
+            CHECK(mismatch.error().code == Code::CheckpointIncompatible);
+            CHECK(system.projected_rhs().generation() == core::NumericalGeneration{71});
+        }
     };
     const auto advance_physical = [&](const app::StaticCaseRecoveryLaunch& run,
                                       const std::filesystem::path& selected) {

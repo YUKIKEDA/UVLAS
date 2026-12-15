@@ -11,6 +11,12 @@
 #include <algorithm>
 
 namespace uvlas::app {
+namespace {
+// Four environment records and the two planes of pg-flat-rhs-v2. Only
+// standalone recovery carries the additional resume-budget-v1 record.
+constexpr core::Index flat_chunks = 6;
+constexpr core::Index standalone_chunks = flat_chunks + 1;
+} // namespace
 
 core::Result<numerics::PrecisionBuffer<double>>
 recover_flat_rhs(const FlatRhsRecoveryInput& input, io::SourceId manifest_source,
@@ -54,6 +60,8 @@ recover_flat_rhs(const FlatRhsRecoveryInput& input, io::SourceId manifest_source
     if (!loaded)
         return std::unexpected(loaded.error());
 
+    if (loaded->manifest.size() != flat_chunks)
+        return fail(Code::CheckpointCorrupt);
     const auto acquired = launch.validated.input.view();
     if (!acquired)
         return fail(Code::StaleGeneration);
@@ -117,13 +125,6 @@ core::Result<PendingFlatRhs> admit_standalone_flat_rhs(const StaticCaseRecoveryL
                                                 limits.directory.container, memory, stop);
     if (!snapshot)
         return std::unexpected(snapshot.error());
-    const auto current = clock.resume_limits();
-    if (!current)
-        return std::unexpected(current.error());
-    auto budget =
-        ResumeBudget::restore(snapshot->budget(), {0, true}, *current, clock.elapsed_ns(), stop);
-    if (!budget)
-        return std::unexpected(budget.error());
     // Input-independent invariants of pg-flat-rhs-v2 are available before
     // constructing a basis or tangent. Never expose physical bytes here.
     using Type = cp::CheckpointDtype;
@@ -133,8 +134,8 @@ core::Result<PendingFlatRhs> admit_standalone_flat_rhs(const StaticCaseRecoveryL
     const auto high = length(coupling::detail::checkpoint_flat_projected_rhs_high_name, Type::F64);
     const auto low = length(coupling::detail::checkpoint_flat_projected_rhs_low_name, Type::F64);
     const auto build = length(cp::checkpoint_build_record_name);
-    if (!high || !low || *high != *low || !build ||
-        *build <= cp::checkpoint_build_record_header_words ||
+    if (snapshot->chunk_count() != standalone_chunks || !high || !low || *high != *low ||
+        *high % 3 != 0 || !build || *build <= cp::checkpoint_build_record_header_words ||
         length(cp::checkpoint_pg_gram_execution_name) != cp::checkpoint_pg_gram_execution_words ||
         length(cp::checkpoint_thread_controls_name) != cp::checkpoint_thread_controls_words ||
         length(cp::checkpoint_runtime_images_name) != cp::checkpoint_runtime_images_words)
@@ -142,6 +143,13 @@ core::Result<PendingFlatRhs> admit_standalone_flat_rhs(const StaticCaseRecoveryL
                                                  ? core::FailureCode::Cancelled
                                                  : core::FailureCode::CheckpointCorrupt,
                                              operation});
+    const auto current = clock.resume_limits();
+    if (!current)
+        return std::unexpected(current.error());
+    auto budget =
+        ResumeBudget::restore(snapshot->budget(), {0, true}, *current, clock.elapsed_ns(), stop);
+    if (!budget)
+        return std::unexpected(budget.error());
     return PendingFlatRhs{std::move(*snapshot), budget->execution_limit_ns()};
 }
 
@@ -301,6 +309,7 @@ core::Result<void> save_standalone_flat_rhs(
         cp::NamedCheckpointChunk{flat::checkpoint_flat_projected_rhs_high_name, projected->high},
         cp::NamedCheckpointChunk{flat::checkpoint_flat_projected_rhs_low_name, projected->low},
         cp::NamedCheckpointChunk{cp::checkpoint_resume_budget_name, *record}};
+    static_assert(chunks.size() == standalone_chunks);
     if (const auto admitted = clock.admit(budget.execution_limit_ns()); !admitted)
         return fail(admitted.error().code);
     const auto deadline = clock.publication_deadline(budget.execution_limit_ns());

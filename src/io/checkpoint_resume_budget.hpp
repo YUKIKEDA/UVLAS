@@ -38,6 +38,9 @@ public:
         return budget_;
     }
     /// Inspect manifest metadata without releasing the authenticated payloads.
+    [[nodiscard]] core::Index chunk_count() const noexcept {
+        return saved_.manifest.size();
+    }
     [[nodiscard]] core::Result<core::Index>
     required_vector_length(std::string_view, CheckpointDtype,
                            const std::stop_token&) const noexcept;
