@@ -150,7 +150,8 @@ CasePgFlatReplay::visualize(const io::SiCase& source, const CasePgFlatEquilibriu
                     !selection.current_geometry.boolean() ||
                     selection.every_steps.unsigned_value() != 1 || !chosen.size())
                     partition_fail(FailureCode::Unsupported);
-                const auto bound = patch_->trial_input().bound;
+                const auto input = patch_->trial_input();
+                const auto& bound = input.bound;
                 const auto& patch = bound.patch();
                 const auto position = accepted.iterate().placement();
                 if (position.identity != id.chart ||
@@ -166,11 +167,15 @@ CasePgFlatReplay::visualize(const io::SiCase& source, const CasePgFlatEquilibriu
                 const auto width = partition_mul(3, count);
                 const auto n = partition_mul(2, chosen.size());
                 const auto total = partition_mul(n, width);
-                const auto materials = partition_take(
-                    CasePgShellMaterials::prepare(source, bound.shell().value(), limits, plan));
-                account(math, materials.call_info());
+                // Keep the laws that were qualified and used by this patch's solve.
+                const auto& elasticity = input.elasticity;
+                const auto& materials = elasticity.materials_;
+                if (!out::same_identity(id.source, elasticity.source_) ||
+                    state.patch != elasticity.patch_ || materials.layers().size() != layers.size())
+                    partition_fail(FailureCode::StaleGeneration);
                 const auto live =
-                    partition_add(partition_add(512, partition_mul(74, materials.law_count())),
+                    partition_add(partition_add(partition_add(512, partition_mul(2, layers.size())),
+                                                partition_mul(74, materials.law_count())),
                                   partition_add(partition_mul(3, width),
                                                 partition_mul(8, position.values.size())));
                 math.admit(live);

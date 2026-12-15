@@ -54,6 +54,7 @@ public:
 
 private:
     friend class CaseFlatCheckpointGroups;
+    friend class CasePgFlatReplay;
     using Moments = structure::detail::PgFlatMoments;
     CasePgFlatElastic(io::SchemaIdentity source, structure::PgPreparedPatchIdentity patch,
                       CasePgShellMaterials&& materials, Moments&& primary, Moments&& independent,
