@@ -10,6 +10,12 @@ namespace uvlas::coupling::detail {
 
 using CaseBeamPhysicalInterval = structure::detail::BeamLogInterval;
 
+/// A physical step can cross an interval only for a declared chart change
+/// at the same step size. A null grid admits only same-interval steps.
+[[nodiscard]] bool case_beam_consecutive(const case_clock_detail::Grid*,
+                                         const CaseFlowClockQuery& previous,
+                                         const CaseFlowClockQuery& next) noexcept;
+
 struct CaseBeamWorldVelocity {
     std::array<CaseBeamPhysicalInterval, 3> translation_metres_per_second;
     std::array<CaseBeamPhysicalInterval, 3> spatial_rotation_radians_per_second;
