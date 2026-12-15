@@ -214,6 +214,8 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         SOURCES io/checkpoint_directory_test.cpp
         LIBS uvlas_app_io nlohmann_json::nlohmann_json)
     target_include_directories(uvlas_test_io_checkpoint_directory PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
+    target_compile_definitions(uvlas_test_io_checkpoint_directory PRIVATE
+        UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1")
 
     add_executable(uvlas_checkpoint_pg_gram_probe io/checkpoint_pg_gram_process.cpp)
     uvlas_configure_target(uvlas_checkpoint_pg_gram_probe)
@@ -1242,7 +1244,8 @@ uvlas_add_test(coupling.case_pg_flat_quadrature
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 if(TARGET uvlas_app_recovery)
-    target_link_libraries(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE uvlas_app_recovery Boost::hash2)
+    target_link_libraries(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
+        uvlas_app_recovery Boost::hash2 nlohmann_json::nlohmann_json)
     target_compile_definitions(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE UVLAS_FLAT_RHS_CHECKPOINT)
     add_test(NAME coupling.case_pg_flat_quadrature.recovery-launch
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-recovery-wall-budget]")
@@ -1274,7 +1277,7 @@ add_test(NAME coupling.case_pg_flat_quadrature.gram-workers
 set_tests_properties(coupling.case_pg_flat_quadrature.gram-workers PROPERTIES
     LABELS "FD-09;N4-08;integration;verification"
     TIMEOUT ${pg_flat_case_timeout})
-foreach(check gradient line-search reduction newton-scales reaction loaded-trial displacement convergence)
+foreach(check gradient line-search reduction newton-scales reaction loaded-trial transient-momentum displacement convergence)
     add_test(NAME coupling.case_pg_flat_quadrature.${check}
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-${check}]")
     set_tests_properties(coupling.case_pg_flat_quadrature.${check} PROPERTIES
@@ -1297,6 +1300,16 @@ set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
     if(TARGET uvlas_app_recovery)
+        add_test(NAME coupling.case_pg_flat_quadrature.resume-equilibrium
+            COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-resume-equilibrium]")
+        set_tests_properties(coupling.case_pg_flat_quadrature.resume-equilibrium PROPERTIES
+            LABELS "FD-08;IO4-06;R-05;integration;negative;verification"
+            TIMEOUT 7200)
+        add_test(NAME coupling.case_pg_flat_quadrature.replay-profile
+            COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-replay-profile]")
+        set_tests_properties(coupling.case_pg_flat_quadrature.replay-profile PROPERTIES
+            LABELS "FD-08;FD-10;IO4-06;integration;negative;verification"
+            TIMEOUT 7200)
         add_test(NAME coupling.case_pg_flat_quadrature.physical-recovery
             COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/coupling/check_flat_recovery.py"
                 "$<TARGET_FILE:uvlas_test_coupling_case_pg_flat_quadrature>"

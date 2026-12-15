@@ -1,5 +1,6 @@
 #include "inspect_result.hpp"
 #include "si_catalog_preview.hpp"
+#include "standalone_resume.hpp"
 #include "uvlas/core/build_info.hpp"
 #include "validate_case.hpp"
 
@@ -12,6 +13,7 @@ namespace {
 constexpr std::string_view usage =
     "Usage: uvlas --help | --version | --build-info\n"
     "       uvlas validate case.json\n"
+    "       uvlas resume checkpoint-dir --case case.json --si-requirements requirements.json\n"
     "       uvlas si-catalog case.json\n"
     "       uvlas inspect result-dir [--provenance | --resolved-case]\n";
 
@@ -31,6 +33,19 @@ int run(int argc, std::filesystem::path::value_type* argv[]) {
         const auto path = std::filesystem::path{argv[2]};
         return option == "validate" ? uvlas::app::validate_case(path)
                                     : uvlas::app::print_si_catalog(path);
+    }
+    if (option == "resume") {
+        const auto value = [](const std::filesystem::path& path) {
+            return !path.empty() && path != "--case" && path != "--si-requirements";
+        };
+        if (argc != 7 || std::filesystem::path{argv[3]} != "--case" ||
+            std::filesystem::path{argv[5]} != "--si-requirements" || !value(argv[2]) ||
+            !value(argv[4]) || !value(argv[6])) {
+            std::cerr << "Expected a checkpoint directory, --case and --si-requirements.\n"
+                      << usage;
+            return 2;
+        }
+        return uvlas::app::resume(argv[2], argv[4], argv[6]);
     }
     if (option == "inspect") {
         using uvlas::app::InspectionOutput;

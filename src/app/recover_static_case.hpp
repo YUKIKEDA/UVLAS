@@ -2,6 +2,8 @@
 
 #include "inspect_result.hpp"
 #include "resolved_case_document.hpp"
+#include "resume_budget.hpp"
+#include "standalone_resume.hpp"
 #include "validate_case.hpp"
 
 #include <chrono>
@@ -19,6 +21,8 @@ public:
 
     [[nodiscard]] core::Result<void> bind(const io::SiCase&, const structure::PgReferenceLimits&,
                                           core::ResourcePlan&) noexcept;
+    [[nodiscard]] std::uint64_t elapsed_ns() const noexcept;
+    [[nodiscard]] core::Result<ResumeLimits> resume_limits() const noexcept;
     /// During SI conversion only the host cap is known. Later checks use both caps.
     [[nodiscard]] core::Result<void>
     admit(std::optional<std::uint64_t> host_cap = {}) const noexcept;
@@ -30,6 +34,7 @@ private:
     std::stop_token stop_;
     std::optional<std::uint64_t> initial_host_cap_;
     std::optional<std::uint64_t> bound_cap_{};
+    std::optional<ResumeLimits> case_limits_{};
 };
 
 /// A native preparation policy supplies one explicit SI requirement per catalog quantity.
@@ -78,6 +83,18 @@ struct StaticCaseRecoveryLaunch {
     StaticCaseRecoveryInput prepared;
     std::unique_ptr<core::ResourcePlan> memory;
 };
+
+struct StandaloneStaticLaunch {
+    StaticCaseRecoveryLaunch launch;
+    std::filesystem::path checkpoint;
+};
+
+[[nodiscard]] std::expected<StandaloneStaticLaunch, CaseValidationFailure>
+prepare_standalone_static_case(const std::filesystem::path& checkpoint,
+                               const std::filesystem::path& original,
+                               const std::filesystem::path& requirements,
+                               StaticCaseRecoveryHostLimits,
+                               const structure::PgReferenceLimits&) noexcept;
 
 /// Take ownership of the validated Case and its open root without reopening any input.
 /// Keep the same plan for the subsequent geometry and recovery phases.
