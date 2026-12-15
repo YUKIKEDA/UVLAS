@@ -6,7 +6,7 @@ struct Field {
     std::string_view record, name, spelling;
     bool optional;
 };
-inline constexpr std::array<Field, 820> fields{{
+inline constexpr std::array<Field, 822> fields{{
     {"Case", "schema", "Tag{uvlas.case/1}", false},
     {"Case", "units", "Units", false},
     {"Case", "model", "Model", false},
@@ -236,6 +236,8 @@ inline constexpr std::array<Field, 820> fields{{
     {"JointWeld", "first", "Target", false},
     {"JointWeld", "second", "Target", false},
     {"JointWeld", "relative", "Frame", false},
+    {"JointWeld", "first_end", "Tag{start,end}", true},
+    {"JointWeld", "second_end", "Tag{start,end}", true},
     {"SupportConstraint", "kind", "Tag{constraint}", false},
     {"SupportConstraint", "id", "Id<Support>", false},
     {"SupportConstraint", "target", "MaterialPoint", false},

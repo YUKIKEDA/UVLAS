@@ -9,6 +9,7 @@ namespace uvlas::coupling::detail {
 class CasePgMaterialPatch;
 class CaseStaticPgPointPatch;
 class PgAeroTrial;
+struct CheckpointPreparedHashLimits;
 
 struct CasePgShellLayer {
     core::LayerId id{0};
@@ -105,6 +106,14 @@ public:
 
 private:
     friend class CasePgShellVolume;
+    friend class CaseFlatCheckpointGroups;
+
+    /// Complete material input of the qualified single-shell flat static route.
+    [[nodiscard]] core::Result<io::SourceDigest>
+    checkpoint_flat_static_material_digest(const io::SiCase&, CheckpointPreparedHashLimits,
+                                           const structure::PgReferenceLimits&, core::ResourcePlan&,
+                                           core::Operation) const noexcept;
+
     using Laws = core::PlannedBuffer<std::optional<structure::PgShellElasticLaw>>;
     CasePgShellMaterials(io::SchemaIdentity, core::Index shell,
                          core::PlannedBuffer<CasePgShellLayer>&&, Laws&&, std::size_t law_count,
