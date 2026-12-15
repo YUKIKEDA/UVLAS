@@ -997,6 +997,11 @@ elseif(MSVC)
     # Debug evaluates the curved Gram paths and all three worker admission cases.
     set_tests_properties(structure.pg_product_quadrature PROPERTIES
         TIMEOUT "$<IF:$<CONFIG:Debug>,1800,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The same curved Gram and worker checks took 246 s on one Debug runner
+    # and reached the former 300 s limit on another. Keep the full comparison.
+    set_tests_properties(structure.pg_product_quadrature PROPERTIES
+        TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
 endif()
 
 uvlas_add_test(structure.pg_prepared_patch
@@ -1255,6 +1260,9 @@ set(pg_flat_owner_timeout "$<IF:$<CONFIG:Release>,300,${pg_flat_case_timeout}>")
 if(WIN32 AND NOT UVLAS_SANITIZERS)
     # The owner check includes two complete, independently prepared solves.
     set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,5400,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+    # Two independent solves exceeded one 900 s Debug slot on the Linux runner.
+    set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,1800,${pg_flat_owner_timeout}>")
 endif()
 set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
     LABELS "FD-09;R-05;integration;negative;verification"
@@ -1493,7 +1501,17 @@ if(MSVC)
     # The fixed-width beam jets and live Case state exceed the default PE stack.
     target_link_options(uvlas_test_coupling_case_beam_reference PRIVATE /STACK:16777216)
 endif()
+set(beam_modal_record "${PROJECT_SOURCE_DIR}/rd/structure/beam/records/beam-se3-physical-v4-result.json")
+file(SHA256 "${beam_modal_record}" beam_modal_sha)
+if(NOT beam_modal_sha STREQUAL "95a8afeeee1f350736efaeedc2167754fb2a44c560fb7a69aca2c4158eed46d7")
+    message(FATAL_ERROR "V-BEAM frozen physical v4 record differs from the adoption audit")
+endif()
+add_test(NAME coupling.case_beam_reference_fixed_free
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-fixed-free]")
+set_tests_properties(coupling.case_beam_reference_fixed_free PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D03;EIG-03;verification" TIMEOUT ${beam_endpoint_timeout})
 target_compile_definitions(uvlas_test_coupling_case_beam_reference PRIVATE
+    UVLAS_BEAM_MODAL_RECORD="${beam_modal_record}"
     UVLAS_BEAM_WALL_SECONDS=${beam_wall_seconds}
     UVLAS_BEAM_SECTION_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-section-v1.json"
     UVLAS_BEAM_LOG_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-reference-log-v1.json"
