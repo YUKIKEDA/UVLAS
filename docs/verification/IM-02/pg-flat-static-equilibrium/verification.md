@@ -88,7 +88,7 @@ ctest --preset linux-release -R '^io\.r05_dead_traction\.' --output-on-failure
 
 ## 変形した平板の内力と線探索
 
-[平板の材料と積分の試験](../../../tests/coupling/case_pg_flat_elastic_test.cpp)では、Case から用意した固定支持の平板を使う。2 層を合わせた 16 領域で、変形勾配を $F$、補正方向の勾配を $H$ とする。$E$ は Green–Lagrange ひずみを表す。次の式を使ってステップ長 $a$ に対するエネルギーの 2 次から 4 次までの係数を求める。
+[平板の材料と積分の試験](../../../../tests/coupling/case_pg_flat_elastic_test.cpp)では、Case から用意した固定支持の平板を使う。2 層を合わせた 16 領域で、変形勾配を $F$、補正方向の勾配を $H$ とする。$E$ は Green–Lagrange ひずみを表す。次の式を使ってステップ長 $a$ に対するエネルギーの 2 次から 4 次までの係数を求める。
 
 $$
 E(F+aH)=E(F)+a(F^T H+H^T F)/2+a^2H^T H/2.
