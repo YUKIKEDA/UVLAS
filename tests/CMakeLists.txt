@@ -1028,8 +1028,17 @@ uvlas_add_test(structure.pg_prepared_patch
 target_include_directories(uvlas_test_structure_pg_prepared_patch
     PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
 
+uvlas_add_test(structure.pg_beam_mixed
+    LABELS verification V-PG V-JOINT
+    CONFIGURATIONS Release
+    TIMEOUT 600
+    SOURCES structure/pg_beam_mixed_fixture.cpp structure/pg_beam_mixed_newton.cpp
+            structure/pg_beam_mixed_beam.cpp structure/pg_beam_mixed_shell.cpp
+    LIBS uvlas_structure Boost::headers uvlas::eigen)
+target_include_directories(uvlas_test_structure_pg_beam_mixed PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
+
 uvlas_add_test(structure.pg_full_trace
-    LABELS property negative verification V-PG
+    LABELS property negative verification V-PG V-JOINT
     TIMEOUT 240
     SOURCES structure/pg_full_trace_test.cpp
     LIBS uvlas_structure Boost::headers)
@@ -1635,6 +1644,40 @@ uvlas_add_test(coupling.case_beam_reference
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_beam_reference PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+set(beam_pg_sources
+    structure/pg_beam_mixed_shell.cpp structure/pg_beam_modal_fixture.cpp
+    structure/pg_beam_modal_solve.cpp structure/pg_beam_modal_spectrum.cpp)
+if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
+    # Do not build dense QR and SVD checks in the Windows Debug beam shards.
+    foreach(source IN LISTS beam_pg_sources)
+        target_sources(uvlas_test_coupling_case_beam_reference PRIVATE
+            $<$<CONFIG:Release>:${source}>)
+    endforeach()
+    target_include_directories(uvlas_test_coupling_case_beam_reference PRIVATE
+        "$<$<CONFIG:Release>:${PROJECT_SOURCE_DIR}/src/structure>")
+    target_link_libraries(uvlas_test_coupling_case_beam_reference PRIVATE
+        $<$<CONFIG:Release>:uvlas::eigen>)
+    set(beam_pg_configs)
+    if(CMAKE_CONFIGURATION_TYPES)
+        set(beam_pg_configs CONFIGURATIONS Release)
+    endif()
+    add_test(NAME coupling.case_beam_pg_modes
+        COMMAND uvlas_test_coupling_case_beam_reference "[.beam-pg-modes]" ${beam_pg_configs})
+    set_tests_properties(coupling.case_beam_pg_modes PROPERTIES
+        LABELS "verification;V-JOINT;V-PG;V-BEAM" TIMEOUT 600)
+    add_test(NAME coupling.case_beam_pg_prepare
+        COMMAND uvlas_test_coupling_case_beam_reference "[.beam-pg-prepare]" ${beam_pg_configs})
+    set_tests_properties(coupling.case_beam_pg_prepare PROPERTIES
+        LABELS "verification;negative;V-JOINT;V-PG;V-BEAM" TIMEOUT 600)
+else()
+    # Supply a complete compilation database for Linux Debug clang-tidy.
+    add_library(uvlas_test_pg_beam_modes OBJECT EXCLUDE_FROM_ALL ${beam_pg_sources})
+    uvlas_configure_target(uvlas_test_pg_beam_modes)
+    target_include_directories(uvlas_test_pg_beam_modes PRIVATE
+        "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/tests")
+    target_link_libraries(uvlas_test_pg_beam_modes PRIVATE
+        Catch2::Catch2WithMain uvlas_structure Boost::headers uvlas::eigen)
+endif()
 if(MSVC)
     # The fixed-width beam jets and live Case state exceed the default PE stack.
     target_link_options(uvlas_test_coupling_case_beam_reference PRIVATE /STACK:16777216)
@@ -1661,6 +1704,22 @@ add_test(NAME coupling.case_beam_weld_bend_time
 set_tests_properties(coupling.case_beam_weld_bend_time PROPERTIES
     LABELS "V-BEAM;BM-D01;BM-D05;BM-D06;N4-05;CN-D04;FD-05;J1-D01;verification;negative"
     TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_body_gravity
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-body-gravity]")
+set_tests_properties(coupling.case_beam_body_gravity PROPERTIES
+    LABELS "V-BEAM;V-JOINT;BM-D01;BM-D05;BM-D06;N4-05;CN-D04;CN-D05;CN-D06;FD-05;J1-D01;verification;negative"
+    TIMEOUT ${beam_endpoint_timeout})
+# Leave 60 s per step outside the release Case budget of 3 x 300 s.
+# Debug and sanitizer runs already allow for the instrumented Case budget.
+set(beam_tip_restart_timeout "$<IF:$<CONFIG:Debug>,${beam_free_series_timeout},1080>")
+if(UVLAS_SANITIZERS)
+    set(beam_tip_restart_timeout "${beam_free_series_timeout}")
+endif()
+add_test(NAME coupling.case_beam_tip_restart
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-tip-restart]")
+set_tests_properties(coupling.case_beam_tip_restart PROPERTIES
+    LABELS "V-BEAM;V-JOINT;BM-D01;BM-D05;BM-D06;N4-05;CN-D04;CN-D05;CN-D06;FD-05;J1-D01;verification;negative"
+    TIMEOUT ${beam_tip_restart_timeout})
 add_test(NAME coupling.case_beam_particle_bend
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-particle-bend]")
 set_tests_properties(coupling.case_beam_particle_bend PROPERTIES
@@ -1689,6 +1748,16 @@ add_test(NAME coupling.case_beam_reference_weld
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld]")
 set_tests_properties(coupling.case_beam_reference_weld PROPERTIES
     LABELS "V-BEAM;BM-D06;CN-D04;FD-05;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_tip_gyro
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-tip-gyro]")
+set_tests_properties(coupling.case_beam_reference_tip_gyro PROPERTIES
+    LABELS "V-BEAM;V-JOINT;BM-D05;CN-D05;CN-D06;FD-05;N4-05;verification"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_tip_body
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-tip-body]")
+set_tests_properties(coupling.case_beam_reference_tip_body PROPERTIES
+    LABELS "V-BEAM;V-JOINT;CN-D05;CN-D06;BM-D06;EIG-03;FD-05;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_reference_particles
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-particles]")
 set_tests_properties(coupling.case_beam_reference_particles PROPERTIES
@@ -1839,8 +1908,8 @@ set_tests_properties(
     coupling.case_beam_supported_restart coupling.case_beam_supported_event
     coupling.case_beam_loaded_chart coupling.case_beam_material
     coupling.case_beam_transverse coupling.case_beam_initial_weld coupling.case_beam_weld_time
-    coupling.case_beam_particle_time coupling.case_beam_particle_bend
-    coupling.case_beam_weld_bend_time
+    coupling.case_beam_particle_time coupling.case_beam_particle_bend coupling.case_beam_body_gravity
+    coupling.case_beam_tip_restart coupling.case_beam_weld_bend_time
     PROPERTIES RESOURCE_LOCK beam_newton)
 
 uvlas_add_test(coupling.case_pg_support_motion

@@ -642,6 +642,21 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(response.cubic.upper.sign() == 0);
             CHECK(exact(response.quartic.lower) == quartic);
             CHECK(exact(response.quartic.upper) == quartic);
+
+            // Add the shear to the placement. With a=1+t^8/3, b=t^9/5,
+            // P_xx=(lambda+2 mu) a (a^2-1+b^2)/2. Pair with the affine
+            // x displacement and integrate each power of t independently.
+            for (std::size_t k = 0; k < stretch_terms.size(); ++k)
+                stretch_terms[k].tensor[1] = std::move(shear_step.terms.values()[k].tensor[1]);
+            const auto combined =
+                fixture::take(elastic.volume_actions(bound, stretch, nullptr, work, memory));
+            CHECK_FALSE(combined.force_projection_fractional_bits);
+            const auto paired = enclosed_pairing(combined.original_force.values(), v.values());
+            const Q integral = 2 * moment(8) / 3 + moment(16) / 3 + moment(24) / 27 +
+                               moment(18) / 25 + moment(26) / 75;
+            const Q expected_work = jacobian * (two_mu + lambda) * integral / 2;
+            CHECK(paired[0] == expected_work);
+            CHECK(paired[1] == expected_work);
         }
 
         // H_xx = (1-u-v)^5 (1-c*z)/3 has 42 terms. Integrate powers
@@ -828,6 +843,39 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     CHECK(refused_scatter.error().code == core::FailureCode::ResourceExceeded);
     CHECK(spent.scalar_operations == 1);
     CHECK(spent.partition_visits > 0);
+    // Compare the transpose application against every forward basis column.
+    // The nine tensor entries use distinct signed weights and denominators.
+    std::vector<core::Index> columns;
+    columns.reserve(q0.size());
+    for (std::size_t j = 0; j < q0.size(); ++j)
+        columns.push_back(static_cast<core::Index>(j));
+    const auto forward = fixture::take(
+        pg::detail::PgFlatOriginalBasisVolume::prepare(patch, gradients, columns, work, memory));
+    const auto weight = [](unsigned u, unsigned v_degree, unsigned z, std::size_t lane) -> Q {
+        const Q magnitude{1 + 2 * u + 5 * v_degree + 11 * z + lane,
+                          3 + u + 7 * v_degree + 13 * z + 2 * lane};
+        return (u + z + lane) % 2 == 0 ? magnitude : -magnitude;
+    };
+    for (std::size_t k = 0; k < unit_dual.size(); ++k) {
+        const auto& term = gradients.terms.values()[k];
+        for (std::size_t lane = 0; lane < 9; ++lane)
+            unit_dual[k][lane] = own(weight(term.u, term.v, term.depth, lane), work, memory);
+    }
+    const auto transpose = fixture::take(
+        pg::detail::scatter_pg_flat_gradient(patch, gradients, unit_dual, work, memory, spent));
+    REQUIRE(transpose.size() == columns.size());
+    for (std::size_t j = 0; j < columns.size(); ++j) {
+        const auto terms = fixture::take(forward.gradient(j));
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            Q reference{};
+            for (const auto& term : terms)
+                for (std::size_t k = 0; k < 3; ++k)
+                    reference +=
+                        exact(term.physical[k]) * weight(term.u, term.v, term.depth, 3 * axis + k);
+            CAPTURE(j, axis);
+            CHECK(exact(transpose.values()[j][axis]) == reference);
+        }
+    }
     pg::detail::PgFlatActionScratch action_scratch{memory};
     const auto exact_candidate = fixture::take(
         elastic.volume_actions(bound, gradients, nullptr, work, memory, &action_scratch));
