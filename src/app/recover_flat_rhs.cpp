@@ -136,7 +136,7 @@ core::Result<PendingFlatRhs> admit_standalone_flat_rhs(const StaticCaseRecoveryL
     // constructing a basis or tangent. Never expose physical bytes here.
     using Type = cp::CheckpointDtype;
     const auto length = [&](std::string_view name, Type type = Type::U64) {
-        return snapshot->required_vector_length(name, type, stop);
+        return snapshot->required_finite_vector_length(name, type, stop);
     };
     const auto high = length(coupling::detail::checkpoint_flat_projected_rhs_high_name, Type::F64);
     const auto low = length(coupling::detail::checkpoint_flat_projected_rhs_low_name, Type::F64);

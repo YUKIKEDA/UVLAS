@@ -3592,6 +3592,24 @@ void flat_recovery_process(bool save, bool physical = false) {
             worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, plan, {}));
         publish(3, projected.high, changed, other_workers);
 
+        for (const bool upper : {false, true}) {
+            CAPTURE(upper);
+            const auto plane = upper ? expected.hi.values() : expected.lo.values();
+            std::vector<double> invalid(plane.begin(), plane.end());
+            invalid.back() = std::bit_cast<double>(std::uint64_t{0xfff0000000000000ULL});
+            const auto bad = fixture::take(cp::CheckpointChunk::encode(
+                shape, std::span<const double>{invalid}, manifest.chunk, plan, {}));
+            const auto number = upper ? 4U : 5U;
+            publish(number, upper ? bad : projected.high, upper ? projected.low : bad, workers);
+            const auto loaded = fixture::take(cp::read_checkpoint_directory(
+                base / ("checkpoint-" + std::to_string(number)), io::SourceId{91}, fingerprints,
+                manifest, directory, plan, {}));
+            const auto result = cf::read_checkpoint_flat_projected_rhs(
+                loaded, system, core::NumericalGeneration{72}, manifest.chunk, plan, {});
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == Code::CheckpointCorrupt);
+            CHECK(system.projected_rhs().generation() == core::NumericalGeneration{71});
+        }
         // Complete XYZ triples alone cannot establish the number of free
         // columns. Keep both planes synchronized and rehash the actual bytes.
         REQUIRE(owner.chart().free_columns().size() == 72);

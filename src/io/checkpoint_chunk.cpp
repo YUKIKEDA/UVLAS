@@ -325,6 +325,30 @@ std::optional<CheckpointChunkView> CheckpointChunk::view() const& noexcept {
     return CheckpointChunkView{{*dtype_, shape_.values(), bytes_.size(), digest_}, bytes_.values()};
 }
 
+core::Result<void> CheckpointChunk::require_finite_f64(const std::stop_token& stop) const noexcept {
+    if (stop.stop_requested())
+        return fail(core::FailureCode::Cancelled, recover);
+    if (!dtype_)
+        return fail(core::FailureCode::StaleGeneration, recover);
+    if (*dtype_ != CheckpointDtype::F64)
+        return fail(core::FailureCode::CheckpointCorrupt, recover);
+    // The encoded binary64 exponent occupies bits 4..7 of byte 6 and bits
+    // 0..6 of byte 7. Never evaluate a signaling NaN as a floating operand.
+    auto bytes = bytes_.values();
+    while (!bytes.empty()) {
+        if (stop.stop_requested())
+            return fail(core::FailureCode::Cancelled, recover);
+        const auto block = bytes.first(std::min(bytes.size(), block_bytes));
+        for (std::size_t i = 0; i < block.size(); i += word_bytes) {
+            if ((block[i + 6] & std::byte{0xf0}) == std::byte{0xf0} &&
+                (block[i + 7] & std::byte{0x7f}) == std::byte{0x7f})
+                return fail(core::FailureCode::CheckpointCorrupt, recover);
+        }
+        bytes = bytes.subspan(block.size());
+    }
+    return {};
+}
+
 core::Result<CheckpointValues> CheckpointChunk::decode(core::ResourcePlan& plan,
                                                        const std::stop_token& stop) const noexcept {
     if (stop.stop_requested()) {

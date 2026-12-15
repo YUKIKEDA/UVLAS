@@ -41,9 +41,10 @@ public:
     [[nodiscard]] core::Index chunk_count() const noexcept {
         return saved_.manifest.size();
     }
+    /// For numerical state, also validate the binary64 exponent bits in place.
     [[nodiscard]] core::Result<core::Index>
-    required_vector_length(std::string_view, CheckpointDtype,
-                           const std::stop_token&) const noexcept;
+    required_finite_vector_length(std::string_view, CheckpointDtype,
+                                  const std::stop_token&) const noexcept;
     [[nodiscard]] core::Result<LoadedCheckpointDirectory>
     release(const CheckpointFingerprints&, const std::stop_token&) && noexcept;
 

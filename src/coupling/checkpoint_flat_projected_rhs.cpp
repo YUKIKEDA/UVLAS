@@ -76,6 +76,8 @@ compare_plane(const cp::LoadedCheckpointDirectory& checkpoint, std::string_view 
             saved->header.digest != entry->header.digest)
             return corrupt;
 
+        if (const auto valid = owned->get().require_finite_f64(stop); !valid)
+            return std::unexpected(valid.error());
         if (!std::ranges::equal(saved->header.shape, expected->header.shape) ||
             saved->header.digest != expected->header.digest)
             return std::unexpected(Failure{FailureCode::CheckpointIncompatible, operation});

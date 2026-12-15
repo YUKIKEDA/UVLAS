@@ -238,10 +238,12 @@ class CaseFileOperations(unittest.TestCase):
                 "resume-budget-v1": ("u64", 4),
             }
 
-            def install(layout):
+            def install(layout, replacement=None):
                 chunks = []
                 for name, (dtype, count) in layout.items():
                     payload = raw if name == "resume-budget-v1" else bytes(8 * count)
+                    if replacement and name in replacement:
+                        payload = replacement[name]
                     chunks.append(
                         {
                             "name": name,
@@ -287,6 +289,31 @@ class CaseFileOperations(unittest.TestCase):
                         vectors | {"flat-rhs-hi-v2": ("f64", rows), "flat-rhs-lo-v2": ("f64", rows)}
                     )
                     corrupt()
+            # Rehash both planes. Exercise both signs and both quiet and signaling
+            # NaNs without asking the host FPU to evaluate any nonfinite value.
+            for name in ("flat-rhs-hi-v2", "flat-rhs-lo-v2"):
+                for index, word in (
+                    (0, 0x7FF0000000000000),
+                    (71, 0xFFF0000000000000),
+                    (144, 0x7FF8000000000001),
+                    (215, 0xFFF0000000000001),
+                ):
+                    with self.subTest(chunk=name, word=hex(word)):
+                        payload = bytearray(216 * 8)
+                        struct.pack_into("<Q", payload, index * 8, word)
+                        install(vectors, {name: payload})
+                        corrupt()
+            # Maximal finite, negative zero, and the least positive subnormal
+            # reach the incompatible model, well past checkpoint admission.
+            boundary = struct.pack("<QQQ", 0x7FEFFFFFFFFFFFFF, 0x8000000000000000, 1)
+            install(
+                vectors,
+                {
+                    "flat-rhs-hi-v2": boundary * 72,
+                    "flat-rhs-lo-v2": (boundary[8:] + boundary[:8]) * 72,
+                },
+            )
+            check(other, request, unsupported, b"checkpoint recovery")
             # Even a properly declared and hashed eighth file is not part of this codec.
             with self.subTest(chunk="flat-rhs-lo-v1"):
                 install(vectors | {"flat-rhs-lo-v1": ("f64", 216)})
