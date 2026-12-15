@@ -138,6 +138,41 @@ struct PgAeroMotion {
     core::PlannedBuffer<std::optional<PgAeroVertexDirection>> vertices;
     core::PlannedBuffer<std::optional<CirculationCollocationDirection>> rows;
     core::PlannedBuffer<std::optional<EdgeMidpointVelocity>> midpoints;
+    std::uint64_t used_steps{};
+};
+
+struct PgWakeIncrement {
+    aero::detail::MaterialReleaseKey release;
+    aero::detail::PointId point;
+    NonpenetrationVector displacement;
+    PgWakeIncrement(aero::detail::MaterialReleaseKey key, aero::detail::PointId id,
+                    const NonpenetrationVector& delta) noexcept
+        : release(key), point(id), displacement(delta) {}
+};
+
+struct PgWakeDirectionData;
+
+/// Own one ordered perturbation of the trial's PG field and free particles.
+/// History, prescribed motion, known-flow inputs and core radius stay fixed.
+class PgWakeDirection {
+public:
+    PgWakeDirection(PgWakeDirection&&) noexcept;
+    PgWakeDirection& operator=(PgWakeDirection&&) noexcept;
+    PgWakeDirection(const PgWakeDirection&) = delete;
+    PgWakeDirection& operator=(const PgWakeDirection&) = delete;
+    ~PgWakeDirection();
+    [[nodiscard]] core::Result<DiscreteFreeWakeDirection> wake() const& noexcept;
+    [[nodiscard]] core::Result<DiscreteFreeWakeDirection> wake() const&& = delete;
+    /// For a circulation solve with implicit BDF2 rates.
+    [[nodiscard]] core::Result<DiscreteImplicitVectorLoadDirection>
+        loads(core::NumericalGeneration) const& noexcept;
+    [[nodiscard]] core::Result<DiscreteImplicitVectorLoadDirection>
+        loads(core::NumericalGeneration) const&& = delete;
+
+private:
+    friend class PgAeroTrial;
+    explicit PgWakeDirection(core::PlannedBuffer<PgWakeDirectionData>&&) noexcept;
+    core::PlannedBuffer<PgWakeDirectionData> data_;
 };
 
 struct PgAeroTrialData;
@@ -174,6 +209,12 @@ public:
     [[nodiscard]] core::Result<PgAeroMotion>
     structural_direction(const PgAeroState&, const PgAeroLimits&, core::Workspace&,
                          core::ResourcePlan&, const std::stop_token& = {}) const noexcept;
+
+    /// Supply one increment per material row, in the same release order.
+    [[nodiscard]] core::Result<PgWakeDirection>
+    coupled_direction(const PgAeroState&, std::span<const PgWakeIncrement>, const PgAeroLimits&,
+                      core::Workspace&, core::ResourcePlan&,
+                      const std::stop_token& = {}) const noexcept;
 
     /// Scatter canonical assembled point forces for a single-owner trial.
     /// A mixed trial routes its original contributions through CaseMaterialSurfaceModel.

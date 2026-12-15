@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory_resource>
 
 namespace uvlas::coupling::detail {
 namespace a = aero::detail;
@@ -102,10 +103,15 @@ a::FreePoint point(s::PgCartesianWords words, std::size_t row) {
 }
 
 p::Interval exact_word(a::ScalarWords value, p::Work& work) {
+    const auto decode = [](double input) {
+        if (!std::isfinite(input))
+            reject(Nonfinite);
+        return a::decode_p1_word(input);
+    };
     if (const auto* single = std::get_if<a::SingleWord>(&value))
-        return a::decode_p1_word(single->value);
+        return decode(single->value);
     const auto& pair = std::get<a::DoubleWord>(value);
-    return p::add(a::decode_p1_word(pair.high), a::decode_p1_word(pair.low), work);
+    return p::add(decode(pair.high), decode(pair.low), work);
 }
 double unscale(double word, int exponent) {
     if (word == 0)
@@ -541,7 +547,154 @@ PgAeroTrial::structural_direction(const PgAeroState& state, const PgAeroLimits& 
             result.midpoints.values()[i].emplace(edge, value);
         }
         work.step();
+        result.used_steps = work.used;
         return result;
+    });
+}
+
+struct PgWakeDirectionData {
+    // The direction vectors have no default constructor. Use exactly the
+    // planned storage, with no upstream allocations or borrowed source words.
+    template <class T>
+    struct Items {
+        core::PlannedBuffer<std::byte> bytes;
+        std::optional<std::pmr::monotonic_buffer_resource> arena;
+        std::span<T> values;
+        void prepare(std::size_t count, const T& seed, core::ResourcePlan& plan) {
+            static_assert(std::is_trivially_destructible_v<T>);
+            if (!count)
+                return;
+            if (count > std::numeric_limits<std::size_t>::max() / sizeof(T))
+                reject(ResourceExceeded);
+            bytes = allocate<std::byte>(plan, count * sizeof(T));
+            auto& storage = arena.emplace(bytes.values().data(), bytes.size(),
+                                          std::pmr::null_memory_resource());
+            auto* first = std::pmr::polymorphic_allocator<T>{&storage}.allocate(count);
+            std::uninitialized_fill_n(first, count, seed);
+            values = {first, count};
+        }
+    };
+    Items<a::PointId> ids;
+    Items<NonpenetrationVector> displacement;
+    Items<CirculationCollocationDirection> rows;
+    Items<EdgeMidpointVelocity> edges;
+    a::P1ActionStamp stamp;
+};
+
+PgWakeDirection::PgWakeDirection(core::PlannedBuffer<PgWakeDirectionData>&& owner) noexcept
+    : data_(std::move(owner)) {}
+PgWakeDirection::PgWakeDirection(PgWakeDirection&&) noexcept = default;
+PgWakeDirection& PgWakeDirection::operator=(PgWakeDirection&&) noexcept = default;
+PgWakeDirection::~PgWakeDirection() = default;
+core::Result<DiscreteFreeWakeDirection> PgWakeDirection::wake() const& noexcept {
+    const auto records = data_.values();
+    if (records.empty())
+        return std::unexpected(core::Failure{InvalidInput, operation});
+    const auto& stored = records.front();
+    const a::SingleWord zero{0.};
+    return DiscreteFreeWakeDirection{
+        stored.ids.values, stored.displacement.values, {}, {zero, zero, zero}, zero, zero};
+}
+core::Result<DiscreteImplicitVectorLoadDirection>
+PgWakeDirection::loads(core::NumericalGeneration generation) const& noexcept {
+    const auto points = wake();
+    if (!points)
+        return std::unexpected(points.error());
+    const auto records = data_.values();
+    const auto& stored = records.front();
+    return DiscreteImplicitVectorLoadDirection{
+        stored.stamp,
+        generation,
+        {points->points, points->displacements, stored.rows.values, points->uniform_flow},
+        stored.edges.values,
+        {}};
+}
+
+core::Result<PgWakeDirection> PgAeroTrial::coupled_direction(
+    const PgAeroState& state, std::span<const PgWakeIncrement> increments,
+    const PgAeroLimits& limits, core::Workspace& scratch, core::ResourcePlan& memory,
+    const std::stop_token& stop) const noexcept {
+    return guarded([&] {
+        const auto& material = take(wake_material()).get();
+        if (increments.empty() || increments.size() != material.size())
+            reject(InvalidInput);
+        const auto pg = take(structural_direction(state, limits, scratch, memory, stop));
+        p::Work work{pg.used_steps, limits.maximum_steps, stop};
+        work.step();
+        const auto& active = take(contact()).get();
+        const auto& geometry = take(active.geometry()).get();
+        const auto n = pg.rows.size();
+        if (!n || n > (std::numeric_limits<std::size_t>::max() - increments.size()) / 6)
+            reject(ResourceExceeded);
+        auto owner = allocate<PgWakeDirectionData>(memory, 1);
+        auto& storage = owner.values().front();
+        storage.stamp = state.stamp;
+        storage.ids.prepare(6 * n + increments.size(), a::PointId{0}, memory);
+        auto& ids = storage.ids.values;
+        std::size_t written = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            work.step();
+            const auto panel =
+                take(active.uvlm_quad(take(collocation(i)).facet, remaining(work), stop));
+            account(work, panel.used_steps);
+            for (const auto facet : panel.facets)
+                for (const auto vertex : take(geometry.facet_points(facet)))
+                    ids[written++] = take(geometry.owner(vertex));
+        }
+        for (std::size_t i = 0; i < increments.size(); ++i) {
+            work.step();
+            const auto row = take(material.row(i)).current;
+            const auto& input = increments[i];
+            if (input.release != row.release || input.point != row.point)
+                reject(StaleGeneration);
+            for (const auto& value : input.displacement)
+                (void)exact_word(value, work);
+            ids[written++] = input.point;
+        }
+        const auto less = [&](const auto& left, const auto& right) {
+            work.step();
+            return left < right;
+        };
+        std::ranges::sort(ids, less);
+        const auto end = std::ranges::unique(ids, [&](auto left, auto right) {
+                             work.step();
+                             return left == right;
+                         }).begin();
+        ids = ids.first(static_cast<std::size_t>(end - ids.begin()));
+        const a::SingleWord scalar{0.};
+        const NonpenetrationVector zero{scalar, scalar, scalar};
+        storage.displacement.prepare(ids.size(), zero, memory);
+        const auto assign = [&](a::PointId id, const NonpenetrationVector& variation) {
+            const auto found = std::ranges::lower_bound(ids, id, less);
+            if (found == ids.end() || *found != id)
+                reject(StaleGeneration);
+            storage.displacement.values[static_cast<std::size_t>(found - ids.begin())] = variation;
+        };
+        for (const auto& vertex : pg.vertices.values()) {
+            if (!vertex)
+                reject(InvalidInput);
+            assign(vertex->point, vertex->displacement);
+        }
+        for (const auto& input : increments)
+            assign(input.point, input.displacement);
+        const auto copy = [&](auto source, auto& destination) {
+            if (source.empty())
+                return;
+            if (!source.front())
+                reject(InvalidInput);
+            destination.prepare(source.size(), *source.front(), memory);
+            for (std::size_t i = 0; i < source.size(); ++i) {
+                work.step();
+                if (!source[i])
+                    reject(InvalidInput);
+                destination.values[i] = *source[i];
+            }
+        };
+        copy(pg.rows.values(), storage.rows);
+        copy(pg.midpoints.values(), storage.edges);
+        std::ranges::sort(storage.rows.values, less, &CirculationCollocationDirection::face);
+        work.step();
+        return PgWakeDirection{std::move(owner)};
     });
 }
 
