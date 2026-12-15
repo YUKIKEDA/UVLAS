@@ -336,7 +336,8 @@ enum class MaterialQuadWake : std::uint8_t {
     FirstRow,
     SecondRow,
     ThirdRow,
-    ReplaceRow
+    ReplaceRow,
+    ReplaceAgain
 };
 
 Q mixed_wake_word(const aero::detail::ScalarWords& words);
@@ -353,7 +354,9 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
     const bool disjoint = disjoint_translation.has_value();
     const bool with_te = wake != MaterialQuadWake::None;
     const bool third = wake == MaterialQuadWake::ThirdRow;
-    const bool replace = wake == MaterialQuadWake::ReplaceRow;
+    const bool terminal = third || wake == MaterialQuadWake::ReplaceAgain;
+    const bool replace =
+        wake == MaterialQuadWake::ReplaceRow || wake == MaterialQuadWake::ReplaceAgain;
     const bool second = third || replace || wake == MaterialQuadWake::SecondRow;
     const bool growth = second || wake == MaterialQuadWake::FirstRow;
     std::optional<p::RationalView> exact_time;
@@ -363,10 +366,10 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
         context.current = core::GeometryGeneration{2};
         exact_time = p::RationalView{0, {}, one};
     } else if (second) {
-        context.time = third ? 3.75 : 2.5;
+        context.time = terminal ? 3.75 : 2.5;
         context.current = core::GeometryGeneration{generation};
         context.diagnostics.trial = core::TrialId{generation};
-        exact_time = third ? p::RationalView{1, fifteen, four} : p::RationalView{1, five, two};
+        exact_time = terminal ? p::RationalView{1, fifteen, four} : p::RationalView{1, five, two};
     } else if (growth) {
         exact_time = p::RationalView{1, five, four};
     }
@@ -376,7 +379,7 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
                    ae::PointId{113}, ae::PointId{114}, ae::PointId{115}, ae::PointId{116},
                    ae::PointId{117}, ae::PointId{118}, ae::PointId{119}, ae::PointId{120}};
     if (replace)
-        std::copy_n(ids.begin() + 12, 4, ids.begin() + 8);
+        std::copy_n(ids.begin() + (terminal ? 16 : 12), 4, ids.begin() + 8);
     const auto binding = test_geometry::binding();
     const std::array<ae::PointBinding, 20> bindings{
         binding, binding, binding, binding, binding, binding, binding, binding, binding, binding,
@@ -5436,7 +5439,7 @@ void verify_aero_momentum(MixedEndpoint&& endpoint, const c::CasePgChart& owner,
     }
 }
 
-enum class MixedSolveCheck : std::uint8_t { Skip, Inputs, Full, First, Two, Three, Window };
+enum class MixedSolveCheck : std::uint8_t { Skip, Inputs, Full, First, Two, Three, Window, Repeat };
 void verify_mixed_momentum(const c::PgMixedResult& answer, const c::CasePgChart& owner,
                            const MixedWakeNumerics& resources,
                            const c::CaseMaterialSurfaceModel& destination,
@@ -5551,8 +5554,52 @@ void verify_mixed_momentum(const c::PgMixedResult& answer, const c::CasePgChart&
     CHECK(largest < Q{1} / 100000000);
 }
 
+void verify_window_retirement(const c::PgMixedFollowing& following, const c::PgMixedResult& solved,
+                              const c::PgMixedFollowing& result) {
+    namespace ae = aero::detail;
+    REQUIRE(following.current.points.size() == 4);
+    REQUIRE(following.boundary.history.columns.size() == 2);
+    REQUIRE(result.boundary.history.columns.size() == 2);
+    const auto& material = solved.transport.strength.material();
+    const auto& requirements = material.window();
+    if (!requirements) {
+        FAIL("Retiring a row must preserve the Case window");
+        return;
+    }
+    CHECK(q(requirements->duration_seconds) == Q{5} / 4);
+    CHECK(q(requirements->distance_metres) == Q{1});
+    CHECK(q(requirements->error_budget) == Q{1} / 100);
+    CHECK(requirements->rows == 1);
+    REQUIRE(material.retired_count() == 4);
+    REQUIRE_FALSE(solved.transport.bdf2);
+    const auto before = following.boundary.contact.geometry();
+    if (!before) {
+        FAIL("Retired positions require the previous solved geometry");
+        return;
+    }
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto saved = take(material.retired_sample(i));
+        const auto& expected = following.current.points[i];
+        CHECK(saved.material.release == expected.release);
+        CHECK(saved.material.point == expected.point);
+        const auto xyz = test_geometry::take(
+            before->get().point_words(expected.point, ae::Configuration::Current));
+        for (std::size_t k = 0; k < 3; ++k)
+            CHECK(mixed_wake_word(saved.parent_position_metres[k]) == mixed_wake_word(xyz[k]));
+    }
+    const auto retired = solved.transport.strength.retired_history();
+    REQUIRE(retired.size() == 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& prior = following.boundary.history.columns[i];
+        CHECK(retired[i].trace.id == prior.id);
+        CHECK(mixed_wake_word(retired[i].trace.strength) == mixed_wake_word(prior.strength));
+        CHECK(mixed_wake_word(result.boundary.history.columns[i].strength) ==
+              mixed_wake_word(following.boundary.collocations[i].circulation));
+    }
+}
+
 void verify_third_motion(
-    const c::PgMixedFollowing& first, const c::PgMixedFollowing& following,
+    bool window, const c::PgMixedFollowing& first, const c::PgMixedFollowing& following,
     const std::function<c::CaseMaterialSurfaceModel(const c::PgAeroTrial&)>& bind_loads,
     const c::CasePgChart& owner, const MixedWakeNumerics& resources,
     const c::PgMixedStage& air_input, c::PgMixedWorkspace& workspaces,
@@ -5579,6 +5626,15 @@ void verify_third_motion(
     constexpr std::array<std::uint64_t, 4> targets{117, 118, 120, 119};
     for (std::size_t i = 0; i < 4; ++i) {
         const auto facet = i < 2 ? 300U : 302U;
+        if (window) {
+            const auto& previous = following.current.points[i];
+            CHECK(previous.release.epoch == ae::ReleaseEpoch{9002});
+            CHECK(previous.release.point == first.current.points[i].release.point);
+            CHECK(previous.point != first.current.points[i].point);
+            advancing.push_back(
+                {{previous.release.point, epoch}, ae::PointId{targets[i]}, ae::FacetId{facet}});
+            continue;
+        }
         auto old = following.current.points[2 * i];
         auto recent = following.current.points[2 * i + 1];
         old.wake_facet = ae::FacetId{facet + 8};
@@ -5597,7 +5653,7 @@ void verify_third_motion(
         c::DiscreteWakePanel{ae::FacetId{306}, ae::P1StrengthId{122}, ae::P1StrengthId{132}},
         c::DiscreteWakePanel{ae::FacetId{308}, ae::P1StrengthId{131}, ae::P1StrengthId{141}},
         c::DiscreteWakePanel{ae::FacetId{310}, ae::P1StrengthId{132}, ae::P1StrengthId{142}}};
-    const auto third_history = following.history(panels3);
+    const auto third_history = following.history(std::span{panels3}.first(window ? 2U : 6U));
     with_material_quad(
         plan, 0., nullptr,
         [&](const ae::GeometryInput& input, const ae::GlobalTopology& topology,
@@ -5639,24 +5695,36 @@ void verify_third_motion(
             CHECK(last.transport <= settings.velocity_metres_per_second);
             CHECK(last.normal_velocity <= settings.velocity_metres_per_second);
             CHECK(last.circulation_change <= settings.circulation_metres_squared_per_second);
+            if (window)
+                check_failure(trial.following(air_input.history, UINT64_C(100000000000), plan),
+                              core::FailureCode::StaleGeneration);
             const auto end = take(trial.following(third_history, UINT64_C(100000000000), plan));
             CHECK(q(end.motion.seconds) == Q{15} / 4);
-            REQUIRE(end.current.points.size() == 12);
-            REQUIRE(end.boundary.history.columns.size() == 6);
-            for (std::size_t i = 0; i < 6; ++i) {
-                const auto expected = i < 2 ? following.boundary.collocations[i].circulation
-                                            : following.boundary.history.columns[i - 2].strength;
-                CHECK(mixed_wake_word(end.boundary.history.columns[i].strength) ==
-                      mixed_wake_word(expected));
-            }
+            REQUIRE(end.current.points.size() == advancing.size());
+            REQUIRE(end.boundary.history.columns.size() == third_history.panels.size());
+            if (window) {
+                verify_window_retirement(following, trial, end);
+                for (std::size_t i = 0; i < advancing.size(); ++i) {
+                    CHECK(end.current.points[i].point == advancing[i].point);
+                    CHECK(end.current.points[i].release == advancing[i].release);
+                }
+            } else
+                for (std::size_t i = 0; i < 6; ++i) {
+                    const auto expected = i < 2
+                                              ? following.boundary.collocations[i].circulation
+                                              : following.boundary.history.columns[i - 2].strength;
+                    CHECK(mixed_wake_word(end.boundary.history.columns[i].strength) ==
+                          mixed_wake_word(expected));
+                }
             std::vector<c::WakeMaterialPoint> births, retained;
             for (const auto& point : advancing)
                 (point.release.epoch == epoch ? births : retained).push_back(point);
             verify_mixed_wake_trapezoid(trial.transport, following.boundary, end.boundary, births);
-            verify_mixed_wake_bdf2(trial.transport, first.boundary, following.boundary,
-                                   end.boundary, retained, following.older.points);
+            if (!window)
+                verify_mixed_wake_bdf2(trial.transport, first.boundary, following.boundary,
+                                       end.boundary, retained, following.older.points);
 
-            for (std::size_t i = 0; i < 12; ++i) {
+            for (std::size_t i = 0; i < advancing.size(); ++i) {
                 const auto row = take(trial.transport.material_row(i));
                 for (const auto& component : row.residual) {
                     const auto [value, width] = mixed_wake_envelope(component);
@@ -5668,7 +5736,8 @@ void verify_third_motion(
                                   first.motion.position_metres.values, nullptr,
                                   workspaces.structure, plan, &following);
         },
-        MaterialQuadWake::ThirdRow, MixedAdvection::Gust, 0., test_geometry::context(), {}, 2000);
+        window ? MaterialQuadWake::ReplaceAgain : MaterialQuadWake::ThirdRow, MixedAdvection::Gust,
+        0., test_geometry::context(), {}, 2000);
 }
 
 void verify_first_motion(
@@ -5756,7 +5825,7 @@ void verify_first_motion(
         std::get<std::reference_wrapper<const c::CasePgBareJ1State>>(air_input.history.earlier)
             .get();
     if (mode != MixedSolveCheck::First) {
-        const bool window = mode == MixedSolveCheck::Window;
+        const bool window = mode == MixedSolveCheck::Window || mode == MixedSolveCheck::Repeat;
         if (window) {
             const auto& first = answer.transport.strength.material();
             const auto& requirements = first.window();
@@ -5863,44 +5932,7 @@ void verify_first_motion(
                 REQUIRE(result.current.points.size() == advancing.size());
                 REQUIRE(result.boundary.history.columns.size() == history.panels.size());
                 if (window) {
-                    const auto& material = solved.transport.strength.material();
-                    const auto& requirements = material.window();
-                    if (!requirements) {
-                        FAIL("Retiring a row must preserve the Case window");
-                        return;
-                    }
-                    CHECK(q(requirements->duration_seconds) == Q{5} / 4);
-                    CHECK(q(requirements->distance_metres) == Q{1});
-                    CHECK(q(requirements->error_budget) == Q{1} / 100);
-                    CHECK(requirements->rows == 1);
-                    REQUIRE(material.retired_count() == 4);
-                    REQUIRE_FALSE(solved.transport.bdf2);
-                    const auto before = following.boundary.contact.geometry();
-                    if (!before) {
-                        FAIL("Retired positions require the previous solved geometry");
-                        return;
-                    }
-                    for (std::size_t i = 0; i < 4; ++i) {
-                        const auto saved = take(material.retired_sample(i));
-                        const auto& expected = following.current.points[i];
-                        CHECK(saved.material.release == expected.release);
-                        CHECK(saved.material.point == expected.point);
-                        const auto xyz = test_geometry::take(
-                            before->get().point_words(expected.point, ae::Configuration::Current));
-                        for (std::size_t k = 0; k < 3; ++k)
-                            CHECK(mixed_wake_word(saved.parent_position_metres[k]) ==
-                                  mixed_wake_word(xyz[k]));
-                    }
-                    const auto retired = solved.transport.strength.retired_history();
-                    REQUIRE(retired.size() == 2);
-                    for (std::size_t i = 0; i < 2; ++i) {
-                        const auto& prior = following.boundary.history.columns[i];
-                        CHECK(retired[i].trace.id == prior.id);
-                        CHECK(mixed_wake_word(retired[i].trace.strength) ==
-                              mixed_wake_word(prior.strength));
-                        CHECK(mixed_wake_word(result.boundary.history.columns[i].strength) ==
-                              mixed_wake_word(following.boundary.collocations[i].circulation));
-                    }
+                    verify_window_retirement(following, solved, result);
                 } else
                     verify_mixed_wake_bdf2(solved.transport, air_input.history.parent.wake.source,
                                            following.boundary, result.boundary, retained,
@@ -5914,9 +5946,9 @@ void verify_first_motion(
                         CHECK(abs(value) + width < Q{1} / 1000000000);
                     }
                 }
-                if (mode == MixedSolveCheck::Three) {
-                    verify_third_motion(following, result, bind_loads, owner, resources, second_air,
-                                        second_work, parts, work, caps, settings, plan);
+                if (mode == MixedSolveCheck::Three || mode == MixedSolveCheck::Repeat) {
+                    verify_third_motion(window, following, result, bind_loads, owner, resources,
+                                        second_air, second_work, parts, work, caps, settings, plan);
                     return;
                 }
                 const auto second_destination = bind_loads(solved.stage);
@@ -6249,9 +6281,9 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                              bool is_bending = false,
                              MixedSolveCheck solve_check = MixedSolveCheck::Skip,
                              bool inspect_start = false) {
-    const bool continuous = solve_check == MixedSolveCheck::Two ||
-                            solve_check == MixedSolveCheck::Three ||
-                            solve_check == MixedSolveCheck::Window;
+    const bool continuous =
+        solve_check == MixedSolveCheck::Two || solve_check == MixedSolveCheck::Three ||
+        solve_check == MixedSolveCheck::Window || solve_check == MixedSolveCheck::Repeat;
     const bool first_dynamic = continuous || solve_check == MixedSolveCheck::First;
     const bool dynamic = solve_check != MixedSolveCheck::Skip;
     namespace ae = uvlas::aero::detail;
@@ -6481,7 +6513,7 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
             "kind":"active","surface_degree":36,"thickness_points":9,
             "independent_surface_degree":37,"independent_thickness_points":10,
             "absolute":1e-12,"relative":1e-12,"maximum_subdivisions":10})"));
-    if (solve_check == MixedSolveCheck::Window)
+    if (solve_check == MixedSolveCheck::Window || solve_check == MixedSolveCheck::Repeat)
         wire.field("analysis")
             .field("wake")
             .set(
@@ -7976,6 +8008,13 @@ TEST_CASE(
     "A mixed shell reaches the terminal third release from startup",
     "[.mixed-three-steps][verification][negative][J1-D01][J1-D02][J1-D03][UW-D03][UW-D04][N4-05]") {
     check_material_assembly(false, false, false, true, MixedSolveCheck::Three, true);
+}
+
+TEST_CASE(
+    "A mixed shell replaces a closed wake twice at consecutive releases",
+    "[.mixed-repeated-retirement][verification][negative][J1-D01][J1-D02][J1-D03][UW-D03][UW-D04]["
+    "UW-D08][N4-05]") {
+    check_material_assembly(false, false, false, true, MixedSolveCheck::Repeat, true);
 }
 
 TEST_CASE("A closed one-row trial keeps its original retired samples in a mixed Case",
