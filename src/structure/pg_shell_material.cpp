@@ -36,7 +36,8 @@ const R& entry(const Matrix& matrix, std::size_t i, std::size_t j) {
 
 // Exact LDL pivots. Scaling only the diagonal by 1-tau tests
 // D^-1 C D^-1 - tau I by congruence, with D^2 = diag(C).
-bool positive(const Matrix& value, const R& diagonal_scale, ReferenceArithmetic& math) {
+bool positive(const Matrix& value, const R& diagonal_scale, ReferenceArithmetic& math,
+              bool allow_zero = false) {
     Matrix remaining;
     for (std::size_t i = 0; i < order; ++i) {
         for (std::size_t j = 0; j < i; ++j)
@@ -45,8 +46,18 @@ bool positive(const Matrix& value, const R& diagonal_scale, ReferenceArithmetic&
     }
     for (std::size_t k = 0; k < order; ++k) {
         const auto& pivot = entry(remaining, k, k);
-        if (pivot.sign() <= 0)
+        if (pivot.sign() < 0)
             return false;
+        if (pivot.sign() == 0) {
+            if (!allow_zero)
+                return false;
+            for (std::size_t i = k + 1; i < order; ++i) {
+                math.charge();
+                if (entry(remaining, i, k).sign() != 0)
+                    return false;
+            }
+            continue;
+        }
         for (std::size_t i = k + 1; i < order; ++i) {
             const auto multiplier = math.div(entry(remaining, i, k), pivot);
             for (std::size_t j = k + 1; j <= i; ++j) {
@@ -56,6 +67,26 @@ bool positive(const Matrix& value, const R& diagonal_scale, ReferenceArithmetic&
         }
     }
     return true;
+}
+
+std::array<PgReferenceScalar, order * order> normalize_coefficients(Matrix&& value,
+                                                                    bool engineering_input,
+                                                                    const R& two,
+                                                                    ReferenceArithmetic& math) {
+    std::array<PgReferenceScalar, order * order> output;
+    for (std::size_t i = 0; i < order; ++i) {
+        for (std::size_t j = 0; j < order; ++j) {
+            auto& input = value[i * order + j];
+            auto& coefficient = output[i * order + j];
+            if (!engineering_input || (i < 3 && j < 3))
+                coefficient.rational = std::move(input);
+            else if (i >= 3 && j >= 3)
+                coefficient.rational = math.mul(two, input);
+            else
+                coefficient.radical = std::move(input);
+        }
+    }
+    return output;
 }
 
 void qualify(const Matrix& value, const R& one, const R& reduced_diagonal,
@@ -586,6 +617,76 @@ void add_gradient_column(std::array<PgReferenceScalar, 9>& gradient, std::size_t
     }
 }
 
+std::array<Bound, order> mandel_rate(const Tensor& f, const Tensor& df, const Tensor& axes,
+                                     const R& half, const Bound& sqrt_two,
+                                     const MaterialBounds& bounds) {
+    auto& math = bounds.math;
+    const auto fa = multiply(f, axes, RightTensor::AsStored, bounds);
+    const auto dfa = multiply(df, axes, RightTensor::AsStored, bounds);
+    const std::array base{column(fa, 0, math), column(fa, 1, math), column(fa, 2, math)};
+    const std::array delta{column(dfa, 0, math), column(dfa, 1, math), column(dfa, 2, math)};
+    const auto mandel_shear = bounds.scale(sqrt_two, half);
+    std::array<Bound, order> rate;
+    for (std::size_t k = 0; k < order; ++k) {
+        const auto [i, j] = mandel_axes[k];
+        auto component = dot(base[i], delta[j], bounds);
+        if (i != j)
+            component = bounds.multiply(bounds.add(component, dot(delta[i], base[j], bounds)),
+                                        mandel_shear);
+        rate[k] = std::move(component);
+    }
+    return rate;
+}
+
+std::array<Bound, order>
+apply_mandel(const std::array<PgReferenceScalar, order * order>& coefficients,
+             const std::array<Bound, order>& strain, const Bound& sqrt_two,
+             const MaterialBounds& bounds) {
+    std::array<Bound, order> stress;
+    for (std::size_t i = 0; i < order; ++i)
+        for (std::size_t j = 0; j < order; ++j)
+            stress[i] = bounds.add(
+                stress[i],
+                bounds.multiply(bounds.radical(coefficients[i * order + j], sqrt_two), strain[j]));
+    return stress;
+}
+
+Tensor coefficient_gradient(const PgShellPatchPoint& point,
+                            std::span<const PgCartesianExactPosition> coefficients,
+                            const Bound& root, const MaterialBounds& bounds) {
+    auto& math = bounds.math;
+    std::array<PgReferenceScalar, 9> gradient;
+    const auto shapes = point.shapes.values();
+    ReferenceRadicals exact{math, point.reference.g};
+    for (std::size_t j = 0; j < shapes.size(); ++j) {
+        math.visit(1);
+        for (std::size_t a = 0; a < 3; ++a) {
+            const auto& coefficient = coefficients[j][a];
+            if (coefficient.sign() != 0)
+                add_gradient_column(gradient, a, shapes[j].physical_gradient_per_metre, coefficient,
+                                    exact);
+        }
+    }
+    Tensor result;
+    for (std::size_t j = 0; j < result.size(); ++j)
+        result[j] = bounds.radical(gradient[j], root);
+    return result;
+}
+
+PgShellReferenceAxes reference_axes(const PgShellPointAxes& axes, const PgReferenceValue& point) {
+    return std::visit(
+        [&](const auto& sampled) -> PgShellReferenceAxes {
+            using Sample = std::decay_t<decltype(sampled)>;
+            if constexpr (std::is_same_v<Sample, PgShellProjectedFibre>)
+                return PgShellProjectedAxes{point, sampled};
+            else if constexpr (!std::is_same_v<Sample, PgShellExplicitAxes>)
+                return PgShellReferencedAxes{point, sampled};
+            else
+                return sampled;
+        },
+        axes);
+}
+
 Tensor first_pk_derivative(const PgShellElasticLaw& law, const PgShellMaterialPointResponse& value,
                            const Tensor& f, const Tensor& df, const MaterialBounds& bounds) {
     auto& math = bounds.math;
@@ -593,28 +694,8 @@ Tensor first_pk_derivative(const PgShellElasticLaw& law, const PgShellMaterialPo
     const auto half = math.div(one, two);
     const auto sqrt_two = bounds.root(two);
     const auto& axes = value.reference_axes;
-    const auto fa = multiply(f, axes, RightTensor::AsStored, bounds);
-    const auto dfa = multiply(df, axes, RightTensor::AsStored, bounds);
-    const std::array base_columns{column(fa, 0, math), column(fa, 1, math), column(fa, 2, math)};
-    const std::array delta_columns{column(dfa, 0, math), column(dfa, 1, math),
-                                   column(dfa, 2, math)};
-    const auto mandel_shear = bounds.scale(sqrt_two, half);
-    std::array<Bound, order> green, stress;
-    for (std::size_t k = 0; k < order; ++k) {
-        const auto [i, j] = mandel_axes[k];
-        auto derivative = dot(base_columns[i], delta_columns[j], bounds);
-        if (i != j)
-            derivative = bounds.multiply(
-                bounds.add(derivative, dot(delta_columns[i], base_columns[j], bounds)),
-                mandel_shear);
-        green[k] = std::move(derivative);
-    }
-    for (std::size_t i = 0; i < order; ++i) {
-        for (std::size_t j = 0; j < order; ++j) {
-            const auto stiffness = bounds.radical(law.stiffness()[i * order + j], sqrt_two);
-            stress[i] = bounds.add(stress[i], bounds.multiply(stiffness, green[j]));
-        }
-    }
+    const auto green = mandel_rate(f, df, axes, half, sqrt_two, bounds);
+    const auto stress = apply_mandel(law.stiffness(), green, sqrt_two, bounds);
     const auto local_stress = stress_tensor(stress, sqrt_two, half, bounds);
     const auto world_stress = multiply(multiply(axes, local_stress, RightTensor::AsStored, bounds),
                                        axes, RightTensor::Transposed, bounds);
@@ -783,22 +864,34 @@ core::Result<PgShellElasticLaw> PgShellElasticLaw::prepare(const PgElasticity& i
         qualify(law.coefficients, one, reduced_diagonal, math);
         const auto* full = std::get_if<PgEffectiveElasticity>(&input);
         const bool engineering_stiffness = full && engineering(full->components);
-        std::array<PgReferenceScalar, order * order> stiffness;
-        for (std::size_t i = 0; i < order; ++i) {
-            for (std::size_t j = 0; j < order; ++j) {
-                auto& input_value = law.coefficients[i * order + j];
-                auto& output = stiffness[i * order + j];
-                if (!engineering_stiffness || (i < 3 && j < 3))
-                    output.rational = std::move(input_value);
-                else if (i >= 3 && j >= 3)
-                    output.rational = math.mul(two, input_value);
-                else
-                    output.radical = std::move(input_value);
-            }
-        }
+        auto stiffness =
+            normalize_coefficients(std::move(law.coefficients), engineering_stiffness, two, math);
         auto rho = math.copy(density);
         return PgShellElasticLaw{std::move(stiffness), std::move(rho),
                                  std::move(law.correction_squared), math.info()};
+    });
+}
+
+core::Result<PgShellViscousLaw> PgShellViscousLaw::prepare(std::array<ExactRational, 36> value,
+                                                           PgMaterialComponents components,
+                                                           const PgReferenceLimits& limits,
+                                                           core::ResourcePlan& plan) noexcept {
+    return partition_entry([&]() -> core::Result<PgShellViscousLaw> {
+        ReferenceArithmetic math{limits, plan};
+        math.admit(256);
+        const auto one = math.constant("1"), two = math.constant("2");
+        const auto tag = engineering(components);
+        for (std::size_t i = 0; i < order; ++i) {
+            for (std::size_t j = 0; j < i; ++j) {
+                if (math.compare(entry(value, i, j), entry(value, j, i)) != 0)
+                    partition_fail(invalid);
+            }
+        }
+        // The engineering-to-Mandel map is a positive diagonal congruence.
+        if (!positive(value, one, math, true))
+            partition_fail(invalid);
+        auto viscosity = normalize_coefficients(std::move(value), tag, two, math);
+        return PgShellViscousLaw{std::move(viscosity), math.info()};
     });
 }
 
@@ -1014,17 +1107,7 @@ enclose_pg_shell_material_point(const PgShellElasticLaw& law, const PgInitialGre
         // The reference and shapes remain live for later physical assembly.
         const auto kept = detail::partition_add(88, detail::partition_mul(8, point.shapes.size()));
         math.reserve_nested_rationals(point_limits.algebra, kept);
-        const auto source = std::visit(
-            [&](const auto& sampled) -> PgShellReferenceAxes {
-                using Sample = std::decay_t<decltype(sampled)>;
-                if constexpr (std::is_same_v<Sample, PgShellProjectedFibre>)
-                    return PgShellProjectedAxes{point.reference, sampled};
-                else if constexpr (!std::is_same_v<Sample, PgShellExplicitAxes>)
-                    return PgShellReferencedAxes{point.reference, sampled};
-                else
-                    return sampled;
-            },
-            axes);
+        const auto source = reference_axes(axes, point.reference);
         return enclose_pg_shell_material_point(law, input, source, point.deformation_gradient,
                                                point_limits, plan);
     });
@@ -1051,23 +1134,9 @@ core::Result<PgShellMaterialPointLinearization> linearize_pg_shell_material_poin
         math.charge(value.material.work.scalar_operations);
         math.visit(value.material.work.partition_visits);
         math.admit(detail::partition_add(512, detail::partition_mul(11, shapes.size())));
-        std::array<PgReferenceScalar, 9> gradient;
-        const auto& g = point.reference.g;
-        ReferenceRadicals exact{math, g};
-        for (std::size_t j = 0; j < shapes.size(); ++j) {
-            math.visit(1);
-            for (std::size_t a = 0; a < 3; ++a) {
-                const auto& coefficient = direction.coefficients_metres[j][a];
-                if (coefficient.sign() != 0)
-                    add_gradient_column(gradient, a, shapes[j].physical_gradient_per_metre,
-                                        coefficient, exact);
-            }
-        }
         const MaterialBounds bounds{math};
-        const auto root = bounds.root(g);
-        Tensor df;
-        for (std::size_t j = 0; j < df.size(); ++j)
-            df[j] = bounds.radical(gradient[j], root);
+        const auto root = bounds.root(point.reference.g);
+        const auto df = coefficient_gradient(point, direction.coefficients_metres, root, bounds);
         auto derivative = first_pk_derivative(law, value, point.deformation_gradient, df, bounds);
         value.material.work = math.info();
         return PgShellMaterialPointLinearization{std::move(value), std::move(derivative)};
@@ -1182,6 +1251,105 @@ assemble_pg_shell_elastic_volume(const PgPreparedPatch& patch, const PgShellPatc
     return assemble_elastic_volume(patch, state, samples, direction, resolution, limits, plan);
 }
 
+core::Result<PgShellViscousVolumeAction>
+assemble_pg_shell_viscous_volume(const PgPreparedPatch& patch, const PgShellPatchState& state,
+                                 std::span<const PgCartesianExactPosition> velocity,
+                                 std::span<const std::optional<PgShellViscousVolumeSample>> samples,
+                                 const PgShellViscousVolumeResolution& resolution,
+                                 const PgReferenceLimits& limits,
+                                 core::ResourcePlan& plan) noexcept {
+    return evaluate([&]() -> core::Result<PgShellViscousVolumeAction> {
+        ReferenceArithmetic math{limits, plan};
+        math.cancel();
+        const auto info = partition_take(patch.info());
+        if (state.patch != info.identity)
+            partition_fail(core::FailureCode::StaleGeneration);
+        const auto rank = info.basis.rank;
+        if (state.coordinates_metres.size() != rank || velocity.size() != rank ||
+            resolution.power_width_watts.sign() < 0 || resolution.force_width_newtons.sign() < 0)
+            partition_fail(invalid);
+        if (resolution.fractional_bits > 1024)
+            partition_fail(core::FailureCode::PrecisionUnsupported);
+        validate_samples(patch, samples, math);
+
+        const auto live = detail::partition_mul(20, rank);
+        math.admit(detail::partition_add(640, live));
+        auto force = partition_take(plan.allocate<PgShellCartesianEnclosure>(
+            detail::partition_index(rank), core::Operation::EvaluateStructure));
+        const MaterialBounds bounds{math};
+        const VolumeSum sum{bounds, resolution.fractional_bits};
+        const auto one = math.constant("1"), two = math.constant("2");
+        const auto half = math.div(one, two);
+        const auto sqrt_two = bounds.root(two);
+        Bound power;
+        for (const auto& slot : samples) {
+            const auto& sample = *bound_descriptor(&slot);
+            math.visit(1);
+            auto point = partition_take(enclose_pg_shell_patch_point(
+                patch, state, PgReferencePoint{sample.quadrature.point},
+                remaining_limits(math, detail::partition_add(live, 8)), plan));
+            record_work(math, point.work);
+            const auto& f = point.deformation_gradient;
+            const auto det = determinant(f, bounds);
+            require_positive(det, core::FailureCode::GeometryInvalid);
+            const auto root = bounds.root(point.reference.g);
+            const auto weight =
+                volume_weight(point.reference, sample.quadrature.weight, root, bounds);
+            const auto df = coefficient_gradient(point, velocity, root, bounds);
+            const auto axes =
+                std::visit([&](const auto& source) { return material_axes(source, one, bounds); },
+                           reference_axes(sample.axes, point.reference));
+            const auto strain_rate = mandel_rate(f, df, axes, half, sqrt_two, bounds);
+            const auto stress = apply_mandel(sample.law.viscosity(), strain_rate, sqrt_two, bounds);
+            Bound density;
+            for (std::size_t j = 0; j < order; ++j)
+                density = bounds.add(density, bounds.multiply(stress[j], strain_rate[j]));
+            sum.add(power, bounds.multiply(weight, density));
+            const auto local = stress_tensor(stress, sqrt_two, half, bounds);
+            const auto world = multiply(multiply(axes, local, RightTensor::AsStored, bounds), axes,
+                                        RightTensor::Transposed, bounds);
+            const auto piola = multiply(f, world, RightTensor::AsStored, bounds);
+            add_weighted_stress(force.values(), piola, point.shapes.values(), weight, root, sum);
+        }
+        sum.check_width(power, resolution.power_width_watts);
+        for (const auto& column : force.values())
+            for (const auto& component : column)
+                sum.check_width(component, resolution.force_width_newtons);
+        return PgShellViscousVolumeAction{info.identity, std::move(power), std::move(force),
+                                          math.info()};
+    });
+}
+
+template <class Sample, class Density>
+static std::span<const PgPartitionVolume>
+qualify_mass_rule(const PgPreparedPatch& patch, std::span<const Sample> samples,
+                  std::span<const Density> densities, ReferenceArithmetic& math) {
+    const auto source = patch_reference(patch);
+    const auto volumes = partition_take(source.partition.volumes());
+    const auto layers = partition_take(source.partition.layers());
+    if (densities.size() != layers.size())
+        partition_fail(invalid);
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        math.visit(1);
+        const auto& density = *bound_descriptor(&densities[i]);
+        if (density.layer != layers[i].id || density.kilograms_per_cubic_metre.sign() <= 0)
+            partition_fail(invalid);
+    }
+    const auto count = detail::partition_index(volumes.size());
+    core::Index previous = -1;
+    for (const auto& sample : samples)
+        static_cast<void>(advance_volume(quadrature_view(sample), count, previous, math));
+    require_full_rule(count, previous);
+    return volumes;
+}
+
+static Bound weighted_mass(const PgReferenceValue& reference, const R& weight,
+                           const PgShellLayerDensity& density, const Bound& root,
+                           const MaterialBounds& bounds) {
+    return bounds.scale(volume_weight(reference, weight, root, bounds),
+                        density.kilograms_per_cubic_metre);
+}
+
 template <class Sample, class Density>
 static core::Result<PgShellMassVolumeAction>
 apply_consistent_mass(const PgPreparedPatch& patch, std::span<const Sample> samples,
@@ -1201,22 +1369,7 @@ apply_consistent_mass(const PgPreparedPatch& patch, std::span<const Sample> samp
             partition_fail(invalid);
         if (resolution.fractional_bits > 1024)
             partition_fail(Code::PrecisionUnsupported);
-        const auto source = patch_reference(patch);
-        const auto volumes = partition_take(source.partition.volumes());
-        const auto layers = partition_take(source.partition.layers());
-        if (densities.size() != layers.size())
-            partition_fail(invalid);
-        for (std::size_t i = 0; i < layers.size(); ++i) {
-            math.visit(1);
-            const auto& density = *bound_descriptor(&densities[i]);
-            if (density.layer != layers[i].id || density.kilograms_per_cubic_metre.sign() <= 0)
-                partition_fail(invalid);
-        }
-        const auto count = detail::partition_index(volumes.size());
-        core::Index previous = -1;
-        for (const auto& sample : samples)
-            static_cast<void>(advance_volume(quadrature_view(sample), count, previous, math));
-        require_full_rule(count, previous);
+        const auto volumes = qualify_mass_rule(patch, samples, densities, math);
         math.admit(detail::partition_add(384, detail::partition_mul(17, rank)));
         auto action = partition_take(plan.allocate<PgShellCartesianEnclosure>(
             detail::partition_index(rank), core::Operation::EvaluateStructure));
@@ -1234,9 +1387,8 @@ apply_consistent_mass(const PgPreparedPatch& patch, std::span<const Sample> samp
             const auto root = bounds.root(ref.g);
             const auto& volume = volumes[static_cast<std::size_t>(sample.point.volume)];
             const auto layer = static_cast<std::size_t>(volume.layer);
-            const auto& density = bound_descriptor(&densities[layer])->kilograms_per_cubic_metre;
-            const auto weighted_density =
-                bounds.scale(volume_weight(ref, sample.weight, root, bounds), density);
+            const auto& density = *bound_descriptor(&densities[layer]);
+            const auto weighted_density = weighted_mass(ref, sample.weight, density, root, bounds);
             sum.add(mass, weighted_density);
             ReferenceRadicals exact{math, ref.g};
             PgReferenceVector displacement;
@@ -1269,6 +1421,74 @@ apply_consistent_mass(const PgPreparedPatch& patch, std::span<const Sample> samp
                                        math.info()};
     });
 }
+core::Result<PgShellMassMatrix> assemble_pg_shell_consistent_mass(
+    const PgPreparedPatch& patch, std::span<const PgOwnedDiscreteVolumePoint> samples,
+    std::span<const std::optional<PgShellLayerDensity>> densities,
+    const PgShellMassMatrixResolution& resolution, const PgReferenceLimits& limits,
+    core::ResourcePlan& plan) noexcept {
+    return evaluate([&]() -> core::Result<PgShellMassMatrix> {
+        ReferenceArithmetic math{limits, plan};
+        math.cancel();
+        if (resolution.entry_width_kg.sign() < 0 || resolution.mass_width_kg.sign() < 0)
+            partition_fail(invalid);
+        if (resolution.fractional_bits > 1024)
+            partition_fail(core::FailureCode::PrecisionUnsupported);
+        const auto info = partition_take(patch.info());
+        const auto volumes = qualify_mass_rule(patch, samples, densities, math);
+        const auto rank = info.basis.rank;
+        const auto entries = detail::partition_mul(rank, detail::partition_add(rank, 1)) / 2;
+        const auto shape_slots = detail::partition_mul(rank, 2);
+        const auto kept = detail::partition_add(
+            2, detail::partition_add(detail::partition_mul(entries, 2), shape_slots));
+        // The point evaluation accounts for its own row. Both the returned
+        // exact row and the enclosed shapes are live during accumulation.
+        math.admit(detail::partition_add(384, detail::partition_add(kept, shape_slots)));
+        auto lower = partition_take(plan.allocate<Bound>(detail::partition_index(entries),
+                                                         core::Operation::EvaluateStructure));
+        auto shapes = partition_take(plan.allocate<Bound>(detail::partition_index(rank),
+                                                          core::Operation::EvaluateStructure));
+        const MaterialBounds bounds{math};
+        const VolumeSum sum{bounds, resolution.fractional_bits};
+        Bound mass;
+        for (const auto& entry : samples) {
+            math.visit(1);
+            const auto sample = quadrature_view(entry);
+            const auto row = partition_take(detail::PgConditionedVolumeRow::evaluate(
+                patch.conditioning(), sample.point, remaining_limits(math, kept), plan));
+            record_work(math, row.work);
+            const auto& reference = row.reference;
+            const auto root = bounds.root(reference.g);
+            const auto layer = static_cast<std::size_t>(
+                volumes[static_cast<std::size_t>(sample.point.volume)].layer);
+            const auto weight =
+                weighted_mass(reference, sample.weight, *densities[layer], root, bounds);
+            sum.add(mass, weight);
+            for (std::size_t i = 0; i < rank; ++i) {
+                math.visit(1);
+                shapes.values()[i] = bounds.radical(row.values.values()[i], root);
+            }
+            std::size_t index = 0;
+            for (std::size_t i = 0; i < rank; ++i) {
+                const auto& value = shapes.values()[i];
+                for (std::size_t j = 0; j < i; ++j) {
+                    math.visit(1);
+                    const auto pair = bounds.multiply(value, shapes.values()[j]);
+                    sum.add(lower.values()[index++], bounds.multiply(weight, pair));
+                }
+                math.visit(1);
+                sum.add(lower.values()[index++], bounds.multiply(weight, bounds.square(value)));
+            }
+        }
+        sum.check_width(mass, resolution.mass_width_kg);
+        for (const auto& entry : lower.values()) {
+            math.visit(1);
+            sum.check_width(entry, resolution.entry_width_kg);
+        }
+        return PgShellMassMatrix{info.identity, rank, std::move(mass), std::move(lower),
+                                 math.info()};
+    });
+}
+
 core::Result<PgShellMassVolumeAction> apply_pg_shell_consistent_mass(
     const PgPreparedPatch& patch, std::span<const PgDiscreteVolumePoint> samples,
     std::span<const PgShellLayerDensity> densities, const PgShellPatchDirection& direction,

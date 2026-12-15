@@ -1192,6 +1192,12 @@ uvlas_add_test(aero.uniform_flow
     LIBS uvlas_aero)
 target_include_directories(uvlas_test_aero_uniform_flow PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
+uvlas_add_test(coupling.j1_initial_system
+    LABELS verification negative
+    SOURCES coupling/j1_initial_system_test.cpp
+    LIBS uvlas_coupling Boost::multiprecision)
+target_include_directories(uvlas_test_coupling_j1_initial_system PRIVATE "${PROJECT_SOURCE_DIR}/src")
+
 uvlas_add_test(coupling.case_pg_shell_material
     LABELS V-MAT integration negative verification
     SOURCES coupling/case_pg_shell_material_test.cpp

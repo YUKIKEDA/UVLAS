@@ -182,6 +182,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
                          src/coupling/case_material_chart.cpp
                          src/coupling/case_pg_shell_material.cpp
                          src/coupling/case_pg_lateral_traction.cpp
+                         src/coupling/case_pg_prescribed_pressure.cpp
                          src/coupling/case_pg_flat_quadrature.cpp
                          src/coupling/case_pg_flat_line_search.cpp
                          src/coupling/case_pg_flat_reaction.cpp
@@ -206,6 +207,9 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
                          src/coupling/case_material_surface_model.cpp
     src/coupling/fixed_bdf2_circulation.cpp
     src/coupling/fixed_wake_transport.cpp
+    src/coupling/case_pg_j1_constraints.cpp
+    src/coupling/case_pg_j1_structure.cpp
+    src/coupling/case_pg_bare_j1.cpp
     src/coupling/wake_strength_transition.cpp
     src/coupling/case_known_flow.cpp
     src/coupling/case_aero_attachment.cpp

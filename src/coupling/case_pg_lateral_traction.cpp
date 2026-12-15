@@ -1,6 +1,7 @@
 #include "case_pg_lateral_traction.hpp"
 
 #include "io/si_case_detail.hpp"
+#include "pg_aero_attachment.hpp"
 #include "structure/pg_material_grid.hpp"
 #include "structure/pg_reference_domain.hpp"
 #include "structure/pg_reference_projection.hpp"
@@ -64,7 +65,7 @@ BoundaryView boundary_view(const pg::PgPreparedPatch& patch) {
 }
 
 template <class Visit>
-void visit_loads(const s::Shell& shell, const s::AnalysisStatic& analysis,
+void visit_loads(const s::Shell& shell, decltype(s::AnalysisStatic::loads) analysis_loads,
                  ReferenceArithmetic& math, Visit visit) {
     const auto visit_list = [&](const auto& list, bool member) {
         for (core::Index i = 0; std::cmp_less(i, list.size()); ++i) {
@@ -82,7 +83,7 @@ void visit_loads(const s::Shell& shell, const s::AnalysisStatic& analysis,
         }
     };
     visit_list(shell.loads, true);
-    visit_list(analysis.loads, false);
+    visit_list(analysis_loads, false);
 }
 
 template <class Field>
@@ -95,21 +96,55 @@ R read_quantity(const io::SiCase& source, Field value, io::SchemaDimension units
     return partition_take(io::materialize_rational(recipe, math.leaf_limits, math.plan));
 }
 
+R traction_multiplier(const io::SiCase& source, decltype(s::LoadTraction::multiplier) field,
+                      const R* instant, ReferenceArithmetic& math) {
+    constexpr io::SchemaDimension seconds{{0, 0, 1, 0}}, dimensionless{{0, 0, 0, 0}};
+    const auto time = field.record();
+    if (const auto* constant = std::get_if<s::TimeSeriesConstant>(&time)) {
+        if (constant->value.size() != 1)
+            partition_fail(FailureCode::InvalidInput);
+        return read_quantity(source, partition_take(constant->value.at(0)), dimensionless, math);
+    }
+    const auto* polynomial = std::get_if<s::TimeSeriesPolynomial>(&time);
+    if (instant == nullptr || polynomial == nullptr)
+        partition_fail(FailureCode::Unsupported);
+    if (polynomial->domain.size() != 2 || polynomial->coefficients.size() == 0)
+        partition_fail(FailureCode::InvalidInput);
+    const auto begin =
+        read_quantity(source, partition_take(polynomial->domain.at(0)), seconds, math);
+    const auto end = read_quantity(source, partition_take(polynomial->domain.at(1)), seconds, math);
+    const auto origin = read_quantity(source, polynomial->origin, seconds, math);
+    const auto scale = read_quantity(source, polynomial->scale, seconds, math);
+    if (scale.sign() <= 0 || math.compare(begin, end) >= 0 || math.compare(*instant, begin) < 0 ||
+        math.compare(*instant, end) >= 0)
+        partition_fail(FailureCode::InvalidInput);
+
+    const auto x = math.div(math.sub(*instant, origin), scale);
+    R multiplier;
+    for (auto i = partition_index(polynomial->coefficients.size()); i > 0; --i) {
+        math.visit(1);
+        const auto coefficients = partition_take(polynomial->coefficients.at(i - 1));
+        if (coefficients.size() != 1)
+            partition_fail(FailureCode::InvalidInput);
+        const auto coefficient =
+            read_quantity(source, partition_take(coefficients.at(0)), dimensionless, math);
+        multiplier = math.add(math.mul(multiplier, x), coefficient);
+    }
+    return multiplier;
+}
+
 std::array<R, 3> world_traction(const io::SiCase& source, const s::LoadTraction& traction,
-                                ReferenceArithmetic& math) {
+                                const R* instant, ReferenceArithmetic& math) {
     const auto spatial = traction.spatial.record();
-    const auto time = traction.multiplier.record();
     const auto* vector = std::get_if<s::ReferenceFieldConstant>(&spatial);
-    const auto* multiplier = std::get_if<s::TimeSeriesConstant>(&time);
     if (traction.area.selected() != decltype(traction.area.selected())::ItemReference ||
         traction.frame.selected() != decltype(traction.frame.selected())::ItemWorld ||
-        vector == nullptr || multiplier == nullptr)
+        vector == nullptr)
         partition_fail(FailureCode::Unsupported);
-    if (vector->value.size() != 3 || multiplier->value.size() != 1)
+    if (vector->value.size() != 3)
         partition_fail(FailureCode::InvalidInput);
-    constexpr io::SchemaDimension pressure{{-1, 1, -2, 0}}, dimensionless{{0, 0, 0, 0}};
-    const auto scale =
-        read_quantity(source, partition_take(multiplier->value.at(0)), dimensionless, math);
+    constexpr io::SchemaDimension pressure{{-1, 1, -2, 0}};
+    const auto scale = traction_multiplier(source, traction.multiplier, instant, math);
     std::array<R, 3> result;
     for (core::Index i = 0; i < 3; ++i)
         result[static_cast<std::size_t>(i)] = math.mul(
@@ -480,9 +515,17 @@ CasePgLateralTraction::prepare(const io::SiCase& source, const CaseStaticPgPoint
                                const CasePgLateralTractionRule& rule,
                                const CasePgLateralTractionLimits& limits, core::ResourcePlan& plan,
                                CasePgLateralTractionDiagnostic* diagnostic) noexcept {
+    return prepare_at(source, bound, nullptr, rule, limits, plan, diagnostic);
+}
+
+core::Result<CasePgLateralTraction> CasePgLateralTraction::prepare_at(
+    const io::SiCase& source, const CasePgMaterialPatch& bound, const R* instant,
+    const CasePgLateralTractionRule& rule, const CasePgLateralTractionLimits& limits,
+    core::ResourcePlan& plan, CasePgLateralTractionDiagnostic* diagnostic,
+    pg::PgReferenceCallInfo* used) noexcept {
     CasePgLateralTractionDiagnostic where;
+    ReferenceArithmetic math{limits.reference, plan};
     auto result = partition_entry([&]() -> core::Result<CasePgLateralTraction> {
-        ReferenceArithmetic math{limits.reference, plan};
         math.cancel();
         const auto& typed = partition_take(source.source_case()).get();
         const auto identity = partition_take(typed.identity());
@@ -490,9 +533,15 @@ CasePgLateralTraction::prepare(const io::SiCase& source, const CaseStaticPgPoint
             partition_fail(FailureCode::StaleGeneration);
         const auto root = partition_take(typed.root());
         const auto analysis = root.analysis.record();
-        const auto* statics = std::get_if<s::AnalysisStatic>(&analysis);
-        if (statics == nullptr)
+        const auto loads_in_analysis = [&]() -> decltype(s::AnalysisStatic::loads) {
+            if (instant != nullptr) {
+                if (const auto* transient = std::get_if<s::AnalysisTransient>(&analysis))
+                    return transient->loads;
+            } else if (const auto* statics = std::get_if<s::AnalysisStatic>(&analysis)) {
+                return statics->loads;
+            }
             partition_fail(FailureCode::Unsupported);
+        }();
         const auto model = root.model.record();
         std::optional<s::Shell> shell;
         const auto shell_id = bound.shell().value();
@@ -516,7 +565,7 @@ CasePgLateralTraction::prepare(const io::SiCase& source, const CaseStaticPgPoint
         validate_rule(rule.depth, one, math);
 
         std::uint64_t load_count = 0;
-        visit_loads(*shell, *statics, math, [&](const auto& load, bool) {
+        visit_loads(*shell, loads_in_analysis, math, [&](const auto& load, bool) {
             where.load = load.id.unsigned_value();
             limit(++load_count, limits.maximum_loads);
         });
@@ -528,7 +577,7 @@ CasePgLateralTraction::prepare(const io::SiCase& source, const CaseStaticPgPoint
         std::uint64_t atom_count = 0;
         const auto points_per_atom =
             partition_mul(view.layers.size(), partition_mul(rule.edge.size(), rule.depth.size()));
-        visit_loads(*shell, *statics, math, [&](const auto& traction, bool selected) {
+        visit_loads(*shell, loads_in_analysis, math, [&](const auto& traction, bool selected) {
             const auto region = traction.region.record();
             const auto id = traction.id.unsigned_value(),
                        boundary = region.boundary.unsigned_value();
@@ -546,7 +595,7 @@ CasePgLateralTraction::prepare(const io::SiCase& source, const CaseStaticPgPoint
             atom_count = partition_add(atom_count, count);
             limit(atom_count, limits.maximum_atoms);
             limit(partition_mul(atom_count, points_per_atom), limits.maximum_points);
-            loads.values()[i++] = {world_traction(source, traction, math),
+            loads.values()[i++] = {world_traction(source, traction, instant, math),
                                    partition_index(partition_mul(count, points_per_atom))};
         });
         const auto point_count = partition_mul(atom_count, points_per_atom);
@@ -608,11 +657,80 @@ CasePgLateralTraction::prepare(const io::SiCase& source, const CaseStaticPgPoint
     });
     if (diagnostic != nullptr)
         *diagnostic = result ? CasePgLateralTractionDiagnostic{} : where;
+    if (used != nullptr && result)
+        *used = math.info();
     return result;
 }
 
 core::Result<CasePgLateralTractionForce>
 CasePgLateralTraction::evaluate(const CaseStaticPgPointPatch& bound, double time_seconds,
+                                const CasePgLateralTractionAccuracy& accuracy,
+                                const CasePgLateralTractionLimits& limits, core::ResourcePlan& plan,
+                                CasePgLateralTractionDiagnostic* diagnostic) const noexcept {
+    return assemble(bound, time_seconds, accuracy, limits, plan, diagnostic);
+}
+
+core::Result<CasePgLateralTractionForce> CasePgLateralTraction::evaluate_startup(
+    const io::SiCase& source, const CasePgMaterialPatch& bound,
+    const case_clock_detail::Grid& clock, const PgAeroTrial& trial,
+    const CasePgLateralTractionRule& rule, const CasePgLateralTractionAccuracy& accuracy,
+    const CasePgLateralTractionLimits& limits, core::ResourcePlan& plan,
+    CasePgLateralTractionDiagnostic* diagnostic) noexcept {
+    if (diagnostic != nullptr)
+        *diagnostic = {};
+    return partition_entry([&]() -> core::Result<CasePgLateralTractionForce> {
+        ReferenceArithmetic math{limits.reference, plan};
+        math.cancel();
+        const auto state = partition_take(trial.startup_state());
+        const auto view = partition_take(trial.kinematics());
+        const auto address = view.address;
+        const auto& typed = partition_take(source.source_case()).get();
+        const auto identity = partition_take(typed.identity());
+        if (!io::detail::same_identity(identity, bound.source()) ||
+            !io::detail::same_identity(identity, view.source) ||
+            !io::detail::same_identity(identity, clock.source) ||
+            state.patch != partition_take(bound.patch().info()).identity ||
+            address.stamp != clock.stamp || view.time.stamp != address.stamp ||
+            address.side != aero::detail::pchip::RequestedSide::Right ||
+            view.time.side != address.side || address.step != 0 ||
+            address.interval >= clock.intervals.size())
+            partition_fail(FailureCode::StaleGeneration);
+        const auto& time = clock.intervals.values()[address.interval].begin;
+        if (pg::detail::partition_bits(time) > limits.reference.algebra.maximum_value_bits)
+            partition_fail(FailureCode::ResourceExceeded);
+        const auto exact = partition_take(
+            io::detail::copy_rational_words(time, plan, limits.reference.cancellation));
+        const auto expected = exact.view();
+        const auto same = [&](auto left, auto right) {
+            return std::ranges::equal(left, right, [&](auto a, auto b) {
+                math.visit(1);
+                return a == b;
+            });
+        };
+        if (expected.sign != view.time.time.sign ||
+            !same(expected.numerator, view.time.time.numerator) ||
+            !same(expected.denominator, view.time.time.denominator))
+            partition_fail(FailureCode::StaleGeneration);
+        auto preparation = limits;
+        preparation.reference = remaining(math, 1);
+        pg::PgReferenceCallInfo preparation_work{};
+        const auto prepared = partition_take(prepare_at(source, bound, &time, rule, preparation,
+                                                        plan, diagnostic, &preparation_work));
+        math.charge(preparation_work.scalar_operations);
+        math.visit(preparation_work.partition_visits);
+        auto evaluation = limits;
+        evaluation.reference = remaining(math, 0);
+        auto force = partition_take(
+            prepared.assemble(bound, std::nullopt, accuracy, evaluation, plan, diagnostic));
+        math.charge(force.call_info.scalar_operations);
+        math.visit(force.call_info.partition_visits);
+        force.call_info = math.info();
+        return force;
+    });
+}
+
+core::Result<CasePgLateralTractionForce>
+CasePgLateralTraction::assemble(const CasePgMaterialPatch& bound, std::optional<double> static_time,
                                 const CasePgLateralTractionAccuracy& accuracy,
                                 const CasePgLateralTractionLimits& limits, core::ResourcePlan& plan,
                                 CasePgLateralTractionDiagnostic* diagnostic) const noexcept {
@@ -624,7 +742,7 @@ CasePgLateralTraction::evaluate(const CaseStaticPgPointPatch& bound, double time
         if (!source_ || !io::detail::same_identity(*source_, bound.source()) ||
             shell_ != bound.shell() || patch_ != info.identity)
             partition_fail(FailureCode::StaleGeneration);
-        if (!std::isfinite(time_seconds))
+        if (static_time && !std::isfinite(*static_time))
             partition_fail(FailureCode::Nonfinite);
         if (accuracy.maximum_force_width_newtons.sign() < 0)
             partition_fail(FailureCode::InvalidInput);

@@ -411,12 +411,42 @@ struct PgAeroTrialRow {
     a::ScalarWords circulation{a::SingleWord{0}}, direction{a::SingleWord{0}};
 };
 
+namespace {
+struct RetainedPgWords {
+    core::Precision representation;
+    core::PlannedBuffer<double> high, low;
+
+    [[nodiscard]] s::PgCartesianWords view() const noexcept {
+        return {representation, high.values(), low.values()};
+    }
+};
+
+RetainedPgWords retain_words(s::PgCartesianWords source, core::ResourcePlan& memory,
+                             p::Work& work) {
+    const auto copy = [&](std::span<const double> words) {
+        auto retained = allocate<double>(memory, words.size());
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            work.step();
+            retained.values()[i] = words[i];
+        }
+        return retained;
+    };
+    return {source.representation, copy(source.high), copy(source.low)};
+}
+
+struct PgStartupWords {
+    a::GeometryContext context;
+    RetainedPgWords position, velocity;
+};
+} // namespace
+
 struct PgAeroTrialData {
     std::shared_ptr<const PgAeroMap::Data> map;
     std::array<std::byte, 32> geometry{};
     a::P1ActionStamp stamp{};
     std::optional<a::GlobalContactState> contact;
     std::optional<MixedClock> clock;
+    std::optional<PgStartupWords> startup;
     std::optional<WakeMaterialTransition> wake;
     core::PlannedBuffer<std::optional<PgAeroTrialRow>> rows;
     core::PlannedBuffer<std::optional<EdgeMidpointVelocity>> midpoints;
@@ -673,11 +703,14 @@ core::Result<BareMaterialJ1Rows> PgAeroTrial::bare_material_j1_rows(
             faces.size() != birth_rows.size())
             reject(StaleGeneration);
 
+        const auto startup = take(startup_state());
         const auto motion = take(kinematics());
         const auto& map = data_.values().front().map;
         if (!map || motion.rows.size() != faces.size())
             reject(StaleGeneration);
         const auto& shapes = map->position;
+        if (startup.patch != shapes.source() || loads.original_count() == 0)
+            reject(StaleGeneration);
         const auto columns =
             take(core::checked_byte_count(components(shapes.column_count()), 1, operation));
         const std::array dimensions{static_cast<core::Index>(faces.size()),
@@ -776,11 +809,67 @@ core::Result<BareMaterialJ1Rows> PgAeroTrial::bare_material_j1_rows(
                 }
             }
         }
+        auto point_forces = allocate<std::array<p::Interval, axes>>(memory, vertices.size());
+        for (std::size_t i = 0; i < loads.original_count(); ++i) {
+            work.step();
+            const auto original = take(loads.original(i));
+            if (!original.edge)
+                continue;
+            const auto face = std::ranges::lower_bound(faces, std::optional{original.face},
+                                                       [&](auto left, auto right) {
+                                                           work.step();
+                                                           return left < right;
+                                                       });
+            if (face == faces.end() || *face != original.face)
+                reject(StaleGeneration);
+            const auto& row = motion.rows[static_cast<std::size_t>(face - faces.begin())];
+            if (row->attachment != CaseAeroKinematicsAttachment::StructuralPg)
+                continue;
+            const auto point = vertex_row(vertices, original.canonical, work);
+            if (point == vertices.size())
+                reject(StaleGeneration);
+            auto& force = point_forces.values()[point];
+            for (std::size_t axis = 0; axis < axes; ++axis)
+                force[axis] =
+                    p::add(force[axis], physical_enclosure(original.force[axis], work), work);
+        }
+
+        auto circulatory_force = allocate<std::optional<a::ScaledEnclosure>>(memory, columns);
+        for (std::size_t column = 0; column < shapes.column_count(); ++column) {
+            std::array<p::Interval, axes> generalized{};
+            for (std::size_t point = 0; point < vertices.size(); ++point) {
+                work.step();
+                const auto weight = shape(point, column);
+                const auto& force = point_forces.values()[point];
+                for (std::size_t axis = 0; axis < axes; ++axis)
+                    generalized[axis] =
+                        p::add(generalized[axis], p::multiply(force[axis], weight, work), work);
+            }
+            for (std::size_t axis = 0; axis < axes; ++axis)
+                circulatory_force.values()[axes * column + axis].emplace(
+                    a::enclose_p1_value(generalized[axis], limits.representation, rounding));
+        }
         work.step();
-        return BareMaterialJ1Rows{
-            std::move(bound), shapes.source(),   columns,  std::move(velocity),
-            std::move(load),  std::move(totals), work.used};
+        return BareMaterialJ1Rows{std::move(bound),
+                                  shapes.source(),
+                                  columns,
+                                  std::move(velocity),
+                                  std::move(load),
+                                  std::move(totals),
+                                  std::move(circulatory_force),
+                                  work.used};
     });
+}
+
+core::Result<PgAeroState> PgAeroTrial::startup_state() const& noexcept {
+    const auto records = data_.values();
+    if (!records.empty()) {
+        const auto& trial = records.front();
+        if (const auto& startup = trial.startup)
+            return PgAeroState{trial.map->position.source(), startup->context,
+                               startup->position.view(), startup->velocity.view(), trial.stamp};
+    }
+    return std::unexpected(core::Failure{InvalidInput, operation});
 }
 
 core::Result<CaseAeroKinematicsView> PgAeroTrial::kinematics() const& noexcept {
@@ -1672,6 +1761,11 @@ struct PgAeroBuilder {
             std::optional<CaseFlowClockQuery> address;
             if (mixed->assembly != nullptr)
                 address = mixed->assembly->address;
+            if (kinematics != nullptr && address && address->step == 0 &&
+                address->side == a::pchip::RequestedSide::Right && mixed->assembly->wake == nullptr)
+                out.startup.emplace(PgStartupWords{state.context,
+                                                   retain_words(state.position, memory, work),
+                                                   retain_words(state.velocity, memory, work)});
             const auto source = take(take(mixed->source.source_case()).get().identity());
             out.clock.emplace(std::move(seconds), mixed->time.stamp, mixed->time.side, address,
                               source);

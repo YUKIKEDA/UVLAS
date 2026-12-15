@@ -88,6 +88,10 @@ public:
     [[nodiscard]] core::Result<ExactRational> congruence_bound(const ExactLimits&,
                                                                core::ResourcePlan&) const noexcept;
 
+    /// Exact congruence bound for the continuous density-one flat volume.
+    [[nodiscard]] core::Result<ExactRational>
+    continuous_flat_bound(const ExactLimits&, core::ResourcePlan&) const noexcept;
+
     /// The same admitted physical reference and its unconditioned rank.
     [[nodiscard]] core::Result<const PgReferenceBasis*> reference_basis() const& noexcept;
     [[nodiscard]] core::Result<const PgReferenceBasis*> reference_basis() const&& = delete;
@@ -122,6 +126,7 @@ public:
 
 private:
     friend class PgPreparedPatch;
+    friend class PgFlatGram;
     friend struct detail::PgConditionedVolumeRow;
     friend class detail::PgComposedBasis;
     [[nodiscard]] core::PlannedBuffer<ExactRational>
@@ -137,6 +142,7 @@ private:
                               core::PlannedBuffer<detail::PgConditioningState>) noexcept;
     PgReferenceBasis basis_;
     core::PlannedBuffer<detail::PgConditioningState> state_;
+    bool continuous_flat_{};
 };
 
 } // namespace uvlas::structure

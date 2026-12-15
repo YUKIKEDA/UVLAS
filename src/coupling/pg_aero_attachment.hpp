@@ -270,6 +270,8 @@ struct BareMaterialJ1Rows {
         noncirculatory_load; ///< H, row-major [force, face].
     core::PlannedBuffer<std::optional<aero::detail::ScaledEnclosure>>
         known_derivative; ///< Positive d (fixed-circulation derivative plus birth), in m/s².
+    core::PlannedBuffer<std::optional<aero::detail::ScaledEnclosure>>
+        circulatory_force; ///< Qc in the original PG force columns, in N.
     std::uint64_t used_steps;
 };
 
@@ -320,7 +322,7 @@ public:
                         aero::detail::SharedP1Workspace&, aero::detail::LocalPacketWorkspace&,
                         aero::detail::P1Workspace&, core::ResourcePlan&,
                         const std::stop_token& = {}) const noexcept;
-    /// Replay AD, B, H and d from the same bare typed Case solve, with one work budget.
+    /// Replay AD, B, H, d and Qc from the same bare typed Case solve and work budget.
     /// The birth limit also bounds the projected radius of each combined d row.
     [[nodiscard]] core::Result<BareMaterialJ1Rows>
     bare_material_j1_rows(const io::SiCase&, const DiscreteNonpenetrationInput&,
@@ -328,6 +330,10 @@ public:
                           const MaterialWakeBirthLimits&, aero::detail::SharedP1Workspace&,
                           aero::detail::LocalPacketWorkspace&, aero::detail::P1Workspace&,
                           core::ResourcePlan&, const std::stop_token& = {}) const noexcept;
+
+    /// Borrow the original structural words owned by the bare right-side starting trial.
+    [[nodiscard]] core::Result<PgAeroState> startup_state() const& noexcept;
+    [[nodiscard]] core::Result<PgAeroState> startup_state() const&& = delete;
 
     /// Opt-in physical boundary derivatives. Free wake point rates have their own owner.
     [[nodiscard]] core::Result<CaseAeroKinematicsView> kinematics() const& noexcept;
