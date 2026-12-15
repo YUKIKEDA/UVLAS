@@ -1,5 +1,7 @@
 #pragma once
 
+#include "inspect_result.hpp"
+#include "resolved_case_document.hpp"
 #include "validate_case.hpp"
 
 #include <chrono>
@@ -50,6 +52,22 @@ prepare_static_case_recovery_input(const ValidatedCase&, StaticCaseSiRequirement
                                    std::optional<std::uint64_t> host_wall_nanoseconds,
                                    core::ResourcePlan&, io::SiDiagnostic* = nullptr) noexcept;
 
+struct VerifiedSavedStaticCase {
+    StaticCaseRecoveryInput prepared;
+    io::detail::ResolvedCaseDocument document;
+};
+
+/// Reproduce the saved run's input ledger using its original acquired Case and
+/// explicit host requirements. This checks exact source provenance, not physical
+/// compatibility with a different Case declaring a restart.
+[[nodiscard]] std::expected<VerifiedSavedStaticCase, ResultInspectionFailure>
+prepare_saved_static_case(const ValidatedCase&, const std::filesystem::path& result_directory,
+                          StaticCaseSiRequirements, const io::SiLimits&,
+                          const structure::PgReferenceLimits&,
+                          io::detail::ResolvedCaseDocumentLimits,
+                          std::optional<std::uint64_t> host_wall_nanoseconds, core::ResourcePlan&,
+                          io::SiDiagnostic* = nullptr) noexcept;
+
 struct StaticCaseRecoveryHostLimits {
     std::optional<std::uint64_t> maximum_memory_bytes;
     std::optional<std::uint64_t> maximum_wall_nanoseconds;
@@ -67,6 +85,24 @@ struct StaticCaseRecoveryLaunch {
 prepare_static_case_recovery_launch(std::expected<ValidatedCase, CaseValidationFailure>&&,
                                     StaticCaseRecoveryHostLimits, StaticCaseSiRequirements,
                                     const io::SiLimits&, const structure::PgReferenceLimits&,
+                                    io::SiDiagnostic* = nullptr) noexcept;
+
+struct SavedStaticCaseRequest {
+    const ValidatedCase& original;
+    const std::filesystem::path& directory;
+    StaticCaseSiRequirements requirements;
+    io::detail::ResolvedCaseDocumentLimits limits;
+};
+
+/// For an exact replay, verify the explicitly supplied original run and match all
+/// model source records and SI quantities to the receiving Case. The restart
+/// declaration is not part of the original document. Physical fingerprints and
+/// execution conditions must still be checked by the checkpoint reader.
+[[nodiscard]] std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure>
+prepare_verified_static_case_replay(std::expected<ValidatedCase, CaseValidationFailure>&&,
+                                    const SavedStaticCaseRequest&, StaticCaseRecoveryHostLimits,
+                                    StaticCaseSiRequirements, const io::SiLimits&,
+                                    const structure::PgReferenceLimits&,
                                     io::SiDiagnostic* = nullptr) noexcept;
 
 /// Round the Case SI duration down to nanoseconds before applying the host cap.

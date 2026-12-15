@@ -28,6 +28,69 @@ core::Result<void> admit_case_memory(std::uint64_t capacity,
     return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation, details});
 }
 
+// Compare acquired model files by their declaration slots, not paths or inode numbers.
+// A sidecar authenticates its own child declarations. Observation references have a
+// separate condition digest which also covers the receiving restart declaration.
+core::Result<void> match_model_sources(const ValidatedCase& original, const ValidatedCase& current,
+                                       const StaticCaseRecoveryClock& clock) noexcept {
+    using Code = core::FailureCode;
+    const auto stale = std::unexpected(core::Failure{Code::StaleGeneration, operation});
+    const auto mismatch = std::unexpected(core::Failure{Code::CheckpointIncompatible, operation});
+    const auto identity = current.references.identity();
+    if (!identity || !io::detail::same_identity(*identity, current.identity))
+        return stale;
+    using Edge = io::detail::ReferenceGraphEdgeView;
+    const auto next = [&](const ValidatedCase& input,
+                          core::Index& cursor) -> core::Result<std::optional<Edge>> {
+        const auto count = input.references.dependency_count({});
+        if (!count)
+            return stale;
+        while (cursor < *count) {
+            if (const auto admitted = clock.admit(); !admitted)
+                return std::unexpected(admitted.error());
+            const auto edge = input.references.dependency({}, cursor++);
+            if (!edge)
+                return stale;
+            if (edge->declaration_pointer.starts_with("/model/"))
+                return *edge;
+        }
+        return std::nullopt;
+    };
+    core::Index saved_index = 0;
+    core::Index receiving_index = 0;
+    for (;;) {
+        const auto saved = next(original, saved_index);
+        if (!saved)
+            return std::unexpected(saved.error());
+        const auto receiving = next(current, receiving_index);
+        if (!receiving)
+            return std::unexpected(receiving.error());
+        if (saved->has_value() != receiving->has_value())
+            return mismatch;
+        if (!*saved)
+            return {};
+        const auto& left = **saved;
+        const auto& right = **receiving;
+        if (left.declaration_pointer != right.declaration_pointer ||
+            left.topology.role != right.topology.role)
+            return mismatch;
+        const auto before = original.references.snapshot(left.topology.dependency);
+        const auto after = current.references.snapshot(right.topology.dependency);
+        if (!before || !after)
+            return stale;
+        const auto& a = before->get();
+        const auto& b = after->get();
+        const auto first = a.file.view();
+        const auto second = b.file.view();
+        if (!first || !second)
+            return stale;
+        if (a.location.source != b.location.source ||
+            a.declaring_mesh_geometry != b.declaring_mesh_geometry ||
+            first->bytes.size() != second->bytes.size() || first->digest != second->digest)
+            return mismatch;
+    }
+}
+
 } // namespace
 
 StaticCaseRecoveryClock::StaticCaseRecoveryClock(const ValidatedCase& input,
@@ -182,6 +245,52 @@ core::Result<StaticCaseRecoveryInput> prepare_static_case_recovery_input(
     return StaticCaseRecoveryInput{std::move(*converted), std::move(clock)};
 }
 
+std::expected<VerifiedSavedStaticCase, ResultInspectionFailure>
+prepare_saved_static_case(const ValidatedCase& original, const std::filesystem::path& directory,
+                          StaticCaseSiRequirements requirements, const io::SiLimits& limits,
+                          const structure::PgReferenceLimits& work,
+                          io::detail::ResolvedCaseDocumentLimits output,
+                          std::optional<std::uint64_t> host_wall_nanoseconds,
+                          core::ResourcePlan& plan, io::SiDiagnostic* diagnostic) noexcept {
+    const auto fail = [](const core::Failure& failure, std::string_view subject) {
+        return std::unexpected(ResultInspectionFailure{recovery_failure(failure), subject});
+    };
+    if (diagnostic)
+        diagnostic->reset();
+    if (work.cancellation.stop_requested())
+        return fail({core::FailureCode::Cancelled, operation}, "saved Case");
+    const auto references = original.references.identity();
+    if (!references || !io::detail::same_identity(*references, original.identity))
+        return fail({core::FailureCode::StaleGeneration, operation}, "Case references");
+    auto prepared = prepare_static_case_recovery_input(original, requirements, limits, work,
+                                                       host_wall_nanoseconds, plan, diagnostic);
+    if (!prepared)
+        return fail(prepared.error(), "saved Case");
+    const auto files = read_verified_result_files(directory, plan, work.cancellation);
+    if (const auto admitted = prepared->clock.admit(); !admitted)
+        return fail(admitted.error(), "result metadata");
+    if (!files)
+        return fail(files.error().failure, files.error().subject);
+    const auto& saved = files->identities;
+    if (saved.original_case != original.identity.source)
+        return fail({core::FailureCode::InvalidInput, operation}, "original_case");
+    if (!saved.resolved_case)
+        return fail({core::FailureCode::InvalidInput, operation}, "resolved_case_sha256");
+
+    // Re-encode the complete ledger including exact requirements, dimensions,
+    // retained low words and the source itself, never using the saved values as inputs.
+    auto replay =
+        io::detail::write_resolved_case_document(prepared->source, output, plan, work.cancellation);
+    if (const auto admitted = prepared->clock.admit(); !admitted)
+        return fail(admitted.error(), "resolved-case.json");
+    if (!replay)
+        return fail(replay.error(), "resolved-case.json");
+    const auto regenerated = replay->provenance();
+    if (!regenerated || regenerated->resolved_case != saved.resolved_case)
+        return fail({core::FailureCode::InvalidInput, operation}, "resolved-case.json");
+    return VerifiedSavedStaticCase{std::move(*prepared), std::move(*replay)};
+}
+
 std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure> prepare_static_case_recovery_launch(
     std::expected<ValidatedCase, CaseValidationFailure>&& validated,
     StaticCaseRecoveryHostLimits host, StaticCaseSiRequirements requirements,
@@ -230,6 +339,54 @@ std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure> prepare_static_ca
     } catch (...) {
         return fail({core::FailureCode::InvalidInput, operation});
     }
+}
+
+std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure> prepare_verified_static_case_replay(
+    std::expected<ValidatedCase, CaseValidationFailure>&& validated,
+    const SavedStaticCaseRequest& archive, StaticCaseRecoveryHostLimits host,
+    StaticCaseSiRequirements requirements, const io::SiLimits& si_limits,
+    const structure::PgReferenceLimits& work, io::SiDiagnostic* diagnostic) noexcept {
+    auto launch = prepare_static_case_recovery_launch(std::move(validated), host, requirements,
+                                                      si_limits, work, diagnostic);
+    if (!launch)
+        return launch;
+    const auto fail = [](const core::Failure& failure, std::string_view stage) {
+        return std::unexpected(CaseValidationFailure{recovery_failure(failure), stage, {}, {}});
+    };
+    const auto saved = prepare_saved_static_case(
+        archive.original, archive.directory, archive.requirements, si_limits, work, archive.limits,
+        host.maximum_wall_nanoseconds, *launch->memory, diagnostic);
+    const auto& clock = launch->prepared.clock;
+    if (const auto admitted = clock.admit(); !admitted)
+        return fail(admitted.error(), "saved Case");
+    if (!saved)
+        return fail(saved.error().failure, saved.error().subject);
+    if (const auto matched = match_model_sources(archive.original, launch->validated, clock);
+        !matched)
+        return fail(matched.error(), "saved model references");
+    const auto current = io::detail::write_resolved_case_document(
+        launch->prepared.source, archive.limits, *launch->memory, work.cancellation);
+    if (const auto admitted = clock.admit(); !admitted)
+        return fail(admitted.error(), "receiving Case");
+    if (!current)
+        return fail(current.error(), "receiving Case");
+    auto left = saved->document.quantity_records();
+    auto right = current->quantity_records();
+    constexpr auto incompatible = core::FailureCode::CheckpointIncompatible;
+    if (left.empty() || left.size() != right.size())
+        return fail({incompatible, operation}, "saved SI quantities");
+    while (!left.empty()) {
+        if (const auto admitted = clock.admit(); !admitted)
+            return fail(admitted.error(), "saved SI quantities");
+        const auto count = std::min(left.size(), std::size_t{64} * 1024);
+        if (left.substr(0, count) != right.substr(0, count))
+            return fail({incompatible, operation}, "saved SI quantities");
+        left.remove_prefix(count);
+        right.remove_prefix(count);
+    }
+    if (const auto admitted = clock.admit(); !admitted)
+        return fail(admitted.error(), "saved SI quantities");
+    return launch;
 }
 
 } // namespace uvlas::app

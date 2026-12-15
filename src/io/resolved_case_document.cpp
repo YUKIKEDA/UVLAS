@@ -330,8 +330,8 @@ void write_row(Output& out, const SiData& data, const SchemaData& schema,
     out.append("}}");
 }
 
-void write_document(Output& out, const SiData& data, const SchemaData& schema,
-                    const SchemaIdentity& identity) {
+std::uint64_t write_document(Output& out, const SiData& data, const SchemaData& schema,
+                             const SchemaIdentity& identity) {
     const auto& document = schema.snapshot.values()[0];
     out.append("{\"source\":{\"id\":");
     out.identifier(identity.source.source.value());
@@ -358,7 +358,9 @@ void write_document(Output& out, const SiData& data, const SchemaData& schema,
         out.append(
             ",\"applied_provenance\":{\"description\":\"\",\"references\":[],\"assumptions\":[]}");
     }
-    out.append("},\"quantities\":[");
+    out.append("},\"quantities\":");
+    const auto begin = out.size();
+    out.append("[");
     for (std::size_t row = 0; row < data.entries.size(); ++row) {
         if (row != 0) {
             out.append(",");
@@ -366,6 +368,7 @@ void write_document(Output& out, const SiData& data, const SchemaData& schema,
         write_row(out, data, schema, document, row);
     }
     out.append("]}\n");
+    return begin;
 }
 
 [[nodiscard]] SourceDigest hash(std::span<const char> text, const std::stop_token& stop) {
@@ -388,12 +391,24 @@ void write_document(Output& out, const SiData& data, const SchemaData& schema,
 } // namespace
 
 ResolvedCaseDocument::ResolvedCaseDocument(core::PlannedBuffer<char> text, SourceIdentity source,
-                                           SourceDigest digest) noexcept
-    : text_(std::move(text)), source_(source), digest_(digest) {}
+                                           SourceDigest digest,
+                                           std::size_t quantities_begin) noexcept
+    : text_(std::move(text)),
+      source_(source),
+      digest_(digest),
+      quantities_begin_(quantities_begin) {}
 
 std::string_view ResolvedCaseDocument::text() const& noexcept {
     const auto text = text_.values();
     return text.empty() ? std::string_view{} : std::string_view{text.data(), text.size()};
+}
+
+std::string_view ResolvedCaseDocument::quantity_records() const& noexcept {
+    const auto document = text();
+    if (document.empty())
+        return {};
+    // Only the closing object delimiter and final newline follow the array.
+    return document.substr(quantities_begin_, document.size() - quantities_begin_ - 2);
 }
 
 std::optional<ResultProvenance> ResolvedCaseDocument::provenance() const noexcept {
@@ -443,12 +458,13 @@ write_resolved_case_document(const SiCase& input, ResolvedCaseDocumentLimits lim
                     return std::unexpected(text.error());
                 }
                 Output output{size, measure.work(), stop, text->values()};
-                write_document(output, *data, *schema, *identity);
+                const auto begin = write_document(output, *data, *schema, *identity);
                 if (size != output.size()) {
                     fail(Code::InvalidInput);
                 }
                 const auto digest = hash(text->values(), stop);
-                return ResolvedCaseDocument{std::move(*text), identity->source, digest};
+                return ResolvedCaseDocument{std::move(*text), identity->source, digest,
+                                            static_cast<std::size_t>(begin)};
             } catch (const core::Failure& error) {
                 return std::unexpected(error);
             }

@@ -77,7 +77,8 @@ io::SiLimits fixture_si_limits(std::stop_token stop = {}) {
 
 core::Result<io::SiRequest> fixture_si_request(const io::SiCatalog& catalog,
                                                const io::SiLimits& caps, core::ResourcePlan& memory,
-                                               io::SiDiagnostic* diagnostic) noexcept {
+                                               io::SiDiagnostic* diagnostic,
+                                               bool changed = false) noexcept {
     return core::guard_entry(
         core::Operation::PrepareModel, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<io::SiRequest> {
@@ -87,7 +88,7 @@ core::Result<io::SiRequest> fixture_si_request(const io::SiCatalog& catalog,
                 const auto entry = fixture::take(catalog.entry(i));
                 requirements.push_back({entry.key,
                                         {io::SiDecimalInput{"1"}, entry.recipe.dimensions},
-                                        io::SiDecimalInput{"1e-25"},
+                                        io::SiDecimalInput{changed && i == 1 ? "2e-25" : "1e-25"},
                                         io::SiDecimalInput{"1e-25"}});
             }
             return io::make_si_request(catalog, requirements, caps, memory, diagnostic);
@@ -2437,7 +2438,28 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
                       }};
         groups[i] = {1, std::span{records}.subspan(i, 1)};
     }
-    const auto original = si(document, memory);
+    const auto saved_wire = document.wire();
+    const auto saved = app::validate_case_memory(files::bytes_of(saved_wire), tree.root);
+    REQUIRE(saved);
+    const auto saved_input = fixture::take(app::prepare_static_case_recovery_input(
+        *saved, recovery_si_request, fixture_si_limits(), work, {}, memory));
+    const auto& original = saved_input.source;
+    const files::Tree archive;
+    constexpr cp::ResolvedCaseDocumentLimits output{100000, 2000000, 64000000};
+    const auto publish_results = [&](const io::SiCase& source) {
+        const auto bundle = fixture::take(cp::write_resolved_result_documents(
+            source, fixture::take(cp::ResultStatus::completed()), output, 2000000, memory, {}));
+        files::write_file(archive.root / "status.json", bundle.result.status());
+        files::write_file(archive.root / "provenance.json", bundle.result.provenance());
+        files::write_file(archive.root / "resolved-case.json", bundle.resolved_case.text());
+    };
+    const app::StaticCaseSiRequirements altered_policy =
+        [](const app::ValidatedCase&, const io::SiCatalog& catalog, const io::SiLimits& bounds,
+           core::ResourcePlan& plan, io::SiDiagnostic* diagnostic) noexcept {
+            return fixture_si_request(catalog, bounds, plan, diagnostic, true);
+        };
+    const auto changed_saved = fixture::take(app::prepare_static_case_recovery_input(
+        *saved, altered_policy, fixture_si_limits(), work, {}, memory));
     const auto owner = prepare_placement_chart(original, work, workspace, memory);
     const auto system = reduce(owner, memory);
     const auto projected =
@@ -2481,7 +2503,10 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
     const auto other_workers = fixture::take(cp::CheckpointChunk::encode(
         worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, memory, {}));
     publish(3, changed, other_workers);
-    const auto replay = [&](unsigned number, bool file, bool cross) {
+    enum class Replay : std::uint8_t { Normal, StaleArchive, ChangedBudget, Foreign };
+    std::size_t corrections = 0;
+    const auto replay = [&](unsigned number, bool file, bool cross,
+                            Replay variant = Replay::Normal) {
         CAPTURE(number, file, cross);
         auto restart = fixture::fragment("Restart");
         const std::string name = "checkpoint-" + std::to_string(number);
@@ -2503,14 +2528,39 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
                 document.field("observations").elements.at(0).field("budget"));
         }
         document.set("restart", std::move(restart));
-        const auto wire = document.wire();
+        auto candidate = document;
+        if (variant == Replay::Foreign)
+            candidate.field("model")
+                .field("geometry")
+                .elements.front()
+                .set("reference_length", fixture::json("3"));
+        const auto wire = candidate.wire();
         files::write_file(tree.root / "case.json", wire);
         auto input = file ? app::validate_case_file(tree.root / "case.json")
                           : app::validate_case_memory(files::bytes_of(wire), tree.root);
         REQUIRE(input);
         files::write_file(tree.root / "case.json", "{}");
-        const auto launch = app::prepare_static_case_recovery_launch(
-            std::move(input), {}, recovery_si_request, fixture_si_limits(), work);
+        const auto launch =
+            cross ? app::prepare_static_case_recovery_launch(
+                        std::move(input), {}, recovery_si_request, fixture_si_limits(), work)
+                  : app::prepare_verified_static_case_replay(
+                        std::move(input),
+                        {*saved, archive.root,
+                         variant == Replay::ChangedBudget ? altered_policy : recovery_si_request,
+                         output},
+                        {}, recovery_si_request, fixture_si_limits(), work);
+        if (variant != Replay::Normal) {
+            REQUIRE_FALSE(launch);
+            CHECK(launch.error().failure.operation == core::Operation::Recover);
+            if (variant == Replay::StaleArchive) {
+                CHECK(launch.error().stage == "resolved-case.json");
+                CHECK(launch.error().failure.code == Code::InvalidInput);
+            } else {
+                CHECK(launch.error().stage == "saved SI quantities");
+                CHECK(launch.error().failure.code == Code::CheckpointIncompatible);
+            }
+            return;
+        }
         REQUIRE(launch);
         const auto& current = launch->prepared.source;
         auto& plan = *launch->memory;
@@ -2566,6 +2616,7 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
                     policy.linear_accuracy(core::ObservationId{31}, core::ObservationId{32}),
                     policy.linear_limits(), work, plan));
             };
+            ++corrections;
             const auto resumed = solve(*result);
             const auto continuous = solve(reduced.projected_rhs());
             const auto& certificate = resumed.solution.certificate();
@@ -2584,10 +2635,18 @@ TEST_CASE("Case restores the retained flat force only after matching Gram execut
             CHECK(stale.error().code == Code::StaleGeneration);
         }
     };
+    publish_results(changed_saved.source);
+    replay(1, true, false, Replay::StaleArchive);
+    replay(1, false, false, Replay::ChangedBudget);
+    publish_results(original);
+    replay(1, true, false, Replay::Foreign);
+    CHECK(corrections == 0);
     replay(2, true, false);
     replay(3, false, false);
     replay(1, true, true);
     replay(1, true, false);
     replay(1, false, false);
+    if (!build_info().uncommitted_changes && build_info().commit != "unknown")
+        CHECK(corrections == 2);
 }
 #endif
