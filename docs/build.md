@@ -135,7 +135,7 @@ kernelの計測は [benchmarks/README.md](../benchmarks/README.md) の独立し�
 
 入力検査では、基準ディレクトリの有無、パスの正規形、末尾のチェックポイント番号を確認する。パスの長さは UTF-8 で最大 4096 バイト、正規化後の成分数は最大 128 とする。チェックポイントのファイルはこの段階では開かない。保存内容と実行環境の照合は復元時に行う。
 
-MSH 4.1 ASCII は節とタグを検査し、Nastran の単一ファイル Bulk Data は採用カード名と継続行を検査する。どちらも照合したバイト列を使い、本体に子参照がないことを確かめてから次のファイルへ進む。Nastran の `INCLUDE` と採用範囲外のカードはデッキ内の位置を示して拒否する。Gmsh や Nastran の sidecar など、形式別の依存関係を検査できない宣言は、その位置を診断して終了コード 2 を返す。外部メッシュを使った通常実行は IM-06 に残る。
+MSH 4.1 ASCII は節とタグを検査し、Nastran の単一ファイル Bulk Data は採用カード名と継続行を検査する。どちらも照合したバイト列を使い、本体に子参照がないことを確かめてから次のファイルへ進む。Nastran の `INCLUDE` と採用範囲外のカードはデッキ内の位置を示して拒否する。Gmsh や Nastran の sidecar など、形式別の依存関係を検査できない宣言は、その位置を診断して終了コード 2 を返す。外部メッシュと Case が同じ平板を表すかどうかは、[参照配置の準備](#静的平板の準備)で検査する。
 
 開発用の入力受入上限は、マニフェスト 8 MiB、外部参照 1 ファイル 32 MiB、外部ファイル全体 64 MiB、所有ペイロードの累積確保 256 MiB。パーサーの外部確保には別に 256 MiB の見積もり上限を適用する。ケースの入力制限も型検査時に適用する。
 
@@ -179,7 +179,9 @@ if not checked.ok:
 
 ## 静的平板の通常実行
 
-パラメトリックな平板1枚の静解析を、CLIとPythonから同じC++の処理で実行できる。元のCaseには `restart` を書かない。Caseの主求積を使い、荷重係数を固定し、Newton法の相対許容差をゼロにした場合が対象である。[数量別のSI変換要求](specs/foundation/public-si-requirements-contract.md)をファイルで渡す。
+静的な平板1枚を、CLIとPythonから同じC++の処理で解析できる。元のCaseには `restart` を書かない。Caseの主求積を使い、荷重係数を固定し、Newton法の相対許容差をゼロにした場合が対象である。[数量別のSI変換要求](specs/foundation/public-si-requirements-contract.md)をファイルで渡す。
+
+`model.geometry` の PG 形状に加え、対応する Gmsh または Nastran の宣言を一つ指定できる。メッシュと対応表の相対パスは Case の親ディレクトリを起点とする。[一様引張の例](verification/IM-06/standalone-flat-resume.md#一様引張の平板を-gmsh-と-nastran-で指定する)では、Gmsh は MSH 4.1 ASCII と対応表、Nastran は単一の Bulk Data ファイルと対応表を使う。外部入力の厚さや材料が Case と一致しない場合、`prepare` は結果を作らずに停止し、`run` は失敗を記録して停止する。
 
 ```sh
 uvlas run case.json --si-requirements requirements.json
@@ -197,7 +199,7 @@ else:
 
 `output.checkpoint.kind` は `off`、`overwrite` は `reject_existing`、`resume` は `explicit_only` とする。可視化は無効、観測の出力間隔は1とする。相対パスの `output.directory` はCaseの親ディレクトリを起点とする。出力先の親ディレクトリを用意し、出力先にはまだ存在しない名前を指定する。SI変換要求の相対パスは呼出し時の作業ディレクトリを起点とする。
 
-計算結果の `status.json`、`provenance.json`、`resolved-case.json` をまとめて保存する。収束し、出力対象の観測がある場合は `observations.csv` も保存する。静解析で最初に確定した状態の番号は0となる。Pythonの成功値は、保存した `status.json` と同じ内容の `bytes` である。入力の照合に失敗したときは、結果を作らずに診断を返す。[実行例の検証](verification/IM-06/standalone-flat-resume.md#cliとpythonによる通常実行)では、総反復上限に達して計算を進められなかったときの失敗記録も確認した。
+計算結果の `status.json`、`provenance.json`、`resolved-case.json` をまとめて保存する。収束し、出力対象の観測がある場合は `observations.csv` も保存する。静解析で最初に確定した状態の番号は0となる。Pythonの成功値は、保存した `status.json` と同じ内容の `bytes` である。Case の読込みや SI 変換要求の照合に失敗したときは、結果を作らずに診断を返す。[実行例の検証](verification/IM-06/standalone-flat-resume.md#cliとpythonによる通常実行)では、総反復上限に達して計算を進められなかったときの失敗記録も確認した。
 
 ## 確認の記録
 
