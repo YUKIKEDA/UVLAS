@@ -20,8 +20,15 @@
 @@ -159 +160 @@
 -        partition_fail(core::FailureCode::ResourceExceeded);
 +        { std::fprintf(stderr,"REJECT %d\n",__LINE__); partition_fail(core::FailureCode::ResourceExceeded); }
-@@ -289,0 +291 @@
+@@ -289,0 +291,2 @@
 +    std::fprintf(stderr,"EXTERNAL %llu %llu\n",(unsigned long long)o.estimated_external_bytes,(unsigned long long)admission->bytes);
-@@ -291 +293 @@
++    std::fprintf(stderr,"TERMS graph.n=%llu p.input_bits=%llu o.input_points=%llu o.segments=%llu p.original_scalars=%llu p.borrowed=%llu p.cells=%llu m=%llu c=%llu pairs=%llu u=%llu j=%llu words=%llu capacity=%llu numeric=%llu sizeof(RationalStorage)=%llu o.owned_payload_bytes=%llu\n",(unsigned long long)graph.n,(unsigned long long)p.input_bits,(unsigned long long)o.input_points,(unsigned long long)o.segments,(unsigned long long)p.original_scalars,(unsigned long long)p.borrowed,(unsigned long long)p.cells,(unsigned long long)m,(unsigned long long)c,(unsigned long long)pairs,(unsigned long long)u,(unsigned long long)j,(unsigned long long)words,(unsigned long long)capacity,(unsigned long long)numeric,(unsigned long long)sizeof(RationalStorage),(unsigned long long)o.owned_payload_bytes);
+@@ -291 +294 @@
 -        partition_fail(core::FailureCode::ResourceExceeded);
 +        { std::fprintf(stderr,"REJECT %d\n",__LINE__); partition_fail(core::FailureCode::ResourceExceeded); }
+--- a/src/structure/pg_partition_prepare.hpp
++++ b/src/structure/pg_partition_prepare.hpp
+@@ -14,0 +15 @@
++    std::fprintf(stderr,"BEFORE %llu %llu\n", (unsigned long long)before,(unsigned long long)plan.remaining_bytes());
+@@ -124,0 +126 @@
++    std::fprintf(stderr,"OBSERVED %llu %llu %llu\n", (unsigned long long)report.allocated_owned_payload_bytes,(unsigned long long)report.observed_numeric_operations,(unsigned long long)report.observed_value_bits);

@@ -1,0 +1,39 @@
+nastran
+BEFORE 8802831 58306033
+BITS 2844610 67108864 5689408 67108864
+EXTERNAL 23158024136 67108864
+TERMS graph.n=1 p.input_bits=16 o.input_points=16 o.segments=14 p.original_scalars=38 p.borrowed=0 p.cells=4 m=52 c=1177 pairs=1326 u=5408 j=4051 words=88897 capacity=355588 numeric=873511 sizeof(RationalStorage)=64 o.owned_payload_bytes=60621116
+REJECT 294
+run: flat equilibrium
+BEFORE 8802837 34350935531
+BITS 2844610 34359738368 5689408 34359738368
+EXTERNAL 23158024136 34359738368
+TERMS graph.n=1 p.input_bits=16 o.input_points=16 o.segments=14 p.original_scalars=38 p.borrowed=0 p.cells=4 m=52 c=1177 pairs=1326 u=5408 j=4051 words=88897 capacity=355588 numeric=873511 sizeof(RationalStorage)=64 o.owned_payload_bytes=60621116
+OBSERVED 4774700 3097 17
+run: flat equilibrium
+gmsh
+BEFORE 8858519 58250345
+BITS 2844610 67108864 5689408 67108864
+EXTERNAL 23158024136 67108864
+TERMS graph.n=1 p.input_bits=16 o.input_points=16 o.segments=14 p.original_scalars=38 p.borrowed=0 p.cells=4 m=52 c=1177 pairs=1326 u=5408 j=4051 words=88897 capacity=355588 numeric=873511 sizeof(RationalStorage)=64 o.owned_payload_bytes=60621116
+REJECT 294
+run: flat equilibrium
+BEFORE 8858525 34350879843
+BITS 2844610 34359738368 5689408 34359738368
+EXTERNAL 23158024136 34359738368
+TERMS graph.n=1 p.input_bits=16 o.input_points=16 o.segments=14 p.original_scalars=38 p.borrowed=0 p.cells=4 m=52 c=1177 pairs=1326 u=5408 j=4051 words=88897 capacity=355588 numeric=873511 sizeof(RationalStorage)=64 o.owned_payload_bytes=60621116
+OBSERVED 4774700 3097 17
+run: flat equilibrium
+parametric
+BEFORE 8576921 58531943
+BITS 2844610 67108864 5689408 67108864
+EXTERNAL 23158024136 67108864
+TERMS graph.n=1 p.input_bits=16 o.input_points=16 o.segments=14 p.original_scalars=38 p.borrowed=0 p.cells=4 m=52 c=1177 pairs=1326 u=5408 j=4051 words=88897 capacity=355588 numeric=873511 sizeof(RationalStorage)=64 o.owned_payload_bytes=60621116
+REJECT 294
+run: flat equilibrium
+BEFORE 8576927 34351161441
+BITS 2844610 34359738368 5689408 34359738368
+EXTERNAL 23158024136 34359738368
+TERMS graph.n=1 p.input_bits=16 o.input_points=16 o.segments=14 p.original_scalars=38 p.borrowed=0 p.cells=4 m=52 c=1177 pairs=1326 u=5408 j=4051 words=88897 capacity=355588 numeric=873511 sizeof(RationalStorage)=64 o.owned_payload_bytes=60621116
+OBSERVED 4774700 3097 17
+run: flat equilibrium
