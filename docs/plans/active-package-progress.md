@@ -16,6 +16,8 @@
 
 ## 12月15日の進捗
 
+- **直交接合での積の再利用** [#664](https://github.com/YUKIKEDA/UVLAS/pull/664)で、参照配置の接線を組み立てる際に複数の成分が使う積をまとめた。面内分割1の板6枚で、右の基底の走査から上三角の非零項の出力までの演算回数が、厚さ0.05 mで約9.05億回から約6.75億回、0.1 mで約9.03億回から約6.73億回に減った。行と列、係数は変更前と一致した。組み立ての累積確保量は変わらなかった。
+- **第二Piola応力の格納** [#612の配列変更](https://github.com/YUKIKEDA/UVLAS/commit/7c72ead4f)で、ひずみの次数に応じて応力の配列を確保した。Nastranの診断で4回目の接線組み立て直前の累積確保量は218,874,657 Bとなり、積分順序だけを変更した時点から490,500 B減った。64 MiBでは3入力とも第一Piola応力の配列の確保時に上限を超えた。
 - **異なる材料を重ねた4層の平板** [#663](https://github.com/YUKIKEDA/UVLAS/pull/663)で、求解に使った各層の材料から上下面の応力を求めた。全192点で解析値と照合し、3か所の界面で両側の応力を平均する誤りをすべて検出した。CLIとPythonの13ファイルはバイト単位で一致した。CLIで内側2層だけを選んでも、96点の全厚は全層の出力から求めた外面間の距離と $10^{-12}$ m以内で一致した。
 - **R-05の実行上限** [#612の積分順序の変更](https://github.com/YUKIKEDA/UVLAS/commit/f58a0e0dc41b3eb7695bbb97c821f608bdda1bff)で、厚さ方向の積分を先に行うようにした。LinuxでNastran入力を各1回測ると、起動から4回目の接線組み立て直前までのCPU時間は188.56秒から174.34秒になった。累積確保量はどちらも219,365,157 Bだった。3種類の入力とも、上限を1 TiBに広げた試験では平衡と9件の観測結果を確認できた。64 MiBでは初回の線探索後に次の候補を評価する途中で上限を超えた。64 MiB・10秒以内での求解は未達である。
 - **層間で消去する拘束行** [#662](https://github.com/YUKIKEDA/UVLAS/pull/662)で、共通辺での係数の和と、隣り合う4区画の係数の関係を使った。面内分割2では、層間の1面ごとに個別に消去する行が164行から124行に減った。追加の982行について全列の係数を独立に照合した。連立求解と反力が通った条件は引き続き18条件中10条件である。
@@ -268,7 +270,7 @@
 
 ### IM-02の提出分
 
-- [比例する拘束行の除外 #636](https://github.com/YUKIKEDA/UVLAS/pull/636)、[層間の拘束の消去 #640](https://github.com/YUKIKEDA/UVLAS/pull/640)、[面内分割2の2層の応答と反力 #653](https://github.com/YUKIKEDA/UVLAS/pull/653)、[局所座標をずらして一致する拘束行 #654](https://github.com/YUKIKEDA/UVLAS/pull/654)、[直交接合の剛性行列とメモリ上限 #659](https://github.com/YUKIKEDA/UVLAS/pull/659)、[層間の拘束を面内の2方向で照合 #661](https://github.com/YUKIKEDA/UVLAS/pull/661)、[共通辺と4区画の拘束係数 #662](https://github.com/YUKIKEDA/UVLAS/pull/662)
+- [比例する拘束行の除外 #636](https://github.com/YUKIKEDA/UVLAS/pull/636)、[層間の拘束の消去 #640](https://github.com/YUKIKEDA/UVLAS/pull/640)、[面内分割2の2層の応答と反力 #653](https://github.com/YUKIKEDA/UVLAS/pull/653)、[局所座標をずらして一致する拘束行 #654](https://github.com/YUKIKEDA/UVLAS/pull/654)、[直交接合の剛性行列とメモリ上限 #659](https://github.com/YUKIKEDA/UVLAS/pull/659)、[層間の拘束を面内の2方向で照合 #661](https://github.com/YUKIKEDA/UVLAS/pull/661)、[共通辺と4区画の拘束係数 #662](https://github.com/YUKIKEDA/UVLAS/pull/662)、[参照配置での積の再利用 #664](https://github.com/YUKIKEDA/UVLAS/pull/664)
 - [平板の反復と線探索 #612](https://github.com/YUKIKEDA/UVLAS/pull/612)、[接合部の連立求解 #613](https://github.com/YUKIKEDA/UVLAS/pull/613)、[多層接合の拘束と反力 #615](https://github.com/YUKIKEDA/UVLAS/pull/615)、[元の方程式による補正 #622](https://github.com/YUKIKEDA/UVLAS/pull/622)、[4層の連立求解と面拘束の全系列 #626](https://github.com/YUKIKEDA/UVLAS/pull/626)、[面内分割2の連立求解 #630](https://github.com/YUKIKEDA/UVLAS/pull/630)、[接合部の消去 #631](https://github.com/YUKIKEDA/UVLAS/pull/631)、[拘束の尺度と薄い4層の反力 #635](https://github.com/YUKIKEDA/UVLAS/pull/635)
 - [平板の初回補正 #598](https://github.com/YUKIKEDA/UVLAS/pull/598)、[応力の定数項 #607](https://github.com/YUKIKEDA/UVLAS/pull/607)、[直交接合 #599](https://github.com/YUKIKEDA/UVLAS/pull/599)、[厚さ分割の慣性 #600](https://github.com/YUKIKEDA/UVLAS/pull/600)、[層間拘束 #603](https://github.com/YUKIKEDA/UVLAS/pull/603)、[折れ接合の収束 #610](https://github.com/YUKIKEDA/UVLAS/pull/610)
 - [境界係数と離散グラム行列の格納 #570](https://github.com/YUKIKEDA/UVLAS/pull/570)、[縮約と固有振動での下三角の保持 #577](https://github.com/YUKIKEDA/UVLAS/pull/577)、[接線の丸めと補正量の検査 #579](https://github.com/YUKIKEDA/UVLAS/pull/579)
