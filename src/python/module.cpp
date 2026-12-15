@@ -1,6 +1,7 @@
 #include "case_dictionary.hpp"
 #include "inspect_result.hpp"
 #include "si_catalog_preview.hpp"
+#include "standalone_resume.hpp"
 #include "validate_case.hpp"
 
 #include <pybind11/complex.h>
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <uvlas/core/state.hpp>
@@ -35,6 +37,7 @@ namespace {
 
 struct Reply {
     std::variant<py::object, core::Failure> outcome;
+    std::optional<std::string> diagnostic;
     explicit Reply(py::object value) : outcome(std::move(value)) {}
     explicit Reply(core::Failure failure) : outcome(failure) {}
 };
@@ -720,6 +723,8 @@ PYBIND11_MODULE(_uvlas, module) {
     module.doc() = "UVLAS owning storage, state protocols, and verified case and result inputs.";
     py::class_<Reply>(module, "Result",
                       "An owned success value or Failure. Inspect ok before value.")
+        .def_readonly("diagnostic", &Reply::diagnostic,
+                      "Owned input diagnostic when available, otherwise None.")
         .def_property_readonly(
             "ok",
             [](const Reply& value) { return std::holds_alternative<py::object>(value.outcome); },
@@ -926,6 +931,27 @@ PYBIND11_MODULE(_uvlas, module) {
         },
         py::arg("document"), py::arg("reference_root") = py::none(),
         "Copy a schema dictionary and validate it with an optional external-reference root.");
+    module.def(
+        "resume",
+        [](const std::filesystem::path& checkpoint_dir, const std::filesystem::path& original,
+           const std::filesystem::path& requirements) {
+            return boundary(core::Operation::Recover, [&] {
+                const auto result = [&] {
+                    const py::gil_scoped_release release;
+                    return uvlas::app::resume_case(checkpoint_dir, original, requirements);
+                }();
+                if (!result) {
+                    Reply failure{result.error().failure};
+                    failure.diagnostic = uvlas::app::resume_diagnostic(result.error());
+                    return failure;
+                }
+                const auto status = result->result.status();
+                return Reply{py::bytes(status.data(), status.size())};
+            });
+        },
+        py::arg("checkpoint_dir").none(false), py::kw_only(), py::arg("case").none(false),
+        py::arg("si_requirements").none(false),
+        "Resume one static checkpoint and return its published status as owned UTF-8 bytes.");
     module.def(
         "si_catalog",
         [](const uvlas::app::ValidatedCase& input) {

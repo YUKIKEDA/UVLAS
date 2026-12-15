@@ -6,6 +6,8 @@
 #include "coupling/case_pg_flat_equilibrium.hpp"
 #include "coupling/case_pg_flat_line_search.hpp"
 #include "coupling/case_pg_flat_newton_policy.hpp"
+#include "coupling/case_pg_flat_observation_budget.hpp"
+#include "coupling/case_pg_flat_observation_csv.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
 #include "coupling/case_pg_flat_reaction.hpp"
 #include "coupling/case_pg_flat_reaction_observation.hpp"
@@ -16,12 +18,19 @@
 
 #ifdef UVLAS_FLAT_RHS_CHECKPOINT
 #include "../io/reference_file_test_fixture.hpp"
+#include "app/flat_replay_profile.hpp"
 #include "app/recover_flat_rhs.hpp"
+#include "app/si_catalog_preview.hpp"
+#include "app/standalone_resume.hpp"
+#include "coupling/case_pg_flat_replay.hpp"
 #include "coupling/checkpoint_execution_environment.hpp"
 #include "coupling/checkpoint_flat_projected_rhs.hpp"
+#include "flat_checkpoint_groups_test.hpp"
 #include "source_digest.hpp"
 #include "structure/pg_flat_correction.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <bit>
 #include <uvlas/core/build_info.hpp>
@@ -182,10 +191,10 @@ pg::ExactRational own(const Q& value, const pg::PgReferenceLimits& work,
         numerator(value).str(), denominator(value).str(), work.algebra, memory));
 }
 
-CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
-                                    core::Workspace& workspace, core::ResourcePlan& memory,
-                                    std::uint64_t maximum_sources = 1,
-                                    std::optional<std::uint64_t> maximum_gram_workers = {}) {
+template <class Prepare>
+auto with_placement_rule(const pg::PgReferenceLimits& work, core::ResourcePlan& memory,
+                         std::uint64_t maximum_sources,
+                         std::optional<std::uint64_t> maximum_gram_workers, Prepare prepare) {
     constexpr auto profile = std::uint64_t{48} << 30U;
     constexpr std::uint64_t steps = 10'000'000'000'000;
     const CasePgReferenceLimits geometry{{work.algebra, 4, {}},
@@ -227,9 +236,19 @@ CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferen
     const std::array depth{pg::PgLineQuadratureNode{quarter, third},
                            pg::PgLineQuadratureNode{half, third},
                            pg::PgLineQuadratureNode{upper, third}};
-    const std::array rule{CasePgRuleBinding{1, pg::PgVolumeProductRule{plane, plane, depth}}};
-    return fixture::take(
-        coupling::detail::prepare_case_pg_chart(input, rule, limits, workspace, memory));
+    const CasePgRuleBinding rule{1, pg::PgVolumeProductRule{plane, plane, depth}};
+    return prepare(rule, limits);
+}
+
+CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
+                                    core::Workspace& workspace, core::ResourcePlan& memory,
+                                    std::uint64_t maximum_sources = 1,
+                                    std::optional<std::uint64_t> maximum_gram_workers = {}) {
+    return with_placement_rule(work, memory, maximum_sources, maximum_gram_workers,
+                               [&](const CasePgRuleBinding& rule, const CasePgChartLimits& limits) {
+                                   return fixture::take(coupling::detail::prepare_case_pg_chart(
+                                       input, {&rule, 1}, limits, workspace, memory));
+                               });
 }
 
 fixture::JsonToken placement_case() {
@@ -1160,6 +1179,10 @@ fixture::JsonToken flat_trial_document(FlatCaseTrialCheck check) {
             }
         }
         input.field("observations").elements.push_back(std::move(reaction));
+        if (check == FlatCaseTrialCheck::ObservationOwners)
+            input.field("output")
+                .field("observations")
+                .set("observations", fixture::json(R"(["2","1"])"));
     }
     auto& model = input.field("model");
     model.field("materials").elements.front().set("young", fixture::json("200"));
@@ -1183,6 +1206,42 @@ fixture::JsonToken flat_trial_document(FlatCaseTrialCheck check) {
         loads.elements.front().field("spatial").set("value", fixture::json("[0,0,0]"));
     model.field("shells").elements.front().set("loads", std::move(loads));
     return input;
+}
+
+void verify_static_csv(const io::SiCase& source,
+                       const coupling::detail::CasePgFlatEquilibriumAccepted& accepted,
+                       const pg::PgReferenceLimits& work) {
+    using coupling::detail::encode_flat_observations;
+    core::ResourcePlan plan{fixture::budget};
+    auto stopped = work;
+    stopped.cancellation = partition_test::requested_stop_token();
+    const auto cancelled = encode_flat_observations(source, accepted, 19, stopped, plan);
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+    core::ResourcePlan empty{0};
+    const auto no_memory = encode_flat_observations(source, accepted, 19, work, empty);
+    REQUIRE_FALSE(no_memory);
+    CHECK(no_memory.error().code == core::FailureCode::ResourceExceeded);
+    const auto other = flat_trial_document(FlatCaseTrialCheck::Loaded);
+    const auto unrelated = si(other, plan);
+    const auto stale = encode_flat_observations(unrelated, accepted, 19, work, plan);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    const auto csv = fixture::take(encode_flat_observations(source, accepted, 19, work, plan));
+    std::string_view text(csv.values().data(), csv.values().size());
+    REQUIRE(text.find("\r\n") != text.npos);
+    text.remove_prefix(text.find("\r\n") + 2);
+    for (const std::size_t i : std::array<std::size_t, 9>{3, 4, 5, 6, 7, 8, 0, 1, 2}) {
+        const auto expected = std::string("0,0,19,0,") + (i < 3 ? "1," : "2,") +
+                              std::to_string(i < 3 ? i : i - 3) + "," +
+                              (i < 3   ? "displacement,m,world,/observations/0/point"
+                               : i < 6 ? "reaction_force,N,world,/observations/1/origin"
+                                       : "reaction_moment,N*m,world,/observations/1/origin");
+        const auto line = expected + ",,none,two_word,0,0,0,0\r\n";
+        REQUIRE(text.starts_with(line));
+        text.remove_prefix(line.size());
+    }
+    CHECK(text.empty());
 }
 
 void verify_flat_case_trial(FlatCaseTrialCheck check) {
@@ -1250,6 +1309,7 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         CHECK(accepted->iterate().placement().identity == id);
         CHECK(std::ranges::equal(accepted->iterate().placement().values, reference));
         if (check == FlatCaseTrialCheck::ObservationOwners) {
+            verify_static_csv(source, *accepted, work);
             core::ResourcePlan second_memory{fixture::budget};
             core::Workspace second_workspace{core::PlannedBuffer<std::byte>{}};
             const auto second_source = si(input, second_memory);
@@ -1940,6 +2000,67 @@ TEST_CASE("Independent flat Case results cannot authorize one another's observat
     verify_flat_case_trial(FlatCaseTrialCheck::ObservationOwners);
 }
 
+TEST_CASE("Flat output cadence selects only the requested observation IDs in order",
+          "[flat-displacement][FD-11][IO4-05][verification][negative]") {
+    const auto check = [](std::string_view ids, std::string_view every) {
+        core::ResourcePlan memory{fixture::budget};
+        const auto work = limits();
+        auto document = flat_trial_document(FlatCaseTrialCheck::ObservationOwners);
+        auto& request = document.field("output").field("observations");
+        request.set("observations", fixture::json(ids));
+        request.set("every_steps", fixture::json(every));
+        const auto source = si(document, memory);
+        const auto owner = fixture::take(source.source_case());
+        const auto root = fixture::take(owner.get().root());
+        pg::detail::ReferenceArithmetic math{work, memory};
+        return coupling::detail::flat_observation_budget::selected_indices(root, math);
+    };
+    CHECK(check("[]", "1").size() == 0);
+    const auto subset = check(R"(["2"])", "1");
+    REQUIRE(subset.size() == 1);
+    CHECK(subset.values().front() == 1);
+    const auto both = check(R"(["2","1"])", "1");
+    CHECK(std::ranges::equal(both.values(), std::array<std::size_t, 2>{1, 0}));
+    bool rejected = false;
+    try {
+        static_cast<void>(check(R"(["1"])", "2"));
+    } catch (const pg::detail::PartitionAbort& error) {
+        rejected = error.failure.code == core::FailureCode::Unsupported;
+    }
+    CHECK(rejected);
+}
+
+TEST_CASE("Retained CSV words enclose both rational endpoints under the output allowance",
+          "[flat-displacement][FD-09][IO4-05][verification][negative]") {
+    using coupling::detail::flat_observation_budget::enclose;
+    core::ResourcePlan memory{fixture::budget};
+    const auto work = limits();
+    pg::detail::ReferenceArithmetic math{work, memory};
+    math.admit();
+    const Q mid{1, 3};
+    for (const auto& half_width : std::array<Q, 3>{Q{0}, Q{1, 10}, Q{1, 6}}) {
+        const Q lower = mid - half_width, upper = mid + half_width;
+        const pg::PgMaterialEnclosure interval{own(lower, work, memory), own(upper, work, memory)};
+        const auto value = enclose(interval, own(Q{1}, work, memory), math);
+        REQUIRE(value.exponent2 == 0);
+        REQUIRE(value.low != 0);
+        const Q center = Q{value.high} + Q{value.low};
+        const Q radius{value.radius};
+        CHECK(center - radius <= lower);
+        CHECK(center + radius >= upper);
+        const Q smaller{std::nextafter(value.radius, 0.0)};
+        const bool insufficient = center - smaller > lower || center + smaller < upper;
+        CHECK(insufficient);
+        bool rejected = false;
+        try {
+            static_cast<void>(enclose(interval, own(smaller, work, memory), math));
+        } catch (const pg::detail::PartitionAbort& error) {
+            rejected = error.failure.code == core::FailureCode::PrecisionUnresolved;
+        }
+        CHECK(rejected);
+    }
+}
+
 TEST_CASE("Typed flat Case observes exact physical world displacement in the accepted chart",
           "[flat-displacement][R-05][FD-09][ST-08][verification][negative]") {
     using coupling::detail::CasePgFlatDisplacement;
@@ -2232,6 +2353,39 @@ TEST_CASE("Flat Case convergence requires every physical bound and exact seed co
 }
 
 #ifdef UVLAS_FLAT_RHS_CHECKPOINT
+TEST_CASE("The replay profile rebuilds the physical primary-rule system before correction",
+          "[.flat-replay-profile][FD-08][FD-10][IO4-06][negative][verification]") {
+    auto input = flat_trial_document(FlatCaseTrialCheck::Loaded);
+    input.field("resources")
+        .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
+    core::ResourcePlan memory{fixture::budget};
+    const auto source = si(input, memory);
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    coupling::detail::CasePgFlatReplay replay;
+    constexpr core::NumericalGeneration generation{11};
+    const auto start = memory.allocated_bytes();
+    const auto cancelled = app::prepare_flat_replay(replay, source, generation, workspace, memory,
+                                                    partition_test::requested_stop_token());
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+    CHECK(memory.allocated_bytes() == start);
+    core::ResourcePlan excessive{fixture::budget + 1};
+    const auto denied =
+        app::prepare_flat_replay(replay, source, generation, workspace, excessive, {});
+    REQUIRE_FALSE(denied);
+    CHECK(denied.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(excessive.allocated_bytes() == 0);
+    const auto state = app::prepare_flat_replay(replay, source, generation, workspace, memory, {});
+    INFO("bytes " << memory.allocated_bytes());
+    if (!state)
+        FAIL("replay failure " << static_cast<int>(state.error().code));
+    // Work at the reference end = -(2 Pa)(0.02 m²)(1 m).
+    CHECK(exact(state->seed.trial().potential().lower) <= Q{-1, 25});
+    CHECK(exact(state->seed.trial().potential().upper) >= Q{-1, 25});
+    CHECK(state->system().projected_rhs().generation() == generation);
+    CHECK(state->system().original_rhs().size() == 216);
+}
+
 TEST_CASE("Application recovery budgets use SI time and a conservative tick limit",
           "[.flat-recovery-wall-budget][FD-11][IO4-06][negative][verification]") {
     auto input = case_with_rules();
@@ -2263,6 +2417,125 @@ core::Result<io::SiRequest> recovery_si_request(const app::ValidatedCase&,
                                                 core::ResourcePlan& memory,
                                                 io::SiDiagnostic* diagnostic) noexcept {
     return fixture_si_request(catalog, caps, memory, diagnostic);
+}
+
+TEST_CASE("Standalone recovery consumes the authenticated first system in the equilibrium loop",
+          "[.flat-resume-equilibrium][FD-08][IO4-06][R-05][negative][verification]") {
+    namespace files = test::reference_file_fixture;
+    namespace cp = io::detail;
+    namespace flat = coupling::detail;
+    const files::Tree tree;
+    auto input = flat_trial_document(FlatCaseTrialCheck::Unloaded);
+    input.field("observations").elements.pop_back();
+    input.field("resources")
+        .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
+    input.field("resources").set("maximum_wall_seconds", fixture::json("7200"));
+    input.field("resources").set("maximum_total_iterations", fixture::json("1"));
+    const auto path = tree.root / "case.json";
+    files::write_file(path, input.wire());
+    const auto acquire = [&] {
+        auto checked = app::validate_case_file(path);
+        REQUIRE(checked);
+        auto memory = std::make_unique<core::ResourcePlan>(fixture::budget);
+        auto source = fixture::take(app::prepare_static_case_recovery_input(
+            *checked, recovery_si_request, fixture_si_limits(), limits(), {}, *memory));
+        return app::StaticCaseRecoveryLaunch{std::move(*checked), std::move(source),
+                                             std::move(memory)};
+    };
+    const cp::CheckpointManifestLimits manifest{
+        {8192, 8, 256, 128, 64, 32, 4096, {io::ParserAllocationMode::EstimateAdmission, 4'000'000}},
+        {4, 2'000'000},
+        8,
+        2'000'000};
+    const app::CaseCheckpointEnvelopeLimits caps{
+        {11, 2'000'000}, manifest, {{256, 128, 8}, {{1'000'000, 1'000'001, 32, 2'000'000}, 16}}};
+    {
+        const auto run = acquire();
+        const auto& clock = run.prepared.clock;
+        const auto policy = fixture::take(clock.resume_limits());
+        auto budget = fixture::take(app::ResumeBudget::restore(
+            {policy.wall_ns, 0, policy.iterations, 0}, {0, false}, policy, clock.elapsed_ns(), {}));
+        struct Initial {
+            app::ResumeBudget& budget;
+            const app::StaticCaseRecoveryClock& clock;
+        } initial{budget, clock};
+        const flat::CasePgFlatReplayBoundary boundary{
+            &initial, [](void* pointer) noexcept {
+                const auto& access = *static_cast<Initial*>(pointer);
+                return access.budget.enter_newton(access.clock.elapsed_ns(), {});
+            }};
+        flat::CasePgFlatReplay owner;
+        core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+        const auto state =
+            app::prepare_flat_replay(owner, run.prepared.source, core::NumericalGeneration{11},
+                                     workspace, *run.memory, {}, &boundary);
+        INFO((state ? -1 : static_cast<int>(state.error().code)));
+        REQUIRE(state);
+        REQUIRE(app::save_standalone_flat_rhs({run, *state}, budget, tree.root, 7, caps,
+                                              {512, 512ULL * 1024 * 1024},
+                                              {8, 1'000'000, 2'000'000}, {}));
+    }
+    const auto run = acquire();
+    auto pending =
+        app::admit_standalone_flat_rhs(run, tree.root / "checkpoint-7", io::SourceId{1}, caps, {});
+    REQUIRE(pending);
+    flat::CasePgFlatReplay owner;
+    const auto solved = app::resume_flat_equilibrium(run, std::move(*pending), caps, owner, {});
+    if (build_info().uncommitted_changes || build_info().commit == "unknown") {
+        REQUIRE_FALSE(solved);
+        CHECK(solved.error().code == core::FailureCode::CheckpointIncompatible);
+        return;
+    }
+    INFO((solved ? -1 : static_cast<int>(solved.error().code)));
+    REQUIRE(solved);
+    CHECK(solved->checkpoint_number == 7);
+    CHECK(solved->consumed.started_iterations == 1);
+    CHECK(solved->consumed.iteration_limit == 1);
+    CHECK(solved->accepted.convergence().converged());
+    CHECK(solved->accepted.convergence().exact_zero_correction);
+    CHECK(solved->accepted.reduced().projected_rhs().generation() == core::NumericalGeneration{2});
+    const auto observations = solved->accepted.observations();
+    REQUIRE(observations.size() == 1);
+    CHECK(observations.front().id == core::ObservationId{1});
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        CHECK(observations.front().values[axis].lower.sign() == 0);
+        CHECK(observations.front().values[axis].upper.sign() == 0);
+    }
+
+    // Match equal SI requirements by value across a different order and spelling.
+    const auto inventory = fixture::take(app::si_catalog_preview(run.validated));
+    auto document = nlohmann::json::parse(inventory.values());
+    document["schema"] = "uvlas.si-requirements/1";
+    auto& rows = document.at("quantities").get_ref<nlohmann::json::array_t&>();
+    std::ranges::reverse(rows);
+    for (auto& row : rows) {
+        row["si_scale"] = {{"numerator", "3"}, {"denominator", "3"}};
+        row["absolute"] = "1e-25";
+        row["relative"] = "1e-25";
+    }
+    const auto requirements = tree.root / "requirements.json";
+    const auto destination = tree.root / "results";
+    files::write_file(requirements, document.dump());
+    const auto published = app::resume_case(tree.root / "checkpoint-7", path, requirements);
+    if (!published) {
+        INFO(app::resume_diagnostic(published.error()));
+        FAIL(static_cast<int>(published.error().failure.code));
+    }
+    const auto read = [&](const char* name) {
+        std::ifstream file(destination / name, std::ios::binary);
+        REQUIRE(file.good());
+        return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    };
+    CHECK(read("resolved-case.json") == published->resolved_case.text());
+    CHECK(read("status.json") == published->result.status());
+    CHECK(read("provenance.json") == published->result.provenance());
+    const auto csv = read("observations.csv");
+    CHECK(std::ranges::count(csv, '\n') == 4);
+    for (int axis = 0; axis < 3; ++axis) {
+        CHECK(
+            csv.contains("0,0,7,0,1," + std::to_string(axis) +
+                         ",displacement,m,world,/observations/0/point,,none,two_word,0,0,0,0\r\n"));
+    }
 }
 
 } // namespace
@@ -2414,7 +2687,8 @@ void flat_recovery_process(bool save, bool physical = false) {
         REQUIRE(stream.good());
         return std::string{std::istreambuf_iterator<char>{stream}, {}};
     };
-    core::ResourcePlan memory{fixture::budget};
+    auto memory_owner = std::make_unique<core::ResourcePlan>(fixture::budget);
+    auto& memory = *memory_owner;
     auto work = limits();
     work.maximum_scalar_operations = 300'000'000;
     work.maximum_partition_visits = 20'000'000;
@@ -2593,8 +2867,6 @@ void flat_recovery_process(bool save, bool physical = false) {
                                                   {8, 1'000'000, 2'000'000}, plan, {}));
         };
         publish(1, projected.low, workers);
-        if (physical)
-            return;
         const auto& expected =
             std::get<numerics::TwoWord<double>>(system.projected_rhs().storage());
         const auto lower = expected.lo.values();
@@ -2614,43 +2886,110 @@ void flat_recovery_process(bool save, bool physical = false) {
             worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, plan, {}));
         publish(3, changed, other_workers);
     };
-    const auto advance_physical = [&](const io::SiCase& source, const CasePgChart& owner,
-                                      core::ResourcePlan& plan,
-                                      const app::StaticCaseRecoveryLaunch* launch) {
+    const auto advance_physical = [&](const app::StaticCaseRecoveryLaunch& run,
+                                      const std::filesystem::path& selected) {
         using namespace coupling::detail;
-        const auto rules = fixture::take(CasePgFlatQuadrature::prepare(source, work, plan));
+        const auto& source = run.prepared.source;
+        const auto& clock = run.prepared.clock;
+        auto& plan = *run.memory;
+        const auto* launch = save ? nullptr : &run;
+        auto explicit_caps = caps;
+        explicit_caps.fingerprints = {count + 4, 2'000'000};
+        std::optional<app::PendingFlatRhs> pending;
+        if (launch) {
+            const auto preflight = [&] {
+                return app::admit_standalone_flat_rhs(run, selected, io::SourceId{91},
+                                                      explicit_caps, {});
+            };
+            auto snapshot = preflight();
+            INFO((snapshot ? -1 : static_cast<int>(snapshot.error().code)));
+            REQUIRE(snapshot);
+            pending.emplace(std::move(*snapshot));
+        }
+        const auto policy_limits = fixture::take(clock.resume_limits());
+        std::optional<app::ResumeBudget> budget;
+        if (save)
+            budget.emplace(fixture::take(
+                app::ResumeBudget::restore({policy_limits.wall_ns, 0, policy_limits.iterations, 0},
+                                           {0, false}, policy_limits, clock.elapsed_ns(), {})));
         const auto width = own(Q{1, 1'000'000'000}, work, plan);
-        const auto patch = fixture::take(CasePgFlatPreparedPatch::prepare(
-            source, owner, numerics::PatchId{1}, 1, rules, work,
-            {128, width, CasePgLateralTractionSumMode::ExactFlatWhenRational},
-            {work, 4, 64, 64, 64, 4096}, plan));
-        const std::array inputs{patch.trial_input()};
         const CasePgFlatTrialLimits trial_limits{work, work, 32, 10};
-        const auto seed = fixture::take(
-            CasePgFlatIterate::reference(source, owner, inputs, trial_limits, workspace, plan));
+        CasePgFlatReplay replay;
+        struct BeforeTangent {
+            unsigned calls;
+            const app::StaticCaseRecoveryClock& clock;
+            std::optional<app::ResumeBudget>& budget;
+            const std::optional<app::PendingFlatRhs>& pending;
+        };
+        BeforeTangent before_tangent{0, clock, budget, pending};
+        const CasePgFlatReplayBoundary boundary{
+            &before_tangent, [](void* context) noexcept -> core::Result<void> {
+                auto& hook = *static_cast<BeforeTangent*>(context);
+                ++hook.calls;
+                if (!hook.budget)
+                    return hook.clock.admit(hook.pending->execution_limit_ns);
+                return hook.budget->enter_newton(hook.clock.elapsed_ns(), {});
+            }};
+        auto state = with_placement_rule(
+            work, plan, 1, {},
+            [&](const CasePgRuleBinding& rule, const CasePgChartLimits& chart_limits) {
+                CasePgFlatReplayLimits caps_for_trial{
+                    chart_limits,
+                    {128, width, CasePgLateralTractionSumMode::ExactFlatWhenRational},
+                    {work, 4, 64, 64, 64, 4096},
+                    trial_limits,
+                    {work, work, work, maximum_order, maximum_order * maximum_order},
+                    maximum_order * (maximum_order + 1) / 2};
+                const auto prepare = [&] {
+                    return replay.prepare(source, rule, caps_for_trial,
+                                          core::NumericalGeneration{71}, workspace, plan,
+                                          &boundary);
+                };
+                caps_for_trial.trial.arithmetic.cancellation =
+                    partition_test::requested_stop_token();
+                const auto bytes = plan.allocated_bytes();
+                const auto cancelled = prepare();
+                REQUIRE_FALSE(cancelled);
+                CHECK(cancelled.error().code == Code::Cancelled);
+                CHECK(plan.allocated_bytes() == bytes);
+                CHECK(before_tangent.calls == 0);
+                caps_for_trial.trial.arithmetic.cancellation = work.cancellation;
+                auto ready = fixture::take(prepare());
+                const auto duplicate = prepare();
+                REQUIRE_FALSE(duplicate);
+                CHECK(duplicate.error().code == Code::StaleGeneration);
+                CHECK(before_tangent.calls == 1);
+                return ready;
+            });
+        const auto& owner = state.chart;
+        const auto& seed = state.seed;
+        const auto& system = state.system();
+        test::flat_checkpoint::check_groups(source, state);
+        const std::array inputs{state.patch.trial_input()};
         CHECK(exact(seed.trial().potential().lower) <= Q{-1, 25});
         CHECK(exact(seed.trial().potential().upper) >= Q{-1, 25});
         const auto order = 3 * seed.placement().values.size();
-        const auto tangent = fixture::take(
-            seed.trial().assemble_native_tangent(order * (order + 1) / 2, work, plan));
-        auto system = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
-            owner.chart(), seed.trial().residual(), tangent, core::NumericalGeneration{71},
-            {work, work, work, order, order * order}, workspace, plan));
         std::optional<numerics::PrecisionBuffer<double>> projection;
+        const app::StandaloneFlatInput accepted_input{run, state};
         if (launch) {
-            auto restored =
-                app::recover_flat_rhs({*launch, owner, system, groups}, io::SourceId{91},
-                                      core::NumericalGeneration{72}, caps, images, {});
+            auto restored = app::recover_standalone_flat_rhs(accepted_input, std::move(*pending),
+                                                             core::NumericalGeneration{72},
+                                                             explicit_caps, images, {});
             if (build_info().uncommitted_changes || build_info().commit == "unknown") {
                 REQUIRE_FALSE(restored);
                 CHECK(restored.error().code == Code::CheckpointIncompatible);
                 return;
             }
+            INFO((restored ? -1 : static_cast<int>(restored.error().code)));
             REQUIRE(restored);
-            projection.emplace(std::move(*restored));
+            CHECK(restored->checkpoint_number == 1);
+            budget.emplace(restored->budget);
+            projection.emplace(std::move(restored->projection));
         } else {
-            publish_system(source, owner, system, plan);
+            REQUIRE(app::save_standalone_flat_rhs(accepted_input, *budget, base, 1, explicit_caps,
+                                                  images, {8, 1'000'000, 2'000'000}, {}));
         }
+        CHECK(fixture::take(budget->snapshot(clock.elapsed_ns(), {})).started_iterations == 1);
         const auto correction =
             correct(source, owner, system, plan, projection ? *projection : system.projected_rhs());
         if (projection) {
@@ -2659,11 +2998,25 @@ void flat_recovery_process(bool save, bool physical = false) {
                                             workspace, plan);
             REQUIRE_FALSE(stale);
             CHECK(stale.error().code == Code::StaleGeneration);
-            system = fixture::take(std::move(system).with_restored_rhs(std::move(*projection), {}));
+            REQUIRE(state.restore_rhs(std::move(*projection), {}));
+            const auto repeated = CaseFlatCheckpointGroups::prepare(source, state, plan,
+                                                                    core::Operation::Recover, {});
+            REQUIRE_FALSE(repeated);
+            CHECK(repeated.error().code == Code::StaleGeneration);
             CHECK(system.projected_rhs().generation() == core::NumericalGeneration{72});
         }
+        const auto product = fixture::take(solve_flat_replay_correction(source, state, work, plan));
+        const auto& expected_words =
+            std::get<numerics::TwoWord<double>>(correction.solution.values().storage());
+        const auto& actual_words =
+            std::get<numerics::TwoWord<double>>(product.solution.values().storage());
+        const auto bits = [](double value) { return std::bit_cast<std::uint64_t>(value); };
+        REQUIRE(std::ranges::equal(expected_words.hi.values(), actual_words.hi.values(), {}, bits,
+                                   bits));
+        REQUIRE(std::ranges::equal(expected_words.lo.values(), actual_words.lo.values(), {}, bits,
+                                   bits));
         auto result =
-            seed.advance(source, owner, inputs, system, correction, trial_limits, workspace, plan);
+            seed.advance(source, owner, inputs, system, product, trial_limits, workspace, plan);
         INFO((result ? -1 : static_cast<int>(result.error().code)));
         REQUIRE(result);
         CHECK(exact(result->accepted_step()) > 0);
@@ -2695,6 +3048,8 @@ void flat_recovery_process(bool save, bool physical = false) {
         // as in the second iteration of solve_case_pg_flat_equilibrium.
         const auto before = fixture::take(observation.recover(owner, seed.placement(), work, plan));
         const auto& trial = result->trial();
+        REQUIRE(budget->enter_newton(clock.elapsed_ns(), {}));
+        CHECK(fixture::take(budget->snapshot(clock.elapsed_ns(), {})).started_iterations == 2);
         const auto next_tangent = fixture::take(trial.assemble_native_tangent(
             order * (order + 1) / 2, work, plan, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
         const auto next_system = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
@@ -2796,6 +3151,10 @@ void flat_recovery_process(bool save, bool physical = false) {
         if (launch)
             REQUIRE(launch->prepared.clock.admit());
         snapshot(*advanced, observed);
+        const auto consumed = fixture::take(budget->snapshot(clock.elapsed_ns(), {}));
+        REQUIRE(consumed.iteration_limit >= consumed.started_iterations);
+        files::write_file(base / (prefix + "-remaining.txt"),
+                          std::to_string(consumed.iteration_limit - consumed.started_iterations));
         files::write_file(base / (prefix + "-second.txt"), output);
         CHECK(plan.allocated_bytes() > charged);
         verify_parent();
@@ -2803,7 +3162,16 @@ void flat_recovery_process(bool save, bool physical = false) {
     const auto original_path = base / "original.json";
     if (save)
         files::write_file(original_path, document.wire());
-    const auto saved = app::validate_case_file(original_path);
+    if (physical && !save) {
+        REQUIRE(std::filesystem::create_directory(base / "received"));
+        const auto receiving = app::prepare_standalone_static_case(
+            base / "checkpoint-1", original_path, base / "requirements.json", {}, work);
+        INFO((receiving ? "" : std::string{receiving.error().stage} + receiving.error().location));
+        REQUIRE(receiving);
+        advance_physical(receiving->launch, receiving->checkpoint);
+        return;
+    }
+    auto saved = app::validate_case_file(original_path);
     REQUIRE(saved);
     constexpr cp::ResolvedCaseDocumentLimits output{100000, 2000000, 64000000};
     const app::StaticCaseSiRequirements altered_policy =
@@ -2812,7 +3180,7 @@ void flat_recovery_process(bool save, bool physical = false) {
             return fixture_si_request(catalog, bounds, plan, diagnostic, true);
         };
     if (save) {
-        const auto saved_input = fixture::take(app::prepare_static_case_recovery_input(
+        auto saved_input = fixture::take(app::prepare_static_case_recovery_input(
             *saved, recovery_si_request, fixture_si_limits(), work, {}, memory));
         const auto& original = saved_input.source;
         const auto publish_results = [&](const std::filesystem::path& folder,
@@ -2827,11 +3195,13 @@ void flat_recovery_process(bool save, bool physical = false) {
             *saved, altered_policy, fixture_si_limits(), work, {}, memory));
         publish_results(archive, original);
         publish_results(changed_archive, changed_saved.source);
-        const auto owner = prepare_placement_chart(original, work, workspace, memory);
         if (physical) {
-            advance_physical(original, owner, memory, nullptr);
+            const app::StaticCaseRecoveryLaunch run{std::move(*saved), std::move(saved_input),
+                                                    std::move(memory_owner)};
+            advance_physical(run, base / "checkpoint-1");
             return;
         }
+        const auto owner = prepare_placement_chart(original, work, workspace, memory);
         const auto system = reduce(owner, memory);
         publish_system(original, owner, system, memory);
         const auto baseline = correct(original, owner, system, memory, system.projected_rhs());
@@ -2906,10 +3276,6 @@ void flat_recovery_process(bool save, bool physical = false) {
         const auto& current = launch->prepared.source;
         auto& plan = *launch->memory;
         const auto chart = prepare_placement_chart(current, work, workspace, plan);
-        if (physical) {
-            advance_physical(current, chart, plan, &*launch);
-            return;
-        }
         auto reduced = reduce(chart, plan);
         cp::CaseCheckpointDirectoryDiagnostic diagnostic;
         const auto read = [&](core::NumericalGeneration generation) {
@@ -2992,10 +3358,6 @@ void flat_recovery_process(bool save, bool physical = false) {
             CHECK(stale.error().code == Code::StaleGeneration);
         }
     };
-    if (physical) {
-        replay(1, true, false);
-        return;
-    }
     replay(1, true, false, Replay::StaleArchive);
     replay(1, false, false, Replay::ChangedBudget);
     replay(1, true, false, Replay::Foreign);

@@ -108,10 +108,7 @@ StaticCaseRecoveryClock::admit(std::optional<std::uint64_t> host_cap) const noex
     constexpr auto unlimited = std::numeric_limits<std::uint64_t>::max();
     const auto cap = std::min(bound_cap_.value_or(initial_host_cap_.value_or(unlimited)),
                               host_cap.value_or(unlimited));
-    const auto elapsed =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started_).count();
-    const auto elapsed_nanoseconds =
-        static_cast<std::uint64_t>(std::max(elapsed, decltype(elapsed){0}));
+    const auto elapsed_nanoseconds = elapsed_ns();
     if (elapsed_nanoseconds >= cap) {
         core::FailureDetails details;
         details.resources =
@@ -120,6 +117,18 @@ StaticCaseRecoveryClock::admit(std::optional<std::uint64_t> host_cap) const noex
             core::Failure{core::FailureCode::ResourceExceeded, operation, details});
     }
     return {};
+}
+
+std::uint64_t StaticCaseRecoveryClock::elapsed_ns() const noexcept {
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started_).count();
+    return static_cast<std::uint64_t>(std::max(elapsed, decltype(elapsed){0}));
+}
+
+core::Result<ResumeLimits> StaticCaseRecoveryClock::resume_limits() const noexcept {
+    if (!case_limits_)
+        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
+    return *case_limits_;
 }
 
 core::Result<void> StaticCaseRecoveryClock::bind(const io::SiCase& source,
@@ -134,12 +143,18 @@ core::Result<void> StaticCaseRecoveryClock::bind(const io::SiCase& source,
     if (bound_cap_ || !identity || !io::detail::same_identity(identity_, *identity) ||
         stop_ != limits.cancellation)
         return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
-    const auto cap = case_wall_nanoseconds(source, limits, initial_host_cap_, plan);
+    const auto root = schema->get().root();
+    if (!root)
+        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
+    const auto cap = case_wall_nanoseconds(source, limits, {}, plan);
     if (!cap)
         return std::unexpected(cap.error());
     if (const auto admitted = admit(*cap); !admitted)
         return admitted;
-    bound_cap_ = *cap;
+    bound_cap_ = std::min(*cap, initial_host_cap_.value_or(*cap));
+    case_limits_ =
+        ResumeLimits{*cap, root->resources.record().maximum_total_iterations.unsigned_value(),
+                     initial_host_cap_};
     return {};
 }
 
@@ -387,6 +402,58 @@ std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure> prepare_verified_
     if (const auto admitted = clock.admit(); !admitted)
         return fail(admitted.error(), "saved SI quantities");
     return launch;
+}
+
+std::expected<StandaloneStaticLaunch, CaseValidationFailure> prepare_standalone_static_case(
+    const std::filesystem::path& checkpoint, const std::filesystem::path& original,
+    const std::filesystem::path& requirements, StaticCaseRecoveryHostLimits host,
+    const structure::PgReferenceLimits& work) noexcept {
+    using Code = core::FailureCode;
+    const auto fail = [](core::Failure failure) {
+        return std::unexpected(
+            CaseValidationFailure{recovery_failure(failure), "standalone preparation", {}, {}});
+    };
+    try {
+        auto input = acquire_standalone_resume(checkpoint, original, work.cancellation);
+        if (!input)
+            return std::unexpected(std::move(input.error()));
+        StaticCaseRecoveryClock clock{input->original, host.maximum_wall_nanoseconds,
+                                      work.cancellation};
+        if (const auto admitted = clock.admit(); !admitted)
+            return fail(admitted.error());
+        const auto acquired = input->original.input.view();
+        if (!acquired)
+            return fail(acquired.error());
+        const auto root = acquired->schema.root();
+        if (!root)
+            return fail(root.error());
+        const auto capacity = root->resources.record().maximum_memory_bytes.unsigned_value();
+        auto memory = std::make_unique<core::ResourcePlan>(
+            std::min(capacity, host.maximum_memory_bytes.value_or(capacity)));
+        auto converted =
+            convert_resume_case(input->original, requirements, *memory, work.cancellation);
+        if (const auto admitted = clock.admit(); !admitted)
+            return fail(admitted.error());
+        if (!converted)
+            return std::unexpected(std::move(converted.error()));
+        const auto analysis = root->analysis.record();
+        const auto* statics = std::get_if<io::schema::AnalysisStatic>(&analysis);
+        if (!statics ||
+            statics->physics.selected() != decltype(statics->physics.selected())::ItemStructural ||
+            !std::holds_alternative<io::schema::ContinuationFixed>(
+                statics->branch.record().continuation.record()))
+            return fail({Code::Unsupported, operation});
+        if (const auto bound = clock.bind(*converted, work, *memory); !bound)
+            return fail(bound.error());
+        return StandaloneStaticLaunch{{std::move(input->original),
+                                       {std::move(*converted), std::move(clock)},
+                                       std::move(memory)},
+                                      std::move(input->checkpoint)};
+    } catch (const std::bad_alloc&) {
+        return fail({Code::ResourceExceeded, operation});
+    } catch (...) {
+        return fail({Code::InvalidInput, operation});
+    }
 }
 
 } // namespace uvlas::app
