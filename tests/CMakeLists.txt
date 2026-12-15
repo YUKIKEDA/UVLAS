@@ -1417,6 +1417,7 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
                 "${PROJECT_SOURCE_DIR}/src/python/case_dictionary.cpp"
                 python/static_resume_writer.cpp)
             uvlas_configure_target(uvlas_test_resume_python)
+            target_include_directories(uvlas_test_resume_python PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
             target_link_libraries(uvlas_test_resume_python PRIVATE uvlas_core uvlas_numerics
                 Boost::multiprecision uvlas_app_recovery)
             set_target_properties(uvlas_test_resume_python PROPERTIES OUTPUT_NAME _uvlas
