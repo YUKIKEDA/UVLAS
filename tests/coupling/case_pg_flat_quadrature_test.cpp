@@ -581,6 +581,28 @@ TEST_CASE("Flat Case caps the exact Newton line-search fractions",
 }
 
 namespace {
+// This tangent has only an x-y cross term. Declare just the x-z zeros,
+// leaving y unknown so an unproved zero must keep its enclosure.
+class PartialReflection final : public pg::detail::PgFlatResidualZeroCheck {
+public:
+    [[nodiscard]] core::Result<pg::detail::PgFlatResidualZeroProof>
+    certify_zero_virtual_work(pg::PgSparseChartInput input, const pg::PgReferenceLimits&,
+                              core::ResourcePlan&, bool classify,
+                              pg::detail::PgFlatDirectionScratch&) const override {
+        using Parity = pg::detail::PgFlatReflectionParity;
+        auto parity = Parity::Unknown;
+        if (classify) {
+            for (const auto& triple : input.values) {
+                if (triple[0].sign() != 0)
+                    parity = Parity::Even;
+                if (triple[2].sign() != 0)
+                    parity = Parity::Odd;
+            }
+        }
+        return pg::detail::PgFlatResidualZeroProof{false, {}, parity};
+    }
+};
+
 class NativeRankOneTangent final : public pg::detail::PgFlatOriginalTangent {
 public:
     NativeRankOneTangent(std::size_t pivot, std::size_t free,
@@ -766,6 +788,48 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     const auto& same_rhs = std::get<numerics::TwoWord<double>>(scaled.projected_rhs().storage());
     CHECK(std::ranges::equal(rhs.hi.values(), same_rhs.hi.values()));
     CHECK(std::ranges::equal(rhs.lo.values(), same_rhs.lo.values()));
+    // All scalar basis directions, including those across a 64-bit mask
+    // boundary, are covered by the independent rank-one oracle above.
+    REQUIRE(free.size() > 64);
+    auto fewer = retain_original;
+    --fewer.maximum_nonzeros;
+    const auto unchanged = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+        chart, {id, residual}, sparse, generation, fewer, workspace, memory));
+    CHECK(unchanged.work().allocated_owned_payload_bytes ==
+          scaled.work().allocated_owned_payload_bytes);
+    auto enclosed = fixture::take(
+        pg::detail::PgFlatSparseTangent::prepare(id, triples, triangle.size(), memory));
+    REQUIRE(enclosed.append(0, triples, triangle, work, memory, own(Q{1, 1024}, work, memory)));
+    const PartialReflection reflection;
+    const auto expected = size * size - 2 * free.size() * free.size();
+    const auto projected = fixture::take(
+        pg::detail::PgFlatReducedSystem::prepare(chart, {id, residual, &reflection}, enclosed,
+                                                 generation, retain_original, workspace, memory));
+    REQUIRE(projected.center().values().size() == expected);
+    const auto packed = projected.original_tangent();
+    if (!packed)
+        FAIL("Missing lower triangle of the enclosed tangent");
+    CHECK(packed->lower_centers.size() == (expected + size) / 2);
+    for (std::size_t col = 0; col < size; ++col) {
+        auto slot = static_cast<std::size_t>(projected.center().column_offsets()[col]);
+        for (std::size_t row = 0; row < size; ++row) {
+            if ((col % 3 == 0 && row % 3 == 2) || (col % 3 == 2 && row % 3 == 0))
+                continue;
+            REQUIRE(slot < expected);
+            REQUIRE(projected.center().row_indices()[slot] == static_cast<core::Index>(row));
+            CHECK(projected.tangent_radii()[slot++] > 0);
+        }
+    }
+    fewer.maximum_nonzeros = expected;
+    const auto tight = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+        chart, {id, residual, &reflection}, enclosed, generation, fewer, workspace, memory));
+    CHECK(tight.work().allocated_owned_payload_bytes ==
+          projected.work().allocated_owned_payload_bytes);
+    --fewer.maximum_nonzeros;
+    const auto short_table = pg::detail::PgFlatReducedSystem::prepare(
+        chart, {id, residual, &reflection}, enclosed, generation, fewer, workspace, memory);
+    REQUIRE_FALSE(short_table);
+    CHECK(short_table.error().code == core::FailureCode::ResourceExceeded);
     // Distinct prime exponents give pairwise coprime Mersenne denominators.
     // They fit separately under the chart limit but their product needs over
     // 9,000 bits. The first free row touches all three Cartesian components.

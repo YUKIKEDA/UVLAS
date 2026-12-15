@@ -71,6 +71,13 @@ public:
           core::ResourcePlan&) const noexcept override;
 
 private:
+    [[nodiscard]] std::span<const PgFlatNativeStiffnessEntry>
+    exact_pattern(PgSparseChartIdentity chart, std::size_t triples) const noexcept override {
+        if (chart != chart_ || !std::cmp_equal(triples, triples_) || entry_radius_.sign() != 0)
+            return {};
+        return entries();
+    }
+
     [[nodiscard]] std::uint64_t column_rationals() const noexcept override {
         // One denominator and one integer pair per native Cartesian component.
         return triples_ > 0 ? static_cast<std::uint64_t>(triples_) * 3 + 1 : 0;

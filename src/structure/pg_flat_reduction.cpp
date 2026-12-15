@@ -2,6 +2,7 @@
 
 #include "../numerics/owned_csc.hpp"
 #include "pg_flat_column_scratch.hpp"
+#include "pg_flat_elastic_action.hpp"
 #include "pg_flat_placement.hpp"
 #include "pg_flat_projection.hpp"
 
@@ -60,6 +61,60 @@ double projected_radius(ReferenceArithmetic& math, const R& value, double center
     ExactFactory::retire(scratch);
     ExactFactory::retire(rounded);
     return upper;
+}
+
+// The chart acts identically on the three Cartesian lanes. Record each
+// scalar basis support once, then form the Boolean pattern of J^T K J.
+// Cancellation may remove entries but cannot introduce a new pair.
+template <class Lift>
+std::uint64_t pattern_capacity(std::span<const PgFlatNativeStiffnessEntry> entries,
+                               std::uint64_t native, std::uint64_t free, std::uint64_t capacity,
+                               const Lift& lift, ReferenceArithmetic& math) {
+    if (entries.empty() || free == 0)
+        return capacity;
+    constexpr std::uint64_t width = 64;
+    const auto words = partition_add(free, width - 1) / width;
+    const auto rows = partition_mul(components * components, free);
+    const auto buckets = partition_add(native, rows);
+    // Do not build a dense bit mask for a small user-specified sparse cap.
+    if (buckets > capacity / words)
+        return capacity;
+    auto storage = allocate<std::uint64_t>(math.plan, partition_mul(words, buckets));
+    auto mask = storage.values();
+    math.visit(mask.size());
+    std::ranges::fill(mask, std::uint64_t{0});
+    const auto block = [&](std::size_t i) { return mask.subspan(i * words, words); };
+    lift(mask.first(native * words), words);
+    const auto include = [&](std::size_t a, std::size_t b) {
+        const auto left = block(a / components);
+        const auto right = block(b / components);
+        math.visit(words);
+        for (std::size_t k = 0; k < words; ++k) {
+            for (auto bits = left[k]; bits != 0; bits &= bits - 1) {
+                const auto j = k * width + static_cast<unsigned>(std::countr_zero(bits));
+                const auto row = j * components + a % components;
+                auto target = block(native + row * components + b % components);
+                math.visit(words);
+                for (std::size_t w = 0; w < words; ++w)
+                    target[w] |= right[w];
+            }
+        }
+    };
+    for (const auto& entry : entries) {
+        const auto a = static_cast<std::size_t>(entry.row);
+        const auto b = static_cast<std::size_t>(entry.column);
+        if (a / components >= native || b / components >= native)
+            partition_fail(FailureCode::InvalidInput);
+        include(a, b);
+        if (a != b)
+            include(b, a);
+    }
+    const auto pattern = mask.subspan(native * words);
+    math.visit(pattern.size());
+    std::uint64_t count = 0;
+    for (auto bits : pattern)
+        count = partition_add(count, static_cast<unsigned>(std::popcount(bits)));
+    return std::min(capacity, count);
 }
 
 class SparseColumns {
@@ -247,7 +302,6 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
             if (arithmetic.compare(force.lower, force.upper) > 0)
                 partition_fail(FailureCode::InvalidInput);
 
-    SparseColumns columns{plan, order, capacity, lower_capacity};
     auto direction = allocate<Cartesian>(plan, free_count);
     const auto one = arithmetic.constant("1");
     const auto two = arithmetic.constant("2");
@@ -281,6 +335,7 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
     const bool bounded = native_radius && native_radius->sign() > 0;
     auto proofs = allocate<PgFlatResidualZeroProof>(
         plan, bounded && original_residual.zero_check ? order : 0);
+    std::uint64_t odd = 0, even = 0;
     R uniform_radius;
     if (bounded) {
         R maximum_norm;
@@ -297,12 +352,29 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
                 }
             if (arithmetic.compare(norm, maximum_norm) > 0)
                 maximum_norm = std::move(norm);
-            if (proofs.size() != 0)
-                proofs.values()[column] = prove(native.values(), true);
+            if (proofs.size() != 0) {
+                auto& proof = proofs.values()[column];
+                proof = prove(native.values(), true);
+                odd += proof.parity == PgFlatReflectionParity::Odd;
+                even += proof.parity == PgFlatReflectionParity::Even;
+            }
             PgFlatColumnScratch::recycle(scratch.native, std::move(native));
         }
         uniform_radius = arithmetic.mul(*native_radius, arithmetic.square(maximum_norm));
     }
+    // For an enclosure the radius can populate every absent position,
+    // except opposite parities already proved to be physically orthogonal.
+    const auto excluded = partition_mul(2, partition_mul(odd, even));
+    const auto support = [&](std::span<std::uint64_t> rows, std::size_t words) {
+        lift_support(chart, rows, words, arithmetic);
+    };
+    const auto slots =
+        bounded ? std::min(capacity, partition_mul(order, order) - excluded)
+                : pattern_capacity(original_tangent.exact_pattern(chart_identity, native_count),
+                                   native_count, free_count, capacity, support, arithmetic);
+    // Each off-diagonal lower entry consumes two CSC slots.
+    const auto packed = std::min(lower_capacity, partition_add(slots, order) / 2);
+    SparseColumns columns{plan, order, slots, packed};
     for (std::size_t column = 0; column < rhs.size(); ++column) {
         arithmetic.visit(1);
         auto native_direction = lift_unit(column);

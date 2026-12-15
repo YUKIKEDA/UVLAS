@@ -1,4 +1,5 @@
 #include "pg_flat_column_scratch.hpp"
+#include "pg_flat_reduction.hpp"
 #include "pg_flat_scaled_integer.hpp"
 #include "pg_reference_hash.hpp"
 
@@ -668,6 +669,32 @@ std::span<const core::Index> PgSparseChart::free_columns() const& noexcept {
 
 const PgGlobalConstraints& PgSparseChart::original() const& noexcept {
     return original_;
+}
+
+// The homogeneous lift has zero transformed RHS. Follow the same U
+// back-substitution as solve_pivots, taking unions instead of subtracting
+// scaled rows. Ignoring cancellation gives a superset of each support.
+void detail::PgFlatReducedSystem::lift_support(const PgSparseChart& chart,
+                                               std::span<std::uint64_t> mask, std::size_t words,
+                                               ReferenceArithmetic& math) {
+    const auto& data = chart.data_.values().front();
+    const auto block = [&](std::size_t i) { return mask.subspan(i * words, words); };
+    const auto free = chart.free_columns();
+    for (std::size_t j = 0; j < free.size(); ++j) {
+        math.visit(1);
+        block(static_cast<std::size_t>(free[j]))[j / 64] |= std::uint64_t{1} << (j % 64);
+    }
+    for (std::size_t i = data.rank; i > 0;) {
+        math.visit(1);
+        const auto row = data.upper(--i);
+        auto pivot = block(data.global(row.front().column));
+        for (const auto& term : row.subspan(1)) {
+            math.visit(words);
+            const auto source = block(data.global(term.column));
+            for (std::size_t k = 0; k < words; ++k)
+                pivot[k] |= source[k];
+        }
+    }
 }
 
 core::Result<core::PlannedBuffer<Position>>
