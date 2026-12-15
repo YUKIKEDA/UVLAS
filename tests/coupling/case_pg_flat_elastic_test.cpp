@@ -819,8 +819,27 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             auto& x = direction.terms.values()[0].tensor[axis];
             x = own(exact(x) + 1, work, memory);
         }
-        const auto dense_force =
-            fixture::take(elastic.volume_actions(bound, direction, nullptr, work, memory));
+        pg::detail::PgFlatActionScratch repeated{memory};
+        const auto dense_force = fixture::take(
+            elastic.volume_actions(bound, direction, nullptr, work, memory, &repeated));
+        REQUIRE(repeated.products.size() > 0);
+        const auto* initial_slots = repeated.products.values().data();
+        CHECK(
+            std::ranges::all_of(repeated.products.values(), [](const auto& x) { return x == 0; }));
+        const auto replayed = fixture::take(
+            elastic.volume_actions(bound, direction, nullptr, work, memory, &repeated));
+        CHECK(initial_slots == repeated.products.values().data());
+        CHECK(
+            std::ranges::all_of(repeated.products.values(), [](const auto& x) { return x == 0; }));
+        REQUIRE(replayed.original_force.size() == dense_force.original_force.size());
+        for (std::size_t row = 0; row < replayed.original_force.size(); ++row) {
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const auto& original = dense_force.original_force.values()[row][axis];
+                const auto& copy = replayed.original_force.values()[row][axis];
+                CHECK(exact(copy.lower) == exact(original.lower));
+                CHECK(exact(copy.upper) == exact(original.upper));
+            }
+        }
         REQUIRE_FALSE(dense_force.force_projection_fractional_bits);
         const auto affine_work = enclosed_pairing(dense_force.original_force.values(), v.values());
         const Q analytic = 6 * factor / (9 * 3 * 11 * 12);
