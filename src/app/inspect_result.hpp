@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cli_read_control.hpp"
 #include "reference_file_snapshot.hpp"
 #include "result_documents.hpp"
 
@@ -40,6 +41,6 @@ enum class InspectionOutput : std::uint8_t { Status, Provenance, ResolvedCase };
 inspect_result_file(const std::filesystem::path&, InspectionOutput,
                     const std::stop_token& = {}) noexcept;
 
-int inspect_result(const std::filesystem::path&, InspectionOutput);
+int inspect_result(const std::filesystem::path&, InspectionOutput, const CliReadControl&);
 
 } // namespace uvlas::app

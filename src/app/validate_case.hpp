@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cli_read_control.hpp"
 #include "reference_resolution.hpp"
 
 #include <cstddef>
@@ -46,6 +47,6 @@ validate_case_file(const std::filesystem::path&, const std::stop_token& = {}) no
 validate_case_memory(std::span<const std::byte>, const std::optional<std::filesystem::path>&,
                      const std::stop_token& = {}) noexcept;
 
-int validate_case(const std::filesystem::path&);
+int validate_case(const std::filesystem::path&, const CliReadControl&);
 
 } // namespace uvlas::app

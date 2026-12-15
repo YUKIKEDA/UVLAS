@@ -8,6 +8,7 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <stdexcept>
 #include <stop_token>
 #include <string_view>
 #include <thread>
@@ -25,6 +26,7 @@ namespace {
 constinit std::atomic_flag interrupted{};
 
 #if defined(_WIN32)
+bool console_handler_installed = false;
 BOOL WINAPI handle_interrupt(DWORD event) noexcept {
     if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT)
         return FALSE;
@@ -32,6 +34,7 @@ BOOL WINAPI handle_interrupt(DWORD event) noexcept {
     return TRUE;
 }
 #elif defined(__linux__)
+struct sigaction previous_action{};
 extern "C" void handle_interrupt(int) noexcept {
     interrupted.test_and_set(std::memory_order_relaxed);
 }
@@ -40,12 +43,14 @@ extern "C" void handle_interrupt(int) noexcept {
 bool install_interrupt_handler() noexcept {
 #if defined(_WIN32)
     // A GUI host can start the CLI with redirected streams and no console.
-    return GetConsoleCP() == 0 || SetConsoleCtrlHandler(handle_interrupt, TRUE) != FALSE;
+    if (GetConsoleCP() == 0)
+        return true;
+    console_handler_installed = SetConsoleCtrlHandler(handle_interrupt, TRUE) != FALSE;
+    return console_handler_installed;
 #elif defined(__linux__)
-    struct sigaction previous{};
-    if (sigaction(SIGINT, nullptr, &previous) != 0)
+    if (sigaction(SIGINT, nullptr, &previous_action) != 0)
         return false;
-    if (previous.sa_handler == SIG_IGN)
+    if (previous_action.sa_handler == SIG_IGN)
         return true; // Preserve a launching shell's background-job policy.
     struct sigaction action{};
     action.sa_handler = handle_interrupt;
@@ -56,14 +61,27 @@ bool install_interrupt_handler() noexcept {
 #endif
 }
 
+// Read-only commands may stream a large document to a pipe. Do not leave
+// our non-terminating handler installed once the read is complete.
+bool finish_read() {
+#if defined(_WIN32)
+    if (console_handler_installed && !SetConsoleCtrlHandler(handle_interrupt, FALSE))
+        throw std::runtime_error("Cannot restore console control handler");
+#elif defined(__linux__)
+    if (previous_action.sa_handler != SIG_IGN && sigaction(SIGINT, &previous_action, nullptr) != 0)
+        throw std::runtime_error("Cannot restore SIGINT handler");
+#endif
+    return interrupted.test(std::memory_order_relaxed);
+}
+
 template <class Command>
 int interruptible(Command command) {
     if (!install_interrupt_handler()) {
         std::cerr << "Could not install the interrupt handler.\n";
         return 1;
     }
-    // The handler stays installed until process exit. It can never touch
-    // the monitor or the stop source, even after this command returns.
+    // Calculation commands keep the handler through process exit. The
+    // handler never touches the monitor or the stop source, even on return.
     // NOLINTNEXTLINE(misc-const-correctness): MSVC request_stop() is non-const.
     std::stop_source cancellation;
     const std::jthread monitor([&cancellation](const std::stop_token& done) {
@@ -101,8 +119,12 @@ int run(int argc, std::filesystem::path::value_type* argv[]) {
             return 2;
         }
         const auto path = std::filesystem::path{argv[2]};
-        return option == "validate" ? uvlas::app::validate_case(path)
-                                    : uvlas::app::print_si_catalog(path);
+        return interruptible([&](const std::stop_token& stop) {
+            const uvlas::app::CliReadControl control{stop, finish_read};
+            return option == "validate" ? uvlas::app::validate_case(path, control)
+                                        : uvlas::app::print_si_catalog(
+                                              path, uvlas::app::si_host_output_bytes, control);
+        });
     }
     if (option == "resume" || option == "run" || option == "prepare") {
         const auto value = [](const std::filesystem::path& path) {
@@ -144,7 +166,9 @@ int run(int argc, std::filesystem::path::value_type* argv[]) {
         const auto output = selector == "--provenance"      ? InspectionOutput::Provenance
                             : selector == "--resolved-case" ? InspectionOutput::ResolvedCase
                                                             : InspectionOutput::Status;
-        return uvlas::app::inspect_result(directory, output);
+        return interruptible([&](const std::stop_token& stop) {
+            return uvlas::app::inspect_result(directory, output, {stop, finish_read});
+        });
     }
     if (argc != 2) {
         std::cerr << "Expected exactly one option.\n" << usage;

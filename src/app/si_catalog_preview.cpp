@@ -39,7 +39,8 @@ core::Result<core::PlannedBuffer<char>> si_catalog_preview(const ValidatedCase& 
                                         *work - report->work, plan, stop);
 }
 
-int print_si_catalog(const std::filesystem::path& path, std::uint64_t maximum_bytes) {
+int print_si_catalog(const std::filesystem::path& path, std::uint64_t maximum_bytes,
+                     const CliReadControl& control) {
     const auto reject = [](const core::Failure& failure, std::string_view stage) {
         using io::detail::FailedResultExit;
         std::cerr << "si-catalog: " << stage << '\n';
@@ -49,10 +50,19 @@ int print_si_catalog(const std::filesystem::path& path, std::uint64_t maximum_by
             return static_cast<int>(FailedResultExit::Interrupted);
         return static_cast<int>(FailedResultExit::Input);
     };
-    const auto input = validate_case_file(path);
-    if (!input)
+    const auto input = validate_case_file(path, control.stop);
+    const auto cancelled = [] {
+        std::cerr << "si-catalog: inventory interrupted\n";
+        return static_cast<int>(io::detail::FailedResultExit::Interrupted);
+    };
+    if (!input) {
+        if (control.interrupted())
+            return cancelled();
         return reject(input.error().failure, case_diagnostic(input.error()));
-    const auto result = si_catalog_preview(*input, maximum_bytes);
+    }
+    const auto result = si_catalog_preview(*input, maximum_bytes, control.stop);
+    if (control.interrupted())
+        return cancelled();
     if (!result)
         return reject(result.error(), "cannot build SI inventory");
 #if defined(_WIN32)

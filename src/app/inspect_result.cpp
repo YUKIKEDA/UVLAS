@@ -145,8 +145,11 @@ inspect_result_file(const std::filesystem::path& directory, InspectionOutput out
     return std::move(files->status);
 }
 
-int inspect_result(const std::filesystem::path& directory, InspectionOutput output) {
-    const auto result = inspect_result_file(directory, output);
+int inspect_result(const std::filesystem::path& directory, InspectionOutput output,
+                   const CliReadControl& control) {
+    const auto result = inspect_result_file(directory, output, control.stop);
+    if (control.interrupted())
+        return reject(core::FailureCode::Cancelled, "result directory");
     if (!result) {
         return reject(result.error().failure.code, result.error().subject);
     }

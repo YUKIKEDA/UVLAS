@@ -307,15 +307,16 @@ std::string case_diagnostic(const CaseValidationFailure& error) {
     return message;
 }
 
-int validate_case(const std::filesystem::path& path) {
+int validate_case(const std::filesystem::path& path, const CliReadControl& control) {
     using io::detail::FailedResultExit;
-    const auto result = validate_case_file(path);
+    const auto result = validate_case_file(path, control.stop);
+    if (control.interrupted() ||
+        (!result && result.error().failure.code == core::FailureCode::Cancelled)) {
+        std::cerr << "validate: validation interrupted\n";
+        return static_cast<int>(FailedResultExit::Interrupted);
+    }
     if (!result) {
         const auto& error = result.error();
-        if (error.failure.code == core::FailureCode::Cancelled) {
-            std::cerr << "validate: validation interrupted\n";
-            return static_cast<int>(FailedResultExit::Interrupted);
-        }
         const bool limited = error.failure.code == core::FailureCode::ResourceExceeded;
         std::cerr << "validate: " << (limited ? "resource limit exceeded at " : "")
                   << case_diagnostic(error) << '\n';

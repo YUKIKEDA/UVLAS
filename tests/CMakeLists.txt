@@ -395,8 +395,15 @@ add_test(NAME cli.inspect
         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cli_inspect.cmake")
 set_tests_properties(cli.inspect PROPERTIES TIMEOUT 30 LABELS "integration")
 
-# QA-04: results must equal the baseline of this platform bit for bit.
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME cli.read_interrupt
+        COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tests/python/test_read_interrupt.py"
+            "$<TARGET_FILE:uvlas_cli>" "${PROJECT_SOURCE_DIR}/docs/specs/foundation/case-schema-examples.json")
+    set_tests_properties(cli.read_interrupt PROPERTIES TIMEOUT 90 LABELS "integration;negative;IO4-01")
+endif()
+
+# QA-04: results must equal the baseline of this platform bit for bit.
 add_test(NAME tools.trace
     COMMAND "${Python3_EXECUTABLE}" -m unittest tools.qa.trace_test)
 set_tests_properties(tools.trace PROPERTIES TIMEOUT 30 LABELS "unit;verification"
