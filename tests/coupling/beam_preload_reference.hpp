@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstddef>
+#include <utility>
 
 namespace uvlas::test::preload {
 using Q = boost::multiprecision::number<boost::multiprecision::cpp_rational_backend,
@@ -63,6 +64,34 @@ inline void assemble(Reference& out, std::size_t element, bool compression) {
                             (area * shift[i][k] * shift[j][l] + moment * spin[i][k] * spin[j][l]) /
                             (k + l + 1);
             }
+    }
+}
+
+// Quarter turn about z: world translation is (-y,x,z); right-chart
+// rotations still use the section axes. Apply the signed permutation
+// before adding the derivatives of the three section-following forces.
+inline void follow(Reference& out) {
+    const auto turn = [](Matrix& matrix) {
+        for (std::size_t n = 0; n < 30; n += 6) {
+            for (std::size_t i = 0; i < 30; ++i) {
+                std::swap(matrix[n][i], matrix[n + 1][i]);
+                matrix[n][i] = -matrix[n][i];
+            }
+            for (auto& row : matrix) {
+                std::swap(row[n], row[n + 1]);
+                row[n] = -row[n];
+            }
+        }
+    };
+    turn(out.stiffness);
+    turn(out.mass);
+    turn(out.damping);
+    // Each load points along +y. A positive section y rotation takes
+    // it toward -z, and a positive section z rotation toward -x.
+    constexpr std::array forces{7, 0, 6, 0, 20};
+    for (std::size_t i = 0; i < forces.size(); ++i) {
+        out.stiffness[6 * i][6 * i + 5] += forces[i];
+        out.stiffness[6 * i + 2][6 * i + 4] += forces[i];
     }
 }
 } // namespace uvlas::test::preload

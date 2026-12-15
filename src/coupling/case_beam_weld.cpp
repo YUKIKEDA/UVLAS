@@ -391,13 +391,16 @@ void require_uncoupled(std::size_t diagonal, const CaseBeamWeldMember& member,
 
 void gather_loads(const io::SiCase& source, CaseBeamLoadList list, Chain chain,
                   std::optional<std::size_t> owner, const q::BeamMatrix3& axes, std::span<R> loads,
-                  std::optional<std::size_t>& mode, q::ReferenceArithmetic& math) {
+                  std::optional<std::size_t>& mode, std::span<R> followers,
+                  q::ReferenceArithmetic& math) {
     for (std::size_t j = 0; j < list.size(); ++j) {
         math.visit(1);
         const auto item = partition_take(list.at(partition_index(j))).record();
         const auto* force = std::get_if<io::schema::LoadPointForce>(&item);
         const auto* couple = std::get_if<io::schema::LoadCouple>(&item);
-        if ((!force && !couple) || (force ? force->frame.text() : couple->frame.text()) != "world")
+        const bool follower = force && !followers.empty() && force->frame.text() == "body";
+        if (!follower && ((!force && !couple) ||
+                          (force ? force->frame.text() : couple->frame.text()) != "world"))
             partition_fail(FailureCode::Unsupported);
         const auto series = force ? force->series.record() : couple->series.record();
         const auto* constant = std::get_if<io::schema::TimeSeriesConstant>(&series);
@@ -431,6 +434,16 @@ void gather_loads(const io::SiCase& source, CaseBeamLoadList list, Chain chain,
         for (std::size_t k = 0; k < 3; ++k)
             value[k] = quantity(source, partition_take(constant->value.at(partition_index(k))),
                                 units, math);
+        if (follower) {
+            // The solved equilibrium is a pure extension in the common
+            // section frame. Store the applied force, not the cut force.
+            if (value[1].sign() || value[2].sign() || (mode && *mode != 0))
+                partition_fail(FailureCode::Unsupported);
+            mode = 0;
+            followers[index] = math.add(followers[index], value[0]);
+            loads[index] = math.add(loads[index], value[0]);
+            continue;
+        }
         for (std::size_t axis = 0; axis < 3; ++axis) {
             R component;
             for (std::size_t k = 0; k < 3; ++k)
@@ -639,7 +652,7 @@ solve_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerations gener
             const case_clock_detail::Grid& clock, const CaseFlowClockLimits& clock_limits,
             const q::BeamLogPrecision& log, const structure::PgReferenceLimits& geometry,
             const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace,
-            core::ResourcePlan& plan, bool axial_only) noexcept {
+            core::ResourcePlan& plan, core::PlannedBuffer<R>* axial_followers) noexcept {
     auto result = q::partition_entry([&]() -> core::Result<CaseBeamChainEquilibrium> {
         const auto start = std::chrono::steady_clock::now();
         q::ReferenceArithmetic math{geometry, plan};
@@ -674,20 +687,26 @@ solve_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerations gener
         auto load = partition_take(
             plan.allocate<R>(partition_index(q::partition_add(chain.size(), 1)), operation));
         auto values = load.values();
+        std::span<R> followers;
+        if (axial_followers) {
+            *axial_followers =
+                partition_take(plan.allocate<R>(partition_index(values.size()), operation));
+            followers = axial_followers->values();
+        }
         std::optional<std::size_t> mode;
         gather_loads(source, case_beam_analysis_loads(root), chain, std::nullopt, axes, values,
-                     mode, math);
+                     mode, followers, math);
         for (std::size_t i = 0; i < chain.size(); ++i) {
             math.visit(1);
             const auto member = partition_take(model.beams.at(partition_index(i))).record();
-            gather_loads(source, member.loads, chain, i, axes, values, mode, math);
+            gather_loads(source, member.loads, chain, i, axes, values, mode, followers, math);
         }
         // Backward nodal equilibrium gives the section force on each cut.
         for (std::size_t n = chain.size(); n > 0; --n)
             values[n - 1] = math.add(values[n - 1], values[n]);
         // Use the same ordering as the section law: three forces, then three couples.
         const auto component = mode.value_or(0);
-        if (axial_only && component != 0)
+        if (axial_followers && component != 0)
             partition_fail(FailureCode::Unsupported);
         const auto load_axis = component % 3;
         const bool transverse = component == 1 || component == 2;
@@ -856,7 +875,7 @@ solve_case_beam_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerat
                       const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace,
                       core::ResourcePlan& plan) noexcept {
     return solve_chain(source, chain, generations, clock, clock_limits, log, geometry, limits,
-                       workspace, plan, false);
+                       workspace, plan, nullptr);
 }
 namespace {
 using I = m::Interval;
@@ -1353,8 +1372,10 @@ core::Result<CaseBeamWeldPreload> CaseBeamWeldPreload::solve(
     auto result = q::partition_entry([&]() -> core::Result<CaseBeamWeldPreload> {
         const auto start = std::chrono::steady_clock::now();
         CaseBeamWeldPreload out{};
-        out.state = partition_take(solve_chain(source, chain, generations, clock, clock_limits, log,
-                                               geometry, limits, workspace, plan, true));
+        core::PlannedBuffer<R> axial_followers;
+        out.state =
+            partition_take(solve_chain(source, chain, generations, clock, clock_limits, log,
+                                       geometry, limits, workspace, plan, &axial_followers));
         try {
             q::ReferenceArithmetic math{geometry, plan};
             math.admit(512);
@@ -1383,8 +1404,6 @@ core::Result<CaseBeamWeldPreload> CaseBeamWeldPreload::solve(
             out.stiffness = partition_take(plan.allocate<Block>(count, operation));
             out.mass = partition_take(plan.allocate<Block>(count, operation));
             out.damping = partition_take(plan.allocate<Block>(count, operation));
-            // Only constant axial forces at the centreline ends are admitted.
-            // Their potential is linear in translation, so its Hessian is zero.
             // Equal frames and coincident welds make the chart lift an identity.
             for (std::size_t i = 0; i < chain.size(); ++i) {
                 check_time();
@@ -1404,6 +1423,23 @@ core::Result<CaseBeamWeldPreload> CaseBeamWeldPreload::solve(
                 add_rest_blocks(out.stiffness.values(), matrices.stiffness.values(), i, work);
                 add_rest_blocks(out.mass.values(), matrices.mass.values(), i, work);
                 add_rest_blocks(out.damping.values(), matrices.damping.values(), i, work);
+            }
+            // At zero chart angle, d(R f) = R (dtheta x f). The residual
+            // subtracts this force in world translation rows. There is no
+            // transpose contribution: a centreline end force has zero arm.
+            const auto& axes = reference(chain.front()).endpoints[0].rotation;
+            for (std::size_t n = 0; n < axial_followers.size(); ++n) {
+                const auto& force = axial_followers.values()[n];
+                if (force.sign() == 0)
+                    continue;
+                const auto p = from(force);
+                auto& block = out.stiffness.values()[3 * n];
+                for (std::size_t i = 0; i < 3; ++i) {
+                    auto& y = block[6 * i + 4];
+                    auto& z = block[6 * i + 5];
+                    y = m::add(y, m::multiply(p, from(axes[3 * i + 2]), work), work);
+                    z = m::subtract(z, m::multiply(p, from(axes[3 * i + 1]), work), work);
+                }
             }
             check_time();
             out.scalar_work = work.used;

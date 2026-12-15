@@ -1728,8 +1728,12 @@ EndpointSupportRows fixed_endpoint_rows(const io::SiCase& source, const schema::
     for (std::size_t k = 0; k < 3; ++k)
         trajectory[k][time_a] = trajectory[k][time_b] = chart_spin[k][0];
     const auto value = evaluate(trajectory);
+    // An exact identity relative rotation has a zero logarithm. Independent
+    // quaternion enclosures can otherwise widen it even at a fixed clamp.
+    // Retain the chart derivatives, including the effect of a different anchor.
+    const bool aligned = pose.rotation == axes;
     for (std::size_t k = 0; k < 3; ++k) {
-        result.position[k + 3] = value[k][0];
+        result.position[k + 3] = aligned ? Interval{} : value[k][0];
         result.velocity[k + 3] = value[k][time_a];
         result.acceleration_rhs[k + 3] = m.s.negate(value[k][time_a | time_b]);
     }
