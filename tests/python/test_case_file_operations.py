@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import json
 import runpy
+import struct
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
 CLI = Path(sys.argv.pop(1)).resolve()
-EXAMPLES = json.loads(Path(sys.argv.pop(1)).read_text(encoding="utf-8"))
+EXAMPLE_PATH = Path(sys.argv.pop(1))
+EXAMPLES = json.loads(EXAMPLE_PATH.read_text(encoding="utf-8"))
 uvlas = importlib.import_module("_uvlas")
 
 
@@ -85,6 +87,538 @@ class CaseFileOperations(unittest.TestCase):
             self.assertEqual(cli("validate", path).returncode, 5)
             self.assert_failure(uvlas.load_case(path), uvlas.FailureCode.ResourceExceeded)
 
+    def test_original_case_and_exact_requirements_are_bound_before_recovery(self):
+        # IO4-01, IO4-02, IO4-06, FD-08, FD-11, CS-03
+        inputs = Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1"
+        invalid = uvlas.FailureCode.InvalidInput
+        unsupported = uvlas.FailureCode.Unsupported
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            checkpoint = root / "checkpoint-3"
+            checkpoint.mkdir()
+            requirements = root / "変換要求.json"
+            case = inputs / "gmsh" / "case.json"
+            args = ["resume", checkpoint, "--case", case, "--si-requirements", requirements]
+            for command in (
+                args[:2],
+                args[:4],
+                args + args[2:4],
+                args + args[4:],
+                args[:2] + args[4:],
+            ):
+                refusal = cli(*command)
+                self.assertEqual(refusal.returncode, 2)
+                self.assertIn(b"Usage:", refusal.stderr)
+                self.assertFalse(refusal.stdout)
+            with self.assertRaises(TypeError):
+                uvlas.resume(checkpoint, case, requirements)
+            with self.assertRaises(TypeError):
+                uvlas.resume(checkpoint, case=case)
+            with self.assertRaises(TypeError):
+                uvlas.resume(checkpoint, si_requirements=requirements)
+
+            def check(path, payload, code, stage, exit_code=2):
+                data = payload if isinstance(payload, bytes) else json_bytes(payload)
+                requirements.write_bytes(data)
+                output = cli(
+                    "resume",
+                    checkpoint.name,
+                    "--case",
+                    path.relative_to(root) if path.is_relative_to(root) else path,
+                    "--si-requirements",
+                    requirements.name,
+                    directory=root,
+                )
+                self.assertEqual(output.returncode, exit_code, output.stderr)
+                self.assertIn(stage, output.stderr)
+                self.assertFalse(output.stdout)
+                result = uvlas.resume(checkpoint, case=path, si_requirements=requirements)
+                self.assert_failure(result, code)
+                self.assertEqual(result.failure.operation, uvlas.Operation.Recover)
+                self.assertEqual(output.stderr.rstrip(), b"resume: " + result.diagnostic.encode())
+                self.assertEqual(requirements.read_bytes(), data)
+
+            for kind in ("gmsh", "nastran", "parametric"):
+                case = inputs / kind / "case.json"
+                original = case.read_bytes()
+                for child in case.parent.iterdir():
+                    if child.is_file():
+                        (root / child.name).write_bytes(b"decoy")
+                document = json.loads(uvlas.si_catalog(uvlas.load_case(case).value).value)
+                document["schema"] = "uvlas.si-requirements/1"
+                for row in document["quantities"]:
+                    row.update(si_scale="1", absolute="1e-25", relative="1e-25")
+                check(
+                    case, document, uvlas.FailureCode.CheckpointCorrupt, b"checkpoint admission", 6
+                )
+                document["quantities"].reverse()
+                document["quantities"][0]["si_scale"] = {"numerator": "2", "denominator": "2"}
+                check(
+                    case, document, uvlas.FailureCode.CheckpointCorrupt, b"checkpoint admission", 6
+                )
+                self.assertEqual(case.read_bytes(), original)
+            self.assertEqual(list(checkpoint.iterdir()), [])
+
+            # Version framing is computed from the names, without a UVLAS writer.
+            def frame(text):
+                return struct.pack("<Q", len(text)) + text
+
+            codec = hashlib.sha256(
+                b"pg-flat-rhs-v2" + frame(b"flat-rhs-hi-v2") + frame(b"flat-rhs-lo-v2")
+            ).digest()
+            version = hashlib.sha256(
+                frame(b"uvlas.checkpoint.fingerprint")
+                + frame(b"version")
+                + struct.pack("<QQ", 2, 3)
+                + frame(b"container.schema")
+                + frame(b"uvlas.checkpoint/1")
+                + frame(b"pg-flat-rhs-v2")
+                + frame(codec)
+                + frame(b"resume.budget")
+                + frame(b"resume-budget-v1")
+            ).hexdigest()
+            groups = dict.fromkeys(
+                ("model", "basis", "material", "constraint", "algorithm", "precision", "version"),
+                "0" * 64,
+            )
+            groups["version"] = version
+            manifest = {
+                "schema": "uvlas.checkpoint/1",
+                "byte_order": "little",
+                "fingerprints": groups,
+            }
+            for elapsed, iterations, code, exit_code in (
+                (10, 1, uvlas.FailureCode.ResourceExceeded, 5),
+                (11, 1, uvlas.FailureCode.CheckpointCorrupt, 6),
+                (5, 0, uvlas.FailureCode.CheckpointCorrupt, 6),
+            ):
+                raw = struct.pack("<4Q", 10, elapsed, 20, iterations)
+                manifest["chunks"] = [
+                    {
+                        "name": "resume-budget-v1",
+                        "dtype": "u64",
+                        "shape": [4],
+                        "bytes": 32,
+                        "sha256": hashlib.sha256(raw).hexdigest(),
+                    }
+                ]
+                (checkpoint / "chunk-resume-budget-v1.bin").write_bytes(raw)
+                (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+                before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
+                check(case, document, code, b"checkpoint admission", exit_code)
+                self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
+            # A valid budget admits the container, but the second shell rules out replay.
+            # Even this failure after admission must not publish a status or touch the Case.
+            incompatible = json.loads(original)
+            shells = incompatible["model"]["shells"]
+            extra = copy.deepcopy(shells[0])
+            extra.update(id="2", loads=[])
+            extra["layers"][0]["id"] = "100"
+            shells.append(extra)
+            incompatible["observations"] = []
+            incompatible["output"]["observations"]["observations"] = []
+            copied = root / "unrelated"
+            copied.mkdir()
+            other = copied / "case.json"
+            other.write_bytes(json_bytes(incompatible))
+            request = json.loads(uvlas.si_catalog(uvlas.load_case(other).value).value)
+            request["schema"] = "uvlas.si-requirements/1"
+            for row in request["quantities"]:
+                row.update(si_scale="1", absolute="1e-25", relative="1e-25")
+            raw = struct.pack("<4Q", 10_000_000_000, 10, 20, 1)
+            manifest["chunks"][0]["sha256"] = hashlib.sha256(raw).hexdigest()
+            (checkpoint / "chunk-resume-budget-v1.bin").write_bytes(raw)
+            (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+            before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
+            check(other, request, unsupported, b"checkpoint recovery")
+            self.assertEqual(list(copied.iterdir()), [other])
+            self.assertEqual(other.read_bytes(), json_bytes(incompatible))
+            self.assertFalse((root / "results").exists())
+            self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
+            incompatible["output"]["observations"]["every_steps"] = 2
+            other.write_bytes(json_bytes(incompatible))
+            request["source_byte_count"] = len(other.read_bytes())
+            request["source_sha256"] = hashlib.sha256(other.read_bytes()).hexdigest()
+            check(other, request, unsupported, b"static output policy")
+            self.assertEqual(list(copied.iterdir()), [other])
+            self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
+            groups["version"] = "0" * 64
+            (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+            check(
+                case, document, uvlas.FailureCode.CheckpointIncompatible, b"checkpoint admission", 6
+            )
+            row = document["quantities"][0]
+            for field, wrong in (
+                ("si_scale", "0"),
+                ("absolute", "-1e-6"),
+                ("relative", 0),
+                ("si_scale", "01"),
+                ("si_scale", "+1"),
+                ("absolute", "1."),
+                ("absolute", ".5"),
+                ("relative", {"numerator": "1", "denominator": "0"}),
+                ("relative", {"numerator": "01", "denominator": "2"}),
+                ("relative", {"numerator": "1", "denominator": "02"}),
+                ("path", "/nonexistent"),
+                ("dimension", [1, 1, 1, 1]),
+                ("dimension", [32768, 0, 0, 0]),
+            ):
+                with self.subTest(field=field, wrong=wrong):
+                    modified = copy.deepcopy(document)
+                    modified["quantities"][0][field] = wrong
+                    check(case, modified, invalid, b"SI requirements")
+            for payload in (
+                {**document, "unknown": True},
+                {**document, "source_sha256": "0" * 64},
+                {**document, "source_byte_count": len(original) + 1},
+                {**document, "quantities": document["quantities"][1:]},
+                {**document, "quantities": [row, row, *document["quantities"][2:]]},
+                b'{"schema":null,' + json_bytes(document)[1:],
+                b"\xef\xbb\xbf" + json_bytes(document),
+            ):
+                check(case, payload, invalid, b"SI requirements")
+            check(
+                case,
+                {**document, "schema": "uvlas.si-requirements/2"},
+                unsupported,
+                b"SI requirements",
+            )
+            check(case, b" " * 1_000_001, uvlas.FailureCode.ResourceExceeded, b"SI requirements", 5)
+            old = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
+            old["restart"] = copy.deepcopy(EXAMPLES["fragments"]["Restart"])
+            old["restart"]["directory"] = "checkpoint-1"
+            path = root / "old.json"
+            path.write_bytes(json_bytes(old))
+            check(path, document, invalid, b"/restart")
+
+    def test_si_requirement_diagnostics_follow_source_rows(self):
+        # IO4-01, IO4-02, FD-10: the rows are deliberately out of catalog order.
+        case = (
+            Path(__file__).resolve().parents[1]
+            / "io/fixtures/r05-dead-traction-v1/parametric/case.json"
+        )
+        source = case.read_bytes()
+        request = json.loads(uvlas.si_catalog(uvlas.load_case(case).value).value)
+        request["schema"] = "uvlas.si-requirements/1"
+        request["quantities"].reverse()
+        for row in request["quantities"]:
+            row.update(si_scale="1", absolute="1e-25", relative="1e-25")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            requirements = root / "requirements.json"
+            checkpoint = root / "checkpoint-1"
+            checkpoint.mkdir()
+
+            def reject(document, location):
+                wire = json_bytes(document)
+                requirements.write_bytes(wire)
+                diagnostic = "SI requirements at " + location
+                for action in ("prepare", "run", "resume"):
+                    with self.subTest(action=action, location=location):
+                        args = [checkpoint, "--case", case] if action == "resume" else [case]
+                        result = cli(action, *args, "--si-requirements", requirements)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertEqual(result.stderr.rstrip(), f"{action}: {diagnostic}".encode())
+                        if action == "resume":
+                            reply = uvlas.resume(
+                                checkpoint, case=case, si_requirements=requirements
+                            )
+                        else:
+                            reply = getattr(uvlas, action)(case, si_requirements=requirements)
+                        self.assert_failure(reply, uvlas.FailureCode.InvalidInput)
+                        self.assertEqual(reply.diagnostic, diagnostic)
+                self.assertEqual(requirements.read_bytes(), wire)
+                self.assertEqual(case.read_bytes(), source)
+                self.assertEqual(list(checkpoint.iterdir()), [])
+
+            expected = request["quantities"][2]["path"]
+            for key in ("path", "dimension", "si_scale", "absolute", "relative"):
+                malformed = copy.deepcopy(request)
+                del malformed["quantities"][2][key]
+                suffix = "" if key == "path" else " Case " + expected
+                reject(malformed, f"/quantities/2/{key}" + suffix)
+            malformed = copy.deepcopy(request)
+            malformed["quantities"][2]["unknown"] = 0
+            reject(malformed, "/quantities/2 Case " + expected)
+            malformed = copy.deepcopy(request)
+            malformed["quantities"][2]["path"] = "/unknown"
+            reject(malformed, "/quantities/2/path Case " + expected)
+            malformed["quantities"][4]["path"] = "/another"
+            reject(malformed, "/quantities/2/path")
+            malformed = copy.deepcopy(request)
+            duplicate = request["quantities"][0]["path"]
+            malformed["quantities"][2]["path"] = duplicate
+            reject(malformed, "/quantities/2/path Case " + duplicate)
+
+    def test_si_catalog_agrees_with_independent_r05_declarations(self):
+        # IO4-01, FD-10. No product code supplies the expected dimensions.
+        project = Path(__file__).resolve().parents[2]
+        inputs = project / "tests/io/fixtures/r05-dead-traction-v1"
+        oracle = project / "docs/verification/IM-06/r05-si-requirements-v1/reference.py"
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            runpy.run_path(str(oracle))["generate"](inputs, root / "reference")
+            for kind, count in (("parametric", 273), ("gmsh", 275), ("nastran", 273)):
+                with self.subTest(kind=kind):
+                    case_path = inputs / kind / "case.json"
+                    expected = (root / "reference" / kind / "catalog.json").read_bytes()
+                    output = cli("si-catalog", case_path)
+                    self.assertEqual(output.returncode, 0, output.stderr)
+                    self.assertEqual(output.stdout, expected)
+                    self.assertEqual(output.stderr, b"")
+                    self.assertTrue(expected.endswith(b"]}"))
+                    loaded = uvlas.load_case(case_path)
+                    self.assertTrue(loaded.ok)
+                    result = uvlas.si_catalog(loaded.value)
+                    self.assertTrue(result.ok)
+                    self.assertIsInstance(result.value, bytes)
+                    self.assertEqual(result.value, expected)
+                    reference = json.loads(expected)
+                    self.assertEqual(len(reference["quantities"]), count)
+                    self.assertEqual(reference["schema"], "uvlas.si-catalog/1")
+                    manifest = json.loads(case_path.read_bytes(), parse_float=Decimal)
+                    encoded = expected_dictionary_source(manifest).encode("utf-8")
+                    snapshot = uvlas.case_from_dict(manifest, reference_root=case_path.parent)
+                    self.assertTrue(snapshot.ok)
+                    reference["source_byte_count"] = len(encoded)
+                    reference["source_sha256"] = hashlib.sha256(encoded).hexdigest()
+                    compact = json.dumps(reference, separators=(",", ":")).encode()
+                    self.assertEqual(uvlas.si_catalog(snapshot.value).value, compact)
+                    reversed_case = dict(reversed(tuple(manifest.items())))
+                    alternate = uvlas.case_from_dict(reversed_case, reference_root=case_path.parent)
+                    self.assertTrue(alternate.ok)
+                    changed = json.loads(uvlas.si_catalog(alternate.value).value)
+                    reordered = expected_dictionary_source(reversed_case).encode("utf-8")
+                    self.assertEqual(
+                        changed["source_sha256"], hashlib.sha256(reordered).hexdigest()
+                    )
+                    self.assertNotEqual(changed["source_sha256"], reference["source_sha256"])
+                    self.assertCountEqual(changed["quantities"], reference["quantities"])
+                    manifest.clear()
+                    self.assertEqual(uvlas.si_catalog(snapshot.value).value, compact)
+                    self.assertEqual(uvlas.si_catalog(loaded.value).value, expected)
+
+    def test_si_catalog_follows_reaction_column_names_and_preserves_source(self):
+        # IO4-01, FD-09. A wrench file selects its own columns, unlike the budget.
+        inputs = Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1/parametric"
+        case = json.loads((inputs / "case.json").read_bytes(), parse_float=Decimal)
+        reference = json.loads((inputs / "observations.json").read_bytes(), parse_float=Decimal)
+        measured = reference["observations"][1]
+        by_name = {row["name"]: row for row in measured["components"]}
+        request = case["observations"][1]["comparison"]["reference"]
+        prefix = "/observations/1/comparison/reference/uncertainty/"
+        force, moment = [1, 1, -2, 0], [2, 1, -2, 0]
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            target = root / "case.json"
+            external = root / "observations.json"
+            for names in (["Mz"], ["My", "Fz"], ["Mx", "Mz", "My", "Fy", "Fz", "Fx"]):
+                with self.subTest(names=names):
+                    request.update(columns=names, uncertainty=[0] * len(names))
+                    measured["components"] = [by_name[name] for name in reversed(names)]
+                    data = expected_dictionary_source(reference).encode("utf-8")
+                    external.write_bytes(data)
+                    for observation in case["observations"]:
+                        source = observation["comparison"]["reference"]["source"]
+                        source["sha256"] = hashlib.sha256(data).hexdigest()
+                    wire = expected_dictionary_source(case).encode("utf-8")
+                    target.write_bytes(wire)
+                    output = cli("si-catalog", target)
+                    self.assertEqual(output.returncode, 0, output.stderr)
+                    saved = uvlas.load_case(target).value
+                    try:
+                        copied = uvlas.si_catalog(
+                            uvlas.case_from_dict(case, reference_root=root).value
+                        )
+                        self.assertEqual(copied.value, output.stdout)
+                        document = json.loads(output.stdout)
+                        dimensions = {
+                            row["path"]: row["dimension"] for row in document["quantities"]
+                        }
+                        for index, name in enumerate(names):
+                            self.assertEqual(
+                                dimensions[prefix + str(index)],
+                                moment if name.startswith("M") else force,
+                            )
+                        self.assertEqual(dimensions["/observations/1/budget/scale/0"], force)
+                        self.assertEqual(dimensions["/observations/1/budget/scale/3"], moment)
+                        target.write_bytes(wire + b" ")
+                        changed = json.loads(cli("si-catalog", target).stdout)
+                        self.assertEqual(changed["source_byte_count"], len(wire) + 1)
+                        self.assertEqual(
+                            changed["source_sha256"], hashlib.sha256(wire + b" ").hexdigest()
+                        )
+                        self.assertEqual(changed["quantities"], document["quantities"])
+                        external.write_bytes(data + b" ")
+                        refused = cli("si-catalog", target)
+                        self.assertEqual(refused.returncode, 2)
+                        self.assertEqual(refused.stdout, b"")
+                        self.assert_failure(uvlas.load_case(target), uvlas.FailureCode.InvalidInput)
+                        self.assertEqual(uvlas.si_catalog(saved).value, output.stdout)
+                    finally:
+                        del saved
+            for args in ((), (target, "extra")):
+                invalid = cli("si-catalog", *args)
+                self.assertEqual(invalid.returncode, 2)
+                self.assertEqual(invalid.stdout, b"")
+            with self.assertRaises(TypeError):
+                uvlas.si_catalog(None)
+
+    def test_restart_admission_and_path_limits(self):
+        # FD-08, IO4-01/02/06. The schema fragment need not name a completed checkpoint.
+        case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
+        case["restart"] = copy.deepcopy(EXAMPLES["fragments"]["Restart"])
+        leaf = "checkpoint-17"
+        boundary = "根" * 1360 + "a" * (4096 - 4080 - 1 - len(leaf)) + "/" + leaf
+        self.assertEqual(len(boundary.encode()), 4096)
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            path = root / "case.json"
+            for directory, code in (
+                ("saved/./discard/../" + leaf, 0),
+                (r"saved\checkpoint-0", 0),
+                ("checkpoint-18446744073709551615", 0),
+                ("checkpoint-18446744073709551616", 2),
+                ("saved/checkpoint-017", 2),
+                ("saved/../../" + leaf, 2),
+                ("/" + leaf, 2),
+                ("C:" + leaf, 2),
+                ("saved:stream/" + leaf, 2),
+                (leaf + "/", 2),
+                ("a/" * 127 + leaf, 0),
+                ("a/" * 128 + leaf, 5),
+                (boundary, 0),
+                ("a" + boundary, 5),
+            ):
+                with self.subTest(directory=directory):
+                    case["restart"]["directory"] = directory
+                    wire = json_bytes(case)
+                    path.write_bytes(wire)
+                    result = cli("validate", path)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    if code:
+                        self.assertIn(b"/restart/directory", result.stderr)
+                    for checked in (uvlas.load_case(path), uvlas.case_from_dict(case, root)):
+                        if not code:
+                            self.assertTrue(checked.ok)
+                        else:
+                            expected = (
+                                uvlas.FailureCode.InvalidInput
+                                if code == 2
+                                else uvlas.FailureCode.ResourceExceeded
+                            )
+                            self.assert_failure(checked, expected)
+                            self.assertEqual(
+                                checked.failure.operation, uvlas.Operation.PrepareModel
+                            )
+                    del checked
+                    self.assertEqual(path.read_bytes(), wire)
+                    self.assert_failure(uvlas.case_from_dict(case), uvlas.FailureCode.InvalidInput)
+            self.assertEqual(list(root.iterdir()), [path])
+
+    def check_restart_origin(self, original, root, external):
+        case = copy.deepcopy(original)
+        case["restart"] = copy.deepcopy(EXAMPLES["fragments"]["Restart"])
+        case["restart"]["directory"] = "saved/../checkpoint-17"
+        for observation in case["observations"]:
+            observation["comparison"]["reference"] = {"kind": "none"}
+        wire = expected_dictionary_source(case).encode("utf-8")
+        decoy = root / external["kind"]
+        decoy.mkdir()
+        path = root / "restart.json"
+        path.write_bytes(wire)
+        (decoy / path.name).write_bytes(wire)
+        for role in ("mesh", "deck", "sidecar"):
+            if role in external:
+                name = external[role]["path"]
+                data = (root / name).read_bytes()
+                (decoy / name).write_bytes(data if role == "sidecar" else data + b" ")
+        self.assertEqual(cli("validate", path, directory=decoy).returncode, 0)
+        self.assertFalse((root / "checkpoint-17").exists())
+        for result in (uvlas.load_case(path), uvlas.case_from_dict(case, root)):
+            self.assertTrue(result.ok)
+            self.assertEqual(result.value.source_sha256, hashlib.sha256(wire).digest())
+            self.assertEqual(result.value.source_byte_count, len(wire))
+        del result
+        wrong = decoy / path.name
+        rejected = cli("validate", wrong, directory=root)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn(b"SHA-256 mismatch", rejected.stderr)
+        self.assert_failure(uvlas.load_case(wrong), uvlas.FailureCode.InvalidInput)
+        self.assert_failure(uvlas.case_from_dict(case, decoy), uvlas.FailureCode.InvalidInput)
+        self.assert_failure(uvlas.case_from_dict(case), uvlas.FailureCode.InvalidInput)
+        self.assertTrue(uvlas.case_from_dict(case, root).ok)
+
+    def test_weld_endpoints_on_file_and_dictionary_routes(self):
+        case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
+        model = case["model"]
+        fragments = EXAMPLES["fragments"]
+        model["beams"] = [fragments["Beam"], dict(fragments["Beam"], id="2")]
+        model["masses"] = [fragments["Mass.rigid"]]
+        scales = case["numerics"]["scales"]
+        scales[-1]["constraint"]["orientation"] = {"kind": "values", "values": [1, 1, 1]}
+        for field in (
+            "beam_translation",
+            "beam_rotation",
+            "moment_balance",
+            "rigid_translation",
+            "rigid_rotation",
+        ):
+            scales.append(
+                {"kind": "uniform_components", "field": field, "targets": [], "values": [1, 1, 1]}
+            )
+        example = json.loads(EXAMPLE_PATH.with_name("case-schema-weld-example.json").read_bytes())
+        self.assertEqual(example, {**fragments["Joint.weld"], "first_end": "start"})
+        valid = copy.deepcopy(example)
+        valid["second"] = {"kind": "beam", "id": "2"}
+        valid["second_end"] = "end"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "weld.json"
+
+            def check(weld, failure=None):
+                model["joints"] = [weld]
+                data = json_bytes(case)
+                path.write_bytes(data)
+                output = cli("validate", path)
+                self.assertEqual(output.returncode, 0 if failure is None else 2, output.stderr)
+                for result in (uvlas.load_case(path), uvlas.case_from_dict(case)):
+                    if failure is None:
+                        self.assertTrue(result.ok)
+                    else:
+                        self.assert_failure(result, failure)
+                self.assertEqual(path.read_bytes(), data)
+
+            check(fragments["Joint.weld"], uvlas.FailureCode.InvalidInput)
+            check(example)
+            check(valid)
+            retained = uvlas.load_case(path).value
+            try:
+                original = retained.source_sha256
+                for side in ("first", "second"):
+                    with self.subTest(side=side):
+                        key = side + "_end"
+                        missing = copy.deepcopy(valid)
+                        del missing[key]
+                        check(missing, uvlas.FailureCode.InvalidInput)
+                        for target in ("rigid", "shell"):
+                            wrong = copy.deepcopy(valid)
+                            wrong[side] = {"kind": target, "id": "1"}
+                            check(wrong, uvlas.FailureCode.InvalidInput)
+                            del wrong[key]
+                            check(wrong)
+                        check({**valid, key: "Start"}, uvlas.FailureCode.Unsupported)
+                        check({**valid, key: 0}, uvlas.FailureCode.InvalidInput)
+                        check(
+                            {**valid, side: {"kind": "beam", "id": "99"}},
+                            uvlas.FailureCode.InvalidInput,
+                        )
+                        check({**valid, key: "end" if side == "first" else "start"})
+                        self.assertNotEqual(uvlas.load_case(path).value.source_sha256, original)
+                        self.assertEqual(retained.source_sha256, original)
+            finally:
+                # The checked file and its root must close before Windows removes them.
+                del retained
+
     def test_reference_digest_precedes_role_validation(self):
         case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
         reference = copy.deepcopy(EXAMPLES["fragments"]["ComparisonReference.file"])
@@ -145,15 +679,18 @@ class CaseFileOperations(unittest.TestCase):
                     result = uvlas.load_case(path)
                     other = uvlas.case_from_dict(case, reference_root=root)
                     output = cli("validate", path)
-                    if scenario == "matching geometry":
-                        self.assertTrue(result.ok)
-                        self.assertTrue(other.ok)
-                        self.assertEqual(output.returncode, 0, output.stderr)
-                    else:
-                        self.assert_failure(result, uvlas.FailureCode.InvalidInput)
-                        self.assert_failure(other, uvlas.FailureCode.InvalidInput)
-                        self.assertEqual(output.returncode, 2, output.stderr)
-                        self.assertIn(b"Nastran sidecar format", output.stderr)
+                    try:
+                        if scenario == "matching geometry":
+                            self.assertTrue(result.ok)
+                            self.assertTrue(other.ok)
+                            self.assertEqual(output.returncode, 0, output.stderr)
+                        else:
+                            self.assert_failure(result, uvlas.FailureCode.InvalidInput)
+                            self.assert_failure(other, uvlas.FailureCode.InvalidInput)
+                            self.assertEqual(output.returncode, 2, output.stderr)
+                            self.assertIn(b"Nastran sidecar format", output.stderr)
+                    finally:
+                        del result, other
 
     def test_static_observation_references_across_input_routes(self):
         verification = Path(__file__).resolve().parents[2] / "docs/verification/IM-06"
@@ -219,6 +756,7 @@ class CaseFileOperations(unittest.TestCase):
                     case = json.loads(case_bytes)
                     if external is not None:
                         case["model"]["geometry"] = [external]
+                        self.check_restart_origin(case, root, external)
                         model = case["model"]
                         shell = model["shells"][0]
                         self.assertEqual(shell["geometry"], external["id"])
@@ -475,10 +1013,13 @@ class CaseFileOperations(unittest.TestCase):
             directory = Path(workspace) / "結果 case"
             directory.mkdir()
             resolved = directory / "resolved-case.json"
-            resolved.write_bytes(b'{"sample":"verified"}\r\n')
+            case_bytes = '{"sample":"変換済み","n":"18446744073709551615"} \r\n'.encode()
+            resolved.write_bytes(case_bytes)
+            build = json.loads(cli("--build-info").stdout)
+            build["commit"] = "b" * 40
             provenance = json_bytes(
                 {
-                    "build": json.loads(cli("--build-info").stdout),
+                    "build": build,
                     "original_case": {
                         "source_id": "0",
                         "byte_count": "6",
@@ -487,6 +1028,7 @@ class CaseFileOperations(unittest.TestCase):
                     "resolved_case_sha256": hashlib.sha256(resolved.read_bytes()).hexdigest(),
                 }
             )
+            provenance += b" \r\n"
             (directory / "provenance.json").write_bytes(provenance)
             raw = (
                 json_bytes(
@@ -509,10 +1051,84 @@ class CaseFileOperations(unittest.TestCase):
             self.assertEqual(verified, raw)
             self.assertEqual(output.stdout, raw)
 
+            selected = uvlas.inspect_result(directory, provenance=True)
+            self.assertTrue(selected.ok)
+            owned = selected.value
+            del selected
+            self.assertEqual(owned, provenance)
+            self.assertEqual(uvlas.inspect_result(directory, provenance=False).value, raw)
+            self.assertEqual(
+                hashlib.sha256(owned).hexdigest(), json.loads(raw)["provenance_sha256"]
+            )
+            self.assertEqual(json.loads(owned)["build"]["commit"], "b" * 40)
+            output = cli("inspect", directory, "--provenance")
+            self.assertEqual(output.returncode, 0, output.stderr)
+            self.assertEqual(output.stdout, owned)
+            result = uvlas.inspect_result(directory, resolved_case=True)
+            self.assertTrue(result.ok)
+            saved = result.value
+            del result
+            self.assertIsInstance(saved, bytes)
+            self.assertEqual(saved, case_bytes)
+            self.assertEqual(
+                hashlib.sha256(saved).hexdigest(), json.loads(owned)["resolved_case_sha256"]
+            )
+            selected_case = cli("inspect", directory, "--resolved-case")
+            self.assertEqual(selected_case.returncode, 0, selected_case.stderr)
+            self.assertEqual(selected_case.stdout, saved)
+            self.assertEqual(uvlas.inspect_result(directory, resolved_case=False).value, raw)
+            self.assert_failure(
+                uvlas.inspect_result(directory, resolved_case=True, provenance=True),
+                uvlas.FailureCode.InvalidInput,
+            )
+            with self.assertRaises(TypeError):
+                uvlas.inspect_result(directory, resolved_case="false")
+            with self.assertRaises(TypeError):
+                uvlas.inspect_result(directory, True)
+            with self.assertRaises(TypeError):
+                uvlas.inspect_result(directory, provenance="false")
+
+            for name in ("status.json", "provenance.json", "resolved-case.json"):
+                with self.subTest(file=name):
+                    path = directory / name
+                    original = path.read_bytes()
+                    path.write_bytes(b"{}")
+                    rejected = cli("inspect", directory, "--provenance")
+                    self.assertEqual(rejected.returncode, 6)
+                    self.assertEqual(rejected.stdout, b"")
+                    self.assert_failure(
+                        uvlas.inspect_result(directory, provenance=True),
+                        uvlas.FailureCode.InvalidInput,
+                    )
+                    rejected = cli("inspect", directory, "--resolved-case")
+                    self.assertEqual(rejected.returncode, 6)
+                    self.assertEqual(rejected.stdout, b"")
+                    self.assert_failure(
+                        uvlas.inspect_result(directory, resolved_case=True),
+                        uvlas.FailureCode.InvalidInput,
+                    )
+                    self.assertEqual(owned, provenance)
+                    self.assertEqual(saved, case_bytes)
+                    path.write_bytes(original)
             resolved.write_bytes(b"{}")
             self.assertEqual(cli("inspect", directory).returncode, 6)
             self.assert_failure(uvlas.inspect_result(directory), uvlas.FailureCode.InvalidInput)
             self.assertEqual(verified, raw)
+
+            # A leftover file is not part of a run without a declared digest.
+            metadata = json.loads(provenance)
+            metadata["resolved_case_sha256"] = None
+            detached = json_bytes(metadata)
+            (directory / "provenance.json").write_bytes(detached)
+            status = json.loads(raw)
+            status["provenance_sha256"] = hashlib.sha256(detached).hexdigest()
+            (directory / "status.json").write_bytes(json_bytes(status))
+            self.assertTrue(uvlas.inspect_result(directory).ok)
+            self.assert_failure(
+                uvlas.inspect_result(directory, resolved_case=True),
+                uvlas.FailureCode.InvalidInput,
+            )
+            self.assertEqual(saved, case_bytes)
 
 
 if __name__ == "__main__":
