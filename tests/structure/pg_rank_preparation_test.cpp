@@ -153,6 +153,8 @@ TEST_CASE("PG rank preparation rejects short budgets without changing sources",
                                                       inputs.workspace, inputs.plan));
     const auto info = take(rank.preparation());
     CHECK(inputs.plan.allocated_bytes() - initial == info.allocated_payload_bytes);
+    // The flat dictionary must fit without a dense matrix of 1536-bit boundary values.
+    CHECK(info.allocated_payload_bytes <= (std::uint64_t{8} << 20U));
 
     auto cap = limits();
     cap.maximum_payload_bytes = info.preflight_bytes - 1;
