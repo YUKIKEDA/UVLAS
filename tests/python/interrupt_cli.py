@@ -1,7 +1,8 @@
-"""IO4-01, IO4-06: interrupt a running child, never the test runner's process group."""
+"""IO4-01, IO4-02, IO4-06: interrupt a running child, never the test runner's process group."""
 
 import importlib
 import os
+import runpy
 import signal
 import subprocess
 import sys
@@ -49,22 +50,24 @@ def interrupt(test, executable, folder, command, *, case, requirements, checkpoi
     test.assertEqual(snapshot(), before)
 
 
-def interrupt_python(test, directory, folder, *, case, requirements, checkpoint):
+def interrupt_python(test, directory, folder, *, case, requirements, checkpoint, repeat_cli=None):
     """Run in an isolated child so signal state and cancellation belong to it."""
     before = {
         path.relative_to(folder): path.read_bytes() if path.is_file() else None
         for path in folder.rglob("*")
     }
     result = subprocess.run(
-        [sys.executable, "-I", "-B", __file__, directory, case, requirements, checkpoint],
+        [sys.executable, "-I", "-B", __file__, directory, case, requirements, checkpoint]
+        + ([repeat_cli] if repeat_cli else []),
         cwd=folder,
         capture_output=True,
         start_new_session=True,
-        timeout=12,
+        timeout=90 if repeat_cli else 12,
         check=False,
     )
     test.assertEqual(result.returncode, 0, result.stderr)
-    test.assertEqual(result.stdout, b"prepare\nrun\nresume\nprepare owned\nrun owned\n")
+    expected = b"prepare\nrun\nresume\nprepare owned\nrun owned\n"
+    test.assertEqual(result.stdout, expected + (b"chain\n" if repeat_cli else b""))
     test.assertEqual(result.stderr, b"")
     test.assertEqual(
         before,
@@ -76,7 +79,7 @@ def interrupt_python(test, directory, folder, *, case, requirements, checkpoint)
 
 
 def check_python():
-    directory, case, requirements, checkpoint = map(Path, sys.argv[1:])
+    directory, case, requirements, checkpoint = map(Path, sys.argv[1:5])
     sys.path.insert(0, str(directory))
     api = importlib.import_module("_uvlas")
     owner = api.load_case(case).value
@@ -133,3 +136,10 @@ def check_python():
 
 if __name__ == "__main__":
     check_python()
+    if len(sys.argv) == 6:
+        # Run in this exact interpreter, including the _uvlas already imported
+        # by check_python. The beam test invokes the CLI only as a comparator.
+        sys.argv = [__file__, sys.argv[1], sys.argv[5]]
+        suite = runpy.run_path(str(Path(__file__).with_name("test_static_run.py")))
+        suite["StaticRun"]("test_static_chain_run").debug()
+        print("chain")

@@ -18,6 +18,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
 CLI = Path(sys.argv.pop(1)).resolve()
 EXAMPLE_PATH = Path(sys.argv.pop(1))
+REPEAT_CHAIN = sys.argv[1:2] == ["--chain-after-interrupt"]
+if REPEAT_CHAIN:
+    if not sys.platform.startswith("linux"):
+        raise RuntimeError("The signal test requires Linux")
+    del sys.argv[1]
 EXAMPLES = json.loads(EXAMPLE_PATH.read_text(encoding="utf-8"))
 uvlas = importlib.import_module("_uvlas")
 
@@ -400,6 +405,7 @@ class CaseFileOperations(unittest.TestCase):
                     case=ready,
                     requirements=requirements,
                     checkpoint=checkpoint,
+                    repeat_cli=CLI if REPEAT_CHAIN else None,
                 )
             check(other, request, unsupported, b"checkpoint recovery")
             self.assertEqual(list(copied.iterdir()), [other])

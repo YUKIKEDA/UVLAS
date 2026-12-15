@@ -18,4 +18,14 @@ Linux Release の比較元 `b2e534a8` では、ファイルからの `run` で�
 
 さらに、移設した試験スクリプトの複製で、5 回の中断を終えた直後に同じプロセスで `StaticRun.test_static_chain_run` を実行した。4 本の連結梁の結果を解析値と照合し、ファイルから取得した Case での実行結果は CLI と全ファイルが一致した。辞書から取得した Case でも観測 CSV が一致した。この追加確認は上記の CTest 2 件を別々に実行するだけでは再現しない。
 
+この確認を再現するには、ビルドに使った CPython 3.12 の環境で次のコマンドを実行する。`--chain-after-interrupt` は試験スクリプトだけが受け付ける。移設試験の複製には連結梁の試験スクリプトを含めないため、リポジトリのルートで実行する。
+
+```sh
+b=out/build/linux-release
+python -I -B tests/python/test_case_file_operations.py \
+  "$b/src/python" "$b/uvlas" docs/specs/foundation/case-schema-examples.json \
+  --chain-after-interrupt \
+  CaseFileOperations.test_original_case_and_exact_requirements_are_bound_before_recovery
+```
+
 `python.static_split_recovery` には、試験用の入口で保存した一様引張のチェックポイントを移設し、同じ 5 通りの中断後に別プロセスで再開する検査を加えた。初回保存の公開方法は対象に含めない。
