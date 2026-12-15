@@ -126,8 +126,13 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     }
     std::vector<PgConstraintPatchBinding> patches;
     patches.reserve(panels.size());
-    for (const auto& panel : panels)
-        patches.emplace_back(numerics::PatchId{patches.size() + 1}, panel);
+    // For the four-layer solve, give the tip patches the smallest physical IDs.
+    // The registration, endpoint bindings, and nodal load order are unchanged.
+    for (const auto& panel : panels) {
+        const auto id = test == Check::Response && layers == 4 ? panels.size() - patches.size()
+                                                               : patches.size() + 1;
+        patches.emplace_back(numerics::PatchId{id}, panel);
+    }
     const auto n = panels.front().reference_coordinates().size();
     for (const auto& panel : panels)
         REQUIRE(panel.reference_coordinates().size() == n);
@@ -138,10 +143,10 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     const auto bind = [&](PgFullTrace trace, std::size_t a, std::optional<core::Index> b = {}) {
         REQUIRE(faces.size() < faces.capacity());
         faces.push_back(std::move(trace));
-        // The two-layer response numbers layer interfaces first, then the rib and
+        // The multilayer response numbers layer interfaces first, then the rib and
         // finally the base ends. Keep physical ID order separate from registration.
         const auto index = faces.size();
-        const auto id = test == Check::Response && layers == 2 && b ? 12 - index : index;
+        const auto id = test == Check::Response && layers > 1 && b ? 7 * layers - 2 - index : index;
         traces.emplace_back(PgConstraintId{id}, faces.back(), static_cast<core::Index>(a), b);
     };
     const PgTraceLimits caps{limits, mesh == 1 ? 100000ULL : 1000000ULL};
@@ -179,7 +184,8 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     REQUIRE(faces.size() == 6 * layers - 3);
     auto global =
         take(PgGlobalConstraints::prepare(patches, traces,
-                                          {limits, panels.size(), traces.size(), 8192 * layers,
+                                          {limits, panels.size(), traces.size(),
+                                           (mesh == 4 && layers > 1 ? 18000ULL : 8192ULL) * layers,
                                            (mesh == 1 ? 500000ULL : 6000000ULL) * layers},
                                           workspace, plan));
     if (test == Check::Assembly) {
@@ -187,14 +193,7 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
         return;
     }
     REQUIRE(mesh == 1);
-    REQUIRE(layers <= 2);
-    auto chart = take(PgSparseChart::prepare(
-        std::move(global), {limits, 400 * layers, 400 * layers, 100000 * layers * layers},
-        workspace, plan));
-    const auto id = take(chart.identity());
-    const auto law = take(PgShellElasticLaw::prepare(PgIsotropicElasticity{f.r("1000"), zero},
-                                                     f.r("2"), limits, plan));
-    REQUIRE(chart.pivots().size() == (layers == 1 ? 131U : 355U));
+    REQUIRE((layers == 1 || layers == 2 || layers == 4));
     std::vector<PgCartesianExactPosition> load(3 * n * layers);
     // Integrate one uniform unit resultant across all end faces. For depth d
     // the mean of z^2/2 on [-5d/2,5d/2] is 25d^2/24.
@@ -203,6 +202,7 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
         const auto* rank = take(take(c.conditioning().reference_basis())->rank());
         const auto rows = take(rank->rows());
 
+        Q resultant{}, moment_y{}, moment_z{};
         for (std::size_t j = 0; j < n; ++j) {
             Q weight{};
             for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -217,8 +217,24 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
                 weight += q(coeff) * scale / (2 * (row.powers.second + 1));
             }
             load[rib * n + j][0] = exact(f, weight / layers);
+            const auto force_x = q(load[rib * n + j][0]);
+            resultant += force_x * q(c.translation()[j]);
+            moment_y += force_x * q(c.reference_coordinates()[j][2]);
+            moment_z -= force_x * q(c.reference_coordinates()[j][1]);
         }
+        REQUIRE(resultant == Q{1} / layers);
+        REQUIRE(moment_y == (1 + h) / (2 * layers));
+        REQUIRE(moment_z == -Q{1} / (10 * layers));
     }
+    auto chart = take(PgSparseChart::prepare(
+        std::move(global), {limits, 400 * layers, 400 * layers, 100000 * layers * layers},
+        workspace, plan));
+    const auto id = take(chart.identity());
+    const auto law = take(PgShellElasticLaw::prepare(PgIsotropicElasticity{f.r("1000"), zero},
+                                                     f.r("2"), limits, plan));
+    // Regression counts for the supplied patch and face identifiers.
+    const auto expected_rank = layers == 1 ? 131U : layers == 2 ? 355U : 805U;
+    REQUIRE(chart.pivots().size() == expected_rank);
     const auto order = 3 * (load.size() + chart.pivots().size());
     sparse_test::Fixture model(static_cast<core::Index>(order));
     namespace ls = numerics::linear;
@@ -250,7 +266,7 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     const bool corrected = layers == 2 && twentieths == 1;
     const PgFlatJointRefinement correction_ids{
         core::RhsGeneration{23}, core::NumericalGeneration{24}, core::NumericalGeneration{25}};
-    if (corrected)
+    if (corrected || layers == 4)
         request.refinement = correction_ids;
     const auto reject = [&](PgSparseChartIdentity identity, const auto& input,
                             const auto& parameters, const auto& arithmetic, std::uint64_t bytes) {
@@ -340,7 +356,8 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     const auto response = take(solve_pg_flat_joint_response(chart, patches, law, {id, load},
                                                             request, limits, workspace, plan));
     CHECK(response.chart == id);
-    REQUIRE(response.correction.has_value() == corrected);
+    if (layers <= 2)
+        REQUIRE(response.correction.has_value() == corrected);
     if (response.correction) {
         const auto& certificate = response.correction->certificate();
         CHECK(certificate.rhs_generation() == core::RhsGeneration{23});
@@ -497,6 +514,36 @@ TEST_CASE("Folded surfaces transfer constraint work at n=4 and h=2/20 m",
           "[pg-refined][pg-n4-h2][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification]") {
     verify(2, 1, 4);
 }
+TEST_CASE("Folded surfaces transfer constraint work at n=4 with 2 layers and h=1/20 m",
+          "[pg-refined][pg-n4-l2-h1][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification]["
+          "negative]") {
+    verify(1, 2, 4);
+}
+
+TEST_CASE("Folded surfaces transfer constraint work at n=4 with 2 layers and h=2/20 m",
+          "[pg-refined][pg-n4-l2-h2][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification]["
+          "negative]") {
+    verify(2, 2, 4);
+}
+
+TEST_CASE("Folded surfaces transfer constraint work at n=4 with 4 layers and h=1/20 m",
+          "[pg-refined][pg-n4-l4-h1][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification]["
+          "negative]") {
+    verify(1, 4, 4);
+}
+
+TEST_CASE("Folded surfaces transfer constraint work at n=4 with 4 layers and h=2/20 m",
+          "[pg-refined][pg-n4-l4-h2][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification]["
+          "negative]") {
+    verify(2, 4, 4);
+}
+
+TEST_CASE("Folded panels recover the equilibrium of four layers at h=2/20 m",
+          "[pg-refined][pg-l4-response-h2][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04]["
+          "N4-05][verification][negative]") {
+    verify(2, 4, 1, Check::Response);
+}
+
 TEST_CASE("Folded panels in two layers recover reactions across all original interfaces",
           "[pg-two-response][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04][N4-05]["
           "verification][negative]") {
