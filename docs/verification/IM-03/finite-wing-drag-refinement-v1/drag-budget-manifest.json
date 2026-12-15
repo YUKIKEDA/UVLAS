@@ -1,0 +1,132 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "finite-wing-induced-drag-budget-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "A5-02",
+    "PHY-01",
+    "V-AERO"
+  ],
+  "package": "IM-03",
+  "base_commit": "43b5bfe02c7bdab0a05d25766b19805d49d6a77e",
+  "scope": "Frozen near and far drag indicators and independent prescribed elliptic strip controls. No product solve or spatial limit certification.",
+  "provenance": {
+    "python": "3.12.3",
+    "python_flint": "0.8.0",
+    "platform": "Ubuntu 24.04 x86-64",
+    "arb_bits": 192,
+    "decimal_digits": 80
+  },
+  "verification": {
+    "near_far_checks": 2,
+    "reference_checks": 2,
+    "reconstructed_elliptic": 7,
+    "analytic_two_strip": true,
+    "old_misses_retained": 6,
+    "decimal_checks": 8,
+    "rejections": 9,
+    "mutations": 6,
+    "source_files": 10,
+    "external_indices_only": 27
+  },
+  "sources": [
+    {
+      "id": "current",
+      "hint": "rd/aero/finite-wing/records/drag-common-limit-result.json",
+      "sha256": "c875d9a995b4129b61e50a7d0fb1184108a3387f17fda4fd28eeebaaddfc9aa5"
+    },
+    {
+      "id": "old",
+      "hint": "rd/aero/finite-wing/records/finite-wing-drag-diagnostic-result.json",
+      "sha256": "278343126105650fc6a2cb0f56b1625b4d4d9196c96abcfbc78032d3d44e895e"
+    },
+    {
+      "id": "elliptic",
+      "hint": "rd/aero/finite-wing/records/trefftz-midpoint-operator-result.json",
+      "sha256": "331a99b7020ee04ab46bd4fdb20dff5c2cdf5122e46ba96f39358653fb034e35"
+    },
+    {
+      "id": "index",
+      "hint": "rd/build-artifacts.index.json",
+      "sha256": "35f3ca8b3323129d611e8098ed3859a7839ad05c99a92c776ab63db90b76d439"
+    },
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "frozen-assess_drag_common_limit.py",
+      "hint": "rd/aero/finite-wing/experiments/assess_drag_common_limit.py",
+      "sha256": "adfefa19af771747fca441c545510deac76ea637934fb61908b75e55d0f899a4"
+    },
+    {
+      "id": "frozen-run_drag_final_chord.py",
+      "hint": "rd/aero/finite-wing/experiments/run_drag_final_chord.py",
+      "sha256": "fdf6d73a0a82c82bfdeb0f8fab8624568a61bd9633da761e2f0486a908c7edcf"
+    },
+    {
+      "id": "frozen-run_drag_reference_convergence.py",
+      "hint": "rd/aero/finite-wing/experiments/run_drag_reference_convergence.py",
+      "sha256": "f90247b54abcb7cbdb5a66c07529e472d13d13a057d0b38f1ad7043415a46cd1"
+    },
+    {
+      "id": "frozen-run_steady_drag_common_limit_v2.py",
+      "hint": "rd/aero/finite-wing/experiments/run_steady_drag_common_limit_v2.py",
+      "sha256": "3bd00925c080613ca4d034bea999b5457d238f219da08ff008922ddfa9b78155"
+    },
+    {
+      "id": "frozen-uvlm_drag_force_kernel.py",
+      "hint": "rd/aero/finite-wing/experiments/uvlm_drag_force_kernel.py",
+      "sha256": "1caa23762d3ac4dbcbf8aad62958c38858b3e4294b37c37cd436ffeca6cdb56e"
+    },
+    {
+      "id": "frozen-drag-common-limit-assessment-policy.md",
+      "hint": "rd/aero/finite-wing/records/drag-common-limit-assessment-policy.md",
+      "sha256": "f573ce4f677f175161aca26c1e26ad678b9e88e58f798cdff9c0dbb517a38ea0"
+    },
+    {
+      "id": "frozen-drag-material-self-result.json",
+      "hint": "rd/aero/finite-wing/records/drag-material-self-result.json",
+      "sha256": "8b1a41fd72574a826c17fb4b62d9f1e96af3cc7f6abf53de41edf371a1e531bd"
+    },
+    {
+      "id": "frozen-drag-reference-continuum-protocol.md",
+      "hint": "rd/aero/finite-wing/records/drag-reference-continuum-protocol.md",
+      "sha256": "4968d0e35cc8d1cb5feabb22ad7721ee6ac78e3d50db9f08866884cddfecfc0a"
+    },
+    {
+      "id": "frozen-induced-drag-common-limit-protocol.md",
+      "hint": "rd/aero/finite-wing/records/induced-drag-common-limit-protocol.md",
+      "sha256": "662a9773f3378615a92d07f19fba1c1cf7bb918d0b97fd8650b434c936579c6c"
+    },
+    {
+      "id": "frozen-trefftz-midpoint-operator-result.json",
+      "hint": "rd/aero/finite-wing/records/trefftz-midpoint-operator-result.json",
+      "sha256": "331a99b7020ee04ab46bd4fdb20dff5c2cdf5122e46ba96f39358653fb034e35"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "drag-budget-drag-budget.md",
+      "file": "drag-budget.md",
+      "sha256": "c2e21afc1ddfc8796d98b24049c19dd4de43c69fbb84182c0b41f4354ab4d8f1"
+    },
+    {
+      "id": "drag-budget-drag-budget.json",
+      "file": "drag-budget.json",
+      "sha256": "3c5e9fb5bd84b21dcd998dc94ae47f46396b9a97d2750df9811af7382b755ef3"
+    },
+    {
+      "id": "drag-budget-drag_budget.py",
+      "file": "drag_budget.py",
+      "sha256": "7904e67ea465e4926ed9538ac3894353162f02cfb887b0a9bd0b584b865516b2"
+    },
+    {
+      "id": "drag-budget-check_drag_budget.py",
+      "file": "check_drag_budget.py",
+      "sha256": "2326fee57858d2e6346024c5382d65136ceb46972d95ac5687d2e57b969ee6a0"
+    }
+  ]
+}
