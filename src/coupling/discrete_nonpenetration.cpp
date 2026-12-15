@@ -25,6 +25,10 @@ namespace p = a::p1;
 namespace linear = numerics::linear;
 
 struct NativeCirculationRows {
+    struct BoundaryFrame {
+        decltype(DiscreteCollocation::tangents) tangents;
+        NonpenetrationVector velocity;
+    };
     struct Row {
         std::optional<a::ResolvedQuery> query;
         std::array<p::Interval, 3> normal{};
@@ -38,6 +42,7 @@ struct NativeCirculationRows {
     std::optional<a::ClosedContour> contour;
     a::P1ActionStamp stamp{};
     core::PlannedBuffer<Row> rows;
+    core::PlannedBuffer<std::optional<BoundaryFrame>> boundary_frames;
     core::PlannedBuffer<a::P1FaceStrengths> maps;
     core::PlannedBuffer<a::P1StrengthId> ids;
     core::PlannedBuffer<a::P1ComplexWords> directions;
@@ -900,17 +905,6 @@ bool same_double(double first, double second) noexcept {
     return std::bit_cast<std::uint64_t>(first) == std::bit_cast<std::uint64_t>(second);
 }
 
-bool same_words(const a::ScalarWords& first, const a::ScalarWords& second) noexcept {
-    if (const auto* one = std::get_if<a::SingleWord>(&first)) {
-        const auto* other = std::get_if<a::SingleWord>(&second);
-        return other != nullptr && same_double(one->value, other->value);
-    }
-    const auto* two = std::get_if<a::DoubleWord>(&first);
-    const auto* other = std::get_if<a::DoubleWord>(&second);
-    return two != nullptr && other != nullptr && same_double(two->high, other->high) &&
-           same_double(two->low, other->low);
-}
-
 class NativeResidualCheck {
 public:
     explicit NativeResidualCheck(const DiscreteCirculationRequest& request) noexcept
@@ -1024,7 +1018,28 @@ struct DiscreteFreeWakeRun {
     std::uint64_t steps = 0;
 };
 
+struct KnownLoadWakeBinding {
+    a::PhysicalFaceId face{0};
+    std::optional<a::P1StrengthId> leading, trailing;
+    bool operator==(const KnownLoadWakeBinding&) const = default;
+};
+
+KnownLoadWakeBinding known_load_wake_binding(const a::GlobalContactState& contact,
+                                             const DiscreteWakePanel& panel, p::Work& work) {
+    const auto physical = require(contact.uvlm_quad(panel.facet, remaining(work), work.stop));
+    account(work, physical.used_steps);
+    const auto* leading = std::get_if<a::P1StrengthId>(&panel.leading);
+    const auto* trailing = std::get_if<a::P1StrengthId>(&panel.trailing);
+    return {physical.face, leading ? std::optional{*leading} : std::nullopt,
+            trailing ? std::optional{*trailing} : std::nullopt};
+}
+
 struct KnownLoadRun {
+    std::optional<DiscreteLoadSource> source;
+    core::AcceptedStateId history_parent{0};
+    DiscreteWakeExtent wake_extent{DiscreteWakeExtent::Complete};
+    core::PlannedBuffer<FrozenWakeTrace> history;
+    core::PlannedBuffer<KnownLoadWakeBinding> bindings;
     std::optional<DiscreteKnownCirculation> circulation;
     std::optional<LoadValues> values;
     core::PlannedBuffer<std::optional<CaseKnownFlowJet>> midpoints;
@@ -1112,9 +1127,14 @@ struct NonpenetrationBuilder {
         const bool steady_closure =
             !input.wake.empty() &&
             std::holds_alternative<SteadyWakeClosure>(input.wake.front().trailing);
-        if (steady_closure && !input.history.columns.empty())
+        const bool unreleased = input.wake_extent == DiscreteWakeExtent::InitialUnreleased;
+        if ((!unreleased && input.wake_extent != DiscreteWakeExtent::Complete) ||
+            (steady_closure && !input.history.columns.empty()) ||
+            (unreleased &&
+             (input.contact.trailing_edge_count() == 0 || !input.wake.empty() ||
+              !input.history.columns.empty() || input.flow_side != a::pchip::RequestedSide::Right)))
             reject(core::FailureCode::InvalidInput);
-        if (!steady_closure && !input.wake.empty() &&
+        if ((unreleased || (!steady_closure && !input.wake.empty())) &&
             geometry.context().diagnostics.parent != input.history.parent)
             reject(core::FailureCode::StaleGeneration);
 
@@ -1123,8 +1143,9 @@ struct NonpenetrationBuilder {
         if (counts.quads != face_count || counts.triangles != 0)
             reject(core::FailureCode::InvalidInput);
         const auto bound_count = input.collocations.size();
+        const auto attachments_required = unreleased ? 0U : input.contact.trailing_edge_count();
         if (bound_count > face_count || input.wake.size() != face_count - bound_count ||
-            input.contact.trailing_edge_count() > input.wake.size())
+            attachments_required > input.wake.size())
             reject(core::FailureCode::InvalidInput);
         const auto maximum = static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max());
         if (face_count > maximum || input.history.columns.size() > maximum - face_count)
@@ -1132,7 +1153,7 @@ struct NonpenetrationBuilder {
         auto bound = allocate<PanelRow>(memory, bound_count);
         auto maps = allocate<a::P1FaceStrengths>(memory, face_count);
         auto traces = allocate<Trace>(memory, face_count + input.history.columns.size());
-        auto attachments = allocate<std::uint64_t>(memory, input.contact.trailing_edge_count());
+        auto attachments = allocate<std::uint64_t>(memory, attachments_required);
         const auto trace = traces.values();
         std::size_t num_traces = 0;
         for (std::size_t i = 0; i < bound_count; ++i) {
@@ -1595,7 +1616,7 @@ struct NonpenetrationBuilder {
     static core::PlannedBuffer<NativeCirculationRows>
     retain_operator(const DiscreteNonpenetrationInput& input, const Assembly& assembly,
                     const DiscreteNonpenetrationLimits& limits, core::ResourcePlan& memory,
-                    p::Work& work) {
+                    p::Work& work, bool retain_frame = false) {
         const auto bound = assembly.bound.values();
         if (bound.empty())
             return {};
@@ -1624,6 +1645,9 @@ struct NonpenetrationBuilder {
         }
 
         owned.rows = allocate<NativeCirculationRows::Row>(memory, bound.size());
+        if (retain_frame)
+            owned.boundary_frames =
+                allocate<std::optional<NativeCirculationRows::BoundaryFrame>>(memory, bound.size());
         const auto& geometry = require(input.contact.geometry()).get();
         const auto coordinates = require(a::GeometryWorkspace::create(memory));
         for (std::size_t i = 0; i < bound.size(); ++i) {
@@ -1635,6 +1659,11 @@ struct NonpenetrationBuilder {
                                                   *coordinates, memory, work.stop));
             account(work, query.used_steps());
             owned.rows.values()[i].query.emplace(std::move(query));
+            if (retain_frame) {
+                work.step();
+                owned.boundary_frames.values()[i].emplace(
+                    NativeCirculationRows::BoundaryFrame{original.tangents, original.velocity});
+            }
         }
         return operator_rows;
     }
@@ -2819,7 +2848,8 @@ struct NonpenetrationBuilder {
         const auto bound = std::span<const PanelRow>{assembly.bound.values()};
         auto data = allocate<CirculationRowData>(memory, order);
         auto results = allocate<std::optional<CirculationResidualRow>>(memory, order);
-        auto operator_rows = retain_operator(input, assembly, limits, memory, work);
+        auto operator_rows = retain_operator(input, assembly, limits, memory, work,
+                                             known != nullptr && retained_assembly != nullptr);
         auto native_row = allocate<p::Interval>(memory, order);
         const auto strengths = assembly.directions.size();
         auto strength_work =
@@ -3022,13 +3052,13 @@ struct NonpenetrationBuilder {
                 const auto& row = replay.rows.values()[i];
                 if (!row || original.face != row->face || original.includes_wake_quadrature ||
                     row->includes_wake_quadrature ||
-                    !same_words(retained_word(replay.solution.values(), i),
-                                retained_word(retained.solution_.values(), i)) ||
+                    !a::same_retained_scalar(retained_word(replay.solution.values(), i),
+                                             retained_word(retained.solution_.values(), i)) ||
                     original.original_residual.exponent() != row->original_residual.exponent() ||
                     !same_double(original.original_residual.radius(),
                                  row->original_residual.radius()) ||
-                    !same_words(original.original_residual.center(),
-                                row->original_residual.center()))
+                    !a::same_retained_scalar(original.original_residual.center(),
+                                             row->original_residual.center()))
                     reject(core::FailureCode::PrecisionUnresolved);
             }
             const auto native = retained.operator_rows_.values().front().ids.size();
@@ -3116,8 +3146,8 @@ struct NonpenetrationBuilder {
         matrix = {};
         for (std::size_t i = 0; i < order; ++i) {
             work.step();
-            if (!same_words(retained_word(solution.values(), i),
-                            retained_word(retained.solution_.values(), i)))
+            if (!a::same_retained_scalar(retained_word(solution.values(), i),
+                                         retained_word(retained.solution_.values(), i)))
                 reject(core::FailureCode::PrecisionUnresolved);
         }
         for (std::size_t i = 0; i < assembly.ids.size(); ++i) {
@@ -3149,7 +3179,7 @@ struct NonpenetrationBuilder {
             const auto& saved = original.original_residual;
             if (original.face != item.panel.face || replay.exponent() != saved.exponent() ||
                 !same_double(replay.radius(), saved.radius()) ||
-                !same_words(replay.center(), saved.center()) ||
+                !a::same_retained_scalar(replay.center(), saved.center()) ||
                 original.includes_wake_quadrature != (require(action.report()).far_facets != 0))
                 reject(core::FailureCode::PrecisionUnresolved);
         }
@@ -3191,14 +3221,14 @@ struct NonpenetrationBuilder {
                 work.step();
                 const auto expected = require(stored.row(i));
                 const auto actual = require(replay.row(i));
-                if (!same_words(retained_word(stored.solution().values(), i),
-                                retained_word(replay.solution().values(), i)) ||
+                if (!a::same_retained_scalar(retained_word(stored.solution().values(), i),
+                                             retained_word(replay.solution().values(), i)) ||
                     actual.face != expected.face ||
                     actual.original_residual.exponent() != expected.original_residual.exponent() ||
                     !same_double(actual.original_residual.radius(),
                                  expected.original_residual.radius()) ||
-                    !same_words(actual.original_residual.center(),
-                                expected.original_residual.center()))
+                    !a::same_retained_scalar(actual.original_residual.center(),
+                                             expected.original_residual.center()))
                     reject(core::FailureCode::PrecisionUnresolved);
             }
         }
@@ -4331,6 +4361,9 @@ struct NonpenetrationBuilder {
         if (input.wake.size() >
             static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max()) / 6)
             reject(core::FailureCode::ResourceExceeded);
+        std::optional<a::PreparedTopologyOwner> unreleased;
+        if (input.wake_extent == DiscreteWakeExtent::InitialUnreleased)
+            unreleased.emplace(require(input.contact.reference_topology()));
         auto points = allocate<std::uint64_t>(memory, 6 * input.wake.size());
         std::size_t visited = 0;
         for (const auto& row : input.wake) {
@@ -4355,8 +4388,18 @@ struct NonpenetrationBuilder {
         for (std::size_t i = 0; i < particles.size(); ++i) {
             work.step();
             const auto owner = require(geometry.owner(particles[i]));
-            if (!std::binary_search(points.values().begin(), points.values().end(), owner.value(),
-                                    less))
+            const auto eligible = [&] {
+                if (unreleased) {
+                    // Meter the binary lookup in the retained canonical TE book.
+                    const auto logarithmic = static_cast<std::uint64_t>(
+                        std::bit_width(unreleased->trailing_point_count()));
+                    account(work, 1 + logarithmic);
+                    return require(unreleased->is_trailing_point(owner));
+                }
+                return std::binary_search(points.values().begin(), points.values().end(),
+                                          owner.value(), less);
+            };
+            if (!eligible())
                 reject(core::FailureCode::InvalidInput);
             canonical.values()[i] = owner.value();
             sorted.values()[i] = owner.value();
@@ -4500,7 +4543,8 @@ struct NonpenetrationBuilder {
             seed_scale != FreeWakeSeedScale::Negative &&
             seed_scale != FreeWakeSeedScale::NegativeHalf)
             reject(core::FailureCode::InvalidInput);
-        if (particles.empty() || input.wake.empty() ||
+        if (particles.empty() ||
+            (input.wake.empty() && input.wake_extent != DiscreteWakeExtent::InitialUnreleased) ||
             (!seeds.empty() && seeds.size() != particles.size()))
             reject(core::FailureCode::InvalidInput);
         if (particles.size() > limits.max_particles)
@@ -4681,10 +4725,29 @@ struct NonpenetrationBuilder {
         }
         account(admission, computed.steps);
         admission.step();
+        result.history_parent = input.history.parent;
+        result.wake_extent = input.wake_extent;
+        result.history = allocate<FrozenWakeTrace>(memory, input.history.columns.size());
+        for (std::size_t i = 0; i < result.history.size(); ++i) {
+            admission.step();
+            result.history.values()[i] = input.history.columns[i];
+        }
+        result.bindings = allocate<KnownLoadWakeBinding>(memory, input.wake.size());
+        for (std::size_t i = 0; i < result.bindings.size(); ++i) {
+            admission.step();
+            result.bindings.values()[i] =
+                known_load_wake_binding(input.contact, input.wake[i], admission);
+        }
+        std::ranges::sort(result.bindings.values(), [&](const auto& x, const auto& y) {
+            admission.step();
+            return x.face < y.face;
+        });
         result.steps = admission.used;
         circulation.case_identity = require(flow.source.case_identity());
         circulation.primal.emplace(std::move(computed.primal));
         result.circulation.emplace(DiscreteKnownCirculation{std::move(nominal)});
+        const auto& geometry = require(input.contact.geometry()).get();
+        result.source.emplace(geometry.context(), require(geometry.identity()), input.trial_stamp);
         result.values.emplace(std::move(computed.values));
         return DiscreteKnownLoads{std::move(owner)};
     }
@@ -5664,6 +5727,149 @@ core::Result<DiscreteCirculatoryLoad> DiscreteKnownLoads::edge(std::size_t i) co
     if (!values)
         return std::unexpected(absent());
     return known_load_item(values->edges, i);
+}
+
+core::Result<DiscreteLoadSource> DiscreteKnownLoads::source() const noexcept {
+    const auto records = data_.values();
+    if (records.empty() || !records.front().source)
+        return std::unexpected(absent());
+    return *records.front().source;
+}
+
+core::Result<std::uint64_t>
+DiscreteKnownLoads::verify_wake_endpoint(const DiscreteNonpenetrationInput& input,
+                                         std::uint64_t maximum_steps, core::ResourcePlan& memory,
+                                         const std::stop_token& stop) const noexcept {
+    return core::guard_entry(
+        evaluate, core::FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<std::uint64_t> {
+            try {
+                p::Work work{0, maximum_steps, stop};
+                work.step();
+                const auto stamp = require(source());
+                const auto& retained = require(circulation()).get();
+                const auto& words = require(retained.solution()).get().values();
+                const auto& geometry = require(input.contact.geometry()).get();
+                const auto records = data_.values();
+                const auto& original = records.front();
+                const auto retained_rows = retained.data_.values();
+                if (retained_rows.size() != 1)
+                    reject(core::FailureCode::StaleGeneration);
+                const auto& primal = retained_rows.front().primal;
+                if (!primal || primal->operator_rows.size() != 1)
+                    reject(core::FailureCode::StaleGeneration);
+                const auto operators = primal->operator_rows.values();
+                const auto& operator_rows = operators.front();
+                const auto original_rows = operator_rows.rows.values();
+                const auto frames = operator_rows.boundary_frames.values();
+                if (geometry.context() != stamp.context ||
+                    require(geometry.identity()) != stamp.geometry ||
+                    !require(retained.source())
+                         .same_owner(require(input.contact.reference_topology())) ||
+                    original_rows.size() != input.collocations.size() ||
+                    frames.size() != input.collocations.size() ||
+                    input.trial_stamp != stamp.stamp ||
+                    input.history.parent != original.history_parent ||
+                    input.wake_extent != original.wake_extent ||
+                    !std::cmp_equal(words.shape().rows, input.collocations.size()) ||
+                    words.shape().columns != 1 ||
+                    input.history.columns.size() != original.history.size() ||
+                    input.wake.size() != original.bindings.size())
+                    reject(core::FailureCode::StaleGeneration);
+
+                const auto same_vector = [&](const NonpenetrationVector& left,
+                                             const NonpenetrationVector& right) {
+                    work.step();
+                    return std::ranges::equal(left, right, a::same_retained_scalar);
+                };
+                const auto same_frame = [&](const auto& left, const auto& right) {
+                    if (const auto* explicit_left =
+                            std::get_if<ExplicitCollocationTangents>(&left)) {
+                        const auto* explicit_right =
+                            std::get_if<ExplicitCollocationTangents>(&right);
+                        return explicit_right &&
+                               std::ranges::equal(*explicit_left, *explicit_right, same_vector);
+                    }
+                    const auto* rounded_left = std::get_if<RoundedFacetTangents>(&left);
+                    const auto* rounded_right = std::get_if<RoundedFacetTangents>(&right);
+                    return rounded_left && rounded_right &&
+                           std::ranges::equal(rounded_left->points, rounded_right->points,
+                                              same_vector);
+                };
+                for (std::size_t i = 0; i < original.history.size(); ++i) {
+                    work.step();
+                    const auto& x = original.history.values()[i];
+                    const auto& y = input.history.columns[i];
+                    if (x.id != y.id || !a::same_retained_scalar(x.strength, y.strength))
+                        reject(core::FailureCode::StaleGeneration);
+                }
+                const auto bindings = original.bindings.values();
+                auto visited_wake = allocate<std::uint8_t>(memory, bindings.size());
+                for (const auto& panel : input.wake) {
+                    work.step();
+                    const auto binding = known_load_wake_binding(input.contact, panel, work);
+                    const auto found = std::ranges::lower_bound(
+                        bindings, binding.face,
+                        [&](auto x, auto y) {
+                            work.step();
+                            return x < y;
+                        },
+                        &KnownLoadWakeBinding::face);
+                    if (found == bindings.end() || *found != binding)
+                        reject(core::FailureCode::StaleGeneration);
+                    auto& visited =
+                        visited_wake.values()[static_cast<std::size_t>(found - bindings.begin())];
+                    if (visited != 0)
+                        reject(core::FailureCode::InvalidInput);
+                    visited = 1;
+                }
+                const auto& first_jet = require(retained.flow(0)).get();
+                if (require(first_jet.stamp()) != input.flow_stamp ||
+                    first_jet.requested_side() != input.flow_side)
+                    reject(core::FailureCode::StaleGeneration);
+                auto visited = allocate<std::uint8_t>(memory, input.collocations.size());
+                // The primal rows have canonical physical-face order, even if the
+                // caller reorders collocations or selects the other D2 child facet.
+                for (std::size_t i = 0; i < input.collocations.size(); ++i) {
+                    work.step();
+                    const auto& row = input.collocations[i];
+                    const auto face =
+                        require(input.contact.uvlm_quad(row.facet, remaining(work), stop));
+                    account(work, face.used_steps);
+                    if (face.role != a::AeroFaceRole::Bound)
+                        reject(core::FailureCode::StaleGeneration);
+                    std::size_t low = 0, high = input.collocations.size();
+                    while (low < high) {
+                        work.step();
+                        const auto middle = low + (high - low) / 2;
+                        if (require(retained.row(middle)).face < face.face)
+                            low = middle + 1;
+                        else
+                            high = middle;
+                    }
+                    if (low >= input.collocations.size() ||
+                        require(retained.row(low)).face != face.face)
+                        reject(core::FailureCode::StaleGeneration);
+                    if (visited.values()[low] != 0)
+                        reject(core::FailureCode::InvalidInput);
+                    visited.values()[low] = 1;
+                    const auto& query = original_rows[low].query;
+                    const auto& frame = frames[low];
+                    if (!query || !frame || !query->same_binding(row.query) ||
+                        !same_frame(frame->tangents, row.tangents) ||
+                        !same_vector(frame->velocity, row.velocity))
+                        reject(core::FailureCode::StaleGeneration);
+                    const auto expected = retained_word(words, low);
+                    if (!a::same_retained_scalar(expected, row.circulation))
+                        reject(core::FailureCode::StaleGeneration);
+                }
+                work.step();
+                return work.used;
+            } catch (const core::Failure& error) {
+                return std::unexpected(error);
+            } catch (const p::ArithmeticFailure& error) {
+                return std::unexpected(core::Failure{error.code, evaluate});
+            }
+        });
 }
 
 std::size_t DiscreteKnownLoads::original_count() const noexcept {
