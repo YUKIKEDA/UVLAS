@@ -982,9 +982,11 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         const auto* initial_slots = repeated.products.values().data();
         CHECK(
             std::ranges::all_of(repeated.products.values(), [](const auto& x) { return x == 0; }));
-        REQUIRE(repeated.piola.size() > 0);
-        // The last monomial vanishes here. A retired slot must not become stress.
-        repeated.piola.values().back()[8] = own(Q{17}, work, memory);
+        // Dense products go straight to the dual moments. A stale
+        // moment must not survive the next contraction.
+        REQUIRE(repeated.piola.size() == 0);
+        REQUIRE(repeated.dual.size() > 0);
+        repeated.dual.values().back()[8] = own(Q{17}, work, memory);
         const auto replayed = fixture::take(
             elastic.volume_actions(bound, direction, nullptr, work, memory, &repeated));
         CHECK(initial_slots == repeated.products.values().data());
@@ -1074,7 +1076,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         // six. Revisit the first stretch without shrinking the array.
         constexpr std::size_t compact = 406 + 378 + 351 + 325 + 171 + 66 + 10;
         constexpr std::size_t full = std::size_t{7} * 406;
-        REQUIRE(repeated.piola.size() == compact);
+        REQUIRE(repeated.piola.size() == 0);
         for (const unsigned degree : {1U, 9U, 1U}) {
             for (auto& term : direction.terms.values()) {
                 term.tensor = {};
@@ -1085,10 +1087,12 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                 direction.terms.values().front().tensor[axis] = own(Q{1}, work, memory);
             const auto prior_stress = repeated.second.values.size();
             const auto prior = repeated.piola.size();
+            if (prior == full)
+                repeated.piola.values().back()[8] = own(Q{17}, work, memory);
             const auto action = fixture::take(
                 elastic.volume_actions(bound, direction, nullptr, work, memory, &repeated));
             REQUIRE_FALSE(action.force_projection_fractional_bits);
-            CHECK(repeated.piola.size() == (degree == 9 ? full : prior));
+            CHECK(repeated.piola.size() == (degree == 9 ? full : std::max(prior, compact)));
             // F^T F has depth 0, 2 and 4 with planar degrees 0, d and 2d.
             // Its constant cancels in E. Only the other two keys survive.
             const auto plane_count = [](unsigned n) { return (n + 1) * (n + 2) / 2; };

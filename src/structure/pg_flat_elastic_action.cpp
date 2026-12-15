@@ -822,22 +822,46 @@ void second_piola(const Quadratics& strain, const IsotropicLaw& law, ReferenceAr
 
 constexpr std::array<unsigned, 9> symmetric_index{0, 5, 4, 5, 1, 3, 4, 3, 2};
 
-bool integer_piola(ActiveGradient, const Stress&, std::span<Tensor>, ReferenceArithmetic&,
-                   GramBuffer&);
+constexpr auto stress_moment_slots =
+    planar_count(moment_plane) + moment_depth + 1 + stress_plane_slots * (native_depth + 1);
 
-void add_first_piola(const PgFlatVolumeGradient& f, const Stress& s, std::span<Tensor> output,
-                     ReferenceArithmetic& math, GramBuffer* product_workspace = nullptr) {
-    auto [active, count] = active_terms(f, math);
-    if (product_workspace) {
-        if (integer_piola(active.values().first(count), s, output, math, *product_workspace))
-            return;
-        // Rational accumulation reads the destination, unlike the integer
-        // product. A tangent call without a workspace adds to its first term.
-        for (auto& term : output)
-            term = {};
+struct PiolaMoments {
+    const PgFlatMoments& table;
+    const R& measure;
+    core::PlannedBuffer<Tensor>& dual;
+};
+
+std::uint64_t scale_table(std::span<const R>, std::span<Integer>, Integer&, ReferenceArithmetic&);
+
+void finish_moment_rows(std::span<const Integer> rows, std::span<const Integer> plane,
+                        const Integer& denominator, const R& measure, std::span<Tensor> output,
+                        std::size_t c, ReferenceArithmetic& math) {
+    std::size_t index = 0;
+    for (unsigned d = 0; d <= native_depth; ++d) {
+        const auto row = rows.subspan(d * stress_plane_slots, stress_plane_slots);
+        for (unsigned degree = 0; degree <= native_plane; ++degree)
+            for (unsigned u = 0; u <= degree; ++u) {
+                math.charge(2 * row.size());
+                Integer total{};
+                for (unsigned n = 0; n <= cubic_plane; ++n)
+                    for (unsigned a = 0; a <= n; ++a)
+                        total += row[planar_key(a, n - a)] *
+                                 plane[planar_key(u + a, degree - u + n - a)];
+                auto value = reduced_integer(std::move(total), denominator, math);
+                if (value.sign() != 0)
+                    value = math.mul(value, measure);
+                output[index++][c] = std::move(value);
+            }
     }
+}
+
+bool integer_piola(ActiveGradient, const Stress&, std::span<Tensor>, ReferenceArithmetic&,
+                   GramBuffer&, PiolaMoments* = nullptr);
+
+void accumulate_first_piola(ActiveGradient gradient, const Stress& s, std::span<Tensor> output,
+                            ReferenceArithmetic& math) {
     R product;
-    for (const auto* term : active.values().first(count)) {
+    for (const auto* term : gradient) {
         for (std::size_t n = 0; n < s.count; ++n) {
             const auto k = s.keys.values()[n];
             math.visit(1);
@@ -857,6 +881,12 @@ void add_first_piola(const PgFlatVolumeGradient& f, const Stress& s, std::span<T
                     }
         }
     }
+}
+
+void add_first_piola(const PgFlatVolumeGradient& f, const Stress& s, std::span<Tensor> output,
+                     ReferenceArithmetic& math) {
+    auto [active, count] = active_terms(f, math);
+    accumulate_first_piola(active.values().first(count), s, output, math);
 }
 
 std::span<const Powers> active_stress(std::span<const Tensor> coefficients,
@@ -927,11 +957,34 @@ PgReferenceLimits for_scatter(const ReferenceArithmetic& math, std::uint64_t liv
     return limits;
 }
 
+// For a dense product consume each integer lane before forming the next.
+// Sparse inputs and products outside the shared width retain the rational path.
+std::span<Tensor> form_piola(const PgFlatVolumeGradient& gradient, const Stress& stress,
+                             const PgFlatMoments& moments, ReferenceArithmetic& math,
+                             PgFlatActionScratch& storage) {
+    const auto [active, count] = active_terms(gradient, math);
+    PiolaMoments integral{moments, gradient.jacobian_cubic_metres, storage.dual};
+    if (integer_piola(active.values().first(count), stress, {}, math, storage.products, &integral))
+        return {};
+    for (auto& term : storage.dual.values())
+        term = {};
+    const auto first = piola_storage(storage.piola, math, gradient, nullptr).values();
+    const auto terms = active.values().first(count);
+    if (!integer_piola(terms, stress, first, math, storage.products)) {
+        // Accumulation must never read a retired coefficient.
+        for (auto& term : first)
+            term = {};
+        accumulate_first_piola(terms, stress, first, math);
+    }
+    return first;
+}
+
 auto scatter(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
              std::span<const Tensor> coefficients, const PgFlatMoments& moments, std::uint64_t live,
              ReferenceArithmetic& math, PgFlatActionScratch& storage) {
-    const NativeDualClear clear{storage.dual};
-    stress_moments(coefficients, moments, f.jacobian_cubic_metres, live, math, storage);
+    // An empty span means form_piola has populated the dual directly.
+    if (!coefficients.empty())
+        stress_moments(coefficients, moments, f.jacobian_cubic_metres, live, math, storage);
     PgReferenceCallInfo spent;
     auto result = scatter_pg_flat_gradient(patch, f, storage.dual.values(), for_scatter(math, live),
                                            math.plan, spent, &storage);
@@ -1035,8 +1088,7 @@ NativeEnclosures enclose_force(const PgPreparedPatch& patch, const PgFlatVolumeG
 }
 
 NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
-                                 const Stress& s, std::span<Tensor> first_piola,
-                                 const PgFlatMoments& moments, std::uint32_t bits,
+                                 const Stress& s, const PgFlatMoments& moments, std::uint32_t bits,
                                  std::uint64_t live, ReferenceArithmetic& math,
                                  PgFlatActionScratch& storage) {
     // Exact F, S and geometry remain available while projecting their factors.
@@ -1046,6 +1098,8 @@ NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolum
     math.admit(partition_add(projected_live, native_tensor_slots));
     math.charge();
     const auto spacing = rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
+    const NativeDualClear reset_dual{storage.dual};
+    std::span<Tensor> first_piola;
     const auto radius = [&] {
         ProjectedEnergyGradient projected_gradient{f, bits, math, &storage.gradient};
         std::array<ProjectionLane, mandel_components> s_lanes;
@@ -1061,13 +1115,12 @@ NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolum
                     s.values.values()[k][component], bits, s_lanes[component], math);
         }
         // Release limbs of a partially computed exact stress before retrying.
-        for (auto& term : first_piola) {
+        for (auto& term : storage.piola.values()) {
             math.visit(1);
             for (auto& value : term)
                 ExactFactory::retire(value);
         }
-        add_first_piola(projected_gradient.value, projected_s, first_piola, math,
-                        &storage.products);
+        first_piola = form_piola(projected_gradient.value, projected_s, moments, math, storage);
         bound_projection_errors(projected_gradient.lanes, spacing, math);
         bound_projection_errors(s_lanes, spacing, math);
         return piola_radius(projected_gradient.lanes, s_lanes, math);
@@ -1114,12 +1167,12 @@ auto project_force_on_admitted_grid(const PgReferenceLimits& limits, bool allow_
 }
 
 NativeEnclosures original_force(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
-                                const Stress& s, std::span<Tensor> first_piola,
-                                const PgFlatMoments& moments, std::uint64_t live,
+                                const Stress& s, const PgFlatMoments& moments, std::uint64_t live,
                                 std::optional<std::uint32_t>& force_grid, ReferenceArithmetic& math,
                                 PgFlatActionScratch& storage, PgFlatForceGrid grid) {
     try {
-        add_first_piola(f, s, first_piola, math, &storage.products);
+        const NativeDualClear reset_dual{storage.dual};
+        const auto first_piola = form_piola(f, s, moments, math, storage);
         auto exact = scatter(patch, f, first_piola, moments, live, math, storage);
         const auto rows = partition_mul(dim, exact.size());
         math.leaf_limits = math.limits.algebra;
@@ -1139,7 +1192,7 @@ NativeEnclosures original_force(const PgPreparedPatch& patch, const PgFlatVolume
     // The force enclosure serves componentwise Newton residuals, which can
     // require much tighter absolute widths than the strain energy.
     return project_force_on_admitted_grid(math.limits, true, grid, [&](std::uint32_t bits) {
-        auto force = projected_force(patch, f, s, first_piola, moments, bits, live, math, storage);
+        auto force = projected_force(patch, f, s, moments, bits, live, math, storage);
         force_grid = bits;
         return force;
     });
@@ -1181,12 +1234,10 @@ projected_original_action(const PgPreparedPatch& patch, const PgFlatVolumeGradie
             add_magnitude(lane.norm, stress.values.values()[k][c], math);
         }
     }
-    auto& first_piola = piola_storage(storage.piola, math, f, nullptr);
-    const RetirePiola reset_piola{first_piola};
-    add_first_piola(gradient.value, stress, first_piola.values(), math, &storage.products);
+    const NativeDualClear reset_dual{storage.dual};
+    const auto first_piola = form_piola(gradient.value, stress, moments, math, storage);
     const auto radius = piola_radius(gradient.lanes, stress_lanes, math);
-    const auto center =
-        scatter(patch, f, first_piola.values(), moments, projected_live, math, storage);
+    const auto center = scatter(patch, f, first_piola, moments, projected_live, math, storage);
     auto force = enclose_force(patch, f, moments, radius, center.values(), bits, projected_live,
                                math, storage);
     math.cancel();
@@ -1594,14 +1645,15 @@ std::uint64_t constant_piola_width(const PgFlatGradientTerm& f, const Symmetric&
     return 0;
 }
 
-// Accumulate F S in integer units and reduce each completed coefficient
-// once. Replace all components, including zero sums, in the retired slots.
+// Accumulate F S in integer units. Either integrate each lane immediately
+// or replace every retired coefficient, including zero sums.
 bool integer_piola(ActiveGradient gradient, const Stress& stress, std::span<Tensor> output,
-                   ReferenceArithmetic& math, GramBuffer& buffer) {
+                   ReferenceArithmetic& math, GramBuffer& buffer, PiolaMoments* integral) {
     const auto pairs = partition_mul(gradient.size(), stress.count);
     const auto left = partition_mul(gradient.size(), tensor_width);
-    const auto slots = partition_add(
+    const auto product_slots = partition_add(
         cubic_slots, partition_add(left, partition_mul(stress.count, mandel_components)));
+    const auto slots = partition_add(product_slots, integral ? stress_moment_slots : 0);
     if (pairs <= slots || (buffer.size() < slots &&
                            partition_mul(slots, sizeof(Integer)) > math.plan.remaining_bytes()))
         return false;
@@ -1640,8 +1692,9 @@ bool integer_piola(ActiveGradient gradient, const Stress& stress, std::span<Tens
         const NativeDualClear clear{buffer};
         auto sums = buffer.values().first(cubic_slots);
         auto a = buffer.values().subspan(cubic_slots, static_cast<std::size_t>(left));
-        auto b =
-            buffer.values().first(static_cast<std::size_t>(slots)).subspan(cubic_slots + a.size());
+        auto b = buffer.values()
+                     .first(static_cast<std::size_t>(product_slots))
+                     .subspan(cubic_slots + a.size());
         const auto scale = [&](const auto& items, const auto& read, std::span<Integer> values) {
             Integer common{1};
             for (const auto& key : items)
@@ -1664,10 +1717,39 @@ bool integer_piola(ActiveGradient gradient, const Stress& stress, std::span<Tens
             [](const auto& value) -> const auto& { return value; }, b);
         const auto cap = math.limits.algebra.maximum_work_bits;
         check_native_width(partition_add(rank_bits(da), rank_bits(db)), cap);
-        check_native_width(
-            partition_add(partition_add(wa, wb), partition_log(partition_mul(dim, pairs))), cap);
+        const auto product_bits =
+            partition_add(partition_add(wa, wb), partition_log(partition_mul(dim, pairs)));
+        check_native_width(product_bits, cap);
         math.charge();
         const Integer denominator = da * db;
+        std::span<Integer> plane, depth, rows;
+        Integer combined;
+        if (integral) {
+            // Only bypass materialization if every coefficient would fit.
+            // Otherwise reduce them individually before deciding to project.
+            check_native_width(std::max(product_bits, rank_bits(denominator)),
+                               math.leaf_limits.maximum_value_bits);
+            const auto tail = buffer.values().subspan(static_cast<std::size_t>(product_slots),
+                                                      stress_moment_slots);
+            plane = tail.first(planar_count(moment_plane));
+            depth = tail.subspan(plane.size(), moment_depth + 1);
+            rows = tail.subspan(plane.size() + depth.size());
+            Integer dp{1}, dz{1};
+            const auto pb = scale_table(integral->table.plane(), plane, dp, math);
+            const auto zb = scale_table(integral->table.depth(), depth, dz, math);
+            // Each pair contributes to exactly one monomial before the
+            // contraction. All terms for a given native row share a denominator.
+            check_native_width(partition_add(product_bits, partition_add(pb, zb)), cap);
+            check_native_width(
+                partition_add(rank_bits(denominator), partition_add(rank_bits(dp), rank_bits(dz))),
+                cap);
+            math.charge(2);
+            combined = denominator * dp * dz;
+            if (integral->dual.size() == 0)
+                integral->dual = allocate<Tensor>(math, native_slots);
+            else if (integral->dual.size() != native_slots)
+                partition_fail(core::FailureCode::InvalidInput);
+        }
         for (std::size_t i = 0; i < dim; ++i)
             for (unsigned j = 0; j < dim; ++j) {
                 for (std::size_t x = 0; x < gradient.size(); ++x) {
@@ -1676,7 +1758,7 @@ bool integer_piola(ActiveGradient gradient, const Stress& stress, std::span<Tens
                     for (std::size_t y = 0; y < keys.size(); ++y) {
                         const auto v = all_powers[keys[y]];
                         auto& sum = sums[cubic_key({u.u + v.u, u.v + v.v, u.depth + v.depth},
-                                                   output.size())];
+                                                   integral ? cubic_slots : output.size())];
                         for (unsigned k = 0; k < dim; ++k)
                             add_native_product(
                                 sum, a[x * tensor_width + i * dim + k],
@@ -1684,6 +1766,25 @@ bool integer_piola(ActiveGradient gradient, const Stress& stress, std::span<Tens
                     }
                 }
                 math.visit(cubic_slots);
+                if (integral) {
+                    for (auto& row : rows)
+                        row = 0;
+                    for (unsigned k = 0; k < cubic_slots; ++k) {
+                        auto& x = sums[k];
+                        if (x == 0)
+                            continue;
+                        const auto z = k / stress_plane_slots;
+                        const auto plane_key = k % stress_plane_slots;
+                        for (unsigned d = 0; d <= native_depth; ++d) {
+                            math.charge(2);
+                            rows[d * stress_plane_slots + plane_key] += x * depth[d + z];
+                        }
+                        x = 0;
+                    }
+                    finish_moment_rows(rows, plane, combined, integral->measure,
+                                       integral->dual.values(), i * dim + j, math);
+                    continue;
+                }
                 for (unsigned k = 0; k < output.size(); ++k) {
                     auto& target = output[k][i * dim + j];
                     if (sums[k] == 0)
@@ -1946,23 +2047,7 @@ void contract_stress(std::span<const Powers> terms, std::span<const Tensor> stre
                 rows[d * stress_plane_slots + planar_key(p.u, p.v)] += x * depth[d + p.depth];
             }
         }
-        std::size_t index = 0;
-        for (unsigned d = 0; d <= native_depth; ++d) {
-            const auto row = rows.subspan(d * stress_plane_slots, stress_plane_slots);
-            for (unsigned degree = 0; degree <= native_plane; ++degree)
-                for (unsigned u = 0; u <= degree; ++u) {
-                    math.charge(2 * row.size());
-                    Integer total{};
-                    for (unsigned n = 0; n <= cubic_plane; ++n)
-                        for (unsigned a = 0; a <= n; ++a)
-                            total += row[planar_key(a, n - a)] *
-                                     plane[planar_key(u + a, degree - u + n - a)];
-                    auto value = reduced_integer(std::move(total), denominator, math);
-                    if (value.sign() != 0)
-                        value = math.mul(value, measure);
-                    output[index++][c] = std::move(value);
-                }
-        }
+        finish_moment_rows(rows, plane, denominator, measure, output, c, math);
     }
 }
 
@@ -1970,8 +2055,7 @@ bool integer_stress_moments(std::span<const Powers> terms, std::span<const Tenso
                             const PgFlatMoments& moments, const R& measure,
                             std::span<Tensor> output, std::uint64_t live, ReferenceArithmetic& math,
                             GramBuffer& scratch) {
-    constexpr auto slots =
-        planar_count(moment_plane) + moment_depth + 1 + stress_plane_slots * (native_depth + 1);
+    constexpr auto slots = stress_moment_slots;
     if (scratch.size() < slots && slots * sizeof(Integer) > math.plan.remaining_bytes())
         return false;
     const auto previous = math.leaf_limits;
@@ -3070,6 +3154,7 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                 auto& storage = scratch ? *scratch : local;
                 std::optional<Quadratics> green;
                 auto& s = storage.second;
+                const RetirePiola reset_piola{storage.piola};
                 const NativeDualClear clear_second{s.values};
                 const NativeDualClear clear_projected{storage.projected.values};
                 try {
@@ -3090,17 +3175,17 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                                   partition_add(input_live, stress_width), math, storage);
                 math.leaf_limits = limits.algebra;
                 math.admit(partition_add(active_live, native_tensor_slots));
-                auto& first_piola = piola_storage(storage.piola, math, f, h);
-                const RetirePiola reset_piola{first_piola};
+
                 std::optional<std::uint32_t> force_grid;
-                auto force = original_force(patch, f, s, first_piola.values(), moments, active_live,
-                                            force_grid, math, storage, grid);
+                auto force = original_force(patch, f, s, moments, active_live, force_grid, math,
+                                            storage, grid);
                 std::optional<core::PlannedBuffer<PgCartesianExactPosition>> tangent;
                 if (h != nullptr) {
                     const auto tangent_live = partition_add(
                         active_live, partition_mul(std::uint64_t{2} * dim, force.size()));
                     math.leaf_limits = limits.algebra;
                     math.admit(partition_add(tangent_live, native_tensor_slots));
+                    auto& first_piola = piola_storage(storage.piola, math, f, h);
                     for (auto& term : first_piola.values()) {
                         math.visit(1);
                         term = {};
@@ -3111,6 +3196,7 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                     second_piola(variation, material, math, ds);
                     add_first_piola(*h, s, first_piola.values(), math);
                     add_first_piola(f, ds, first_piola.values(), math);
+                    const NativeDualClear reset_dual{storage.dual};
                     tangent.emplace(scatter(patch, f, first_piola.values(), moments, tangent_live,
                                             math, storage));
                 }
