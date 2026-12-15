@@ -108,7 +108,7 @@ private:
     make(const core::Model&, const CaseBeamStepState*, core::TrialId, core::NumericalGeneration,
          const CaseBeamReference&, CaseBeamMassGenerations, CaseFlowClockQuery,
          std::array<CaseBeamPhysicalNode, 2>&&, core::Precision,
-         const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+         const structure::PgReferenceLimits&, core::ResourcePlan&, bool restart = false) noexcept;
     CaseBeamStepTrial(core::TrialState&& trial, CaseBeamCurrentPlacement&& placement,
                       CaseBeamProjectedWorldVelocity&& velocity) noexcept
         : trial_(std::move(trial)),

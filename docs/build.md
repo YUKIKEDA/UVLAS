@@ -122,7 +122,7 @@ kernelの計測は [benchmarks/README.md](../benchmarks/README.md) の独立し�
 | `--version` | 開発版、コンパイラ、プラットフォーム、ビルド構成、命令セット | 空 | 0 |
 | `--build-info` | 来歴のJSON：版、commit、未commitの変更の有無、コンパイラ、浮動小数点の設定、命令セット、プラットフォームの鍵、依存の版 | 空 | 0 |
 | `validate case.json` | 構文・スキーマ・ケース内参照の検査完了を表示 | 失敗した工程と、取得できた元入力上の位置 | 成功は0、入力不正・未対応は2、資源上限は5 |
-| `inspect result-dir` | 照合済みの `status.json` | 取得や照合に失敗したファイル、または資源上限の診断 | 照合成功は0、引数不正は2、資源上限は5、保存結果の不整合は6 |
+| `inspect result-dir` | 既定では `status.json`、`--provenance` で `provenance.json`、`--resolved-case` で `resolved-case.json` | 取得や照合に失敗したファイル、または資源上限の診断 | 照合成功は0、引数不正は2、資源上限は5、保存結果の不整合は6 |
 | 引数なし・余分な引数 | 空 | 引数個数の診断と利用方法 | 2 |
 | 想定外の例外 | 不定 | 不定 | 1 |
 | 未知のオプション | 空 | 未知のオプションの診断と利用方法 | 2 |
@@ -137,13 +137,19 @@ MSH 4.1 ASCII は節とタグを検査し、Nastran の単一ファイル Bulk D
 
 開発用の入力受入上限は、マニフェスト 8 MiB、外部参照 1 ファイル 32 MiB、外部ファイル全体 64 MiB、所有ペイロードの累積確保 256 MiB。パーサーの外部確保には別に 256 MiB の見積もり上限を適用する。ケースの入力制限も型検査時に適用する。
 
-`inspect` は一つの結果ディレクトリから `status.json` と `provenance.json` を読み、状態の各項目と来歴の SHA-256 を照合する。来歴が `resolved-case.json` の指紋を持つ場合は、そのファイルのバイト列も照合する。照合できた状態は、元の JSON をそのまま標準出力へ返す。出力の `exit_code` は保存された解析の終了コードで、コマンド自身の終了コードは読取りと照合の結果を表す。状態・来歴は各 1 MiB、解決済みケースは 64 MiB、所有ペイロードの累積確保は 128 MiB を上限とする。
+`inspect` は一つの結果ディレクトリから `status.json` と `provenance.json` を読み、状態の各項目と来歴の SHA-256 を照合する。来歴が `resolved-case.json` の指紋を持つ場合は、そのファイルのバイト列も照合する。照合に成功すると、選んだファイルの元のバイト列を標準出力へ返す。`uvlas inspect result-dir --provenance` で、結果を保存したときのビルド情報や元の Case の識別情報を確認できる。`uvlas inspect result-dir --resolved-case` は、来歴に解決済み Case の SHA-256 があり、ファイルと一致する場合だけ原本を返す。SHA-256 の記録がない場合は、同名のファイルが残っていても終了コード 6 を返す。二つの出力指定を併用すると終了コード 2 を返す。`status.json` の `exit_code` は保存された解析の終了コードで、コマンド自身の終了コードは読取りと照合の結果を表す。状態・来歴は各 1 MiB、解決済みケースは 64 MiB、所有ペイロードの累積確保は 128 MiB を上限とする。
 
 ## 開発用 Python のケース検査
 
-`_uvlas.load_case(path)` は CLI の `validate` と同じ C++ 処理を呼ぶ。成功値の `ValidatedCase` は検査済み入力と外部参照を所有し、入力バイト数と SHA-256 を返す。`_uvlas.inspect_result(directory)` は CLI の `inspect` と同じ照合を行い、`status.json` のバイト列を返す。
+`_uvlas.load_case(path)` は CLI の `validate` と同じ C++ 処理を呼ぶ。成功値の `ValidatedCase` は検査済み入力と外部参照を所有し、入力バイト数と SHA-256 を返す。`_uvlas.inspect_result(directory)` は CLI の `inspect` と同じ照合を行い、`status.json` のバイト列を返す。`_uvlas.inspect_result(directory, provenance=True)` は、照合済みの `provenance.json` を Python が所有する `bytes` として返す。`_uvlas.inspect_result(directory, resolved_case=True)` では、照合済みの `resolved-case.json` を同じ形式で取得できる。来歴に解決済み Case の SHA-256 がない場合や、両方の引数に `True` を指定した場合は `InvalidInput` を返す。
 
 `_uvlas.case_from_dict(document, reference_root=None)` は組み込みの辞書とリスト、文字列キー、JSON に対応する組み込みの値と標準の `decimal.Decimal` から UTF-8 の入力を作り、同じ検査へ渡す。有限の `float` は、binary64 が表す値と厳密に等しい有限十進数で渡す。 CPython 標準の有限 `decimal.Decimal` は十進値として保持する。`Decimal(1)` も小数型のまま扱い、整数専用の欄へ暗黙に変換しない。辞書・リスト・数値のサブクラスは受け取らない。入力バイト数と SHA-256 は、キーの挿入順を保って生成した入力の値である。外部参照がある場合は `reference_root` に読み取り元のディレクトリを指定する。呼び出し後に元の辞書やリストを書き換えても、検査済み入力は変わらない。
+
+`uvlas si-catalog case.json` は、検査したCaseのSI変換対象をUTF-8のJSONで標準出力に書く。
+Pythonでは `checked = _uvlas.load_case(path)` または `checked = _uvlas.case_from_dict(...)` の成功を確認し、`result = _uvlas.si_catalog(checked.value)` を呼ぶ。
+`result.ok` が真なら `result.value` に同じ形式の `bytes` が入る。
+[一覧](specs/foundation/public-si-requirements-contract.md)には、入力のバイト数とSHA-256、各数量のJSON Pointerと次元を記載する。尺度と許容差は補わない。
+一覧の出力上限は8 MiBで、超過時に部分的な結果は返さない。
 
 非公開ランタイムの配置検査に `--case-validation-suite tests/python/test_case_file_operations.py docs/specs/foundation/case-schema-examples.json` を加えると、移設した CLI と新規仮想環境に導入した Python 拡張で、この入口を再検証する。
 

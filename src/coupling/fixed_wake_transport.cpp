@@ -338,6 +338,8 @@ struct WakeTransportData {
     std::optional<DiscreteFreeWakeVelocity> parent_free;
     std::optional<WakeBirthHistory> birth_history;
     std::optional<a::ScaledEnclosure> prescribed_time;
+    m::Interval time_numerator; ///< h for the trapezoid, 2h for BDF2.
+    core::Precision representation{};
 };
 
 WakeTransportResult::WakeTransportResult(core::PlannedBuffer<WakeTransportData>&& data) noexcept
@@ -357,6 +359,31 @@ core::Result<WakeTransportRow> WakeTransportResult::row(std::size_t i) const noe
     }
     return std::unexpected(core::Failure{InvalidInput, operation});
 }
+core::Result<WakeTransportCorrection>
+WakeTransportResult::free_correction(std::size_t i, std::uint64_t maximum_steps,
+                                     const std::stop_token& stop) const noexcept {
+    return guarded([&]() -> WakeTransportCorrection {
+        m::Work work{0, maximum_steps, stop};
+        work.step();
+        const auto entry = read(row(i));
+        const auto& data = data_.values().front();
+        if (!data.free)
+            reject(InvalidInput);
+        const auto scale = data.parent_free ? data.time_numerator
+                                            : m::divide(data.time_numerator, m::integer(3), work);
+        auto defect = lift(entry.residual, work);
+        Vector correction;
+        for (std::size_t k = 0; k < defect.size(); ++k) {
+            if (entry.direction)
+                defect[k] = m::add(defect[k], lift((*entry.direction)[k], work), work);
+            correction[k] = m::negate(m::multiply(scale, defect[k], work), work);
+        }
+        a::LocalRootScratch scratch;
+        return {entry.release, keep(defect, data.representation, scratch, work),
+                keep(correction, data.representation, scratch, work)};
+    });
+}
+
 WakeBirthMatch WakeTransportResult::match_birth(a::MaterialReleaseKey key,
                                                 const WakeTransportClock& clock,
                                                 const a::OwnedGeometry& origin,
@@ -668,12 +695,18 @@ struct WakeTransportBuilder {
         if (previous != parent.points.size())
             reject(StaleGeneration);
         unique_owners(visited.values().first(trial.points.size()));
+        const auto parent_geometry = read(y.identity());
         std::optional<WakeRetirementSource> origin;
         if (retired_count != 0)
-            origin.emplace(read(y.identity()), std::move(parent_time));
+            origin.emplace(parent_geometry, std::move(parent_time));
         work.step();
-        return WakeMaterialTransition{std::move(output), std::move(retired),
-                                      std::move(requirements), std::move(origin), work.used};
+        return WakeMaterialTransition{
+            std::move(output),
+            std::move(retired),
+            std::move(requirements),
+            std::move(origin),
+            {clock.clock.source, clock.destination, from, to, parent_geometry, read(x.identity())},
+            work.used};
     }
 
     static const a::OwnedGeometry& first_geometry(const WakeTransportClock& clock,
@@ -836,6 +869,8 @@ struct WakeTransportBuilder {
         work.step();
         out.free.emplace(std::move(trial));
         out.parent_free.emplace(std::move(accepted));
+        out.time_numerator = h;
+        out.representation = limits.representation;
         return WakeTransportResult{std::move(owner)};
     }
 
@@ -883,6 +918,8 @@ struct WakeTransportBuilder {
         finish_free(data.front(), stencil, samples, direction, history, seeds,
                     limits.representation, work);
         data.front().free.emplace(std::move(samples));
+        data.front().time_numerator = stencil.twice_step;
+        data.front().representation = limits.representation;
         return WakeTransportResult{std::move(owner)};
     }
 

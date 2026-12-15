@@ -1,0 +1,43 @@
+# R-05の3形式でSI変換要求を検証する
+
+対象は [R-05の等分布荷重](../../../../tests/io/fixtures/r05-dead-traction-v1/) の3件に限る。
+`reference.py` はPythonの標準ライブラリだけを使い、Caseの入力と観測参照ファイルから期待値を計算する。
+製品の一覧や換算結果は読み込まない。
+
+## 再現手順
+
+リポジトリのルートで実行する。生成先には新しいディレクトリを使う。
+
+```sh
+input=tests/io/fixtures/r05-dead-traction-v1
+output=$(mktemp -d)
+python3 -B docs/verification/IM-06/r05-si-requirements-v1/reference.py "$input" "$output"
+for route in parametric gmsh nastran
+do
+    out/build/linux-release/uvlas si-catalog "$input/$route/case.json" > "$output/$route/actual.json"
+    cmp "$output/$route/catalog.json" "$output/$route/actual.json"
+done
+```
+
+各形式の `case.json` のバイト数とSHA-256を使う。観測参照ファイルの条件ハッシュとは区別する。
+`catalog.json` は [FD-01〜11](../../../specs/foundation/case-schema-fields.md) に従って数量を入力順に並べ、JSON Pointerと長さ・質量・時間・角度の次元指数で識別する。
+有理数の分子と分母は合わせて1件とする。パラメトリックとNastranは各273件で、Gmshには距離と法線の許容差が加わり275件になる。
+
+`requirements.json` には [既存の試験](../../../../tests/io/external_shell_cross_format_test.cpp) の `convert` と同じく、各数量と同じ次元のSI尺度1、絶対項と相対項の係数にそれぞれ $10^{-25}$ を使う。この値は試験専用である。
+
+## 独立計算
+
+`oracle.json` はSI値を有理数で記録する。これらのCaseの入力単位はm、kg、s、radである。
+伸長比 $\lambda=1025/1024$、ヤング率 $E$、辺長 $L$、厚さ $t=127/50000$ mから、単位参照面積あたりの力 $P=E\lambda(\lambda^2-1)/2$ と合力 $F=PLt$ を求める。
+変位のy成分は $L(\lambda-1)$、反力は $(0,-F,0)$、反力モーメントは腕 $(-1,1,1)$ mと反力の外積である。変位と反力、反力モーメントの計9成分を観測参照ファイルと照合する。
+
+SI値 $x$ を $2^q$ で割って正規化し、最近接偶数丸めで上位語 $h$、残差から下位語 $l$ を求める。1語の場合は $l=0$ とする。
+`minimum_radius_at_center` はこの中心から真値までの距離をbinary64で上向きに丸めた値である。
+製品が中間計算の誤差も含める場合、半径 $\rho$ はこれより大きくなり得る。照合条件は次式である。
+
+$$
+|x-2^q(h+l)|\le 2^q\rho\le 10^{-25}(1+|x|).
+$$
+
+各形式で板厚4点と `/numerics/newton/minimum_step` の計5件に2語を使い、残りは1語で足りる。
+反力の不確かさは3形式ともゼロなので、長さをmmにして非ゼロの値を換算する試験を [SI変換の試験](../../../../tests/io/si_case_fields_test.cpp) に置いた。
