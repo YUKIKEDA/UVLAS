@@ -1480,6 +1480,122 @@ void check_taper_moments(const uvlas::structure::PgReferenceGeometry& geometry,
     verify(physical_volume, physical_moment);
 }
 
+// GN and GM are the two Case material points independently checked against
+// CONM2. The eccentric centre of mass is not the independent GRID point.
+void check_rbe2_work(const uvlas::coupling::detail::CaseNastranReferenceInputs& input,
+                     const uvlas::coupling::detail::CaseNastranMassAttachment& master,
+                     const uvlas::coupling::detail::CaseNastranMassAttachment& dependent,
+                     const rd::NastranRigidAttachmentLimits& attachment_limits,
+                     core::ResourcePlan& plan) {
+    using namespace uvlas::structure;
+    using Q = detail::Rational;
+    const auto exact = [](const ExactRational& value) -> const Q& {
+        return detail::ExactFactory::value(value);
+    };
+    const auto lane = [&](const rd::NastranCartesianInterval& entry) -> Q {
+        REQUIRE(entry.lower == entry.upper);
+        return exact(entry.lower);
+    };
+    const auto& shell_set = input.shells();
+    if (!shell_set) {
+        FAIL("Missing shell_set");
+        return;
+    }
+    const auto& shell = fixture::take(shell_set->at(1)).get();
+    const auto physical = shell.match().planar.geometry.view();
+    if (!physical) {
+        FAIL("Missing physical");
+        return;
+    }
+    REQUIRE(physical->faces.size() == 1);
+    const auto& face = physical->faces.front();
+    REQUIRE(input.joints().size() == 1);
+    const auto& slot = input.joints().front();
+    if (!slot) {
+        FAIL("Missing slot");
+        return;
+    }
+    const auto& joint = *slot;
+    REQUIRE(joint.binding.element == rd::NastranElementId{907});
+    REQUIRE(joint.binding.target.value() == 1);
+    const auto owned = joint.physical.view();
+    if (!owned) {
+        FAIL("Missing owned");
+        return;
+    }
+    REQUIRE(owned->dependents.size() == 1);
+    const auto& point = owned->dependents.front();
+    CHECK(owned->card.independent.id == master.grid);
+    CHECK(point.source.id == dependent.grid);
+    CHECK(owned->card.dependent_components == 7);
+    CHECK(master.grid == rd::NastranGridId{10});
+    CHECK(dependent.grid == rd::NastranGridId{20});
+    for (const auto* mass : {&master, &dependent}) {
+        CHECK(mass->deck_digest == owned->source.digest);
+        CHECK(mass->patch == physical->patch);
+        CHECK(mass->face == face.element);
+        CHECK(mass->shell == shell.match().planar.shell);
+    }
+    const auto ring = face.ring();
+    REQUIRE(ring.size() == 4);
+    REQUIRE(ring[0].node == master.grid.value());
+    REQUIRE(ring[1].node == dependent.grid.value());
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        const auto& a = exact(ring[0].position_metres[axis]);
+        const auto& b = exact(ring[1].position_metres[axis]);
+        CHECK(lane(owned->master_metres[axis]) == a);
+        CHECK(lane(point.point_metres[axis]) == b);
+        CHECK(lane(point.offset_from_master_metres[axis]) == b - a);
+    }
+    const auto number = [&](std::string_view value) {
+        return fixture::take(
+            ExactRational::from_decimal(value, attachment_limits.arithmetic.algebra, plan));
+    };
+    const rd::NastranRigidExactVector origin{number("2"), number("3"), number("4")};
+    const rd::NastranRigidExactVector translation{number("1"), number("-2"), number("3")};
+    const rd::NastranRigidExactVector spin{number("2"), number("-1"), number("4")};
+    std::array<ExactRational, 9> rotation;
+    rotation[1] = number("-1");
+    rotation[3] = number("1");
+    rotation[8] = number("1");
+    const rd::NastranRigidMotion motion{origin, rotation, translation, spin};
+    const std::array loads{
+        rd::NastranRigidPointLoad{dependent.grid, {number("3"), number("-5"), number("7")}, {}}};
+    const auto projection = fixture::take(rd::evaluate_nastran_rigid_attachment(
+        joint.physical, motion, loads, attachment_limits, plan));
+    REQUIRE(projection.dependents.size() == 1);
+    const auto& row = projection.dependents.values().front();
+    CHECK(row.grid == dependent.grid);
+    // Rz(90 degrees) sends (1,0,0) to (0,1,0). For F=(3,-5,7) and zero
+    // applied couple the moment is (Fz,0,-Fx). Only translations are selected.
+    constexpr std::array target{2, 4, 4}, velocity{-3, -2, 5}, moment{7, 0, -3};
+    Q dependent_power{}, master_power{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& position = row.translation_target[i];
+        if (!position) {
+            FAIL("Missing position");
+            return;
+        }
+        const auto& rate = row.translational_velocity[i];
+        if (!rate) {
+            FAIL("Missing rate");
+            return;
+        }
+        CHECK_FALSE(row.spin[i]);
+        CHECK(lane(*position) == target[i]);
+        const auto speed = lane(*rate);
+        const auto force = lane(projection.world_force_n[i]);
+        const auto torque = lane(projection.world_moment_about_master_nm[i]);
+        CHECK(speed == velocity[i]);
+        CHECK(force == exact(loads[0].force_n[i]));
+        CHECK(torque == moment[i]);
+        dependent_power += speed * exact(loads[0].force_n[i]);
+        master_power += force * exact(translation[i]) + torque * exact(spin[i]);
+    }
+    CHECK(dependent_power == 36);
+    CHECK(master_power == dependent_power);
+}
+
 TEST_CASE("Authenticated mesh sidecars bind original faces to existing Case PGs",
           "[FD-03][MAT-D05][IO4-01][IO4-03][IO4-04][R-05][integration][verification][negative]") {
     constexpr std::string_view mesh = R"MSH($MeshFormat
@@ -2899,6 +3015,7 @@ $EndElements
                 CHECK(rigid->attachment.mass_kg == exact("2"));
                 CHECK(rigid->centre_metres[2] == exact("0.375"));
                 CHECK(rigid->centre_inertia_kg_m2[3] == exact("-0.75"));
+                check_rbe2_work(*native, rigid->attachment, *particle, native_limits.rigid, plan);
                 return;
             }
             REQUIRE(native->masses().size() == 1);

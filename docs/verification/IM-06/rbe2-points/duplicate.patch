@@ -1,0 +1,86 @@
+--- a/tests/io/reference_input_test.cpp
++++ b/tests/io/reference_input_test.cpp
+@@ -1716,6 +1716,10 @@
+     auto rigid_mass = RigidMassCase::None;
+     bool mass_set = false;
+     bool duplicate_mass_target = false;
++    int extra = 0;
++    SECTION("Separate GM components") {extra=1; shell_set=true; physical=true; native_cards=true;}
++    SECTION("Shared GM component") {extra=2; shell_set=true; physical=true; native_cards=true;}
++
+     bool case_millimetres = false;
+     bool wrong_thickness_units = false;
+     SECTION("Gmsh group expands and preserves the original rings") {
+@@ -2204,6 +2208,7 @@
+                     {{"element", "908"}, {"mass", duplicate_mass_target ? "1" : "20"}});
+             sidecar["masses"].push_back({{"element", "906"}, {"mass", "1"}});
+             sidecar["joints"].push_back({{"element", "907"}, {"joint", "1"}});
++            if(extra) sidecar["joints"].push_back({{"element","909"},{"joint","2"}});
+         }
+         sidecar["supports"] = nlohmann::json::array(
+             {{{"set", "61"},
+@@ -2278,6 +2283,7 @@
+             source_text += particle_case == ParticleCase::Lever ? "CONM2,906,10,0,2.0,0.125\n"
+                                                                 : "CONM2,906,10,0,2.0\n";
+         source_text += thermal_link ? "RBE2,907,10,123,20,0.001,293.15\n" : "RBE2,907,10,123,20\n";
++        if(extra) source_text += extra==1?"RBE2,909,10,45,20\n":"RBE2,909,10,34,20\n";
+         if (mass_set)
+             source_text += "CONM2,908,20,0,3.0\n";
+     }
+@@ -2619,6 +2625,11 @@
+             model.field("masses").elements.push_back(std::move(particle));
+         }
+         model.field("joints").elements.push_back(fixture::fragment("Joint.rigid_attachment"));
++        if(extra){
++          auto another=fixture::fragment("Joint.rigid_attachment");
++          another.set("id",fixture::json(R"("2")"));
++          model.field("joints").elements.push_back(std::move(another));
++        }
+         auto& scales = config.field("numerics").field("scales").elements;
+         scales.back()
+             .field("constraint")
+@@ -2654,6 +2665,13 @@
+         32'000};
+     auto graph = [&] {
+         const Tree tree;
++        if(extra){
++            const auto folder=fs::path{extra==1?"separate":"shared"};
++            fs::create_directories(folder);
++            write_file(folder/"case.json",config.wire());
++            write_file(folder/"external.dat",source_text);
++            write_file(folder/"sidecar.json",sidecar_text);
++        }
+         write_file(tree.root / "case.json", config.wire());
+         write_file(tree.root / "external.dat", source_text);
+         write_file(tree.root / "sidecar.json", sidecar_text);
+@@ -2865,7 +2883,7 @@
+                                                                 {pg_limits, 300'000, 8},
+                                                                 {pg_limits, 300'000},
+                                                                 {pg_limits, 300'000, 8},
+-                                                                mass_set ? 4U : 3U};
++                                                                (extra || mass_set) ? 4U : 3U};
+             CaseNastranReferenceDiagnostic provenance;
+             const auto native = CaseNastranReferenceInputs::prepare(
+                 si, *result, *native_quantities, preparation, qualification, native_limits,
+@@ -2902,6 +2920,21 @@
+                                                   << provenance.card.index());
+                 return;
+             }
++            if(extra){
++                REQUIRE(native->joints().size()==2);
++                REQUIRE(native->joints()[0]);
++                REQUIRE(native->joints()[1]);
++                const auto a=native->joints()[0]->physical.view();
++                const auto b=native->joints()[1]->physical.view();
++                REQUIRE(a);
++                REQUIRE(b);
++                REQUIRE(a->dependents.size()==1);
++                REQUIRE(b->dependents.size()==1);
++                CHECK(a->dependents[0].source.id==rd::NastranGridId{20});
++                CHECK(b->dependents[0].source.id==rd::NastranGridId{20});
++                CHECK((a->card.dependent_components & b->card.dependent_components)==(extra==1?0:4));
++                return;
++            }
+             CHECK_FALSE(provenance.selection);
+             CHECK(native->sidecar_source().source == io::SourceId{2});
+             CHECK(native->sidecar_digest() == result->sidecar().digest());
