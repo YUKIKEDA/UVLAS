@@ -145,13 +145,14 @@ core::PlannedBuffer<V> mass_action(const Shell& x, std::span<const V> seed,
     auto sum = buffer<V>(x.count, x.plan);
     const auto field = partition_take(
         sd::PgFlatPlacement::prepare_direction(x.patch, {x.basis, seed}, x.limits, x.plan));
+    sd::PgFlatMassScratch scratch{x.plan};
     const auto volumes = partition_take(x.partition.volumes());
     const auto layers = partition_take(x.partition.layers());
     for (std::size_t i = 0; i < volumes.size(); ++i) {
         const auto layer = layers[static_cast<std::size_t>(volumes[i].layer)].id;
         const auto result =
             partition_take(field.mass_volume(x.patch, partition_index(i), layer,
-                                             x.law.density_kg_m3(), x.moments, x.limits, x.plan));
+                                             x.law.density_kg_m3(), x.moments, x.limits, scratch));
         if (result.action_kg_metres.size() != x.count)
             partition_fail(FailureCode::StaleGeneration);
         for (std::size_t j = 0; j < x.count; ++j)

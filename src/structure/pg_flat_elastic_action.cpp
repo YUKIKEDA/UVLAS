@@ -2447,8 +2447,8 @@ core::Result<PgFlatTangentMoments> PgFlatTangentMoments::prepare_viscosity(
                     math.add(material.twice_mu, math.mul(math.constant("3"), material.lambda));
                 if (material.twice_mu.sign() < 0 || bulk.sign() < 0)
                     partition_fail(core::FailureCode::InvalidInput);
-                auto tables =
-                    integrate_reference_tangent(moments, f.jacobian_cubic_metres, material, math);
+                auto tables = integrate_reference_tangent(moments, f.jacobian_cubic_metres,
+                                                          material, math, {});
                 auto measure = math.copy(f.jacobian_cubic_metres);
                 math.cancel();
                 return PgFlatTangentMoments{
