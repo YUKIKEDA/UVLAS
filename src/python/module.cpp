@@ -1,5 +1,6 @@
 #include "case_dictionary.hpp"
 #include "inspect_result.hpp"
+#include "si_catalog_preview.hpp"
 #include "validate_case.hpp"
 
 #include <pybind11/complex.h>
@@ -926,15 +927,33 @@ PYBIND11_MODULE(_uvlas, module) {
         py::arg("document"), py::arg("reference_root") = py::none(),
         "Copy a schema dictionary and validate it with an optional external-reference root.");
     module.def(
+        "si_catalog",
+        [](const uvlas::app::ValidatedCase& input) {
+            return boundary(core::Operation::PrepareModel, [&] {
+                const auto result = [&] {
+                    const py::gil_scoped_release release;
+                    return uvlas::app::si_catalog_preview(input);
+                }();
+                if (!result)
+                    return Reply{result.error()};
+                return Reply{py::bytes(result->values().data(), result->size())};
+            });
+        },
+        py::arg("case").none(false),
+        "Return the owned Case's SI quantity paths and dimensions as UTF-8 JSON bytes.");
+    module.def(
         "inspect_result",
-        [](const std::filesystem::path& directory, bool provenance) {
+        [](const std::filesystem::path& directory, bool provenance, bool resolved_case) {
             return boundary(core::Operation::WriteResults, [&] {
+                if (provenance && resolved_case)
+                    return invalid(core::Operation::WriteResults);
                 const auto result = [&] {
                     const py::gil_scoped_release release;
                     using uvlas::app::InspectionOutput;
-                    return uvlas::app::inspect_result_file(directory,
-                                                           provenance ? InspectionOutput::Provenance
-                                                                      : InspectionOutput::Status);
+                    const auto output = provenance      ? InspectionOutput::Provenance
+                                        : resolved_case ? InspectionOutput::ResolvedCase
+                                                        : InspectionOutput::Status;
+                    return uvlas::app::inspect_result_file(directory, output);
                 }();
                 if (!result) {
                     return Reply{result.error().failure};
@@ -948,5 +967,6 @@ PYBIND11_MODULE(_uvlas, module) {
             });
         },
         py::arg("directory").none(false), py::kw_only(), py::arg("provenance").noconvert() = false,
-        "Return the verified original status or provenance bytes.");
+        py::arg("resolved_case").noconvert() = false,
+        "Return the verified original status, provenance or resolved Case bytes.");
 }

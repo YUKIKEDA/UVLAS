@@ -1,9 +1,11 @@
 #pragma once
 
 #include "reference_file_snapshot.hpp"
+#include "result_documents.hpp"
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <stop_token>
 #include <string_view>
 
@@ -14,7 +16,20 @@ struct ResultInspectionFailure {
     std::string_view subject;
 };
 
-enum class InspectionOutput : std::uint8_t { Status, Provenance };
+struct VerifiedResultFiles {
+    io::detail::ReferenceFileSnapshot status;
+    io::detail::ReferenceFileSnapshot provenance;
+    io::detail::ResultProvenance identities;
+    std::optional<io::detail::ReferenceFileSnapshot> resolved_case;
+};
+
+/// Read the metadata and any declared resolved Case from one open directory.
+/// The identities describe only the bytes authenticated by this call.
+[[nodiscard]] std::expected<VerifiedResultFiles, ResultInspectionFailure>
+read_verified_result_files(const std::filesystem::path&, core::ResourcePlan&,
+                           const std::stop_token&) noexcept;
+
+enum class InspectionOutput : std::uint8_t { Status, Provenance, ResolvedCase };
 
 /// Return the selected original bytes of a result whose metadata and optional resolved case agree.
 [[nodiscard]] std::expected<io::detail::ReferenceFileSnapshot, ResultInspectionFailure>
