@@ -1,0 +1,312 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-dihedral-m128n256-recovery-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "28babd2b86ffd34d991bc61d80567ad638995cfb",
+  "scope": "Fixed-grid ideal harmonic responses and direct comparisons only. No bound on the spatial limit.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "scipy": "1.16.3",
+    "python_flint": "0.8.0",
+    "platform": "Ubuntu 24.04 x86-64",
+    "blas_threads": 1
+  },
+  "verification": {
+    "original_rows": 65536,
+    "representative_rows": 32768,
+    "even_product_elements": 1073741824,
+    "selected_integer_dots": 64,
+    "comparison_count": 16,
+    "ideal_two_grid_count": 1,
+    "spatial_limit_certified": false
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "finite-product",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-positive-observations-v1/formal-product-observations.json",
+      "sha256": "19dff44a2f9f653a450d602140f58515a07717dcd89eb6426c191e1f20494029"
+    },
+    {
+      "id": "ideal-coarse",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-even-chord-v1/result.json",
+      "sha256": "ce0a76e231b34d781461070c02e7912ba140e69487a2bb755998ad5d085d6eee"
+    },
+    {
+      "id": "historical-inputs",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-even-chord-v1/input-SHA256SUMS",
+      "sha256": "fafb96bed054ae4e3e54ef722d97f5f71122263f1a63db87010931b5bb507946"
+    }
+  ],
+  "external_matrices": [
+    {
+      "id": "vmulti-dihedral-m128n256-half-gauss48",
+      "shape": [
+        32768,
+        65536
+      ],
+      "dtype": "complex128",
+      "bytes": 34359738496,
+      "sha256": "48617daeb39145e3cd77a372e225a10cfb24f0d683920af55acac9efe79a98eb",
+      "regeneration_hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/verification.md"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-m128n256-actions-pilot.json",
+      "file": "actions-pilot.json",
+      "sha256": "292276e73ceed6c9335a2d18e6a8bc7ced8001f829945e58cc3f4c863bfbce52"
+    },
+    {
+      "id": "vmulti-m128n256-advance.py",
+      "file": "advance.py",
+      "sha256": "08f08f18ad844459e1d9106e3b9fdc6a28a08676d8eb4fef7354de2282a48c8a"
+    },
+    {
+      "id": "vmulti-m128n256-age-probe.json",
+      "file": "age-probe.json",
+      "sha256": "90f861c1e842254b3e49f1bdf1a9242b4d2f296a25764edd89d13bbf50c42993"
+    },
+    {
+      "id": "vmulti-m128n256-age_blocks.py",
+      "file": "age_blocks.py",
+      "sha256": "8b3a2f14675c7069cf08ab96047c708f69be96c5746cda2fbcf5abe5e1b8a90e"
+    },
+    {
+      "id": "vmulti-m128n256-age_proof.py",
+      "file": "age_proof.py",
+      "sha256": "3139e174bb8ca77491962325f4a8cfbb0e9a117f57a004b4afb6e65c4f05adb9"
+    },
+    {
+      "id": "vmulti-m128n256-audit_formal.py",
+      "file": "audit_formal.py",
+      "sha256": "bdce8aaa81684887005c65af300e34e3866ec1c9c93f5433faf5b0c85df1935b"
+    },
+    {
+      "id": "vmulti-m128n256-check_actions.py",
+      "file": "check_actions.py",
+      "sha256": "65f4114a75d14331b32d33cd47c35da05dcdb1f623b7d27c23ad9798b2de98ef"
+    },
+    {
+      "id": "vmulti-m128n256-check_advance.py",
+      "file": "check_advance.py",
+      "sha256": "c7dd26b19701fa5002b6275f2fb568cb7d9574dc0fa15777e3448f43aea0f2c8"
+    },
+    {
+      "id": "vmulti-m128n256-check_age.py",
+      "file": "check_age.py",
+      "sha256": "b20e36060a68d084b4b1726a5d6e8a5284708393e22f9c937944285b9a207c6b"
+    },
+    {
+      "id": "vmulti-m128n256-check_defect.py",
+      "file": "check_defect.py",
+      "sha256": "52a505098a541b1614e63f38c4f3706cc77a4952cc8e1301c3e8a25d9eb57a30"
+    },
+    {
+      "id": "vmulti-m128n256-check_defect_batch.py",
+      "file": "check_defect_batch.py",
+      "sha256": "e1cb5d4aff5f27da3af154a59a86b4a083cb742e40f78e673176ccf6b24aa632"
+    },
+    {
+      "id": "vmulti-m128n256-check_direct.py",
+      "file": "check_direct.py",
+      "sha256": "be62f989646c9e84e80cc8af13a01726be9ca67329a16f6269d6872eca93cdc5"
+    },
+    {
+      "id": "vmulti-m128n256-check_handoff.py",
+      "file": "check_handoff.py",
+      "sha256": "548eb88a80201e0ff577a4429845b8136e7e6d181e173387838f73155bb943dc"
+    },
+    {
+      "id": "vmulti-m128n256-check_handoff.sh",
+      "file": "check_handoff.sh",
+      "sha256": "16c8b357c16eca0abfc35bed2a819c0a4941d484b81890039f529e99e39c0b7c"
+    },
+    {
+      "id": "vmulti-m128n256-check_lu.py",
+      "file": "check_lu.py",
+      "sha256": "33d59ac1c5a84430ad42ef25bdf536d2c0330ada8f3cf7564579d91edb12c3f7"
+    },
+    {
+      "id": "vmulti-m128n256-check_pilot.py",
+      "file": "check_pilot.py",
+      "sha256": "691b23c15bc1758f5a413a1fc63d5cafa478fee3552c05dd4950fee9b24eac62"
+    },
+    {
+      "id": "vmulti-m128n256-compare_direct.py",
+      "file": "compare_direct.py",
+      "sha256": "825498f86d97374cb7df56df4f8ee7d6c1791b4eaca578241cea2391d863da52"
+    },
+    {
+      "id": "vmulti-m128n256-defect-batch-pilot.json",
+      "file": "defect-batch-pilot.json",
+      "sha256": "5e7133599f8030fad3dc3cd9de72868c30c0e29bc068716a96913e497de91c53"
+    },
+    {
+      "id": "vmulti-m128n256-defect-batch-shape.json",
+      "file": "defect-batch-shape.json",
+      "sha256": "f841aec8b99b862bd7fe02fd8cdf9be298fb09bd25d3cbb70165ca173d79b124"
+    },
+    {
+      "id": "vmulti-m128n256-defect-batch.md",
+      "file": "defect-batch.md",
+      "sha256": "f270d44ddb0b9152e932f17b6826f4ea225338b4d41b3bccabef992a08b97d02"
+    },
+    {
+      "id": "vmulti-m128n256-defect-pilot.json",
+      "file": "defect-pilot.json",
+      "sha256": "d14e190fb6f98367dc9a3b1570df39bac32ebef0429c56ca17ae7f93948abebe"
+    },
+    {
+      "id": "vmulti-m128n256-direct-comparison.md",
+      "file": "direct-comparison.md",
+      "sha256": "aa888ff56f9dd61790b87fa55d25d26a50f307f30aa053cfe80558dad8b9fedf"
+    },
+    {
+      "id": "vmulti-m128n256-even_lu.py",
+      "file": "even_lu.py",
+      "sha256": "f7a5e9272ee9bbbd0b1db8c91061c0ac235574c38bf413c3847397056f468562"
+    },
+    {
+      "id": "vmulti-m128n256-formal-SHA256SUMS",
+      "file": "formal/SHA256SUMS",
+      "sha256": "824a2c7c9c09411e9006630d35017301374d32201bd754b9636f7df946be44f0"
+    },
+    {
+      "id": "vmulti-m128n256-formal-actions-observations.json",
+      "file": "formal/actions/observations.json",
+      "sha256": "d8cd2cf8bd5c836111da74f24c30e637015a4a3db78822d150b473bbe2691996"
+    },
+    {
+      "id": "vmulti-m128n256-formal-actions-ticket.json",
+      "file": "formal/actions/ticket.json",
+      "sha256": "7d06613f0cd75d1ab8a55fcaf1bfffbb57fbafc3d10d609ed094202c5421ee0f"
+    },
+    {
+      "id": "vmulti-m128n256-formal-age-owner.json",
+      "file": "formal/age/owner.json",
+      "sha256": "39cd117bda96d61f58772ccb5fbf9768f06f6959a9f2d89b531d81918b1107a2"
+    },
+    {
+      "id": "vmulti-m128n256-formal-age-summary.json",
+      "file": "formal/age/summary.json",
+      "sha256": "1ba1529d0cfd4f1fc8ae74c6a2b060f11ad12ee36449adc2efe2cf8fd1b84f65"
+    },
+    {
+      "id": "vmulti-m128n256-formal-audit-formal.json",
+      "file": "formal/audit-formal.json",
+      "sha256": "215a0b130aa799405405e54afee7af37791ebd5d5df950a44b7624c4ba1147c4"
+    },
+    {
+      "id": "vmulti-m128n256-formal-defect-owner.json",
+      "file": "formal/defect/owner.json",
+      "sha256": "afdac7b4c09502f37a563b1b97231e07b20cd724eccf2ab1732d74273af08707"
+    },
+    {
+      "id": "vmulti-m128n256-formal-defect-summary.json",
+      "file": "formal/defect/summary.json",
+      "sha256": "ddeeb0335be1833cf9ff0afa1b9226ec74893b1147592f9d17773e0620017065"
+    },
+    {
+      "id": "vmulti-m128n256-formal-direct-result.json",
+      "file": "formal/direct-result.json",
+      "sha256": "8a664aeca63a8878f5eca411b99d30563612aacf226631ca8de6d1360255770b"
+    },
+    {
+      "id": "vmulti-m128n256-formal-even-columns-complete.json",
+      "file": "formal/even/columns-complete.json",
+      "sha256": "b46e41a7a1a04d1c50536b9ea7834b47d405c107b260180a6c323c98fdd51764"
+    },
+    {
+      "id": "vmulti-m128n256-formal-even-lu.json",
+      "file": "formal/even/lu.json",
+      "sha256": "89570532ed32fa9391bdc8146cb99fc892b3178b8f465fdac6ff1222619923ad"
+    },
+    {
+      "id": "vmulti-m128n256-formal-even-system.json",
+      "file": "formal/even/system.json",
+      "sha256": "a5df7ad90162a989b406e9f46e966e2281986511eeb46274f269bc8738be831c"
+    },
+    {
+      "id": "vmulti-m128n256-formal-matrix-archive.json",
+      "file": "formal/matrix/archive.json",
+      "sha256": "face0b6a240d93621831434f4a13cdcdcfa549533e34422d46ecb87783aa5304"
+    },
+    {
+      "id": "vmulti-m128n256-formal-matrix-ticket.json",
+      "file": "formal/matrix/ticket.json",
+      "sha256": "c007330b7b9f7a057310645cb2729f681122e9c72f2f438abb2f2978e5b407a4"
+    },
+    {
+      "id": "vmulti-m128n256-formal_lu.py",
+      "file": "formal_lu.py",
+      "sha256": "f6304d69e56764ad6e1686044ec76d66669adb5b72a6dd609524469253f2e28b"
+    },
+    {
+      "id": "vmulti-m128n256-handoff-pilot.json",
+      "file": "handoff-pilot.json",
+      "sha256": "cfc2564881faad656dc3a5fe1719b4ef2a68906a5f20fc317cc961c91e69ed3b"
+    },
+    {
+      "id": "vmulti-m128n256-inverse_defect.py",
+      "file": "inverse_defect.py",
+      "sha256": "0c0867ab3fb0e91d6a97f52aaa7568b1059ebe50f2e47540b5249b343a156d4e"
+    },
+    {
+      "id": "vmulti-m128n256-lu-pilot.json",
+      "file": "lu-pilot.json",
+      "sha256": "4c253f672355d3aac360111329ab74b3f58ed1c42d8aa8190565e1613c6e97ae"
+    },
+    {
+      "id": "vmulti-m128n256-original_actions.py",
+      "file": "original_actions.py",
+      "sha256": "433f228cee1f33cebdb485a2b5826e595c0c9ea6a93538af8879dda8f100a844"
+    },
+    {
+      "id": "vmulti-m128n256-pilot.json",
+      "file": "pilot.json",
+      "sha256": "12dc5cdcbebda8e32cdd6e4be0d8cf067e11d55d22547449cfde6a703c1b490a"
+    },
+    {
+      "id": "vmulti-m128n256-prove.sh",
+      "file": "prove.sh",
+      "sha256": "dd3a030995b123f861b33e0f9800288da662817962d372196664f19749351237"
+    },
+    {
+      "id": "vmulti-m128n256-recover.py",
+      "file": "recover.py",
+      "sha256": "a4b2e00ae08aff28c119c627fc27853d0245a12a8ff6e6d7ea1e939cfedf1719"
+    },
+    {
+      "id": "vmulti-m128n256-replay.sh",
+      "file": "replay.sh",
+      "sha256": "c9e823e7b6c59ac5794bcfcc2545a356a2e9b81b81523b352e3dc027d6c49949"
+    },
+    {
+      "id": "vmulti-m128n256-solve.sh",
+      "file": "solve.sh",
+      "sha256": "6e94c395119085b00d02631f2c37eef03b67d993f439774856dba3e95c84b654"
+    },
+    {
+      "id": "vmulti-m128n256-verification.md",
+      "file": "verification.md",
+      "sha256": "512f13af614ad97579acbbc8ec80023788417c785bd734ea320db691fd2198a7"
+    },
+    {
+      "id": "vmulti-m128n256-verify_formal.sh",
+      "file": "verify_formal.sh",
+      "sha256": "0bf866268e4e2be86e293dbb7d7a06c1d0d3f36ed3db6c8b4a5f40e59be582e8"
+    }
+  ]
+}
