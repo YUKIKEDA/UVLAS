@@ -1290,7 +1290,7 @@ add_test(NAME coupling.case_pg_flat_quadrature.gram-workers
 set_tests_properties(coupling.case_pg_flat_quadrature.gram-workers PROPERTIES
     LABELS "FD-09;N4-08;integration;verification"
     TIMEOUT ${pg_flat_case_timeout})
-foreach(check gradient line-search reduction newton-scales reaction loaded-trial displacement convergence)
+foreach(check gradient line-search reduction newton-scales reaction loaded-trial transient-momentum displacement convergence)
     add_test(NAME coupling.case_pg_flat_quadrature.${check}
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-${check}]")
     set_tests_properties(coupling.case_pg_flat_quadrature.${check} PROPERTIES
@@ -1585,6 +1585,18 @@ file(SHA256 "${beam_modal_record}" beam_modal_sha)
 if(NOT beam_modal_sha STREQUAL "95a8afeeee1f350736efaeedc2167754fb2a44c560fb7a69aca2c4158eed46d7")
     message(FATAL_ERROR "V-BEAM frozen physical v4 record differs from the adoption audit")
 endif()
+add_test(NAME coupling.case_beam_transverse
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-transverse]")
+set_tests_properties(coupling.case_beam_transverse PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D06;BM-D08;CN-D04;FD-05;verification;negative" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_weld
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld]")
+set_tests_properties(coupling.case_beam_reference_weld PROPERTIES
+    LABELS "V-BEAM;BM-D06;CN-D04;FD-05;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_bending
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-bending]")
+set_tests_properties(coupling.case_beam_reference_bending PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D06;BM-D08;verification" TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_reference_fixed_free
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-fixed-free]")
 set_tests_properties(coupling.case_beam_reference_fixed_free PROPERTIES
@@ -1637,10 +1649,35 @@ add_test(NAME coupling.case_beam_supported_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-second]")
 set_tests_properties(coupling.case_beam_supported_second PROPERTIES
     LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_supported_restart
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-restart]")
+set_tests_properties(coupling.case_beam_supported_restart PROPERTIES
+    LABELS "V-BEAM;N4-05;verification;negative" TIMEOUT ${beam_free_series_timeout})
+add_test(NAME coupling.case_beam_supported_event
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-event]")
+set_tests_properties(coupling.case_beam_supported_event PROPERTIES
+    LABELS "V-BEAM;N4-05;verification;negative" TIMEOUT ${beam_free_series_timeout})
+add_test(NAME coupling.case_beam_material
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-material]")
+set_tests_properties(coupling.case_beam_material PROPERTIES
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_free_series_timeout})
+add_test(NAME coupling.case_beam_loaded_chart
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-chart]")
+set_tests_properties(coupling.case_beam_loaded_chart PROPERTIES
+    LABELS "V-BEAM;N4-05;verification;negative" TIMEOUT ${beam_free_series_timeout})
 add_test(NAME coupling.case_beam_loaded_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-second]")
 set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
     LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_free_series_timeout})
+
+# A parallel CTest run should not place several loaded Newton series under
+# their independent Case wall limits at once. Other tests may still overlap.
+set_tests_properties(
+    coupling.case_beam_loaded_first coupling.case_beam_supported_first
+    coupling.case_beam_loaded_second coupling.case_beam_supported_second
+    coupling.case_beam_supported_restart coupling.case_beam_supported_event
+    coupling.case_beam_loaded_chart coupling.case_beam_material coupling.case_beam_transverse
+    PROPERTIES RESOURCE_LOCK beam_newton)
 
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification

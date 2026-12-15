@@ -9,6 +9,12 @@ namespace uvlas::coupling::detail {
 
 struct CaseBeamFirstProjectionLimits;
 
+struct CaseBeamCenterlineMotion {
+    std::array<BeamMassInterval, 3> offset_metres;
+    std::array<BeamMassInterval, 3> world_metres_per_second;
+    std::optional<std::array<BeamMassInterval, 3>> physical_metres_per_second_squared;
+};
+
 struct CaseBeamPhysicalNode {
     CaseBeamReferenceEndpoint pose;
     structure::detail::BeamMatrix3 anchor;
@@ -152,6 +158,8 @@ struct CaseBeamInitialStructureResult {
     std::uint64_t used_work{};
     std::optional<CaseBeamInitialMassMatrix> dense_mass;
     std::optional<CaseBeamInitialStateResidual> qualified_state;
+    /// Full derivative of the stationary residual in the fixed placement chart.
+    std::optional<std::array<CaseBeamMassRow, 2>> stationary_tangent;
 };
 
 /// Initial ceiling for each original component of the force balance (N4-05).
@@ -189,6 +197,11 @@ struct CaseBeamEndpointBalanceRequest {
 struct CaseBeamWorldAccelerationBounds {
     std::array<BeamMassInterval, 3> translation_metres_per_second_squared;
     std::array<BeamMassInterval, 3> spatial_rotation_radians_per_second_squared;
+};
+
+struct CaseBeamPhysicalSample {
+    core::EvaluationTarget target;
+    std::array<CaseBeamWorldAccelerationBounds, 2> world;
 };
 
 /// The actual retained physical state on the Case clock. The acceleration
@@ -364,6 +377,8 @@ public:
     /// Evaluate the same original structural and support rows at an initial
     /// clock node, with a pure mass action and no synthetic BDF history.
     /// Supply state accuracy to certify the input before assembling the block.
+    /// A placement seed requests a static tangent at zero rates and acceleration.
+    /// It cannot be combined with a mass direction or an acceleration block.
     [[nodiscard]] static core::Result<CaseBeamInitialStructureResult> evaluate_initial(
         const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,
         const CaseBeamCurrentPlacement&, CaseBeamMassGenerations, const case_clock_detail::Grid&,
@@ -372,7 +387,8 @@ public:
         const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
         const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&,
         const CaseBeamInitialDenseScales* dense_scales = nullptr,
-        const CaseBeamInitialStateAccuracy* state_accuracy = nullptr) noexcept;
+        const CaseBeamInitialStateAccuracy* state_accuracy = nullptr,
+        const std::array<BeamMassInterval, 12>* stationary_seed = nullptr) noexcept;
 
     /// Recover initial physical acceleration and any fixed Cartesian reactions.
     /// A supported structural beam must qualify its retained position and velocity.
@@ -406,6 +422,15 @@ public:
     [[nodiscard]] core::Result<CaseBeamInertiaNewtonResult>
     apply(const core::TrialState&, CaseBeamMassGenerations, const CaseBeamInertiaDirection&,
           const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&) const noexcept;
+
+    /// World displacement from the first node and absolute world velocity at s/L.
+    /// Acceleration requires a same-target physical balance, never the BDF stencil.
+    /// The trial and the frame generations must still match the prepared stage.
+    [[nodiscard]] core::Result<CaseBeamCenterlineMotion>
+    centerline_motion(const core::TrialState&, CaseBeamMassGenerations,
+                      const structure::ExactRational&, const CaseBeamMassLimits&,
+                      CaseBeamInertiaWorkspace&,
+                      const CaseBeamPhysicalSample* physical = nullptr) const noexcept;
 
     /// Structural original rows M a + b + f_e + f_v - f_L,
     /// in the trial's fixed chart.
@@ -458,7 +483,8 @@ private:
         const std::array<CaseBeamAccelerationDirection, 2>&, const CaseFlowClockLimits&,
         const structure::detail::BeamLogPrecision&, structure::PgReferenceLimits&,
         const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&,
-        const CaseBeamInitialDenseScales*, const CaseBeamInitialStateAccuracy*, bool) noexcept;
+        const CaseBeamInitialDenseScales*, const CaseBeamInitialStateAccuracy*, bool,
+        const std::array<BeamMassInterval, 12>* stationary_seed = nullptr) noexcept;
 
     [[nodiscard]] core::Result<CaseBeamStructuralAction>
     apply_bound(const core::TrialState&, CaseBeamMassGenerations,
