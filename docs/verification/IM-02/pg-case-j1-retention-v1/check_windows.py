@@ -1,8 +1,10 @@
 """Check stored differences with integer endpoints and exercise attribution faults."""
 
+import argparse
 import json
 from copy import deepcopy
 from math import lcm
+from pathlib import Path
 
 import windows as w
 
@@ -32,6 +34,8 @@ def audit(data, results):
             raise ValueError("Retired material omitted")
         for group, record in row["bounds"].items():
             values = {k: envelope(v, b[k]) for k, v in a.items() if k[0] == group}
+            if any(w.interval(a[k], b[k]) != bounds for k, bounds in values.items()):
+                raise ValueError("Different interval endpoints")
             low = max(obs[0] for obs in values.values())
             high = max(obs[1] for obs in values.values())
             owner = (group, record["owner"], record["axis"])
@@ -104,9 +108,17 @@ def controls():
 
 
 if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("replay", nargs="?", type=Path)
+    args = cli.parse_args()
     controls()
     body = json.loads((w.HERE / "comparison.json").read_bytes())
     data, inputs = w.read_profiles(w.HERE)
     if inputs != body["inputs"]:
         raise ValueError("Changed inputs")
     print("Identical components, endpoint checks:", audit(data, body["comparisons"]))
+    if args.replay is not None:
+        replay, digests = w.read_profiles(args.replay)
+        if replay != data or w.evaluate(replay) != body["comparisons"]:
+            raise ValueError("Different clock, point count, observation or interval")
+        print("All sample values match. Output hashes match:", digests == inputs)
