@@ -6,6 +6,8 @@
 
 namespace uvlas::coupling::detail {
 
+class PgAeroTrial;
+
 struct CasePgLateralTractionRule {
     std::span<const structure::PgLineQuadratureNode> edge, depth;
 };
@@ -88,12 +90,31 @@ public:
              const CasePgLateralTractionAccuracy&, const CasePgLateralTractionLimits&,
              core::ResourcePlan&, CasePgLateralTractionDiagnostic* = nullptr) const noexcept;
 
+    /// Evaluate the declared reference-world edge traction at the exact right
+    /// start of the same typed aerodynamic trial.
+    [[nodiscard]] static core::Result<CasePgLateralTractionForce>
+    evaluate_startup(const io::SiCase&, const CasePgMaterialPatch&, const case_clock_detail::Grid&,
+                     const PgAeroTrial&, const CasePgLateralTractionRule&,
+                     const CasePgLateralTractionAccuracy&, const CasePgLateralTractionLimits&,
+                     core::ResourcePlan&, CasePgLateralTractionDiagnostic* = nullptr) noexcept;
+
     [[nodiscard]] std::span<const CasePgLateralTractionPoint> points() const& noexcept {
         return points_.values();
     }
     [[nodiscard]] std::span<const CasePgLateralTractionPoint> points() const&& = delete;
 
 private:
+    [[nodiscard]] static core::Result<CasePgLateralTraction>
+    prepare_at(const io::SiCase&, const CasePgMaterialPatch&, const structure::ExactRational*,
+               const CasePgLateralTractionRule&, const CasePgLateralTractionLimits&,
+               core::ResourcePlan&, CasePgLateralTractionDiagnostic*,
+               structure::PgReferenceCallInfo* = nullptr) noexcept;
+
+    [[nodiscard]] core::Result<CasePgLateralTractionForce>
+    assemble(const CasePgMaterialPatch&, std::optional<double>,
+             const CasePgLateralTractionAccuracy&, const CasePgLateralTractionLimits&,
+             core::ResourcePlan&, CasePgLateralTractionDiagnostic*) const noexcept;
+
     struct Load {
         std::array<structure::ExactRational, 3> pascals;
         core::Index point_count{};

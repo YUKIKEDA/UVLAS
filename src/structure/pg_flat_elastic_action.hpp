@@ -166,10 +166,22 @@ private:
     core::PlannedBuffer<State> state_;
 };
 
+/// Fixed-reference viscosity in Pa s, not a stiffness or Rayleigh coefficient.
+struct PgFlatRestViscosity {
+    const ExactRational& lambda;
+    const ExactRational& twice_mu;
+};
+
 class PgFlatTangentMoments {
 public:
     PgFlatTangentMoments(PgFlatTangentMoments&&) noexcept = default;
     PgFlatTangentMoments& operator=(PgFlatTangentMoments&&) noexcept = default;
+
+    /// Exact velocity derivative only at F=I. Both volumetric and
+    /// deviatoric dissipation may vanish separately.
+    [[nodiscard]] static core::Result<PgFlatTangentMoments>
+    prepare_viscosity(const PgFlatMoments&, PgFlatRestViscosity, const PgFlatVolumeGradient&,
+                      const PgReferenceLimits&, core::ResourcePlan&) noexcept;
 
     /// Exact isotropic StVK with zero initial Green strain.
     [[nodiscard]] static core::Result<PgFlatTangentMoments>

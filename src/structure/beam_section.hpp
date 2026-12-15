@@ -53,6 +53,8 @@ beam_circle_section(const BeamIsotropicSection&, const ExactRational& radius, Re
                                                      ReferenceArithmetic&);
 
 void beam_scale_section(BeamSectionData&, const ExactRational& arc_scale, ReferenceArithmetic&);
+/// Exact symmetric central inertia with positive moments and physical triangle bounds.
+void check_beam_central_inertia(const BeamMatrix3&, ReferenceArithmetic&);
 void check_beam_viscosity(const BeamMatrix&, ReferenceArithmetic&);
 
 } // namespace uvlas::structure::detail

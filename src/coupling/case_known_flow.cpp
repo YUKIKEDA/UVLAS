@@ -5,9 +5,11 @@
 #include "aero/p1_shared_kernel.hpp"
 #include "case_component_precision_private.hpp"
 #include "case_flow_series_private.hpp"
+#include "case_known_flow_spatial_private.hpp"
 #include "io/si_exact_words.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace uvlas::coupling::detail {
 namespace a = aero::detail;
@@ -323,13 +325,13 @@ struct Builder {
                        take(schema.identity()), free_wake, limits.maximum_input_bits, memory, work);
     }
 
-    static CaseKnownFlowJet run(const CaseKnownFlowReady& requested, const CaseKnownFlowReady& host,
-                                const CaseKnownFlowQuery& query,
-                                const CaseKnownFlowProjection& projection,
-                                a::UniformFlowWorkspace& workspace,
-                                const CaseKnownFlowLimits& limits, core::ResourcePlan& memory,
-                                const std::stop_token& stop, core::FailureDetails details) {
-        m::Work work{0, limits.interval_steps, stop};
+    static MeteredSample run(const CaseKnownFlowReady& requested, const CaseKnownFlowReady& host,
+                             const CaseKnownFlowQuery& query,
+                             const CaseKnownFlowProjection& projection,
+                             a::UniformFlowWorkspace& workspace, const CaseKnownFlowLimits& limits,
+                             std::uint64_t maximum_steps, core::ResourcePlan& memory,
+                             const std::stop_token& stop, core::FailureDetails details) {
+        m::Work work{0, std::min(limits.interval_steps, maximum_steps), stop};
         work.step();
         if (!a::p1_environment_supported() ||
             (projection.representation != core::Precision::Binary64 &&
@@ -345,10 +347,19 @@ struct Builder {
             validate_words(position, limits.maximum_input_bits);
             work.step();
         }
+        std::uint64_t curve_steps = 0;
         const auto sample = [&](const CaseUniformFlowReady& saved,
                                 const CaseUniformFlowReady& live) {
-            return take(evaluate_case_uniform_flow(saved, live, query.time, workspace,
-                                                   limits.time_curves.flow, memory, stop, details));
+            auto caps = limits.time_curves.flow;
+            const auto available = maximum_steps - curve_steps - work.used;
+            caps.arithmetic.steps = std::min(caps.arithmetic.steps, available);
+            auto result = take(evaluate_case_uniform_flow(saved, live, query.time, workspace, caps,
+                                                          memory, stop, details));
+            if (result.used_steps > available)
+                reject(ResourceExceeded);
+            curve_steps += result.used_steps;
+            work.limit = std::min(limits.interval_steps, maximum_steps - curve_steps);
+            return result;
         };
         auto ambient = sample(*field.ambient, *current.ambient);
         std::array<m::Interval, 15> values{};
@@ -380,7 +391,8 @@ struct Builder {
         for (std::size_t i = 0; i < xyz; ++i)
             position.values().front().component[i] = own(query.position[i], memory, work, evaluate);
         work.step();
-        return CaseKnownFlowJet{std::move(ambient), projected, std::move(position), work.used};
+        return {CaseKnownFlowJet{std::move(ambient), projected, std::move(position), work.used},
+                work.used + curve_steps};
     }
 
     static CaseKnownFlowSnapshot save(const CaseKnownFlowReady& requested,
@@ -440,6 +452,58 @@ struct Builder {
                        current.free_wake, limits.maximum_input_bits, memory, work);
     }
 };
+core::Result<MeteredSample>
+evaluate_metered(const CaseKnownFlowReady& source, const CaseKnownFlowReady& host,
+                 const CaseKnownFlowQuery& query, const CaseKnownFlowProjection& projection,
+                 a::UniformFlowWorkspace& workspace, const CaseKnownFlowLimits& limits,
+                 std::uint64_t maximum_steps, core::ResourcePlan& memory,
+                 const std::stop_token& stop, core::FailureDetails details) noexcept {
+    return guarded<MeteredSample>(evaluate, details, [&] {
+        return Builder::run(source, host, query, projection, workspace, limits, maximum_steps,
+                            memory, stop, details);
+    });
+}
+
+SpatialEnvelope spatial_envelope(const CaseKnownFlowReady& source, const CaseKnownFlowReady& host,
+                                 const CaseUniformFlowQuery& query,
+                                 a::UniformFlowWorkspace& workspace,
+                                 const CaseKnownFlowLimits& limits, core::ResourcePlan& memory,
+                                 m::Work& work, core::FailureDetails details) {
+    work.step();
+    const auto& field = Builder::active(source);
+    const auto& current = Builder::active(host);
+    if (!field.ambient || !current.ambient)
+        reject(InvalidInput);
+    match(field.gust, current.gust, limits.maximum_input_bits, work);
+    const auto sample = [&](const CaseUniformFlowReady& saved, const CaseUniformFlowReady& live) {
+        auto caps = limits.time_curves.flow;
+        caps.arithmetic.steps = std::min(caps.arithmetic.steps, work.limit - work.used);
+        auto result = take(evaluate_case_uniform_flow(saved, live, query, workspace, caps, memory,
+                                                      work.stop, details));
+        if (result.used_steps > work.limit - work.used)
+            reject(ResourceExceeded);
+        work.used += result.used_steps;
+        return result;
+    };
+    const auto ambient = sample(*field.ambient, *current.ambient);
+    m::Interval magnitude_squared{};
+    for (std::size_t axis = 0; axis < xyz; ++axis) {
+        const auto speed = m::absolute(
+            rational(take(ambient.jet.velocity(axis)), limits.maximum_input_bits, work));
+        magnitude_squared = m::add(magnitude_squared, m::multiply(speed, speed, work), work);
+    }
+    SpatialEnvelope bounded{};
+    bounded.ambient_magnitude = m::square_root(magnitude_squared, work);
+    if (field.physical) {
+        if (!field.amplitude || !current.amplitude)
+            reject(InvalidInput);
+        const auto amplitude = sample(*field.amplitude, *current.amplitude);
+        bounded.sine_amplitude =
+            m::absolute(rational(take(amplitude.jet.velocity(0)), limits.maximum_input_bits, work));
+        bounded.wavevector_radians_per_metre = field.physical->wave_radians;
+    }
+    return bounded;
+}
 } // namespace known_flow_detail
 
 CaseKnownFlowReady::CaseKnownFlowReady(
@@ -530,7 +594,9 @@ evaluate_case_known_flow(const CaseKnownFlowReady& requested, const CaseKnownFlo
                          core::FailureDetails details) noexcept {
     return guarded<CaseKnownFlowJet>(evaluate, details, [&] {
         return known_flow_detail::Builder::run(requested, current, query, projection, workspace,
-                                               limits, memory, stop, details);
+                                               limits, std::numeric_limits<std::uint64_t>::max(),
+                                               memory, stop, details)
+            .value;
     });
 }
 core::Result<CaseKnownFlowSnapshot>
