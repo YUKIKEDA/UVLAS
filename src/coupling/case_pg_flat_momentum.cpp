@@ -309,4 +309,106 @@ assemble_pg_flat_bdf2_tangent(const CasePgFlatTrial& trial, const ExactRational&
             }
         });
 }
+core::Result<pg::detail::PgFlatReducedSystem> prepare_pg_flat_structural_step(
+    const CasePgChart& owner, std::span<const CasePgFlatTrialPatch> patches,
+    const PgFlatMotionSample& current, const PgFlatMotionSample& previous,
+    const PgFlatMotionSample& older, core::NumericalGeneration rhs_generation,
+    const PgFlatStructuralLimits& limits, core::Workspace& workspace,
+    core::ResourcePlan& plan) noexcept {
+    using System = pg::detail::PgFlatReducedSystem;
+    return core::guard_entry(
+        operation, core::FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<System> {
+            try {
+                pg::detail::ReferenceArithmetic math{limits.motion.assembly, plan};
+                math.cancel();
+                if (owner.motion() != nullptr)
+                    partition_fail(core::FailureCode::Unsupported);
+                const auto& chart = owner.chart();
+                const auto id = partition_take(chart.identity());
+                const auto free = chart.free_columns().size();
+                const auto native = partition_add(free, chart.pivots().size());
+                const auto sources = partition_mul(18, free);
+                const auto live = partition_add(partition_mul(21, free), partition_mul(15, native));
+                math.admit(partition_add(pg::detail::reference_live_rationals, live));
+                for (const auto* sample : {&current, &previous, &older}) {
+                    validate_field(sample->position_metres, id, free);
+                    validate_field(sample->velocity_metres_per_second, id, free);
+                }
+                const auto formula = bdf2(math, current, previous, older);
+                auto cap = [&](pg::PgReferenceLimits& call, std::uint64_t held) {
+                    call.cancellation = limits.motion.assembly.cancellation;
+                    math.reserve_nested_rationals(call.algebra, held);
+                };
+                auto trial_limits = limits.motion.trial;
+                cap(trial_limits.arithmetic, sources);
+                cap(trial_limits.constraint_call, sources);
+                auto chart_call = limits.motion.chart_call;
+                cap(chart_call, sources);
+                const auto trial = [&] {
+                    const auto placement = partition_take(
+                        chart.lift(current.position_metres, chart_call, workspace, plan));
+                    return partition_take(CasePgFlatTrial::prepare(
+                        owner, patches, {id, placement.values()}, trial_limits, workspace, plan));
+                }();
+                math.leaf_limits = math.limits.algebra;
+                math.admit(partition_add(pg::detail::reference_live_rationals,
+                                         partition_add(live, trial.retained_rationals())));
+                auto residual = allocate<pg::PgShellCartesianEnclosure>(native, plan);
+                {
+                    // D_h u + a R_k = a D_h r + (-4 u_previous + u_older)/(2h).
+                    // Do not difference historical positions in place of the accepted velocities.
+                    auto acceleration = allocate<PgCartesianExactPosition>(free, plan);
+                    for (std::size_t i = 0; i < free; ++i)
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            const auto speed =
+                                formula.difference(current.position_metres.values[i][k],
+                                                   previous.position_metres.values[i][k],
+                                                   older.position_metres.values[i][k]);
+                            acceleration.values()[i][k] = formula.difference(
+                                speed, previous.velocity_metres_per_second.values[i][k],
+                                older.velocity_metres_per_second.values[i][k]);
+                        }
+                    auto lift = limits.motion.chart_call;
+                    cap(lift, partition_add(live, trial.retained_rationals()));
+                    const auto full = partition_take(
+                        chart.tangent({id, acceleration.values()}, lift, workspace, plan));
+                    auto mass = limits.motion.action_call;
+                    cap(mass, partition_add(partition_mul(21, free), partition_mul(6, native)));
+                    const auto inertia =
+                        partition_take(trial.original_mass_action({id, full.values()}, mass, plan));
+                    const auto force = trial.residual();
+                    if (force.values.size() != native ||
+                        inertia.original_kg_metres.size() != native)
+                        partition_fail(core::FailureCode::StaleGeneration);
+                    for (std::size_t i = 0; i < residual.size(); ++i)
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            const auto& value = inertia.original_kg_metres.values()[i][k];
+                            const auto& row = force.values[i][k];
+                            residual.values()[i][k] = {math.add(value, row.lower),
+                                                       math.add(value, row.upper)};
+                        }
+                }
+                const auto retained = partition_add(sources, partition_mul(6, native));
+                auto assembly = limits.effective;
+                cap(assembly.assembly, retained);
+                cap(assembly.elastic_call, retained);
+                const auto step = math.sub(current.seconds, previous.seconds);
+                const auto tangent =
+                    partition_take(assemble_pg_flat_bdf2_tangent(trial, step, assembly, plan));
+                auto reduction = limits.reduction;
+                const auto held =
+                    partition_add(retained, partition_add(trial.retained_rationals(),
+                                                          tangent.retained_rational_slots()));
+                for (auto* call :
+                     {&reduction.assembly, &reduction.chart_call, &reduction.tangent_call})
+                    cap(*call, held);
+                return pg::detail::PgFlatReducedSystem::prepare(chart, {id, residual.values()},
+                                                                tangent, rhs_generation, reduction,
+                                                                workspace, plan);
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
+}
 } // namespace uvlas::coupling::detail

@@ -16,6 +16,7 @@
 #include "structure/exact_polynomial_detail.hpp"
 #include "structure/pg_flat_orientation.hpp"
 #include "structure/pg_flat_reduction.hpp"
+#include "structure/pg_reference_arithmetic.hpp"
 
 #ifdef UVLAS_FLAT_RHS_CHECKPOINT
 #include "../io/reference_file_test_fixture.hpp"
@@ -2149,7 +2150,8 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
 }
 
 namespace {
-void verify_transient_block(bool effective) {
+enum class TransientCheck : std::uint8_t { Momentum, Effective, Structural, Direct };
+void verify_transient_block(TransientCheck check) {
     using namespace coupling::detail;
     auto input = case_with_rules("coupled_transient");
     auto& model = input.field("model");
@@ -2187,7 +2189,153 @@ void verify_transient_block(bool effective) {
             CHECK(item.upper.sign() == 0);
         }
     const CasePgFlatTrialLimits caps{work, work, 32, 10};
-    if (effective) {
+    if (check == TransientCheck::Structural || check == TransientCheck::Direct) {
+        namespace ls = numerics::linear;
+        const auto& constraint = chart.chart();
+        const auto id = fixture::take(constraint.identity());
+        const auto free = constraint.free_columns();
+        const auto reference = patch.bound.patch().reference_coordinates();
+        const auto order = 3 * free.size();
+        const auto native = 3 * reference.size();
+        auto mass = work;
+        mass.maximum_partition_visits = 500'000'000;
+        mass.maximum_scalar_operations = 5'000'000'000ULL;
+        const PgFlatStructuralLimits limits{
+            {work, work, caps, work},
+            {mass, work, native * (native + 1) / 2},
+            {work, work, work, order, order * order,
+             pg::detail::PgFlatTangentRetention::OriginalEnclosure}};
+        std::vector<pg::PgCartesianExactPosition> q(free.size()), u(free.size()), past(free.size()),
+            zero(free.size());
+        for (std::size_t i = 0; i < free.size(); ++i) {
+            const auto& point = reference[static_cast<std::size_t>(free[i])];
+            for (std::size_t k = 0; k < 3; ++k) {
+                q[i][k] = own(exact(point[k]), work, memory);
+                past[i][k] = own(exact(point[0]) * Q{static_cast<int>(k) + 1, 128}, work, memory);
+                u[i][k] = own(-exact(point[0]) / 64, work, memory);
+            }
+        }
+        const auto now = own(1, work, memory), last = own(Q{1, 2}, work, memory),
+                   start = own(0, work, memory);
+        const PgFlatMotionSample current{now, {id, q}, {id, u}},
+            previous{last, {id, q}, {id, past}}, older{start, {id, q}, {id, zero}};
+        auto context = sparse_test::context();
+        context.time = 1.;
+        auto prepare = [&](const PgFlatMotionSample& endpoint) {
+            return prepare_pg_flat_structural_step(chart, inputs, endpoint, previous, older,
+                                                   core::NumericalGeneration{43}, limits, workspace,
+                                                   memory);
+        };
+        auto foreign = current;
+        foreign.velocity_metres_per_second.identity.bytes[0] ^= std::byte{1};
+        const auto rejected = prepare(foreign);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == core::FailureCode::StaleGeneration);
+        auto assembled = prepare(current);
+        INFO("reduction " << (assembled ? -1 : static_cast<int>(assembled.error().code)));
+        const auto reduced = fixture::take(std::move(assembled));
+        sparse_test::Fixture numerics_fixture{static_cast<core::Index>(order)};
+        std::ranges::fill(numerics_fixture.unknown_units, ls::UnitDimensions{1, 0, 0, 0, 0, 0, 0});
+        std::ranges::fill(numerics_fixture.residual_units,
+                          ls::UnitDimensions{1, 1, -2, 0, 0, 0, 0});
+        const ls::SparseOperator matrix{reduced.center(), context};
+        const ls::Rhs<double> rhs{reduced.projected_rhs(), context, core::RhsGeneration{44}};
+        const auto scales = numerics_fixture.scales(context);
+        auto result = pg::detail::solve_pg_flat_correction(
+            {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(), scales},
+            numerics_fixture.precision(), sparse_test::accuracy(),
+            sparse_test::limits(static_cast<core::Index>(order)), work, memory);
+        INFO("solve " << (result ? -1 : static_cast<int>(result.error().code)));
+        const auto corrected = fixture::take(std::move(result));
+        pg::detail::ReferenceArithmetic math{work, memory};
+        std::vector<pg::PgCartesianExactPosition> delta(free.size());
+        bool moved = false;
+        for (std::size_t i = 0; i < free.size(); ++i)
+            for (std::size_t k = 0; k < 3; ++k) {
+                delta[i][k] = pg::detail::pg_flat_correction_entry(corrected.solution.values(),
+                                                                   3 * i + k, math);
+                moved |= delta[i][k].sign() != 0;
+            }
+        REQUIRE(moved);
+        const auto correction = fixture::take(PgFlatBdf2Correction::solve(
+            chart, current, previous, older, {id, delta}, work, memory));
+        if (check == TransientCheck::Structural) {
+            // Re-evaluate the inhomogeneous part in the original chart with u
+            // and its back-substitution kept distinct. The full action below
+            // additionally reintegrates all 216 nonzero-direction components.
+            std::vector<pg::PgCartesianExactPosition> du(free.size());
+            Q magnitude{};
+            for (std::size_t i = 0; i < free.size(); ++i)
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto shift = exact(delta[i][k]);
+                    const auto change = exact(correction.step().delta_velocity.values[i][k]);
+                    CHECK(exact(u[i][k]) + change == 3 * shift);
+                    du[i][k] = own(change - 3 * shift, work, memory);
+                    magnitude += abs(shift);
+                }
+            const PgFlatBdf2Step affine{current, previous, older, {id, zero}, {id, du}};
+            const auto base = fixture::take(
+                evaluate_pg_flat_momentum(chart, inputs, affine, limits.motion, workspace, memory));
+            std::vector<pg::PgCartesianExactPosition> native_rows(reference.size());
+            for (std::size_t i = 0; i < reference.size(); ++i)
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto& row = base.original_newtons.values()[i][k];
+                    REQUIRE(exact(row.lower) == exact(row.upper));
+                    native_rows[i][k] = own(
+                        exact(row.lower) + exact(base.original_delta.values()[i][k]), work, memory);
+                }
+            const auto dual =
+                fixture::take(constraint.transpose({id, native_rows}, work, workspace, memory));
+            std::vector<Q> rows(order);
+            for (std::size_t i = 0; i < order; ++i)
+                rows[i] = exact(dual.independent_force.values()[i / 3][i % 3]);
+            const auto entries = reduced.original_tangent();
+            if (!entries)
+                FAIL("The physical dynamic tangent must be retained");
+            const auto offsets = reduced.center().column_offsets();
+            for (std::size_t col = 0; col < order; ++col)
+                for (auto at = offsets[col]; at < offsets[col + 1]; ++at) {
+                    const auto idx = static_cast<std::size_t>(at);
+                    const auto row = static_cast<std::size_t>(reduced.center().row_indices()[idx]);
+                    if (row < col)
+                        continue;
+                    const auto coefficient = exact(entries->lower_centers[idx]);
+                    rows[row] += coefficient * exact(delta[col / 3][col % 3]);
+                    if (row != col)
+                        rows[col] += coefficient * exact(delta[row / 3][row % 3]);
+                }
+            const Q radius = magnitude * exact(entries->entry_radius);
+            const Q tolerance{1, 1'000'000'000'000LL};
+            for (const auto& row : rows) {
+                const Q upper = abs(row) + radius;
+                CHECK(upper < tolerance);
+            }
+            return;
+        }
+        const auto response = fixture::take(evaluate_pg_flat_momentum(
+            chart, inputs, correction.step(), limits.motion, workspace, memory));
+        std::vector<pg::PgCartesianExactPosition> residual(reference.size());
+        for (std::size_t i = 0; i < reference.size(); ++i)
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto& row = response.original_newtons.values()[i][k];
+                REQUIRE(exact(row.lower) == exact(row.upper));
+                residual[i][k] = own(
+                    exact(row.lower) + exact(response.original_delta.values()[i][k]), work, memory);
+            }
+        const auto recheck =
+            fixture::take(constraint.transpose({id, residual}, work, workspace, memory));
+        const Q tolerance{1, 1'000'000'000'000LL};
+        for (std::size_t i = 0; i < free.size(); ++i)
+            for (std::size_t k = 0; k < 3; ++k) {
+                CHECK(exact(response.kinematic.values()[i][k]) +
+                          exact(response.delta_kinematic.values()[i][k]) ==
+                      0);
+                const Q remaining = abs(exact(recheck.independent_force.values()[i][k]));
+                CHECK(remaining < tolerance);
+            }
+        return;
+    }
+    if (check == TransientCheck::Effective) {
         const auto id = fixture::take(chart.chart().identity());
         const auto reference = patch.bound.patch().reference_coordinates();
         const auto trial = fixture::take(
@@ -2292,12 +2440,22 @@ void verify_transient_block(bool effective) {
 
 TEST_CASE("Fixed transient Case keeps the structural inertia separate from aerodynamic loads",
           "[flat-transient-momentum][J1-D01][ST-08][FD-10][negative][verification]") {
-    verify_transient_block(false);
+    verify_transient_block(TransientCheck::Momentum);
+}
+
+TEST_CASE("The fixed structural correction closes the original linearized BDF2 rows",
+          "[.flat-structural-step][J1-D01][ST-08][FD-10][negative][verification]") {
+    verify_transient_block(TransientCheck::Structural);
+}
+
+TEST_CASE("The fixed structural correction survives direct integration of all original forces",
+          "[.flat-structural-direct][J1-D01][ST-08][FD-10][negative][verification]") {
+    verify_transient_block(TransientCheck::Direct);
 }
 
 TEST_CASE("The fixed-step dynamic tangent retains consistent inertia in all three axes",
           "[.flat-effective-tangent][J1-D01][ST-08][FD-10][negative][verification]") {
-    verify_transient_block(true);
+    verify_transient_block(TransientCheck::Effective);
 }
 
 TEST_CASE("Flat Case volumes assemble, merge and reduce the same exact native tangent",
