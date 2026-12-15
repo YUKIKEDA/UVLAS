@@ -1,6 +1,7 @@
 #include "../structure/pg_conditioning_test_support.hpp"
 #include "checkpoint_directory.hpp"
 #include "checkpoint_pg_gram_execution.hpp"
+#include "coupling/checkpoint_execution_environment.hpp"
 #include "source_digest.hpp"
 
 #include <array>
@@ -11,6 +12,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <uvlas/core/build_info.hpp>
 #include <variant>
 
 namespace {
@@ -20,6 +22,7 @@ namespace fixture = pg_conditioning_test;
 using structure::PgDiscreteGram;
 
 constexpr std::uint32_t output_bits = 32;
+constexpr cp::CheckpointRuntimeImageLimits runtime_limits{512, 512ULL * 1024 * 1024};
 const cp::CheckpointManifestLimits manifest_limits{
     {8192, 8, 256, 128, 64, 32, 4096, {io::ParserAllocationMode::EstimateAdmission, 4'000'000}},
     {4, 2'000'000},
@@ -144,8 +147,14 @@ int save(const std::filesystem::path& path) {
         dimensions, std::span<const std::int64_t>{endpoints}, manifest_limits.chunk, plan, {}));
     const auto workers = partition_test::take(
         cp::encode_checkpoint_pg_gram_execution(execution, manifest_limits.chunk, plan, {}));
+    const auto environment =
+        partition_test::take(coupling::detail::capture_checkpoint_process_environment(
+            runtime_limits, manifest_limits.chunk, plan, {}));
     const auto publish = [&](std::uint64_t version, const cp::CheckpointChunk& controls) {
         const std::array chunks{
+            cp::NamedCheckpointChunk{cp::checkpoint_build_record_name, environment.build},
+            cp::NamedCheckpointChunk{cp::checkpoint_runtime_images_name, environment.images},
+            cp::NamedCheckpointChunk{cp::checkpoint_thread_controls_name, environment.caller},
             cp::NamedCheckpointChunk{endpoint_name, values},
             cp::NamedCheckpointChunk{cp::checkpoint_pg_gram_execution_name, controls}};
         const auto saved = cp::save_checkpoint_directory(
@@ -201,8 +210,11 @@ void verify(const PgDiscreteGram& current, const std::filesystem::path& path,
         break;
     }
     require(matched_endpoints, "missing Gram endpoints");
-    const auto result =
-        cp::verify_checkpoint_pg_gram_execution(loaded, current.execution(), plan, {});
+    const auto execution = current.execution();
+    const auto result = coupling::detail::verify_checkpoint_execution_environment(
+        loaded, {.gram = &execution}, runtime_limits, manifest_limits.chunk, plan, {});
+    if (!mismatch && (build_info().uncommitted_changes || build_info().commit == "unknown"))
+        mismatch = core::FailureCode::CheckpointIncompatible;
     if (mismatch)
         require(!result && result.error().code == *mismatch, "wrong Gram worker rejection");
     else
