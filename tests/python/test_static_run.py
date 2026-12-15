@@ -301,7 +301,7 @@ class StaticRun(unittest.TestCase):
         self.assertEqual(cli.stderr.rstrip(), b"resume: checkpoint admission")
         self.assertFalse(self.output.exists())
 
-    def test_static_chain_preparation(self):
+    def chain_input(self):
         # IO4-01/02/03, BM-D06, CN-D04. Keep the dead forces and explicitly
         # request a structural equilibrium instead of a transient history.
         fixture = Path(__file__).resolve().parents[1] / "io/fixtures/nastran-weld-v1"
@@ -313,6 +313,168 @@ class StaticRun(unittest.TestCase):
         del case["initial"], case["analysis"]["intervals"]
         case["analysis"].update(kind="static", speed={"kind": "none"})
         case["observations"][0]["comparison"].update(window=[0, 0], side="right")
+
+        return case
+
+    def test_static_chain_run(self):
+        # IO4-01/02/05, FD-09/11, BM-D06, CN-D04. The declared joint graph
+        # carries 30, 30, 20, 20 N. K11 is 20000 N except for the last bar.
+        case = self.chain_input()
+        # This direct solve starts no Newton iteration. test_exhausted uses
+        # the same limit with a flat plate that does need an iteration.
+        case["resources"]["maximum_total_iterations"] = 0
+        point = case["observations"][0]
+        x = Fraction()
+        expected = []
+        for i, (n, ea) in enumerate(
+            zip((30, 30, 20, 20), (20000, 20000, 20000, 40000), strict=True)
+        ):
+            x += Fraction(n, 4 * ea)
+            if i == 3:
+                expected.insert(0, ("position", (1 + x, 0, 0)))
+            row = copy.deepcopy(point)
+            row.update(id=str(i + 2), quantity="displacement")
+            row["point"]["target"]["id"] = str(i + 1)
+            case["observations"].append(row)
+            expected.append(("displacement", (x, 0, 0)))
+        mid = copy.deepcopy(row)
+        mid["id"] = "6"
+        mid["point"]["coordinates"][0] = 0.125
+        case["observations"].append(mid)
+        expected.append(("displacement", (x - Fraction(20, 8 * 40000), 0, 0)))
+        fixture = (
+            Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1/parametric"
+        )
+        reaction = json.loads((fixture / "case.json").read_bytes())["observations"][1]
+        reaction["comparison"]["reference"] = {"kind": "none"}
+        reaction.update(id="7", origin=[0, 1, 2])
+        case["observations"].append(reaction)
+        expected.append(("reaction", (-30, 0, 0, 0, 60, -30)))
+        case["output"]["observations"]["observations"] = [str(i) for i in range(7, 0, -1)]
+        self.inputs(case)
+        before = self.case.read_bytes()
+        result = self.invoke(self.case, "--si-requirements", self.si)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        files = {p.name: p.read_bytes() for p in self.output.iterdir()}
+        status = json.loads(files["status.json"])
+        self.assertTrue(status["completed"])
+        self.assertIsNone(status["failure"])
+        self.assertEqual(status["exit_code"], 0)
+        self.assertEqual(
+            json.loads(files["resolved-case.json"])["original_case_utf8"].encode(), before
+        )
+        rows = list(csv.DictReader(files["observations.csv"].decode().splitlines()))
+        self.assertEqual(len(rows), 24)
+        self.assertEqual(
+            {(r["time_hi_s"], r["time_lo_s"], r["segment"]) for r in rows},
+            {("0", "0", "0")},
+        )
+        for i in reversed(range(7)):
+            kind, values = expected[i]
+            for component, exact in enumerate(values):
+                r = rows.pop(0)
+                self.assertEqual(r["observation"], str(i + 1))
+                self.assertEqual(r["component"], str(component))
+                suffix = "point" if kind != "reaction" else "origin"
+                self.assertEqual(r["reference_point"], f"/observations/{i}/{suffix}")
+                if kind == "reaction":
+                    self.assertEqual(
+                        r["quantity"], "reaction_force" if component < 3 else "reaction_moment"
+                    )
+                    self.assertEqual(r["unit"], "N" if component < 3 else "N*m")
+                else:
+                    self.assertEqual(r["quantity"], kind)
+                    self.assertEqual(r["unit"], "m")
+                self.assertEqual(
+                    (r["basis"], r["checkpoint"], r["representation"]), ("world", "0", "two_word")
+                )
+                hi, lo, radius = (Fraction(float(r[k])) for k in ("value_hi", "value_lo", "radius"))
+                scale = Fraction(2) ** int(r["exponent2"])
+                self.assertLessEqual(abs((hi + lo) * scale - exact), radius * scale)
+                self.assertLessEqual(radius * scale, Fraction(1, 10**14))
+
+        self.output.rename(self.root / "cli")
+        owner = uvlas.load_case(self.case).value
+        snapshot = uvlas.case_from_dict(
+            json.loads(before, parse_float=Decimal), reference_root=self.root
+        )
+        self.assertTrue(snapshot.ok, snapshot.diagnostic)
+        for name in ("chain.bdf", "chain.json"):
+            (self.root / name).write_bytes(b"invalid")
+        self.case.write_bytes(b"invalid")
+        py = uvlas.run(owner, si_requirements=self.si)
+        self.assertTrue(py.ok, py.diagnostic)
+        self.assertEqual(uvlas.inspect_result(self.output).value, py.value)
+        self.assertEqual(files, {p.name: p.read_bytes() for p in self.output.iterdir()})
+        self.output.rename(self.root / "owned")
+        self.si.write_bytes(encode(owned_requests(snapshot.value)))
+        py = uvlas.run(snapshot.value, si_requirements=self.si)
+        self.assertTrue(py.ok, py.diagnostic)
+        self.assertEqual((self.output / "observations.csv").read_bytes(), files["observations.csv"])
+        self.output.rename(self.root / "dictionary")
+        case["model"]["geometry"].clear()
+        self.inputs(case)
+        py = uvlas.run(self.case, si_requirements=self.si)
+        self.assertTrue(py.ok, py.diagnostic)
+        self.assertEqual((self.output / "observations.csv").read_bytes(), files["observations.csv"])
+
+        self.output.rename(self.root / "native")
+        # Rotate about z, then translate the clamp to (1,2,3). The moment
+        # arm about the same declared observation origin is now (1,1,1).
+        for beam in case["model"]["beams"]:
+            for node in beam["nodes"]:
+                node["rotation"] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+                node["origin"] = [1, 2 + node["origin"][0], 3]
+        case["model"]["supports"][0]["motion"]["origin"] = case["model"]["beams"][0]["nodes"][0]
+        for load in case["analysis"]["loads"]:
+            vector = load["series"]["value"]
+            vector[0], vector[1] = vector[1], vector[0]
+        case["output"]["observations"]["observations"] = ["1", "5", "7"]
+        self.inputs(case)
+        result = self.invoke(self.case, "--si-requirements", self.si)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        transformed = list(
+            csv.DictReader((self.output / "observations.csv").read_text().splitlines())
+        )
+        rotated = (1, 3 + x, 3, 0, x, 0, 0, -30, 0, 30, 0, -30)
+        for r, exact in zip(transformed, rotated, strict=True):
+            hi, lo, radius = (Fraction(float(r[k])) for k in ("value_hi", "value_lo", "radius"))
+            scale = Fraction(2) ** int(r["exponent2"])
+            self.assertLessEqual(abs((hi + lo) * scale - exact), radius * scale)
+            self.assertLessEqual(radius * scale, Fraction(1, 10**14))
+
+    def test_static_chain_rejection(self):
+        case = self.chain_input()
+        invalid = copy.deepcopy(case)
+        invalid["analysis"]["loads"][1]["series"]["value"][0] = -40000
+        later = copy.deepcopy(case)
+        later["observations"][0]["comparison"]["window"] = [1, 1]
+        outside = copy.deepcopy(case)
+        outside["observations"][0]["point"]["coordinates"][0] = 0.5
+        for doc, code, status in (
+            (invalid, uvlas.FailureCode.GeometryInvalid, 3),
+            (later, uvlas.FailureCode.Unsupported, 2),
+            (outside, uvlas.FailureCode.InvalidInput, 2),
+        ):
+            self.inputs(doc)
+            cli = self.invoke(self.case, "--si-requirements", self.si)
+            self.assertEqual(cli.returncode, status, cli.stderr)
+            files = {p.name: p.read_bytes() for p in self.output.iterdir()}
+            self.assertNotIn("observations.csv", files)
+            self.assertFalse(json.loads(files["status.json"])["completed"])
+            self.output.rename(self.root / ("cli" + str(code)))
+            py = uvlas.run(self.case, si_requirements=self.si)
+            self.assertFalse(py.ok)
+            self.assertEqual(py.failure.code, code)
+            self.assertEqual(py.failure.operation, uvlas.Operation.LinearizeEquilibrium)
+            self.assertEqual(files, {p.name: p.read_bytes() for p in self.output.iterdir()})
+            self.output.rename(self.root / ("py" + str(code)))
+
+    def test_static_chain_preparation(self):
+        fixture = Path(__file__).resolve().parents[1] / "io/fixtures/nastran-weld-v1"
+        case = self.chain_input()
+        deck = self.root / "chain.bdf"
+        mapping = self.root / "chain.json"
 
         def check(document, code=None, exit_code=2):
             self.inputs(document)

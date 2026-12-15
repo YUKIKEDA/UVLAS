@@ -1,5 +1,6 @@
 #include "flat_replay_profile.hpp"
 
+#include "coupling/case_pg_flat_observation_csv.hpp"
 #include "coupling/flat_external_mesh.hpp"
 #include "structure/pg_rank_storage.hpp"
 
@@ -121,6 +122,14 @@ core::Result<Value> with_flat_profile(const io::SiCase& source, core::ResourcePl
 }
 
 } // namespace
+
+core::Result<core::PlannedBuffer<char>>
+run_static_beam(const io::SiCase& source, const io::detail::ReferencedCase& references,
+                core::ResourcePlan& plan, const std::stop_token& stop) noexcept {
+    const auto work = flat_replay_trial_limits(plan, stop);
+    return cf::run_beam_observations(
+        source, references, chart_limits(work.arithmetic, plan.byte_limit()).reference, plan);
+}
 
 core::Result<void> check_static_reference(const io::SiCase& source,
                                           const io::detail::ReferencedCase& references,

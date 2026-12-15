@@ -1,6 +1,7 @@
 #pragma once
 
 #include "case_pg_flat_equilibrium.hpp"
+#include "io/reference_resolution.hpp"
 
 namespace uvlas::coupling::detail {
 
@@ -11,4 +12,7 @@ encode_flat_observations(const io::SiCase&, const CasePgFlatEquilibriumAccepted&
                          std::uint64_t checkpoint_number, const structure::PgReferenceLimits&,
                          core::ResourcePlan&) noexcept;
 
+[[nodiscard]] core::Result<core::PlannedBuffer<char>>
+run_beam_observations(const io::SiCase& source, const io::detail::ReferencedCase& references,
+                      const CasePgReferenceLimits& limits, core::ResourcePlan& plan) noexcept;
 } // namespace uvlas::coupling::detail

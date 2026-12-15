@@ -1,6 +1,7 @@
 #include "case_beam_weld.hpp"
 
 #include "aero/certified_trigonometry_private.hpp"
+#include "case_beam_axial.hpp"
 #include "case_beam_chain_reference.hpp"
 #include "case_beam_newton_private.hpp"
 #include "case_beam_planar.hpp"
@@ -837,9 +838,7 @@ solve_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerations gener
             const auto member = partition_take(model.beams.at(partition_index(i))).record();
             gather_loads(source, member.loads, chain, i, axes, values, mode, derivatives, math);
         }
-        // Backward nodal equilibrium gives the section force on each cut.
-        for (std::size_t n = chain.size(); n > 0; --n)
-            values[n - 1] = math.add(values[n - 1], values[n]);
+        accumulate_chain_cuts(values, math);
         // Use the same ordering as the section law: three forces, then three couples.
         const auto component = mode.value_or(0);
         if (end_loads && (component == 1 || component == 2))
@@ -960,13 +959,7 @@ solve_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerations gener
                     bend.last = &trial->placement().ends[1];
                     continue;
                 }
-                // Forward compatibility integrates N_i / K_11 exactly in material coordinates.
-                auto right =
-                    math.add(left, math.div(math.mul(values[i + 1], ref.material_length_metres),
-                                            ref.section.stiffness[0].rational));
-                const auto length = math.mul(ref.material_length_metres, ref.arc_scale);
-                if (math.add(length, math.sub(right, left)).sign() <= 0)
-                    partition_fail(FailureCode::GeometryInvalid);
+                auto right = axial_right(ref, values[i + 1], left, math);
                 id = q::partition_add(id, 1);
                 out.trials.values()[i].emplace(
                     shifted(member, left, right, generations, core::TrialId{id},

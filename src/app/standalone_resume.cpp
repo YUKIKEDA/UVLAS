@@ -226,35 +226,48 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
     if (!policy)
         return reject(policy.error().code, "execution limits");
     const auto ceiling = pending ? pending->execution_limit_ns : policy->wall_ns;
-    auto solved = pending ? resume_flat_equilibrium(run, std::move(*pending), limits, replay, stop,
-                                                    &authenticated)
-                          : run_flat_equilibrium(run, replay, stop);
-    if (!pending && !solved && solved.error().operation == core::Operation::Recover)
-        solved.error().operation = core::Operation::LinearizeEquilibrium;
     const auto failure = [](core::Failure value, std::string_view stage) {
         return std::unexpected(CaseValidationFailure{value, stage, {}, {}});
     };
-    // No result is emitted for a failed compatibility check.
-    if (pending && !solved &&
-        (!authenticated || solved.error().code == FailureCode::CheckpointIncompatible ||
-         solved.error().code == FailureCode::CheckpointCorrupt ||
-         solved.error().code == FailureCode::StaleGeneration))
-        return failure(solved.error(), "checkpoint recovery");
     std::optional<core::Failure> error;
     std::optional<std::string_view> csv;
     core::PlannedBuffer<char> encoded;
-    if (!solved)
-        error = solved.error();
-    else {
-        auto observation = flat::encode_flat_observations(
-            source, solved->accepted, solved->checkpoint_number,
-            flat_replay_trial_limits(memory, stop).arithmetic, memory);
+    const auto root = acquired->schema.root();
+    if (!root)
+        return failure(root.error(), "Case root");
+    const bool beam = !pending && root->model.record().beams.size() != 0;
+    const auto observe = [&](core::Result<core::PlannedBuffer<char>> observation) {
         if (!observation)
             error = observation.error();
         else if (observation->size() != 0) {
             encoded = std::move(*observation);
             csv.emplace(encoded.values().data(), encoded.size());
         }
+    };
+    if (beam) {
+        if (!run.prepared.clock.ready_for(run.validated.identity, stop))
+            return reject(FailureCode::StaleGeneration, "beam input");
+        if (const auto admitted = run.prepared.clock.admit(); !admitted)
+            return failure(admitted.error(), "beam deadline");
+        observe(run_static_beam(source, run.validated.references, memory, stop));
+    } else {
+        auto solved = pending ? resume_flat_equilibrium(run, std::move(*pending), limits, replay,
+                                                        stop, &authenticated)
+                              : run_flat_equilibrium(run, replay, stop);
+        if (!pending && !solved && solved.error().operation == core::Operation::Recover)
+            solved.error().operation = core::Operation::LinearizeEquilibrium;
+        // No result is emitted for a failed compatibility check.
+        if (pending && !solved &&
+            (!authenticated || solved.error().code == FailureCode::CheckpointIncompatible ||
+             solved.error().code == FailureCode::CheckpointCorrupt ||
+             solved.error().code == FailureCode::StaleGeneration))
+            return failure(solved.error(), "checkpoint recovery");
+        if (!solved)
+            error = solved.error();
+        else
+            observe(flat::encode_flat_observations(
+                source, solved->accepted, solved->checkpoint_number,
+                flat_replay_trial_limits(memory, stop).arithmetic, memory));
     }
     // The explicit checkpoint holds an in-flight RHS, not a committed core::AcceptedState.
     const auto status = error ? cp::ResultStatus::failed(*error, failure_exit(error->code))
@@ -276,7 +289,7 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
         !wrote)
         return failure(wrote.error(), "result publication");
     if (error)
-        return failure(*error, "flat equilibrium");
+        return failure(*error, beam ? "beam equilibrium" : "flat equilibrium");
     return std::move(*bundle);
 }
 #endif

@@ -11,7 +11,7 @@ uvlas si-catalog tests/io/fixtures/nastran-weld-v1/case.json
 
 Python では `case = uvlas.load_case("tests/io/fixtures/nastran-weld-v1/case.json").value` として `uvlas.si_catalog(case).value` を読む。両入口で SI 変換の対象 800 件が同じバイト列になった。断面ごとに 51 件の次元を独立に求めた。例えば剛性の並進・回転の混合項は N m、回転同士の項は N m² であり、値が 0 の項も調べた。デッキか対応表の一方だけに改行を足し、元の SHA-256 を残すと両入口が拒否した。
 
-以下の物理照合と求解は C++ から実行した。公開の `run` で梁を解く機能は含まない。`prepare_case_beam_reference_input` の末尾に同じ Case から準備した `CaseNastranReferenceInputs` を渡すと、該当する CBEAM を 1 件だけ選び、両端の座標と姿勢、長さ、剛性 36 成分、線密度、重心、重心慣性 9 成分を SI 単位で照合する。
+過渡の入力例による物理照合と求解は C++ から実行した。公開の `run` による静解析は末尾で扱う。`prepare_case_beam_reference_input` の末尾に同じ Case から準備した `CaseNastranReferenceInputs` を渡すと、該当する CBEAM を 1 件だけ選び、両端の座標と姿勢、長さ、剛性 36 成分、線密度、重心、重心慣性 9 成分を SI 単位で照合する。
 
 対象は長さが弧長と等しい直線梁で、Case には `Section.matrix` を使う。断面は一定で、偏心と非構造質量がなく、両主軸の断面二次モーメントが等しく、断面相乗モーメントは 0、両方向のせん断剛性も等しいものに限る。位置や姿勢の区間が一点に定まらなければ、近似値を使わずに精度不足を返す。断面の外形や応力回復の等価性は判定しない。
 
@@ -75,3 +75,39 @@ assert uvlas.prepare(path, si_requirements=si).ok
 - 梁の参照配置の準備に使う整数の作業領域は、平板のパッチ用の上限ではなく、参照幾何用の上限で見積もった。Case の上限が 64 MiB なら準備が通り、24 MiB なら両入口で資源不足を報告した。
 
 端点の連結順序を確認する処理を省いた CLI に差し替えると、溶接が 1 か所足りない入力に対する終了コードが 2 から 0 に変わり、試験が失敗した。この節で検証した公開機能は準備までで、静解析の結果は出力しない。
+
+## 静解析を実行して位置、変位、反力を取り出す
+
+上の Python コードで作成した静解析用の入力を使う。作業先は `out/beam-chain-static` である。結果は Case と同じディレクトリの `results` に保存する。次の例では CLI の結果を移してから Python で実行し、同名のファイルを上書きせずに比較する。
+
+```python
+import csv
+
+subprocess.run(["uvlas", "run", path, "--si-requirements", si], check=True)
+results = root / "results"
+cli = results.rename(root / "cli")
+reply = uvlas.run(path, si_requirements=si)
+assert reply.ok, reply.diagnostic
+assert uvlas.inspect_result(results).value == reply.value
+assert {p.name: p.read_bytes() for p in cli.iterdir()} == {
+    p.name: p.read_bytes() for p in results.iterdir()
+}
+for row in csv.DictReader((results / "observations.csv").read_text().splitlines()):
+    print(row["component"], row["value_hi"], row["value_lo"], row["radius"], row["exponent2"])
+```
+
+外力を右端から左へ足し、各区間の軸力 $N_i$ を求める。梁の材料長を $L_i$、断面の軸剛性を $K_{11,i}$ とすると、左端から順に変位を $N_i L_i/K_{11,i}$ ずつ増やせばよい。得られた両端の位置の差を梁の軸に射影し、材料長で割って参照配置での比を引く。このひずみと断面剛性から再計算した軸力で、固定端の反力を含む各節点の力の残差が有理数で厳密に 0 になることを確認する。回転は変わらず、軸方向に伸びてもせん断力や偶力を生じない断面で、荷重の作用線は梁の軸に一致する。
+
+`python.static_beam_run` で出力順を観測番号の降順にし、世界座標で次の 7 観測、計 24 成分を調べた。
+
+- 右端の位置は $(1.001125,0,0)$ m となった。各梁の終端の軸変位は左から 0.375、0.75、1、1.125 mm、最後の梁の中点では 1.0625 mm である。
+- 固定端の反力は $(-30,0,0)$ N となった。観測の基準点 $(0,1,2)$ m から固定端への腕は $(0,-1,-2)$ m なので、腕と反力の外積は $(0,60,-30)$ N m となる。
+- 観測 CSV の上位語と下位語、半径をそれぞれ二進浮動小数点数に戻してから有理数に変換した。両語の和と半径にそれぞれ $2^{e}$（$e$ は `exponent2`）を掛けたものを中心と半径とした。各区間は上記の解析値を含み、半径は Case の代数誤差の絶対配分 $10^{-14}$ 以下だった。単位は各成分に応じて m、N、N m である。
+
+CLI とファイルから取得した Python の所有 Case とで、結果の 4 ファイルがバイト単位で一致した。辞書から取得した Case では、辞書を文書化した内容に対応する SI 変換要求を使った。いずれの所有 Case でも、取得後に Case、デッキ、対応表を差し替えてから求解した。辞書入力と、外部デッキを使わずに直接断面を指定した入力でも CLI と同一の観測 CSV が得られた。
+
+直接断面を指定した入力の梁と荷重を $z$ 軸の周りに 90 度回し、固定端を $(1,2,3)$ m に移した。基準点を動かさず、右端位置 $(1,3.001125,3)$ m、右端変位 $(0,0.001125,0)$ m、反力 $(0,-30,0)$ N、モーメント $(30,0,-30)$ N m の 12 成分を同じ方法で照合した。
+
+総反復上限を 0 とした。梁の直接解は Newton の外反復を開始せずに求まった。これに対し、同じ上限で外反復が必要な平板の `python.static_run_inputs` は資源不足を報告した。静解析では最初の確定番号が 0 で、過渡の時刻列は生成しない。
+
+先端荷重を −40,000 N に変更すると梁の長さが正に保てず、幾何の不成立を報告した。時刻 1 s の指定と梁の範囲を超える観測点も拒否した。3 件とも両入口の失敗記録が一致し、観測 CSV を出力しなかった。モーメントの外積の引き算を足し算に変えた場合には、解析値との差が 60 N m になり試験が失敗した。
