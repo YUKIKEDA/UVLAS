@@ -8,6 +8,10 @@ struct Work;
 
 namespace uvlas::coupling::detail {
 
+struct WakeTransportClock;
+struct WakeTransportLimits;
+class WakeMaterialTransition;
+
 /// A checked same-interval stencil of numerical circulation solves. The two
 /// prior values own the actual retained solution words and their physical IDs.
 /// Only the time-step owner can establish that those historical solves were accepted.
@@ -38,6 +42,16 @@ public:
             std::uint64_t maximum_integer_bits, std::uint64_t maximum_steps, core::ResourcePlan&,
             const std::stop_token& = {}) noexcept;
 
+    /// The two consecutive release transitions bind the changing wake topology,
+    /// the fixed bound reference, and the exact history snapshots to this node.
+    [[nodiscard]] static core::Result<FixedBdf2Circulation>
+    prepare_free_wake(const WakeTransportClock&, const WakeMaterialTransition& previous_transition,
+                      const WakeMaterialTransition& current_transition,
+                      const DiscreteKnownCirculation& previous_solution,
+                      const DiscreteKnownCirculation& older_solution, core::AcceptedStateId parent,
+                      const WakeTransportLimits&, core::ResourcePlan&,
+                      const std::stop_token& = {}) noexcept;
+
 private:
     friend struct NonpenetrationBuilder;
     struct Data;
@@ -58,9 +72,9 @@ private:
     /// These internal actions use the load routine's same bounded arithmetic.
     void bind(const aero::detail::PreparedTopologyOwner&, const ProjectedCaseUniformFlow&,
               core::NumericalGeneration, std::size_t, aero::detail::p1::Work&) const;
-    void bind(const aero::detail::PreparedTopologyOwner&, const DiscreteKnownFlowInput&,
-              core::AcceptedStateId, core::NumericalGeneration, std::size_t,
-              aero::detail::p1::Work&) const;
+    void bind(const aero::detail::PreparedTopologyOwner&, const std::array<std::byte, 32>& geometry,
+              const DiscreteKnownFlowInput&, core::AcceptedStateId, core::NumericalGeneration,
+              std::size_t, aero::detail::p1::Work&) const;
     [[nodiscard]] aero::detail::p1::Interval value(std::size_t, aero::detail::PhysicalFaceId,
                                                    const aero::detail::p1::Interval&,
                                                    aero::detail::p1::Work&) const;

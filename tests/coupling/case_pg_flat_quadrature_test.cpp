@@ -14,6 +14,17 @@
 #include "structure/pg_flat_orientation.hpp"
 #include "structure/pg_flat_reduction.hpp"
 
+#ifdef UVLAS_FLAT_RHS_CHECKPOINT
+#include "../io/reference_file_test_fixture.hpp"
+#include "app/recover_flat_rhs.hpp"
+#include "coupling/checkpoint_execution_environment.hpp"
+#include "coupling/checkpoint_flat_projected_rhs.hpp"
+#include "source_digest.hpp"
+
+#include <bit>
+#include <uvlas/core/build_info.hpp>
+#endif
+
 #include <boost/multiprecision/cpp_int.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -58,8 +69,7 @@ fixture::JsonToken case_with_rules() {
     return input;
 }
 
-io::SiCase si(const fixture::JsonToken& input, core::ResourcePlan& memory) {
-    const auto checked = fixture::checked(input);
+io::SiCase convert_si(const io::SchemaCase& checked, core::ResourcePlan& memory) {
     std::array<std::uint64_t, static_cast<std::size_t>(io::SiQuota::Count)> quotas{};
     quotas.fill(fixture::budget);
     const io::SiLimits caps{quotas, limits().algebra};
@@ -75,6 +85,10 @@ io::SiCase si(const fixture::JsonToken& input, core::ResourcePlan& memory) {
     const auto request =
         fixture::take(io::make_si_request(catalog, requirements, caps, memory, nullptr));
     return fixture::take(io::convert_case_to_si(checked, catalog, request, caps, memory, nullptr));
+}
+
+io::SiCase si(const fixture::JsonToken& input, core::ResourcePlan& memory) {
+    return convert_si(fixture::checked(input), memory);
 }
 
 Q exact(const pg::ExactRational& value) {
@@ -2192,3 +2206,173 @@ TEST_CASE("Flat Case convergence requires every physical bound and exact seed co
     REQUIRE_FALSE(replay);
     CHECK(replay.error().code == core::FailureCode::StaleGeneration);
 }
+
+#ifdef UVLAS_FLAT_RHS_CHECKPOINT
+TEST_CASE("Case restores the retained flat force only after matching Gram execution",
+          "[flat-recovery][FD-08][IO4-06][R-05][integration][verification][negative]") {
+    namespace cp = io::detail;
+    namespace cf = coupling::detail;
+    namespace files = test::reference_file_fixture;
+    using Code = core::FailureCode;
+    const files::Tree tree;
+    core::ResourcePlan memory{fixture::budget};
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto document = case_with_rules();
+    document.field("resources")
+        .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
+    const auto reduce = [&](const CasePgChart& prepared) {
+        const auto& chart = prepared.chart();
+        const auto id = fixture::take(chart.identity());
+        const auto rows = static_cast<std::size_t>(fixture::take(chart.original().info()).columns);
+        const auto free = static_cast<std::size_t>(chart.free_columns().front());
+        const auto count = 3 * chart.free_columns().size();
+        std::vector<pg::PgShellCartesianEnclosure> residual(rows);
+        residual[free][1] = {own(Q{-1, 3}, work, memory), own(Q{-1, 3}, work, memory)};
+        const NativeRankOneTangent tangent{
+            static_cast<std::size_t>(chart.pivots().front().dependent_column), free, id};
+        return fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+            chart, {id, residual}, tangent, core::NumericalGeneration{71},
+            {work, work, work, count, count * count}, workspace, memory));
+    };
+    constexpr cp::CheckpointRuntimeImageLimits images{512, 512ULL * 1024 * 1024};
+    const cp::CheckpointManifestLimits manifest{
+        {8192, 8, 256, 128, 64, 32, 4096, {io::ParserAllocationMode::EstimateAdmission, 4'000'000}},
+        {4, 2'000'000},
+        8,
+        2'000'000};
+    constexpr cp::CheckpointDirectoryLimits directory{{1'000'000, 1'000'001, 32, 2'000'000}, 16};
+    constexpr std::size_t count = cp::checkpoint_fingerprint_members.size();
+    const app::CaseCheckpointEnvelopeLimits caps{
+        {count + 2, 705}, manifest, {{256, 128, 8}, directory}};
+    // Only the Case kind and container schema are production records here.
+    std::array<std::byte, count> values{};
+    std::array<cp::CheckpointFingerprintRecord, count> records{};
+    std::array<cp::CheckpointFingerprintGroup, count> groups{};
+    for (std::size_t i = 0; i < count; ++i) {
+        values[i] = static_cast<std::byte>(i);
+        records[i] = {"test", 1, &values[i],
+                      [](const auto& record, cp::CheckpointFingerprintSink& sink) noexcept {
+                          return sink.write({static_cast<const std::byte*>(record.source), 1});
+                      }};
+        groups[i] = {1, std::span{records}.subspan(i, 1)};
+    }
+    const auto original = si(document, memory);
+    const auto owner = prepare_placement_chart(original, work, workspace, memory);
+    const auto system = reduce(owner);
+    const auto projected =
+        fixture::take(cf::encode_checkpoint_flat_projected_rhs(system, manifest.chunk, memory, {}));
+    const auto execution = fixture::take(owner.patch(0))->fixed_gram_execution();
+    if (!execution)
+        FAIL("Fixed numerical chart has no Gram observations");
+    const auto workers = fixture::take(
+        cp::encode_checkpoint_pg_gram_execution(*execution, manifest.chunk, memory, {}));
+    const auto environment = fixture::take(
+        cf::capture_checkpoint_process_environment(images, manifest.chunk, memory, {}));
+    const auto fingerprints = fixture::take(cp::frame_case_checkpoint_fingerprints(
+        original, groups, caps.fingerprints, core::Operation::SaveCheckpoint, {}));
+    const auto publish = [&](std::uint64_t number, const cp::CheckpointChunk& low,
+                             const cp::CheckpointChunk& controls) {
+        const std::array chunks{
+            cp::NamedCheckpointChunk{cp::checkpoint_build_record_name, environment.build},
+            cp::NamedCheckpointChunk{cp::checkpoint_runtime_images_name, environment.images},
+            cp::NamedCheckpointChunk{cp::checkpoint_thread_controls_name, environment.caller},
+            cp::NamedCheckpointChunk{cp::checkpoint_pg_gram_execution_name, controls},
+            cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_high_name, projected.high},
+            cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_low_name, low}};
+        REQUIRE(cp::save_checkpoint_directory(tree.root, number, chunks, fingerprints, manifest,
+                                              {8, 1'000'000, 2'000'000}, memory, {}));
+    };
+    publish(1, projected.low, workers);
+    const auto& expected = std::get<numerics::TwoWord<double>>(system.projected_rhs().storage());
+    const auto lower = expected.lo.values();
+    REQUIRE(lower[1] == 0x1.5555555555555p-56);
+    std::vector<double> altered(lower.begin(), lower.end());
+    altered.at(1) = std::bit_cast<double>(std::bit_cast<std::uint64_t>(lower[1]) ^ 1);
+    const std::array shape{system.projected_rhs().shape().rows};
+    const auto changed = fixture::take(cp::CheckpointChunk::encode(
+        shape, std::span<const double>{altered}, manifest.chunk, memory, {}));
+    publish(2, changed, workers);
+    auto decoded = fixture::take(workers.decode(memory, {}));
+    const auto words = std::get<core::PlannedBuffer<std::uint64_t>>(decoded).values();
+    std::vector<std::uint64_t> fields(words.begin(), words.end());
+    fields.at(8) ^= 1; // Change only the first Gram task's flush-to-zero flag.
+    const std::array worker_shape{static_cast<core::Index>(fields.size())};
+    const auto other_workers = fixture::take(cp::CheckpointChunk::encode(
+        worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, memory, {}));
+    publish(3, changed, other_workers);
+    const auto replay = [&](unsigned number, bool file, bool cross) {
+        CAPTURE(number, file, cross);
+        auto restart = fixture::fragment("Restart");
+        const std::string name = "checkpoint-" + std::to_string(number);
+        std::ifstream stream(tree.root / name / "manifest.json", std::ios::binary);
+        REQUIRE(stream.good());
+        const std::string bytes{std::istreambuf_iterator<char>{stream}, {}};
+        std::string hex;
+        constexpr std::string_view digits = "0123456789abcdef";
+        for (const auto byte : cp::source_digest(files::bytes_of(bytes)).bytes) {
+            const auto value = std::to_integer<unsigned>(byte);
+            hex.push_back(digits[value >> 4]);
+            hex.push_back(digits[value & 15]);
+        }
+        restart.set("directory", fixture::string(name));
+        restart.set("manifest_sha256", fixture::string(hex));
+        if (cross) {
+            restart.set("compatibility", fixture::string("qualified_cross_environment"));
+            restart.field("budget").elements.push_back(
+                document.field("observations").elements.at(0).field("budget"));
+        }
+        document.set("restart", std::move(restart));
+        const auto wire = document.wire();
+        files::write_file(tree.root / "case.json", wire);
+        const auto input = file ? app::validate_case_file(tree.root / "case.json")
+                                : app::validate_case_memory(files::bytes_of(wire), tree.root);
+        REQUIRE(input);
+        const auto current = convert_si(fixture::take(input->input.view()).schema, memory);
+        const auto chart = prepare_placement_chart(current, work, workspace, memory);
+        const auto reduced = reduce(chart);
+        cp::CaseCheckpointDirectoryDiagnostic diagnostic;
+        const auto read = [&](core::NumericalGeneration generation) {
+            return app::recover_flat_rhs({*input, current, chart, reduced, groups},
+                                         io::SourceId{91}, generation, caps, images, memory, {},
+                                         &diagnostic);
+        };
+        const core::NumericalGeneration fresh{72};
+        const auto result = read(fresh);
+        if (cross || number == 3 || build_info().uncommitted_changes ||
+            build_info().commit == "unknown") {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == Code::CheckpointIncompatible);
+            CHECK(diagnostic.pointer() == "/restart/compatibility");
+        } else if (number == 2) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == Code::CheckpointIncompatible);
+            CHECK(diagnostic.pointer() == "/restart/directory");
+        } else {
+            REQUIRE(result);
+            CHECK(diagnostic.pointer().empty());
+            CHECK(result->generation() == fresh);
+            const auto& restored = std::get<numerics::TwoWord<double>>(result->storage());
+            REQUIRE(restored.hi.values().size() == lower.size());
+            REQUIRE(restored.lo.values().size() == lower.size());
+            // The exact free-column projection is 1/3 at row one and zero elsewhere.
+            for (std::size_t row = 0; row < lower.size(); ++row) {
+                CHECK(std::bit_cast<std::uint64_t>(restored.hi.values()[row]) ==
+                      std::bit_cast<std::uint64_t>(row == 1 ? 0x1.5555555555555p-2 : 0.0));
+                CHECK(std::bit_cast<std::uint64_t>(restored.lo.values()[row]) ==
+                      std::bit_cast<std::uint64_t>(row == 1 ? 0x1.5555555555555p-56 : 0.0));
+            }
+            const auto stale = read(reduced.projected_rhs().generation());
+            REQUIRE_FALSE(stale);
+            CHECK(stale.error().code == Code::StaleGeneration);
+        }
+    };
+    replay(2, true, false);
+    replay(3, false, false);
+    replay(1, true, true);
+    replay(1, true, false);
+    replay(1, false, false);
+}
+#endif

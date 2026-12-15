@@ -252,12 +252,25 @@ core::Result<CaseMaterialOriginalEnclosedForce> CaseMaterialOriginalLayout::pull
     const structure::PgPreparedReferenceProjection& projection,
     const structure::PgReferenceLimits& preparation, const structure::PgVolumePositionLimits& apply,
     core::ResourcePlan& plan) const noexcept {
+    return pullback_original(loads.source(), loads.original(index), chart, thin, patch, projection,
+                             preparation, apply, plan);
+}
+
+core::Result<CaseMaterialOriginalEnclosedForce> CaseMaterialOriginalLayout::pullback_original(
+    const DiscreteLoadSource& source,
+    const core::Result<DiscreteOriginalLoadContribution>& original, const CaseMaterialChart& chart,
+    const CaseReferenceSurface& thin, const structure::PgPreparedPatch& patch,
+    const structure::PgPreparedReferenceProjection& projection,
+    const structure::PgReferenceLimits& preparation, const structure::PgVolumePositionLimits& apply,
+    core::ResourcePlan& plan) const noexcept {
     return entry(
         core::Operation::EvaluateStep, [&]() -> core::Result<CaseMaterialOriginalEnclosedForce> {
-            if (loads.source().context != context_ || loads.source().geometry != geometry_ ||
+            if (source.context != context_ || source.geometry != geometry_ ||
                 !same_surface(surface_, partition_take(chart.identity())))
                 partition_fail(FailureCode::StaleGeneration);
-            const auto load = partition_take(loads.original(index));
+            if (!original)
+                return std::unexpected(original.error());
+            const auto& load = *original;
             const auto row = partition_take(corner(load.facet, load.local_vertex));
             if (row.face != load.face || row.canonical != load.canonical)
                 partition_fail(FailureCode::StaleGeneration);
