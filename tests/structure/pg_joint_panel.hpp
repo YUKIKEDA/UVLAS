@@ -7,11 +7,12 @@ inline ExactRational exact(Fixture& f, const Q& x) {
 }
 
 inline PgPreparedPatch panel_at(const Q& length, const Q& thickness, const Q& x, const Q& z,
-                                bool rib, core::Workspace& workspace, core::ResourcePlan& plan) {
-    Fixture f;
+                                bool rib, core::Workspace& workspace, core::ResourcePlan& plan,
+                                core::Index mesh = 1) {
+    Fixture f(mesh);
     const auto zero = f.r("0"), width = exact(f, 5 * length), scale = f.r("1", "5");
     const ExactChartPolynomial flat;
-    f.graph = take(PgGraph::prepare({zero, width, zero, flat, 1, PgGraphConvention::Version1},
+    f.graph = take(PgGraph::prepare({zero, width, zero, flat, mesh, PgGraphConvention::Version1},
                                     {exact_limits(), 64, {}}, f.input_plan));
     for (auto& h : f.heights)
         h = exact(f, thickness);

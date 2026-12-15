@@ -11,8 +11,9 @@ using pg_joint_panel::panel_at;
 // Number layers by increasing global z in the base and increasing global x in the rib.
 // Use only this numbering, never the source's endpoint bindings, to predict jumps.
 void verify_assembly(const PgGlobalConstraints& system, const std::vector<PgPreparedPatch>& panels,
-                     std::size_t layers, Fixture& f, const PgReferenceLimits& limits,
-                     core::Workspace& workspace, core::ResourcePlan& plan) {
+                     std::size_t layers, core::Index mesh, Fixture& f,
+                     const PgReferenceLimits& limits, core::Workspace& workspace,
+                     core::ResourcePlan& plan) {
     const auto n = panels.front().reference_coordinates().size();
     const auto shift = [](std::size_t p) -> Q { return (p + 1) * (p + 1); };
     std::vector<PgCartesianExactPosition> u;
@@ -48,7 +49,12 @@ void verify_assembly(const PgGlobalConstraints& system, const std::vector<PgPrep
         if (i >= layers)
             expected.at(b) -= force;
         work += 3 * force * difference;
-        REQUIRE(source.overlaps == (i < 3 * layers ? 2 : 4));
+        // Each end has 2n cells across the width. The rib also covers every
+        // intersected cell in the pad's longitudinal direction.
+        const auto cells = 2 * mesh;
+        const auto covered = std::max(core::Index{1}, cells / static_cast<core::Index>(layers));
+        const auto strips = i < 2 * layers ? 1 : i < 3 * layers ? covered : cells;
+        REQUIRE(source.overlaps == cells * strips);
         const Q per_cell = force / source.overlaps;
         core::Index count = 0;
         for (core::Index r = 0; r < source.rows; ++r) {
@@ -83,20 +89,23 @@ void verify_assembly(const PgGlobalConstraints& system, const std::vector<PgPrep
         CHECK(resultant[2] == -expected[i]);
     }
     CHECK(actual == work);
+    if (layers == 1)
+        return;
     const auto last = panels.size() - 1;
-    const auto reversed = PgFullTrace::prepare_flat_layers(panels[last - 1], panels[last],
-                                                           {limits, 100000}, workspace, plan);
+    const auto reversed = PgFullTrace::prepare_flat_layers(
+        panels[last - 1], panels[last], {limits, mesh == 1 ? 100000ULL : 1000000ULL}, workspace,
+        plan);
     REQUIRE_FALSE(reversed);
     CHECK(reversed.error().code == core::FailureCode::GeometryInvalid);
 }
-void verify(int twentieths, std::size_t layers) {
-    CAPTURE(twentieths, layers);
+void verify(int twentieths, std::size_t layers, core::Index mesh) {
+    CAPTURE(twentieths, layers, mesh);
     Fixture f;
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     core::ResourcePlan plan{profile};
     auto limits = query_limits();
     limits.maximum_scalar_operations = 5000000000ULL;
-    limits.maximum_partition_visits = 500000000;
+    limits.maximum_partition_visits = mesh == 4 ? 1000000000ULL : 500000000ULL;
     limits.algebra.maximum_value_bits = 65536;
     limits.algebra.maximum_work_bits = 262144;
     const Q h = Q{twentieths} / 20, depth = h / layers;
@@ -108,10 +117,10 @@ void verify(int twentieths, std::size_t layers) {
             const Q offset = (2 * j + 1) * depth / 2;
             if (part == 2)
                 panels.push_back(
-                    panel_at(Q{1} / 2, depth, 1 - h + offset, h / 2, true, workspace, plan));
+                    panel_at(Q{1} / 2, depth, 1 - h + offset, h / 2, true, workspace, plan, mesh));
             else
                 panels.push_back(panel_at(part ? h : 1 - h, depth, part ? 1 - h : Q{},
-                                          offset - h / 2, false, workspace, plan));
+                                          offset - h / 2, false, workspace, plan, mesh));
         }
     }
     std::vector<PgConstraintPatchBinding> patches;
@@ -131,7 +140,7 @@ void verify(int twentieths, std::size_t layers) {
         traces.emplace_back(PgConstraintId{faces.size()}, faces.back(), static_cast<core::Index>(a),
                             b);
     };
-    const PgTraceLimits caps{limits, 100000};
+    const PgTraceLimits caps{limits, mesh == 1 ? 100000ULL : 1000000ULL};
     for (std::size_t j = 0; j < layers; ++j) {
         const auto& a = panels[j];
         const auto start = vertical_edges(f, a, 0, 1);
@@ -164,11 +173,13 @@ void verify(int twentieths, std::size_t layers) {
                  lower, static_cast<core::Index>(upper));
         }
     REQUIRE(faces.size() == 6 * layers - 3);
-    auto global = take(PgGlobalConstraints::prepare(
-        patches, traces, {limits, panels.size(), traces.size(), 8192 * layers, 500000 * layers},
-        workspace, plan));
-    if (layers > 1) {
-        verify_assembly(global, panels, layers, f, limits, workspace, plan);
+    auto global =
+        take(PgGlobalConstraints::prepare(patches, traces,
+                                          {limits, panels.size(), traces.size(), 8192 * layers,
+                                           (mesh == 1 ? 500000ULL : 6000000ULL) * layers},
+                                          workspace, plan));
+    if (mesh > 1 || layers > 1) {
+        verify_assembly(global, panels, layers, mesh, f, limits, workspace, plan);
         return;
     }
     auto chart = take(
@@ -344,10 +355,11 @@ void verify(int twentieths, std::size_t layers) {
     CHECK(difference < 1e-8);
     CHECK(take(chart.identity()) == id);
 }
+
 TEST_CASE("Three flat patches return a qualified static KKT response",
           "[V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][N4-04][N4-05][verification][negative]") {
     for (const int h : {1, 2})
-        verify(h, 1);
+        verify(h, 1, 1);
 }
 
 TEST_CASE(
@@ -355,6 +367,28 @@ TEST_CASE(
     "[pg-layer-assembly][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification][negative]") {
     for (const int h : {1, 2})
         for (const std::size_t l : {2U, 4U})
-            verify(h, l);
+            verify(h, l, 1);
+}
+
+TEST_CASE("Folded surfaces transfer constraint work at n=2 and h=1/20 m",
+          "[pg-refined][pg-n2-h1][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification]") {
+    for (const std::size_t count : {1U, 2U, 4U})
+        verify(1, count, 2);
+}
+
+TEST_CASE("Folded surfaces transfer constraint work at n=2 and h=2/20 m",
+          "[pg-refined][pg-n2-h2][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification]") {
+    for (const std::size_t count : {1U, 2U, 4U})
+        verify(2, count, 2);
+}
+
+TEST_CASE("Folded surfaces transfer constraint work at n=4 and h=1/20 m",
+          "[pg-refined][pg-n4-h1][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification]") {
+    verify(1, 1, 4);
+}
+
+TEST_CASE("Folded surfaces transfer constraint work at n=4 and h=2/20 m",
+          "[pg-refined][pg-n4-h2][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification]") {
+    verify(2, 1, 4);
 }
 } // namespace
