@@ -401,6 +401,49 @@ class CaseFileOperations(unittest.TestCase):
             malformed["quantities"][2]["path"] = duplicate
             reject(malformed, "/quantities/2/path Case " + duplicate)
 
+    def test_nastran_chain_section_dimensions_and_sources(self):
+        # IO4-03, FD-04. Rotation gradients each introduce an extra length in K6.
+        fixture = Path(__file__).resolve().parents[1] / "io/fixtures/nastran-weld-v1"
+        case = fixture / "case.json"
+        mounted = uvlas.load_case(case)
+        self.assertTrue(mounted.ok)
+        catalog = cli("si-catalog", case)
+        self.assertEqual(catalog.returncode, 0, catalog.stderr)
+        self.assertEqual(uvlas.si_catalog(mounted.value).value, catalog.stdout)
+        document = json.loads(catalog.stdout)
+        self.assertEqual(document["source_sha256"], hashlib.sha256(case.read_bytes()).hexdigest())
+        dimensions = {row["path"]: row["dimension"] for row in document["quantities"]}
+        self.assertEqual(len(dimensions), len(document["quantities"]))
+        for beam in range(4):
+            prefix = f"/model/beams/{beam}/section/"
+            expected = {"line_density": [-1, 1, 0, 0]}
+            for i in range(3):
+                expected[f"center/{i}"] = [1, 0, 0, 0]
+                for j in range(3):
+                    expected[f"inertia/{i}/{j}"] = [1, 1, 0, 0]
+            for i in range(2):
+                expected[f"envelope/{i}"] = [1, 0, 0, 0]
+            for i in range(6):
+                for j in range(6):
+                    expected[f"stiffness/{i}/{j}"] = [1 + (i >= 3) + (j >= 3), 1, -2, 0]
+            actual = {
+                path.removeprefix(prefix): value
+                for path, value in dimensions.items()
+                if path.startswith(prefix)
+            }
+            self.assertEqual(actual, expected)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "case.json"
+            target.write_bytes(case.read_bytes())
+            for changed in ("chain.bdf", "chain.json"):
+                with self.subTest(changed=changed):
+                    for name in ("chain.bdf", "chain.json"):
+                        data = (fixture / name).read_bytes()
+                        (root / name).write_bytes(data + (b"\n" if name == changed else b""))
+                    self.assertNotEqual(cli("validate", target).returncode, 0)
+                    self.assertFalse(uvlas.load_case(target).ok)
+
     def test_si_catalog_agrees_with_independent_r05_declarations(self):
         # IO4-01, FD-10. No product code supplies the expected dimensions.
         project = Path(__file__).resolve().parents[2]

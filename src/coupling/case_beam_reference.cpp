@@ -1,5 +1,7 @@
 #include "case_beam_reference.hpp"
 
+#include "case_nastran_reference_inputs.hpp"
+#include "io/si_case_detail.hpp"
 #include "structure/pg_reference_polynomials.hpp"
 
 #include <algorithm>
@@ -264,9 +266,97 @@ CaseBeamReference::view() const& noexcept {
     return std::cref(*rows.front());
 }
 
-core::Result<CaseBeamReference> prepare_case_beam_reference_input(
-    const io::SiCase& config, std::uint64_t id, q::BeamSectionSymmetry symmetry,
-    const s::PgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
+namespace {
+// A straight, prismatic CBEAM with coincident mass, neutral and shear axes.
+// Equal principal moments and shear factors remove any plane-number ambiguity.
+void check_nastran_beam(const CaseNastranReferenceInputs& input,
+                        const CaseBeamReferenceData& member, q::ReferenceArithmetic& math) {
+    if (!io::detail::same_identity(member.case_source, input.sidecar_source().parent) ||
+        !io::detail::same_identity(member.case_source, input.deck_source().parent))
+        partition_fail(FailureCode::StaleGeneration);
+    const io::detail::NastranSiBeamInput* found = nullptr;
+    for (const auto& card : input.beams()) {
+        math.visit(1);
+        if (!card || card->binding.target.value() != member.beam)
+            continue;
+        if (found)
+            partition_fail(FailureCode::InvalidInput);
+        if (card->binding.element != card->physical.beam.id)
+            partition_fail(FailureCode::StaleGeneration);
+        found = &card->physical;
+    }
+    if (!found)
+        partition_fail(FailureCode::InvalidInput);
+    const auto& native = *found;
+    if (!io::detail::same_identity(member.case_source, native.source.location.parent) ||
+        native.source.location.source != input.deck_source().source ||
+        native.source.digest != input.deck_digest())
+        partition_fail(FailureCode::StaleGeneration);
+    const R zero;
+    const auto one = math.constant("1");
+    const auto equal = [&](const R& left, const R& right) {
+        if (math.compare(left, right) != std::strong_ordering::equal)
+            partition_fail(FailureCode::InvalidInput);
+    };
+    const auto point = [&](const io::detail::NastranCartesianInterval& bound, const R& value) {
+        if (bound.lower != bound.upper)
+            partition_fail(FailureCode::PrecisionUnresolved);
+        equal(bound.lower, value);
+    };
+    const auto& section = member.section;
+    if (member.section_kind != CaseBeamSectionKind::Matrix || member.arc_scale != one ||
+        section.stiffness_correction_squared.sign() != 0 ||
+        section.inertia_correction_squared.sign() != 0 || native.stations.size() != 1 ||
+        !native.material.density_kg_per_m3)
+        partition_fail(FailureCode::Unsupported);
+    const auto& station = native.stations.values().front();
+    const auto& props = station.section;
+    const auto& k = station.stiffness;
+    const auto& offsets = native.section_offsets;
+    const auto nonzero = [](const R& value) { return value.sign() != 0; };
+    if (!station.line_mass_kg_per_m || props.plane1_m4 != props.plane2_m4 ||
+        props.product_m4.sign() != 0 || k.shear_plane1_n != k.shear_plane2_n ||
+        props.nonstructural_kg_per_m.sign() != 0 ||
+        std::ranges::any_of(offsets.nonstructural_mass_centre_metres, nonzero) ||
+        std::ranges::any_of(offsets.neutral_axis_metres, nonzero) ||
+        std::ranges::any_of(offsets.nonstructural_rotary_kg_m, nonzero))
+        partition_fail(FailureCode::Unsupported);
+    point(native.length_metres, member.material_length_metres);
+    for (std::size_t n = 0; n < 2; ++n) {
+        const auto& node = member.endpoints[n];
+        const auto& end = n == 0 ? native.a : native.b;
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            if (end.offset_metres[axis].lower.sign() != 0 ||
+                end.offset_metres[axis].upper.sign() != 0)
+                partition_fail(FailureCode::Unsupported);
+            point(end.shear_centre_metres[axis], node.origin_metres[axis]);
+            for (std::size_t column = 0; column < 3; ++column)
+                point(native.axes[column][axis], node.rotation[3 * axis + column]);
+        }
+    }
+    // K6: Gamma_x/y/z, kappa_x/y/z. PBEAM J is not a polar mass moment.
+    const std::array diagonal{&k.axial_n,     &k.shear_plane1_n,  &k.shear_plane2_n,
+                              &k.torsion_nm2, &k.bend_plane2_nm2, &k.bend_plane1_nm2};
+    for (std::size_t i = 0; i < section.stiffness.size(); ++i)
+        equal(section.stiffness[i].rational, i % 7 == 0 ? *diagonal[i / 7] : zero);
+    equal(section.line_density.rational, *station.line_mass_kg_per_m);
+    for (const auto& center : section.center)
+        equal(center, zero);
+    const auto transverse = math.mul(*native.material.density_kg_per_m3, props.plane1_m4);
+    const auto polar = math.add(transverse, transverse);
+    for (std::size_t i = 0; i < section.centroid_inertia.size(); ++i)
+        equal(section.centroid_inertia[i].rational, i == 0       ? polar
+                                                    : i % 4 == 0 ? transverse
+                                                                 : zero);
+    math.cancel();
+}
+} // namespace
+
+core::Result<CaseBeamReference>
+prepare_case_beam_reference_input(const io::SiCase& config, std::uint64_t id,
+                                  q::BeamSectionSymmetry symmetry,
+                                  const s::PgReferenceLimits& limits, core::ResourcePlan& plan,
+                                  const CaseNastranReferenceInputs* imported) noexcept {
     auto result = q::partition_entry([&]() -> core::Result<CaseBeamReference> {
         q::ReferenceArithmetic arithmetic{limits, plan};
         arithmetic.admit(512);
@@ -290,6 +380,11 @@ core::Result<CaseBeamReference> prepare_case_beam_reference_input(
                     plan.allocate<std::optional<CaseBeamReferenceData>>(1, operation));
                 data.values().front().emplace(
                     prepare(config, beam, load_count, identity, symmetry, arithmetic));
+                if (imported) {
+                    auto& member = *data.values().front();
+                    check_nastran_beam(*imported, member, arithmetic);
+                    member.work = arithmetic.info();
+                }
                 return CaseBeamReference{std::move(data)};
             }
         }

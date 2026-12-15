@@ -1745,7 +1745,7 @@ uvlas_add_test(coupling.case_beam_reference
     TEST_SPEC "~${beam_bdf2_reference}"
     TIMEOUT ${beam_reference_timeout}
     SOURCES coupling/case_beam_reference_test.cpp
-    LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
+    LIBS uvlas_coupling uvlas_app_io Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_beam_reference PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
 set(beam_pg_sources
@@ -1848,6 +1848,12 @@ add_test(NAME coupling.case_beam_transverse
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-transverse]")
 set_tests_properties(coupling.case_beam_transverse PROPERTIES
     LABELS "V-BEAM;V-RECOVER;BM-D01;BM-D06;BM-D08;SI-D06;CN-D04;FD-05;verification;negative" TIMEOUT ${beam_endpoint_timeout})
+target_compile_definitions(uvlas_test_coupling_case_beam_reference PRIVATE
+    UVLAS_NASTRAN_BEAM_DIR="${PROJECT_SOURCE_DIR}/tests/io/fixtures/nastran-weld-v1")
+add_test(NAME coupling.case_nastran_weld
+    COMMAND uvlas_test_coupling_case_beam_reference "[.nastran-weld]")
+set_tests_properties(coupling.case_nastran_weld PROPERTIES
+    LABELS "V-BEAM;IO4-03;BM-D06;CN-D04;FD-05;verification;negative" TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_reference_weld
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld]")
 set_tests_properties(coupling.case_beam_reference_weld PROPERTIES
