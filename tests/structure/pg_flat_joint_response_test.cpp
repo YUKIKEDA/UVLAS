@@ -10,6 +10,43 @@ using namespace pg_trace_test;
 using namespace uvlas::structure::detail;
 using pg_joint_panel::exact;
 using pg_joint_panel::panel_at;
+// At n=2 each of the sixteen stacked cells stores coefficients of
+// u^a v^b in ten-by-ten order. For a=2 no translation in u is eligible.
+// Verify the two v coefficients directly in every original column.
+void check_second_shift(const PgGlobalConstraints& system, const PgConstraintSource& face,
+                        std::size_t columns, const PgReferenceLimits& limits,
+                        core::ResourcePlan& plan) {
+    REQUIRE(face.rows == 1600);
+    ReferenceArithmetic math{limits, plan};
+    math.admit();
+    const auto translation = PgSurfaceTranslation::prepare(math, system, face);
+    for (core::Index degree = 0; degree < 2; ++degree) {
+        CAPTURE(degree);
+        const auto first = face.first_row + 20 + degree;
+        const auto second = first + 100;
+        const auto current = take(system.row(second));
+        REQUIRE_FALSE(current.empty());
+        REQUIRE(system.original_rows()[static_cast<std::size_t>(second)].power == 64 + degree);
+        CHECK_FALSE(translation.dependent(math, system, first, take(system.row(first))));
+        CHECK(translation.dependent(math, system, second, current));
+        std::vector<Q> sum(columns);
+        const auto add = [&](core::Index row, int weight) {
+            for (const auto& term : take(system.row(row)))
+                sum.at(static_cast<std::size_t>(term.column)) += weight * q(term.coefficient);
+        };
+        add(first, 1);
+        if (degree == 0)
+            add(first + 1, 2);
+        add(first + 2 - degree, 4);
+        add(second, -1);
+        CHECK(std::ranges::all_of(sum, [](const Q& value) { return value == 0; }));
+        // The first cell in a new strip has no v predecessor. Its rows
+        // must never cross back into the preceding strip.
+        const auto start = first + 400;
+        CHECK_FALSE(translation.dependent(math, system, start, take(system.row(start))));
+    }
+}
+
 // Number layers by increasing global z in the base and increasing global x in the rib.
 // Use only this numbering, never the source's endpoint bindings, to predict jumps.
 void verify_assembly(const PgGlobalConstraints& system, const std::vector<PgPreparedPatch>& panels,
@@ -36,6 +73,8 @@ void verify_assembly(const PgGlobalConstraints& system, const std::vector<PgPrep
     for (std::size_t i = 0; i < system.sources().size(); ++i) {
         CAPTURE(i);
         const auto& source = system.sources()[i];
+        if (i == 3 * layers && mesh == 2)
+            check_second_shift(system, source, panels.size() * n, limits, plan);
         std::size_t a = i, b = i;
         if (i >= 3 * layers) {
             const auto part = (i - 3 * layers) / (layers - 1), j = (i - 3 * layers) % (layers - 1);

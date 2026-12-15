@@ -10,7 +10,7 @@
 
 namespace uvlas::structure::detail {
 
-// For a quadratic in u, shifting the local origin by two cell half-widths
+// For a quadratic in either coordinate, shifting the local origin by two cell half-widths
 // gives coefficients a0+2*a1+4*a2 and a1+4*a2. Actual traces can have higher
 // degree, cross a boundary, or use a different ordering. Never assume this
 // relation: prove it for every global column of the original sparse rows.
@@ -94,13 +94,20 @@ struct PgSurfaceTranslation {
             return false;
         const auto& info = original.original_rows()[static_cast<std::size_t>(row)];
         const auto power = info.power / 32;
-        if (info.source_row < distance || power > 1)
-            return false;
-        const auto base = row - distance;
-        const auto earlier = [&](core::Index i) { return partition_take(original.row(i)); };
-        return translated_quadratic_row(math, current, earlier(base),
-                                        power == 0 ? earlier(base + stride) : PgSurfaceRow{},
-                                        earlier(base + (2 - power) * stride));
+        const auto shift = [&](core::Index start, core::Index step, core::Index degree) {
+            const auto earlier = [&](core::Index i) { return partition_take(original.row(i)); };
+            return translated_quadratic_row(math, current, earlier(start),
+                                            degree == 0 ? earlier(start + step) : PgSurfaceRow{},
+                                            earlier(start + (2 - degree) * step));
+        };
+        if (info.source_row >= distance && power <= 1 && shift(row - distance, stride, power))
+            return true;
+        // On a stacked surface v is the fast coordinate. Use only a
+        // predecessor inside the same strip. For a branch, distance is
+        // one cell and there is no such predecessor.
+        const auto slots = stride * stride;
+        const auto second = info.power % 32;
+        return second <= 1 && info.source_row % distance >= slots && shift(row - slots, 1, second);
     }
 };
 } // namespace uvlas::structure::detail
