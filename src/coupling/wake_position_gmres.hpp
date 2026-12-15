@@ -7,9 +7,23 @@
 namespace uvlas::coupling::detail {
 struct WakePositionData;
 
+/// Derivative of one collocation velocity with respect to an independent
+/// velocity coordinate, evaluated on the same frozen structural chart.
+struct WakeKinematicVelocity {
+    WakeKinematicVelocity(aero::detail::FacetId id, const NonpenetrationVector& direction) noexcept
+        : facet(id), response(direction) {}
+    aero::detail::FacetId facet;
+    NonpenetrationVector response;
+};
+
 /// Frozen material and induction packets for a joint circulation/position
-/// solve with fixed parent, fixed wing motion and fixed known-flow parameters.
+/// solve with fixed parent, fixed wing position and fixed known-flow parameters.
 /// Circulation comes first in physical-face order, then XYZ in release order.
+/// Optional final coordinates are structural velocities, with kinematic
+/// residual u - D_h q at fixed q and fixed past states. Supply columns in
+/// independent-coordinate order, each in input collocation order. Empty
+/// columns retain the prescribed-velocity system. This does not include
+/// structural momentum or the variation of position and supports.
 /// Only the projected packet centres enter the linear system. The nonlinear
 /// caller must still evaluate the original nonpenetration and transport rows.
 class WakePositionAction final : public numerics::linear::GmresOperator,
@@ -25,7 +39,8 @@ public:
             const DiscreteKnownLoads&, const WakeMaterialTransition&, const WakeTransportClock&,
             const FreeWakeTrialLimits&, numerics::linear::FixedPreconditionerIdentity,
             aero::detail::SharedP1Workspace&, aero::detail::LocalPacketWorkspace&,
-            aero::detail::P1Workspace&, core::ResourcePlan&, const std::stop_token& = {}) noexcept;
+            aero::detail::P1Workspace&, core::ResourcePlan&, const std::stop_token& = {},
+            std::span<const WakeKinematicVelocity> velocity_columns = {}) noexcept;
     [[nodiscard]] core::Index order() const noexcept override;
     [[nodiscard]] numerics::linear::Context context() const noexcept override {
         return identity_.target;
