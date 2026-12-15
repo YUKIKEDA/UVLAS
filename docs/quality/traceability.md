@@ -57,14 +57,14 @@
 | AE-05 | [design-decisions.md:58](../specs/design-decisions.md) | 0 | 0 | 0 |
 | AE-06 | [design-decisions.md:59](../specs/design-decisions.md) | 0 | 0 | 0 |
 | AE-07 | [uvlm-integrated-specification.md:73](../specs/aero/uvlm-integrated-specification.md) | 88 | 36 | 1 |
-| BM-D01 | [beam-adopted-specification.md:9](../specs/structure/beam-adopted-specification.md) | 4 | 0 | 0 |
+| BM-D01 | [beam-adopted-specification.md:9](../specs/structure/beam-adopted-specification.md) | 5 | 0 | 0 |
 | BM-D02 | [beam-adopted-specification.md:10](../specs/structure/beam-adopted-specification.md) | 4 | 0 | 0 |
 | BM-D03 | [beam-adopted-specification.md:11](../specs/structure/beam-adopted-specification.md) | 3 | 0 | 0 |
 | BM-D04 | [beam-adopted-specification.md:12](../specs/structure/beam-adopted-specification.md) | 0 | 0 | 0 |
 | BM-D05 | [beam-adopted-specification.md:13](../specs/structure/beam-adopted-specification.md) | 4 | 0 | 0 |
-| BM-D06 | [beam-adopted-specification.md:14](../specs/structure/beam-adopted-specification.md) | 7 | 0 | 0 |
+| BM-D06 | [beam-adopted-specification.md:14](../specs/structure/beam-adopted-specification.md) | 8 | 0 | 0 |
 | BM-D07 | [beam-adopted-specification.md:15](../specs/structure/beam-adopted-specification.md) | 3 | 0 | 0 |
-| BM-D08 | [beam-adopted-specification.md:16](../specs/structure/beam-adopted-specification.md) | 0 | 0 | 0 |
+| BM-D08 | [beam-adopted-specification.md:16](../specs/structure/beam-adopted-specification.md) | 1 | 0 | 0 |
 | BM-D09 | [beam-adopted-specification.md:17](../specs/structure/beam-adopted-specification.md) | 4 | 0 | 0 |
 | CN-D01 | [connection-adopted-specification.md:9](../specs/structure/connection-adopted-specification.md) | 0 | 2 | 0 |
 | CN-D02 | [connection-adopted-specification.md:10](../specs/structure/connection-adopted-specification.md) | 1 | 0 | 0 |
@@ -134,7 +134,7 @@
 | N4-02 | [numerical-foundation-adoption-specification.md:19](../specs/foundation/numerical-foundation-adoption-specification.md) | 298 | 120 | 4 |
 | N4-03 | [numerical-foundation-adoption-specification.md:37](../specs/foundation/numerical-foundation-adoption-specification.md) | 156 | 69 | 2 |
 | N4-04 | [numerical-foundation-adoption-specification.md:47](../specs/foundation/numerical-foundation-adoption-specification.md) | 8 | 14 | 0 |
-| N4-05 | [numerical-foundation-adoption-specification.md:57](../specs/foundation/numerical-foundation-adoption-specification.md) | 142 | 27 | 6 |
+| N4-05 | [numerical-foundation-adoption-specification.md:57](../specs/foundation/numerical-foundation-adoption-specification.md) | 143 | 27 | 6 |
 | N4-06 | [numerical-foundation-adoption-specification.md:75](../specs/foundation/numerical-foundation-adoption-specification.md) | 225 | 96 | 0 |
 | N4-07 | [numerical-foundation-adoption-specification.md:85](../specs/foundation/numerical-foundation-adoption-specification.md) | 99 | 7 | 1 |
 | N4-08 | [numerical-foundation-adoption-specification.md:100](../specs/foundation/numerical-foundation-adoption-specification.md) | 208 | 88 | 1 |
@@ -206,7 +206,7 @@
 | P-CURVED-BOX | [practical-acceptance-plan.md:65](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | PERF-FL-01 | [case-status.md:29](../quality/case-status.md) | 0 | 0 | 0 |
 | V-AERO | [practical-acceptance-plan.md:36](../requirements/practical-acceptance-plan.md) | 17 | 11 | 0 |
-| V-BEAM | [practical-acceptance-plan.md:32](../requirements/practical-acceptance-plan.md) | 22 | 0 | 0 |
+| V-BEAM | [practical-acceptance-plan.md:32](../requirements/practical-acceptance-plan.md) | 23 | 0 | 0 |
 | V-J1 | [practical-acceptance-plan.md:38](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | V-JOINT | [practical-acceptance-plan.md:33](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | V-LOAD | [practical-acceptance-plan.md:34](../requirements/practical-acceptance-plan.md) | 4 | 1 | 0 |

@@ -42,7 +42,7 @@ struct CaseBeamLoadedFirst {
 };
 
 /// Evaluate and commit a converged first endpoint of a structural beam.
-/// The Case's world endpoint position observations are evaluated on the retained
+/// The Case's world centerline position observations are evaluated on the retained
 /// candidate. Their iteration changes are checked under the declared Newton budgets.
 [[nodiscard]] core::Result<CaseBeamLoadedFirst> advance_case_beam_first_newton(
     const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,

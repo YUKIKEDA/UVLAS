@@ -1262,6 +1262,17 @@ TEST_CASE(
             middle, core::TrialId{10}, core::NumericalGeneration{3}, bytes(updated_data), plan));
         rejects(newton.apply(updated, mass_generations, direction, newton_work, workspace),
                 core::FailureCode::StaleGeneration);
+        rejects(newton.centerline_offset(updated, mass_generations, q("1", "2"), newton_work,
+                                         workspace),
+                core::FailureCode::StaleGeneration);
+        rejects(
+            newton.centerline_offset(trial, mass_generations, q("5", "4"), newton_work, workspace),
+            core::FailureCode::InvalidInput);
+        auto short_curve = newton_work;
+        short_curve.maximum_scalar_work = 1;
+        rejects(
+            newton.centerline_offset(trial, mass_generations, q("1", "2"), short_curve, workspace),
+            core::FailureCode::ResourceExceeded);
         const auto law = take(c::CaseBeamConstitutiveReference::prepare(
             owner, generations, precision, limits, newton_work, plan));
         const c::CaseBeamMassLimits subtotal_work{768, 30'000'000, {}};
@@ -2310,10 +2321,89 @@ void verify_free_beam_history(const c::CaseBeamStepState& oldest, const c::CaseB
     }
 }
 
-enum class FreeSeries : std::uint8_t { First, Continuous, Chart, UnequalChart };
+using WorldPoint = std::array<c::BeamMassInterval, 3>;
 
-void check_loaded_beam_endpoints(FreeSeries series) {
-    const bool continue_series = series != FreeSeries::First;
+void verify_material_samples(const c::CaseBeamLoadedFirst& first, std::span<WorldPoint> output) {
+    namespace m = aero::detail::p1;
+    namespace en = coupling::detail::enclosed_linear;
+    m::Work work{0, 100'000, {}};
+    const auto one = m::integer(1);
+    const auto tolerance = m::divide(one, m::integer(1'000'000'000'000), work);
+    const auto interval = [&](const R& value) {
+        return c::case_pg_intervals::rational(value, limits.algebra.maximum_value_bits, work);
+    };
+    const auto& nodes = first.state.placement().ends;
+    // World relative rotation R1 R0^T. Recover tan(angle/4) times the
+    // rotation axis from its trace and skew part, independently of Log/Exp.
+    const auto rotation = [&](std::size_t i, std::size_t j) {
+        m::Interval value{};
+        for (std::size_t k = 0; k < 3; ++k)
+            value = m::add(value,
+                           m::multiply(interval(nodes[1].rotation[3 * i + k]),
+                                       interval(nodes[0].rotation[3 * j + k]), work),
+                           work);
+        return value;
+    };
+    auto trace = one;
+    for (std::size_t i = 0; i < 3; ++i)
+        trace = m::add(trace, rotation(i, i), work);
+    const auto cosine = m::scale(m::square_root(trace, work), -1);
+    const auto denominator = m::scale(m::multiply(cosine, m::add(one, cosine, work), work), 2);
+    WorldPoint tangent{}, left{}, right{};
+    auto squared = one;
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto j = (i + 1) % 3, k = (i + 2) % 3;
+        tangent[i] =
+            m::divide(m::subtract(rotation(k, j), rotation(j, k), work), denominator, work);
+        squared = m::add(squared, m::multiply(tangent[i], tangent[i], work), work);
+        left[i] = interval(nodes[0].origin_metres[i]);
+        right[i] = interval(nodes[1].origin_metres[i]);
+    }
+    // Two identical half motions compose to the full motion. Solve
+    // (I + R_half) (x_mid - x0) = x1 - x0 by the Cayley transform.
+    const auto midpoint = [&](const WorldPoint& a0, const WorldPoint& a1) {
+        WorldPoint point{};
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto j = (i + 1) % 3, k = (i + 2) % 3;
+            const auto cross =
+                m::subtract(m::multiply(tangent[j], m::subtract(a1[k], a0[k], work), work),
+                            m::multiply(tangent[k], m::subtract(a1[j], a0[j], work), work), work);
+            point[i] = m::scale(m::subtract(m::add(a0[i], a1[i], work), cross, work), -1);
+        }
+        return point;
+    };
+    const auto middle = midpoint(left, right);
+    const auto half = m::add(one, m::square_root(squared, work), work);
+    for (auto& value : tangent)
+        value = m::divide(value, half, work);
+    const std::array expected{midpoint(left, middle), middle, midpoint(middle, right)};
+    REQUIRE(output.size() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto& sample = first.observations.values()[i];
+        if (!sample) {
+            FAIL("missing centerline observation");
+            return;
+        }
+        CHECK(sample->observation.value() == i + 1);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            CAPTURE(i, axis);
+            const auto& x = std::get<io::ScaledTwoWord>(sample->world_position[axis]);
+            const auto words = en::word_enclosure(aero::detail::DoubleWord{x.high, x.low}, work);
+            const auto error = en::finite_word(x.radius);
+            const m::Interval enclosed{m::subtract(words, error, work).lower,
+                                       m::add(words, error, work).upper};
+            output[i][axis] = m::scale(enclosed, m::exponent(x.exponent2));
+            const auto difference = m::subtract(output[i][axis], expected[i][axis], work);
+            CHECK(m::compare(m::absolute(difference).upper, tolerance.lower) < 0);
+        }
+    }
+}
+
+enum class FreeSeries : std::uint8_t { First, Continuous, Chart, UnequalChart, Material, Shifted };
+
+void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positions = {}) {
+    const bool interior = series == FreeSeries::Material || series == FreeSeries::Shifted;
+    const bool continue_series = series != FreeSeries::First && !interior;
     const bool chart = series == FreeSeries::Chart || series == FreeSeries::UnequalChart;
     namespace linear = numerics::linear;
     namespace pchip = aero::detail::pchip;
@@ -2321,6 +2411,27 @@ void check_loaded_beam_endpoints(FreeSeries series) {
     std::ifstream fixture_file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(fixture_file.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
+    if (interior) {
+        extend_beam_observations(input, {"0.001953125", "0.001953125"});
+        auto& samples = input.field("observations").elements;
+        samples[0].field("point").set("coordinates", a::parse("[0.4375,0,0]"));
+        samples[1].field("point").set("coordinates", a::parse("[0.875,0,0]"));
+        samples[2].field("point").set("coordinates", a::parse("[1.3125,0,0]"));
+        if (series == FreeSeries::Shifted) {
+            auto& reference =
+                input.field("model").field("beams").elements.front().field("nodes").elements;
+            auto& current = input.field("initial")
+                                .field("state")
+                                .field("beams")
+                                .elements.front()
+                                .field("nodes")
+                                .elements;
+            reference[0].set("origin", a::parse("[2,-1,3]"));
+            reference[1].set("origin", a::parse("[3.75,-1,3]"));
+            current[0].set("position", a::parse("[2,-1,3]"));
+            current[1].set("position", a::parse("[3.765625,-0.96875,3.015625]"));
+        }
+    }
     if (continue_series) {
         // The former two-step Case allowed 420 s. The complete three-step
         // Release interval uses the same 210 s per step in its aggregate budget.
@@ -2444,9 +2555,10 @@ void check_loaded_beam_endpoints(FreeSeries series) {
     const auto history = interval.history.values();
     const auto samples = interval.observations.values();
     REQUIRE(history.size() == (continue_series ? 3 : 1));
-    REQUIRE(samples.size() == history.size());
-    for (std::size_t i = 0; i < history.size(); ++i) {
-        const auto& slot = history[i];
+    REQUIRE(samples.size() == (interior ? 3 : history.size()));
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        const auto index = interior ? std::size_t{0} : i;
+        const auto& slot = history[index];
         const auto& sample = samples[i];
         if (!slot || !sample) {
             FAIL("missing interval state or observation");
@@ -2454,7 +2566,7 @@ void check_loaded_beam_endpoints(FreeSeries series) {
         }
         const auto& local = std::visit(
             [&](const auto& step) -> const auto& {
-                CHECK(step.state.velocity().time.step == (chart ? 1 : i + 1));
+                CHECK(step.state.velocity().time.step == (chart ? 1 : index + 1));
                 CHECK(step.state.velocity().time.interval == (chart ? i : 0));
                 return step.observations.values()[i];
             },
@@ -2489,7 +2601,11 @@ void check_loaded_beam_endpoints(FreeSeries series) {
         CHECK(row.has_value());
     for (const auto upper : result.qualification_upper)
         CHECK(upper <= 1.);
-    REQUIRE(result.observations.size() == (continue_series ? 3 : 1));
+    REQUIRE(result.observations.size() == samples.size());
+    if (interior) {
+        verify_material_samples(result, positions);
+        return;
+    }
     const auto& first_point = result.observations.values().front();
     if (!first_point) {
         FAIL("missing beam observation");
@@ -2566,6 +2682,23 @@ void check_loaded_beam_endpoints(FreeSeries series) {
 TEST_CASE("A loaded free beam qualifies its actual first Newton endpoint",
           "[.beam-loaded-startup][V-BEAM][J1-D01][J1-D03][J1-D06][J1-D08][N4-05][verification]") {
     check_loaded_beam_endpoints(FreeSeries::First);
+}
+
+TEST_CASE("An eccentric beam observes its screw centerline in translated world frames",
+          "[.beam-material][V-BEAM][BM-D01][BM-D06][BM-D08][N4-05][verification]") {
+    namespace m = aero::detail::p1;
+    std::array<WorldPoint, 3> original{}, shifted{};
+    check_loaded_beam_endpoints(FreeSeries::Material, original);
+    check_loaded_beam_endpoints(FreeSeries::Shifted, shifted);
+    m::Work work{0, 10'000, {}};
+    const auto threshold = m::divide(m::integer(1), m::integer(1'000'000'000'000), work);
+    constexpr std::array offset{2, -1, 3};
+    for (std::size_t i = 0; i < original.size(); ++i)
+        for (std::size_t j = 0; j < offset.size(); ++j) {
+            const auto change = m::subtract(shifted[i][j], original[i][j], work);
+            CHECK(m::compare(m::absolute(m::subtract(change, m::integer(offset[j]), work)).upper,
+                             threshold.lower) < 0);
+        }
 }
 
 TEST_CASE("An eccentric loaded free beam advances with world velocity and spin histories",
