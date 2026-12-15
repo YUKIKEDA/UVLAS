@@ -1596,6 +1596,11 @@ file(SHA256 "${beam_modal_record}" beam_modal_sha)
 if(NOT beam_modal_sha STREQUAL "95a8afeeee1f350736efaeedc2167754fb2a44c560fb7a69aca2c4158eed46d7")
     message(FATAL_ERROR "V-BEAM frozen physical v4 record differs from the adoption audit")
 endif()
+set(beam_cut_record "${PROJECT_SOURCE_DIR}/rd/structure/integration/records/structural-recovery-result.json")
+file(SHA256 "${beam_cut_record}" beam_cut_sha)
+if(NOT beam_cut_sha STREQUAL "d6a85738a4db03bb26562d48dc7b96efe9d5e928ec90aca72b5928eb4a34e234")
+    message(FATAL_ERROR "SI-D06 beam cut recovery record differs from the adoption audit")
+endif()
 foreach(weld_schedule IN ITEMS step event chart)
     add_test(NAME coupling.case_beam_weld_${weld_schedule}
         COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-${weld_schedule}]")
@@ -1621,7 +1626,7 @@ set_tests_properties(coupling.case_beam_initial_weld PROPERTIES
 add_test(NAME coupling.case_beam_transverse
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-transverse]")
 set_tests_properties(coupling.case_beam_transverse PROPERTIES
-    LABELS "V-BEAM;BM-D01;BM-D06;BM-D08;CN-D04;FD-05;verification;negative" TIMEOUT ${beam_endpoint_timeout})
+    LABELS "V-BEAM;V-RECOVER;BM-D01;BM-D06;BM-D08;SI-D06;CN-D04;FD-05;verification;negative" TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_reference_weld
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld]")
 set_tests_properties(coupling.case_beam_reference_weld PROPERTIES
@@ -1629,7 +1634,7 @@ set_tests_properties(coupling.case_beam_reference_weld PROPERTIES
 add_test(NAME coupling.case_beam_reference_cut
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-cut]")
 set_tests_properties(coupling.case_beam_reference_cut PROPERTIES
-    LABELS "V-BEAM;BM-D02;BM-D03;BM-D07;SI-D06;verification;negative"
+    LABELS "V-BEAM;V-RECOVER;BM-D02;BM-D03;BM-D07;SI-D06;verification;negative"
     RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_reference_frame
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-frame]")
@@ -1694,6 +1699,7 @@ add_test(NAME coupling.case_beam_reference_fixed_free
 set_tests_properties(coupling.case_beam_reference_fixed_free PROPERTIES
     LABELS "V-BEAM;BM-D01;BM-D03;EIG-03;verification" TIMEOUT ${beam_endpoint_timeout})
 target_compile_definitions(uvlas_test_coupling_case_beam_reference PRIVATE
+    UVLAS_BEAM_CUT_RECORD="${beam_cut_record}"
     UVLAS_BEAM_MODAL_RECORD="${beam_modal_record}"
     UVLAS_BEAM_WALL_SECONDS=${beam_wall_seconds}
     UVLAS_BEAM_SECTION_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-section-v1.json"
