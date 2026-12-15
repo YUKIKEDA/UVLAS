@@ -70,7 +70,8 @@ read(const ReadRoot& root, std::string_view filename, ReferenceFileLimits limits
 } // namespace
 
 std::expected<io::detail::ReferenceFileSnapshot, ResultInspectionFailure>
-inspect_result_file(const std::filesystem::path& directory, const std::stop_token& stop) noexcept {
+inspect_result_file(const std::filesystem::path& directory, InspectionOutput output,
+                    const std::stop_token& stop) noexcept {
 #if defined(_WIN32) || defined(__linux__)
     const auto root = ReadRoot::open(directory, stop);
     if (!root) {
@@ -82,7 +83,7 @@ inspect_result_file(const std::filesystem::path& directory, const std::stop_toke
     if (!status_file) {
         return inspection_failure(status_file.error(), "status.json");
     }
-    const auto provenance_file = read(*root, "provenance.json", metadata_file, plan, stop);
+    auto provenance_file = read(*root, "provenance.json", metadata_file, plan, stop);
     if (!provenance_file) {
         return inspection_failure(provenance_file.error(), "provenance.json");
     }
@@ -112,8 +113,11 @@ inspect_result_file(const std::filesystem::path& directory, const std::stop_toke
         return inspection_failure({core::FailureCode::Cancelled, core::Operation::WriteResults},
                                   "result metadata");
     }
+    if (output == InspectionOutput::Provenance)
+        return std::move(*provenance_file);
     return std::move(*status_file);
 #else
+    static_cast<void>(output);
     static_cast<void>(directory);
     static_cast<void>(stop);
     return inspection_failure({core::FailureCode::Unsupported, core::Operation::WriteResults},
@@ -121,24 +125,24 @@ inspect_result_file(const std::filesystem::path& directory, const std::stop_toke
 #endif
 }
 
-int inspect_result(const std::filesystem::path& directory) {
-    const auto result = inspect_result_file(directory);
+int inspect_result(const std::filesystem::path& directory, InspectionOutput output) {
+    const auto result = inspect_result_file(directory, output);
     if (!result) {
         return reject(result.error().failure.code, result.error().subject);
     }
-    const auto status = result->view();
-    if (!status) {
+    const auto document = result->view();
+    if (!document) {
         return reject(core::FailureCode::InvalidInput, "result metadata");
     }
-    const std::string_view text{reinterpret_cast<const char*>(status->bytes.data()),
-                                status->bytes.size()};
+    const std::string_view text{reinterpret_cast<const char*>(document->bytes.data()),
+                                document->bytes.size()};
 #if defined(_WIN32)
     if (_setmode(_fileno(stdout), _O_BINARY) == -1) {
-        return reject(core::FailureCode::InvalidInput, "status output");
+        return reject(core::FailureCode::InvalidInput, "result output");
     }
 #endif
     std::cout << text << std::flush;
-    return std::cout ? 0 : reject(core::FailureCode::InvalidInput, "status output");
+    return std::cout ? 0 : reject(core::FailureCode::InvalidInput, "result output");
 }
 
 } // namespace uvlas::app

@@ -20,23 +20,8 @@ constexpr auto cancelled = core::FailureCode::Cancelled;
 constexpr auto invalid = core::FailureCode::InvalidInput;
 constexpr std::size_t name_capacity = 64;
 constexpr std::size_t word_bytes = 8;
-constexpr std::string_view schema = "uvlas.checkpoint/1";
 constexpr std::string_view byte_order = "little";
 constexpr std::string_view hex_digits = "0123456789abcdef";
-
-struct FingerprintField {
-    std::string_view name;
-    SourceDigest CheckpointFingerprints::* digest;
-};
-constexpr std::array fingerprints{
-    FingerprintField{"model", &CheckpointFingerprints::model},
-    FingerprintField{"basis", &CheckpointFingerprints::basis},
-    FingerprintField{"material", &CheckpointFingerprints::material},
-    FingerprintField{"constraint", &CheckpointFingerprints::constraint},
-    FingerprintField{"algorithm", &CheckpointFingerprints::algorithm},
-    FingerprintField{"precision", &CheckpointFingerprints::precision},
-    FingerprintField{"version", &CheckpointFingerprints::version},
-};
 
 struct ChunkEntry {
     std::array<char, name_capacity> name{};
@@ -266,14 +251,14 @@ private:
 void write_json(TextOutput& output, std::span<const WriteRow> rows,
                 const CheckpointFingerprints& values, const Scope& scope) {
     output.append("{\"schema\":");
-    output.quoted(schema);
+    output.quoted(checkpoint_manifest_schema);
     output.append(",\"byte_order\":");
     output.quoted(byte_order);
     output.append(",\"fingerprints\":{");
-    for (std::size_t i = 0; i < fingerprints.size(); ++i) {
+    for (std::size_t i = 0; i < checkpoint_fingerprint_members.size(); ++i) {
         if (i != 0)
             output.append(",");
-        const auto& field = fingerprints[i];
+        const auto& field = checkpoint_fingerprint_members[i];
         output.quoted(field.name);
         output.append(":");
         output.digest(values.*field.digest);
@@ -349,15 +334,17 @@ core::Result<CheckpointManifest> CheckpointManifest::read(std::span<const std::b
         }
         const auto view = scope.get(document->view());
         const auto root = scope.get(view.root.object());
-        scope.require(text_field(root, "schema", scope) == schema, incompatible);
+        scope.require(text_field(root, "schema", scope) == checkpoint_manifest_schema,
+                      incompatible);
         scope.require(text_field(root, "byte_order", scope) == byte_order, incompatible);
         scope.require(root.size() == 4, corrupt);
         const auto fingerprint_node = scope.get(root.find("fingerprints"));
         const auto fingerprint_object = scope.get(fingerprint_node.object());
-        scope.require(fingerprint_object.size() == static_cast<core::Index>(fingerprints.size()),
+        scope.require(fingerprint_object.size() ==
+                          static_cast<core::Index>(checkpoint_fingerprint_members.size()),
                       corrupt);
         CheckpointFingerprints actual{};
-        for (const auto& field : fingerprints)
+        for (const auto& field : checkpoint_fingerprint_members)
             actual.*field.digest =
                 read_digest(text_field(fingerprint_object, field.name, scope), scope);
         scope.require(actual == expected, incompatible);

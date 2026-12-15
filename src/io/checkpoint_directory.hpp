@@ -3,6 +3,7 @@
 #include "checkpoint_manifest.hpp"
 #include "checkpoint_publication.hpp"
 #include "reference_input.hpp"
+#include "reference_path.hpp"
 
 #include <filesystem>
 
@@ -54,6 +55,7 @@ enum class CaseCheckpointDirectoryStage : std::uint8_t {
     Open,
     ManifestDigest,
     Envelope,
+    Compatibility,
 };
 
 struct CaseCheckpointDirectoryDiagnostic {
@@ -63,6 +65,18 @@ struct CaseCheckpointDirectoryDiagnostic {
 
     [[nodiscard]] std::string_view pointer() const noexcept;
 };
+
+struct CaseCheckpointLocation {
+    NormalizedReferencePath directory;
+    SourceDigest manifest;
+    std::uint64_t number;
+};
+
+/// Check the Case-relative declaration and its acquisition root without opening the checkpoint.
+[[nodiscard]] core::Result<CaseCheckpointLocation>
+locate_case_checkpoint(const ReferenceInputView&, ReferencePathLimits, core::ResourcePlan&,
+                       const std::stop_token&,
+                       CaseCheckpointDirectoryDiagnostic* = nullptr) noexcept;
 
 /// Open only the canonical checkpoint named by the Case under its acquired root.
 /// Authenticate the original manifest bytes before parsing or opening payloads.
