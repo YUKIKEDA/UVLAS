@@ -367,6 +367,112 @@ class StaticRun(unittest.TestCase):
         self.assertFalse(reply.ok)
         self.assertEqual(reply.failure.code, uvlas.FailureCode.ResourceExceeded)
 
+    @unittest.skipUnless(CLI.stem == "uvlas_test_resume_cli", "requires both fixture writers")
+    def test_public_resume(self):
+        # Four fresh processes initially: CLI and Python for both uninterrupted
+        # execution and capture. Each receiver starts only after its writer exits.
+        case = flat_input(1)
+        case["resources"]["checkpoint_temporary_bytes"] = 1 << 20
+        self.inputs(case)
+        original = self.case.read_bytes()
+        documents = self.si.read_bytes()
+        worker = Path(__file__).with_name("static_resume_worker.py")
+        roles = ("cli", "python")
+
+        def invoke(role, action, folder, exhausted=False):
+            if role == "cli":
+                args = [CLI, action]
+                if action == "save":
+                    args = [CLI, "fixture-initial-system"]
+                elif action == "resume":
+                    args.extend(
+                        [
+                            "checkpoint-7",
+                            "--case",
+                            "case.json",
+                            "--si-requirements",
+                            "requests.json",
+                        ]
+                    )
+                else:
+                    args.extend(["case.json", "--si-requirements", "requests.json"])
+            else:
+                args = [sys.executable, "-I", worker, Path(uvlas.__file__).parent, action]
+            reply = subprocess.run(args, cwd=folder, capture_output=True, timeout=3600, check=False)
+            self.assertEqual(reply.returncode, 5 if exhausted else 0, reply.stderr)
+            output = folder / "results"
+            if exhausted:
+                self.assertIn(b"checkpoint admission", reply.stderr)
+            if exhausted or action == "save":
+                self.assertFalse(output.exists())
+            elif role == "python":
+                self.assertEqual(reply.stdout, (output / "status.json").read_bytes())
+            else:
+                self.assertEqual(reply.stdout, b"")
+
+        def trial(role, action):
+            folder = self.root / f"{role}-{action}"
+            folder.mkdir()
+            source = folder / "case.json"
+            request = folder / "requests.json"
+            source.write_bytes(original)
+            request.write_bytes(documents)
+            invoke(role, action, folder)
+            self.assertEqual(source.read_bytes(), original)
+            self.assertEqual(request.read_bytes(), documents)
+            if action == "save":
+                folder = folder.rename(self.root / f"{role}-relocated")
+                checkpoint = folder / "checkpoint-7"
+                before = {p.name: p.read_bytes() for p in checkpoint.iterdir()}
+                limit, elapsed, iterations, consumed = struct.unpack(
+                    "<4Q", before["chunk-resume-budget-v1.bin"]
+                )
+                self.assertEqual((limit, iterations, consumed), (7_200_000_000_000, 1, 1))
+                self.assertTrue(0 < elapsed < limit)
+                source = folder / "case.json"
+                request = folder / "requests.json"
+                # Exercise both cumulative limits without changing the checkpoint.
+                wall = min(1, elapsed / 1_000_000_000)
+                for field, value in (
+                    ("maximum_total_iterations", 0),
+                    ("maximum_wall_seconds", wall),
+                ):
+                    adjusted = json.loads(original)
+                    adjusted["resources"][field] = value
+                    source.write_bytes(encode(adjusted))
+                    request.write_bytes(encode(requests(source)))
+                    invoke(role, "resume", folder, exhausted=True)
+                    self.assertEqual(before, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
+                source.write_bytes(original)
+                reordered = json.loads(documents)
+                reordered["quantities"].reverse()
+                request.write_bytes(encode(reordered))
+                invoke(role, "resume", folder)
+                self.assertEqual(before, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(request.read_bytes(), encode(reordered))
+            return {p.name: p.read_bytes() for p in (folder / "results").iterdir()}
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            tasks = {
+                (role, action): pool.submit(trial, role, action)
+                for role in roles
+                for action in ("run", "save")
+            }
+            outputs = {key: task.result() for key, task in tasks.items()}
+        continuous = outputs["cli", "run"]
+        self.assertEqual(continuous, outputs["python", "run"])
+        self.assertTrue(json.loads(continuous["status.json"])["completed"])
+        csv_data = continuous["observations.csv"]
+        self.assertEqual(csv_data.count(b"0,0,0,0,1,"), 3)
+        for row in csv.DictReader(csv_data.decode().splitlines()):
+            self.assertEqual(row["quantity"], "displacement")
+            for word in ("value_hi", "value_lo", "radius"):
+                self.assertEqual(row[word], "0")
+        expected = continuous | {"observations.csv": csv_data.replace(b"0,0,0,0,1,", b"0,0,7,0,1,")}
+        for role in roles:
+            self.assertEqual(outputs[role, "save"], expected)
+
     @unittest.skipUnless(PROBE, "requires the checkpoint application probe")
     def test_checkpoint_processes(self):
         case = flat_input(1)

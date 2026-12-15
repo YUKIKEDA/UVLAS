@@ -115,7 +115,8 @@ read_cold_beam(bool welded, const io::SiCase& source, const CaseBeamReference& o
             transient->physics.selected() !=
                 decltype(transient->physics.selected())::ItemStructural ||
             (!welded && (model.beams.size() != 1 || model.joints.size() != 0)) ||
-            model.shells.size() != 0 || model.aero_surfaces.size() != 0 || model.masses.size() != 0)
+            model.shells.size() != 0 || model.aero_surfaces.size() != 0 ||
+            (!welded && model.masses.size() != 0))
             partition_fail(FailureCode::Unsupported);
         const auto initial = root.initial->record();
         const auto* cold = std::get_if<io::schema::InitialCold>(&initial);
