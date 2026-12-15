@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <concepts>
 
 namespace uvlas::coupling::detail {
 namespace {
@@ -79,6 +80,37 @@ p::Interval symmetric(const auto& values, std::size_t i, std::size_t j) {
         partition_fail(FailureCode::PrecisionUnresolved);
     return {lower, upper};
 }
+
+// Only the next node has nonzero coupling with the fixed start, whose
+// own displacements and rotations vanish in every modal column.
+core::PlannedBuffer<CaseBeamWeldTangent>
+recover_clamp(const CaseBeamPreloadSnapshot& original,
+              const eig::detail::TwoWordGeneralizedCandidate& candidate, core::Index order,
+              p::Work& work, core::ResourcePlan& plan) {
+    auto reactions = partition_take(plan.allocate<CaseBeamWeldTangent>(order, operation));
+    const auto& lambda = std::get<numerics::TwoWord<double>>(candidate.eigenvalues.storage());
+    const auto& basis = std::get<numerics::TwoWord<double>>(candidate.basis.storage());
+    const auto retained = [&](const auto& pair, std::size_t i) {
+        return en::word_enclosure(a::DoubleWord{pair.hi.values()[i], pair.lo.values()[i]}, work);
+    };
+    const auto n = reactions.values().size();
+    for (std::size_t column = 0; column < n; ++column) {
+        const auto value = retained(lambda, column);
+        auto& out = reactions.values()[column];
+        for (std::size_t j = 0; j < 6; ++j) {
+            const auto component = retained(basis, column * n + j);
+            for (std::size_t i = 0; i < 6; ++i) {
+                const auto k = coefficient(original.stiffness.values(), i, 6 + j);
+                const auto m = coefficient(original.mass.values(), i, 6 + j);
+                const auto row = p::subtract(k, p::multiply(value, m, work), work);
+                auto& entry = i < 3 ? out.force_newtons[i] : out.moment_newton_metres[i - 3];
+                entry = p::add(entry, p::multiply(row, component, work), work);
+            }
+        }
+    }
+    return reactions;
+}
+
 std::array<bool, extent> single_supports(const CaseBeamLoadedInitial& initial) {
     std::array<bool, extent> fixed{};
     for (const auto& row : initial.physical().supports.rows.values()) {
@@ -304,14 +336,23 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                     bounds.orthogonality >= 1.)
                     partition_fail(FailureCode::PrecisionUnresolved);
                 check_budget();
-                return Spectrum{std::move(original),
-                                std::move(free),
-                                std::move(candidate.eigenvalues),
-                                std::move(candidate.basis),
-                                bounds.residual,
-                                bounds.normalization,
-                                bounds.orthogonality,
-                                {}};
+                const auto finish = [&] {
+                    return BeamRestSpectrum<decltype(original)>{std::move(original),
+                                                                std::move(free),
+                                                                std::move(candidate.eigenvalues),
+                                                                std::move(candidate.basis),
+                                                                bounds.residual,
+                                                                bounds.normalization,
+                                                                bounds.orthogonality,
+                                                                {}};
+                };
+                if constexpr (std::same_as<Spectrum, CaseBeamPreloadSpectrum>) {
+                    auto reactions = recover_clamp(original, candidate, order, work, plan);
+                    check_budget();
+                    return Spectrum{finish(), std::move(reactions)};
+                } else {
+                    return finish();
+                }
             } catch (const p::ArithmeticFailure& error) {
                 return std::unexpected(core::Failure{error.code, operation});
             } catch (const sd::PartitionAbort& error) {
