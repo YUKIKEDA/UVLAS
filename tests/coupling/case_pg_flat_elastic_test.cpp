@@ -1083,11 +1083,22 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             }
             for (const auto axis : {0U, 4U, 8U})
                 direction.terms.values().front().tensor[axis] = own(Q{1}, work, memory);
+            const auto prior_stress = repeated.second.values.size();
             const auto prior = repeated.piola.size();
             const auto action = fixture::take(
                 elastic.volume_actions(bound, direction, nullptr, work, memory, &repeated));
             REQUIRE_FALSE(action.force_projection_fractional_bits);
             CHECK(repeated.piola.size() == (degree == 9 ? full : prior));
+            // F^T F has depth 0, 2 and 4 with planar degrees 0, d and 2d.
+            // Its constant cancels in E. Only the other two keys survive.
+            const auto plane_count = [](unsigned n) { return (n + 1) * (n + 2) / 2; };
+            const auto slots = 1U + plane_count(degree) + plane_count(2 * degree);
+            const auto& packed = repeated.second;
+            CHECK(packed.values.size() == std::max<std::size_t>(slots, prior_stress));
+            CHECK(packed.keys.size() == packed.values.size());
+            REQUIRE(packed.count == 2);
+            CHECK(packed.keys.values()[0] == 2 * 190 + plane_count(degree) - 1);
+            CHECK(packed.keys.values()[1] == 4 * 190 + plane_count(2 * degree) - 1);
             // r = u^degree z^2. Integrate 2r + 3r^2 + r^3 on the prism.
             const auto moment = [degree](unsigned n) -> Q {
                 const auto k = n * degree;

@@ -777,19 +777,21 @@ struct RetirePiola {
 
 using Stress = PgFlatActionScratch::Stress;
 
-void prepare_stress(Stress& stress, ReferenceArithmetic& math) {
+// Keys retain the canonical powers. Their positions index the packed
+// coefficients, including when a projection rounds every lane to zero.
+void prepare_stress(Stress& stress, std::size_t capacity, ReferenceArithmetic& math) {
     stress.count = 0;
-    if (stress.values.size() != strain_slots)
-        stress.values = allocate<Symmetric>(math, strain_slots);
-    if (stress.keys.size() != strain_slots)
-        stress.keys = allocate<unsigned>(math, strain_slots);
+    if (stress.values.size() < capacity)
+        stress.values = allocate<Symmetric>(math, capacity);
+    if (stress.keys.size() < capacity)
+        stress.keys = allocate<unsigned>(math, capacity);
     for (auto& cell : stress.values.values())
         cell = {};
 }
 
 void second_piola(const Quadratics& strain, const IsotropicLaw& law, ReferenceArithmetic& math,
                   Stress& stress) {
-    prepare_stress(stress, math);
+    prepare_stress(stress, strain.layout().size(), math);
     auto& sums = stress.values;
     auto& keys = stress.keys;
     auto& count = stress.count;
@@ -799,7 +801,7 @@ void second_piola(const Quadratics& strain, const IsotropicLaw& law, ReferenceAr
         const auto depth = k / planar_count(strain_plane);
         if (k % planar_count(strain_plane) >= offsets[depth + 1] - offsets[depth])
             continue;
-        auto& value = sums.values()[k];
+        auto& value = sums.values()[count];
         const auto& trace = strain.coefficient(trace_slot, k);
         R normal;
         if (trace.sign() != 0 && law.lambda.sign() != 0)
@@ -836,12 +838,13 @@ void add_first_piola(const PgFlatVolumeGradient& f, const Stress& s, std::span<T
     }
     R product;
     for (const auto* term : active.values().first(count)) {
-        for (const auto k : s.keys.values().first(s.count)) {
+        for (std::size_t n = 0; n < s.count; ++n) {
+            const auto k = s.keys.values()[n];
             math.visit(1);
             const auto power = all_powers[k];
             auto& p = output[cubic_key(
                 {term->u + power.u, term->v + power.v, term->depth + power.depth}, output.size())];
-            const auto& sym = s.values.values()[k];
+            const auto& sym = s.values.values()[n];
             for (unsigned i = 0; i < dim; ++i)
                 for (unsigned j = 0; j < dim; ++j)
                     for (unsigned a = 0; a < dim; ++a) {
@@ -1047,11 +1050,11 @@ NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolum
         ProjectedEnergyGradient projected_gradient{f, bits, math, &storage.gradient};
         std::array<ProjectionLane, mandel_components> s_lanes;
         auto& projected_s = storage.projected;
-        prepare_stress(projected_s, math);
+        prepare_stress(projected_s, s.values.size(), math);
         const NativeDualClear clear{projected_s.values};
         projected_s.count = s.count;
         std::ranges::copy(s.keys.values().first(s.count), projected_s.keys.values().begin());
-        for (const auto k : projected_s.keys.values().first(s.count)) {
+        for (std::size_t k = 0; k < s.count; ++k) {
             math.visit(1);
             for (unsigned component = 0; component < mandel_components; ++component)
                 projected_s.values.values()[k][component] = project_coefficient(
@@ -1173,7 +1176,7 @@ projected_original_action(const PgPreparedPatch& patch, const PgFlatVolumeGradie
         lane.error = math.mul(material.twice_mu, green.lanes[c].error);
         if (c < dim)
             lane.error = math.add(lane.error, math.mul(lambda, green.lanes[trace_slot].error));
-        for (const auto k : stress.keys.values().first(stress.count)) {
+        for (std::size_t k = 0; k < stress.count; ++k) {
             math.visit(1);
             add_magnitude(lane.norm, stress.values.values()[k][c], math);
         }
@@ -1351,9 +1354,10 @@ void tangent_polynomial(unsigned first, unsigned second,
         }
     }
     if (i == k) {
-        for (const auto key : s.keys.values().first(s.count)) {
+        for (std::size_t n = 0; n < s.count; ++n) {
+            const auto key = s.keys.values()[n];
             math.visit(1);
-            const auto& geometric = s.values.values()[key][symmetric_slot[l * dim + j]];
+            const auto& geometric = s.values.values()[n][symmetric_slot[l * dim + j]];
             if (geometric.sign() != 0)
                 accumulate_exact(coefficient[key], geometric, math);
         }
@@ -1640,12 +1644,12 @@ bool integer_piola(ActiveGradient gradient, const Stress& stress, std::span<Tens
             buffer.values().first(static_cast<std::size_t>(slots)).subspan(cubic_slots + a.size());
         const auto scale = [&](const auto& items, const auto& read, std::span<Integer> values) {
             Integer common{1};
-            for (const auto key : items)
+            for (const auto& key : items)
                 for (const auto& value : read(key))
                     include_denominator(common, value, math);
             std::uint64_t bits = 0;
             std::size_t offset = 0;
-            for (const auto key : items)
+            for (const auto& key : items)
                 for (const auto& value : read(key)) {
                     auto& cell = values[offset++];
                     cell = scale_native(common, value, math);
@@ -1655,8 +1659,9 @@ bool integer_piola(ActiveGradient gradient, const Stress& stress, std::span<Tens
         };
         const auto [da, wa] =
             scale(gradient, [](const auto* term) -> const auto& { return term->tensor; }, a);
-        const auto [db, wb] =
-            scale(keys, [&](auto k) -> const auto& { return stress.values.values()[k]; }, b);
+        const auto [db, wb] = scale(
+            stress.values.values().first(stress.count),
+            [](const auto& value) -> const auto& { return value; }, b);
         const auto cap = math.limits.algebra.maximum_work_bits;
         check_native_width(partition_add(rank_bits(da), rank_bits(db)), cap);
         check_native_width(
