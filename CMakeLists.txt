@@ -216,6 +216,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
     src/coupling/j1_initial_system.cpp
     src/coupling/case_beam_reference.cpp
     src/coupling/case_beam_weld.cpp
+    src/coupling/case_beam_weld_interval.cpp
     src/coupling/case_beam_bdf2.cpp
     src/coupling/case_beam_mass_action.cpp
     src/coupling/case_beam_reference_velocity.cpp
