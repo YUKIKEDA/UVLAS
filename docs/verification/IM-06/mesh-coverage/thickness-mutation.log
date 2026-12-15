@@ -1,0 +1,21 @@
+Filters: [MAT-D05]
+Randomness seeded to: 19
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unchecked-test is a Catch2 v3.16.1 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+Authenticated mesh sidecars bind original faces to existing Case PGs
+-------------------------------------------------------------------------------
+tests/io/reference_input_test.cpp:1406
+...............................................................................
+
+tests/io/reference_input_test.cpp:3231: FAILED:
+  REQUIRE_FALSE( qualified )
+with expansion:
+  !{?}
+
+===============================================================================
+test cases:  1 |  0 passed | 1 failed
+assertions: 19 | 18 passed | 1 failed

@@ -1,0 +1,74 @@
+[
+  {
+    "density": [
+      1,
+      2
+    ],
+    "exact": {
+      "translation_translation": "11/8",
+      "translation_depth": "15/128",
+      "depth_translation": "15/128",
+      "depth_depth": "191/1536",
+      "rotation_rotation": "895/1536",
+      "rotation_translation": "15/128",
+      "v_w": "281/1536",
+      "w_v": "281/1536"
+    },
+    "swapped": {
+      "translation_translation": "13/8",
+      "translation_depth": "-15/128",
+      "depth_translation": "-15/128",
+      "depth_depth": "193/1536",
+      "rotation_rotation": "1025/1536",
+      "rotation_translation": "-15/128",
+      "v_w": "103/1536",
+      "w_v": "103/1536"
+    },
+    "omitted": {
+      "translation_translation": "11/8",
+      "translation_depth": "0",
+      "depth_translation": "0",
+      "depth_depth": "0",
+      "rotation_rotation": "11/24",
+      "rotation_translation": "0",
+      "v_w": "0",
+      "w_v": "0"
+    }
+  },
+  {
+    "density": [
+      2,
+      1
+    ],
+    "exact": {
+      "translation_translation": "13/8",
+      "translation_depth": "-15/128",
+      "depth_translation": "-15/128",
+      "depth_depth": "193/1536",
+      "rotation_rotation": "1025/1536",
+      "rotation_translation": "-15/128",
+      "v_w": "103/1536",
+      "w_v": "103/1536"
+    },
+    "swapped": {
+      "translation_translation": "11/8",
+      "translation_depth": "15/128",
+      "depth_translation": "15/128",
+      "depth_depth": "191/1536",
+      "rotation_rotation": "895/1536",
+      "rotation_translation": "15/128",
+      "v_w": "281/1536",
+      "w_v": "281/1536"
+    },
+    "omitted": {
+      "translation_translation": "13/8",
+      "translation_depth": "0",
+      "depth_translation": "0",
+      "depth_depth": "0",
+      "rotation_rotation": "13/24",
+      "rotation_translation": "0",
+      "v_w": "0",
+      "w_v": "0"
+    }
+  }
+]

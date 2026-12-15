@@ -1,4 +1,11 @@
+Orthotropic plies recover positive quarter-turn and identity frames
 Filters: [MAT-D05]
 Randomness seeded to: 19
 ===============================================================================
 All tests passed (57 assertions in 1 test case)
+
+An orthotropic upper ply rejects a swapped Case material direction
+Filters: [MAT-D05]
+Randomness seeded to: 19
+===============================================================================
+All tests passed (37 assertions in 1 test case)
