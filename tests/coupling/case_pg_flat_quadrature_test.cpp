@@ -612,13 +612,16 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     const auto generation = core::NumericalGeneration{71};
     auto retain_original = plan;
     retain_original.tangent_retention = pg::detail::PgFlatTangentRetention::OriginalEnclosure;
-    const auto reduced = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+    auto prepared = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
         chart, {id, residual}, tangent, generation, retain_original, workspace, memory));
+    const auto reduced = std::move(prepared);
+    // The source no longer owns the packed entries.
+    CHECK_FALSE(prepared.original_tangent()); // NOLINT(bugprone-use-after-move)
     const auto original = reduced.original_tangent();
     if (!original)
         FAIL("The requested original tangent must be retained");
     CHECK(original->entry_radius.sign() == 0);
-    REQUIRE(original->lower_centers.size() == reduced.center().values().size());
+    std::size_t lower_slot = 0;
     REQUIRE(reduced.chart() == id);
     REQUIRE(reduced.center().columns() == static_cast<core::Index>(size));
     REQUIRE(reduced.projected_rhs().precision() == core::Precision::TwoWord);
@@ -667,12 +670,16 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
             const auto center = from_word(centers[slot]);
             const auto radius = from_word(radii[slot]);
             CHECK(abs(expected - center) <= radius);
-            if (row >= column)
-                CHECK(exact(original->lower_centers[slot]) == expected);
+            if (row >= column) {
+                REQUIRE(lower_slot < original->lower_centers.size());
+                CHECK(exact(original->lower_centers[lower_slot]) == expected);
+                ++lower_slot;
+            }
             ++slot;
         }
         CHECK(slot == end);
     }
+    CHECK(lower_slot == original->lower_centers.size());
     // Construct the same operator as one upper triangle, independently of
     // the rank-one action above. Every column must survive reuse, including
     // basis directions orthogonal to both selected components.
@@ -2016,6 +2023,7 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         CHECK(centers->entry_radius.sign() == 0);
         REQUIRE(reduced.center().rows() == static_cast<core::Index>(reduced_order));
         Q quadratic = 0;
+        std::size_t lower_slot = 0;
         const auto chart_columns = exact_chart.free_columns();
         const auto& values = reduced.center();
         const auto offsets = values.column_offsets();
@@ -2025,7 +2033,8 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
                 const auto row = static_cast<std::size_t>(values.row_indices()[ordinal]);
                 if (row < column)
                     continue;
-                const auto k = exact(centers->lower_centers[ordinal]);
+                REQUIRE(lower_slot < centers->lower_centers.size());
+                const auto k = exact(centers->lower_centers[lower_slot++]);
                 quadratic +=
                     (row == column ? 1 : 2) * k *
                     exact(direction[static_cast<std::size_t>(chart_columns[row / 3])][row % 3]) *
@@ -2263,6 +2272,7 @@ void verify_transient_block(TransientCheck check) {
             const auto entries = reduced.original_tangent();
             if (!entries)
                 FAIL("The physical dynamic tangent must be retained");
+            std::size_t lower_slot = 0;
             const auto offsets = reduced.center().column_offsets();
             for (std::size_t col = 0; col < order; ++col)
                 for (auto at = offsets[col]; at < offsets[col + 1]; ++at) {
@@ -2270,11 +2280,13 @@ void verify_transient_block(TransientCheck check) {
                     const auto row = static_cast<std::size_t>(reduced.center().row_indices()[idx]);
                     if (row < col)
                         continue;
-                    const auto coefficient = exact(entries->lower_centers[idx]);
+                    REQUIRE(lower_slot < entries->lower_centers.size());
+                    const auto coefficient = exact(entries->lower_centers[lower_slot++]);
                     rows[row] += coefficient * exact(delta[col / 3][col % 3]);
                     if (row != col)
                         rows[col] += coefficient * exact(delta[row / 3][row % 3]);
                 }
+            CHECK(lower_slot == entries->lower_centers.size());
             const Q radius = magnitude * exact(entries->entry_radius);
             const Q tolerance{1, 1'000'000'000'000LL};
             for (const auto& row : rows) {
