@@ -40,7 +40,7 @@ std::optional<Forecast>
 forecast(const PgReferenceBasis& basis, const PgIntegrationPartition& partition,
          std::span<const PgOwnedDiscreteVolumePoint> rule, std::size_t depths, Count entries,
          Count rank, Count held_rationals, ReferenceArithmetic& math,
-         const PgDiscreteGramLimits& limits, const Work& used) {
+         const PgDiscreteGramLimits& limits, const Work& used, bool compact_parent) {
     static_assert(workers == 4);
     constexpr Count native = std::numeric_limits<RankWord>::digits;
     constexpr Count M = 8192 / native, W = (1536 + native - 1) / native;
@@ -159,6 +159,10 @@ forecast(const PgReferenceBasis& basis, const PgIntegrationPartition& partition,
     const Count finalize_integer =
         partition_mul(entries, partition_add(2 * workers * accum_words, 3 + 2 * M));
     auto all = result.sum;
+    // Parent promotion happens after worker settlement. Include every possible
+    // wider interval in admission without charging it to the child reservation.
+    if (compact_parent)
+        all.bytes = partition_add(all.bytes, partition_mul(entries, sizeof(Sum)));
     all.add(
         {partition_mul(2 * entries, sizeof(RationalStorage)), 2 * entries, 0, finalize_integer});
     const auto avail_visits = limits.arithmetic.maximum_partition_visits - math.partition_visits;

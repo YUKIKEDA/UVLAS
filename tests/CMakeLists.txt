@@ -1949,6 +1949,11 @@ set_tests_properties(coupling.mixed_step_inputs PROPERTIES
     TIMEOUT "$<IF:$<CONFIG:Debug>,1800,600>")
 option(UVLAS_VERIFY_MIXED_NEWTON "Run the complete mixed Case Newton and direct force verification" OFF)
 if(UVLAS_VERIFY_MIXED_NEWTON)
+    add_test(NAME coupling.mixed_two_steps
+        COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-two-steps]")
+    set_tests_properties(coupling.mixed_two_steps PROPERTIES
+        LABELS "integration;verification;negative;V-PG;V-AERO;J1-D01;J1-D02;J1-D03"
+        TIMEOUT 28800)
     add_test(NAME coupling.mixed_first
         COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-first]")
     set_tests_properties(coupling.mixed_first PROPERTIES

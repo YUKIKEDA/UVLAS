@@ -1,3 +1,4 @@
+#include "pg_composed_basis.hpp"
 #include "pg_reference_domain.hpp"
 #include "pg_trace_polynomial.hpp"
 
@@ -183,26 +184,29 @@ struct RestrictedTrace {
            math.compare(first, last) < 0;
 }
 
+template <std::size_t capacity>
 void transform_columns(ReferenceArithmetic& math, const TracePatch& side,
                        std::span<ExactRational> entries, std::size_t slots) {
     const auto rank = static_cast<std::size_t>(side.columns);
     // Apply B*T backwards to retain all earlier untransformed columns.
+    ExactRational factor, product;
     for (std::size_t end = rank; end > 0; --end) {
         const auto j = end - 1;
-        std::array<ExactRational, (pg_trace_basis_max_degree + 1) * (pg_trace_basis_max_degree + 1)>
-            output{};
+        const auto transform =
+            PgComposedBasis::transform_column(side.patch.conditioning(), {partition_index(j)});
+        std::array<ExactRational, capacity> output{};
         for (std::size_t i = 0; i <= j; ++i) {
             math.visit(1);
             math.charge();
-            const auto factor = partition_take(side.patch.conditioning().transform_coefficient(
-                {partition_index(i)}, {partition_index(j)}, math.leaf_limits, math.plan));
-            if (factor.sign() == 0)
+            if (transform.units[i] == 0)
                 continue;
+            factor = rank_materialize_dyadic(transform.units[i], transform.fractional_bits,
+                                             math.leaf_limits, math.plan, &factor);
             for (std::size_t k = 0; k < slots; ++k) {
                 math.visit(1);
                 const auto& source = entries[i * slots + k];
                 if (source.sign() != 0)
-                    output[k] = math.add(output[k], math.mul(source, factor));
+                    accumulate_exact_product(math, output[k], source, factor, product);
             }
         }
         for (std::size_t k = 0; k < slots; ++k)
@@ -261,7 +265,7 @@ void fill_trace_columns(ReferenceArithmetic& math, const TracePatch& side,
             first += count;
         }
     }
-    transform_columns(math, side, entries, pg_trace_row_count);
+    transform_columns<pg_trace_row_count>(math, side, entries, pg_trace_row_count);
 }
 
 using TraceRow = core::PlannedBuffer<PgTraceSparseEntry>;
@@ -279,12 +283,13 @@ trace_row_value(ReferenceArithmetic& math, std::span<const PgTraceSparseEntry> t
                 std::span<const PgCartesianExactPosition> left,
                 std::span<const PgCartesianExactPosition> right) {
     PgCartesianExactPosition value;
+    ExactRational product;
     for (const auto& term : terms) {
         const auto column = static_cast<std::size_t>(term.column);
         const auto& xyz = column < left.size() ? left[column] : right[column - left.size()];
         math.visit(1);
         for (std::size_t k = 0; k < value.size(); ++k)
-            value[k] = math.add(value[k], math.mul(term.coefficient, xyz[k]));
+            accumulate_exact_product(math, value[k], term.coefficient, xyz[k], product);
     }
     return value;
 }
@@ -655,7 +660,8 @@ void fill_surface(ReferenceArithmetic& m, const TracePatch& side, PgCellIndex ce
             }
         }
     }
-    transform_columns(m, side, table, stride * stride);
+    transform_columns<(pg_trace_basis_max_degree + 1) * (pg_trace_basis_max_degree + 1)>(
+        m, side, table, stride * stride);
 }
 } // namespace
 

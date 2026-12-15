@@ -80,7 +80,8 @@ private:
     [[nodiscard]] std::array<std::array<ExactRational, 3>, 3>
     numerator_jet(detail::ReferenceArithmetic&, PgRankBasisColumn,
                   const detail::BasisReferencePoint&, bool derivatives = true,
-                  detail::PgRankMonomialPowers* powers = nullptr) const;
+                  detail::PgRankMonomialPowers* powers = nullptr,
+                  std::array<ExactRational, 3>* scratch = nullptr) const;
     [[nodiscard]] detail::BasisReferenceSample
     sample(detail::ReferenceArithmetic&, const detail::BasisReferencePoint&,
            const std::array<std::array<ExactRational, 3>, 3>&) const;

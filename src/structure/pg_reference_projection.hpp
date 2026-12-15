@@ -18,9 +18,10 @@ struct PgProjectedWord {
     double low{};
 };
 
-[[nodiscard]] inline ExactRational reference_binary64(ReferenceArithmetic& math, double value) {
+[[nodiscard]] inline ExactRational reference_binary64(ReferenceArithmetic& math, double value,
+                                                      ExactRational* scratch = nullptr) {
     math.charge();
-    return partition_take(ExactRational::from_binary64(value, math.leaf_limits, math.plan));
+    return partition_take(ExactFactory::binary64(value, math.leaf_limits, math.plan, scratch));
 }
 
 /// Compare a + b sqrt(g) with a rational dyadic threshold. The square of the

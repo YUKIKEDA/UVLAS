@@ -25,7 +25,14 @@ const ExactRational* PgFlatLowerView::match(std::size_t row, const Integer& sum,
 
     // The transposed entry is only a candidate. Both cross products must fit
     // and agree exactly before its already reduced fraction can be copied.
-    const auto& candidate = values[start + static_cast<std::size_t>(at - prior.begin())];
+    if (row >= lower_ends.size())
+        return nullptr;
+    const auto end = static_cast<std::size_t>(lower_ends[row]);
+    const auto begin = row == 0 ? 0 : static_cast<std::size_t>(lower_ends[row - 1]);
+    const auto distance = static_cast<std::size_t>(prior.end() - at);
+    if (end > values.size() || begin > end || distance > end - begin)
+        return nullptr;
+    const auto& candidate = values[end - distance];
     if (candidate.sign() == 0 ||
         partition_add(rank_bits(sum), candidate.denominator_bits()) > cap ||
         partition_add(rank_bits(denominator), candidate.numerator_bits()) > cap)
@@ -60,15 +67,24 @@ struct FactorRow {
 void subtract_scaled(ReferenceArithmetic& math, Position& from, const ExactRational& scale,
                      const Position& value, std::uint8_t components = 7) {
     for (std::size_t k = 0; k < from.size(); ++k)
-        if ((components & (1U << k)) != 0)
-            from[k] = math.sub(from[k], math.mul(scale, value[k]));
+        if ((components & (1U << k)) != 0) {
+            auto product = math.mul(scale, value[k]);
+            // The product and the old accumulator both expire after subtraction.
+            auto& spare = from[k].sign() == 0 ? product : from[k];
+            math.charge();
+            from[k] = partition_take(
+                ExactFactory::difference(from[k], product, math.leaf_limits, math.plan, spare));
+        }
 }
 
 void divide_by(ReferenceArithmetic& math, Position& value, const ExactRational& divisor,
                std::uint8_t components) {
     for (std::size_t k = 0; k < value.size(); ++k)
-        if ((components & (1U << k)) != 0)
-            value[k] = math.div(value[k], divisor);
+        if ((components & (1U << k)) != 0) {
+            math.charge();
+            value[k] = partition_take(
+                ExactFactory::quotient(value[k], divisor, math.leaf_limits, math.plan, value[k]));
+        }
 }
 
 Position copy_position(ReferenceArithmetic& math, const Position& value) {
@@ -402,9 +418,14 @@ struct PgSparseChart::Data {
     template <class Rhs>
     [[nodiscard]] core::PlannedBuffer<Position>
     solve(ReferenceArithmetic& math, const PgGlobalConstraints& original,
-          std::span<const Position> independent, Rhs rhs) const {
-        auto q = allocate<Position>(math, stable_to_global.size());
-        auto transformed = allocate<Position>(math, rank);
+          std::span<const Position> independent, Rhs rhs,
+          PgFlatColumnScratch* scratch = nullptr) const {
+        auto q = scratch && scratch->native.size() != 0
+                     ? std::move(scratch->native)
+                     : allocate<Position>(math, stable_to_global.size());
+        auto transformed = scratch && scratch->transformed.size() != 0
+                               ? std::move(scratch->transformed)
+                               : allocate<Position>(math, rank);
         for (std::size_t j = 0; j < independent.size(); ++j) {
             math.visit(1);
             q.values()[static_cast<std::size_t>(free.values()[j])] =
@@ -426,6 +447,8 @@ struct PgSparseChart::Data {
                 partition_fail(core::FailureCode::InvalidInput);
         }
         math.cancel();
+        if (scratch)
+            PgFlatColumnScratch::recycle(scratch->transformed, std::move(transformed));
         return q;
     }
 };
@@ -650,7 +673,8 @@ const PgGlobalConstraints& PgSparseChart::original() const& noexcept {
 core::Result<core::PlannedBuffer<Position>>
 PgSparseChart::lift_impl(PgSparseChartInput r, PgSparseChartInput rhs, RhsKind kind,
                          const PgReferenceLimits& limits, core::Workspace& workspace,
-                         core::ResourcePlan& plan) const noexcept {
+                         core::ResourcePlan& plan,
+                         detail::PgFlatColumnScratch* scratch) const noexcept {
     return partition_entry([&]() -> core::Result<core::PlannedBuffer<Position>> {
         ReferenceArithmetic math{limits, plan};
         math.cancel();
@@ -671,13 +695,16 @@ PgSparseChart::lift_impl(PgSparseChartInput r, PgSparseChartInput rhs, RhsKind k
         math.admit(partition_add(reference_live_rationals, work));
         const Position zero{};
         const auto original = original_.original_rows();
-        return data.solve(math, original_, r.values, [&](std::size_t i) -> const Position& {
-            if (kind == RhsKind::Fixed)
-                return original[i].prescribed;
-            if (kind == RhsKind::Explicit)
-                return rhs.values[i];
-            return zero;
-        });
+        return data.solve(
+            math, original_, r.values,
+            [&](std::size_t i) -> const Position& {
+                if (kind == RhsKind::Fixed)
+                    return original[i].prescribed;
+                if (kind == RhsKind::Explicit)
+                    return rhs.values[i];
+                return zero;
+            },
+            scratch);
     });
 }
 
@@ -728,7 +755,9 @@ PgSparseChart::transpose_impl(PgSparseChartInput input, const PgReferenceLimits&
         const auto rows = scratch ? 0 : static_cast<std::uint64_t>(info.rows);
         const auto live = partition_add(partition_mul(2, force.size()), rows);
         math.admit(partition_add(reference_live_rationals, partition_mul(3, live)));
-        auto reduced = allocate<Position>(math, data.free.size());
+        auto reduced = scratch && scratch->reduced.size() != 0
+                           ? std::move(scratch->reduced)
+                           : allocate<Position>(math, data.free.size());
         if (scratch && scratch->rows.size() != 0) {
             if (scratch->rows.size() != partition_mul(3, force.size()))
                 partition_fail(core::FailureCode::InvalidInput);

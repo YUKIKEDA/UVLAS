@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pg_reference_accumulate.hpp"
 #include "pg_reference_polynomials.hpp"
 
 #include <algorithm>
@@ -40,12 +41,13 @@ inline void trace_add_scaled(ReferenceArithmetic& math, PgTracePolynomial& sum,
                              const PgTracePolynomial& value, const ExactRational& scale) {
     if (scale.sign() == 0 || value.zero())
         return;
+    ExactRational product;
     sum.degree = std::max(sum.degree, value.degree);
     for (std::size_t k = 0; k <= value.degree; ++k) {
         math.visit(1);
         if (value.coefficients[k].sign() != 0)
-            sum.coefficients[k] =
-                math.add(sum.coefficients[k], math.mul(value.coefficients[k], scale));
+            accumulate_exact_product(math, sum.coefficients[k], value.coefficients[k], scale,
+                                     product);
     }
     sum.trim();
 }
@@ -56,6 +58,7 @@ inline void trace_add_scaled(ReferenceArithmetic& math, PgTracePolynomial& sum,
     PgTracePolynomial result;
     if (left.zero() || right.zero())
         return result;
+    ExactRational product;
     result.degree = left.degree + right.degree;
     if (result.degree > pg_trace_max_degree)
         partition_fail(core::FailureCode::ResourceExceeded);
@@ -66,9 +69,8 @@ inline void trace_add_scaled(ReferenceArithmetic& math, PgTracePolynomial& sum,
         for (std::size_t j = 0; j <= right.degree; ++j) {
             math.visit(1);
             if (right.coefficients[j].sign() != 0)
-                result.coefficients[i + j] =
-                    math.add(result.coefficients[i + j],
-                             math.mul(left.coefficients[i], right.coefficients[j]));
+                accumulate_exact_product(math, result.coefficients[i + j], left.coefficients[i],
+                                         right.coefficients[j], product);
         }
     }
     result.trim();

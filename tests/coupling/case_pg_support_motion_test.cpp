@@ -5426,7 +5426,7 @@ void verify_aero_momentum(MixedEndpoint&& endpoint, const c::CasePgChart& owner,
     }
 }
 
-enum class MixedSolveCheck : std::uint8_t { Skip, Inputs, Full, First };
+enum class MixedSolveCheck : std::uint8_t { Skip, Inputs, Full, First, Two };
 void verify_mixed_momentum(const c::PgMixedResult& answer, const c::CasePgChart& owner,
                            const MixedWakeNumerics& resources,
                            const c::CaseMaterialSurfaceModel& destination,
@@ -5434,7 +5434,8 @@ void verify_mixed_momentum(const c::PgMixedResult& answer, const c::CasePgChart&
                            const PgReferenceLimits& work, const c::PgFlatStructuralLimits& caps,
                            std::span<const PgCartesianExactPosition> prev,
                            const c::CasePgBareJ1State* initial, core::Workspace& workspace,
-                           core::ResourcePlan& plan) {
+                           core::ResourcePlan& plan,
+                           const c::PgMixedFollowing* accepted = nullptr) {
     namespace ae = aero::detail;
     const auto& graph = owner.chart();
     const auto id = take(graph.identity());
@@ -5466,9 +5467,17 @@ void verify_mixed_momentum(const c::PgMixedResult& answer, const c::CasePgChart&
                 initial_rate = Q{words->hi.values()[index]} + Q{words->lo.values()[index]};
             }
             // Substitute q_-1 = q0 - h v0 and v_-1 = v0 - h a0 into BDF2.
-            const Q speed = (q(answer.position.values()[j][k]) - position) * 6 / 5 - velocity / 2;
+            const Q current = q(answer.position.values()[j][k]);
+            Q speed = (current - position) * 6 / 5 - velocity / 2;
+            Q rate = (speed - velocity) * 6 / 5 - initial_rate / 2;
+            if (accepted) {
+                REQUIRE(initial);
+                const Q q1 = q(accepted->motion.position_metres.values[j][k]);
+                const Q v1 = q(accepted->motion.velocity_metres_per_second.values[j][k]);
+                speed = (3 * current - 4 * q1 + position) * 2 / 5;
+                rate = (3 * speed - 4 * v1 + velocity) * 2 / 5;
+            }
             CHECK(q(answer.velocity.values()[j][k]) == speed);
-            const Q rate = (speed - velocity) * 6 / 5 - initial_rate / 2;
             acceleration[j][k] = rat(f, numerator(rate), denominator(rate));
         }
     const auto expanded = take(graph.tangent({id, acceleration}, work, workspace, plan));
@@ -5530,6 +5539,7 @@ void verify_mixed_momentum(const c::PgMixedResult& answer, const c::CasePgChart&
 }
 
 void verify_first_motion(
+    bool continuous,
     const std::function<c::CaseMaterialSurfaceModel(const c::PgAeroTrial&)>& bind_loads,
     const c::CasePgChart& owner, const MixedWakeNumerics& resources,
     const c::PgMixedStage& air_input, c::PgMixedWorkspace& workspaces,
@@ -5612,6 +5622,121 @@ void verify_first_motion(
     const auto& startup =
         std::get<std::reference_wrapper<const c::CasePgBareJ1State>>(air_input.history.earlier)
             .get();
+    if (continuous) {
+        namespace ae = aero::detail;
+        REQUIRE(following.older.points.size() == 4);
+        REQUIRE(following.older.preceding_births);
+        REQUIRE(q(following.previous.seconds) == 0);
+        REQUIRE(q(following.motion.seconds) == Q{5} / 4);
+        const auto field = [](const PgCartesianWords& words, std::size_t j) -> Q {
+            return Q{words.high[j]} + (words.low.empty() ? Q{} : Q{words.low[j]});
+        };
+        for (std::size_t j = 0; j < free.size(); ++j)
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto index = 3 * static_cast<std::size_t>(free[j]) + k;
+                CHECK(q(following.previous.position_metres.values[j][k]) ==
+                      field(startup.initial().position(), index));
+                CHECK(q(following.previous.velocity_metres_per_second.values[j][k]) ==
+                      field(startup.initial().velocity(), index));
+            }
+        constexpr auto epoch = ae::ReleaseEpoch{9002};
+        constexpr std::array targets{ae::PointId{113}, ae::PointId{114}, ae::PointId{116},
+                                     ae::PointId{115}};
+        std::vector<c::WakeMaterialPoint> advancing, births, retained;
+        for (std::size_t j = 0; j < 4; ++j) {
+            auto old = following.current.points[j];
+            CHECK(old.release == following.older.points[j].release);
+            CHECK(old.release.point == following.older.points[j].point);
+            old.wake_facet = ae::FacetId{j < 2 ? 304U : 306U};
+            const c::WakeMaterialPoint added{
+                {old.release.point, epoch}, targets[j], ae::FacetId{j < 2 ? 300U : 302U}};
+            advancing.push_back(old);
+            advancing.push_back(added);
+            births.push_back(added);
+            retained.push_back(old);
+        }
+        const std::array panels{
+            c::DiscreteWakePanel{ae::FacetId{300}, c::AttachedWakeFront{}, ae::P1StrengthId{91}},
+            c::DiscreteWakePanel{ae::FacetId{302}, c::AttachedWakeFront{}, ae::P1StrengthId{92}},
+            c::DiscreteWakePanel{ae::FacetId{304}, ae::P1StrengthId{91}, ae::P1StrengthId{111}},
+            c::DiscreteWakePanel{ae::FacetId{306}, ae::P1StrengthId{92}, ae::P1StrengthId{112}}};
+        const auto history = following.history(panels);
+        auto transport = air_input.transport;
+        transport.material.maximum_particles = 8;
+        transport.transport.maximum_particles = 8;
+        transport.velocity.max_particles = 8;
+        const auto t2 = f.r("5", "2");
+        with_material_quad(
+            plan, 0., nullptr,
+            [&](const ae::GeometryInput& input, const ae::GlobalTopology& topology,
+                const ae::GlobalContactState&, const ae::GlobalLimits& bounds,
+                ae::GeometryWorkspace& coordinates, ae::GlobalWorkspace& global) {
+                const auto& a = air_input.predictor;
+                auto address = a.address;
+                address.step = 2;
+                const c::PgAeroChart chart{topology, input, a.chart.load_edges};
+                const c::CaseMixedAeroWake wake{following.current, advancing, epoch,
+                                                transport.material};
+                const c::CaseMixedAeroAssembly assembly{
+                    chart, a.surfaces, a.clock, a.current_clock, address, a.clock_limits, &wake};
+                auto aero = air_input.aero;
+                aero.contact = bounds;
+                const c::PgMixedStage second_air{
+                    typed,       air_input.map, assembly,       air_input.prescribed,
+                    {715, 1000}, history,       air_input.load, air_input.circulation,
+                    transport,   aero};
+                const c::PgMixedStructure model{owner,
+                                                parts.front(),
+                                                following.motion,
+                                                following.previous,
+                                                t2,
+                                                following.motion.position_metres};
+                c::PgMixedWorkspace second_work{
+                    workspaces.curves, workspaces.kinematics, coordinates,       global,
+                    workspaces.shared, workspaces.local,      workspaces.kernel, workspace};
+                auto crossed = model;
+                crossed.previous.velocity_metres_per_second =
+                    following.previous.velocity_metres_per_second;
+                check_failure(
+                    c::solve_pg_mixed_newton(crossed, second_air, settings, second_work, plan),
+                    core::FailureCode::StaleGeneration);
+                auto mismatched = model;
+                mismatched.older.position_metres = following.motion.position_metres;
+                check_failure(
+                    c::solve_pg_mixed_newton(mismatched, second_air, settings, second_work, plan),
+                    core::FailureCode::StaleGeneration);
+                const auto solved =
+                    take(c::solve_pg_mixed_newton(model, second_air, settings, second_work, plan));
+                REQUIRE(solved.evaluations > 1);
+                const auto& final = solved.history.values()[solved.evaluations - 1];
+                CHECK(final.momentum <= settings.force_newtons);
+                CHECK(final.transport <= settings.velocity_metres_per_second);
+                CHECK(final.normal_velocity <= settings.velocity_metres_per_second);
+                CHECK(final.circulation_change <= settings.circulation_metres_squared_per_second);
+                const auto result = take(solved.following(history, steps, plan));
+                CHECK(q(result.motion.seconds) == Q{5} / 2);
+                REQUIRE(result.current.points.size() == 8);
+                REQUIRE(result.boundary.history.columns.size() == 4);
+                verify_mixed_wake_bdf2(solved.transport, air_input.history.parent.wake.source,
+                                       following.boundary, result.boundary, retained,
+                                       following.older.points);
+                verify_mixed_wake_trapezoid(solved.transport, following.boundary, result.boundary,
+                                            births);
+                for (std::size_t j = 0; j < 8; ++j) {
+                    const auto row = take(solved.transport.material_row(j));
+                    for (const auto& component : row.residual) {
+                        const auto [value, width] = mixed_wake_envelope(component);
+                        CHECK(abs(value) + width < Q{1} / 1000000000);
+                    }
+                }
+                const auto second_destination = bind_loads(solved.stage);
+                verify_mixed_momentum(solved, owner, resources, second_destination, parts, work,
+                                      caps, prev, &startup, workspace, plan, &following);
+            },
+            MaterialQuadWake::SecondRow, MixedAdvection::Gust, 0., test_geometry::context(), {},
+            1000);
+        return;
+    }
     const auto destination = bind_loads(answer.stage);
     verify_mixed_momentum(answer, owner, resources, destination, parts, work, caps, prev, &startup,
                           workspace, plan);
@@ -5689,8 +5814,33 @@ void verify_dynamic_motion(const c::CasePgChart& owner, const MixedWakeContinuat
     foreign.previous.position_metres.identity.bytes.front() ^= std::byte{1};
     check_failure(c::solve_pg_mixed_newton(foreign, air_input, settings, workspaces, plan),
                   core::FailureCode::StaleGeneration);
-    if (mode == MixedSolveCheck::Inputs)
+    if (mode == MixedSolveCheck::Inputs) {
+        // Both time levels have the same fixed constraint chart. Only the
+        // values themselves distinguish the deliberately crossed rows below.
+        auto replay = air_input.history;
+        auto& past = std::get<c::PgMixedEarlier>(replay.earlier);
+        past.motion.emplace(std::array{structure_input.previous, structure_input.older});
+        const c::PgMixedStage replay_stage{
+            typed,  air_input.map,  air_input.predictor,   air_input.prescribed, air_input.stamp,
+            replay, air_input.load, air_input.circulation, air_input.transport,  air_input.aero};
+        const auto predict = [&](const c::PgMixedStructure& test_input) {
+            return c::predict_pg_mixed_step(test_input, replay_stage, settings, workspaces, plan);
+        };
+        for (const auto older : {false, true}) {
+            auto wrong_position = structure_input;
+            auto& position_row = older ? wrong_position.older : wrong_position.previous;
+            position_row.position_metres = {id, none};
+            check_failure(predict(wrong_position), core::FailureCode::StaleGeneration);
+            auto wrong_speed = structure_input;
+            auto& speed_row = older ? wrong_speed.older : wrong_speed.previous;
+            speed_row.velocity_metres_per_second = {id, prev};
+            check_failure(predict(wrong_speed), core::FailureCode::StaleGeneration);
+        }
+        const auto prediction = take(predict(structure_input));
+        REQUIRE(prediction.transport.trapezoid);
+        REQUIRE(prediction.transport.bdf2);
         return;
+    }
     const auto answer =
         take(c::solve_pg_mixed_newton(structure_input, air_input, settings, workspaces, plan));
     const auto following = take(answer.following(history, steps, plan));
@@ -5909,7 +6059,8 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                              bool is_bending = false,
                              MixedSolveCheck solve_check = MixedSolveCheck::Skip,
                              bool inspect_start = false) {
-    const bool first_dynamic = solve_check == MixedSolveCheck::First;
+    const bool continuous = solve_check == MixedSolveCheck::Two;
+    const bool first_dynamic = continuous || solve_check == MixedSolveCheck::First;
     const bool dynamic = solve_check != MixedSolveCheck::Skip;
     namespace ae = uvlas::aero::detail;
     bool second_kinematics = false, initial_acceleration = false;
@@ -6054,7 +6205,8 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
     trim_half(first_surface, false);
     if (external == ExternalTestAttachment::Prescribed) {
         const auto intervals_json =
-            second_growth  ? R"([{"start":0,"end":3.75,"step":1.25,"restart":"initial"}])"
+            (second_growth || continuous)
+                ? R"([{"start":0,"end":3.75,"step":1.25,"restart":"initial"}])"
             : first_growth ? R"([{"start":0,"end":2.5,"step":1.25,"restart":"initial"}])"
                            : R"([{"start":0,"end":2,"step":0.25,"restart":"initial"}])";
         wire.field("analysis").set("intervals", a::parse(intervals_json));
@@ -6124,7 +6276,7 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
             second_surface.field("attachment")
                 .field("motion")
                 .field("translation")
-                .set("domain", a::parse(second_growth ? "[0,3.75]" : "[0,2.5]"));
+                .set("domain", a::parse((second_growth || continuous) ? "[0,3.75]" : "[0,2.5]"));
     } else if (external == ExternalTestAttachment::Fixed) {
         second_surface.set("attachment", a::parse(R"({"kind":"fixed_reference"})"));
     } else {
@@ -7175,6 +7327,7 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                                 curves,           kinematics,      coordinates,      global,
                                 resources.shared, resources.local, resources.kernel, workspace};
                             verify_first_motion(
+                                continuous,
                                 [&](const c::PgAeroTrial& shifted) {
                                     const auto& current_contact = take(shifted.contact()).get();
                                     return take(c::CaseMaterialSurfaceModel::prepare(
@@ -7618,4 +7771,10 @@ TEST_CASE("Transient mixed Case solves every free coordinate with wake transport
 TEST_CASE("A free wake starts with a simultaneously solved mixed shell",
           "[.mixed-first][verification][J1-D01][J1-D02][J1-D03][UW-D03][UW-D04][N4-05]") {
     check_material_assembly(false, false, false, true, MixedSolveCheck::First, true);
+}
+
+TEST_CASE(
+    "A mixed shell consumes the converged first release at the second step",
+    "[.mixed-two-steps][verification][negative][J1-D01][J1-D02][J1-D03][UW-D03][UW-D04][N4-05]") {
+    check_material_assembly(false, false, false, true, MixedSolveCheck::Two, true);
 }

@@ -2,6 +2,7 @@
 
 #include "case_material_reference.hpp"
 #include "case_pg_flat_observation_fields.hpp"
+#include "structure/pg_conditioned_volume_row.hpp"
 
 #include <utility>
 
@@ -93,27 +94,31 @@ PointRow prepare_row(const pg::PgPreparedPatch& patch, core::Index columns, cons
             continue;
         const Position local{m.div((*uv)[0], triangle.twice_area),
                              m.div((*uv)[1], triangle.twice_area), m.copy(depth)};
-        const std::array query{locate(partition, partition_index(i), layer, side, local, m)};
+        const auto query = locate(partition, partition_index(i), layer, side, local, m);
         auto remaining = m.limits;
         remaining.maximum_scalar_operations -= m.scalar_operations;
         remaining.maximum_partition_visits -= m.partition_visits;
         m.reserve_nested_rationals(remaining.algebra,
                                    partition_add(partition_mul(4, row.size()), 24));
-        const auto sampled = partition_take(patch.evaluate_reference(query, remaining, m.plan));
-        m.charge(sampled.call_info.scalar_operations);
-        m.visit(sampled.call_info.partition_visits);
-        const auto& observed = sampled.points.values().front();
+        // Displacements consume N and the physical position, never the
+        // spatial derivatives of each shape. Preserve the selected face or
+        // volume so the layer and incident-row checks remain independent.
+        const auto sampled = partition_take(
+            PgConditionedVolumeRow::evaluate(patch.conditioning(), query, remaining, m.plan));
+        m.charge(sampled.work.scalar_operations);
+        m.visit(sampled.work.partition_visits);
+        const auto& observed = sampled.reference;
         const auto one = m.constant("1");
         if (m.compare(observed.g, one) != 0)
             partition_fail(FailureCode::Unsupported);
-        if (observed.layer != range.id || sampled.columns.size() != row.size() ||
+        if (observed.layer != range.id || sampled.values.size() != row.size() ||
             q0.size() != row.size())
             partition_fail(FailureCode::StaleGeneration);
         // A flat point keeps exact rational shape values, including on a
         // partition cut. The incident rows must agree in the same basis.
         for (std::size_t j = 0; j < row.size(); ++j) {
             m.visit(1);
-            auto shape = flatten(sampled.columns.values()[j].value, m);
+            auto shape = flatten(sampled.values.values()[j], m);
             if (!found)
                 row.values()[j] = std::move(shape);
             else if (m.compare(shape, row.values()[j]) != 0)
@@ -179,10 +184,10 @@ CasePgFlatDisplacement::prepare(const io::SiCase& si, const CasePgChart& owner,
         const auto columns = info.columns();
         if (columns.count <= 0)
             partition_fail(FailureCode::StaleGeneration);
-        // The prepared point row, q0, and the nested point sample can coexist.
+        // Per column: the prepared row, three q0 coordinates and both parts of N.
         const auto count = static_cast<std::uint64_t>(columns.count);
         m.leaf_limits = m.limits.algebra;
-        m.admit(partition_add(reference_live_rationals + 74, partition_mul(12, count)));
+        m.admit(partition_add(reference_live_rationals + 74, partition_mul(6, count)));
         const auto coordinates = read_coordinates(si, point, m);
         auto row = prepare_row(bound.patch(), columns.count, coordinates, point.side.selected(), m);
         const auto global = partition_take(owner.chart().original().info());

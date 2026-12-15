@@ -34,6 +34,8 @@ struct ExactFactory {
                                                 ExactRational* scratch = nullptr);
     // Reuse only unpublished storage. The target can be consumed even on a
     // timing failure; published operands must never alias it.
+    static core::Result<ExactRational> binary64(double, const ExactLimits&, core::ResourcePlan&,
+                                                ExactRational* scratch) noexcept;
     static core::Result<ExactRational> sum_or_copy(const ExactRational&, const ExactRational*,
                                                    const ExactLimits&, core::ResourcePlan&,
                                                    ExactRational* scratch) noexcept;
