@@ -330,7 +330,14 @@ a::JsonToken material_chart_fixture() {
     return wire;
 }
 enum class MixedAdvection : std::uint8_t { Gust, Axial, Shifted };
-enum class MaterialQuadWake : std::uint8_t { None, BareParent, FirstRow, SecondRow, ThirdRow };
+enum class MaterialQuadWake : std::uint8_t {
+    None,
+    BareParent,
+    FirstRow,
+    SecondRow,
+    ThirdRow,
+    ReplaceRow
+};
 
 Q mixed_wake_word(const aero::detail::ScalarWords& words);
 using MixedCorrection = std::span<const c::NonpenetrationVector>;
@@ -346,7 +353,8 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
     const bool disjoint = disjoint_translation.has_value();
     const bool with_te = wake != MaterialQuadWake::None;
     const bool third = wake == MaterialQuadWake::ThirdRow;
-    const bool second = third || wake == MaterialQuadWake::SecondRow;
+    const bool replace = wake == MaterialQuadWake::ReplaceRow;
+    const bool second = third || replace || wake == MaterialQuadWake::SecondRow;
     const bool growth = second || wake == MaterialQuadWake::FirstRow;
     std::optional<p::RationalView> exact_time;
     constexpr std::array<std::uint32_t, 1> one{1}, two{2}, four{4}, five{5}, fifteen{15};
@@ -362,11 +370,13 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
     } else if (growth) {
         exact_time = p::RationalView{1, five, four};
     }
-    const std::array ids{ae::PointId{101}, ae::PointId{102}, ae::PointId{103}, ae::PointId{104},
-                         ae::PointId{105}, ae::PointId{106}, ae::PointId{107}, ae::PointId{108},
-                         ae::PointId{109}, ae::PointId{110}, ae::PointId{111}, ae::PointId{112},
-                         ae::PointId{113}, ae::PointId{114}, ae::PointId{115}, ae::PointId{116},
-                         ae::PointId{117}, ae::PointId{118}, ae::PointId{119}, ae::PointId{120}};
+    std::array ids{ae::PointId{101}, ae::PointId{102}, ae::PointId{103}, ae::PointId{104},
+                   ae::PointId{105}, ae::PointId{106}, ae::PointId{107}, ae::PointId{108},
+                   ae::PointId{109}, ae::PointId{110}, ae::PointId{111}, ae::PointId{112},
+                   ae::PointId{113}, ae::PointId{114}, ae::PointId{115}, ae::PointId{116},
+                   ae::PointId{117}, ae::PointId{118}, ae::PointId{119}, ae::PointId{120}};
+    if (replace)
+        std::copy_n(ids.begin() + 12, 4, ids.begin() + 8);
     const auto binding = test_geometry::binding();
     const std::array<ae::PointBinding, 20> bindings{
         binding, binding, binding, binding, binding, binding, binding, binding, binding, binding,
@@ -374,7 +384,7 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
     const auto first = std::size_t{disjoint ? 6U : 1U};
     const auto last = std::size_t{disjoint ? 7U : 4U};
     const double y_end = disjoint ? 0. : -2.;
-    const double old_x = third ? 7.5 : second ? 6.5 : 5.5;
+    const double old_x = third ? 7.5 : second && !replace ? 6.5 : 5.5;
     const double middle_x = third ? 6.5 : 5.5;
     const std::array<double, 60> xyz{
         3.75,   -4.,    4.9375,   3.75,  -3.,   5.,       3.75,     y_end,  5.0625, 4.5,
@@ -498,7 +508,7 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
         const auto mid_right = add_wake(74, 16, 306, right, {ids[18], ids[19], ids[15], ids[14]});
         add_wake(75, 17, 308, mid_left, {ids[12], ids[13], ids[9], ids[8]});
         add_wake(76, 18, 310, mid_right, {ids[14], ids[15], ids[11], ids[10]});
-    } else if (second) {
+    } else if (second && !replace) {
         const auto left = add_wake(71, 13, 300, ae::EdgeId{3}, {ids[3], ids[4], ids[13], ids[12]});
         const auto right = add_wake(72, 14, 302, ae::EdgeId{8}, {ids[7], ids[5], ids[15], ids[14]});
         add_wake(73, 15, 304, left, {ids[12], ids[13], ids[9], ids[8]});
@@ -511,11 +521,11 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
                               ae::TrailingEdgeInput{ae::EdgeId{8}, {ids[7], ids[5]}}};
     const std::span<const ae::TrailingEdgeInput> releases =
         with_te ? std::span{trailing} : std::span<const ae::TrailingEdgeInput>{};
-    const auto count = third      ? ids.size()
-                       : second   ? std::size_t{16}
-                       : growth   ? std::size_t{12}
-                       : disjoint ? 8U
-                                  : 6U;
+    const auto count = third                ? ids.size()
+                       : second && !replace ? std::size_t{16}
+                       : growth             ? std::size_t{12}
+                       : disjoint           ? 8U
+                                            : 6U;
     const ae::GeometryInput input{std::span{ids}.first(count),
                                   std::span{bindings}.first(count),
                                   ae::SinglePositions{std::span{xyz}.first(3 * count)},
@@ -1907,7 +1917,7 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
         check_failure(proof.initial->bare_material_j1_rows(
                           window, initial, resources.parent_flow, initial_loads, gauss_limits,
                           resources.shared, resources.local, resources.kernel, window_memory),
-                      core::FailureCode::Unsupported);
+                      core::FailureCode::StaleGeneration);
         check_failure(assemble_rows(initial, gauss_limits, stopped.get_token()),
                       core::FailureCode::Cancelled);
 
@@ -5426,7 +5436,7 @@ void verify_aero_momentum(MixedEndpoint&& endpoint, const c::CasePgChart& owner,
     }
 }
 
-enum class MixedSolveCheck : std::uint8_t { Skip, Inputs, Full, First, Two, Three };
+enum class MixedSolveCheck : std::uint8_t { Skip, Inputs, Full, First, Two, Three, Window };
 void verify_mixed_momentum(const c::PgMixedResult& answer, const c::CasePgChart& owner,
                            const MixedWakeNumerics& resources,
                            const c::CaseMaterialSurfaceModel& destination,
@@ -5746,6 +5756,13 @@ void verify_first_motion(
         std::get<std::reference_wrapper<const c::CasePgBareJ1State>>(air_input.history.earlier)
             .get();
     if (mode != MixedSolveCheck::First) {
+        const bool window = mode == MixedSolveCheck::Window;
+        if (window) {
+            const auto& first = answer.transport.strength.material();
+            REQUIRE(first.window());
+            CHECK(first.window()->rows == 1);
+            CHECK(first.retired_count() == 0);
+        }
         namespace ae = aero::detail;
         REQUIRE(following.older.points.size() == 4);
         REQUIRE(following.older.preceding_births);
@@ -5773,7 +5790,8 @@ void verify_first_motion(
             old.wake_facet = ae::FacetId{j < 2 ? 304U : 306U};
             const c::WakeMaterialPoint added{
                 {old.release.point, epoch}, targets[j], ae::FacetId{j < 2 ? 300U : 302U}};
-            advancing.push_back(old);
+            if (!window)
+                advancing.push_back(old);
             advancing.push_back(added);
             births.push_back(added);
             retained.push_back(old);
@@ -5783,7 +5801,7 @@ void verify_first_motion(
             c::DiscreteWakePanel{ae::FacetId{302}, c::AttachedWakeFront{}, ae::P1StrengthId{92}},
             c::DiscreteWakePanel{ae::FacetId{304}, ae::P1StrengthId{91}, ae::P1StrengthId{111}},
             c::DiscreteWakePanel{ae::FacetId{306}, ae::P1StrengthId{92}, ae::P1StrengthId{112}}};
-        const auto history = following.history(panels);
+        const auto history = following.history(std::span{panels}.first(window ? 2U : 4U));
         auto transport = air_input.transport;
         transport.material.maximum_particles = 8;
         transport.transport.maximum_particles = 8;
@@ -5838,14 +5856,47 @@ void verify_first_motion(
                 CHECK(final.circulation_change <= settings.circulation_metres_squared_per_second);
                 const auto result = take(solved.following(history, steps, plan));
                 CHECK(q(result.motion.seconds) == Q{5} / 2);
-                REQUIRE(result.current.points.size() == 8);
-                REQUIRE(result.boundary.history.columns.size() == 4);
-                verify_mixed_wake_bdf2(solved.transport, air_input.history.parent.wake.source,
-                                       following.boundary, result.boundary, retained,
-                                       following.older.points);
+                REQUIRE(result.current.points.size() == advancing.size());
+                REQUIRE(result.boundary.history.columns.size() == history.panels.size());
+                if (window) {
+                    const auto& material = solved.transport.strength.material();
+                    REQUIRE(material.window());
+                    CHECK(q(material.window()->duration_seconds) == Q{5} / 4);
+                    CHECK(q(material.window()->distance_metres) == Q{1});
+                    CHECK(q(material.window()->error_budget) == Q{1} / 100);
+                    CHECK(material.window()->rows == 1);
+                    REQUIRE(material.retired_count() == 4);
+                    REQUIRE_FALSE(solved.transport.bdf2);
+                    const auto before = following.boundary.contact.geometry();
+                    REQUIRE(before);
+                    for (std::size_t i = 0; i < 4; ++i) {
+                        const auto saved = take(material.retired_sample(i));
+                        const auto& expected = following.current.points[i];
+                        CHECK(saved.material.release == expected.release);
+                        CHECK(saved.material.point == expected.point);
+                        const auto xyz = test_geometry::take(
+                            before->get().point_words(expected.point, ae::Configuration::Current));
+                        for (std::size_t k = 0; k < 3; ++k)
+                            CHECK(mixed_wake_word(saved.parent_position_metres[k]) ==
+                                  mixed_wake_word(xyz[k]));
+                    }
+                    const auto retired = solved.transport.strength.retired_history();
+                    REQUIRE(retired.size() == 2);
+                    for (std::size_t i = 0; i < 2; ++i) {
+                        const auto& prior = following.boundary.history.columns[i];
+                        CHECK(retired[i].trace.id == prior.id);
+                        CHECK(mixed_wake_word(retired[i].trace.strength) ==
+                              mixed_wake_word(prior.strength));
+                        CHECK(mixed_wake_word(result.boundary.history.columns[i].strength) ==
+                              mixed_wake_word(following.boundary.collocations[i].circulation));
+                    }
+                } else
+                    verify_mixed_wake_bdf2(solved.transport, air_input.history.parent.wake.source,
+                                           following.boundary, result.boundary, retained,
+                                           following.older.points);
                 verify_mixed_wake_trapezoid(solved.transport, following.boundary, result.boundary,
                                             births);
-                for (std::size_t j = 0; j < 8; ++j) {
+                for (std::size_t j = 0; j < advancing.size(); ++j) {
                     const auto row = take(solved.transport.material_row(j));
                     for (const auto& component : row.residual) {
                         const auto [value, width] = mixed_wake_envelope(component);
@@ -5861,8 +5912,8 @@ void verify_first_motion(
                 verify_mixed_momentum(solved, owner, resources, second_destination, parts, work,
                                       caps, prev, &startup, workspace, plan, &following);
             },
-            MaterialQuadWake::SecondRow, MixedAdvection::Gust, 0., test_geometry::context(), {},
-            1000);
+            window ? MaterialQuadWake::ReplaceRow : MaterialQuadWake::SecondRow,
+            MixedAdvection::Gust, 0., test_geometry::context(), {}, 1000);
         return;
     }
     const auto destination = bind_loads(answer.stage);
@@ -6187,8 +6238,9 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                              bool is_bending = false,
                              MixedSolveCheck solve_check = MixedSolveCheck::Skip,
                              bool inspect_start = false) {
-    const bool continuous =
-        solve_check == MixedSolveCheck::Two || solve_check == MixedSolveCheck::Three;
+    const bool continuous = solve_check == MixedSolveCheck::Two ||
+                            solve_check == MixedSolveCheck::Three ||
+                            solve_check == MixedSolveCheck::Window;
     const bool first_dynamic = continuous || solve_check == MixedSolveCheck::First;
     const bool dynamic = solve_check != MixedSolveCheck::Skip;
     namespace ae = uvlas::aero::detail;
@@ -6418,6 +6470,13 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
             "kind":"active","surface_degree":36,"thickness_points":9,
             "independent_surface_degree":37,"independent_thickness_points":10,
             "absolute":1e-12,"relative":1e-12,"maximum_subdivisions":10})"));
+    if (solve_check == MixedSolveCheck::Window)
+        wire.field("analysis")
+            .field("wake")
+            .set(
+                "retention",
+                a::parse(
+                    R"({"kind":"closed_window","duration":1.25,"distance":1,"error_budget":0.01})"));
     const auto typed = checked_case(wire);
     core::ResourcePlan plan{profile};
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
@@ -7906,6 +7965,12 @@ TEST_CASE(
     "A mixed shell reaches the terminal third release from startup",
     "[.mixed-three-steps][verification][negative][J1-D01][J1-D02][J1-D03][UW-D03][UW-D04][N4-05]") {
     check_material_assembly(false, false, false, true, MixedSolveCheck::Three, true);
+}
+
+TEST_CASE("A closed one-row trial keeps its original retired samples in a mixed Case",
+          "[.mixed-one-retirement][verification][negative][J1-D01][J1-D02][J1-D03][UW-D03][UW-D04]["
+          "UW-D08][N4-05]") {
+    check_material_assembly(false, false, false, true, MixedSolveCheck::Window, true);
 }
 
 TEST_CASE(
