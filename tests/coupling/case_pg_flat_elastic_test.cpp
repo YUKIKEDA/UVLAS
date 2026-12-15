@@ -551,6 +551,15 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             fixture::take(elastic.volume_energy_coefficients(bound, f, delta, narrow, memory));
         const auto bounded = fixture::take(
             elastic.volume_energy_coefficients(bound, f, delta, narrow, memory, &bounded_scratch));
+        REQUIRE(bounded_scratch.placement.size() == f.terms.size());
+        REQUIRE(bounded_scratch.direction.size() == delta.terms.size());
+        for (auto* terms : {&bounded_scratch.placement, &bounded_scratch.direction}) {
+            CHECK(std::ranges::all_of(terms->values(), [](const auto& term) {
+                return std::ranges::all_of(term.tensor,
+                                           [](const auto& x) { return x.sign() == 0; });
+            }));
+            terms->values().front().tensor[1] = own(Q{1}, work, memory);
+        }
         CHECK(bounded.projection_fractional_bits == fallback.projection_fractional_bits);
         CHECK(bounded.quadratic.lower == fallback.quadratic.lower);
         CHECK(bounded.quadratic.upper == fallback.quadratic.upper);
@@ -1135,10 +1144,25 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     REQUIRE(second.size() > 0);
     const auto* second_storage = second.values().data();
     second.values().front()[0] = own(Q{1}, work, memory);
+    auto& projected_green = action_scratch.projected_green.values;
+    auto& projected_terms = action_scratch.gradient;
+    REQUIRE(projected_green.size() > 0);
+    REQUIRE(projected_terms.size() == gradients.terms.size());
+    const auto* projected_slots = projected_green.values().data();
+    const auto* gradient_slots = projected_terms.values().data();
+    projected_green.values().front() = own(Q{1}, work, memory);
+    projected_terms.values().front().tensor[1] = own(Q{1}, work, memory);
     const auto* returned_rows = bounded_candidate.original_force.values().data();
     action_scratch.retired_force = std::move(bounded_candidate.original_force);
     auto repeated = fixture::take(
         elastic.volume_actions(bound, gradients, nullptr, force_limits, memory, &action_scratch));
+    CHECK(projected_green.values().data() == projected_slots);
+    CHECK(projected_terms.values().data() == gradient_slots);
+    CHECK(
+        std::ranges::all_of(projected_green.values(), [](const auto& x) { return x.sign() == 0; }));
+    CHECK(std::ranges::all_of(projected_terms.values(), [](const auto& term) {
+        return std::ranges::all_of(term.tensor, [](const auto& x) { return x.sign() == 0; });
+    }));
     CHECK(repeated.original_force.values().data() == returned_rows);
     CHECK(action_scratch.retired_force.size() == 0);
     CHECK(second.values().data() == second_storage);

@@ -500,38 +500,48 @@ ProjectedStrain project_strain(const Quadratics& input, std::uint32_t bits, cons
     return result;
 }
 
+using GradientTerms = core::PlannedBuffer<PgFlatGradientTerm>;
+
 struct ProjectedEnergyGradient {
     PgFlatVolumeGradient value;
-    std::array<ProjectionLane, tensor_width> lanes;
-};
-
-ProjectedEnergyGradient project_energy_gradient(const PgFlatVolumeGradient& input,
-                                                std::uint32_t bits, const R& spacing,
-                                                ReferenceArithmetic& math) {
-    auto terms = allocate<PgFlatGradientTerm>(math, input.terms.size());
     std::array<ProjectionLane, tensor_width> lanes{};
-    for (std::size_t i = 0; i < terms.size(); ++i) {
-        math.visit(1);
-        const auto& from = input.terms.values()[i];
-        auto& to = terms.values()[i];
-        to.u = from.u;
-        to.v = from.v;
-        to.depth = from.depth;
-        for (unsigned component = 0; component < dim * dim; ++component)
-            to.tensor[component] =
-                project_coefficient(from.tensor[component], bits, lanes[component], math);
+    GradientTerms* reuse;
+
+    ProjectedEnergyGradient(const PgFlatVolumeGradient& input, std::uint32_t bits,
+                            ReferenceArithmetic& math, GradientTerms* storage)
+        : value{input.patch, input.volume, input.triangle, input.layer, input.kind, {}, {}, {}},
+          reuse(storage) {
+        const auto count = input.terms.size();
+        auto terms = reuse && reuse->size() == count ? std::move(*reuse)
+                                                     : allocate<PgFlatGradientTerm>(math, count);
+        for (std::size_t i = 0; i < count; ++i) {
+            math.visit(1);
+            const auto& from = input.terms.values()[i];
+            auto& to = terms.values()[i];
+            to.u = from.u;
+            to.v = from.v;
+            to.depth = from.depth;
+            for (unsigned component = 0; component < tensor_width; ++component)
+                to.tensor[component] =
+                    project_coefficient(from.tensor[component], bits, lanes[component], math);
+        }
+        value.jacobian_cubic_metres = math.copy(input.jacobian_cubic_metres);
+        value.terms = std::move(terms);
     }
-    bound_projection_errors(lanes, spacing, math);
-    return {{input.patch,
-             input.volume,
-             input.triangle,
-             input.layer,
-             input.kind,
-             math.copy(input.jacobian_cubic_metres),
-             std::move(terms),
-             {}},
-            std::move(lanes)};
-}
+
+    ProjectedEnergyGradient(const ProjectedEnergyGradient&) = delete;
+    ProjectedEnergyGradient(ProjectedEnergyGradient&&) = delete;
+    ProjectedEnergyGradient& operator=(const ProjectedEnergyGradient&) = delete;
+    ProjectedEnergyGradient& operator=(ProjectedEnergyGradient&&) = delete;
+
+    ~ProjectedEnergyGradient() {
+        if (reuse) {
+            for (auto& term : value.terms.values())
+                term = {};
+            *reuse = std::move(value.terms);
+        }
+    }
+};
 
 ProjectedStrain bounded_gradient_strain(const ProjectedEnergyGradient& a,
                                         const ProjectedEnergyGradient& b, bool green, const R& two,
@@ -640,7 +650,8 @@ PgMaterialEnclosure projected_strain_energy(const ProjectedStrain& strain, const
 PgMaterialEnclosure strain_energy(const Quadratics& green, const PgFlatVolumeGradient& placement,
                                   const IsotropicLaw& law, const PgFlatMoments& moments,
                                   const R& measure, const R& two, std::uint64_t input_live,
-                                  ReferenceArithmetic& math, GramBuffer& products) {
+                                  ReferenceArithmetic& math, PgFlatActionScratch& storage) {
+    auto& products = storage.products;
     try {
         const auto live = partition_add(input_live, strain_width + reference_live_rationals);
         auto scratch = energy_workspace(green, live, math, products);
@@ -672,9 +683,10 @@ PgMaterialEnclosure strain_energy(const Quadratics& green, const PgFlatVolumeGra
         const auto slots = partition_mul(tensor_width, partition_add(placement.terms.size(), 2));
         math.admit(partition_add(base_live, partition_add(slots, 1)));
         gradient_admitted = true;
-        const auto projected_gradient = project_energy_gradient(placement, bits, spacing, math);
+        ProjectedEnergyGradient projected_gradient{placement, bits, math, &storage.gradient};
+        bound_projection_errors(projected_gradient.lanes, spacing, math);
         const auto strain = bounded_gradient_strain(projected_gradient, projected_gradient, true,
-                                                    two, math, nullptr, &products);
+                                                    two, math, &storage.projected_green, &products);
         return projected_strain_energy(strain, law, moments, measure, two, bits,
                                        partition_add(base_live, partition_add(slots, 1)), math,
                                        products);
@@ -686,7 +698,7 @@ PgMaterialEnclosure strain_energy(const Quadratics& green, const PgFlatVolumeGra
     }
     math.leaf_limits = math.limits.algebra;
     math.admit(base_live);
-    const auto projected = project_strain(green, bits, spacing, math);
+    const auto projected = project_strain(green, bits, spacing, math, &storage.projected_green);
     return projected_strain_energy(projected, law, moments, measure, two, bits, base_live, math,
                                    products);
 }
@@ -980,20 +992,8 @@ NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolum
     math.charge();
     const auto spacing = rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
     const auto radius = [&] {
-        auto terms = allocate<PgFlatGradientTerm>(math, f.terms.size());
-        std::array<ProjectionLane, tensor_width> f_lanes;
+        ProjectedEnergyGradient projected_gradient{f, bits, math, &storage.gradient};
         std::array<ProjectionLane, mandel_components> s_lanes;
-        for (std::size_t i = 0; i < terms.size(); ++i) {
-            math.visit(1);
-            const auto& from = f.terms.values()[i];
-            auto& to = terms.values()[i];
-            to.u = from.u;
-            to.v = from.v;
-            to.depth = from.depth;
-            for (unsigned component = 0; component < dim * dim; ++component)
-                to.tensor[component] =
-                    project_coefficient(from.tensor[component], bits, f_lanes[component], math);
-        }
         auto& projected_s = storage.projected;
         prepare_stress(projected_s, math);
         const NativeDualClear clear{projected_s.values};
@@ -1005,19 +1005,15 @@ NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolum
                 projected_s.values.values()[k][component] = project_coefficient(
                     s.values.values()[k][component], bits, s_lanes[component], math);
         }
-        const PgFlatVolumeGradient projected_gradient{
-            f.patch,          f.volume, f.triangle,
-            f.layer,          f.kind,   math.copy(f.jacobian_cubic_metres),
-            std::move(terms), {}};
-
         for (auto& term : first_piola) {
             math.visit(1);
             term = {};
         }
-        add_first_piola(projected_gradient, projected_s, first_piola, math, &storage.products);
-        bound_projection_errors(f_lanes, spacing, math);
+        add_first_piola(projected_gradient.value, projected_s, first_piola, math,
+                        &storage.products);
+        bound_projection_errors(projected_gradient.lanes, spacing, math);
         bound_projection_errors(s_lanes, spacing, math);
-        return piola_radius(f_lanes, s_lanes, math);
+        return piola_radius(projected_gradient.lanes, s_lanes, math);
     }();
     // The canonical native gradient is exact and the fitted primary moments
     // were checked against positive independent and continuous moments.
@@ -1104,7 +1100,8 @@ projected_original_action(const PgPreparedPatch& patch, const PgFlatVolumeGradie
     math.admit(partition_add(projected_live, native_tensor_slots));
     math.charge();
     const auto spacing = rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
-    const auto gradient = project_energy_gradient(f, bits, spacing, math);
+    ProjectedEnergyGradient gradient{f, bits, math, &storage.gradient};
+    bound_projection_errors(gradient.lanes, spacing, math);
     const auto green = bounded_gradient_strain(gradient, gradient, true, two, math, &storage.green,
                                                &storage.products);
     auto energy = projected_strain_energy(green, material, moments, f.jacobian_cubic_metres, two,
@@ -2993,7 +2990,7 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                 }
                 auto energy =
                     strain_energy(*green, f, material, moments, f.jacobian_cubic_metres, two,
-                                  partition_add(input_live, stress_width), math, storage.products);
+                                  partition_add(input_live, stress_width), math, storage);
                 math.leaf_limits = limits.algebra;
                 math.admit(partition_add(active_live, native_tensor_slots));
                 auto& first_piola = piola_storage(storage.piola, math);
@@ -3220,8 +3217,12 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                             partition_mul(tensor_width, partition_add(gradients, 4)), 2);
                         math.admit(partition_add(base_live, projected_live));
                         gradient_admitted = true;
-                        const auto f = project_energy_gradient(placement, bits, spacing, math);
-                        const auto h = project_energy_gradient(direction, bits, spacing, math);
+                        ProjectedEnergyGradient f{placement, bits, math,
+                                                  reuse ? &reuse->placement : nullptr};
+                        bound_projection_errors(f.lanes, spacing, math);
+                        ProjectedEnergyGradient h{direction, bits, math,
+                                                  reuse ? &reuse->direction : nullptr};
+                        bound_projection_errors(h.lanes, spacing, math);
                         const auto projected_green = bounded_gradient_strain(
                             f, f, true, two, math, reuse ? &reuse->projected_green : nullptr,
                             &shared_products);
