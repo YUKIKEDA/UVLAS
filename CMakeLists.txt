@@ -71,6 +71,8 @@ set(UVLAS_STRUCTURE_SOURCES src/structure/exact_polynomial.cpp src/structure/pg_
     src/structure/pg_full_trace.cpp src/structure/pg_global_constraints.cpp
     src/structure/pg_sparse_chart.cpp src/structure/pg_chart_candidate.cpp
     src/structure/pg_support_history.cpp src/structure/pg_rigid_support_rows.cpp
+    src/structure/pg_rigid_trace_action.cpp
+    src/structure/pg_beam_axial.cpp
     src/structure/pg_volume_mass_reference.cpp src/structure/pg_volume_position.cpp
     src/structure/pg_flat_placement.cpp src/structure/pg_flat_orientation.cpp
     src/structure/pg_flat_line_search.cpp src/structure/pg_flat_correction.cpp
@@ -180,6 +182,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
                          src/coupling/case_material_chart.cpp
                          src/coupling/case_pg_shell_material.cpp
                          src/coupling/case_pg_lateral_traction.cpp
+                         src/coupling/case_pg_prescribed_pressure.cpp
                          src/coupling/case_pg_flat_quadrature.cpp
                          src/coupling/case_pg_flat_line_search.cpp
                          src/coupling/case_pg_flat_reaction.cpp
@@ -195,6 +198,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
                          src/coupling/case_pg_flat_aero_balance.cpp
                          src/coupling/case_pg_flat_momentum.cpp
                          src/coupling/case_pg_flat_endpoint.cpp
+                         src/coupling/case_pg_mixed_newton.cpp
                          src/coupling/case_pg_flat_trial.cpp
                          src/coupling/case_material_reference.cpp
                          src/coupling/case_material_rows.cpp
@@ -203,6 +207,9 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
                          src/coupling/case_material_surface_model.cpp
     src/coupling/fixed_bdf2_circulation.cpp
     src/coupling/fixed_wake_transport.cpp
+    src/coupling/case_pg_j1_constraints.cpp
+    src/coupling/case_pg_j1_structure.cpp
+    src/coupling/case_pg_bare_j1.cpp
     src/coupling/wake_strength_transition.cpp
     src/coupling/case_known_flow.cpp
     src/coupling/case_aero_attachment.cpp
@@ -216,11 +223,13 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
     src/coupling/j1_initial_system.cpp
     src/coupling/case_beam_reference.cpp
     src/coupling/case_beam_weld.cpp
+    src/coupling/case_beam_weld_interval.cpp
     src/coupling/case_beam_bdf2.cpp
     src/coupling/case_beam_mass_action.cpp
     src/coupling/case_beam_reference_velocity.cpp
     src/coupling/case_beam_inertia_newton.cpp
     src/coupling/case_beam_modal.cpp
+    src/coupling/pg_beam_rest_shell.cpp
     src/coupling/case_beam_step_state.cpp
     src/coupling/case_beam_loaded_startup.cpp
     src/coupling/case_beam_first_newton.cpp

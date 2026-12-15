@@ -155,8 +155,10 @@ struct Builder {
         const auto& moving = reference.moving_points;
         const auto& original = reference.geometry;
         const auto& rows = reference.rows;
-        if (query.order != p::JetOrder::First || moving.empty() || rows.empty() ||
-            projection.point.size() != 2 * axes)
+        const auto orders = query.order == p::JetOrder::Second ? 3U : 2U;
+        if ((query.order != p::JetOrder::First && query.order != p::JetOrder::Second) ||
+            moving.empty() || rows.empty() || projection.point.size() != orders * axes ||
+            projection.pose.size() != orders * (axes + axes * axes))
             reject(InvalidInput);
         const auto source = take(reference.topology.geometry());
         const auto& base = source.get();
@@ -309,6 +311,8 @@ struct Builder {
              a::GeometryWorkspace& coordinates, a::GlobalWorkspace& global,
              const PrescribedAeroLimits& limits, core::ResourcePlan& memory,
              const std::stop_token& stop, core::FailureDetails details) {
+        if (query.order != p::JetOrder::First)
+            reject(InvalidInput);
         m::Work work{0, limits.work, stop};
         auto stage = sample_stage(prepared, current, reference, query, projection, curves,
                                   coordinates, limits.sampling(), memory, work, details);

@@ -381,6 +381,22 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         fixture::take(elastic.mass_action(bound, {identity, h.values()}, work, memory));
     REQUIRE(mass.patch == identity);
     CHECK(mass.work.allocated_owned_payload_bytes == memory.allocated_bytes() - mass_before);
+    {
+        // Repeat the full asymmetric two-layer sweep at its exact cumulative budget.
+        const auto bytes = mass.work.allocated_owned_payload_bytes;
+        REQUIRE(bytes > 0);
+        core::ResourcePlan short_plan{bytes - 1};
+        const auto rejected = elastic.mass_action(bound, {identity, h.values()}, work, short_plan);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == core::FailureCode::ResourceExceeded);
+        CHECK(short_plan.allocated_bytes() < bytes);
+        core::ResourcePlan full_plan{bytes};
+        const auto repeat =
+            fixture::take(elastic.mass_action(bound, {identity, h.values()}, work, full_plan));
+        CHECK(full_plan.allocated_bytes() == bytes);
+        CHECK(repeat.mass_kg == mass.mass_kg);
+        CHECK(std::ranges::equal(repeat.action_kg_metres.values(), mass.action_kg_metres.values()));
+    }
     const auto rho_moment = [&layers](unsigned depth) {
         Q value;
         for (const auto& layer : layers)
@@ -395,6 +411,41 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     const auto reverse_mass =
         fixture::take(elastic.mass_action(bound, {identity, v.values()}, work, memory));
     CHECK(pairing(reverse_mass.action_kg_metres.values(), h.values()) == mass_pairing);
+    // A dense direction excites the high planar powers. Its work against
+    // each simple analytical mode is determined by the reciprocal mass
+    // action above. Add distinct modes on all axes to check each row too.
+    {
+        std::vector<pg::PgCartesianExactPosition> dense(q0.size()), shifted(q0.size());
+        for (std::size_t i = 0; i < dense.size(); ++i)
+            for (unsigned j = 0; j < 3; ++j) {
+                const Q direction =
+                    Q{2 * i + 1 + j, 3 + i + std::size_t{2} * j} * ((i + j) % 2 == 0 ? 1 : -1);
+                const Q increment =
+                    (j + 1) * exact(h.values()[i][0]) - (j + 2) * exact(v.values()[i][0]);
+                dense[i][j] = own(direction, work, memory);
+                shifted[i][j] = own(direction + increment, work, memory);
+            }
+        const auto initial_action =
+            fixture::take(elastic.mass_action(bound, {identity, dense}, work, memory));
+        const auto shifted_action =
+            fixture::take(elastic.mass_action(bound, {identity, shifted}, work, memory));
+        for (unsigned j = 0; j < 3; ++j) {
+            Q left_h{}, right_h{}, left_v{}, right_v{};
+            for (std::size_t i = 0; i < dense.size(); ++i) {
+                const Q applied = exact(initial_action.action_kg_metres.values()[i][j]);
+                const Q mh = exact(mass.action_kg_metres.values()[i][0]);
+                const Q mv = exact(reverse_mass.action_kg_metres.values()[i][0]);
+                left_h += applied * exact(h.values()[i][0]);
+                left_v += applied * exact(v.values()[i][0]);
+                right_h += mh * exact(dense[i][j]);
+                right_v += mv * exact(dense[i][j]);
+                CHECK(exact(shifted_action.action_kg_metres.values()[i][j]) - applied ==
+                      (j + 1) * mh - (j + 2) * mv);
+            }
+            CHECK(left_h == right_h);
+            CHECK(left_v == right_v);
+        }
+    }
     const auto fixed_mass = fixture::take(
         fixed.transpose({id, mass.action_kg_metres.values()}, work, workspace, memory));
     CHECK(pairing(fixed_mass.independent_force.values(), affine) == mass_pairing);
@@ -642,6 +693,21 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(response.cubic.upper.sign() == 0);
             CHECK(exact(response.quartic.lower) == quartic);
             CHECK(exact(response.quartic.upper) == quartic);
+
+            // Add the shear to the placement. With a=1+t^8/3, b=t^9/5,
+            // P_xx=(lambda+2 mu) a (a^2-1+b^2)/2. Pair with the affine
+            // x displacement and integrate each power of t independently.
+            for (std::size_t k = 0; k < stretch_terms.size(); ++k)
+                stretch_terms[k].tensor[1] = std::move(shear_step.terms.values()[k].tensor[1]);
+            const auto combined =
+                fixture::take(elastic.volume_actions(bound, stretch, nullptr, work, memory));
+            CHECK_FALSE(combined.force_projection_fractional_bits);
+            const auto paired = enclosed_pairing(combined.original_force.values(), v.values());
+            const Q integral = 2 * moment(8) / 3 + moment(16) / 3 + moment(24) / 27 +
+                               moment(18) / 25 + moment(26) / 75;
+            const Q expected_work = jacobian * (two_mu + lambda) * integral / 2;
+            CHECK(paired[0] == expected_work);
+            CHECK(paired[1] == expected_work);
         }
 
         // H_xx = (1-u-v)^5 (1-c*z)/3 has 42 terms. Integrate powers
@@ -843,6 +909,39 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     CHECK(refused_scatter.error().code == core::FailureCode::ResourceExceeded);
     CHECK(spent.scalar_operations == 1);
     CHECK(spent.partition_visits > 0);
+    // Compare the transpose application against every forward basis column.
+    // The nine tensor entries use distinct signed weights and denominators.
+    std::vector<core::Index> columns;
+    columns.reserve(q0.size());
+    for (std::size_t j = 0; j < q0.size(); ++j)
+        columns.push_back(static_cast<core::Index>(j));
+    const auto forward = fixture::take(
+        pg::detail::PgFlatOriginalBasisVolume::prepare(patch, gradients, columns, work, memory));
+    const auto weight = [](unsigned u, unsigned v_degree, unsigned z, std::size_t lane) -> Q {
+        const Q magnitude{1 + 2 * u + 5 * v_degree + 11 * z + lane,
+                          3 + u + 7 * v_degree + 13 * z + 2 * lane};
+        return (u + z + lane) % 2 == 0 ? magnitude : -magnitude;
+    };
+    for (std::size_t k = 0; k < unit_dual.size(); ++k) {
+        const auto& term = gradients.terms.values()[k];
+        for (std::size_t lane = 0; lane < 9; ++lane)
+            unit_dual[k][lane] = own(weight(term.u, term.v, term.depth, lane), work, memory);
+    }
+    const auto transpose = fixture::take(
+        pg::detail::scatter_pg_flat_gradient(patch, gradients, unit_dual, work, memory, spent));
+    REQUIRE(transpose.size() == columns.size());
+    for (std::size_t j = 0; j < columns.size(); ++j) {
+        const auto terms = fixture::take(forward.gradient(j));
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            Q reference{};
+            for (const auto& term : terms)
+                for (std::size_t k = 0; k < 3; ++k)
+                    reference +=
+                        exact(term.physical[k]) * weight(term.u, term.v, term.depth, 3 * axis + k);
+            CAPTURE(j, axis);
+            CHECK(exact(transpose.values()[j][axis]) == reference);
+        }
+    }
     pg::detail::PgFlatActionScratch action_scratch{memory};
     const auto exact_candidate = fixture::take(
         elastic.volume_actions(bound, gradients, nullptr, work, memory, &action_scratch));

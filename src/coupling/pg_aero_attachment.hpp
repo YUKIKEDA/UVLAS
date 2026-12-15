@@ -115,6 +115,16 @@ struct CaseMixedAeroWake {
     const WakeTransportLimits& limits;
 };
 
+/// Opt in to the bound kinematics retained for a fixed-circulation initial derivative.
+struct CaseAeroKinematicsRequest {
+    CaseAeroKinematicsRequest(const structure::PgVolumePositionLimits& rate_limits,
+                              aero::detail::pchip::JetOrder prescribed) noexcept
+        : tangent_rate(rate_limits), prescribed_order(prescribed) {}
+
+    structure::PgVolumePositionLimits tangent_rate;
+    aero::detail::pchip::JetOrder prescribed_order;
+};
+
 struct CaseMixedAeroAssembly {
     const PgAeroChart& chart;
     std::span<const CaseAeroSurfacePanels> surfaces;
@@ -123,6 +133,46 @@ struct CaseMixedAeroAssembly {
     CaseFlowClockQuery address;
     const CaseFlowClockLimits& clock_limits;
     const CaseMixedAeroWake* wake{};
+    const CaseAeroKinematicsRequest* kinematics{};
+};
+
+struct CaseAeroVertexVelocity {
+    aero::detail::PointId point;
+    DiscreteLoadVector velocity;
+};
+
+enum class CaseAeroKinematicsAttachment : std::uint8_t { StructuralPg, Prescribed };
+
+struct CaseAeroCollocationKinematics {
+    CaseAeroCollocationKinematics(aero::detail::PhysicalFaceId physical,
+                                  CaseAeroKinematicsAttachment owner, std::size_t row,
+                                  const DiscreteLoadVector& velocity,
+                                  const std::array<DiscreteLoadVector, 2>& tangents,
+                                  const std::optional<DiscreteLoadVector>& acceleration) noexcept
+        : face(physical),
+          attachment(owner),
+          collocation(row),
+          position_rate(velocity),
+          tangent_rates(tangents),
+          prescribed_acceleration(acceleration) {}
+
+    aero::detail::PhysicalFaceId face;
+    CaseAeroKinematicsAttachment attachment;
+    std::size_t
+        collocation; ///< Original trial row, including its query and tangent representation.
+    DiscreteLoadVector position_rate;                ///< Physical material velocity, in m/s.
+    std::array<DiscreteLoadVector, 2> tangent_rates; ///< In the original tangent order per second.
+    std::optional<DiscreteLoadVector> prescribed_acceleration; ///< Certified Second, if requested.
+};
+
+/// Borrow immutable bound kinematics checked with the same trial contact and clock.
+struct CaseAeroKinematicsView {
+    io::SchemaIdentity source;
+    DiscreteLoadSource geometry;
+    CaseFlowClockQuery address;
+    CaseUniformFlowQuery time;
+    std::span<const std::optional<CaseAeroVertexVelocity>> vertices;    ///< Canonical bound IDs.
+    std::span<const std::optional<CaseAeroCollocationKinematics>> rows; ///< Physical face order.
 };
 
 struct PgAeroVertexDirection {
@@ -177,6 +227,54 @@ private:
 
 struct PgAeroTrialData;
 
+/// Current boundary motion on a contact-qualified trailing edge. Positions
+/// and endpoint velocities use the wake-induction traversal of the edge.
+struct CaseTrailingEdgeMotion {
+    CaseTrailingEdgeMotion(aero::detail::TrailingEdgeRow trailing,
+                           std::array<aero::detail::PointId, 2> endpoints,
+                           const std::array<NonpenetrationVector, 2>& coordinates,
+                           const std::array<DiscreteLoadVector, 2>& motion) noexcept
+        : transfer(trailing), points(endpoints), positions(coordinates), velocities(motion) {}
+    aero::detail::TrailingEdgeRow transfer;
+    std::array<aero::detail::PointId, 2> points;
+    std::array<NonpenetrationVector, 2> positions;
+    std::array<DiscreteLoadVector, 2> velocities;
+};
+
+struct CaseTrailingEdgeSlip {
+    CaseTrailingEdgeMotion motion;
+    std::array<DiscreteLoadVector, 2> fluid;
+    std::array<DiscreteLoadVector, 2> slip; ///< Fluid minus boundary velocity, in m/s.
+    std::uint64_t used_steps{};
+};
+
+struct CaseTrailingEdgeSample {
+    aero::detail::ScalarWords canonical_fraction;
+    DiscreteLoadVector fluid, slip;
+};
+
+struct CaseTrailingEdgeSamples {
+    CaseTrailingEdgeMotion motion;
+    core::PlannedBuffer<std::optional<CaseTrailingEdgeSample>> rows;
+    std::uint64_t used_steps{};
+};
+
+/// The bare, growing material-wake contribution to the J1 initial system.
+struct BareMaterialJ1Rows {
+    BareBoundCirculationOperator bound;       ///< AD = A_bb, with the original face order.
+    structure::PgPreparedPatchIdentity patch; ///< Full PG Cartesian acceleration owner.
+    std::size_t acceleration_columns;         ///< Three axes for each original PG column.
+    core::PlannedBuffer<std::optional<aero::detail::ScaledEnclosure>>
+        velocity_derivative; ///< B, row-major [face, acceleration].
+    core::PlannedBuffer<std::optional<aero::detail::ScaledEnclosure>>
+        noncirculatory_load; ///< H, row-major [force, face].
+    core::PlannedBuffer<std::optional<aero::detail::ScaledEnclosure>>
+        known_derivative; ///< Positive d (fixed-circulation derivative plus birth), in m/s².
+    core::PlannedBuffer<std::optional<aero::detail::ScaledEnclosure>>
+        circulatory_force; ///< Qc in the original PG force columns, in N.
+    std::uint64_t used_steps;
+};
+
 class PgAeroTrial {
 public:
     PgAeroTrial(PgAeroTrial&&) noexcept;
@@ -194,6 +292,53 @@ public:
     [[nodiscard]] core::Result<DiscreteCollocation> collocation(std::size_t) const&& = delete;
     [[nodiscard]] std::size_t midpoint_count() const noexcept;
     [[nodiscard]] core::Result<EdgeMidpointVelocity> midpoint(std::size_t) const noexcept;
+    /// The typed Case trial retains its trailing edges in canonical edge-ID order.
+    [[nodiscard]] std::size_t trailing_edge_count() const noexcept;
+    [[nodiscard]] core::Result<CaseTrailingEdgeMotion> trailing_edge(std::size_t) const noexcept;
+    /// Evaluate the two directed endpoints using the actual, qualified free-wake
+    /// circulation and input of this trial. Interior slip is not interpolated here.
+    [[nodiscard]] core::Result<CaseTrailingEdgeSlip>
+    trailing_edge_slip(std::size_t, const DiscreteNonpenetrationInput&,
+                       const DiscreteKnownFlowInput&, const DiscreteKnownLoads&,
+                       const DiscreteFreeWakeLimits&, aero::detail::SharedP1Workspace&,
+                       aero::detail::LocalPacketWorkspace&, aero::detail::P1Workspace&,
+                       core::ResourcePlan&, const std::stop_token& = {}) const noexcept;
+    /// Evaluate interior fractions in canonical edge order. Boundary motion is
+    /// interpolated on the retained straight segment; fluid velocity is evaluated there.
+    [[nodiscard]] core::Result<CaseTrailingEdgeSamples>
+    sample_trailing_edge_slip(std::size_t, const DiscreteNonpenetrationInput&,
+                              const DiscreteKnownFlowInput&, const DiscreteKnownLoads&,
+                              std::span<const aero::detail::ScalarWords> fractions,
+                              std::uint64_t maximum_samples, const DiscreteNonpenetrationLimits&,
+                              aero::detail::SharedP1Workspace&, aero::detail::LocalPacketWorkspace&,
+                              aero::detail::P1Workspace&, core::ResourcePlan&,
+                              const std::stop_token& = {}) const noexcept;
+    /// Enclose the initial material-birth term from this bare typed Case stage.
+    /// Uses the actual bound solve and its original collocation rows. The
+    /// native finite-source W-P1 path is outside this continuum certificate.
+    [[nodiscard]] core::Result<BareMaterialWakeBirth>
+    material_wake_birth(const DiscreteNonpenetrationInput&, const DiscreteKnownFlowInput&,
+                        const DiscreteKnownLoads&, const MaterialWakeBirthLimits&,
+                        aero::detail::SharedP1Workspace&, aero::detail::LocalPacketWorkspace&,
+                        aero::detail::P1Workspace&, core::ResourcePlan&,
+                        const std::stop_token& = {}) const noexcept;
+    /// Replay AD, B, H, d and Qc from the same bare typed Case solve and work budget.
+    /// The birth limit also bounds the projected radius of each combined d row.
+    [[nodiscard]] core::Result<BareMaterialJ1Rows>
+    bare_material_j1_rows(const io::SiCase&, const DiscreteNonpenetrationInput&,
+                          const DiscreteKnownFlowInput&, const DiscreteKnownLoads&,
+                          const MaterialWakeBirthLimits&, aero::detail::SharedP1Workspace&,
+                          aero::detail::LocalPacketWorkspace&, aero::detail::P1Workspace&,
+                          core::ResourcePlan&, const std::stop_token& = {}) const noexcept;
+
+    /// Borrow the original structural words owned by the bare right-side starting trial.
+    [[nodiscard]] core::Result<PgAeroState> startup_state() const& noexcept;
+    [[nodiscard]] core::Result<PgAeroState> startup_state() const&& = delete;
+
+    /// Opt-in physical boundary derivatives. Free wake point rates have their own owner.
+    [[nodiscard]] core::Result<CaseAeroKinematicsView> kinematics() const& noexcept;
+    [[nodiscard]] core::Result<CaseAeroKinematicsView> kinematics() const&& = delete;
+
     /// The exact time, input stamp and requested side of the mixed trial.
     [[nodiscard]] core::Result<CaseUniformFlowQuery> known_flow_time() const& noexcept;
     [[nodiscard]] core::Result<CaseUniformFlowQuery> known_flow_time() const&& = delete;
