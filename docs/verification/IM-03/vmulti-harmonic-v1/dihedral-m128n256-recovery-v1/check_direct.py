@@ -24,6 +24,14 @@ def controls():
     assert abs(arb(spread["amplitude_percent_upper"]) - arb(100) / 33) < arb("1e-40")
     assert abs(arb(spread["absolute_upper"]) - 3) < arb("1e-40")
     assert spread["remaining_disk_lower"] is None
+    assert arb(spread["amplitude_percent_lower"]) == 0
+    # Disjoint collinear circles: minimum at p=104, z=101.
+    disjoint = direct.compare(acb(105), arb(1), z, arb(1))
+    assert abs(arb(disjoint["amplitude_percent_lower"]) - arb(300) / 101) < arb("1e-40")
+    # Origin tangents make two 30-degree cones around perpendicular centers.
+    cones = direct.compare(acb(0, 100), arb(50), z, arb(50))
+    assert abs(arb(cones["phase_deg_lower"]) - 30) < arb("1e-40")
+    assert abs(arb(cones["phase_deg_upper"]) - 150) < arb("1e-40")
     quarter = direct.compare(acb(0, 100), zero, z, zero)
     assert abs(arb(quarter["phase_deg_upper"]) - 90) < arb("1e-40")
     assert quarter["remaining_disk_lower"] is None
@@ -31,6 +39,7 @@ def controls():
     # Independent geometry: the chord is symmetric about the negative real axis.
     angle = 2 * degrees(atan2(1, 1000))
     assert abs(float(arb(across["phase_deg_upper"])) - angle) < 1e-15
+    assert abs(float(arb(across["phase_deg_lower"])) - angle) < 1e-15
     assert arb(across["remaining_disk_lower"]) > arb(8)
     same = direct.compare(z, zero, z, zero)
     assert abs(arb(same["remaining_disk_lower"]) - arb(100) / 101) < arb("1e-40")
@@ -39,7 +48,20 @@ def controls():
     fail(direct.compare, z, arb(-1), z, zero)
     fail(direct.compare, z, zero, z, arb("nan"))
     fail(direct.decode, [1, 0, -1, 0])
-    return {"analytic": 4, "zero_and_radius_rejections": 5}
+    return {"analytic": 6, "zero_and_radius_rejections": 5}
+
+
+def grid():
+    row = direct.read(direct.COARSE)["observation"]
+    # Same center, same radius. Only serialization of the center may enlarge 2r.
+    same = direct.nested(row)
+    assert arb(same["amplitude_percent_lower"]) == 0
+    assert arb(same["phase_deg_lower"]) == 0
+    assert arb(same["absolute_upper"]) >= 2 * arb(row["radius"])
+    assert "remaining_disk_lower" not in same
+    fail(direct.nested, dict(row, drive="tail-pitch"))
+    fail(direct.nested, dict(row, wing_quantity="main_My"))
+    return {"coarse_grid": 1, "grid_rejections": 2}
 
 
 def finite():
@@ -123,4 +145,4 @@ def ownership(run):
 if __name__ == "__main__":
     ctx.prec = 160
     with TemporaryDirectory() as tmp:
-        print(json.dumps(controls() | finite() | ownership(Path(tmp)), sort_keys=True))
+        print(json.dumps(controls() | finite() | grid() | ownership(Path(tmp)), sort_keys=True))

@@ -10,6 +10,8 @@ from flint import acb, arb, ctx
 HERE = Path(__file__).resolve().parent
 PRODUCT = HERE.parent / "dihedral-m64-positive-observations-v1/formal-product-observations.json"
 PRODUCT_SHA = "19dff44a2f9f653a450d602140f58515a07717dcd89eb6426c191e1f20494029"
+COARSE = HERE.parent / "dihedral-m64-even-chord-v1/result.json"
+COARSE_SHA = "ce0a76e231b34d781461070c02e7912ba140e69487a2bb755998ad5d085d6eee"
 MATRIX_SHA = "48617daeb39145e3cd77a372e225a10cfb24f0d683920af55acac9efe79a98eb"
 LABELS = ("main_Fz", "main_My", "tail_Fz", "tail_My")
 DRIVES = ("main-heave", "main-pitch", "tail-heave", "tail-pitch")
@@ -91,7 +93,11 @@ def compare(p, u, z, r):
     if not (a > u and b > r):
         raise ValueError("Zero not excluded: relative amplitude and phase unresolved")
     # Evaluate angle of the quotient, not the difference of principal arguments.
-    angle = abs((p / z).arg()) + (u / a).asin()
+    principal = abs((p / z).arg())
+    angle = principal + (u / a).asin()
+    # Separate definite disagreement from a loose upper bound.
+    phase_min = ((principal - (u / a).asin() - (r / b).asin()) * 180 / arb.pi()).lower()
+    percent_min = ((abs(a - b) - u - r) * 100 / (b + r)).lower()
     phase = ((angle + (r / b).asin()) * 180 / arb.pi()).upper()
     gap = (abs(a - b).upper() + u + r).upper()
     relative = (gap / (b - r)).upper()
@@ -107,16 +113,41 @@ def compare(p, u, z, r):
             room = str(min(amplitude_room, angular))
     return {
         "absolute_upper": str((abs(p - z).upper() + u + r).upper()),
+        "amplitude_percent_lower": str(max(arb(0), percent_min)),
+        "phase_deg_lower": str(max(arb(0), phase_min)),
         "amplitude_percent_upper": str(percent),
         "phase_deg_upper": str(phase),
         "remaining_disk_lower": room,
     }
 
 
+def nested(fine):
+    if digest(COARSE) != COARSE_SHA:
+        raise ValueError("Wrong coarse grid archive")
+    coarse = read(COARSE)
+    old = coarse["observation"]
+    for row in (old, fine):
+        if row["wing_quantity"] != "tail_My" or row["drive"] != "main-pitch":
+            raise ValueError("Exchanged nested observation")
+    if coarse["case"] != [5, 64, 128] or old["original_archived_rows"] != 16384:
+        raise ValueError("Wrong coarse grid dimensions")
+    disks = [
+        (acb(arb(row["center"]["real"]), arb(row["center"]["imag"])), arb(row["radius"]))
+        for row in (old, fine)
+    ]
+    result = compare(*disks[0], *disks[1])
+    # A two-grid difference has no product acceptance allowance.
+    result.pop("remaining_disk_lower")
+    return dict(
+        coarse=COARSE_SHA, wing_quantity="tail_My", drive="main-pitch", unit="N*m", **result
+    )
+
+
 def evaluate(run):
     table = product()
     output = []
-    for row in qualified(run):
+    rows = qualified(run)
+    for row in rows:
         label, drive = key = (row["wing_quantity"], row["drive"])
         z = acb(arb(row["center"]["real"]), arb(row["center"]["imag"]))
         r = arb(row["radius"])
@@ -136,6 +167,13 @@ def evaluate(run):
         "reference": digest(run / "actions/observations.json"),
         "spatial_limit_certified": False,
         "observations": output,
+        "ideal_two_grid_difference": nested(
+            next(
+                row
+                for row in rows
+                if row["wing_quantity"] == "tail_My" and row["drive"] == "main-pitch"
+            )
+        ),
     }
 
 
