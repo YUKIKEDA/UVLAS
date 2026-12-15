@@ -1057,6 +1057,7 @@ struct KnownLoadRun {
 struct KnownCirculationRun {
     std::optional<PrimalCirculationData> primal;
     std::optional<io::SchemaIdentity> case_identity;
+    std::array<std::byte, 32> geometry_identity{};
     std::optional<DiscreteCirculationLinearization> linearization;
     core::PlannedBuffer<KnownRowData> known;
     core::PlannedBuffer<std::optional<CirculationForcingRow>> forcing;
@@ -3446,6 +3447,7 @@ struct NonpenetrationBuilder {
             result.time.emplace(a::enclose_p1_value(pullback->flow_time, representation, rounding));
         }
         result.case_identity = require(flow.source.case_identity());
+        result.geometry_identity = require(require(input.contact.geometry()).get().identity());
         result.primal.emplace(std::move(primal));
         work.step();
         return DiscreteKnownCirculation{std::move(output)};
@@ -3888,8 +3890,8 @@ struct NonpenetrationBuilder {
             if (flow != nullptr)
                 stencil->bind(topology, *flow, request.retained_generation, order, work);
             else if (known != nullptr)
-                stencil->bind(topology, known->source, input.history.parent,
-                              request.retained_generation, order, work);
+                stencil->bind(topology, require(geometry.identity()), known->source,
+                              input.history.parent, request.retained_generation, order, work);
             else
                 reject(core::FailureCode::Unsupported);
         }
@@ -4743,11 +4745,12 @@ struct NonpenetrationBuilder {
             return x.face < y.face;
         });
         result.steps = admission.used;
-        circulation.case_identity = require(flow.source.case_identity());
-        circulation.primal.emplace(std::move(computed.primal));
-        result.circulation.emplace(DiscreteKnownCirculation{std::move(nominal)});
         const auto& geometry = require(input.contact.geometry()).get();
         result.source.emplace(geometry.context(), require(geometry.identity()), input.trial_stamp);
+        circulation.case_identity = require(flow.source.case_identity());
+        circulation.geometry_identity = result.source->geometry;
+        circulation.primal.emplace(std::move(computed.primal));
+        result.circulation.emplace(DiscreteKnownCirculation{std::move(nominal)});
         result.values.emplace(std::move(computed.values));
         return DiscreteKnownLoads{std::move(owner)};
     }
@@ -5580,6 +5583,14 @@ core::Result<a::PreparedTopologyOwner> DiscreteKnownCirculation::source() const 
     if (records.empty() || !records.front().primal)
         return std::unexpected(absent());
     return records.front().primal->source;
+}
+
+core::Result<std::array<std::byte, 32>>
+DiscreteKnownCirculation::geometry_identity() const noexcept {
+    const auto records = data_.values();
+    if (records.empty() || !records.front().primal)
+        return std::unexpected(absent());
+    return records.front().geometry_identity;
 }
 
 core::Result<CirculationResidualRow> DiscreteKnownCirculation::row(std::size_t i) const noexcept {

@@ -668,12 +668,18 @@ struct WakeTransportBuilder {
         if (previous != parent.points.size())
             reject(StaleGeneration);
         unique_owners(visited.values().first(trial.points.size()));
+        const auto parent_geometry = read(y.identity());
         std::optional<WakeRetirementSource> origin;
         if (retired_count != 0)
-            origin.emplace(read(y.identity()), std::move(parent_time));
+            origin.emplace(parent_geometry, std::move(parent_time));
         work.step();
-        return WakeMaterialTransition{std::move(output), std::move(retired),
-                                      std::move(requirements), std::move(origin), work.used};
+        return WakeMaterialTransition{
+            std::move(output),
+            std::move(retired),
+            std::move(requirements),
+            std::move(origin),
+            {clock.clock.source, clock.destination, from, to, parent_geometry, read(x.identity())},
+            work.used};
     }
 
     static const a::OwnedGeometry& first_geometry(const WakeTransportClock& clock,

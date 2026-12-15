@@ -1208,6 +1208,7 @@ public:
     /// Case and immutable reference topology from the actual historical solve.
     [[nodiscard]] core::Result<io::SchemaIdentity> case_identity() const noexcept;
     [[nodiscard]] core::Result<aero::detail::PreparedTopologyOwner> source() const noexcept;
+    [[nodiscard]] core::Result<std::array<std::byte, 32>> geometry_identity() const noexcept;
     [[nodiscard]] core::Result<CirculationResidualRow> row(std::size_t) const noexcept;
     [[nodiscard]] core::Result<std::reference_wrapper<const CaseKnownFlowJet>>
     flow(std::size_t) const& noexcept;
