@@ -121,13 +121,23 @@ kernelの計測は [benchmarks/README.md](../benchmarks/README.md) の独立し�
 | `--help` | 利用方法 | 空 | 0 |
 | `--version` | 開発版、コンパイラ、プラットフォーム、ビルド構成、命令セット | 空 | 0 |
 | `--build-info` | 来歴のJSON：版、commit、未commitの変更の有無、コンパイラ、浮動小数点の設定、命令セット、プラットフォームの鍵、依存の版 | 空 | 0 |
-| `validate case.json` | 構文・スキーマ・ケース内参照の検査完了を表示 | 失敗した工程と、取得できた元入力上の位置 | 成功は0、入力不正・未対応は2、資源上限は5 |
+| `validate case.json` | 構文・スキーマ・ケース内参照の検査完了を表示 | 失敗した工程と、取得できた元入力上の位置 | 成功は0、入力不正・未対応は2、資源上限は5、中断は130 |
+| `si-catalog case.json` | SI 変換対象の一覧（JSON） | 入力または一覧の検査が止まった工程 | `validate` と同じ |
 | `prepare case.json --si-requirements requirements.json` | 準備の検査完了を表示 | 検査が止まった工程と、取得できた入力位置 | 成功は0、入力不正・未対応は2、幾何・拘束の不適格は3、精度未解決は4、資源上限は5、中断は130 |
 | `run case.json --si-requirements requirements.json` | 空 | 失敗した工程と、取得できた入力位置 | 成功は0、入力不正・未対応は2、幾何・拘束の不適格は3、数値未収束・精度未解決は4、資源上限は5、保存失敗は6、中断は130 |
-| `inspect result-dir` | 既定では `status.json`、`--provenance` で `provenance.json`、`--resolved-case` で `resolved-case.json` | 取得や照合に失敗したファイル、または資源上限の診断 | 照合成功は0、引数不正は2、資源上限は5、保存結果の不整合は6 |
+| `resume checkpoint-dir --case case.json --si-requirements requirements.json` | 空 | 失敗した工程と、取得できた入力位置 | `run` と同じ |
+| `inspect result-dir` | 既定では `status.json`、`--provenance` で `provenance.json`、`--resolved-case` で `resolved-case.json` | 取得や照合に失敗したファイル、または資源上限の診断 | 照合成功は0、引数不正は2、資源上限は5、保存結果の不整合は6、中断は130 |
 | 引数なし・余分な引数 | 空 | 引数個数の診断と利用方法 | 2 |
 | 想定外の例外 | 不定 | 不定 | 1 |
 | 未知のオプション | 空 | 未知のオプションの診断と利用方法 | 2 |
+
+`prepare`、`run`、`resume` の処理中に Ctrl+C を押すと、CLI は中断を要求する。Linux では SIGINT を使い、親プロセスが SIGINT を無視する設定は引き継ぐ。Windows のコンソールでは Ctrl+Break も使える。中断を受け付けた場合は標準エラーに工程を表示し、終了コード 130 を返す。
+
+中断時にチェックポイントを自動作成する機能はない。`run` と `resume` は結果ディレクトリを確定する直前まで中断要求を確認する。最後の確認を過ぎて確定に成功した場合は、結果を残し、本来の終了コードを返す。
+
+`validate`、`si-catalog`、`inspect` も、標準出力へ書き出す前なら Ctrl+C で中断できる。中断を受け付けると、標準出力は空で終了コードは 130 になる。書き出す直前に元の割り込み処理に戻す。既定の設定では、パイプの読み手が止まって書き込みが進まない場合にも Ctrl+C が効く。書き込み開始後は出力が途中で切れる場合がある。
+
+Python のメインスレッドから `prepare`、`run`、`resume` を呼ぶと、処理中も Python がシグナルを扱える。既定の Ctrl+C で `KeyboardInterrupt` が発生すると、計算に中断を要求し、計算用スレッドが終了してから例外を伝える。独自のハンドラーが送出した例外もそのまま伝える。すでに確定した結果は削除しない。中断時には新しいチェックポイントを作成しない。[検証記録](verification/IM-06/python-static-interrupt.md)に対象と確認手順を示す。
 
 `validate` は読取り専用のコマンドである。全スキーマとケース内の参照を検査し、外部参照があればマニフェスト直下のファイルを宣言順に処理する。ファイルごとに元バイト列の SHA-256 を照合する。
 
@@ -140,6 +150,8 @@ MSH 4.1 ASCII は節とタグを検査し、Nastran の単一ファイル Bulk D
 開発用の入力受入上限は、マニフェスト 8 MiB、外部参照 1 ファイル 32 MiB、外部ファイル全体 64 MiB、所有ペイロードの累積確保 256 MiB。パーサーの外部確保には別に 256 MiB の見積もり上限を適用する。ケースの入力制限も型検査時に適用する。
 
 `inspect` は一つの結果ディレクトリから `status.json` と `provenance.json` を読み、状態の各項目と来歴の SHA-256 を照合する。来歴が `resolved-case.json` の指紋を持つ場合は、そのファイルのバイト列も照合する。照合に成功すると、選んだファイルの元のバイト列を標準出力へ返す。`uvlas inspect result-dir --provenance` で、結果を保存したときのビルド情報や元の Case の識別情報を確認できる。`uvlas inspect result-dir --resolved-case` は、来歴に解決済み Case の SHA-256 があり、ファイルと一致する場合だけ原本を返す。SHA-256 の記録がない場合は、同名のファイルが残っていても終了コード 6 を返す。二つの出力指定を併用すると終了コード 2 を返す。`status.json` の `exit_code` は保存された解析の終了コードで、コマンド自身の終了コードは読取りと照合の結果を表す。
+
+結果ディレクトリは単独で移せる。たとえば、再開後に `results` を `archive/plate` に移した場合は、`uvlas inspect archive/plate --resolved-case` で元の Case と数量別の SI 変換要求を確認できる。照合するのは状態、来歴、解決済み Case の 3 文書である。観測 CSV は別途確認する。[移設後の照合例](verification/IM-06/standalone-flat-resume.md#外部メッシュを使って再開した結果を移設する)では、観測 CSV が一致する 2 形式の一様引張でも、異なる形式の来歴を組み合わせると読取りを拒否する。
 
 状態・来歴は各 1 MiB、解決済み Case は書出しと読込みの両方で 256 MiB を上限とする。`inspect` で C++ 側が所有するデータの累積確保上限は 320 MiB である。Python で結果を受け取るときは、返却する `bytes` の容量も必要になる。
 
@@ -155,7 +167,13 @@ Pythonでは `checked = _uvlas.load_case(path)` または `checked = _uvlas.case
 [一覧](specs/foundation/public-si-requirements-contract.md)には、入力のバイト数とSHA-256、各数量のJSON Pointerと次元を記載する。尺度と許容差は補わない。
 一覧の出力上限は8 MiBで、超過時に部分的な結果は返さない。
 
-非公開ランタイムの配置検査に `--case-validation-suite tests/python/test_case_file_operations.py docs/specs/foundation/case-schema-examples.json` を加えると、移設した CLI と新規仮想環境に導入した Python 拡張で、この入口を再検証する。
+[非公開ランタイムの配置検査](verification/IM-06/private-runtime-case-suite.md)に `--case-validation-suite tests/python/test_case_file_operations.py docs/specs/foundation/case-schema-examples.json` を加えると、移設した CLI と新規仮想環境に導入した Python 拡張で、この入口を再検証する。
+
+## 連結梁の静解析
+
+同じ向きの直線梁を左から順に並べ、隣り合う終端と始端を溶接する。左端を固定し、端点に軸方向の一定荷重を加えた場合、`prepare` で接続と観測軸を検査し、`run` で点の位置、変位、固定端反力とモーメントを求められる。初期ひずみがなく、軸方向の伸びがほかの変形成分と連成しない場合に限る。
+
+[4 本の連結梁の実行例](verification/IM-06/nastran-welded-chain.md)では、Nastran のデッキと対応表を取り込む。GRID に指定した座標系は節点位置の解決に使う。結果の表示には、世界座標または観測ごとに `basis` で指定した軸を使う。各列を世界座標で表した単位ベクトルとする右手系を指定する。出力する観測を絞っても、`prepare` は Case に書いたすべての観測軸を検査する。
 
 ## 静的平板の準備
 
@@ -209,7 +227,24 @@ else:
     print(result.failure.code, result.diagnostic)
 ```
 
-`output.checkpoint.kind` は `off`、`overwrite` は `reject_existing`、`resume` は `explicit_only` とする。可視化は無効、観測の出力間隔は1とする。相対パスの `output.directory` はCaseの親ディレクトリを起点とする。出力先の親ディレクトリを用意し、出力先にはまだ存在しない名前を指定する。SI変換要求の相対パスは呼出し時の作業ディレクトリを起点とする。
+`output.checkpoint.kind` は `off`、`overwrite` は `reject_existing`、`resume` は `explicit_only` とする。観測の出力間隔は1とし、可視化を使わない場合は無効にする。相対パスの `output.directory` はCaseの親ディレクトリを起点とする。出力先の親ディレクトリを用意し、出力先にはまだ存在しない名前を指定する。SI変換要求の相対パスは呼出し時の作業ディレクトリを起点とする。
+
+静的平板の可視化には、例えば次のように `output.visualization` を指定する。ここでは Case にある層 1 の上下面を出力する。
+
+```json
+{
+  "enabled": true,
+  "every_steps": 1,
+  "layers": ["1"],
+  "interfaces": "both",
+  "reference_geometry": true,
+  "current_geometry": true
+}
+```
+
+`run` または `resume` が正常に終了したら、結果ディレクトリの `segment-0.pvd` を開く。層の下面と上面が別々の VTU ファイルに対応する。変形後の位置を格子点とし、変形前の位置、変形前後の法線と厚さ、世界座標系でのひずみと応力を点ごとに記録する。変形後の厚さは同じ面内座標で上下の外面を結ぶ直線距離であり、板全体の厚さを表す。格子点は可視化用の標本であり、PG の自由度を表さない。
+
+この出力を使えるのは、静的平板一枚で、一つ以上の層を指定し、変形前後の形状を両方とも出力する場合である。出力間隔は 1 とする。試験 `python.static_visualization` の条件と照合手順は[静的平板の可視化](verification/IM-06/static-visualization.md)を参照する。
 
 計算結果の `status.json`、`provenance.json`、`resolved-case.json` をまとめて保存する。収束し、出力対象の観測がある場合は `observations.csv` も保存する。静解析で最初に確定した状態の番号は0となる。Pythonの成功値は、保存した `status.json` と同じ内容の `bytes` である。Case の読込みや SI 変換要求の照合に失敗したときは、結果を作らずに診断を返す。[実行例の検証](verification/IM-06/standalone-flat-resume.md#cliとpythonによる通常実行)では、総反復上限に達して計算を進められなかったときの失敗記録も確認した。
 

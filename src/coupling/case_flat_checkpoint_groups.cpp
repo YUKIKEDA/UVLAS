@@ -1,6 +1,7 @@
 #include "case_flat_checkpoint_groups.hpp"
 
 #include "case_pg_flat_newton_policy.hpp"
+#include "case_pg_flat_observation_budget.hpp"
 #include "case_pg_flat_replay.hpp"
 #include "checkpoint_flat_projected_rhs.hpp"
 #include "checkpoint_prepared_hash.hpp"
@@ -83,6 +84,92 @@ void algorithm(Hash& hash, const CasePgFlatTrialLimits& limits,
             }
         }
     }
+}
+
+// The convergence test consumes every physical observation in declaration
+// order, including those omitted from the output cadence. Keep the FD-09
+// comparison columns separate from that independent FD-11 selection.
+void observation_inputs(Hash& hash, const io::SiCase& source, const io::schema::Case& root,
+                        pg::detail::ReferenceArithmetic& math) {
+    using namespace flat_observation_budget;
+    const auto text = [&](std::string_view name) {
+        hash.word(name.size());
+        hash.bytes(std::as_bytes(std::span{name}));
+    };
+    const auto read = [&](auto field, io::SchemaDimension units) {
+        hash.rational(read_case_pg_flat_observation_scalar(source, field, units, math));
+    };
+    const auto common = [&](const auto& row, bool reaction) {
+        const auto basis = row.basis.record();
+        const auto comparison = row.comparison.record();
+        require_case_pg_flat_observation_condition(source, basis, comparison, math);
+        const auto frame = read_flat_observation_axes(source, basis, math);
+        hash.word(frame.size());
+        for (const auto& axes : frame.values())
+            for (const auto& value : axes)
+                hash.rational(value);
+
+        const auto budget = row.budget.record();
+        const auto iterative = group_budget(budget.groups, Group::ItemNewton, math);
+        const auto algebra = group_budget(budget.groups, Group::ItemAlgebra, math);
+        if (!iterative || !algebra)
+            partition_fail(FailureCode::Unsupported);
+        // Shared budgets debit the Newton allowance differently from two
+        // separate groups even when all their component limits coincide.
+        hash.word(iterative->kind.selected() == algebra->kind.selected());
+        for (core::Index i = 0; i < (reaction ? 6 : 3); ++i) {
+            const auto units = !reaction ? metres : i < 3 ? force : moment;
+            read(partition_take(budget.scale.at(i)), units);
+            const auto write = [&](const auto& entry) {
+                read(partition_take(entry.absolute.at(i)), units);
+                read(partition_take(entry.relative.at(i)), dimensionless);
+            };
+            write(budget);
+            write(*iterative);
+            write(*algebra);
+        }
+        const auto reference = comparison.reference.record();
+        const auto* file = std::get_if<schema::ComparisonReferenceFile>(&reference);
+        hash.word(file != nullptr);
+        if (file) {
+            hash.word(file->columns.size());
+            for (core::Index i = 0; std::cmp_less(i, file->columns.size()); ++i) {
+                math.visit(1);
+                const auto name = partition_take(file->columns.at(i)).text();
+                text(name);
+                const auto units = !reaction ? metres : name.starts_with("M") ? moment : force;
+                read(partition_take(file->uncertainty.at(i)), units);
+            }
+        }
+    };
+
+    for (core::Index i = 0; std::cmp_less(i, root.observations.size()); ++i) {
+        math.visit(1);
+        const auto item = partition_take(root.observations.at(i)).record();
+        if (const auto* row = std::get_if<schema::ObservationPoint>(&item)) {
+            hash.word(1);
+            hash.word(row->id.unsigned_value());
+            text(row->quantity.text());
+            const auto point = row->point.record();
+            const auto target = point.target.record();
+            text(target.kind.text());
+            hash.word(target.id.unsigned_value());
+            text(point.side.text());
+            for (core::Index j = 0; j < 3; ++j)
+                read(partition_take(point.coordinates.at(j)), dimensionless);
+            common(*row, false);
+        } else if (const auto* support = std::get_if<schema::ObservationReaction>(&item)) {
+            hash.word(2);
+            hash.word(support->id.unsigned_value());
+            hash.word(support->support.unsigned_value());
+            for (core::Index j = 0; j < 3; ++j)
+                read(partition_take(support->origin.at(j)), metres);
+            common(*support, true);
+        } else if (!std::holds_alternative<schema::ObservationMode>(item)) {
+            partition_fail(FailureCode::Unsupported);
+        }
+    }
+    hash.word(0);
 }
 
 void model_inputs(Hash& hash, const io::SiCase& source, const io::schema::Case& root,
@@ -301,7 +388,7 @@ CaseFlatCheckpointGroups::prepare(const io::SiCase& source, const CasePgFlatRepl
                     hash.word(state.stiffness_entries_);
                     algorithm(hash, trial_limits, policy, rules);
                 });
-                encode(5, "pg-retained-precision-v1", [&](Hash& hash) {
+                encode(5, "pg-retained-precision-v2", [&](Hash& hash) {
                     hash.word(policy.shells_.size());
                     for (const auto& shell : policy.shells_.values()) {
                         for (const auto& scale : shell.position)
@@ -327,6 +414,7 @@ CaseFlatCheckpointGroups::prepare(const io::SiCase& source, const CasePgFlatRepl
                         hash.word(std::bit_cast<std::uint64_t>(policy.unknown_.values()[i]));
                         hash.word(std::bit_cast<std::uint64_t>(policy.residual_.values()[i]));
                     }
+                    observation_inputs(hash, source, partition_take(input.root()), math);
                 });
                 save(6, "pg-flat-rhs-v2", partition_take(version_digest(plan, operation, stop)));
                 return CaseFlatCheckpointGroups{std::move(data)};

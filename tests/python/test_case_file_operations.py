@@ -18,6 +18,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
 CLI = Path(sys.argv.pop(1)).resolve()
 EXAMPLE_PATH = Path(sys.argv.pop(1))
+REPEAT_CHAIN = sys.argv[1:2] == ["--chain-after-interrupt"]
+if REPEAT_CHAIN:
+    if not sys.platform.startswith("linux"):
+        raise RuntimeError("The signal test requires Linux")
+    del sys.argv[1]
 EXAMPLES = json.loads(EXAMPLE_PATH.read_text(encoding="utf-8"))
 uvlas = importlib.import_module("_uvlas")
 
@@ -117,7 +122,9 @@ class CaseFileOperations(unittest.TestCase):
             with self.assertRaises(TypeError):
                 uvlas.resume(checkpoint, si_requirements=requirements)
 
-            def check(path, payload, code, stage, exit_code=2):
+            def check(
+                path, payload, code, stage, exit_code=2, *, operation=uvlas.Operation.Recover
+            ):
                 data = payload if isinstance(payload, bytes) else json_bytes(payload)
                 requirements.write_bytes(data)
                 output = cli(
@@ -134,7 +141,7 @@ class CaseFileOperations(unittest.TestCase):
                 self.assertFalse(output.stdout)
                 result = uvlas.resume(checkpoint, case=path, si_requirements=requirements)
                 self.assert_failure(result, code)
-                self.assertEqual(result.failure.operation, uvlas.Operation.Recover)
+                self.assertEqual(result.failure.operation, operation)
                 self.assertEqual(output.stderr.rstrip(), b"resume: " + result.diagnostic.encode())
                 self.assertEqual(requirements.read_bytes(), data)
 
@@ -238,10 +245,12 @@ class CaseFileOperations(unittest.TestCase):
                 "resume-budget-v1": ("u64", 4),
             }
 
-            def install(layout):
+            def install(layout, replacement=None):
                 chunks = []
                 for name, (dtype, count) in layout.items():
                     payload = raw if name == "resume-budget-v1" else bytes(8 * count)
+                    if replacement and name in replacement:
+                        payload = replacement[name]
                     chunks.append(
                         {
                             "name": name,
@@ -279,8 +288,125 @@ class CaseFileOperations(unittest.TestCase):
                     if name != "resume-budget-v1":
                         install(vectors | {name: (dtype, count - 1)})
                         corrupt()
+            # Keep both planes synchronized and all manifest digests correct.
+            # A single missing or superfluous coordinate breaks the XYZ layout.
+            for rows in (215, 217):
+                with self.subTest(rows=rows):
+                    install(
+                        vectors | {"flat-rhs-hi-v2": ("f64", rows), "flat-rhs-lo-v2": ("f64", rows)}
+                    )
+                    corrupt()
+            # Rehash both planes. Exercise both signs and both quiet and signaling
+            # NaNs without asking the host FPU to evaluate any nonfinite value.
+            for name in ("flat-rhs-hi-v2", "flat-rhs-lo-v2"):
+                for index, word in (
+                    (0, 0x7FF0000000000000),
+                    (71, 0xFFF0000000000000),
+                    (144, 0x7FF8000000000001),
+                    (215, 0xFFF0000000000001),
+                ):
+                    with self.subTest(chunk=name, word=hex(word)):
+                        payload = bytearray(216 * 8)
+                        struct.pack_into("<Q", payload, index * 8, word)
+                        install(vectors, {name: payload})
+                        corrupt()
+            # Every finite normal exponent, maximal finite, negative zero and
+            # the least subnormal reach the incompatible model after admission.
+            finite = [float.fromhex(f"0x1.fffffffffffffp{e}") for e in range(-1022, 1024)]
+            finite.extend([0.0, -0.0, float.fromhex("0x1p-1074")])
+            self.assertEqual(len(finite), 2049)
+            boundaries = {
+                "flat-rhs-hi-v2": struct.pack("<2049d", *finite),
+                "flat-rhs-lo-v2": struct.pack("<2049d", *(-x for x in finite)),
+            }
+            install(vectors | dict.fromkeys(boundaries, ("f64", 2049)), boundaries)
+            check(other, request, unsupported, b"checkpoint recovery")
+            # Even a properly declared and hashed eighth file is not part of this codec.
+            with self.subTest(chunk="flat-rhs-lo-v1"):
+                install(vectors | {"flat-rhs-lo-v1": ("f64", 216)})
+                corrupt()
+            (checkpoint / "chunk-flat-rhs-lo-v1.bin").unlink()
             install(vectors)
             before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
+            # Admission pins the actual source. Do not publish under it, even
+            # if the Case itself lives there. A sibling named similarly is valid.
+            notes = checkpoint / "notes"
+            sibling = root / (checkpoint.name + "0")
+            notes.mkdir()
+            sibling.mkdir()
+            for base, target, collision in (
+                (root, f"{checkpoint.name}/chunk-extra.bin", True),
+                (root, f"{checkpoint.name}/notes/results", True),
+                (notes, "results", True),
+                (root, f"{sibling.name}/results", False),
+            ):
+                with self.subTest(base=base, target=target):
+                    control = base / "probe.json"
+                    data = copy.deepcopy(incompatible)
+                    data["output"]["directory"] = target
+                    encoded = json_bytes(data)
+                    control.write_bytes(encoded)
+                    matching = request | {
+                        "source_byte_count": len(encoded),
+                        "source_sha256": hashlib.sha256(encoded).hexdigest(),
+                    }
+                    if collision:
+                        check(
+                            control,
+                            matching,
+                            uvlas.FailureCode.InvalidInput,
+                            b"result publication",
+                            6,
+                            operation=uvlas.Operation.WriteResults,
+                        )
+                    else:
+                        check(control, matching, unsupported, b"checkpoint recovery")
+                    self.assertEqual(control.read_bytes(), encoded)
+                    self.assertFalse((base / target).exists())
+                control.unlink()
+            notes.rmdir()
+            sibling.rmdir()
+            self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
+            if sys.platform.startswith("linux"):
+                signals = runpy.run_path(str(Path(__file__).with_name("interrupt_cli.py")))
+                interrupt = signals["interrupt"]
+                plate = root / "plate"
+                plate.mkdir()
+                ready = plate / "case.json"
+                # Match the static solve fixture so resource admission cannot preempt SIGINT.
+                adjusted = original.replace(
+                    b'"maximum_memory_bytes":67108864', b'"maximum_memory_bytes":1099511627776', 1
+                )
+                self.assertNotEqual(adjusted, original)
+                ready.write_bytes(adjusted)
+                (plate / "observations.json").write_bytes(
+                    (case.parent / "observations.json").read_bytes()
+                )
+                configuration = document | {
+                    "source_sha256": hashlib.sha256(adjusted).hexdigest(),
+                    "source_byte_count": len(adjusted),
+                }
+                requirements.write_bytes(json_bytes(configuration))
+                for command in ("prepare", "run", "resume"):
+                    with self.subTest(command=command):
+                        interrupt(
+                            self,
+                            CLI,
+                            root,
+                            command,
+                            case=ready,
+                            requirements=requirements,
+                            checkpoint=checkpoint if command == "resume" else None,
+                        )
+                signals["interrupt_python"](
+                    self,
+                    Path(uvlas.__file__).parent,
+                    root,
+                    case=ready,
+                    requirements=requirements,
+                    checkpoint=checkpoint,
+                    repeat_cli=CLI if REPEAT_CHAIN else None,
+                )
             check(other, request, unsupported, b"checkpoint recovery")
             self.assertEqual(list(copied.iterdir()), [other])
             self.assertEqual(other.read_bytes(), json_bytes(incompatible))
@@ -400,6 +526,49 @@ class CaseFileOperations(unittest.TestCase):
             duplicate = request["quantities"][0]["path"]
             malformed["quantities"][2]["path"] = duplicate
             reject(malformed, "/quantities/2/path Case " + duplicate)
+
+    def test_nastran_chain_section_dimensions_and_sources(self):
+        # IO4-03, FD-04. Rotation gradients each introduce an extra length in K6.
+        fixture = Path(__file__).resolve().parents[1] / "io/fixtures/nastran-weld-v1"
+        case = fixture / "case.json"
+        mounted = uvlas.load_case(case)
+        self.assertTrue(mounted.ok)
+        catalog = cli("si-catalog", case)
+        self.assertEqual(catalog.returncode, 0, catalog.stderr)
+        self.assertEqual(uvlas.si_catalog(mounted.value).value, catalog.stdout)
+        document = json.loads(catalog.stdout)
+        self.assertEqual(document["source_sha256"], hashlib.sha256(case.read_bytes()).hexdigest())
+        dimensions = {row["path"]: row["dimension"] for row in document["quantities"]}
+        self.assertEqual(len(dimensions), len(document["quantities"]))
+        for beam in range(4):
+            prefix = f"/model/beams/{beam}/section/"
+            expected = {"line_density": [-1, 1, 0, 0]}
+            for i in range(3):
+                expected[f"center/{i}"] = [1, 0, 0, 0]
+                for j in range(3):
+                    expected[f"inertia/{i}/{j}"] = [1, 1, 0, 0]
+            for i in range(2):
+                expected[f"envelope/{i}"] = [1, 0, 0, 0]
+            for i in range(6):
+                for j in range(6):
+                    expected[f"stiffness/{i}/{j}"] = [1 + (i >= 3) + (j >= 3), 1, -2, 0]
+            actual = {
+                path.removeprefix(prefix): value
+                for path, value in dimensions.items()
+                if path.startswith(prefix)
+            }
+            self.assertEqual(actual, expected)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "case.json"
+            target.write_bytes(case.read_bytes())
+            for changed in ("chain.bdf", "chain.json"):
+                with self.subTest(changed=changed):
+                    for name in ("chain.bdf", "chain.json"):
+                        data = (fixture / name).read_bytes()
+                        (root / name).write_bytes(data + (b"\n" if name == changed else b""))
+                    self.assertNotEqual(cli("validate", target).returncode, 0)
+                    self.assertFalse(uvlas.load_case(target).ok)
 
     def test_si_catalog_agrees_with_independent_r05_declarations(self):
         # IO4-01, FD-10. No product code supplies the expected dimensions.

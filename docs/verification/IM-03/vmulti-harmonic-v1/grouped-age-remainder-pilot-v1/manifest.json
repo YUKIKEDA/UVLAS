@@ -1,0 +1,141 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-horizontal-grouped-age-remainder-pilot-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "71226a9894de966b11d0ccddcfb1f2e9d58d1815",
+  "scope": "Full small-grid age coefficient proof and grouped residuals; N128 geometric and mathematical quadrature truncation probes only. No large archive rounding bridge, dual inverse, or phase certification.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "python_flint": "0.8.0",
+    "arb_precision_bits": 96,
+    "openblas_threads": 1
+  },
+  "verification": {
+    "coarse_grid": [
+      0,
+      2,
+      8
+    ],
+    "all_age_coefficients": 512,
+    "eligible_groups": 24,
+    "direct_fallback_coefficients": 128,
+    "large_probe_grid": [
+      0,
+      32,
+      128
+    ],
+    "large_refined_groups": 2,
+    "full_large_coefficient_integration": false,
+    "controls": [
+      "actual midpoint without remainder",
+      "complex oscillation omitted",
+      "small weight does not bound uncontrolled coefficient"
+    ]
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "vmulti-frozen-generator",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/reference.py",
+      "sha256": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332"
+    },
+    {
+      "id": "uvlas.vmulti-harmonic-ideal-observations/1",
+      "hint": "tests/aero/fixtures/vmulti-harmonic-ideal-v1.json",
+      "sha256": "847cc69595dfddd66f4acb445f74c13f1bdc8f5423ac867e18241b603b580115"
+    },
+    {
+      "id": "vmulti-independent-continuous-edge-generator",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/continuous-age-phase-pilot-v1/certify_phase.py",
+      "sha256": "42cb5eb9a50edf7d3a91b75c297de6b11a79ad76920464d365eab42e5eb4e8ba"
+    },
+    {
+      "id": "vmulti-horizontal-closed-wake-driver",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/horizontal_wake.py",
+      "sha256": "5bfda7238f6308449dff0238929e8d803d41dd2ae7973c1a2e1ef0824080407e"
+    },
+    {
+      "id": "vmulti-grid-refinement-driver",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/refine_grid.py",
+      "sha256": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17"
+    },
+    {
+      "id": "vmulti-horizontal-observable-continuous-rows-v1",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/observable-continuous-rows-v1/manifest.json",
+      "sha256": "7c8615b1c971c72dd15a649566709e6b1776b3c1db48b76185dfeae564926bc9"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-group-age-apply_group_budget",
+      "file": "apply_group_budget.py",
+      "sha256": "742161cfd01df74e8464429ba7fad31aad583e3a0147c35ee4cf395504895ad4"
+    },
+    {
+      "id": "vmulti-group-age-check_replay",
+      "file": "check_replay.py",
+      "sha256": "8ac8cbe519f25255a50ce13b5cbc65b26a10b904fcccc79668bd1cf29a17cd6b"
+    },
+    {
+      "id": "vmulti-group-age-geometry_probe",
+      "file": "geometry_probe.py",
+      "sha256": "3e5d3c0fccfae1de5f849b3eda9a1eab40ad31cb5c887d7b23588672108831f1"
+    },
+    {
+      "id": "vmulti-group-age-group_age_bound",
+      "file": "group_age_bound.py",
+      "sha256": "5d2363049cbf9a58172f543657b41e8fb6881108f875af6119f5f7b65b69e545"
+    },
+    {
+      "id": "vmulti-group-age-grouped-contractions",
+      "file": "grouped-contractions.json",
+      "sha256": "4c6072aa8876b61cd85e43f306604cfaa1f63c00e5451bfd95bac2e11a2ecdb6"
+    },
+    {
+      "id": "vmulti-group-age-n128-geometry",
+      "file": "n128-geometry.json",
+      "sha256": "7c4ce2e6925df7967e7797b552c3132aed254f9c7b0ae9caf29f8df6f93ec9da"
+    },
+    {
+      "id": "vmulti-group-age-n128-refinement",
+      "file": "n128-refinement.json",
+      "sha256": "bb9696e2ffcfdb516d5bc9cd6d8684de2a9514189afd4a6440e319b76bcceb86"
+    },
+    {
+      "id": "vmulti-group-age-pilot",
+      "file": "pilot.json",
+      "sha256": "3f8e9109db4787e8951835f9bdeeacd3785925c2580b1be101fad32a9c0beb1b"
+    },
+    {
+      "id": "vmulti-group-age-plan",
+      "file": "plan.md",
+      "sha256": "185e0296fe15864b4f06b09fe8215b82693684be823fef6c49cfc767f445f8d8"
+    },
+    {
+      "id": "vmulti-group-age-refine_failed_groups",
+      "file": "refine_failed_groups.py",
+      "sha256": "50b29cea034ae30aa6c96e6062f86d9429a0258563cf2281e6e1c4d3a575ce82"
+    },
+    {
+      "id": "vmulti-group-age-replay",
+      "file": "replay.sh",
+      "sha256": "cafd480e41a354e52a2ebe67033dc1c6f47cc7df3f5846d8f5536c9636d6cd2e"
+    },
+    {
+      "id": "vmulti-group-age-verification",
+      "file": "verification.md",
+      "sha256": "aaeb83b2d15a5b97d4c6bf24e9e88f94bec974ad5c3c87b4ead5cf4dff79eb0a"
+    }
+  ]
+}

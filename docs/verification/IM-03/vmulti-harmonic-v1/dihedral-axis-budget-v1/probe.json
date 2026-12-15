@@ -1,0 +1,106 @@
+[
+  {
+    "case": [
+      5,
+      64,
+      128
+    ],
+    "matrix_bytes": 2147483776,
+    "controls": {
+      "receivers": [
+        0,
+        63,
+        8064,
+        8192,
+        16256,
+        127,
+        64,
+        8191,
+        8319,
+        16383
+      ],
+      "columns": 16384,
+      "max_relative_l2": 5.320700556939391e-13,
+      "reversed_terminal_min": 7.020492150865252e-09,
+      "representative_words_sha256": "565dcb7ec8e0e9bf21dfb7b1e20e34234a2d7f49e7977d535ad693cd4275a404"
+    }
+  },
+  {
+    "case": [
+      5,
+      128,
+      128
+    ],
+    "matrix_bytes": 8589934720,
+    "controls": {
+      "receivers": [
+        0,
+        63,
+        16256,
+        16384,
+        32640,
+        127,
+        64,
+        16383,
+        16511,
+        32767
+      ],
+      "columns": 32768,
+      "max_relative_l2": 5.027524632441566e-13,
+      "reversed_terminal_min": 1.7732569318437592e-09,
+      "representative_words_sha256": "17efae320f554485c8250b4cc97100f8b4bf6a02dcad2d50be0d553200a727d7"
+    }
+  },
+  {
+    "case": [
+      5,
+      64,
+      256
+    ],
+    "matrix_bytes": 8589934720,
+    "controls": {
+      "receivers": [
+        0,
+        127,
+        16128,
+        16384,
+        32512,
+        255,
+        128,
+        16383,
+        16639,
+        32767
+      ],
+      "columns": 32768,
+      "max_relative_l2": 5.258889863767401e-12,
+      "reversed_terminal_min": 3.988546675528814e-09,
+      "representative_words_sha256": "e9c1b9d587d009357c04a6081ba54e239c3c80bbf6694170bf51db8825306b11"
+    }
+  },
+  {
+    "case": [
+      5,
+      128,
+      256
+    ],
+    "matrix_bytes": 34359738496,
+    "controls": {
+      "receivers": [
+        0,
+        127,
+        32512,
+        32768,
+        65280,
+        255,
+        128,
+        32767,
+        33023,
+        65535
+      ],
+      "columns": 65536,
+      "max_relative_l2": 4.7180838456741926e-12,
+      "reversed_terminal_min": 1.2410954288313314e-09,
+      "representative_words_sha256": "f608139735662552d8d91cafa75b1de1098a4dacd532557dc9052d6a94f31cb5"
+    }
+  }
+]

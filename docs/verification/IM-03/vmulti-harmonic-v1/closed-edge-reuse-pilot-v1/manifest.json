@@ -1,0 +1,105 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-horizontal-closed-edge-reuse-pilot-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "dc0a020c139166492ef87e759a5f9b11e1d4e2d6",
+  "scope": "Structured shared-edge evaluation and streamed primal / transpose enclosure. Kernel call counts and local equivalence only; no N128 full-grid forward-error or phase certification.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "python_flint": "0.8.0",
+    "arb_precision_bits": 96,
+    "openblas_threads": 1
+  },
+  "verification": {
+    "full_small_original_rows": 32,
+    "small_coefficients": 1024,
+    "large_grid": [
+      0,
+      64,
+      128
+    ],
+    "large_selected_coefficients": 16,
+    "exact_only_even_direction": true,
+    "controls": [
+      "shared edge orientation flip",
+      "omitted shared wake-side integral",
+      "uncertain parity"
+    ]
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "vmulti-frozen-generator",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/reference.py",
+      "sha256": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332"
+    },
+    {
+      "id": "vmulti-continuous-closed-ring-operator",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/continuous-age-phase-pilot-v1/certify_phase.py",
+      "sha256": "42cb5eb9a50edf7d3a91b75c297de6b11a79ad76920464d365eab42e5eb4e8ba"
+    },
+    {
+      "id": "vmulti-horizontal-continuous-age-phase-pilot-v1",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/continuous-age-phase-pilot-v1/manifest.json",
+      "sha256": "5ed3dbd73fcc0f2e7f263c166af1722679af6b2beb789bc0db38ce07c2ccd233"
+    },
+    {
+      "id": "vmulti-horizontal-observable-dual-phase-pilot-v1",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/observable-dual-phase-pilot-v1/manifest.json",
+      "sha256": "4a21a61630e0603ff00170e7414077302ac9f16d7e28a690e0b1e8a38b5262c4"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-closed-edge-check_replay",
+      "file": "check_replay.py",
+      "sha256": "85f2ce5e842a3ca81e17d2b374e98554e02d28dd3bdb2448575245a54acd6ee6"
+    },
+    {
+      "id": "vmulti-closed-edge-closed_edge_reuse",
+      "file": "closed_edge_reuse.py",
+      "sha256": "f87a0ffd8455c3f8f11dd5f67ef18bd2ae41304e3421d3772bc41965547950fb"
+    },
+    {
+      "id": "vmulti-closed-edge-counts",
+      "file": "counts.json",
+      "sha256": "d0634b3c260219bdd1e3c5ecc594c4594df32ae2ba5cf2dec7d771f6f33c3b21"
+    },
+    {
+      "id": "vmulti-closed-edge-pilot",
+      "file": "pilot.json",
+      "sha256": "fa322a84efc672893c2d8a8b82ecb80fad2a319de18dd8d3294ba41fbb8a381a"
+    },
+    {
+      "id": "vmulti-closed-edge-plan",
+      "file": "plan.md",
+      "sha256": "b6683cc69724cff4b58b035d0c8b42589f85b90ba9509ef044528e6f65da2110"
+    },
+    {
+      "id": "vmulti-closed-edge-probe",
+      "file": "probe.json",
+      "sha256": "1c0a14604182a814b6d13320b537eb7c2f017126e47618ce2a8dc416b9d4cea5"
+    },
+    {
+      "id": "vmulti-closed-edge-replay",
+      "file": "replay.sh",
+      "sha256": "9348a3c7bae1f24261ac772bdf043f205378721aade1379c9bc7b3136ac00944"
+    },
+    {
+      "id": "vmulti-closed-edge-verification",
+      "file": "verification.md",
+      "sha256": "3cbe6e331e417bf5ddd7c30b895d413d2c2f894f48eae61bcb6349bd6a809b33"
+    }
+  ]
+}

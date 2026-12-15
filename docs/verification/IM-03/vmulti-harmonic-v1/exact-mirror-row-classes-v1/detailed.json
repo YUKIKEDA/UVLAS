@@ -1,0 +1,124 @@
+{
+  "grid": [
+    0,
+    32,
+    128
+  ],
+  "original_rows": 8192,
+  "verified_flow_preserving_rigid_reflection_classes": 4096,
+  "exact_near_own_strip_geometry": {
+    "by_wing": [
+      {
+        "wing": 0,
+        "positive_span_rows": 2048,
+        "own_strip_exact_local_classes": 2048,
+        "exact_half_width_only_classes": 32,
+        "largest_local_class": 1,
+        "width_only_false_merge_example": [
+          4032,
+          4095
+        ],
+        "example_streamwise_clearance_difference_lower": "[0.0005413919876999338155025488689 +/- 2.53e-32]",
+        "tip_last_chord_minimum_upstream_gap": "[0.0003613086304241917726138755 +/- 4.93e-29]"
+      },
+      {
+        "wing": 1,
+        "positive_span_rows": 2048,
+        "own_strip_exact_local_classes": 2048,
+        "exact_half_width_only_classes": 32,
+        "largest_local_class": 1,
+        "width_only_false_merge_example": [
+          8128,
+          8191
+        ],
+        "example_streamwise_clearance_difference_lower": "[0.0003609279917999558770016992468 +/- 1.46e-34]",
+        "tip_last_chord_minimum_upstream_gap": "[0.00024087242028279451507591697 +/- 8.32e-30]"
+      }
+    ],
+    "exact_own_strip_classes": 4096,
+    "separate_wing_slopes_lower_difference": "[0.3512373039435074181074748366 +/- 1.50e-29]",
+    "direct_Geometry_Arb_cross_checks": [
+      64,
+      2144,
+      4095,
+      4160,
+      6240,
+      8191
+    ],
+    "receiver_reflections_checked": 8192,
+    "release_reflections_checked": 256,
+    "width_only_false_merge_rejected": true
+  },
+  "raw_archive_symmetry": {
+    "archived_matrix_sha256": "5bed4574023ffad46005a4c5dcf18cca7cdf2c60dd0390f0fc77cee6631334be",
+    "raw_bit_identical_row_pairs": 0,
+    "differing_coefficient_pairs": 30618146,
+    "coefficient_pairs_tested": 33554432,
+    "archive_mirror_discrepancy_row_l1_upper": "[1.529444326673341805399007907e-9 +/- 1.25e-37]",
+    "wrong_mirror_columns_rejected": true
+  },
+  "sampled_orbit_reuse": {
+    "known_orbits": [
+      {
+        "original_row": 7845,
+        "mirrored_row": 7898,
+        "sampled_original_error_upper": "[5.086277817160017873266558465e-10 +/- 4.17e-38]",
+        "mirrored_error_upper_with_archive_difference": "[2.038072108389343592725663754e-9 +/- 3.58e-37]"
+      },
+      {
+        "original_row": 3756,
+        "mirrored_row": 3795,
+        "sampled_original_error_upper": "[4.778295039730236207948144350e-10 +/- 3.23e-38]",
+        "mirrored_error_upper_with_archive_difference": "[2.007273830646365426193822342e-9 +/- 2.05e-37]"
+      },
+      {
+        "original_row": 0,
+        "mirrored_row": 127,
+        "sampled_original_error_upper": "[5.688972448758770405476566380e-10 +/- 1.60e-38]",
+        "mirrored_error_upper_with_archive_difference": "[2.098341571549218845946664545e-9 +/- 1.65e-37]"
+      },
+      {
+        "original_row": 1983,
+        "mirrored_row": 1984,
+        "sampled_original_error_upper": "[4.858647670531369897687468401e-10 +/- 4.56e-38]",
+        "mirrored_error_upper_with_archive_difference": "[2.015309093726478795167754747e-9 +/- 3.30e-37]"
+      },
+      {
+        "original_row": 4095,
+        "mirrored_row": 3968,
+        "sampled_original_error_upper": "[8.974170459996918319627001746e-10 +/- 1.31e-38]",
+        "mirrored_error_upper_with_archive_difference": "[2.426861372673033637361708082e-9 +/- 2.16e-37]"
+      },
+      {
+        "original_row": 4096,
+        "mirrored_row": 4223,
+        "sampled_original_error_upper": "[1.413350696291928738960347971e-8 +/- 2.76e-36]",
+        "mirrored_error_upper_with_archive_difference": "[1.566295128959262919500248762e-8 +/- 9.50e-38]"
+      },
+      {
+        "original_row": 6079,
+        "mirrored_row": 6080,
+        "sampled_original_error_upper": "[4.803379522969903460209530230e-10 +/- 4.75e-38]",
+        "mirrored_error_upper_with_archive_difference": "[2.009782278970332151419960930e-9 +/- 2.20e-37]"
+      },
+      {
+        "original_row": 8127,
+        "mirrored_row": 8128,
+        "sampled_original_error_upper": "[6.970166864047125454378649341e-10 +/- 3.38e-38]",
+        "mirrored_error_upper_with_archive_difference": "[2.226461013078054350836872841e-9 +/- 2.94e-37]"
+      }
+    ],
+    "known_original_and_mirror_rows": 16,
+    "maximum_within_known_rows_and_mirrors_upper": "[1.566295128959262919500248762e-8 +/- 4.72e-37]",
+    "remaining_representative_rows": 4088,
+    "remaining_original_rows": 8176,
+    "extrapolation_of_sample_times_only_hours": [
+      2.0566753186461413,
+      6.072593864197326
+    ],
+    "mean_sample_time_extrapolation_hours": 3.534642106808816,
+    "cost_scope": "Sample-time scaling only. No bound or larger residual computation."
+  },
+  "classification_seconds": 0.2020358609734103,
+  "finite_archive_scan_seconds": 4.542669974034652
+}

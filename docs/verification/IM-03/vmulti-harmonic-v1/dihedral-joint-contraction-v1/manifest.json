@@ -1,0 +1,90 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-dihedral-joint-contraction-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "fa4db45fe006b879c84b73bf0ed2299629ce5922",
+  "scope": "Check the observed ratios of complex increments on four jointly refined semi-infinite wake grids against the remaining per-observation budget.",
+  "provenance": {
+    "python": "3.12.3",
+    "python_flint": "0.8.0",
+    "platform": "Ubuntu 24.04 x86-64",
+    "arb_bits": 192,
+    "decimal_digits": 32,
+    "independent_check": "exact rational"
+  },
+  "verification": {
+    "grids": 4,
+    "observations": 16,
+    "increment_bounds": 48,
+    "ratio_bounds": 32,
+    "incompatible": 6,
+    "compatible": 10,
+    "unresolved": 0,
+    "spatial_limit_certified": false
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "acceptance-criteria",
+      "hint": "docs/requirements/acceptance-criteria.md",
+      "sha256": "82acc12b597e53f2d7cba4af51ab1c76e239e27d6ff8833957c02e69057e8610"
+    },
+    {
+      "id": "input-dihedral-axis-budget-v1-observations.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-budget-v1/saved/actions/observations.json",
+      "sha256": "a3f007ef27fbffd5fd4e2a298af9a7e3791ddb6e8c32ffda93ed290a9c7dda8c"
+    },
+    {
+      "id": "input-dihedral-infinite-mixed-v1-high-m16n32.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-infinite-mixed-v1/high-m16n32.json",
+      "sha256": "6436688d7827b3ae70df8d65e8be8417dd47cac41a87add049db57397f8a4536"
+    },
+    {
+      "id": "input-dihedral-infinite-mixed-v1-high-m32n64.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-infinite-mixed-v1/high-m32n64.json",
+      "sha256": "28b9ebc75a46dce5e36d5cb9996af9c700a42274c9fbe0cfdd9d8518c480d1d3"
+    },
+    {
+      "id": "input-dihedral-m128n256-recovery-v1-observations.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/actions/observations.json",
+      "sha256": "d8cd2cf8bd5c836111da74f24c30e637015a4a3db78822d150b473bbe2691996"
+    },
+    {
+      "id": "input-dihedral-separated-budget-v1-separated.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-separated-budget-v1/separated.json",
+      "sha256": "d5e20ba20f5d4803033923f4c10024620d0faa8cfde20efaf7d8c60961f64286"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-joint-contraction-check_contraction.py",
+      "file": "check_contraction.py",
+      "sha256": "450ac3145f0a811d04b8fd0bab547275a5e63dc5dfa47f816af561d1612151c3"
+    },
+    {
+      "id": "vmulti-joint-contraction-contraction.json",
+      "file": "contraction.json",
+      "sha256": "253672de716ac7e7304abec065f307f52c3b9e661cffb79ee9f9424842132c03"
+    },
+    {
+      "id": "vmulti-joint-contraction-contraction.py",
+      "file": "contraction.py",
+      "sha256": "e18d7bce03e9970911b63453446994cd00aa8a82a7e51c2e49d541e3c3f868aa"
+    },
+    {
+      "id": "vmulti-joint-contraction-verification.md",
+      "file": "verification.md",
+      "sha256": "e41077cf7f9f59426e317b6bce399a8be869ffc5dbddf8bae0ab891c61918120"
+    }
+  ]
+}

@@ -26,6 +26,7 @@ struct PgFlatVolumeGradient {
 };
 
 struct ReferenceArithmetic;
+struct PgFlatActionScratch;
 
 /// Check the original patch, triangle, material side and exact volume measure.
 void verify_pg_flat_gradient_domain(const PgPreparedPatch&, const PgFlatVolumeGradient&,
@@ -39,7 +40,8 @@ using PgFlatGradientDual = std::array<ExactRational, 9>;
 [[nodiscard]] core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
 scatter_pg_flat_gradient(const PgPreparedPatch&, const PgFlatVolumeGradient&,
                          std::span<const PgFlatGradientDual>, const PgReferenceLimits&,
-                         core::ResourcePlan&, PgReferenceCallInfo& spent) noexcept;
+                         core::ResourcePlan&, PgReferenceCallInfo& spent,
+                         PgFlatActionScratch* = nullptr) noexcept;
 
 struct PgFlatScalarGradientTerm {
     unsigned u{}, v{}, depth{};
@@ -172,6 +174,21 @@ private:
     core::PlannedBuffer<State> state_;
 };
 
+/// Temporary coefficients for successive cell derivatives. Each result owns its terms.
+class PgFlatGradientScratch {
+public:
+    explicit PgFlatGradientScratch(core::ResourcePlan&) noexcept;
+    ~PgFlatGradientScratch();
+    PgFlatGradientScratch(const PgFlatGradientScratch&) = delete;
+    PgFlatGradientScratch& operator=(const PgFlatGradientScratch&) = delete;
+
+private:
+    friend class PgFlatPlacement;
+    struct State;
+    core::ResourcePlan& memory_;
+    core::PlannedBuffer<State> state_;
+};
+
 /// Storage for sequential direction columns in one reduction.
 class PgFlatDirectionScratch {
 public:
@@ -203,10 +220,9 @@ public:
 
     [[nodiscard]] core::Result<void> recycle_direction(PgFlatDirectionScratch&) && noexcept;
 
-    [[nodiscard]] core::Result<PgFlatVolumeGradient> gradient(const PgPreparedPatch&,
-                                                              core::Index volume,
-                                                              const PgReferenceLimits&,
-                                                              core::ResourcePlan&) const noexcept;
+    [[nodiscard]] core::Result<PgFlatVolumeGradient>
+    gradient(const PgPreparedPatch&, core::Index volume, const PgReferenceLimits&,
+             core::ResourcePlan&, PgFlatGradientScratch* = nullptr) const noexcept;
 
     struct DirectionParity {
         bool odd = true;

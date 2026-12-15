@@ -1,0 +1,965 @@
+{
+  "logs": {
+    "normal": {
+      "sha256": "86240ca129b4b090c68d5ce2a6e8d387d81fe1a10dd21ecd2adfb12dc6961d68",
+      "printed_max_relative": 5.657555618412695e-08
+    },
+    "small": {
+      "sha256": "d181a937c810fa43ef673f90a2679a7aa7065a2aa4f683f6be89c7f1c5e73d60",
+      "printed_max_relative": 5.925242430067147e-12
+    }
+  },
+  "product_radius_exact": {
+    "normal": "3/50000000",
+    "small": "3/500000000000"
+  },
+  "same_frozen_grid_positive_core_product_difference_relative_bound": "30003/500000000000",
+  "results": {
+    "normal": {
+      "d0": {
+        "amplitude": 12,
+        "phase": 11,
+        "either": 12,
+        "rows": [
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": false
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          }
+        ]
+      },
+      "d5": {
+        "amplitude": 12,
+        "phase": 11,
+        "either": 12,
+        "rows": [
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": false
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          }
+        ]
+      },
+      "d0_M8N32_vs_ideal_M16N64": {
+        "amplitude": 14,
+        "phase": 12,
+        "either": 14,
+        "rows": [
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": false
+          }
+        ]
+      },
+      "necessary_ideal_M16N64_relative_radius_lower": [
+        {
+          "wing": "main",
+          "quantity": "Fz",
+          "drive": "main-heave",
+          "amplitude_lower_ppm": 2014,
+          "phase_lower_ppm": 1439
+        },
+        {
+          "wing": "main",
+          "quantity": "Fz",
+          "drive": "main-pitch",
+          "amplitude_lower_ppm": 3263,
+          "phase_lower_ppm": 3113
+        },
+        {
+          "wing": "main",
+          "quantity": "Fz",
+          "drive": "tail-heave",
+          "amplitude_lower_ppm": 11792,
+          "phase_lower_ppm": 9023
+        },
+        {
+          "wing": "main",
+          "quantity": "Fz",
+          "drive": "tail-pitch",
+          "amplitude_lower_ppm": 11743,
+          "phase_lower_ppm": 9840
+        },
+        {
+          "wing": "main",
+          "quantity": "My",
+          "drive": "main-heave",
+          "amplitude_lower_ppm": 8019,
+          "phase_lower_ppm": 6106
+        },
+        {
+          "wing": "main",
+          "quantity": "My",
+          "drive": "main-pitch",
+          "amplitude_lower_ppm": 9144,
+          "phase_lower_ppm": 4615
+        },
+        {
+          "wing": "main",
+          "quantity": "My",
+          "drive": "tail-heave",
+          "amplitude_lower_ppm": 14864,
+          "phase_lower_ppm": 12112
+        },
+        {
+          "wing": "main",
+          "quantity": "My",
+          "drive": "tail-pitch",
+          "amplitude_lower_ppm": 14832,
+          "phase_lower_ppm": 12928
+        },
+        {
+          "wing": "tail",
+          "quantity": "Fz",
+          "drive": "main-heave",
+          "amplitude_lower_ppm": 3872,
+          "phase_lower_ppm": 12571
+        },
+        {
+          "wing": "tail",
+          "quantity": "Fz",
+          "drive": "main-pitch",
+          "amplitude_lower_ppm": 6162,
+          "phase_lower_ppm": 16951
+        },
+        {
+          "wing": "tail",
+          "quantity": "Fz",
+          "drive": "tail-heave",
+          "amplitude_lower_ppm": 0,
+          "phase_lower_ppm": 0
+        },
+        {
+          "wing": "tail",
+          "quantity": "Fz",
+          "drive": "tail-pitch",
+          "amplitude_lower_ppm": 0,
+          "phase_lower_ppm": 0
+        },
+        {
+          "wing": "tail",
+          "quantity": "My",
+          "drive": "main-heave",
+          "amplitude_lower_ppm": 4330,
+          "phase_lower_ppm": 13229
+        },
+        {
+          "wing": "tail",
+          "quantity": "My",
+          "drive": "main-pitch",
+          "amplitude_lower_ppm": 6676,
+          "phase_lower_ppm": 17508
+        },
+        {
+          "wing": "tail",
+          "quantity": "My",
+          "drive": "tail-heave",
+          "amplitude_lower_ppm": 322,
+          "phase_lower_ppm": 0
+        },
+        {
+          "wing": "tail",
+          "quantity": "My",
+          "drive": "tail-pitch",
+          "amplitude_lower_ppm": 349,
+          "phase_lower_ppm": 0
+        }
+      ]
+    },
+    "small": {
+      "d0": {
+        "amplitude": 12,
+        "phase": 11,
+        "either": 12,
+        "rows": [
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": false
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          }
+        ]
+      },
+      "d5": {
+        "amplitude": 12,
+        "phase": 11,
+        "either": 12,
+        "rows": [
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": false
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          }
+        ]
+      },
+      "d0_M8N32_vs_ideal_M16N64": {
+        "amplitude": 14,
+        "phase": 12,
+        "either": 14,
+        "rows": [
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "main",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-heave",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "Fz",
+            "drive": "tail-pitch",
+            "amplitude_excluded": false,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "main-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": true
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-heave",
+            "amplitude_excluded": true,
+            "phase_excluded": false
+          },
+          {
+            "wing": "tail",
+            "quantity": "My",
+            "drive": "tail-pitch",
+            "amplitude_excluded": true,
+            "phase_excluded": false
+          }
+        ]
+      },
+      "necessary_ideal_M16N64_relative_radius_lower": [
+        {
+          "wing": "main",
+          "quantity": "Fz",
+          "drive": "main-heave",
+          "amplitude_lower_ppm": 2014,
+          "phase_lower_ppm": 1439
+        },
+        {
+          "wing": "main",
+          "quantity": "Fz",
+          "drive": "main-pitch",
+          "amplitude_lower_ppm": 3263,
+          "phase_lower_ppm": 3113
+        },
+        {
+          "wing": "main",
+          "quantity": "Fz",
+          "drive": "tail-heave",
+          "amplitude_lower_ppm": 11792,
+          "phase_lower_ppm": 9023
+        },
+        {
+          "wing": "main",
+          "quantity": "Fz",
+          "drive": "tail-pitch",
+          "amplitude_lower_ppm": 11743,
+          "phase_lower_ppm": 9840
+        },
+        {
+          "wing": "main",
+          "quantity": "My",
+          "drive": "main-heave",
+          "amplitude_lower_ppm": 8019,
+          "phase_lower_ppm": 6106
+        },
+        {
+          "wing": "main",
+          "quantity": "My",
+          "drive": "main-pitch",
+          "amplitude_lower_ppm": 9144,
+          "phase_lower_ppm": 4615
+        },
+        {
+          "wing": "main",
+          "quantity": "My",
+          "drive": "tail-heave",
+          "amplitude_lower_ppm": 14864,
+          "phase_lower_ppm": 12112
+        },
+        {
+          "wing": "main",
+          "quantity": "My",
+          "drive": "tail-pitch",
+          "amplitude_lower_ppm": 14832,
+          "phase_lower_ppm": 12929
+        },
+        {
+          "wing": "tail",
+          "quantity": "Fz",
+          "drive": "main-heave",
+          "amplitude_lower_ppm": 3872,
+          "phase_lower_ppm": 12571
+        },
+        {
+          "wing": "tail",
+          "quantity": "Fz",
+          "drive": "main-pitch",
+          "amplitude_lower_ppm": 6162,
+          "phase_lower_ppm": 16951
+        },
+        {
+          "wing": "tail",
+          "quantity": "Fz",
+          "drive": "tail-heave",
+          "amplitude_lower_ppm": 0,
+          "phase_lower_ppm": 0
+        },
+        {
+          "wing": "tail",
+          "quantity": "Fz",
+          "drive": "tail-pitch",
+          "amplitude_lower_ppm": 0,
+          "phase_lower_ppm": 0
+        },
+        {
+          "wing": "tail",
+          "quantity": "My",
+          "drive": "main-heave",
+          "amplitude_lower_ppm": 4330,
+          "phase_lower_ppm": 13229
+        },
+        {
+          "wing": "tail",
+          "quantity": "My",
+          "drive": "main-pitch",
+          "amplitude_lower_ppm": 6676,
+          "phase_lower_ppm": 17508
+        },
+        {
+          "wing": "tail",
+          "quantity": "My",
+          "drive": "tail-heave",
+          "amplitude_lower_ppm": 322,
+          "phase_lower_ppm": 0
+        },
+        {
+          "wing": "tail",
+          "quantity": "My",
+          "drive": "tail-pitch",
+          "amplitude_lower_ppm": 349,
+          "phase_lower_ppm": 0
+        }
+      ]
+    }
+  }
+}

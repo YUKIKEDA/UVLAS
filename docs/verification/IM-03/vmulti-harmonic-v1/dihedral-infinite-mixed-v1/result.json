@@ -1,0 +1,870 @@
+{
+  "ancestor_rectangle": [
+    [
+      8,
+      32
+    ],
+    [
+      8,
+      64
+    ],
+    [
+      16,
+      32
+    ],
+    [
+      16,
+      64
+    ]
+  ],
+  "fine_rectangle": [
+    [
+      16,
+      64
+    ],
+    [
+      16,
+      128
+    ],
+    [
+      32,
+      64
+    ],
+    [
+      32,
+      128
+    ]
+  ],
+  "observations": [
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-heave",
+      "coarse": {
+        "center": {
+          "real": "[0.23319 +/- 3.04e-6]",
+          "imag": "[-0.47103 +/- 2.54e-6]"
+        },
+        "uncertainty_radius": "[0.002654559396687022010720666840 +/- 3.05e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.5229337145974568556994199753 +/- 3.19e-29]",
+          "upper": "[0.5282491803700395394116640091 +/- 1.84e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01922574761556461453437805176 +/- 2.19e-30]",
+          "upper": "[0.01942118300939910113811492920 +/- 7.82e-31]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[0.0907 +/- 2.66e-5]",
+          "imag": "[-0.2431 +/- 4.70e-5]"
+        },
+        "uncertainty_radius": "[0.004130874527195608727839673911 +/- 2.24e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.2553335123084252700209617615 +/- 3.18e-29]",
+          "upper": "[0.2636473735474282875657081604 +/- 5.93e-30]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.009449182136449962854385375977 +/- 4.38e-31]",
+          "upper": "[0.009756864383234642446041107178 +/- 2.66e-31]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.5041697755735735038167606537 +/- 3.31e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "0.4302359931170940399169921875",
+        "upper": "[0.4303452442400157451629638672 +/- 1.25e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "[0.5823290785774588584899902344 +/- 2.50e-29]",
+        "upper": "0.5823908373713493347167968750"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.2505654991621771395107631629 +/- 7.11e-30]",
+        "upper": "[0.2506025509289305326779273396 +/- 4.61e-30]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-pitch",
+      "coarse": {
+        "center": {
+          "real": "[0.4530 +/- 4.09e-5]",
+          "imag": "[1.35215 +/- 8.70e-6]"
+        },
+        "uncertainty_radius": "[0.008266760177028668361842028953 +/- 1.64e-31]",
+        "absolute_complex_si": {
+          "lower": "[1.417726956133265048265457153 +/- 2.96e-28]",
+          "upper": "[1.434279464359860867261886597 +/- 3.46e-28]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01597034840960986912250518799 +/- 1.72e-30]",
+          "upper": "[0.01615681743714958429336547852 +/- 4.38e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[0.399 +/- 5.90e-4]",
+          "imag": "[0.551 +/- 5.37e-4]"
+        },
+        "uncertainty_radius": "[0.01276746803111493494376846069 +/- 2.74e-30]",
+        "absolute_complex_si": {
+          "lower": "[0.6672404590499354526400566101 +/- 5.21e-30]",
+          "upper": "[0.6931471717107342556118965149 +/- 2.01e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.007571227521111723035573959351 +/- 4.15e-31]",
+          "upper": "[0.007865200219384860247373580933 +/- 3.83e-31]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.4889144335281313598857860750 +/- 2.64e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.4121906808577477931976318359 +/- 3.75e-29]",
+        "upper": "[0.4122955990023910999298095703 +/- 1.25e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "0.5927122458815574645996093750",
+        "upper": "[0.5927736889570951461791992188 +/- 5.00e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.2443357888901144184127767516 +/- 3.37e-29]",
+        "upper": "[0.2443726512742639902934749557 +/- 2.59e-29]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-heave",
+      "coarse": {
+        "center": {
+          "real": "[0.000800 +/- 1.97e-7]",
+          "imag": "[-0.012943 +/- 4.45e-7]"
+        },
+        "uncertainty_radius": "[0.001611220326008988517017840522 +/- 2.37e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.01135603443253785371780395508 +/- 2.08e-30]",
+          "upper": "[0.01457871713500935584306716919 +/- 7.45e-31]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.03443534870166331529617309570 +/- 3.13e-30]",
+          "upper": "[0.04420895606745034456253051758 +/- 1.88e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[-0.000538 +/- 8.56e-7]",
+          "imag": "[-0.00460 +/- 3.09e-6]"
+        },
+        "uncertainty_radius": "[0.002777599125929735929966906821 +/- 2.82e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.001854260015534237027168273926 +/- 2.19e-31]",
+          "upper": "[0.007412117047351785004138946533 +/- 2.04e-31]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.005690764941391535103321075439 +/- 4.54e-31]",
+          "upper": "[0.02274919692717958241701126099 +/- 3.68e-30]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.6527029379479565244052957157 +/- 1.32e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.6988487374037504196166992188 +/- 5.00e-29]",
+        "upper": "[0.7051112493500113487243652344 +/- 2.50e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "[0.4597309213131666183471679688 +/- 5.00e-29]",
+        "upper": "[0.4619475584477186203002929688 +/- 5.00e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.3228314663313768887174102827 +/- 8.74e-30]",
+        "upper": "[0.3241614458723462502685162588 +/- 4.00e-30]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-pitch",
+      "coarse": {
+        "center": {
+          "real": "[0.035056 +/- 6.90e-7]",
+          "imag": "[0.012749 +/- 2.54e-7]"
+        },
+        "uncertainty_radius": "[0.004613700682170314976682591372 +/- 1.22e-32]",
+        "absolute_complex_si": {
+          "lower": "[0.03268878508242778480052947998 +/- 3.21e-31]",
+          "upper": "[0.04191666797851212322711944580 +/- 7.9e-33]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.03432387748034670948982238770 +/- 4.69e-30]",
+          "upper": "[0.04401466145645827054977416992 +/- 1.88e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[0.01312 +/- 6.51e-6]",
+          "imag": "[0.00213 +/- 3.48e-6]"
+        },
+        "uncertainty_radius": "[0.007950435053902712848863239549 +/- 6.97e-32]",
+        "absolute_complex_si": {
+          "lower": "[0.005334934561687987297773361206 +/- 5.47e-32]",
+          "upper": "[0.02123991527332691475749015808 +/- 1.06e-30]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.005669571182806976139545440674 +/- 1.72e-31]",
+          "upper": "[0.02257342486700508743524551392 +/- 3.99e-30]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.6497615369198411091217719240 +/- 4.59e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "0.7003307119011878967285156250",
+        "upper": "[0.7065356541424989700317382813 +/- 5.00e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "[0.4592297160997986793518066406 +/- 2.50e-29]",
+        "upper": "[0.4614210808649659156799316406 +/- 2.50e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.3231473526639943931828646109 +/- 1.06e-29]",
+        "upper": "[0.3244621692057022348623184607 +/- 3.05e-30]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-heave",
+      "coarse": {
+        "center": {
+          "real": "[-0.18048 +/- 4.92e-6]",
+          "imag": "[0.8916 +/- 3.56e-5]"
+        },
+        "uncertainty_radius": "[0.003198335531514319620340470217 +/- 1.49e-32]",
+        "absolute_complex_si": {
+          "lower": "[0.9065020031885069329291582107 +/- 4.18e-29]",
+          "upper": "[0.9129162054850894492119550705 +/- 1.71e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.02922937148832716047763824463 +/- 1.10e-30]",
+          "upper": "[0.02943621005397289991378784180 +/- 3.13e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[-0.0290 +/- 3.39e-5]",
+          "imag": "[0.392 +/- 2.18e-4]"
+        },
+        "uncertainty_radius": "[0.004953991697945679090686508668 +/- 3.81e-32]",
+        "absolute_complex_si": {
+          "lower": "[0.3880773595519713126122951508 +/- 4.95e-29]",
+          "upper": "[0.3982445873334654606878757477 +/- 2.57e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01263408332306426018476486206 +/- 5.47e-31]",
+          "upper": "[0.01296509696112480014562606812 +/- 4.77e-30]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.4393201403973643016280850400 +/- 3.15e-30]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.5794963939115405082702636719 +/- 2.50e-29]",
+        "upper": "[0.5796121526509523391723632813 +/- 5.00e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "[0.5086417561396956443786621094 +/- 2.50e-29]",
+        "upper": "[0.5086916806176304817199707031 +/- 2.50e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.2947849931052475054373877753 +/- 3.28e-29]",
+        "upper": "[0.2948149447333834101217013483 +/- 2.41e-29]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-pitch",
+      "coarse": {
+        "center": {
+          "real": "[-1.3479 +/- 5.24e-5]",
+          "imag": "[-2.5403 +/- 3.11e-5]"
+        },
+        "uncertainty_radius": "[0.009961987956858130700096572806 +/- 4.18e-31]",
+        "absolute_complex_si": {
+          "lower": "[2.865739655535435304045677185 +/- 8.12e-30]",
+          "upper": "[2.885689425427699461579322815 +/- 1.10e-28]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.02693843207089230418205261230 +/- 4.69e-30]",
+          "upper": "[0.02712597837671637535095214844 +/- 2.50e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[-0.791 +/- 5.81e-4]",
+          "imag": "[-0.924 +/- 1.49e-4]"
+        },
+        "uncertainty_radius": "[0.01531363409622890236211992272 +/- 4.94e-30]",
+        "absolute_complex_si": {
+          "lower": "[1.200525597247178666293621063 +/- 2.08e-28]",
+          "upper": "[1.231513030317728407680988312 +/- 2.58e-28]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01140315494558308273553848267 +/- 3.99e-30]",
+          "upper": "[0.01169749892142135649919509888 +/- 3.05e-30]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.4297365351667076199447770019 +/- 1.63e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.5073238806799054145812988281 +/- 2.50e-29]",
+        "upper": "[0.5074281906709074974060058594 +/- 2.50e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "[0.5417958488687872886657714844 +/- 2.50e-29]",
+        "upper": "[0.5418468918651342391967773438 +/- 5.00e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.2748918665250842946412644524 +/- 2.62e-29]",
+        "upper": "[0.2749224888506235925311825413 +/- 3.92e-29]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-heave",
+      "coarse": {
+        "center": {
+          "real": "[0.003126 +/- 3.75e-7]",
+          "imag": "[0.023359 +/- 4.50e-7]"
+        },
+        "uncertainty_radius": "[0.001935491462778796687829983830 +/- 1.68e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.02163187861333426553755998611 +/- 4.11e-30]",
+          "upper": "[0.02550322616116318386048078537 +/- 5.22e-31]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.05222364159999415278434753418 +/- 3.13e-31]",
+          "upper": "[0.06157162354793399572372436523 +/- 4.38e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[0.00278 +/- 6.40e-6]",
+          "imag": "[0.00811 +/- 3.40e-6]"
+        },
+        "uncertainty_radius": "[0.003324201717550372047838510964 +/- 1.19e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.005243761945166625082492828369 +/- 1.41e-31]",
+          "upper": "[0.01189588881970848888158798218 +/- 2.27e-30]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01283417367085348814725875854 +/- 4.93e-30]",
+          "upper": "[0.02911685833532828837633132935 +/- 4.30e-30]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.5499239813538057029062013634 +/- 1.03e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.8005841756239533424377441406 +/- 2.50e-29]",
+        "upper": "[0.8065534811466932296752929688 +/- 5.00e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "0.4265746064484119415283203125",
+        "upper": "[0.4283926761709153652191162109 +/- 3.75e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.3429643956657969514698194446 +/- 8.30e-30]",
+        "upper": "[0.3440552351382507598817752780 +/- 4.34e-29]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-pitch",
+      "coarse": {
+        "center": {
+          "real": "[-0.06641 +/- 3.29e-6]",
+          "imag": "[-0.009405 +/- 4.24e-7]"
+        },
+        "uncertainty_radius": "[0.005542299342212570492635751004 +/- 1.54e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.06152704684791387990117073059 +/- 8.21e-31]",
+          "upper": "[0.07261293566989479586482048035 +/- 3.33e-30]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.05145226168679073452949523926 +/- 2.19e-30]",
+          "upper": "[0.06072462751762941479682922363 +/- 2.82e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[-0.02432 +/- 5.57e-6]",
+          "imag": "[0.00160 +/- 6.83e-6]"
+        },
+        "uncertainty_radius": "[0.009515054459201668262004006863 +/- 8.96e-32]",
+        "absolute_complex_si": {
+          "lower": "[0.01485152140958234667778015137 +/- 2.82e-30]",
+          "upper": "[0.03389298438560217618942260742 +/- 1.88e-30]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01259117187873926013708114624 +/- 2.35e-31]",
+          "upper": "[0.02873607848596293479204177856 +/- 4.46e-30]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.5508631744900376854629143227 +/- 3.74e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.8020713282749056816101074219 +/- 2.50e-29]",
+        "upper": "[0.8079904559999704360961914063 +/- 5.00e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "0.4261392503976821899414062500",
+        "upper": "[0.4279382871463894844055175781 +/- 2.50e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.3432370288569708066399895650 +/- 4.98e-29]",
+        "upper": "[0.3443164486921212813224398595 +/- 4.44e-29]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-heave",
+      "coarse": {
+        "center": {
+          "real": "[0.16092 +/- 6.20e-6]",
+          "imag": "[0.112018 +/- 9.32e-7]"
+        },
+        "uncertainty_radius": "[0.001892555479918902143209618130 +/- 2.00e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.1941784089631255483254790306 +/- 5.98e-30]",
+          "upper": "[0.1979677518629614496603608131 +/- 3.78e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.03788341162726283073425292969 +/- 2.50e-30]",
+          "upper": "[0.03862278099404647946357727051 +/- 2.19e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[0.078 +/- 4.04e-4]",
+          "imag": "[0.0385 +/- 1.46e-5]"
+        },
+        "uncertainty_radius": "[0.002886900117934557549838769859 +/- 4.43e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.08435818282305262982845306396 +/- 3.27e-30]",
+          "upper": "[0.09023465312202461063861846924 +/- 3.30e-30]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01658501086058095097541809082 +/- 3.13e-31]",
+          "upper": "[0.01774040222517214715480804443 +/- 3.60e-30]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.4646997243108325455992747972 +/- 4.15e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "0.8046046122908592224121093750",
+        "upper": "[0.8050092514604330062866210938 +/- 5.00e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "[0.4270434495992958545684814453 +/- 1.25e-29]",
+        "upper": "[0.4271664763800799846649169922 +/- 1.25e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.3437001154275281536552380348 +/- 8.39e-30]",
+        "upper": "[0.3437739291569146829583938743 +/- 4.85e-29]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-pitch",
+      "coarse": {
+        "center": {
+          "real": "[-0.46787 +/- 2.20e-6]",
+          "imag": "[0.0298 +/- 3.25e-5]"
+        },
+        "uncertainty_radius": "[0.005903559604487405403307981023 +/- 2.08e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.4629152222769334912300109863 +/- 2.19e-29]",
+          "upper": "[0.4747258810093626379966735840 +/- 2.20e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.02919587769429199397563934326 +/- 1.72e-30]",
+          "upper": "[0.02994083674275316298007965088 +/- 1.10e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[-0.1553 +/- 3.26e-5]",
+          "imag": "[0.078 +/- 5.33e-4]"
+        },
+        "uncertainty_radius": "[0.008934298770643925536908753403 +/- 3.49e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.1646035650774138048291206360 +/- 1.69e-29]",
+          "upper": "[0.1825684076611651107668876648 +/- 8.24e-30]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01047361151722725480794906616 +/- 2.11e-30]",
+          "upper": "[0.01161674338800366967916488647 +/- 4.61e-30]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.3943884297448533819052245854 +/- 2.18e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.8100085714831948280334472656 +/- 2.50e-29]",
+        "upper": "[0.8104105545207858085632324219 +/- 2.50e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "[0.4254080452956259250640869141 +/- 3.75e-29]",
+        "upper": "[0.4255293295718729496002197266 +/- 3.75e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.3446824031562340228421360674 +/- 4.52e-29]",
+        "upper": "[0.3447551715733464793603614393 +/- 1.73e-29]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-heave",
+      "coarse": {
+        "center": {
+          "real": "[0.06065 +/- 2.09e-6]",
+          "imag": "[-0.11224 +/- 2.10e-6]"
+        },
+        "uncertainty_radius": "[0.001117134243775244544409911019 +/- 3.51e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.1264599754795199260115623474 +/- 8.96e-30]",
+          "upper": "[0.1286983350437367334961891174 +/- 2.85e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.009889568522339686751365661621 +/- 9.38e-32]",
+          "upper": "[0.01006462078657932579517364502 +/- 4.69e-31]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[0.0120 +/- 5.32e-5]",
+          "imag": "[-0.0518 +/- 2.59e-5]"
+        },
+        "uncertainty_radius": "[0.001903335068999800734137517136 +/- 5.21e-32]",
+        "absolute_complex_si": {
+          "lower": "[0.05125801814938313327729701996 +/- 2.30e-30]",
+          "upper": "[0.05511234634104766882956027985 +/- 4.60e-30]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.004029802468721754848957061768 +/- 4.22e-31]",
+          "upper": "[0.004332826290919911116361618042 +/- 7.83e-33]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.4358086115887900506779518036 +/- 4.09e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.3175424248911440372467041016 +/- 3.75e-29]",
+        "upper": "[0.3176526548340916633605957031 +/- 2.50e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "[0.6538421632722020149230957031 +/- 2.50e-29]",
+        "upper": "[0.6539207194000482559204101563 +/- 5.00e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.2076475700371626422791187973 +/- 2.72e-29]",
+        "upper": "[0.2076947000550527824314222993 +/- 9.22e-30]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-pitch",
+      "coarse": {
+        "center": {
+          "real": "[0.2390 +/- 2.35e-5]",
+          "imag": "[0.27180 +/- 4.26e-6]"
+        },
+        "uncertainty_radius": "[0.003199181824521722925207351308 +/- 4.15e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.3587306795307085849344730377 +/- 1.35e-29]",
+          "upper": "[0.3651466447263373993337154388 +/- 3.65e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.009703851799713447690010070801 +/- 2.19e-31]",
+          "upper": "[0.009877412361674942076206207275 +/- 3.91e-31]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[0.1263 +/- 9.39e-5]",
+          "imag": "[0.08009 +/- 9.89e-6]"
+        },
+        "uncertainty_radius": "[0.005448300976750702104245654928 +/- 1.65e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.1440729278619983233511447906 +/- 4.63e-29]",
+          "upper": "[0.1550858522750786505639553070 +/- 3.69e-30]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.003918096190318465232849121094 +/- 2.50e-31]",
+          "upper": "[0.004217599314870312809944152832 +/- 3.13e-32]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.4323183410351280387018910458 +/- 4.20e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.3143568881787359714508056641 +/- 3.75e-29]",
+        "upper": "[0.3144659888930618762969970703 +/- 1.25e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "[0.6561206262558698654174804688 +/- 5.00e-29]",
+        "upper": "[0.6561989206820726394653320313 +/- 5.00e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.2062806496519094447584389068 +/- 2.92e-29]",
+        "upper": "[0.2063276224895609824606249399 +/- 5.28e-31]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-heave",
+      "coarse": {
+        "center": {
+          "real": "[-0.8615 +/- 3.25e-5]",
+          "imag": "[-0.5804 +/- 4.15e-5]"
+        },
+        "uncertainty_radius": "[0.009854662405321069594438165629 +/- 3.24e-31]",
+        "absolute_complex_si": {
+          "lower": "[1.028878041339339688420295715 +/- 3.07e-28]",
+          "upper": "[1.048651424440322443842887878 +/- 3.93e-28]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.03856902220286428928375244141 +/- 3.75e-30]",
+          "upper": "[0.03931034269044175744056701660 +/- 1.57e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[-0.4141 +/- 5.99e-5]",
+          "imag": "[-0.196 +/- 6.02e-4]"
+        },
+        "uncertainty_radius": "[0.01502585781880977642996345277 +/- 2.26e-30]",
+        "absolute_complex_si": {
+          "lower": "[0.4432247294898843392729759216 +/- 2.46e-29]",
+          "upper": "[0.4734805002954090014100074768 +/- 3.31e-31]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01674679270945489406585693359 +/- 3.75e-30]",
+          "upper": "[0.01789003951125778257846832275 +/- 3.91e-30]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.4601910831270805373551906339 +/- 9.69e-30]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.8220045501366257667541503906 +/- 2.50e-29]",
+        "upper": "0.8224085159599781036376953125"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "[0.4218197450973093509674072266 +/- 3.75e-29]",
+        "upper": "[0.4219395797699689865112304688 +/- 5.00e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.3468362531150122592166738028 +/- 6.26e-31]",
+        "upper": "[0.3469081519404798015543931539 +/- 4.62e-29]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-pitch",
+      "coarse": {
+        "center": {
+          "real": "[2.4941 +/- 4.30e-5]",
+          "imag": "[-0.2069 +/- 3.26e-5]"
+        },
+        "uncertainty_radius": "[0.03074048550584983279279164774 +/- 2.44e-30]",
+        "absolute_complex_si": {
+          "lower": "[2.471882688754703849554061890 +/- 4.03e-28]",
+          "upper": "[2.533391294127795845270156860 +/- 3.02e-28]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.02995082459528930485248565674 +/- 1.72e-30]",
+          "upper": "[0.03069616717402823269367218018 +/- 4.22e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[0.821 +/- 2.11e-4]",
+          "imag": "[-0.422 +/- 8.01e-4]"
+        },
+        "uncertainty_radius": "[0.04650191229923480020639083631 +/- 1.17e-30]",
+        "absolute_complex_si": {
+          "lower": "[0.8763523052330128848552703857 +/- 2.96e-29]",
+          "upper": "[0.9700194507022388279438018799 +/- 2.99e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01071525753650348633527755737 +/- 3.05e-30]",
+          "upper": "[0.01186057795712258666753768921 +/- 1.02e-30]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.3924213130808055965145872018 +/- 2.75e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.8263712255284190177917480469 +/- 2.50e-29]",
+        "upper": "0.8267729617655277252197265625"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "0.4205294139683246612548828125",
+        "upper": "0.4206478595733642578125000000"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.3476112855075341974975511180 +/- 2.03e-29]",
+        "upper": "[0.3476823505581676761744513856 +/- 1.93e-29]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-heave",
+      "coarse": {
+        "center": {
+          "real": "[-0.34680 +/- 9.09e-6]",
+          "imag": "[0.6284 +/- 3.54e-5]"
+        },
+        "uncertainty_radius": "[0.005816171153268735344322647611 +/- 3.52e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.7118927592018735595047473907 +/- 3.45e-29]",
+          "upper": "[0.7235488707592594437301158905 +/- 9.70e-30]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01069747353903949260711669922 +/- 1.25e-30]",
+          "upper": "[0.01087263361841905862092971802 +/- 2.43e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[-0.071 +/- 1.21e-4]",
+          "imag": "[0.285 +/- 2.87e-4]"
+        },
+        "uncertainty_radius": "[0.009905578217081654162969580655 +/- 3.63e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.2838274923560675233602523804 +/- 3.53e-29]",
+          "upper": "[0.3038997036928776651620864868 +/- 1.01e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.004288789037673268467187881470 +/- 2.74e-31]",
+          "upper": "[0.004592095654516015201807022095 +/- 2.74e-31]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.4268897242255006237671852821 +/- 3.66e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "[0.3335317024029791355133056641 +/- 3.75e-29]",
+        "upper": "[0.3336424520239233970642089844 +/- 2.50e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "0.6426442973315715789794921875",
+        "upper": "0.6427205428481101989746093750"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.2143676759199394843860807678 +/- 2.35e-29]",
+        "upper": "[0.2144134200201307983049935511 +/- 1.15e-29]"
+      },
+      "pair_excludes_common_limit": false
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-pitch",
+      "coarse": {
+        "center": {
+          "real": "[-1.3370 +/- 5.96e-5]",
+          "imag": "[-1.54983 +/- 6.78e-6]"
+        },
+        "uncertainty_radius": "[0.01665600882327544530460503578 +/- 2.60e-30]",
+        "absolute_complex_si": {
+          "lower": "[2.030182296992279589176177978 +/- 4.66e-28]",
+          "upper": "[2.063537107198499143123626709 +/- 6.62e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.01054243449470959603786468506 +/- 1.41e-30]",
+          "upper": "[0.01071564685844350606203079224 +/- 3.68e-30]"
+        }
+      },
+      "fine": {
+        "center": {
+          "real": "[-0.693 +/- 5.77e-4]",
+          "imag": "[-0.458 +/- 4.44e-4]"
+        },
+        "uncertainty_radius": "[0.02835474843406179981458853425 +/- 1.01e-31]",
+        "absolute_complex_si": {
+          "lower": "[0.8015893284464254975318908691 +/- 2.81e-29]",
+          "upper": "[0.8587475832318887114524841308 +/- 4.68e-29]"
+        },
+        "relative_percent_of_fine_vertex": {
+          "lower": "[0.004185969679383561015129089355 +/- 4.69e-31]",
+          "upper": "[0.004484459423110820353031158447 +/- 2.66e-31]"
+        }
+      },
+      "magnitude_decreased": true,
+      "magnitude_increased": false,
+      "fine_over_coarse_upper": "[0.4229903809155554642969560514 +/- 3.98e-29]",
+      "latest_n128_chord_phase_deg": {
+        "lower": "0.3284666091203689575195312500",
+        "upper": "[0.3285760036669671535491943359 +/- 3.75e-29]"
+      },
+      "finer_grid_q_ceiling_using_entire_phase_budget": {
+        "lower": "0.6461506597697734832763671875",
+        "upper": "[0.6462267963215708732604980469 +/- 2.50e-29]"
+      },
+      "next_increment_max_optimistic_deg": {
+        "lower": "[0.2122639236955182923467114919 +/- 2.37e-29]",
+        "upper": "[0.2123096024684104804820131862 +/- 4.98e-29]"
+      },
+      "pair_excludes_common_limit": false
+    }
+  ],
+  "maximum_relative_percent": {
+    "coarse": {
+      "wing_quantity": "main_My",
+      "drive": "tail-heave",
+      "relative_percent_upper": "[0.06157162356976186856627464294 +/- 3.55e-30]"
+    },
+    "fine": {
+      "wing_quantity": "main_My",
+      "drive": "tail-heave",
+      "relative_percent_upper": "[0.02911685837898403406143188476 +/- 4.84e-30]"
+    }
+  },
+  "strict_decreases": 16,
+  "strict_increases": 0,
+  "paired_1p2deg_violations": 0,
+  "next_chord_grid": {
+    "case": [
+      5,
+      64,
+      128
+    ],
+    "unknowns": 16384,
+    "bound_coefficients": 268435456,
+    "release_coefficients": 4194304,
+    "dense_np_complex128_bytes": 4294967424
+  },
+  "separable_and_orientation_controls": {
+    "separable_exact_zero": true,
+    "misoriented_corner_rejected": true
+  }
+}

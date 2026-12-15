@@ -1,0 +1,87 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-horizontal-ideal-grid-axes-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "94b3fc65e9fb897e1935466711953c3279aa0ce0",
+  "scope": "Independent spatial sensitivities of the horizontal two-wing ideal-core harmonic model at a fixed 128 m straight wake.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "openblas_threads": 1,
+    "read_only_cross_references": [
+      {
+        "id": "uvlas.vmulti-harmonic-ideal-observations/1",
+        "sha256": "847cc69595dfddd66f4acb445f74c13f1bdc8f5423ac867e18241b603b580115",
+        "hint": "tests/aero/fixtures/vmulti-harmonic-ideal-v1.json"
+      },
+      {
+        "id": "vmulti-harmonic-finite-core-v1-independent-generator",
+        "sha256": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/reference.py"
+      },
+      {
+        "id": "multiple-surface-harmonic-ideal-q48",
+        "sha256": "72427831e87dd0a25f98ebccd2d0e3dac6f3bcbeb3ffa4c7181f6ba5a5b537bf",
+        "hint": "rd/aero/multi-surface/records/multiple-surface-harmonic-refined-result.json"
+      }
+    ],
+    "receiver_block_rows": 64,
+    "quadrature_order_and_subdivision": [
+      [
+        24,
+        2
+      ],
+      [
+        48,
+        4
+      ]
+    ]
+  },
+  "verification": {
+    "anchor_grid": [
+      0,
+      8,
+      32
+    ],
+    "anchor_independent_observations": 16,
+    "finest_grid": [
+      0,
+      16,
+      64
+    ],
+    "finest_original_rows": 2048,
+    "scope": "Finite-grid solve and observation sensitivity. Continuous spatial error, dihedral, total uncertainty and free wake acceptance remain open.",
+    "reproduced_in_separate_directory": [
+      "d0-m8-n32.json",
+      "axis-deltas-with-joint.json",
+      "coarse-mixed.json"
+    ],
+    "negative_control": "A copy of the frozen ideal-observation input with one appended byte was rejected before an output was created."
+  },
+  "sources": {
+    "tests/aero/fixtures/vmulti-harmonic-ideal-v1.json": "847cc69595dfddd66f4acb445f74c13f1bdc8f5423ac867e18241b603b580115",
+    "docs/verification/IM-03/vmulti-harmonic-v1/reference.py": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/refine_grid.py": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/horizontal_wake.py": "5bfda7238f6308449dff0238929e8d803d41dd2ae7973c1a2e1ef0824080407e",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/axis_deltas.py": "58b96fa426e29b05262ef4f9ebbb98c99378a44c555f4996498d9717ac486fa4",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/coarse_mixed.py": "315a99c68d613451e951242de3f05794cf8c6c6a48d80d7a5d136ec190c7f38f"
+  },
+  "artifacts": {
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/axis-deltas-with-joint.json": "1e84e3ea72aedd7d0cd2e871eed52275702111dc9b126ca5ab2795e4e81f7b70",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/coarse-mixed.json": "936c0b78845353082c7586ef0ff2e9d3fcd37bf70e8bcee3d8f170b3739b6966",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m16-n32.json": "2608af1becb233e6d47b789c0f142ebd137aa093860d320c272ef9c3bab49363",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m16-n64.json": "10d2352283c209e42d20f0a74c9125ee1632bd2114697c70ddb1c65382deb2d4",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m4-n32.json": "3724a99db62e52f12fd1921eced13e2e509af4b6e6be7733d198a64323362eae",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m8-n16.json": "fa415761e2fa4e1da049f1a60e6094fbe7651d5ece2fa80783ad658676efeef3",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m8-n32.json": "c93c89c79f3c52465991cdcf95505a397bf9e6779bece063f9006d3d0fb9a9ed",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m8-n64.json": "e214dd0299cdb49ac76d72f959fb10c828736629b560eed473a2e9da0fc46081",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/reduced-anchor.json": "9d472bb23cdfde70462a24d8b5aaaa816daf486ebba20bfcad6c1092c1cacba9",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/verification.md": "2f70cd9af368a62a0b20b364d19ef7b50a4e66fdab76f74e009d3dc09e0999ab"
+  }
+}

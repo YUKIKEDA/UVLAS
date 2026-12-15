@@ -1,0 +1,8 @@
+{
+  "scope": "Only continuous-minus-hybrid truncation budgets of eligible groups; direct fallback carries its own ball.",
+  "group_products": 24,
+  "primal_residual_linfty_upper": "[4.167422193457593750617962351e-6 +/- 4.11e-34]",
+  "dual_residual_l1_upper": "[0.0001570648255516664903320317430 +/- 2.10e-32]",
+  "weighted_bilinear_upper": "[0.004480032149621577942364893180 +/- 3.53e-31]",
+  "excluded_fallback_coefficients": 128
+}

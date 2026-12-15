@@ -1,0 +1,133 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-horizontal-stored-inverse-defect-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "341528cf80c60b7868a04ebd199bcc9682ecb78a",
+  "scope": "Certified inverse norm and phase of the exact stored M32/N128 Q48 coefficient matrix; conditional continuous operator tolerance only.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "scipy": "1.16.3",
+    "python_flint": "0.8.0",
+    "arb_precision_bits": 96,
+    "openblas_threads": 1
+  },
+  "verification": {
+    "original_rows": 8192,
+    "even_and_odd_rows": [
+      4096,
+      4096
+    ],
+    "exact_limbs": 2,
+    "limb_bits": 19,
+    "full_large_continuous_phase_certified": false,
+    "controls": [
+      "exact integer dots",
+      "zero preconditioner",
+      "non diagonally dominant complex Arb direct inverse"
+    ]
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "full-archived-primal-dual-residual",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/observable-dual-phase-pilot-v1/m32.json",
+      "sha256": "dec7b291b31da78a00e14145842911b5528f8a20502bccf1c9102bb8f25bb1c3"
+    },
+    {
+      "id": "non-dominance-evidence",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/observable-dual-phase-pilot-v1/dominance.json",
+      "sha256": "f68df4db559f1f6b6136b26e16b0e06766dcc1b7a3bf2acd18075952b95f64b2"
+    },
+    {
+      "id": "bounded-group-l1-rows",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/gauss48-roundoff-bridge-v1/weighted-budget.json",
+      "sha256": "a45093b87235854581c7b5d04110e62f4a02d34e646d140704f6d3e04e695f19"
+    },
+    {
+      "id": "vmulti-stored-observable",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/d0-m32-n128.json",
+      "sha256": "8026aa60fac00a1075a2095956d063e35fa81224dc5dba20c535afbfe78e464b"
+    },
+    {
+      "id": "vmulti-candidate-generation",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/observable-continuous-rows-v1/observation_rows.py",
+      "sha256": "62a0ad372e19fad0e7cfa0a18d3288eecf5cc4890c1ba6165af53c5b6cede6f9"
+    },
+    {
+      "id": "vmulti-candidate-identity",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/observable-continuous-rows-v1/selection.json",
+      "sha256": "1f5c8645d6070e7133e479145664f94bdb71baf42e65dc0b9f305e999760b028"
+    }
+  ],
+  "external_matrices": [
+    {
+      "id": "vmulti-horizontal-m32-n128-original-gauss48-matrix",
+      "shape": [
+        8192,
+        8192
+      ],
+      "dtype": "complex128",
+      "bytes": 1073741952,
+      "sha256": "5bed4574023ffad46005a4c5dcf18cca7cdf2c60dd0390f0fc77cee6631334be",
+      "regeneration_hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-joint-extension-v1/verification.md"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-stored-inverse-check_replay",
+      "file": "check_replay.py",
+      "sha256": "c93318357943bea9a1b712c556a3ace54062a12ea80605a5a6eab57fd37fd09f"
+    },
+    {
+      "id": "vmulti-stored-inverse-full",
+      "file": "full.json",
+      "sha256": "603963fef6c57d274ed3f0646f494f94c2ca799f788b946a633ab8d09b8e92ac"
+    },
+    {
+      "id": "vmulti-stored-inverse-operator-budget",
+      "file": "operator-budget.json",
+      "sha256": "00c13733a7e4bbebf5d4275208a50eef172bbc054f53f7d9754a5a8a4ec95d15"
+    },
+    {
+      "id": "vmulti-stored-inverse-operator_budget",
+      "file": "operator_budget.py",
+      "sha256": "aaa4a7ffe2dad630f526001fe3ea6ca873937e673a84fa94bbb8166f18832a36"
+    },
+    {
+      "id": "vmulti-stored-inverse-plan",
+      "file": "plan.md",
+      "sha256": "95e5793e20c96957b775e7d283ac29c9b0093be1d6c60a6ba0d525c6607a963c"
+    },
+    {
+      "id": "vmulti-stored-inverse-probe-96",
+      "file": "probe-96.json",
+      "sha256": "db484b8ff407cdfb085aa0715b99d519ea18a311b49b629af5ca93a8c0c3191e"
+    },
+    {
+      "id": "vmulti-stored-inverse-replay",
+      "file": "replay.sh",
+      "sha256": "9bb319f2c6b6e10c5e1f3294ea90d91b7e97b7213bb068fe416d83f1e95a9ca5"
+    },
+    {
+      "id": "vmulti-stored-inverse-verification",
+      "file": "verification.md",
+      "sha256": "d6b697c39fe63e492bfb064b8d4978b90ced74faee1560b5fdb9aeeae9111d0c"
+    },
+    {
+      "id": "vmulti-stored-inverse-verified_inverse_bound",
+      "file": "verified_inverse_bound.py",
+      "sha256": "12585d2c3c13fed3abdfc1f3fe17756be55935cb15125c862a5efa2cdce7f0fa"
+    }
+  ]
+}

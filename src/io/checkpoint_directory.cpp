@@ -318,13 +318,13 @@ core::Result<PendingCheckpoint> PendingCheckpoint::read(const std::filesystem::p
             if (stop.stop_requested())
                 reject(cancelled);
             const auto number = checked(checkpoint_number(directory));
-            const auto root = checked(NativeRoot::open(directory, stop));
+            auto root = checked(NativeRoot::open(directory, stop));
             CheckpointFingerprints actual{}, expected{};
             expected.version = version;
             auto loaded = CheckpointDirectoryReader::read(root, number, source, expected, limits,
                                                           files, plan, stop, {}, nullptr, &actual);
             const auto budget = checked(read_checkpoint_resume_budget(loaded, plan, stop));
-            return PendingCheckpoint{std::move(loaded), actual, budget};
+            return PendingCheckpoint{std::move(loaded), actual, budget, std::move(root)};
         } catch (const core::Failure& error) {
             return std::unexpected(error);
         }
@@ -332,8 +332,8 @@ core::Result<PendingCheckpoint> PendingCheckpoint::read(const std::filesystem::p
 }
 
 core::Result<core::Index>
-PendingCheckpoint::required_vector_length(std::string_view name, CheckpointDtype type,
-                                          const std::stop_token& stop) const noexcept {
+PendingCheckpoint::required_finite_vector_length(std::string_view name, CheckpointDtype type,
+                                                 const std::stop_token& stop) const noexcept {
     if (stop.stop_requested())
         return std::unexpected(core::Failure{cancelled, recover});
     if (saved_.manifest.size() == 0)
@@ -347,9 +347,16 @@ PendingCheckpoint::required_vector_length(std::string_view name, CheckpointDtype
         if (entry->name != name)
             continue;
         const auto& header = entry->header;
-        if (header.dtype == type && header.shape.size() == 1 && header.shape.front() > 0)
-            return header.shape.front();
-        break;
+        if (header.dtype != type || header.shape.size() != 1 || header.shape.front() <= 0)
+            break;
+        if (type == CheckpointDtype::F64) {
+            const auto payload = saved_.payloads.at(i);
+            if (!payload)
+                break;
+            if (const auto valid = payload->get().require_finite_f64(stop); !valid)
+                return std::unexpected(valid.error());
+        }
+        return header.shape.front();
     }
     return std::unexpected(core::Failure{corrupt, recover});
 }

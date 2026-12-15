@@ -1,3 +1,4 @@
+#include "pg_chart_gram.hpp"
 #include "pg_composed_basis.hpp"
 #include "pg_conditioned_volume_row.hpp"
 #include "pg_conditioning_factor.hpp"
@@ -46,25 +47,6 @@ struct EnclosedInteger {
 };
 
 using GramUnits = EnclosedInteger<RankCell>;
-
-class ConditioningCell {
-public:
-    [[nodiscard]] const GramUnits& bounds() const {
-        return std::get<GramUnits>(value_);
-    }
-    [[nodiscard]] const PgConditioningFactor& factor() const {
-        return std::get<PgConditioningFactor>(value_);
-    }
-    void store_bounds(GramUnits units) {
-        value_.emplace<GramUnits>(std::move(units));
-    }
-    void store_factor(PgConditioningFactor factor) {
-        value_.emplace<PgConditioningFactor>(std::move(factor));
-    }
-
-private:
-    std::variant<GramUnits, PgConditioningFactor> value_;
-};
 
 [[nodiscard]] std::size_t symmetric(std::size_t i, std::size_t j) noexcept {
     return i <= j ? packed(i, j) : packed(j, i);
@@ -186,8 +168,8 @@ core::Result<PgConditioningCertificate> PgConditioningCertificate::generate_and_
 core::Result<PgConditioningCertificate> PgConditioningCertificate::certify_impl(
     PgReferenceBasis&& basis, PgDiscreteGramEnclosure enclosure,
     std::variant<PgConditioningCandidate, PgConditioningGeneration> input,
-    const PgConditioningLimits& limits, core::Workspace& workspace,
-    core::ResourcePlan& plan) noexcept {
+    const PgConditioningLimits& limits, core::Workspace& workspace, core::ResourcePlan& plan,
+    const detail::PgLatticeGram* lattice) noexcept {
     return core::guard_entry(
         operation, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<PgConditioningCertificate> {
@@ -208,7 +190,8 @@ core::Result<PgConditioningCertificate> PgConditioningCertificate::certify_impl(
                 const auto transform_scale = generation != nullptr
                                                  ? generation->candidate_fractional_bits
                                                  : candidate->fractional_bits;
-                if (enclosure.upper_triangle.size() != terms ||
+                if ((lattice && !generation) ||
+                    (lattice ? lattice->size() : enclosure.upper_triangle.size()) != terms ||
                     (candidate != nullptr && candidate->upper_triangle.size() != terms))
                     fail(core::FailureCode::InvalidInput);
                 if (enclosure.fractional_bits > maximum_fractional_bits ||
@@ -217,13 +200,20 @@ core::Result<PgConditioningCertificate> PgConditioningCertificate::certify_impl(
                      generation->factor_fractional_bits > maximum_fractional_bits))
                     fail(core::FailureCode::ResourceExceeded);
 
+                // Gram endpoints have at most 1536 bits. With at most
+                // 1535 additional shift bits each rescaled diagonal is
+                // below 2^3071, so even a rounded root fits in RankCell.
+                const bool compact =
+                    generation != nullptr &&
+                    2 * generation->factor_fractional_bits <= 1535 + enclosure.fractional_bits;
                 RankSizer forecast;
                 forecast.add<PgConditioningState>(1);
                 forecast.add<RankCell>(terms);
                 forecast.add<EnclosedInteger<RankWide>>(count);
                 forecast.add<RankWide>(count);
                 if (generation != nullptr) {
-                    forecast.add<ConditioningCell>(terms);
+                    if (!compact)
+                        forecast.add<PgConditioningFactor>(terms);
                     forecast.add<PgConditioningFactor>(count);
                 } else {
                     forecast.add<GramUnits>(terms);
@@ -254,35 +244,44 @@ core::Result<PgConditioningCertificate> PgConditioningCertificate::certify_impl(
                 };
                 if (generation != nullptr) {
                     work.charge(0);
-                    auto packed_storage = partition_take(
-                        plan.allocate<ConditioningCell>(partition_index(terms), operation));
-                    const auto cells = packed_storage.values();
+                    const auto bounds = [&](std::size_t k) {
+                        if (lattice) {
+                            work.charge(2);
+                            auto pair = lattice->at(k);
+                            if (pair[0] > pair[1])
+                                fail(core::FailureCode::InvalidInput);
+                            return GramUnits{std::move(pair[0]), std::move(pair[1])};
+                        }
+                        return load_bounds(enclosure.upper_triangle[k], enclosure.fractional_bits,
+                                           work);
+                    };
+                    // Validate all entries before a non-positive pivot can stop the factorization.
                     for (std::size_t k = 0; k < terms; ++k)
-                        cells[k].store_bounds(load_bounds(enclosure.upper_triangle[k],
-                                                          enclosure.fractional_bits, work));
-
+                        (void)bounds(k);
                     work.charge(0);
                     auto inverse = partition_take(
                         plan.allocate<PgConditioningFactor>(partition_index(count), operation));
-                    // The factor consumes one Gram interval at a time in packed order.
-                    // Its dependencies are factors in earlier slots.
-                    conditioning_factor(work, enclosure.fractional_bits,
-                                        generation->factor_fractional_bits, count, cells);
-                    conditioning_inverse(work, std::span<const ConditioningCell>{cells},
-                                         generation->factor_fractional_bits, transform_scale,
-                                         inverse.values(), transform);
+                    const auto generate = [&]<class Cell>(std::span<Cell> cells) {
+                        conditioning_factor(work, enclosure.fractional_bits,
+                                            generation->factor_fractional_bits, count, cells,
+                                            bounds);
+                        conditioning_inverse(work, std::span<const Cell>{cells},
+                                             generation->factor_fractional_bits, transform_scale,
+                                             inverse.values(), transform);
+                    };
+                    if (compact) {
+                        generate(transform);
+                    } else {
+                        auto factors = partition_take(
+                            plan.allocate<PgConditioningFactor>(partition_index(terms), operation));
+                        generate(factors.values());
+                    }
                     for (std::size_t j = 0; j < count; ++j) {
                         work.charge();
                         if (transform[packed(j, j)] <= 0)
                             fail(core::FailureCode::RankUnresolved);
                     }
-                    // Once the transform is formed, re-read the original endpoints into
-                    // the same slots for full certification.
-                    for (std::size_t k = 0; k < terms; ++k)
-                        cells[k].store_bounds(load_bounds(enclosure.upper_triangle[k],
-                                                          enclosure.fractional_bits, work));
-                    out.bound = certify(
-                        [cells](std::size_t k) -> const GramUnits& { return cells[k].bounds(); });
+                    out.bound = certify(bounds);
                 } else {
                     work.charge(0);
                     auto gram =

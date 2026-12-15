@@ -1,4 +1,5 @@
 #include "standalone_resume.hpp"
+#include "static_resume_build.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -15,10 +16,14 @@ int main(int argc, char* argv[]) {
 #endif
     if (argc != 2 || std::filesystem::path{argv[1]} != "fixture-initial-system")
         return uvlas_original_main(argc, argv);
+    if (!uvlas::test::initial_resume_build_known()) {
+        std::cerr << uvlas::test::initial_resume_build_error << '\n';
+        return 1;
+    }
     const auto saved =
         uvlas::app::save_initial_flat_case("checkpoint-7", "case.json", "requests.json");
     if (!saved) {
-        std::cerr << uvlas::app::resume_diagnostic(saved.error()) << '\n';
+        std::cerr << uvlas::app::case_diagnostic(saved.error()) << '\n';
         return 1;
     }
     return 0;

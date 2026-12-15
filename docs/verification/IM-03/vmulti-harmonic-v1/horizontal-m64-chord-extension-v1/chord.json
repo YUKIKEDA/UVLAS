@@ -1,0 +1,617 @@
+{
+  "scope": "Finite saved grids only; excludes unknown quadrature and solution forward errors.",
+  "sha256": {
+    "d0-m64-n128.json": "dca2292f84251762698546cc8fbf8ba0298aa9164295b5998abd3335a52c0e8d",
+    "execution.json": "7d437ef71bf68ad91c3f4da1d37c9ff2c60db0fe0c89ae9de850afb73cafc467"
+  },
+  "observations": [
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "main-heave",
+      "phase_previous_deg": [
+        0.429592975103,
+        0.429592975375
+      ],
+      "phase_next_deg": [
+        0.226023413399,
+        0.226023413411
+      ],
+      "phase_threshold_deg": [
+        0.25034726469070384,
+        0.25034726478307584
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "429592975103/1000000000000",
+          "3436743803/8000000000"
+        ],
+        "next": [
+          "226023413399/1000000000000",
+          "226023413411/1000000000000"
+        ],
+        "threshold": [
+          "1288778925309/5147964875515",
+          "10310231409/41183719015"
+        ]
+      },
+      "finite_phase_first_increment_test": "below",
+      "phase_uncertainty_supported_per_load_microdeg": null,
+      "amplitude_relative": [
+        0.00208059202866894,
+        0.00208059202866894
+      ],
+      "complex_relative_squared": "4995766443953210644837731665/250752665805269970263559462072848"
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "main-pitch",
+      "phase_previous_deg": [
+        0.411574237817,
+        0.411574238038
+      ],
+      "phase_next_deg": [
+        0.215832003233,
+        0.215832003243
+      ],
+      "phase_threshold_deg": [
+        0.24411905074126036,
+        0.24411905081901017
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "411574237817/1000000000000",
+          "205787119019/500000000000"
+        ],
+        "next": [
+          "215832003233/1000000000000",
+          "215832003243/1000000000000"
+        ],
+        "threshold": [
+          "1234722713451/5057871189085",
+          "617361357057/2528935595095"
+        ]
+      },
+      "finite_phase_first_increment_test": "below",
+      "phase_uncertainty_supported_per_load_microdeg": null,
+      "amplitude_relative": [
+        0.002080873875665752,
+        0.002080873875665752
+      ],
+      "complex_relative_squared": "1739393132108675075689563364/93769448532206289840249538365965"
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "tail-heave",
+      "phase_previous_deg": [
+        0.703585181661,
+        0.703585184862
+      ],
+      "phase_next_deg": [
+        0.369187423385,
+        0.369187423513
+      ],
+      "phase_threshold_deg": [
+        0.32383853002893465,
+        0.32383853070705904
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "703585181661/1000000000000",
+          "351792592431/500000000000"
+        ],
+        "next": [
+          "73837484677/200000000000",
+          "369187423513/1000000000000"
+        ],
+        "threshold": [
+          "703585181661/2172641969435",
+          "117264197477/362106995795"
+        ]
+      },
+      "finite_phase_first_increment_test": "above",
+      "phase_uncertainty_supported_per_load_microdeg": 18802,
+      "amplitude_relative": [
+        0.002961844620472638,
+        0.0029618446204726385
+      ],
+      "complex_relative_squared": "1007251952771686133020337377/19979405703643983111700015206944"
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "tail-pitch",
+      "phase_previous_deg": [
+        0.704968928826,
+        0.704968932059
+      ],
+      "phase_next_deg": [
+        0.369343906868,
+        0.369343906996
+      ],
+      "phase_threshold_deg": [
+        0.3241313627874115,
+        0.32413136347086324
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "352484464413/500000000000",
+          "704968932059/1000000000000"
+        ],
+        "next": [
+          "92335976717/250000000000",
+          "92335976749/250000000000"
+        ],
+        "threshold": [
+          "352484464413/1087474107355",
+          "2114906796177/6524844660295"
+        ]
+      },
+      "finite_phase_first_increment_test": "above",
+      "phase_uncertainty_supported_per_load_microdeg": 18752,
+      "amplitude_relative": [
+        0.002932968001608534,
+        0.002932968001608534
+      ],
+      "complex_relative_squared": "1047338524762779023071913042/20830786326462495581403079251469"
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "main-heave",
+      "phase_previous_deg": [
+        0.578859158161,
+        0.578859159369
+      ],
+      "phase_next_deg": [
+        0.301365509531,
+        0.301365509578
+      ],
+      "phase_threshold_deg": [
+        0.2946200082445864,
+        0.29462000855751524
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "578859158161/1000000000000",
+          "578859159369/1000000000000"
+        ],
+        "next": [
+          "301365509531/1000000000000",
+          "150682754789/500000000000"
+        ],
+        "threshold": [
+          "1736577474483/5894295790805",
+          "192953053123/654921755205"
+        ]
+      },
+      "finite_phase_first_increment_test": "above",
+      "phase_uncertainty_supported_per_load_microdeg": 2681,
+      "amplitude_relative": [
+        0.0024506304314590405,
+        0.0024506304314590405
+      ],
+      "complex_relative_squared": "24596941055807230654088989988/729035117923798748107763332302145"
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "main-pitch",
+      "phase_previous_deg": [
+        0.506734136809,
+        0.50673413743
+      ],
+      "phase_next_deg": [
+        0.265579518652,
+        0.265579518678
+      ],
+      "phase_threshold_deg": [
+        0.27471862660894075,
+        0.2747186267914595
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "506734136809/1000000000000",
+          "50673413743/100000000000"
+        ],
+        "next": [
+          "66394879663/250000000000",
+          "132789759339/500000000000"
+        ],
+        "threshold": [
+          "1520202410427/5533670684045",
+          "152020241229/553367068715"
+        ]
+      },
+      "finite_phase_first_increment_test": "below",
+      "phase_uncertainty_supported_per_load_microdeg": null,
+      "amplitude_relative": [
+        0.0026546883900287746,
+        0.0026546883900287746
+      ],
+      "complex_relative_squared": "191202925330595607815719610/6687804171245022071814692655637"
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "tail-heave",
+      "phase_previous_deg": [
+        0.807873146491,
+        0.80787315288
+      ],
+      "phase_next_deg": [
+        0.421937038905,
+        0.421937039154
+      ],
+      "phase_threshold_deg": [
+        0.3442951441347764,
+        0.344295145295178
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "807873146491/1000000000000",
+          "10098414411/12500000000"
+        ],
+        "next": [
+          "84387407781/200000000000",
+          "210968519577/500000000000"
+        ],
+        "threshold": [
+          "2423619439473/7039365732455",
+          "3366138137/9776896895"
+        ]
+      },
+      "finite_phase_first_increment_test": "above",
+      "phase_uncertainty_supported_per_load_microdeg": 33082,
+      "amplitude_relative": [
+        0.00311417521037382,
+        0.00311417521037382
+      ],
+      "complex_relative_squared": "7953560218680976912332425833/124084316313240440341758411776957"
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "tail-pitch",
+      "phase_previous_deg": [
+        0.80924835562,
+        0.809248362065
+      ],
+      "phase_next_deg": [
+        0.422090981883,
+        0.422090982133
+      ],
+      "phase_threshold_deg": [
+        0.34454467265167205,
+        0.3445446738199612
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "40462417781/50000000000",
+          "161849672413/200000000000"
+        ],
+        "next": [
+          "422090981883/1000000000000",
+          "422090982133/1000000000000"
+        ],
+        "threshold": [
+          "121387253343/352312088905",
+          "485549017239/1409248362065"
+        ]
+      },
+      "finite_phase_first_increment_test": "above",
+      "phase_uncertainty_supported_per_load_microdeg": 33050,
+      "amplitude_relative": [
+        0.0030891764346069437,
+        0.0030891764346069437
+      ],
+      "complex_relative_squared": "16543618839988774488815549576/258569597108008531763290249404485"
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "main-heave",
+      "phase_previous_deg": [
+        0.801147588362,
+        0.80114759449
+      ],
+      "phase_next_deg": [
+        0.421249450985,
+        0.421249451232
+      ],
+      "phase_threshold_deg": [
+        0.34306775175564835,
+        0.3430677528793564
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "400573794181/500000000000",
+          "80114759449/100000000000"
+        ],
+        "next": [
+          "84249890197/200000000000",
+          "13164045351/31250000000"
+        ],
+        "threshold": [
+          "1201721382543/3502868970905",
+          "240344278347/700573797245"
+        ]
+      },
+      "finite_phase_first_increment_test": "above",
+      "phase_uncertainty_supported_per_load_microdeg": 33267,
+      "amplitude_relative": [
+        0.0026025767883052953,
+        0.0026025767883052953
+      ],
+      "complex_relative_squared": "16959065317068772222124383009/278160924201277205928587681958237"
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "main-pitch",
+      "phase_previous_deg": [
+        0.806399375482,
+        0.806399381813
+      ],
+      "phase_next_deg": [
+        0.423030099423,
+        0.423030099675
+      ],
+      "phase_threshold_deg": [
+        0.34402719008843335,
+        0.34402719124071196
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "403199687741/500000000000",
+          "806399381813/1000000000000"
+        ],
+        "next": [
+          "423030099423/1000000000000",
+          "16921203987/40000000000"
+        ],
+        "threshold": [
+          "1209599063223/3515998438705",
+          "2419198145439/7031996909065"
+        ]
+      },
+      "finite_phase_first_increment_test": "above",
+      "phase_uncertainty_supported_per_load_microdeg": 33655,
+      "amplitude_relative": [
+        0.002626428352626031,
+        0.002626428352626031
+      ],
+      "complex_relative_squared": "162438786431891120127003826297/2638976861768639769419533465191961"
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "tail-heave",
+      "phase_previous_deg": [
+        0.317321766092,
+        0.317321766153
+      ],
+      "phase_next_deg": [
+        0.16652693987,
+        0.166526939873
+      ],
+      "phase_threshold_deg": [
+        0.20755319092265506,
+        0.20755319094875196
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "79330441523/250000000000",
+          "317321766153/1000000000000"
+        ],
+        "next": [
+          "16652693987/100000000000",
+          "166526939873/1000000000000"
+        ],
+        "threshold": [
+          "237991324569/1146652207615",
+          "317321766153/1528869610255"
+        ]
+      },
+      "finite_phase_first_increment_test": "below",
+      "phase_uncertainty_supported_per_load_microdeg": null,
+      "amplitude_relative": [
+        0.0010667783701116635,
+        0.0010667783701116635
+      ],
+      "complex_relative_squared": "76657207854675801288726148529/7989757498485802450510159791043409"
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "tail-pitch",
+      "phase_previous_deg": [
+        0.314133706163,
+        0.314133706221
+      ],
+      "phase_next_deg": [
+        0.165009395764,
+        0.165009395767
+      ],
+      "phase_threshold_deg": [
+        0.20618452467848497,
+        0.2061845247034718
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "314133706163/1000000000000",
+          "314133706221/1000000000000"
+        ],
+        "next": [
+          "41252348941/250000000000",
+          "165009395767/1000000000000"
+        ],
+        "threshold": [
+          "942401118489/4570668530815",
+          "314133706221/1523556177035"
+        ]
+      },
+      "finite_phase_first_increment_test": "below",
+      "phase_uncertainty_supported_per_load_microdeg": null,
+      "amplitude_relative": [
+        0.001064374853466407,
+        0.001064374853466407
+      ],
+      "complex_relative_squared": "9844488704654387866025244401/1043304830365747741600260253682768"
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "main-heave",
+      "phase_previous_deg": [
+        0.818769309467,
+        0.818769316299
+      ],
+      "phase_next_deg": [
+        0.429924880131,
+        0.429924880405
+      ],
+      "phase_threshold_deg": [
+        0.346258960073471,
+        0.34625896129534606
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "818769309467/1000000000000",
+          "818769316299/1000000000000"
+        ],
+        "next": [
+          "429924880131/1000000000000",
+          "85984976081/200000000000"
+        ],
+        "threshold": [
+          "2456307928401/7093846547335",
+          "818769316299/2364615527165"
+        ]
+      },
+      "finite_phase_first_increment_test": "above",
+      "phase_uncertainty_supported_per_load_microdeg": 35746,
+      "amplitude_relative": [
+        0.002631115354690871,
+        0.002631115354690871
+      ],
+      "complex_relative_squared": "29779996311966890257555554241/469903330676087485995025775451200"
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "main-pitch",
+      "phase_previous_deg": [
+        0.822985150495,
+        0.822985157505
+      ],
+      "phase_next_deg": [
+        0.43121579284,
+        0.431215793118
+      ],
+      "phase_threshold_deg": [
+        0.3470107120409722,
+        0.3470107132872642
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "164597030099/200000000000",
+          "164597031501/200000000000"
+        ],
+        "next": [
+          "10780394821/25000000000",
+          "215607896559/500000000000"
+        ],
+        "threshold": [
+          "493791090297/1422985150495",
+          "54865677167/158109461945"
+        ]
+      },
+      "finite_phase_first_increment_test": "above",
+      "phase_uncertainty_supported_per_load_microdeg": 36008,
+      "amplitude_relative": [
+        0.0026680422322391296,
+        0.0026680422322391296
+      ],
+      "complex_relative_squared": "71247040194845035404211633988/1114767457645177064418087908485433"
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "tail-heave",
+      "phase_previous_deg": [
+        0.333308706705,
+        0.333308706782
+      ],
+      "phase_next_deg": [
+        0.174659933979,
+        0.174659933983
+      ],
+      "phase_threshold_deg": [
+        0.21427553668607452,
+        0.21427553671789765
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "66661741341/200000000000",
+          "166654353391/500000000000"
+        ],
+        "next": [
+          "174659933979/1000000000000",
+          "174659933983/1000000000000"
+        ],
+        "threshold": [
+          "66661741341/311102902235",
+          "499963060173/2333271766955"
+        ]
+      },
+      "finite_phase_first_increment_test": "below",
+      "phase_uncertainty_supported_per_load_microdeg": null,
+      "amplitude_relative": [
+        0.001097887943415756,
+        0.001097887943415756
+      ],
+      "complex_relative_squared": "8877217125801296568741227473/844786273203210281049930082129700"
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "tail-pitch",
+      "phase_previous_deg": [
+        0.328241148402,
+        0.328241148474
+      ],
+      "phase_next_deg": [
+        0.172408903842,
+        0.172408903845
+      ],
+      "phase_threshold_deg": [
+        0.21216974638567496,
+        0.2121697464157574
+      ],
+      "exact_phase_intervals_deg": {
+        "previous": [
+          "164120574201/500000000000",
+          "164120574237/500000000000"
+        ],
+        "next": [
+          "86204451921/500000000000",
+          "34481780769/200000000000"
+        ],
+        "threshold": [
+          "54706858067/257844763445",
+          "54706858079/257844763465"
+        ]
+      },
+      "finite_phase_first_increment_test": "below",
+      "phase_uncertainty_supported_per_load_microdeg": null,
+      "amplitude_relative": [
+        0.0011061149744560864,
+        0.0011061149744560864
+      ],
+      "complex_relative_squared": "4548077859595540135443861508/442067399373453094192464381909353"
+    }
+  ]
+}

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from pathlib import Path
 
 # Use the same CLI and Python extension that wrote the checkpoint.
@@ -126,7 +127,7 @@ class LoadedCheckpoint(unittest.TestCase):
             self.assertEqual(status["failure"]["operation"], "Recover")
             self.assertEqual(
                 status["failure"]["details"]["resources"],
-                {"kind": "Iterations", "required": "1", "observed": "1"},
+                {"kind": "Iterations", "required": "2", "observed": "1"},
             )
             self.assertIsNone(status["last_accepted"])
         else:
@@ -220,7 +221,7 @@ class LoadedCheckpoint(unittest.TestCase):
         inputs(folder, iterations=1)
         counts = self.reject(role, folder, saved, "ResourceExceeded", "flat equilibrium")
         if role == "python":
-            self.assertEqual(counts, {"kind": "Iterations", "required": 1, "observed": 1})
+            self.assertEqual(counts, {"kind": "Iterations", "required": 2, "observed": 1})
 
     def test_loaded_boundaries(self):
         with tempfile.TemporaryDirectory() as temporary, ThreadPoolExecutor(max_workers=4) as pool:
@@ -235,6 +236,133 @@ class LoadedCheckpoint(unittest.TestCase):
                     )
             for task in trials:
                 task.result()
+
+    def split_inputs(self, folder, *, saving):
+        source, pressure, refs = FIXTURE["uniaxial_plate"](separate=True)
+        if saving:
+            earlier = source.replace(b'"observations":["2","1"]', b'"observations":["1","2"]')
+            self.assertNotEqual(earlier, source)
+            for name in refs:
+                earlier = earlier.replace(name.encode(), f"old-{name}".encode())
+            source = earlier
+            refs = {f"old-{name}": data for name, data in refs.items()}
+        folder.mkdir()
+        for name, data in refs.items():
+            (folder / name).write_bytes(data)
+        case = folder / "case.json"
+        case.write_bytes(source)
+        request = FIXTURE["requests"](case)
+        self.assertEqual(len(request["quantities"]), 273)
+        (folder / "requests.json").write_bytes(encode(request))
+        return source, pressure, refs
+
+    def split_receiver(self, role, folder, saved, *, change):
+        fixture = FIXTURE["StaticRun"]()
+        folder.mkdir()
+        source, _, references = self.split_inputs(folder / "input", saving=False)
+        case = folder / "input/case.json"
+        requirements = (folder / "input/requests.json").rename(folder / "requests.json")
+        checkpoint = folder / "checkpoint-7"
+        checkpoint.mkdir()
+        for name, data in saved.items():
+            (checkpoint / name).write_bytes(data)
+        request = json.loads(requirements.read_bytes())
+        request["quantities"].reverse()
+        if change:
+            # Same physical model, solved vector and SI requirements. Only
+            # one scale or two identically dimensioned comparison axes differ.
+            old, new = change
+            modified = source.replace(old, new, 1)
+            self.assertNotEqual(modified, source)
+            case.write_bytes(modified)
+            updated = FIXTURE["requests"](case)
+            self.assertEqual(updated["quantities"], list(reversed(request["quantities"])))
+            request.update(
+                source_sha256=updated["source_sha256"],
+                source_byte_count=updated["source_byte_count"],
+            )
+            requirements.write_bytes(encode(request))
+            (folder / "observations.json").write_bytes(b"{}")
+            self.reject(role, folder, saved, "CheckpointIncompatible", "checkpoint recovery")
+            return
+
+        requirements.write_bytes(encode(request))
+        for index, (name, data) in enumerate(references.items()):
+            # The working directory may hold a valid file of either name.
+            path = folder / "input" / name
+            (folder / name).write_bytes(data)
+            path.write_bytes(data + b" ")
+            fixture.invoke_recovery(
+                role, "resume", folder, invalid=b"reference SHA-256 mismatch", observation=index
+            )
+            self.assertEqual(path.read_bytes(), data + b" ")
+            self.assertEqual(read_files(checkpoint), saved)
+            path.write_bytes(data)
+            (folder / name).write_bytes(b"{}")
+        if role == "cli" and sys.platform.startswith("linux"):
+            interrupt = runpy.run_path(str(SCRIPT.with_name("interrupt_cli.py")))["interrupt"]
+            interrupt(
+                self,
+                CLI,
+                folder,
+                "resume",
+                case=case,
+                requirements=requirements,
+                checkpoint=checkpoint,
+            )
+        elif role == "python" and sys.platform.startswith("linux"):
+            helper = runpy.run_path(str(SCRIPT.with_name("interrupt_cli.py")))
+            helper["interrupt_python"](
+                self,
+                Path(uvlas.__file__).resolve().parent,
+                folder,
+                case=case,
+                requirements=requirements,
+                checkpoint=checkpoint,
+            )
+        fixture.invoke_recovery(role, "resume", folder, timeout=7300)
+        self.assertEqual(saved, read_files(checkpoint))
+        self.assertEqual(requirements.read_bytes(), encode(request))
+        self.assertEqual(case.read_bytes(), source)
+        for name, data in references.items():
+            self.assertEqual((folder / "input" / name).read_bytes(), data)
+            self.assertEqual((folder / name).read_bytes(), b"{}")
+        return read_files(folder / "input/results")
+
+    def test_split_recovery(self):
+        fixture = FIXTURE["StaticRun"]()
+
+        def trial(role, action):
+            folder = root / f"{role}-{action}"
+            saving = action == "save"
+            self.split_inputs(folder, saving=saving)
+            before = read_files(folder)
+            fixture.invoke_recovery(role, action, folder, timeout=7300)
+            for name, data in before.items():
+                self.assertEqual((folder / name).read_bytes(), data)
+            if not saving:
+                return read_files(folder / "results"), None
+            saved = read_files(folder / "checkpoint-7")
+            rhs = fixture.check_loaded_rhs(saved)
+            if role == "cli":
+                change = (b'"scale":[1,1,1]', b'"scale":[2,1,1]')
+            else:
+                change = (b'"columns":["Mz","My"', b'"columns":["My","Mz"')
+            self.split_receiver(role, root / f"changed-{role}", saved, change=change)
+            files = self.split_receiver(role, root / f"receiver-{role}", saved, change=None)
+            return files, rhs
+
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=4) as pool:
+            root = Path(directory)
+            jobs = {(r, a): pool.submit(trial, r, a) for r in ROLES for a in ("save", "run")}
+            results = {key: job.result() for key, job in jobs.items()}
+        self.assertEqual(results["cli", "save"][1], results["python", "save"][1])
+        source, pressure, _ = FIXTURE["uniaxial_plate"](separate=True)
+        force = pressure / 50
+        values = [Fraction(3, 4 * 2**28), 0, 0, -force, 0, 0, 0, 3 * force, -force / 2]
+        fixture.check_loaded_plate(
+            {key: value[0] for key, value in results.items()}, values, source
+        )
 
 
 if __name__ == "__main__":

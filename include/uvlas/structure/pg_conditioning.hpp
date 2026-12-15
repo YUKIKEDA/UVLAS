@@ -60,6 +60,7 @@ struct PgConditionedReferenceBatch {
 
 namespace detail {
 struct PgConditioningState;
+struct PgLatticeGram;
 class ReferenceHash;
 } // namespace detail
 
@@ -127,6 +128,7 @@ public:
 private:
     friend class PgPreparedPatch;
     friend class PgFlatGram;
+    friend class PgDiscreteGram;
     friend struct detail::PgConditionedVolumeRow;
     friend class detail::PgComposedBasis;
     [[nodiscard]] core::PlannedBuffer<ExactRational>
@@ -136,7 +138,8 @@ private:
     [[nodiscard]] static core::Result<PgConditioningCertificate>
     certify_impl(PgReferenceBasis&&, PgDiscreteGramEnclosure,
                  std::variant<PgConditioningCandidate, PgConditioningGeneration>,
-                 const PgConditioningLimits&, core::Workspace&, core::ResourcePlan&) noexcept;
+                 const PgConditioningLimits&, core::Workspace&, core::ResourcePlan&,
+                 const detail::PgLatticeGram* = nullptr) noexcept;
 
     PgConditioningCertificate(PgReferenceBasis&&,
                               core::PlannedBuffer<detail::PgConditioningState>) noexcept;

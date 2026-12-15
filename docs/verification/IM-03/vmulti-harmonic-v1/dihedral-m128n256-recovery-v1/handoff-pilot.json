@@ -1,0 +1,14 @@
+{
+  "case": [
+    5,
+    4,
+    16
+  ],
+  "rows": 128,
+  "matrix_sha256": "ee24e306e09c6f02d0d5459794a1da1ae2107383f4a62fedeb458c4dbd0a4ed5",
+  "finite_outputs_checked": 16,
+  "exchanged_drives_rejected": 16,
+  "max_distance_over_radius": 3.8936201986517736e-05,
+  "identical_files": 26,
+  "inverse_corruption_rejected": true
+}

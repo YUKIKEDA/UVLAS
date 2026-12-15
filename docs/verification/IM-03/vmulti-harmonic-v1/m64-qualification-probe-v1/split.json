@@ -1,0 +1,23 @@
+{
+  "normal_checks": [
+    {
+      "cap": 1557300501590016,
+      "sha256": "5a7c9cc6572e42bb278e31a2490222dc366715552db8c448c78f1cb563763791"
+    },
+    {
+      "cap": 823630255583232,
+      "sha256": "50306d832a69301417d8b0f11fb97dd2d7200929b37673f80dfc48527f180ab0"
+    },
+    {
+      "cap": 823630255583232,
+      "sha256": "eee04c10b04779fcc243e20bb2e96930735e408a087f98eae317def7f9d7d4c0"
+    },
+    {
+      "cap": 620610834960384,
+      "sha256": "b7f81547f524cad4e1ec9ac252e6d19c3a0c0154cb0d4a711135fe60ebe479a6"
+    }
+  ],
+  "split_stress_cap": 6755296362143744,
+  "split_stress_sha256": "285a1a676e74a53b6bf6fcac4fdf9aceefe781588e75f9a03061a8f03b538ec7",
+  "unsplit_negative_control": true
+}

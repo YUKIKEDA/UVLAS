@@ -1,0 +1,92 @@
+[
+  {
+    "row": 0,
+    "original_release_column": 960,
+    "core_m": "0",
+    "finite_delta": "[-1.03692e-9 +/- 3.68e-15] + [2.3436e-10 +/- 3.70e-15]j",
+    "derivative_delta": "[-1.03692226e-9 +/- 5.05e-18] + [2.3435773e-10 +/- 3.74e-18]j",
+    "wrong_transverse_sign_gap_lower": "[4.252303661966827519336220575e-9 +/- 4.97e-37]",
+    "coefficient_cutoff_bound": "[1.539560702751223937792981045e-8 +/- 1.47e-36]"
+  },
+  {
+    "row": 1023,
+    "original_release_column": 1023,
+    "core_m": "0",
+    "finite_delta": "[-1.05090e-9 +/- 7.55e-15] + [2.3799e-10 +/- 7.25e-15]j",
+    "derivative_delta": "[-1.05090493e-9 +/- 5.26e-18] + [2.3798538e-10 +/- 3.10e-18]j",
+    "wrong_transverse_sign_gap_lower": "[4.310056166134668131917351275e-9 +/- 2.49e-37]",
+    "coefficient_cutoff_bound": "[1.561141695475549854990407105e-8 +/- 1.95e-36]"
+  },
+  {
+    "row": 1024,
+    "original_release_column": 1984,
+    "core_m": "0",
+    "finite_delta": "[-6.4850e-10 +/- 3.04e-15] + [1.4667e-10 +/- 5.15e-15]j",
+    "derivative_delta": "[-6.4850166e-10 +/- 4.41e-18] + [1.4666623e-10 +/- 6.36e-18]j",
+    "wrong_transverse_sign_gap_lower": "[2.659518272274397077126195654e-9 +/- 2.74e-37]",
+    "coefficient_cutoff_bound": "[8.882938846457828567682765537e-9 +/- 3.93e-38]"
+  },
+  {
+    "row": 1984,
+    "original_release_column": 1984,
+    "core_m": "0",
+    "finite_delta": "[-6.5432e-10 +/- 5.68e-15] + [1.4818e-10 +/- 5.68e-15]j",
+    "derivative_delta": "[-6.5432330e-10 +/- 2.48e-18] + [1.4817670e-10 +/- 3.47e-18]j",
+    "wrong_transverse_sign_gap_lower": "[2.683562882327406029503436002e-9 +/- 4.15e-37]",
+    "coefficient_cutoff_bound": "[8.965821323145692975863285011e-9 +/- 3.80e-38]"
+  },
+  {
+    "row": 1370,
+    "original_release_column": 2031,
+    "core_m": "0",
+    "finite_delta": "[-1.307765e-8 +/- 3.69e-15] + [2.95357e-9 +/- 4.46e-15]j",
+    "derivative_delta": "[-1.307765193e-8 +/- 3.29e-18] + [2.95356730e-9 +/- 3.69e-18]j",
+    "wrong_transverse_sign_gap_lower": "[5.351687192285537676749649890e-8 +/- 2.80e-36]",
+    "coefficient_cutoff_bound": "[3.074083059764298538701705866e-7 +/- 1.36e-35]"
+  },
+  {
+    "row": 0,
+    "original_release_column": 960,
+    "core_m": "[1.000000000000000000000000000e-5 +/- 2.32e-34]",
+    "finite_delta": "[-1.03692e-9 +/- 3.68e-15] + [2.3436e-10 +/- 3.70e-15]j",
+    "derivative_delta": "[-1.03692226e-9 +/- 5.05e-18] + [2.3435773e-10 +/- 3.74e-18]j",
+    "wrong_transverse_sign_gap_lower": "[4.252303661966827519336220575e-9 +/- 4.97e-37]",
+    "coefficient_cutoff_bound": "[1.539560702751223937792981045e-8 +/- 1.47e-36]"
+  },
+  {
+    "row": 1023,
+    "original_release_column": 1023,
+    "core_m": "[1.000000000000000000000000000e-5 +/- 2.32e-34]",
+    "finite_delta": "[-1.05090e-9 +/- 7.55e-15] + [2.3799e-10 +/- 7.25e-15]j",
+    "derivative_delta": "[-1.05090493e-9 +/- 5.26e-18] + [2.3798538e-10 +/- 3.10e-18]j",
+    "wrong_transverse_sign_gap_lower": "[4.310056166134668131917351275e-9 +/- 2.49e-37]",
+    "coefficient_cutoff_bound": "[1.561141695475549854990407105e-8 +/- 1.95e-36]"
+  },
+  {
+    "row": 1024,
+    "original_release_column": 1984,
+    "core_m": "[1.000000000000000000000000000e-5 +/- 2.32e-34]",
+    "finite_delta": "[-6.4850e-10 +/- 3.04e-15] + [1.4667e-10 +/- 5.15e-15]j",
+    "derivative_delta": "[-6.4850166e-10 +/- 4.41e-18] + [1.4666623e-10 +/- 6.36e-18]j",
+    "wrong_transverse_sign_gap_lower": "[2.659518272274397077126195654e-9 +/- 2.74e-37]",
+    "coefficient_cutoff_bound": "[8.882938846457828567682765537e-9 +/- 3.93e-38]"
+  },
+  {
+    "row": 1984,
+    "original_release_column": 1984,
+    "core_m": "[1.000000000000000000000000000e-5 +/- 2.32e-34]",
+    "finite_delta": "[-6.5432e-10 +/- 5.68e-15] + [1.4818e-10 +/- 5.68e-15]j",
+    "derivative_delta": "[-6.5432330e-10 +/- 2.48e-18] + [1.4817670e-10 +/- 3.47e-18]j",
+    "wrong_transverse_sign_gap_lower": "[2.683562882327406029503436002e-9 +/- 4.15e-37]",
+    "coefficient_cutoff_bound": "[8.965821323145692975863285011e-9 +/- 3.80e-38]"
+  },
+  {
+    "row": 1370,
+    "original_release_column": 2031,
+    "core_m": "[1.000000000000000000000000000e-5 +/- 2.32e-34]",
+    "finite_delta": "[-1.307765e-8 +/- 3.69e-15] + [2.95357e-9 +/- 4.46e-15]j",
+    "derivative_delta": "[-1.307765193e-8 +/- 3.29e-18] + [2.95356730e-9 +/- 3.69e-18]j",
+    "wrong_transverse_sign_gap_lower": "[5.351687192285435106353693314e-8 +/- 2.90e-36]",
+    "coefficient_cutoff_bound": "[3.074083059764298538701705866e-7 +/- 1.36e-35]"
+  }
+]

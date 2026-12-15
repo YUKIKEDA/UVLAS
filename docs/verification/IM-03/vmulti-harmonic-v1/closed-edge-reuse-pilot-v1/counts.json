@@ -1,0 +1,47 @@
+[
+  {
+    "grid": [
+      16,
+      128
+    ],
+    "rows": 4096,
+    "representative_rows": 2048,
+    "original_closed_edge_evaluations": 67108864,
+    "shared_closed_edge_evaluations": 17367040,
+    "static_unique_edges_per_receiver": 8480,
+    "old_dynamic_segment_terms_per_receiver": 768,
+    "shared_dynamic_segment_functions_per_receiver": 514,
+    "original_closed_ring_age_integral_calls": 1048576,
+    "mirrored_shared_edge_age_integral_calls": 1052672
+  },
+  {
+    "grid": [
+      32,
+      128
+    ],
+    "rows": 8192,
+    "representative_rows": 4096,
+    "original_closed_edge_evaluations": 268435456,
+    "shared_closed_edge_evaluations": 68419584,
+    "static_unique_edges_per_receiver": 16704,
+    "old_dynamic_segment_terms_per_receiver": 768,
+    "shared_dynamic_segment_functions_per_receiver": 514,
+    "original_closed_ring_age_integral_calls": 2097152,
+    "mirrored_shared_edge_age_integral_calls": 2105344
+  },
+  {
+    "grid": [
+      64,
+      128
+    ],
+    "rows": 16384,
+    "representative_rows": 8192,
+    "original_closed_edge_evaluations": 1073741824,
+    "shared_closed_edge_evaluations": 271581184,
+    "static_unique_edges_per_receiver": 33152,
+    "old_dynamic_segment_terms_per_receiver": 768,
+    "shared_dynamic_segment_functions_per_receiver": 514,
+    "original_closed_ring_age_integral_calls": 4194304,
+    "mirrored_shared_edge_age_integral_calls": 4210688
+  }
+]

@@ -1,0 +1,26 @@
+{
+  "scope": "Horizontal M64/N128, ideal closed wake 128 m; tail My due to main pitch.",
+  "operator": {
+    "max_operator_delta": "[1.648361113812784864961269977e-7 +/- 2.16e-35]",
+    "controlling_row": 16258,
+    "exact_static_count": 268435456,
+    "continuum_wake_columns": 4194304,
+    "operator_evidence_sha256": "2bcb0d19f460d482a327c9ce48374cf81bfbc40985608dc3260bffc8711adcb5"
+  },
+  "archived_inverse_norm_upper": "[5.512174778543666996405038772 +/- 2.35e-28]",
+  "phase": {
+    "m64_rhs_bound": "[29.52492996898205904945378171 +/- 8.83e-28]",
+    "m64_gamma_conditional_upper": "[162.7465839321173861694726826 +/- 3.16e-26]",
+    "m64_continuous_inverse_upper": "[5.512179786940294480257041765 +/- 2.92e-28]",
+    "m64_load_circle_upper": "[0.03512582400171283617557906404 +/- 3.77e-30]",
+    "m64_relative_amplitude_percent_upper": "[0.0004626943514752148079989328116 +/- 1.70e-33]",
+    "m64_phase_width_upper_deg": "[0.0002651043354416711523383805087 +/- 2.33e-32]"
+  },
+  "conditional_observation": {
+    "older_increment_upper": "[0.8590740592256890975320095625 +/- 9.15e-30]",
+    "newer_increment_lower": "[0.4308697867838692313156520570 +/- 8e-33]",
+    "threshold_upper": "[0.3532681787303879974434990724 +/- 1.44e-29]",
+    "conditional_margin_lower": "[0.07760160805348123387215298461 +/- 4.32e-30]",
+    "m16_scope": "Retains 0.036008 deg as a condition until independently certified."
+  }
+}

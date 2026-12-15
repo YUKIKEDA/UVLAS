@@ -1,8 +1,11 @@
 #include "case_beam_weld.hpp"
 
 #include "aero/certified_trigonometry_private.hpp"
+#include "case_beam_axial.hpp"
+#include "case_beam_chain_reference.hpp"
 #include "case_beam_newton_private.hpp"
 #include "case_beam_planar.hpp"
+#include "case_pg_flat_observation_fields.hpp"
 #include "case_pg_interval_private.hpp"
 #include "enclosed_linear_private.hpp"
 #include "io/si_case_detail.hpp"
@@ -102,7 +105,22 @@ void validate_members(Members members, const io::schema::Model& model,
     }
 }
 
-void connect(const io::SiCase& source, const io::schema::Model& model, Members members,
+const CaseBeamReferenceData& reference(const std::optional<CaseBeamReference>& member) {
+    if (!member)
+        partition_fail(FailureCode::StaleGeneration);
+    return partition_take(member->view()).get();
+}
+
+void require_chain_topology(std::span<const CaseBeamWeldNode> nodes) {
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const auto expected = i != 0 && i % 2 == 0 ? i - 1 : i;
+        if (nodes[i].representative != expected)
+            partition_fail(FailureCode::Unsupported);
+    }
+}
+
+template <class References>
+void connect(const io::SiCase& source, const io::schema::Model& model, References members,
              std::span<CaseBeamWeldNode> nodes, std::span<CaseBeamWeldEdge> edges,
              q::ReferenceArithmetic& math) {
     const auto endpoint = [&](const io::schema::Target& target, const auto& side) {
@@ -130,8 +148,14 @@ void connect(const io::SiCase& source, const io::schema::Model& model, Members m
             partition_fail(FailureCode::Unsupported);
         const auto a = endpoint(weld->first.record(), weld->first_end);
         const auto b = endpoint(weld->second.record(), weld->second_end);
-        const auto& first = reference(members.base[a / 2]);
-        const auto& second = reference(members.base[b / 2]);
+        const auto lookup = [&](std::size_t index) -> const CaseBeamReferenceData& {
+            if constexpr (std::is_same_v<References, Members>)
+                return reference(members.base[index / 2]);
+            else
+                return reference(members[index / 2]);
+        };
+        const auto& first = lookup(a);
+        const auto& second = lookup(b);
         const auto relative = [&] {
             try {
                 return case_beam_read_frame(source, weld->relative.record(),
@@ -145,7 +169,8 @@ void connect(const io::SiCase& source, const io::schema::Model& model, Members m
         // Each edge equals inverse(g_a)*g_b exactly, including redundant edges.
         // Products along every path telescope, hence every cycle closes.
         require_relative(first.endpoints[a % 2], second.endpoints[b % 2], relative, math);
-        require_relative(current(members, a), current(members, b), relative, math);
+        if constexpr (std::is_same_v<References, Members>)
+            require_relative(current(members, a), current(members, b), relative, math);
         const auto u = root(a), v = root(b);
         edges[i] = {weld->id.unsigned_value(), a, b, u != v};
         nodes[std::max(u, v)].representative = std::min(u, v);
@@ -273,11 +298,7 @@ assemble(const io::SiCase& source, Members members, CaseBeamMassGenerations gene
         if (clamped) {
             // The cut recurrence is valid only for this exact weld topology.
             // Coincident coordinates do not establish a connection.
-            for (std::size_t i = 0; i < nodes.size(); ++i) {
-                const auto expected = i != 0 && i % 2 == 0 ? i - 1 : i;
-                if (nodes.values()[i].representative != expected)
-                    partition_fail(FailureCode::Unsupported);
-            }
+            require_chain_topology(nodes.values());
         }
         const auto graph = math.info();
         m::Work work{0, limits.maximum_scalar_work, limits.cancellation};
@@ -365,9 +386,8 @@ R quantity(const io::SiCase& source, Field field, io::SchemaDimension expected,
 
 // Only a straight, initially unstrained prismatic member has the selected
 // invariant subspace. The stiffness may vary from member to member.
-void require_uncoupled(std::size_t diagonal, const CaseBeamWeldMember& member,
-                       const q::BeamMatrix3& axes, q::ReferenceArithmetic& math) {
-    const auto& ref = reference(member);
+void require_uncoupled_reference(std::size_t diagonal, const CaseBeamReferenceData& ref,
+                                 const q::BeamMatrix3& axes, q::ReferenceArithmetic& math) {
     const auto& stiffness = ref.section.stiffness;
     if (stiffness[7 * diagonal].times_pi || stiffness[7 * diagonal].rational.sign() <= 0 ||
         std::ranges::any_of(ref.initial_strain, [](const auto& v) { return v.sign() != 0; }))
@@ -376,12 +396,8 @@ void require_uncoupled(std::size_t diagonal, const CaseBeamWeldMember& member,
         if (i != diagonal && (stiffness[6 * diagonal + i].rational.sign() != 0 ||
                               stiffness[6 * i + diagonal].rational.sign() != 0))
             partition_fail(FailureCode::Unsupported);
-    for (std::size_t i = 0; i < 2; ++i) {
-        const auto& pose = member.trial.placement().ends[i];
-        if (pose.rotation != axes || ref.endpoints[i].rotation != axes ||
-            pose.origin_metres != ref.endpoints[i].origin_metres)
-            partition_fail(FailureCode::Unsupported);
-    }
+    if (ref.endpoints[0].rotation != axes || ref.endpoints[1].rotation != axes)
+        partition_fail(FailureCode::Unsupported);
     const auto length = math.mul(ref.material_length_metres, ref.arc_scale);
     for (std::size_t k = 0; k < 3; ++k)
         if (math.add(ref.endpoints[0].origin_metres[k], math.mul(axes[3 * k], length)) !=
@@ -389,7 +405,19 @@ void require_uncoupled(std::size_t diagonal, const CaseBeamWeldMember& member,
             partition_fail(FailureCode::Unsupported);
 }
 
-void gather_loads(const io::SiCase& source, CaseBeamLoadList list, Chain chain,
+void require_uncoupled(std::size_t diagonal, const CaseBeamWeldMember& member,
+                       const q::BeamMatrix3& axes, q::ReferenceArithmetic& math) {
+    const auto& ref = reference(member);
+    require_uncoupled_reference(diagonal, ref, axes, math);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& pose = member.trial.placement().ends[i];
+        if (pose.rotation != axes || pose.origin_metres != ref.endpoints[i].origin_metres)
+            partition_fail(FailureCode::Unsupported);
+    }
+}
+
+template <class References>
+void gather_loads(const io::SiCase& source, CaseBeamLoadList list, References chain,
                   std::optional<std::size_t> owner, const q::BeamMatrix3& axes, std::span<R> loads,
                   std::optional<std::size_t>& mode, std::span<R> derivatives,
                   q::ReferenceArithmetic& math) {
@@ -647,6 +675,128 @@ void verify_equilibrium(const io::SiCase& source, const io::schema::Case& root,
     }
 }
 } // namespace
+core::Result<CaseBeamChainReference> prepare_case_beam_chain_reference(
+    const io::SiCase& source, const CaseNastranReferenceInputs* imported,
+    const structure::PgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
+    constexpr auto prepare = core::Operation::PrepareModel;
+    return q::partition_entry([&]() -> core::Result<CaseBeamChainReference> {
+        q::ReferenceArithmetic math{limits, plan};
+        math.cancel();
+        math.admit(512);
+        const auto root = partition_take(partition_take(source.source_case()).get().root());
+        const auto model = root.model.record();
+        const auto analysis = root.analysis.record();
+        const auto* statics = std::get_if<io::schema::AnalysisStatic>(&analysis);
+        const auto count = model.beams.size();
+        if (!statics || statics->physics.text() != "structural" || root.initial || root.restart ||
+            !std::holds_alternative<io::schema::BranchSeedReference>(
+                statics->branch.record().seed.record()) ||
+            !std::holds_alternative<io::schema::ContinuationFixed>(
+                statics->branch.record().continuation.record()) ||
+            !std::holds_alternative<io::schema::WakeNone>(statics->wake.record()) || !count ||
+            model.supports.size() != 1 || model.shells.size() || model.aero_surfaces.size() ||
+            model.masses.size() || model.geometry.size() != (imported ? 1U : 0U))
+            partition_fail(FailureCode::Unsupported);
+        if (plan.byte_limit() > root.resources.record().maximum_memory_bytes.unsigned_value())
+            partition_fail(FailureCode::ResourceExceeded);
+        CaseBeamChainReference result{
+            partition_take(
+                plan.allocate<std::optional<CaseBeamReference>>(partition_index(count), prepare)),
+            partition_take(plan.allocate<R>(partition_index(q::partition_add(count, 1)), prepare)),
+            {}};
+        auto nodes = partition_take(
+            plan.allocate<CaseBeamWeldNode>(partition_index(q::partition_mul(2, count)), prepare));
+        auto edges = partition_take(
+            plan.allocate<CaseBeamWeldEdge>(partition_index(model.joints.size()), prepare));
+        const auto chain = result.members.values();
+        for (std::size_t i = 0; i < count; ++i) {
+            math.visit(1);
+            const auto id =
+                partition_take(model.beams.at(partition_index(i))).record().id.unsigned_value();
+            chain[i].emplace(partition_take(prepare_case_beam_reference_input(
+                source, id, q::BeamSectionSymmetry::Exact, limits, plan, imported)));
+            const auto& member = reference(chain[i]);
+            require_uncoupled_reference(0, member, reference(chain.front()).endpoints[0].rotation,
+                                        math);
+            // The interval algorithm requires positive bounds. For straight beams the
+            // acceptance test below is stricter: all six components must be exact.
+            const auto bound = math.constant("1");
+            const auto log = partition_take(
+                qualify_case_beam_reference_log(*chain[i], {bound, bound}, limits, plan));
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto& translation = log.translation_metres[j];
+                const auto& rotation = log.rotation_radians[j];
+                if (translation.lower != translation.upper || rotation.lower.sign() ||
+                    rotation.upper.sign() ||
+                    (j == 0 ? translation.lower != member.material_length_metres
+                            : translation.lower.sign() != 0))
+                    partition_fail(FailureCode::PrecisionUnresolved);
+            }
+            for (std::size_t j = 0; j < 2; ++j) {
+                auto& node = nodes.values()[2 * i + j];
+                node.beam = id;
+                node.representative = 2 * i + j;
+            }
+            if (i > 0 && reference(chain[i - 1]).endpoints[1].origin_metres !=
+                             member.endpoints[0].origin_metres)
+                partition_fail(FailureCode::InvalidInput);
+        }
+        const auto& first = reference(chain.front());
+        const auto support = partition_take(model.supports.at(0)).record();
+        const auto* fixed = std::get_if<io::schema::SupportConstraint>(&support);
+        if (!fixed || !case_beam_matches_target(fixed->target.record().target.record(), first.beam))
+            partition_fail(FailureCode::Unsupported);
+        const auto selection = case_beam_fixed_support_selection(source, *fixed, first, math);
+        const auto motion = fixed->motion.record();
+        if (selection.size != 6 || selection.endpoint != 0 || motion.events.size())
+            partition_fail(FailureCode::Unsupported);
+        const auto origin = case_beam_read_frame(source, motion.origin.record(),
+                                                 first.material_length_metres, math);
+        const auto translation =
+            std::get<io::schema::TimeSeriesConstant>(motion.translation.record());
+        if (origin.rotation != first.endpoints[0].rotation ||
+            origin.origin_metres != first.endpoints[0].origin_metres)
+            partition_fail(FailureCode::InvalidInput);
+        for (core::Index i = 0; i < 3; ++i)
+            if (partition_take(translation.value.at(i)).number().sign != 0)
+                partition_fail(FailureCode::Unsupported);
+        // Union roots are the six independent endpoint coordinates. A legitimate
+        // serial chain leaves count free representatives after applying the clamp.
+        connect(source, model, chain, nodes.values(), edges.values(), math);
+        require_chain_topology(nodes.values());
+        const auto& axes = first.endpoints[0].rotation;
+        std::optional<std::size_t> mode;
+        gather_loads(source, case_beam_analysis_loads(root), chain, std::nullopt, axes,
+                     result.axial_loads.values(), mode, {}, math);
+        for (std::size_t i = 0; i < count; ++i) {
+            math.visit(1);
+            const auto member = partition_take(model.beams.at(partition_index(i))).record();
+            gather_loads(source, member.loads, chain, i, axes, result.axial_loads.values(), mode,
+                         {}, math);
+        }
+        if (mode.value_or(0) != 0)
+            partition_fail(FailureCode::Unsupported);
+        // FD-09: qualify every declared frame at preparation, including
+        // observations omitted from this output selection. Keep the same
+        // exact axes for the equilibrium sample.
+        const auto observations = root.observations;
+        for (std::size_t i = 0; i < observations.size(); ++i) {
+            math.visit(1);
+            const auto item = partition_take(observations.at(partition_index(i))).record();
+            const auto basis = std::visit([](const auto& row) { return row.basis.record(); }, item);
+            if (!std::holds_alternative<io::schema::BasisExplicit>(basis))
+                continue;
+            if (result.observation_axes.size() == 0)
+                result.observation_axes =
+                    partition_take(plan.allocate<core::PlannedBuffer<FlatObservationAxes>>(
+                        partition_index(observations.size()), prepare));
+            math.reserve_nested_rationals(math.leaf_limits, 9);
+            result.observation_axes.values()[i] = read_flat_observation_axes(source, basis, math);
+        }
+        math.cancel();
+        return result;
+    });
+}
 
 namespace {
 struct EndLoads {
@@ -707,9 +857,7 @@ solve_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerations gener
             const auto member = partition_take(model.beams.at(partition_index(i))).record();
             gather_loads(source, member.loads, chain, i, axes, values, mode, derivatives, math);
         }
-        // Backward nodal equilibrium gives the section force on each cut.
-        for (std::size_t n = chain.size(); n > 0; --n)
-            values[n - 1] = math.add(values[n - 1], values[n]);
+        accumulate_chain_cuts(values, math);
         // Use the same ordering as the section law: three forces, then three couples.
         const auto component = mode.value_or(0);
         if (end_loads && (component == 1 || component == 2))
@@ -830,13 +978,7 @@ solve_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerations gener
                     bend.last = &trial->placement().ends[1];
                     continue;
                 }
-                // Forward compatibility integrates N_i / K_11 exactly in material coordinates.
-                auto right =
-                    math.add(left, math.div(math.mul(values[i + 1], ref.material_length_metres),
-                                            ref.section.stiffness[0].rational));
-                const auto length = math.mul(ref.material_length_metres, ref.arc_scale);
-                if (math.add(length, math.sub(right, left)).sign() <= 0)
-                    partition_fail(FailureCode::GeometryInvalid);
+                auto right = axial_right(ref, values[i + 1], left, math);
                 id = q::partition_add(id, 1);
                 out.trials.values()[i].emplace(
                     shifted(member, left, right, generations, core::TrialId{id},

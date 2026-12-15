@@ -1,0 +1,206 @@
+{
+  "positive_true_operator_delta": "[1.609393282654429031031446732e-7 +/- 1.14e-35]",
+  "positive_true_operator_worst_row": 5297,
+  "positive_direct_controls": 1063,
+  "positive_Q48_inverse_upper": "[5.504241753991969874149140847 +/- 3.42e-28]",
+  "global_norm_lower_witness": "[0.2046374100614738821290693278 +/- 4.43e-29]",
+  "ideal_neumann_factor_lower_for_certified_upper_inverse": "[1.126373434802871349463659999 +/- 4.25e-28]",
+  "target_tail_My_main_pitch": {
+    "wing_quantity": "tail_My",
+    "drive": "main-pitch",
+    "positive_age_radius": "[0.01071128559833857661284788710 +/- 3.15e-30]",
+    "ideal_age_radius": "[0.01071127815887055589129152035 +/- 1.28e-30]",
+    "corrected_center_core_gap_upper": "[0.004927560541545972228050231934 +/- 4.07e-31]",
+    "continuous_core_difference_upper_si": "[0.02635012429875510473218963938 +/- 1.73e-30]",
+    "units": "N\u00b7m",
+    "continuous_core_amp_relative_percent_upper": "[0.0003461734764956750898388280321 +/- 2.88e-32]",
+    "continuous_core_phase_deg_upper": "[0.0001983427918261299951933720130 +/- 7.52e-33]"
+  },
+  "observations": [
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-heave",
+      "positive_age_radius": "[0.001035749475143365460195768584 +/- 9.88e-32]",
+      "ideal_age_radius": "[0.001035749006777426747993766798 +/- 4.55e-31]",
+      "corrected_center_core_gap_upper": "[0.0007472964971384499222040176392 +/- 3.99e-32]",
+      "continuous_core_difference_upper_si": "[0.002818794979059242130393553022 +/- 2.87e-31]",
+      "units": "N",
+      "continuous_core_amp_relative_percent_upper": "[0.0001041685887743589239635648946 +/- 2.32e-32]",
+      "continuous_core_phase_deg_upper": "[5.968420494605690463188310286e-5 +/- 3.69e-33]"
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-pitch",
+      "positive_age_radius": "[0.003165337337711901789621477915 +/- 2.73e-32]",
+      "ideal_age_radius": "[0.003165335835932285284379952513 +/- 3.74e-32]",
+      "corrected_center_core_gap_upper": "[0.002820293342665536329150199890 +/- 1.37e-31]",
+      "continuous_core_difference_upper_si": "[0.009150966516309723403151630318 +/- 3.50e-31]",
+      "units": "N",
+      "continuous_core_amp_relative_percent_upper": "[0.0001036891942225246323886759106 +/- 1.07e-32]",
+      "continuous_core_phase_deg_upper": "[5.940953210064005145193189140e-5 +/- 4.27e-33]"
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-heave",
+      "positive_age_radius": "[0.0008102049526438465472392298983 +/- 3.55e-32]",
+      "ideal_age_radius": "[0.0008102044739832158075157443119 +/- 1.11e-32]",
+      "corrected_center_core_gap_upper": "[2.810733354863259592093527317e-5 +/- 4.72e-34]",
+      "continuous_core_difference_upper_si": "[0.001648516760175694950675909483 +/- 3.37e-31]",
+      "units": "N",
+      "continuous_core_amp_relative_percent_upper": "[0.005175335667624343188609293797 +/- 3.52e-31]",
+      "continuous_core_phase_deg_upper": "[0.002965248914507642602731656820 +/- 2.64e-31]"
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-pitch",
+      "positive_age_radius": "[0.002318073863458132612230059268 +/- 4.86e-32]",
+      "ideal_age_radius": "[0.002318072471531454522199718527 +/- 2.71e-33]",
+      "corrected_center_core_gap_upper": "[8.173386811449745437130331993e-5 +/- 1.04e-33]",
+      "continuous_core_difference_upper_si": "[0.004717880203104084588801081115 +/- 1.15e-31]",
+      "units": "N",
+      "continuous_core_amp_relative_percent_upper": "[0.005128589248431043210043114566 +/- 1.74e-31]",
+      "continuous_core_phase_deg_upper": "[0.002938465189200842365511619370 +/- 4.36e-31]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-heave",
+      "positive_age_radius": "[0.001237223536539620975145992390 +/- 2.03e-31]",
+      "ideal_age_radius": "[0.001237222981307594271059145556 +/- 1.76e-32]",
+      "corrected_center_core_gap_upper": "[0.0008104655771603574976325035095 +/- 2.15e-32]",
+      "continuous_core_difference_upper_si": "[0.003284912095007572743837641455 +/- 3.26e-31]",
+      "units": "N\u00b7m",
+      "continuous_core_amp_relative_percent_upper": "[0.0001067521237505957207412485931 +/- 1.84e-32]",
+      "continuous_core_phase_deg_upper": "[6.116446144968572665047016060e-5 +/- 4.27e-33]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-pitch",
+      "positive_age_radius": "[0.003781058981237374297986066309 +/- 4.20e-31]",
+      "ideal_age_radius": "[0.003781057200290766542941852393 +/- 3.90e-31]",
+      "corrected_center_core_gap_upper": "[0.003049640261451713740825653076 +/- 1.72e-31]",
+      "continuous_core_difference_upper_si": "[0.01061175644297985458175357178 +/- 2.54e-30]",
+      "units": "N\u00b7m",
+      "continuous_core_amp_relative_percent_upper": "[0.0001006187916555820253812128590 +/- 1.38e-32]",
+      "continuous_core_phase_deg_upper": "[5.765032101571967755733003415e-5 +/- 7.35e-34]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-heave",
+      "positive_age_radius": "[0.0009678060775602404394582588025 +/- 1.33e-32]",
+      "ideal_age_radius": "[0.0009678055091076048476031205521 +/- 4.19e-32]",
+      "corrected_center_core_gap_upper": "[3.464960013843665365129709244e-5 +/- 2.26e-33]",
+      "continuous_core_difference_upper_si": "[0.001970261186806281940712676447 +/- 9.09e-33]",
+      "units": "N\u00b7m",
+      "continuous_core_amp_relative_percent_upper": "[0.004963241142107145955231413357 +/- 3.99e-31]",
+      "continuous_core_phase_deg_upper": "[0.002843727702651827686914832180 +/- 4.62e-31]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-pitch",
+      "positive_age_radius": "[0.002768985755971384149565700956 +/- 3.78e-31]",
+      "ideal_age_radius": "[0.002768984102777558224254776791 +/- 1.18e-31]",
+      "corrected_center_core_gap_upper": "[0.0001012237489703693427145481110 +/- 3.81e-32]",
+      "continuous_core_difference_upper_si": "[0.005639193607719311716535025858 +/- 4.57e-31]",
+      "units": "N\u00b7m",
+      "continuous_core_amp_relative_percent_upper": "[0.004920497596454533231958322485 +/- 4.37e-31]",
+      "continuous_core_phase_deg_upper": "[0.002819237454948727700059633495 +/- 4.96e-31]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-heave",
+      "positive_age_radius": "[0.0006739178888933316189012953084 +/- 6.08e-33]",
+      "ideal_age_radius": "[0.0006739174237543514320892338902 +/- 8.18e-33]",
+      "corrected_center_core_gap_upper": "0.0003084070049226284027099609375",
+      "continuous_core_difference_upper_si": "[0.001656242317570311453700490136 +/- 8.58e-32]",
+      "units": "N",
+      "continuous_core_amp_relative_percent_upper": "[0.0003484956993885490477802035714 +/- 1.99e-32]",
+      "continuous_core_phase_deg_upper": "[0.0001996733275346414059075439514 +/- 4.56e-32]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-pitch",
+      "positive_age_radius": "[0.002059549637685686840867898995 +/- 3.87e-31]",
+      "ideal_age_radius": "[0.002059548170366556597398058238 +/- 2.39e-31]",
+      "corrected_center_core_gap_upper": "[0.0009724039246066240593791007996 +/- 3.95e-32]",
+      "continuous_core_difference_upper_si": "[0.005091501732658867497645058033 +/- 2.43e-31]",
+      "units": "N",
+      "continuous_core_amp_relative_percent_upper": "[0.0003478078469789606680222531830 +/- 2.07e-32]",
+      "continuous_core_phase_deg_upper": "[0.0001992792171346658354243245307 +/- 3.58e-32]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-heave",
+      "positive_age_radius": "[0.0005271657137054576943737963152 +/- 3.30e-32]",
+      "ideal_age_radius": "[0.0005271652767953894709051794176 +/- 3.41e-32]",
+      "corrected_center_core_gap_upper": "[0.0006205677027537603862583637238 +/- 4.52e-32]",
+      "continuous_core_difference_upper_si": "[0.001674898693254607551537339457 +/- 3.79e-31]",
+      "units": "N",
+      "continuous_core_amp_relative_percent_upper": "[0.0001317160443034873917134332048 +/- 2.23e-32]",
+      "continuous_core_phase_deg_upper": "[7.546773432750178397013413959e-5 +/- 3.38e-33]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-pitch",
+      "positive_age_radius": "[0.001508271528906611818855180476 +/- 1.91e-31]",
+      "ideal_age_radius": "[0.001508270264269038646560449479 +/- 2.74e-31]",
+      "corrected_center_core_gap_upper": "[0.001898021550005069002509117126 +/- 4.65e-31]",
+      "continuous_core_difference_upper_si": "[0.004914563343180719467924747082 +/- 2.74e-32]",
+      "units": "N",
+      "continuous_core_amp_relative_percent_upper": "[0.0001336925848673789828094407357 +/- 3.60e-32]",
+      "continuous_core_phase_deg_upper": "[7.660020865097674118908634556e-5 +/- 5.00e-33]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-heave",
+      "positive_age_radius": "[0.003504905560750557786542299665 +/- 4.87e-31]",
+      "ideal_age_radius": "[0.003504903204404309971067635801 +/- 1.14e-31]",
+      "corrected_center_core_gap_upper": "[0.001619290153030306100845336914 +/- 6.25e-32]",
+      "continuous_core_difference_upper_si": "[0.008629098918185173858455272381 +/- 3.19e-31]",
+      "units": "N\u00b7m",
+      "continuous_core_amp_relative_percent_upper": "[0.0003492291190499968611424225675 +/- 2.94e-32]",
+      "continuous_core_phase_deg_upper": "[0.0002000935460467726970078510700 +/- 3.10e-32]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-pitch",
+      "positive_age_radius": "[0.01071128559833857661284788710 +/- 3.15e-30]",
+      "ideal_age_radius": "[0.01071127815887055589129152035 +/- 1.28e-30]",
+      "corrected_center_core_gap_upper": "[0.004927560541545972228050231934 +/- 4.07e-31]",
+      "continuous_core_difference_upper_si": "[0.02635012429875510473218963938 +/- 1.73e-30]",
+      "units": "N\u00b7m",
+      "continuous_core_amp_relative_percent_upper": "[0.0003461734764956750898388280321 +/- 2.88e-32]",
+      "continuous_core_phase_deg_upper": "[0.0001983427918261299951933720130 +/- 7.52e-33]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-heave",
+      "positive_age_radius": "[0.002741678284348421971643749305 +/- 4.93e-31]",
+      "ideal_age_radius": "[0.002741676061151703872627116334 +/- 1.72e-31]",
+      "corrected_center_core_gap_upper": "[0.003069250589760486036539077759 +/- 2.11e-31]",
+      "continuous_core_difference_upper_si": "[0.008552604935260611880809943398 +/- 2.37e-31]",
+      "units": "N\u00b7m",
+      "continuous_core_amp_relative_percent_upper": "[0.0001292731826041428302363491175 +/- 3.49e-32]",
+      "continuous_core_phase_deg_upper": "[7.406807767443459631334536876e-5 +/- 6.73e-34]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-pitch",
+      "positive_age_radius": "[0.007844203805740465985002733939 +/- 2.50e-31]",
+      "ideal_age_radius": "[0.007844197369050868878336682916 +/- 1.34e-31]",
+      "corrected_center_core_gap_upper": "[0.009301937418058514595031738281 +/- 2.50e-31]",
+      "continuous_core_difference_upper_si": "[0.02499033859284984945837115514 +/- 3.74e-30]",
+      "units": "N\u00b7m",
+      "continuous_core_amp_relative_percent_upper": "[0.0001305412561460520109149690726 +/- 1.77e-32]",
+      "continuous_core_phase_deg_upper": "[7.479463029507122708074540996e-5 +/- 1.53e-34]"
+    }
+  ],
+  "selected_core_forcing": {
+    "weighted": {
+      "real": "[0.0010 +/- 3.26e-5]",
+      "imag": "[-0.005 +/- 4.02e-4]"
+    },
+    "unsigned_entry_sum": "[0.006698426682658940013204819654 +/- 3.67e-32]",
+    "core_forcing_inf": "[0.08300159103237092494964599609 +/- 3.75e-30]",
+    "mixed_positive_primal_inf": "[0.08300157418094661343488382954 +/- 9.24e-31]"
+  }
+}

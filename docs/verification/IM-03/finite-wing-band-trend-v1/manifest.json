@@ -1,0 +1,139 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "finite-wing-band-trend-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "A5-02",
+    "V-AERO",
+    "PHY-01"
+  ],
+  "package": "IM-03",
+  "base_commit": "a0d8b9600cc42627503749b6a849c32199846d6c",
+  "scope": "Resolve the observed spanwise band changes into cell averages and within-cell redistribution. No continuum or product claim.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "scipy": "1.16.3",
+    "platform": "Ubuntu 24.04 x86-64",
+    "openblas_threads": 1,
+    "independent_check": "all original rows and exact integration of piecewise constant loading"
+  },
+  "verification": {
+    "grids": 8,
+    "coefficients": 99090432,
+    "observations": 132,
+    "fine_rows_per_shape": 12288,
+    "rational_checks": 360,
+    "spatial_limit_certified": false
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "acceptance-criteria",
+      "hint": "docs/requirements/acceptance-criteria.md",
+      "sha256": "82acc12b597e53f2d7cba4af51ab1c76e239e27d6ff8833957c02e69057e8610"
+    },
+    {
+      "id": "source-horseshoes.py",
+      "hint": "docs/verification/IM-03/finite-wing-steady-bands-v1/horseshoes.py",
+      "sha256": "53a51b10be2c6fb326011a3bbd330cf4604a797fbe70a16048dc3398b92fa5ca"
+    },
+    {
+      "id": "source-rings.py",
+      "hint": "docs/verification/IM-03/finite-wing-steady-bands-v1/rings.py",
+      "sha256": "b9d5c7c6969beec6cd3c09b857623af657febda2108906b3a28012e0c8931ea1"
+    },
+    {
+      "id": "source-horseshoes.json",
+      "hint": "docs/verification/IM-03/finite-wing-steady-bands-v1/horseshoes.json",
+      "sha256": "e84881f28bb78bb35c52e8af02b7dce0284b77ad7b95a9aa541aee6f6a27986d"
+    },
+    {
+      "id": "source-finite-wing-steady-bands-v1",
+      "hint": "docs/verification/IM-03/finite-wing-steady-bands-v1/verification.md",
+      "sha256": "5dd094a952c5a123dab1d1191a614b27b662e152ac4b0a5ee90fd2a6841eaae3"
+    },
+    {
+      "id": "source-finite-wing-span-lines-v1",
+      "hint": "docs/verification/IM-03/finite-wing-span-lines-v1/verification.md",
+      "sha256": "0ba562eb2718e8e1f97917e14ea56593c4738129244677595d19880a12e5b475"
+    },
+    {
+      "id": "earlier-band-differences",
+      "hint": "docs/verification/IM-03/finite-wing-steady-bands-v1/comparison.json",
+      "sha256": "7ccd1c8f251894197c587f89d921732550ce00163c95cd90d61f50b2dbb99ab6"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "finite-wing-band-trend-changes.json",
+      "file": "changes.json",
+      "sha256": "2a0f30f42dae66160a2fd2ec8709bb652b2e5e2f12f64a5b217f33e28ca852c3"
+    },
+    {
+      "id": "finite-wing-band-trend-check_changes.py",
+      "file": "check_changes.py",
+      "sha256": "f5cdd2ca2e130d31892c6c81fb9396c1078ed97c643a00bffc3af8234284351e"
+    },
+    {
+      "id": "finite-wing-band-trend-saved-d0-n192.json",
+      "file": "saved/d0-n192.json",
+      "sha256": "f4eb66b3a4fc1a261e2f4ff3e7afc4e781e7cc09adf900f5330018ef7805d7de"
+    },
+    {
+      "id": "finite-wing-band-trend-saved-d0-n384.json",
+      "file": "saved/d0-n384.json",
+      "sha256": "bb594bbf455f4be8fe070aad129e9e5f11675b4a15476f85db298b30972074db"
+    },
+    {
+      "id": "finite-wing-band-trend-saved-d0-n768.json",
+      "file": "saved/d0-n768.json",
+      "sha256": "3f900977779066b9ba8f010b88b74a1b24effaf7d36d677660abe5ffcbed501e"
+    },
+    {
+      "id": "finite-wing-band-trend-saved-d0-n96.json",
+      "file": "saved/d0-n96.json",
+      "sha256": "4a8a56f878c625013519428415c5ab3950cad04023629f18a98977a1524c0f59"
+    },
+    {
+      "id": "finite-wing-band-trend-saved-d5-n192.json",
+      "file": "saved/d5-n192.json",
+      "sha256": "bb0fe9a55935d3e6f39aec8a98678d9d9ed3b0cd25d977491b53ebd0721f94c2"
+    },
+    {
+      "id": "finite-wing-band-trend-saved-d5-n384.json",
+      "file": "saved/d5-n384.json",
+      "sha256": "de708324ac0ac13802a255f115099b231a77f154e76d9e3f512a7f3965125dda"
+    },
+    {
+      "id": "finite-wing-band-trend-saved-d5-n768.json",
+      "file": "saved/d5-n768.json",
+      "sha256": "6e76b822206f37037c99c134a6511eb6004eef6535dc195897d25d85ce3b1b7d"
+    },
+    {
+      "id": "finite-wing-band-trend-saved-d5-n96.json",
+      "file": "saved/d5-n96.json",
+      "sha256": "bba2b6e89a074d02c3ea86fdea775cc44590ef53d90a5621a8973ba20b0f6ff0"
+    },
+    {
+      "id": "finite-wing-band-trend-solve_bands.py",
+      "file": "solve_bands.py",
+      "sha256": "02402d085008e2159033668a1a097fd19dcb4cdc7c90b8c1b9758a1ccbe6defa"
+    },
+    {
+      "id": "finite-wing-band-trend-split.py",
+      "file": "split.py",
+      "sha256": "af837614ecb4e7ad2a8e919af9f71b6cc253076e80b69d94a29149da3e4508ee"
+    },
+    {
+      "id": "finite-wing-band-trend-verification.md",
+      "file": "verification.md",
+      "sha256": "c5456f113335ccd20ed0455ba1a5c3b1ce6571aad4036aa693a6985c2127de83"
+    }
+  ]
+}

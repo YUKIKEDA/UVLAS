@@ -143,8 +143,13 @@ static_destination(const ValidatedCase& input, core::ResourcePlan& memory,
     if (!schema)
         return reject(FailureCode::StaleGeneration, "Case root");
     const auto output = schema->output.record();
+    const auto view = output.visualization.record();
+    if (view.enabled.boolean() &&
+        (view.every_steps.unsigned_value() != 1 || !view.reference_geometry.boolean() ||
+         !view.current_geometry.boolean() || !view.layers.size() ||
+         schema->model.record().shells.size() != 1 || schema->model.record().beams.size() != 0))
+        return reject(FailureCode::Unsupported, "static output policy");
     if (output.overwrite.text() != "reject_existing" || output.resume.text() != "explicit_only" ||
-        output.visualization.record().enabled.boolean() ||
         output.observations.record().every_steps.unsigned_value() != 1 ||
         !std::holds_alternative<io::schema::CheckpointOutputOff>(output.checkpoint.record()))
         return reject(FailureCode::Unsupported, "static output policy");
@@ -170,9 +175,16 @@ check_preparation(const ValidatedCase& input, const StaticCaseRecoveryInput& pre
         return reject_stage(ready.error(), "preparation deadline");
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     const auto checked =
-        check_flat_reference(prepared.source, input.references, workspace, memory, stop);
-    if (!checked)
+        check_static_reference(prepared.source, input.references, workspace, memory, stop);
+    if (!checked) {
+        const auto source = input.input.view();
+        if (source) {
+            const auto root = source->schema.root();
+            if (root && root->model.record().beams.size())
+                return reject_stage(checked.error(), "beam chain reference");
+        }
         return reject_stage(checked.error(), "flat reference");
+    }
     if (auto ready = clock.admit(); !ready)
         return reject_stage(ready.error(), "preparation deadline");
     return {};
@@ -200,8 +212,8 @@ acquire_static_run(const std::filesystem::path& original, const std::filesystem:
 }
 
 Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
-                     const CaseCheckpointEnvelopeLimits& limits,
-                     const std::stop_token& stop) noexcept {
+                     const CaseCheckpointEnvelopeLimits& limits, const std::stop_token& stop,
+                     const std::atomic_flag* interrupt) noexcept {
     namespace cp = io::detail;
     namespace flat = coupling::detail;
 
@@ -219,36 +231,76 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
     if (!policy)
         return reject(policy.error().code, "execution limits");
     const auto ceiling = pending ? pending->execution_limit_ns : policy->wall_ns;
-    auto solved = pending ? resume_flat_equilibrium(run, std::move(*pending), limits, replay, stop,
-                                                    &authenticated)
-                          : run_flat_equilibrium(run, replay, stop);
-    if (!pending && !solved && solved.error().operation == core::Operation::Recover)
-        solved.error().operation = core::Operation::LinearizeEquilibrium;
     const auto failure = [](core::Failure value, std::string_view stage) {
         return std::unexpected(CaseValidationFailure{value, stage, {}, {}});
     };
-    // No result is emitted for a failed compatibility check.
-    if (pending && !solved &&
-        (!authenticated || solved.error().code == FailureCode::CheckpointIncompatible ||
-         solved.error().code == FailureCode::CheckpointCorrupt ||
-         solved.error().code == FailureCode::StaleGeneration))
-        return failure(solved.error(), "checkpoint recovery");
+    std::optional<cp::ReadRoot> checkpoint;
+    if (pending) {
+        checkpoint.emplace(pending->snapshot.take_root());
+        if (const auto safe = cp::verify_resume_output_parent(*destination, *acquired->root,
+                                                              *checkpoint, memory, stop);
+            !safe)
+            return failure(safe.error(), "result publication");
+    }
     std::optional<core::Failure> error;
     std::optional<std::string_view> csv;
+    std::optional<cp::VisualizationSeries> visualization;
     core::PlannedBuffer<char> encoded;
-    if (!solved)
-        error = solved.error();
-    else {
-        auto observation = flat::encode_flat_observations(
-            source, solved->accepted, solved->checkpoint_number,
-            flat_replay_trial_limits(memory, stop).arithmetic, memory);
+    const auto root = acquired->schema.root();
+    if (!root)
+        return failure(root.error(), "Case root");
+    const bool beam = !pending && root->model.record().beams.size() != 0;
+    const auto observe = [&](core::Result<core::PlannedBuffer<char>> observation) {
         if (!observation)
             error = observation.error();
         else if (observation->size() != 0) {
             encoded = std::move(*observation);
             csv.emplace(encoded.values().data(), encoded.size());
         }
+    };
+    if (beam) {
+        if (!run.prepared.clock.ready_for(run.validated.identity, stop))
+            return reject(FailureCode::StaleGeneration, "beam input");
+        if (const auto admitted = run.prepared.clock.admit(); !admitted)
+            return failure(admitted.error(), "beam deadline");
+        observe(run_static_beam(source, run.validated.references, memory, stop));
+    } else {
+        auto solved = pending ? resume_flat_equilibrium(run, std::move(*pending), limits, replay,
+                                                        stop, &authenticated)
+                              : run_flat_equilibrium(run, replay, stop);
+        if (!pending && !solved && solved.error().operation == core::Operation::Recover)
+            solved.error().operation = core::Operation::LinearizeEquilibrium;
+        // No result is emitted for a failed compatibility check.
+        if (pending && !solved &&
+            (!authenticated || solved.error().code == FailureCode::CheckpointIncompatible ||
+             solved.error().code == FailureCode::CheckpointCorrupt ||
+             solved.error().code == FailureCode::StaleGeneration))
+            return failure(solved.error(), "checkpoint recovery");
+        if (!solved)
+            error = solved.error();
+        else {
+            const auto arithmetic = flat_replay_trial_limits(memory, stop).arithmetic;
+            observe(flat::encode_flat_observations(source, solved->accepted,
+                                                   solved->checkpoint_number, arithmetic, memory));
+            if (!error && root->output.record().visualization.record().enabled.boolean()) {
+                // In a common denominator, pushing the second PK stress forward
+                // brings four factors of F, then division by J brings three.
+                // Allow eight trial widths (one for coefficients and sums).
+                // The exact kernel still checks every intermediate and byte limit.
+                auto surface = arithmetic;
+                surface.algebra.maximum_value_bits = 8ULL * 16'384;
+                surface.algebra.maximum_work_bits = 4 * surface.algebra.maximum_value_bits;
+                auto series = replay.visualize(source, solved->accepted, surface, memory);
+                if (!series) {
+                    error = series.error();
+                    csv.reset();
+                } else
+                    visualization.emplace(std::move(*series));
+            }
+        }
     }
+    if (stop.stop_requested() || (interrupt && interrupt->test(std::memory_order_relaxed)))
+        return reject(FailureCode::Cancelled, beam ? "beam equilibrium" : "flat equilibrium");
     // The explicit checkpoint holds an in-flight RHS, not a committed core::AcceptedState.
     const auto status = error ? cp::ResultStatus::failed(*error, failure_exit(error->code))
                               : cp::ResultStatus::completed();
@@ -265,11 +317,13 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
     }
     const auto deadline = run.prepared.clock.publication_deadline(ceiling);
     if (const auto wrote = cp::publish_result_directory(
-            *destination, *bundle, memory, stop, csv, error ? nullptr : &deadline, acquired->root);
+            *destination, *bundle, memory, stop, csv, error ? nullptr : &deadline, acquired->root,
+            interrupt, checkpoint ? &*checkpoint : nullptr,
+            visualization ? &*visualization : nullptr);
         !wrote)
         return failure(wrote.error(), "result publication");
     if (error)
-        return failure(*error, "flat equilibrium");
+        return failure(*error, beam ? "beam equilibrium" : "flat equilibrium");
     return std::move(*bundle);
 }
 #endif
@@ -441,16 +495,17 @@ check_static_case(const ValidatedCase& input, const std::filesystem::path& requi
 
 std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
 run_case(const std::filesystem::path& original, const std::filesystem::path& requirements,
-         const std::stop_token& stop) noexcept {
+         const std::stop_token& stop, const std::atomic_flag* interrupt) noexcept {
 #if defined(_WIN32) || defined(__linux__)
     auto files = acquire_static_run(original, requirements, stop);
     if (!files)
         return std::unexpected(std::move(files.error()));
-    auto result = finish_static(files->view(), nullptr, checkpoint_limits(), stop);
+    auto result = finish_static(files->view(), nullptr, checkpoint_limits(), stop, interrupt);
     if (!result && result.error().failure.operation == core::Operation::Recover)
         result.error().failure.operation = core::Operation::PrepareModel;
     return result;
 #else
+    (void)interrupt;
     (void)original;
     (void)requirements;
     (void)stop;
@@ -467,7 +522,7 @@ run_case(const ValidatedCase& input, const std::filesystem::path& requirements,
     if (!run)
         return std::unexpected(std::move(run.error()));
     auto result = finish_static({input, run->prepared, run->memory.get()}, nullptr,
-                                checkpoint_limits(), stop);
+                                checkpoint_limits(), stop, nullptr);
     if (!result && result.error().failure.operation == core::Operation::Recover)
         result.error().failure.operation = core::Operation::PrepareModel;
     return result;
@@ -482,7 +537,8 @@ run_case(const ValidatedCase& input, const std::filesystem::path& requirements,
 
 std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
 resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
-            const std::filesystem::path& requirements, const std::stop_token& stop) noexcept {
+            const std::filesystem::path& requirements, const std::stop_token& stop,
+            const std::atomic_flag* interrupt) noexcept {
 #if defined(_WIN32) || defined(__linux__)
     auto files = prepare_files(checkpoint, original, requirements, stop);
     if (!files)
@@ -494,23 +550,15 @@ resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path
     if (!pending)
         return std::unexpected(
             CaseValidationFailure{pending.error(), "checkpoint admission", {}, {}});
-    return finish_static(receiving.launch.view(), &*pending, envelope_limits, stop);
+    return finish_static(receiving.launch.view(), &*pending, envelope_limits, stop, interrupt);
 #else
+    (void)interrupt;
     (void)checkpoint;
     (void)original;
     (void)requirements;
     (void)stop;
     return reject(FailureCode::Unsupported, "checkpoint platform");
 #endif
-}
-
-std::string resume_diagnostic(const CaseValidationFailure& error) {
-    std::string message{error.stage};
-    if (!error.location.empty())
-        message += " at " + error.location;
-    if (error.byte)
-        message += " (byte " + std::to_string(*error.byte) + ")";
-    return message;
 }
 
 namespace {
@@ -520,30 +568,39 @@ int finish_command(std::string_view command,
     if (result)
         return 0;
     const auto& error = result.error();
-    std::cerr << command << ": " << resume_diagnostic(error) << '\n';
-    if (error.stage == "result publication" &&
-        error.failure.code != FailureCode::ResourceExceeded &&
-        error.failure.code != FailureCode::Cancelled)
+    if (error.failure.code == FailureCode::Cancelled) {
+        std::cerr << command << ": interrupted at " << case_diagnostic(error) << '\n';
+        return static_cast<int>(End::Interrupted);
+    }
+    std::cerr << command << ": " << case_diagnostic(error) << '\n';
+    if (error.stage == "result publication" && error.failure.code != FailureCode::ResourceExceeded)
         return static_cast<int>(End::Persistence);
     return static_cast<int>(failure_exit(error.failure.code));
 }
 
 } // namespace
 
-int prepare_static(const std::filesystem::path& original,
-                   const std::filesystem::path& requirements) {
-    const auto result = check_static_case(original, requirements);
+int prepare_static(const std::filesystem::path& original, const std::filesystem::path& requirements,
+                   const std::stop_token& stop, const std::atomic_flag& interrupt) {
+    const auto result = check_static_case(original, requirements, stop);
+    if (result && (stop.stop_requested() || interrupt.test(std::memory_order_relaxed))) {
+        std::cerr << "prepare: interrupted at completion\n";
+        return static_cast<int>(End::Interrupted);
+    }
     if (result)
         std::cout << "Case preparation succeeded.\n";
     return finish_command("prepare", result);
 }
 
-int run_static(const std::filesystem::path& original, const std::filesystem::path& requirements) {
-    return finish_command("run", run_case(original, requirements));
+int run_static(const std::filesystem::path& original, const std::filesystem::path& requirements,
+               const std::stop_token& stop, const std::atomic_flag* interrupt) {
+    return finish_command("run", run_case(original, requirements, stop, interrupt));
 }
 int resume(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
-           const std::filesystem::path& requirements) {
+           const std::filesystem::path& requirements, const std::stop_token& stop,
+           const std::atomic_flag* interrupt) {
 
-    return finish_command("resume", resume_case(checkpoint, original, requirements));
+    return finish_command("resume",
+                          resume_case(checkpoint, original, requirements, stop, interrupt));
 }
 } // namespace uvlas::app

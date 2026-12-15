@@ -2,6 +2,7 @@
 
 #include "case_pg_flat_equilibrium.hpp"
 #include "case_pg_flat_trial.hpp"
+#include "io/visualization_series.hpp"
 #include "structure/pg_flat_correction.hpp"
 #include "structure/pg_flat_reduction.hpp"
 
@@ -113,6 +114,10 @@ public:
     solve(const io::SiCase&, CasePgFlatReplayState&&, const CasePgFlatEquilibriumLimits&,
           CasePgFlatSystemOrigin, CasePgFlatReplayAdmission, core::Workspace&,
           core::ResourcePlan&) & noexcept;
+
+    [[nodiscard]] core::Result<io::detail::VisualizationSeries>
+    visualize(const io::SiCase&, const CasePgFlatEquilibriumAccepted&,
+              const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
 
 private:
     /// Build and check the physical reference configuration without entering Newton.

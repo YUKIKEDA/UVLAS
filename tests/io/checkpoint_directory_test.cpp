@@ -419,8 +419,8 @@ TEST_CASE("Explicit SI requirements bind physical checkpoint precision by exact 
     auto pending = take(acquire(expected.version));
     CHECK(pending.budget() == consumed);
     const auto length = [&](const cp::PendingCheckpoint& snapshot, const std::stop_token& stop) {
-        return snapshot.required_vector_length(cp::checkpoint_resume_budget_name,
-                                               cp::CheckpointDtype::U64, stop);
+        return snapshot.required_finite_vector_length(cp::checkpoint_resume_budget_name,
+                                                      cp::CheckpointDtype::U64, stop);
     };
     reject(length(pending, cancel.get_token()), Code::Cancelled);
     CHECK(take(length(pending, {})) == 4);
@@ -927,15 +927,30 @@ TEST_CASE("Resume carries the original wall and outer Newton counters across two
         const auto exhausted = following.enter_newton(second, {});
         REQUIRE_FALSE(exhausted);
         CHECK(exhausted.error().code == Code::ResourceExceeded);
+        CHECK(exhausted.error().details.resources ==
+              core::ResourceUsage{core::ResourceKind::Iterations, 21, 20});
         CHECK(take(following.snapshot(second, {})) == full);
         auto last = take(ResumeBudget::restore(full, {19, true}, caps, 0, {}));
         REQUIRE(last.enter_newton(0, {}));
-        CHECK_FALSE(last.enter_newton(0, {}));
+        const auto next_attempt = last.enter_newton(0, {});
+        REQUIRE_FALSE(next_attempt);
+        CHECK(next_attempt.error().details.resources ==
+              core::ResourceUsage{core::ResourceKind::Iterations, 21, 20});
     }
     const auto reject = [&](const auto& result, Code code) {
         REQUIRE_FALSE(result);
         CHECK(result.error().code == code);
     };
+    // A lower receiving cap permits finishing the first correction, but
+    // the next start needs a second iteration and may not consume it.
+    auto one = take(ResumeBudget::restore({10 * second, 6 * second, 4, 1}, {0, true},
+                                          {10 * second, 1, {}}, 0, {}));
+    REQUIRE(one.enter_newton(0, {}));
+    const auto denied = one.enter_newton(0, {});
+    reject(denied, Code::ResourceExceeded);
+    CHECK(denied.error().details.resources ==
+          core::ResourceUsage{core::ResourceKind::Iterations, 2, 1});
+    CHECK(take(one.snapshot(0, {})).started_iterations == 1);
     reject(ResumeBudget::restore(saved, {17, false}, caps, 0, {}), Code::CheckpointCorrupt);
     reject(ResumeBudget::restore(saved, {18, true}, caps, 0, {}), Code::CheckpointCorrupt);
     reject(ResumeBudget::restore(saved, {18, false}, {5 * second, 25, {}}, 0, {}),
@@ -953,6 +968,9 @@ TEST_CASE("Resume carries the original wall and outer Newton counters across two
                                            {max, max, {}}, 1, {}));
     REQUIRE(near.enter_newton(1, {}));
     CHECK(take(near.snapshot(1, {})) == ResumeBudget::Record{max, max - 1, max, max});
-    reject(near.enter_newton(1, {}), Code::ResourceExceeded);
+    const auto overflow = near.enter_newton(1, {});
+    reject(overflow, Code::ResourceExceeded);
+    CHECK_FALSE(overflow.error().details.resources);
+    CHECK(take(near.snapshot(1, {})).started_iterations == max);
     reject(near.snapshot(max, {}), Code::ResourceExceeded);
 }

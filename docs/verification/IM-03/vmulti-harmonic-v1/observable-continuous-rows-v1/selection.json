@@ -1,0 +1,17 @@
+{
+  "vector_bytes_sha256": "1384db7ee392c273498688e16617d0c81fd147f44a08a0df0c5fcba69c2e8931",
+  "original_rows": 8192,
+  "selected_representative_rows": [
+    3756,
+    7845
+  ],
+  "selected_original_rows": [
+    3756,
+    3795,
+    7845,
+    7898
+  ],
+  "selected_dual_l1_mass_fraction_upper": "[0.002001259162645576804351738039 +/- 4.15e-31]",
+  "dual_zero_selects_different_rows": true,
+  "seconds": 5.1198843130259775
+}

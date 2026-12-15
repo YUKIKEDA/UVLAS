@@ -1,0 +1,90 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "finite-wing-harmonic-phase-budget-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-01",
+    "V-AERO"
+  ],
+  "package": "IM-03",
+  "base_commit": "5ccfc75b550238f74a8ad3277084125db49823c0",
+  "scope": "Conditional harmonic amplitude and phase indicators using published finite-wake comparisons. No spatial limit certification or time-domain claim.",
+  "provenance": {
+    "python": "3.12.3",
+    "python_flint": "0.8.0",
+    "platform": "Ubuntu 24.04 x86-64",
+    "arb_bits": 192,
+    "decimal_digits": 80
+  },
+  "verification": {
+    "frozen_values": 24,
+    "reported_product_values": 12,
+    "negative_controls": 7,
+    "detected_mutations": 4
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "formal-product-test",
+      "hint": "tests/coupling/finite_wing_steady_test.cpp",
+      "sha256": "5d9e8c6414dac8408f73f274ca89d2876995774f94bde0e4bdaad4a891d47d18"
+    },
+    {
+      "id": "frozen-candidate",
+      "hint": "rd/aero/unsteady-reference/records/high-frequency-final-result.json",
+      "sha256": "76fede7b065f0a71c69d3f181962d74bebd811dbf34140b6804c5c8dcd40e24f"
+    },
+    {
+      "id": "old-candidate",
+      "hint": "rd/aero/unsteady-reference/records/ideal-pitch-frequency-result.json",
+      "sha256": "00999fd24040e4827353f1b9f8e5e569c90872d7c9f7dac6527128eeaac717af"
+    },
+    {
+      "id": "uncertainty-policy",
+      "hint": "rd/aero/unsteady-reference/records/ideal-pitch-frequency-assessment-policy.md",
+      "sha256": "96af7ca71b5b903495ebc10334365bbd93fcfa1759b60fcc51f0c24ecfda3679"
+    },
+    {
+      "id": "extension",
+      "hint": "rd/aero/unsteady-reference/records/high-frequency-final-space-core-protocol.md",
+      "sha256": "33fdec27d13eabbbdded627449f7b2efff108f203302917733bb5b5e5c90a929"
+    },
+    {
+      "id": "reference",
+      "hint": "docs/verification/IM-03/finite-wing-unsteady-v1/reference.py",
+      "sha256": "5db4d26c00a15735a34ecb2f39fe827f558d93fc7902111b6b19a538d1d98cb4"
+    },
+    {
+      "id": "harmonic-circulation",
+      "hint": "docs/verification/IM-03/finite-wing-unsteady-v1/harmonic-circulation.md",
+      "sha256": "eb4fee176c5ab4da9a810fac542ab2aa9a82895e55d3d823979e53ebdc333576"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "finite-wing-phase-phase_budget.py",
+      "file": "phase_budget.py",
+      "sha256": "7cb4c1dcb9bb85c5f1f0ed2e56defbbd3341fd9c8439eb4f7f5e964511c558c2"
+    },
+    {
+      "id": "finite-wing-phase-check_phase_budget.py",
+      "file": "check_phase_budget.py",
+      "sha256": "d86f2aab0966f3ba72d19889ea09c51db0c7e2cf8e93cd4b22247b18fd903558"
+    },
+    {
+      "id": "finite-wing-phase-phase-budget.md",
+      "file": "phase-budget.md",
+      "sha256": "30962ca019132ea54be22b10bd17d682e4f343a085cc7f6e56526d449b37987f"
+    },
+    {
+      "id": "finite-wing-phase-phase-budget.json",
+      "file": "phase-budget.json",
+      "sha256": "cdd7c0373f9b4311f43b0915d9b6938a29407a336e88619fb3597bc02f8a18e3"
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 
 #include "case_external_pg_chart.hpp"
 #include "case_pg_support_input.hpp"
+#include "structure/pg_chart_gram.hpp"
 #include "structure/pg_reference_domain.hpp"
 
 #include <algorithm>
@@ -86,15 +87,13 @@ pg::PgPreparedPatch prepare_patch(const io::SiCase& source, const CasePgRuleBind
             pg::PgPreparedPatch::prepare(std::move(certificate), limits.patch, workspace, plan));
     }
     const auto* points = std::get_if<std::span<const pg::PgDiscreteVolumePoint>>(&rule.quadrature);
-    auto gram = partition_take(
-        points != nullptr
-            ? pg::PgDiscreteGram::prepare(std::move(basis), *points, limits.gram_grid, limits.gram,
-                                          workspace, plan)
-            : pg::PgDiscreteGram::prepare_product(
-                  std::move(basis), std::get<pg::PgVolumeProductRule>(rule.quadrature),
-                  limits.gram_grid, limits.gram, workspace, plan));
+    const pg::detail::PgChartGram gram{limits.factor_grid, limits.factor};
     auto certificate = partition_take(
-        std::move(gram).generate_and_certify(limits.factor_grid, limits.factor, workspace, plan));
+        points != nullptr
+            ? gram.prepare(std::move(basis), *points, limits.gram_grid, limits.gram, workspace,
+                           plan)
+            : gram.prepare(std::move(basis), std::get<pg::PgVolumeProductRule>(rule.quadrature),
+                           limits.gram_grid, limits.gram, workspace, plan));
     return partition_take(
         pg::PgPreparedPatch::prepare(std::move(certificate), limits.patch, workspace, plan));
 }

@@ -1,0 +1,13 @@
+{
+  "mode": "full",
+  "rows": 8192,
+  "core_m": 1e-05,
+  "raw_sha256": "7ea5174c31940de61f3d784e003e03e5cb4fc8e5b1306e9c4b76bb2b0ae8c222",
+  "bytes": 1073741952,
+  "original_batch": 64,
+  "elapsed_seconds": 470.5158794489689,
+  "sum_work_seconds": 1864.724962222157,
+  "aggregate_sample_rss_kib": 1520984,
+  "worker_peak_rss_kib": 164220,
+  "angle": 0
+}

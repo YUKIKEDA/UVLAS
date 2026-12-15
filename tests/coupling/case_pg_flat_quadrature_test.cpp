@@ -581,6 +581,28 @@ TEST_CASE("Flat Case caps the exact Newton line-search fractions",
 }
 
 namespace {
+// This tangent has only an x-y cross term. Declare just the x-z zeros,
+// leaving y unknown so an unproved zero must keep its enclosure.
+class PartialReflection final : public pg::detail::PgFlatResidualZeroCheck {
+public:
+    [[nodiscard]] core::Result<pg::detail::PgFlatResidualZeroProof>
+    certify_zero_virtual_work(pg::PgSparseChartInput input, const pg::PgReferenceLimits&,
+                              core::ResourcePlan&, bool classify,
+                              pg::detail::PgFlatDirectionScratch&) const override {
+        using Parity = pg::detail::PgFlatReflectionParity;
+        auto parity = Parity::Unknown;
+        if (classify) {
+            for (const auto& triple : input.values) {
+                if (triple[0].sign() != 0)
+                    parity = Parity::Even;
+                if (triple[2].sign() != 0)
+                    parity = Parity::Odd;
+            }
+        }
+        return pg::detail::PgFlatResidualZeroProof{false, {}, parity};
+    }
+};
+
 class NativeRankOneTangent final : public pg::detail::PgFlatOriginalTangent {
 public:
     NativeRankOneTangent(std::size_t pivot, std::size_t free,
@@ -766,6 +788,48 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     const auto& same_rhs = std::get<numerics::TwoWord<double>>(scaled.projected_rhs().storage());
     CHECK(std::ranges::equal(rhs.hi.values(), same_rhs.hi.values()));
     CHECK(std::ranges::equal(rhs.lo.values(), same_rhs.lo.values()));
+    // All scalar basis directions, including those across a 64-bit mask
+    // boundary, are covered by the independent rank-one oracle above.
+    REQUIRE(free.size() > 64);
+    auto fewer = retain_original;
+    --fewer.maximum_nonzeros;
+    const auto unchanged = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+        chart, {id, residual}, sparse, generation, fewer, workspace, memory));
+    CHECK(unchanged.work().allocated_owned_payload_bytes ==
+          scaled.work().allocated_owned_payload_bytes);
+    auto enclosed = fixture::take(
+        pg::detail::PgFlatSparseTangent::prepare(id, triples, triangle.size(), memory));
+    REQUIRE(enclosed.append(0, triples, triangle, work, memory, own(Q{1, 1024}, work, memory)));
+    const PartialReflection reflection;
+    const auto expected = size * size - 2 * free.size() * free.size();
+    const auto projected = fixture::take(
+        pg::detail::PgFlatReducedSystem::prepare(chart, {id, residual, &reflection}, enclosed,
+                                                 generation, retain_original, workspace, memory));
+    REQUIRE(projected.center().values().size() == expected);
+    const auto packed = projected.original_tangent();
+    if (!packed)
+        FAIL("Missing lower triangle of the enclosed tangent");
+    CHECK(packed->lower_centers.size() == (expected + size) / 2);
+    for (std::size_t col = 0; col < size; ++col) {
+        auto slot = static_cast<std::size_t>(projected.center().column_offsets()[col]);
+        for (std::size_t row = 0; row < size; ++row) {
+            if ((col % 3 == 0 && row % 3 == 2) || (col % 3 == 2 && row % 3 == 0))
+                continue;
+            REQUIRE(slot < expected);
+            REQUIRE(projected.center().row_indices()[slot] == static_cast<core::Index>(row));
+            CHECK(projected.tangent_radii()[slot++] > 0);
+        }
+    }
+    fewer.maximum_nonzeros = expected;
+    const auto tight = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+        chart, {id, residual, &reflection}, enclosed, generation, fewer, workspace, memory));
+    CHECK(tight.work().allocated_owned_payload_bytes ==
+          projected.work().allocated_owned_payload_bytes);
+    --fewer.maximum_nonzeros;
+    const auto short_table = pg::detail::PgFlatReducedSystem::prepare(
+        chart, {id, residual, &reflection}, enclosed, generation, fewer, workspace, memory);
+    REQUIRE_FALSE(short_table);
+    CHECK(short_table.error().code == core::FailureCode::ResourceExceeded);
     // Distinct prime exponents give pairwise coprime Mersenne denominators.
     // They fit separately under the chart limit but their product needs over
     // 9,000 bits. The first free row touches all three Cartesian components.
@@ -2115,14 +2179,25 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         transverse[i][2] = own(exact(reference[i][0]), work, memory);
     // For the symmetric placement, delta z = x is odd and the x traction
     // supplies no work. An in-plane shear has zero applied work but is even.
-    CHECK(
-        fixture::take(trial.certify_zero_virtual_work({id, transverse}, work, memory)).exact_zero);
+    pg::detail::PgFlatDirectionScratch directions{memory};
+    const auto check_direction = [&](const auto& values) {
+        return fixture::take(
+            trial.certify_zero_virtual_work({id, values}, work, memory, true, directions));
+    };
+    const auto odd = check_direction(transverse);
+    CHECK(odd.exact_zero);
+    CHECK(odd.parity == pg::detail::PgFlatReflectionParity::Odd);
+    const auto again = check_direction(transverse);
+    CHECK(again.exact_zero);
+    CHECK(again.work.allocated_owned_payload_bytes < odd.work.allocated_owned_payload_bytes);
     for (auto& entry : transverse)
         entry[1] = std::move(entry[2]);
-    CHECK_FALSE(
-        fixture::take(trial.certify_zero_virtual_work({id, transverse}, work, memory)).exact_zero);
-    CHECK_FALSE(
-        fixture::take(trial.certify_zero_virtual_work({id, direction}, work, memory)).exact_zero);
+    const auto even = check_direction(transverse);
+    CHECK_FALSE(even.exact_zero);
+    CHECK(even.parity == pg::detail::PgFlatReflectionParity::Even);
+    CHECK_FALSE(fixture::take(trial.certify_zero_virtual_work({id, direction}, work, memory, false,
+                                                              directions))
+                    .exact_zero);
 
     const auto action = fixture::take(trial.apply({id, direction}, work, memory));
     Q virtual_work = 0;
@@ -2137,8 +2212,30 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         using Assembly = pg::detail::PgFlatTangentAssembly;
         const auto original_order = 3 * reference.size();
         const auto maximum_entries = original_order * (original_order + 1) / 2;
-        const auto matrix =
-            fixture::take(trial.assemble_native_tangent(maximum_entries, work, memory));
+        coupling::detail::CasePgFlatTangentScratch scratch{memory};
+        const auto start = memory.allocated_bytes();
+        const auto matrix = fixture::take(trial.assemble_native_tangent(
+            maximum_entries, work, memory, Assembly::Exact, &scratch));
+        const auto cold = memory.allocated_bytes() - start;
+        core::ResourcePlan foreign{0};
+        const auto mismatched = trial.assemble_native_tangent(maximum_entries, work, foreign,
+                                                              Assembly::Exact, &scratch);
+        REQUIRE_FALSE(mismatched);
+        CHECK(mismatched.error().code == core::FailureCode::InvalidInput);
+        CHECK(foreign.allocated_bytes() == 0);
+        const auto repeat = memory.allocated_bytes();
+        const auto replayed = fixture::take(trial.assemble_native_tangent(
+            maximum_entries, work, memory, Assembly::Exact, &scratch));
+        CHECK(memory.allocated_bytes() - repeat < cold);
+        REQUIRE(matrix.entries().size() == replayed.entries().size());
+        REQUIRE(matrix.entries().data() != replayed.entries().data());
+        for (std::size_t k = 0; k < matrix.entries().size(); ++k) {
+            const auto& a = matrix.entries()[k];
+            const auto& b = replayed.entries()[k];
+            CHECK(a.column == b.column);
+            CHECK(a.row == b.row);
+            CHECK(a.newtons_per_metre == b.newtons_per_metre);
+        }
         REQUIRE_FALSE(matrix.entries().empty());
         CHECK(matrix.absolute_entry_radius()->sign() == 0);
         std::pair<core::Index, core::Index> previous{-1, -1};
@@ -2216,8 +2313,23 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
     // On the unit-span rectangle, the mean square of the affine extension is 1/3.
     CHECK(inertial_work == Q{1, 30});
 
+    coupling::detail::CasePgFlatStepScratch step{memory};
+    core::ResourcePlan foreign{0};
+    const auto rejected = trial.directional_potential({id, direction}, work, foreign, &step.energy);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == core::FailureCode::InvalidInput);
+    const auto first_energy = memory.allocated_bytes();
     const auto directional =
-        fixture::take(trial.directional_potential({id, direction}, work, memory));
+        fixture::take(trial.directional_potential({id, direction}, work, memory, &step.energy));
+    const auto energy_bytes = memory.allocated_bytes() - first_energy;
+    const auto next_energy = memory.allocated_bytes();
+    const auto repeated =
+        fixture::take(trial.directional_potential({id, direction}, work, memory, &step.energy));
+    CHECK(memory.allocated_bytes() - next_energy < energy_bytes);
+    for (std::size_t i = 0; i < directional.coefficients.size(); ++i) {
+        CHECK(repeated.coefficients[i].lower == directional.coefficients[i].lower);
+        CHECK(repeated.coefficients[i].upper == directional.coefficients[i].upper);
+    }
     const auto& coefficients = directional.coefficients;
     CHECK(exact(coefficients[1].lower) <= Q{-1, 25});
     CHECK(exact(coefficients[1].upper) >= Q{-1, 25});
@@ -2249,8 +2361,93 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
                     candidate_coordinates[i][axis] =
                         own(exact(reference[i][axis]) + alpha * exact(direction[i][axis]), work,
                             memory);
-            const auto actual = fixture::take(CasePgFlatTrial::prepare(
+            const auto candidate_trial = [&](core::ResourcePlan& plan) {
+                return CasePgFlatTrial::prepare_candidate(
+                    chart, inputs, {id, candidate_coordinates}, caps, workspace, plan,
+                    pg::detail::PgFlatForceGrid::Standard, &step);
+            };
+            // Even a subspan of the force scratch must stay read-only if
+            // a caller mistakenly supplies it as the original placement.
+            for (const bool raw : {true, false}) {
+                pg::detail::PgFlatActionScratch scratch{memory};
+                auto& buffer = raw ? scratch.raw_force : scratch.shape_dual;
+                buffer = fixture::take(memory.allocate<pg::PgCartesianExactPosition>(
+                    static_cast<core::Index>(candidate_coordinates.size() + 1),
+                    core::Operation::EvaluateStructure));
+                auto overlap = buffer.values().subspan(1);
+                for (std::size_t j = 0; j < overlap.size(); ++j)
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                        overlap[j][axis] = own(exact(candidate_coordinates[j][axis]), work, memory);
+                const auto before_alias = memory.allocated_bytes();
+                const auto conflict =
+                    CasePgFlatTrial::prepare(chart, inputs, {id, overlap}, caps, workspace, memory,
+                                             pg::detail::PgFlatForceGrid::Standard, &scratch);
+                REQUIRE_FALSE(conflict);
+                CHECK(conflict.error().code == core::FailureCode::InvalidInput);
+                REQUIRE(memory.allocated_bytes() == before_alias);
+                for (std::size_t j = 0; j < overlap.size(); ++j)
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                        CHECK(overlap[j][axis] == candidate_coordinates[j][axis]);
+            }
+            const auto* gram_slots = step.energy.gram.values.values().data();
+            const auto refused_candidate = candidate_trial(foreign);
+            REQUIRE_FALSE(refused_candidate);
+            CHECK(refused_candidate.error().code == core::FailureCode::InvalidInput);
+            CHECK(step.energy.gram.values.values().data() == gram_slots);
+            const auto before_candidate = memory.allocated_bytes();
+            const auto shared = fixture::take(candidate_trial(memory));
+            const auto shared_bytes = memory.allocated_bytes() - before_candidate;
+            CHECK(step.action.green.values.size() == 0);
+            CHECK(step.action.projected_green.values.size() == 0);
+            CHECK(step.action.products.size() == 0);
+            CHECK(step.action.gradient.size() == 0);
+            CHECK(step.energy.gram.values.size() > 0);
+            const auto fresh_start = memory.allocated_bytes();
+            const auto fresh = fixture::take(CasePgFlatTrial::prepare(
                 chart, inputs, {id, candidate_coordinates}, caps, workspace, memory));
+            CHECK(shared_bytes < memory.allocated_bytes() - fresh_start);
+            CHECK(shared.potential().lower == fresh.potential().lower);
+            CHECK(shared.potential().upper == fresh.potential().upper);
+            const auto after_candidate = fixture::take(
+                trial.directional_potential({id, direction}, work, memory, &step.energy));
+            for (std::size_t k = 0; k < coefficients.size(); ++k) {
+                CHECK(after_candidate.coefficients[k].lower == coefficients[k].lower);
+                CHECK(after_candidate.coefficients[k].upper == coefficients[k].upper);
+            }
+            const auto shared_rows = shared.residual().values;
+            const auto fresh_rows = fresh.residual().values;
+            REQUIRE(shared_rows.size() == fresh_rows.size());
+            for (std::size_t j = 0; j < shared_rows.size(); ++j)
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    CHECK(shared_rows[j][axis].lower == fresh_rows[j][axis].lower);
+                    CHECK(shared_rows[j][axis].upper == fresh_rows[j][axis].upper);
+                }
+            const auto evaluate = [&](core::ResourcePlan& plan) {
+                return CasePgFlatTrial::prepare(
+                    chart, inputs, {id, candidate_coordinates}, caps, workspace, plan,
+                    pg::detail::PgFlatForceGrid::Standard, &step.action);
+            };
+            const auto invalid = evaluate(foreign);
+            REQUIRE_FALSE(invalid);
+            CHECK(invalid.error().code == core::FailureCode::InvalidInput);
+            CHECK(foreign.allocated_bytes() == 0);
+            const auto first = memory.allocated_bytes();
+            const auto actual = fixture::take(evaluate(memory));
+            const auto bytes = memory.allocated_bytes() - first;
+            const auto next = memory.allocated_bytes();
+            const auto replay = fixture::take(evaluate(memory));
+            CHECK(memory.allocated_bytes() - next < bytes);
+            CHECK(replay.potential().lower == actual.potential().lower);
+            CHECK(replay.potential().upper == actual.potential().upper);
+            const auto a = actual.residual().values;
+            const auto b = replay.residual().values;
+            REQUIRE(a.size() == b.size());
+            REQUIRE(a.data() != b.data());
+            for (std::size_t i = 0; i < a.size(); ++i)
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    CHECK(a[i][axis].lower == b[i][axis].lower);
+                    CHECK(a[i][axis].upper == b[i][axis].upper);
+                }
             CHECK(exact(actual.potential().lower) <= expected);
             CHECK(exact(actual.potential().upper) >= expected);
         }
@@ -3101,6 +3298,10 @@ TEST_CASE("Initial flat saves reject missing budget or invalid requirements befo
         REQUIRE_FALSE(refusal);
         CHECK(refusal.error().failure.code == Code::ResourceExceeded);
         CHECK(refusal.error().failure.operation == core::Operation::SaveCheckpoint);
+        const auto usage = std::string_view{field} == "maximum_total_iterations"
+                               ? core::ResourceUsage{core::ResourceKind::Iterations, 1, 0}
+                               : core::ResourceUsage{core::ResourceKind::Bytes, 32, 31};
+        CHECK(refusal.error().failure.details.resources == usage);
         CHECK_FALSE(fs::exists(checkpoint));
         request["source_sha256"] = std::string(64, '0');
         files::write_file(requirements, request.dump());
@@ -3119,7 +3320,7 @@ TEST_CASE("The static application saves an in-flight first correction for a fres
           "[.flat-app-save][FD-11][IO4-06][V-STATE][verification]") {
     const auto saved = app::save_initial_flat_case("checkpoint-7", "case.json", "requests.json");
     if (!saved) {
-        INFO(app::resume_diagnostic(saved.error()));
+        INFO(app::case_diagnostic(saved.error()));
         FAIL(static_cast<int>(saved.error().failure.code));
     }
     CHECK_FALSE(std::filesystem::exists("results"));
@@ -3129,7 +3330,7 @@ TEST_CASE("The static application resumes after the saving process exits",
           "[.flat-app-resume][FD-11][IO4-06][V-STATE][verification]") {
     const auto result = app::resume_case("checkpoint-7", "case.json", "requests.json");
     if (!result) {
-        INFO(app::resume_diagnostic(result.error()));
+        INFO(app::case_diagnostic(result.error()));
         FAIL(static_cast<int>(result.error().failure.code));
     }
     REQUIRE(std::filesystem::exists("results/status.json"));
@@ -3178,7 +3379,7 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
     CHECK_FALSE(std::filesystem::exists(checkpoint));
     const auto saved = app::save_initial_flat_case(checkpoint, path, requirements);
     if (!saved) {
-        INFO(app::resume_diagnostic(saved.error()));
+        INFO(app::case_diagnostic(saved.error()));
         FAIL(static_cast<int>(saved.error().failure.code));
     }
     REQUIRE(std::filesystem::is_directory(checkpoint));
@@ -3224,7 +3425,7 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
     files::write_file(requirements, document.dump());
     const auto published = app::resume_case(tree.root / "checkpoint-7", path, requirements);
     if (!published) {
-        INFO(app::resume_diagnostic(published.error()));
+        INFO(app::case_diagnostic(published.error()));
         FAIL(static_cast<int>(published.error().failure.code));
     }
     const auto read = [&](const char* name) {
@@ -3559,20 +3760,20 @@ void flat_recovery_process(bool save, bool physical = false) {
             cf::capture_checkpoint_process_environment(images, manifest.chunk, plan, {}));
         const auto fingerprints = fixture::take(cp::frame_case_checkpoint_fingerprints(
             original, groups, caps.fingerprints, core::Operation::SaveCheckpoint, {}));
-        const auto publish = [&](std::uint64_t number, const cp::CheckpointChunk& low,
+        const auto publish = [&](std::uint64_t number, const cp::CheckpointChunk& high,
+                                 const cp::CheckpointChunk& low,
                                  const cp::CheckpointChunk& controls) {
             const std::array chunks{
                 cp::NamedCheckpointChunk{cp::checkpoint_build_record_name, environment.build},
                 cp::NamedCheckpointChunk{cp::checkpoint_runtime_images_name, environment.images},
                 cp::NamedCheckpointChunk{cp::checkpoint_thread_controls_name, environment.caller},
                 cp::NamedCheckpointChunk{cp::checkpoint_pg_gram_execution_name, controls},
-                cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_high_name,
-                                         projected.high},
+                cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_high_name, high},
                 cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_low_name, low}};
             REQUIRE(cp::save_checkpoint_directory(base, number, chunks, fingerprints, manifest,
                                                   {8, 1'000'000, 2'000'000}, plan, {}));
         };
-        publish(1, projected.low, workers);
+        publish(1, projected.high, projected.low, workers);
         const auto& expected =
             std::get<numerics::TwoWord<double>>(system.projected_rhs().storage());
         const auto lower = expected.lo.values();
@@ -3582,7 +3783,7 @@ void flat_recovery_process(bool save, bool physical = false) {
         const std::array shape{system.projected_rhs().shape().rows};
         const auto changed = fixture::take(cp::CheckpointChunk::encode(
             shape, std::span<const double>{altered}, manifest.chunk, plan, {}));
-        publish(2, changed, workers);
+        publish(2, projected.high, changed, workers);
         auto decoded = fixture::take(workers.decode(plan, {}));
         const auto words = std::get<core::PlannedBuffer<std::uint64_t>>(decoded).values();
         std::vector<std::uint64_t> fields(words.begin(), words.end());
@@ -3590,7 +3791,50 @@ void flat_recovery_process(bool save, bool physical = false) {
         const std::array worker_shape{static_cast<core::Index>(fields.size())};
         const auto other_workers = fixture::take(cp::CheckpointChunk::encode(
             worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, plan, {}));
-        publish(3, changed, other_workers);
+        publish(3, projected.high, changed, other_workers);
+
+        for (const bool upper : {false, true}) {
+            CAPTURE(upper);
+            const auto plane = upper ? expected.hi.values() : expected.lo.values();
+            std::vector<double> invalid(plane.begin(), plane.end());
+            invalid.back() = std::bit_cast<double>(std::uint64_t{0xfff0000000000000ULL});
+            const auto bad = fixture::take(cp::CheckpointChunk::encode(
+                shape, std::span<const double>{invalid}, manifest.chunk, plan, {}));
+            const auto number = upper ? 4U : 5U;
+            publish(number, upper ? bad : projected.high, upper ? projected.low : bad, workers);
+            const auto loaded = fixture::take(cp::read_checkpoint_directory(
+                base / ("checkpoint-" + std::to_string(number)), io::SourceId{91}, fingerprints,
+                manifest, directory, plan, {}));
+            const auto result = cf::read_checkpoint_flat_projected_rhs(
+                loaded, system, core::NumericalGeneration{72}, manifest.chunk, plan, {});
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == Code::CheckpointCorrupt);
+            CHECK(system.projected_rhs().generation() == core::NumericalGeneration{71});
+        }
+        // Complete XYZ triples alone cannot establish the number of free
+        // columns. Keep both planes synchronized and rehash the actual bytes.
+        REQUIRE(owner.chart().free_columns().size() == 72);
+        for (const core::Index rows : {213, 219}) {
+            CAPTURE(rows);
+            const auto resize = [&](std::span<const double> components) {
+                std::vector<double> copy(components.begin(), components.end());
+                copy.resize(static_cast<std::size_t>(rows), 0.0);
+                return fixture::take(cp::CheckpointChunk::encode(
+                    std::array{rows}, std::span<const double>{copy}, manifest.chunk, plan, {}));
+            };
+            const auto high = resize(expected.hi.values());
+            const auto low = resize(expected.lo.values());
+            const auto number = static_cast<std::uint64_t>(rows);
+            publish(number, high, low, workers);
+            const auto loaded = fixture::take(cp::read_checkpoint_directory(
+                base / ("checkpoint-" + std::to_string(rows)), io::SourceId{91}, fingerprints,
+                manifest, directory, plan, {}));
+            const auto mismatch = cf::read_checkpoint_flat_projected_rhs(
+                loaded, system, core::NumericalGeneration{72}, manifest.chunk, plan, {});
+            REQUIRE_FALSE(mismatch);
+            CHECK(mismatch.error().code == Code::CheckpointIncompatible);
+            CHECK(system.projected_rhs().generation() == core::NumericalGeneration{71});
+        }
     };
     const auto advance_physical = [&](const app::StaticCaseRecoveryLaunch& run,
                                       const std::filesystem::path& selected) {

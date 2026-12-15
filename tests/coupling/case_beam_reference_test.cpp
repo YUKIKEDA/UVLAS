@@ -1,5 +1,6 @@
 #include "aero/certified_trigonometry_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
+#include "app/validate_case.hpp"
 #include "beam_curved_reference.hpp"
 #include "beam_fixed_free_test_support.hpp"
 #include "beam_frame_reference.hpp"
@@ -16,6 +17,7 @@
 #include "coupling/case_beam_uniform_translation.hpp"
 #include "coupling/case_beam_weld.hpp"
 #include "coupling/case_beam_weld_interval.hpp"
+#include "coupling/case_nastran_reference_inputs.hpp"
 #include "coupling/case_pg_interval_private.hpp"
 #include "coupling/enclosed_linear_private.hpp"
 #include "coupling/pg_beam_rest_shell.hpp"
@@ -168,16 +170,11 @@ core::Result<io::SchemaCase> beam_schema(const a::JsonToken& root, core::Resourc
     return io::validate_case_schema(document, io::SchemaLimits{quotas}, plan, &schema_diagnostic);
 }
 
-io::SiCase checked_case_root(const a::JsonToken& root) {
-    core::ResourcePlan plan{budget};
-    io::SchemaDiagnostic schema_diagnostic;
-    auto checked = beam_schema(root, plan, schema_diagnostic);
-    if (!checked)
-        FAIL("Beam fixture at " << schema_diagnostic.path().value_or(""));
+io::SiCase convert_beam_case(const io::SchemaCase& checked, core::ResourcePlan& plan) {
     std::array<std::uint64_t, static_cast<std::size_t>(io::SiQuota::Count)> si_quotas{};
     si_quotas.fill(budget);
     const io::SiLimits si_limits{si_quotas, exact_limits};
-    const auto catalog = take(io::make_si_catalog(*checked, si_limits, plan, nullptr));
+    const auto catalog = take(io::make_si_catalog(checked, si_limits, plan, nullptr));
     std::vector<io::SiRequirementRow> requirements;
     for (std::uint64_t i = 0; i < take(catalog.size()); ++i) {
         const auto quantity = take(catalog.entry(i));
@@ -188,7 +185,16 @@ io::SiCase checked_case_root(const a::JsonToken& root) {
     }
     const auto projection =
         take(io::make_si_request(catalog, requirements, si_limits, plan, nullptr));
-    return take(io::convert_case_to_si(*checked, catalog, projection, si_limits, plan, nullptr));
+    return take(io::convert_case_to_si(checked, catalog, projection, si_limits, plan, nullptr));
+}
+
+io::SiCase checked_case_root(const a::JsonToken& root) {
+    core::ResourcePlan plan{budget};
+    io::SchemaDiagnostic schema_diagnostic;
+    auto checked = beam_schema(root, plan, schema_diagnostic);
+    if (!checked)
+        FAIL("Beam fixture at " << schema_diagnostic.path().value_or(""));
+    return convert_beam_case(*checked, plan);
 }
 
 io::SiCase checked_case(a::JsonToken beam, std::string_view length_unit = "m",
@@ -4080,10 +4086,14 @@ struct LinearTip {
     std::int64_t inverse_height{};
     double relative{};
 };
+struct ImportedBeamCase {
+    io::SiCase source;
+    c::CaseNastranReferenceInputs native;
+};
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
                  WeldCheck check = WeldCheck::Normal, TipError* previous = nullptr,
                  LinearTip* linear_tip = nullptr, pg_mixed::Chain* modal_chain = nullptr,
-                 pg_mixed::Shell* shell = nullptr) {
+                 pg_mixed::Shell* shell = nullptr, const ImportedBeamCase* imported = nullptr) {
     namespace m = aero::detail::p1;
     namespace pchip = aero::detail::pchip;
     namespace linear = numerics::linear;
@@ -4121,7 +4131,10 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool solve = preload || dynamic || transverse || bend || check == WeldCheck::Solve ||
                        check == WeldCheck::Unsupported || mixed || member_loads ||
                        check == WeldCheck::WrongLoadOwner || check == WeldCheck::WrongOrder;
-    const auto source = checked_case_root(input);
+    std::optional<io::SiCase> direct;
+    if (!imported)
+        direct.emplace(checked_case_root(input));
+    const auto& source = imported ? imported->source : *direct;
     const auto capacity = take(take(source.source_case()).get().root())
                               .resources.record()
                               .maximum_memory_bytes.unsigned_value();
@@ -4150,8 +4163,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     std::vector<core::EvaluationTarget> original;
     CAPTURE(count);
     for (std::size_t i = 0; i < count; ++i) {
-        auto beam = take(c::prepare_case_beam_reference_input(
-            source, i + 1, BeamSectionSymmetry::Exact, limits, plan));
+        auto beam = take(
+            c::prepare_case_beam_reference_input(source, i + 1, BeamSectionSymmetry::Exact, limits,
+                                                 plan, imported ? &imported->native : nullptr));
         const auto& ref = take(beam.view()).get();
         auto law = take(c::CaseBeamConstitutiveReference::prepare(
             beam, {generations.reference, generations.precision}, log, limits, mass, plan));
@@ -6241,6 +6255,140 @@ TEST_CASE("Loaded axial welds return all original operators with the clamp wrenc
     for (auto& load : input.field("analysis").field("loads").elements)
         load.field("series").set("value", a::parse("[0,1,0]"));
     verify_weld(input, section, 0, WeldCheck::SidePreload);
+}
+
+ImportedBeamCase read_nastran_chain(const a::JsonToken* input = nullptr) {
+    namespace rd = io::detail;
+    const std::filesystem::path folder{UVLAS_NASTRAN_BEAM_DIR};
+    const auto wire = input ? input->wire() : std::string{};
+    const auto loaded =
+        input
+            ? app::validate_case_memory(std::as_bytes(std::span{wire.data(), wire.size()}), folder)
+            : app::validate_case_file(folder / "case.json");
+    if (!loaded)
+        FAIL(loaded.error().stage << " " << loaded.error().location);
+    const auto& schema = take(loaded->input.view()).schema;
+    core::ResourcePlan plan{budget};
+    auto si = convert_beam_case(schema, plan);
+    const rd::MeshSidecarBindingLimits binding{
+        {{32000,
+          128,
+          2048,
+          2048,
+          4096,
+          1024,
+          32000,
+          {io::ParserAllocationMode::EstimateAdmission, budget}},
+         exact_limits,
+         2048,
+         2048,
+         300000},
+        {32000, 128, 128, 512, 128, 128, 300000},
+        {32000, 1024, 128, 128, 1024, 300000},
+        {128, 128, 128, 300000},
+        {128, 128, 300000},
+        {128, 128, 300000},
+        128,
+        300000};
+    const auto sidecar = take(rd::bind_external_mesh_sidecar(
+        schema, loaded->references, rd::MeshGeometryId{3}, binding, plan, {}, nullptr));
+    auto deck = take(rd::prepare_referenced_nastran_deck(
+        loaded->references, loaded->identity, io::SourceId{1}, binding.nastran, plan, {}));
+    auto coordinates =
+        take(rd::NastranCoordinateCards::prepare(std::move(deck), binding.coordinates, plan, {}));
+    auto shells =
+        take(rd::NastranShellCards::prepare(std::move(coordinates), binding.shells, plan, {}));
+    auto isotropic =
+        take(rd::NastranIsotropicShellCards::prepare(std::move(shells), {32, 32000}, plan, {}));
+    const auto cards =
+        take(rd::NastranLaminateCards::prepare(std::move(isotropic), {32, 32000}, plan, {}));
+    const structure::PgReferenceLimits pg{exact_limits, 20000000, 10000000, {}};
+    const c::CasePgReferenceLimits preparation{
+        {exact_limits, 4, {}},
+        {exact_limits, 2000, 20000000, 100000, {}},
+        {exact_limits, 8, 8, 8, 8, 8, 8, 8, 32000, 32000, 32000, {}},
+        pg,
+        100000,
+        {}};
+    const rd::ExternalSidecarPgLimits qualification{{pg, 8}, {8, 32, 32, 8, 32000}, 8, 32000};
+    const c::CaseNastranReferenceInputLimits native_limits{
+        {2, 5, 2},       {8, 8, 32000}, {8, 8, 32000},   {8, 32000}, {8, 8, 32000},
+        {pg, 300000, 8}, {pg, 300000},  {pg, 300000, 8}, 4};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto native = take(c::CaseNastranReferenceInputs::prepare(
+        si, sidecar, cards, preparation, qualification, native_limits, workspace, plan, nullptr));
+    REQUIRE(native.beams().size() == 4);
+    return {std::move(si), std::move(native)};
+}
+
+TEST_CASE("A welded chain agrees with four authenticated CBEAM records",
+          "[.nastran-weld][V-BEAM][IO4-03][BM-D06][CN-D04][FD-05][verification][negative]") {
+    std::ifstream file{std::filesystem::path{UVLAS_NASTRAN_BEAM_DIR} / "case.json"};
+    REQUIRE(file.good());
+    auto input = a::parse(std::string{std::istreambuf_iterator<char>{file}, {}});
+    auto& beams = input.field("model").field("beams").elements;
+    SECTION("The analytical tip and the support balance are unchanged") {
+        const auto imported = read_nastran_chain();
+        core::ResourcePlan short_plan{0};
+        const auto exhausted = c::prepare_case_beam_reference_input(
+            imported.source, 1, BeamSectionSymmetry::Exact, limits, short_plan, &imported.native);
+        REQUIRE_FALSE(exhausted);
+        CHECK(exhausted.error().code == core::FailureCode::ResourceExceeded);
+        auto stopped = limits;
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC request_stop() is non-const.
+        std::stop_source stop;
+        REQUIRE(stop.request_stop());
+        stopped.cancellation = stop.get_token();
+        core::ResourcePlan plan{budget};
+        const auto cancelled = c::prepare_case_beam_reference_input(
+            imported.source, 1, BeamSectionSymmetry::Exact, stopped, plan, &imported.native);
+        REQUIRE_FALSE(cancelled);
+        CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+        verify_weld(input, bend_sections.front(), 0, WeldCheck::Solve, nullptr, nullptr, nullptr,
+                    nullptr, &imported);
+    }
+    auto& first = beams.front();
+    auto& section = first.field("section");
+    SECTION("Different Case with the same beam IDs and the same deck") {
+        const auto imported = read_nastran_chain();
+        section.set("source", a::string("other section"));
+        const auto changed = read_nastran_chain(&input);
+        core::ResourcePlan plan{budget};
+        const auto stale = c::prepare_case_beam_reference_input(
+            changed.source, 1, BeamSectionSymmetry::Exact, limits, plan, &imported.native);
+        CHECK_FALSE(stale);
+        if (!stale)
+            CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    }
+    SECTION("A valid Case member disagrees with the declared CBEAM") {
+        SECTION("Wrong torsional rigidity") {
+            section.field("stiffness").elements[3].elements[3] = a::parse("16");
+        }
+        SECTION("Wrong line density") {
+            section.set("line_density", a::parse("0.047"));
+        }
+        SECTION("Torsion constant substituted for polar inertia") {
+            section.field("inertia").elements[0].elements[0] = a::parse("0.000069");
+        }
+        SECTION("Wrong position of the member") {
+            for (auto& node : first.field("nodes").elements)
+                node.field("origin").elements[1] = a::parse("0.1");
+        }
+        SECTION("Right-handed frame turned around the beam axis") {
+            for (auto& node : first.field("nodes").elements)
+                node.set("rotation", a::parse("[[1,0,0],[0,0,-1],[0,1,0]]"));
+        }
+        const auto imported = read_nastran_chain(&input);
+        core::ResourcePlan plan{budget};
+        // Every changed section/frame is valid on its own. Only the deck disagrees.
+        REQUIRE(c::prepare_case_beam_reference_input(imported.source, 1, BeamSectionSymmetry::Exact,
+                                                     limits, plan));
+        const auto rejected = c::prepare_case_beam_reference_input(
+            imported.source, 1, BeamSectionSymmetry::Exact, limits, plan, &imported.native);
+        CHECK_FALSE(rejected);
+        if (!rejected)
+            CHECK(rejected.error().code == core::FailureCode::InvalidInput);
+    }
 }
 
 TEST_CASE("A clamped welded chain solves its position from independent tip and junction loads",

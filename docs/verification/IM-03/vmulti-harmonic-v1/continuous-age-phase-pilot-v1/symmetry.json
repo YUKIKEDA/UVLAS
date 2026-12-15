@@ -1,0 +1,64 @@
+{
+  "cases": [
+    {
+      "case": [
+        0,
+        16,
+        128
+      ],
+      "all_rows": 4096,
+      "closed_pairs": 16777216,
+      "closed_reflection_orbits": 8388608,
+      "age_pairs": 1048576,
+      "age_reflection_orbits": 524288,
+      "even_rows": 2048,
+      "dense_inverse_defect_complex_products": 68719476736,
+      "even_inverse_defect_complex_products": 8589934592,
+      "dense_complex128_bytes_each": 268435456,
+      "even_complex128_bytes_each": 67108864
+    },
+    {
+      "case": [
+        0,
+        32,
+        128
+      ],
+      "all_rows": 8192,
+      "closed_pairs": 67108864,
+      "closed_reflection_orbits": 33554432,
+      "age_pairs": 2097152,
+      "age_reflection_orbits": 1048576,
+      "even_rows": 4096,
+      "dense_inverse_defect_complex_products": 549755813888,
+      "even_inverse_defect_complex_products": 68719476736,
+      "dense_complex128_bytes_each": 1073741824,
+      "even_complex128_bytes_each": 268435456
+    },
+    {
+      "case": [
+        0,
+        64,
+        128
+      ],
+      "all_rows": 16384,
+      "closed_pairs": 268435456,
+      "closed_reflection_orbits": 134217728,
+      "age_pairs": 4194304,
+      "age_reflection_orbits": 2097152,
+      "even_rows": 8192,
+      "dense_inverse_defect_complex_products": 4398046511104,
+      "even_inverse_defect_complex_products": 549755813888,
+      "dense_complex128_bytes_each": 4294967296,
+      "even_complex128_bytes_each": 1073741824
+    }
+  ],
+  "explicit_small_orbit_count": true,
+  "allocation_sample": {
+    "sample_rows": 512,
+    "allocated_cells": 262144,
+    "rss_before_bytes": 27934720,
+    "rss_after_bytes": 54079488,
+    "measured_increment_bytes": 26144768,
+    "increment_per_cell_bytes": 99.734375
+  }
+}

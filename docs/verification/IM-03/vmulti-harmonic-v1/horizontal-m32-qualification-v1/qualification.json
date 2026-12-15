@@ -1,0 +1,541 @@
+{
+  "scope": "Conditional per-observation gap only. No product, space, core or wake upper bounds assigned.",
+  "uniform_disk_relative_ceiling": "1/101",
+  "input_hashes": {
+    "d0-m16-n64.json": "10d2352283c209e42d20f0a74c9125ee1632bd2114697c70ddb1c65382deb2d4",
+    "d0-m32-n64.json": "1428b07b1f2f2da25752202ac891ab3668c1395ef66118e6a656cc254fc207d9",
+    "d0-m16-n128.json": "17316dd1cd770010bb54f327c4766ea07caa4aa6155122cf5228fe12dc8aaa39",
+    "d0-m32-n128.json": "8026aa60fac00a1075a2095956d063e35fa81224dc5dba20c535afbfe78e464b",
+    "d0-m8-n64.json": "e214dd0299cdb49ac76d72f959fb10c828736629b560eed473a2e9da0fc46081",
+    "d0-m16-n32.json": "2608af1becb233e6d47b789c0f142ebd137aa093860d320c272ef9c3bab49363"
+  },
+  "audit_controls": {
+    "finite_only": {
+      "status": "unqualified",
+      "missing": [
+        "anchor",
+        "chord",
+        "core",
+        "mixed",
+        "product",
+        "span",
+        "wake"
+      ]
+    },
+    "no_wake": {
+      "status": "unqualified",
+      "missing": [
+        "wake"
+      ]
+    },
+    "reused_small_positive_wake": {
+      "status": "wrong or duplicated endpoint"
+    },
+    "duplicate_core": {
+      "status": "wrong or duplicated endpoint"
+    },
+    "complete_small_disk": {
+      "status": "sufficient disk test passes",
+      "amplitude_relative_upper": "60/9959",
+      "phase_radian_upper": "666541340/111077781111"
+    },
+    "cancellation_is_not_a_budget": {
+      "status": "sufficient disk test fails",
+      "amplitude_relative_upper": "3/247",
+      "phase_radian_upper": "187527/15625000"
+    },
+    "uncertain_anchor_lowers_denominator": {
+      "status": "sufficient disk test fails",
+      "amplitude_relative_upper": "100/9899",
+      "phase_radian_upper": "9999000100/999700029999"
+    }
+  },
+  "finite_data_negative_control": {
+    "matched_finite_observations": 6,
+    "compatible_limit_example_relative_error": 0,
+    "incompatible_limit_example_relative_error": "1/49",
+    "scope": "Algebraic smooth counterexample, not a solution of the physical problem"
+  },
+  "observations": [
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "main-heave",
+      "anchor_load_magnitude_lower": "676498572492729793429/250000000000000000",
+      "chord_seed_upper_relative": "211452254824727/25000000000000000",
+      "span_seed_upper_relative": "562308359919271/200000000000000000",
+      "mixed_seed_upper_relative": "96732059621937/1000000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 465819,
+      "archived_chord_phase_degrees_lower": "429592975103/1000000000000",
+      "archived_chord_phase_degrees_upper": "3436743803/8000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 582754,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "10310231409/41183719015",
+      "optimistic_chord_only_q_ceiling_ppm": 539296,
+      "optimistic_span_only_q_ceiling_ppm": 778836,
+      "historical_N64_chord_ratio": 0.5475740478869312,
+      "historical_M16_span_ratio": 0.5621117534004192,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "main-pitch",
+      "anchor_load_magnitude_lower": "1765076866965925115047/200000000000000000",
+      "chord_seed_upper_relative": "816779593283587/100000000000000000",
+      "span_seed_upper_relative": "3391707973607929/1000000000000000000",
+      "mixed_seed_upper_relative": "77796952521571/1000000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 459938,
+      "archived_chord_phase_degrees_lower": "411574237817/1000000000000",
+      "archived_chord_phase_degrees_upper": "205787119019/500000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 593134,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "617361357057/2528935595095",
+      "optimistic_chord_only_q_ceiling_ppm": 547961,
+      "optimistic_span_only_q_ceiling_ppm": 744844,
+      "historical_N64_chord_ratio": 0.5477013210177545,
+      "historical_M16_span_ratio": 0.5505897954674536,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "tail-heave",
+      "anchor_load_magnitude_lower": "3185414101389124429/100000000000000000",
+      "chord_seed_upper_relative": "6739828967554269/500000000000000000",
+      "span_seed_upper_relative": "332464922016493/50000000000000000",
+      "mixed_seed_upper_relative": "72427495947213/500000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 328926,
+      "archived_chord_phase_degrees_lower": "703585181661/1000000000000",
+      "archived_chord_phase_degrees_upper": "351792592431/500000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 460269,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "117264197477/362106995795",
+      "optimistic_chord_only_q_ceiling_ppm": 423469,
+      "optimistic_span_only_q_ceiling_ppm": 598236,
+      "historical_N64_chord_ratio": 0.5465154068461872,
+      "historical_M16_span_ratio": 0.5394430370023899,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "tail-pitch",
+      "anchor_load_magnitude_lower": "91994091927814323779/1000000000000000000",
+      "chord_seed_upper_relative": "13472970322055759/1000000000000000000",
+      "span_seed_upper_relative": "6642332693838539/1000000000000000000",
+      "mixed_seed_upper_relative": "71861489353849/500000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 329080,
+      "archived_chord_phase_degrees_lower": "352484464413/500000000000",
+      "archived_chord_phase_degrees_upper": "704968932059/1000000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 459781,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "2114906796177/6524844660295",
+      "optimistic_chord_only_q_ceiling_ppm": 423590,
+      "optimistic_span_only_q_ceiling_ppm": 598488,
+      "historical_N64_chord_ratio": 0.5453671119635207,
+      "historical_M16_span_ratio": 0.5395165667964616,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "main-heave",
+      "anchor_load_magnitude_lower": "3077141052408901599291/1000000000000000000",
+      "chord_seed_upper_relative": "695382610723757/62500000000000000",
+      "span_seed_upper_relative": "2525410688264489/500000000000000000",
+      "mixed_seed_upper_relative": "129026346932653/1000000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 378528,
+      "archived_chord_phase_degrees_lower": "578859158161/1000000000000",
+      "archived_chord_phase_degrees_upper": "578859159369/1000000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 508966,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "192953053123/654921755205",
+      "optimistic_chord_only_q_ceiling_ppm": 470867,
+      "optimistic_span_only_q_ceiling_ppm": 662193,
+      "historical_N64_chord_ratio": 0.5375862709551322,
+      "historical_M16_span_ratio": 0.5387412412448256,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "main-pitch",
+      "anchor_load_magnitude_lower": "5273249721996201087751/500000000000000000",
+      "chord_seed_upper_relative": "10145420878071523/1000000000000000000",
+      "span_seed_upper_relative": "1361085690529321/250000000000000000",
+      "mixed_seed_upper_relative": "14562348145147/125000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 387296,
+      "archived_chord_phase_degrees_lower": "506734136809/1000000000000",
+      "archived_chord_phase_degrees_upper": "50673413743/100000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 542135,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "152020241229/553367068715",
+      "optimistic_chord_only_q_ceiling_ppm": 493903,
+      "optimistic_span_only_q_ceiling_ppm": 645211,
+      "historical_N64_chord_ratio": 0.5476905176415282,
+      "historical_M16_span_ratio": 0.5376374853007501,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "tail-heave",
+      "anchor_load_magnitude_lower": "4962254505985250827/125000000000000000",
+      "chord_seed_upper_relative": "7613315375515697/500000000000000000",
+      "span_seed_upper_relative": "812960083736809/100000000000000000",
+      "mixed_seed_upper_relative": "52888637324601/250000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 296911,
+      "archived_chord_phase_degrees_lower": "807873146491/1000000000000",
+      "archived_chord_phase_degrees_upper": "10098414411/12500000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 426174,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "3366138137/9776896895",
+      "optimistic_chord_only_q_ceiling_ppm": 394028,
+      "optimistic_span_only_q_ceiling_ppm": 549121,
+      "historical_N64_chord_ratio": 0.54472558419371,
+      "historical_M16_span_ratio": 0.5355086247995323,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "tail-pitch",
+      "anchor_load_magnitude_lower": "22921787030477430909/200000000000000000",
+      "chord_seed_upper_relative": "15225538275059391/1000000000000000000",
+      "span_seed_upper_relative": "8131550693933427/1000000000000000000",
+      "mixed_seed_upper_relative": "208354114947859/1000000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 296916,
+      "archived_chord_phase_degrees_lower": "40462417781/50000000000",
+      "archived_chord_phase_degrees_upper": "161849672413/200000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 425758,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "485549017239/1409248362065",
+      "optimistic_chord_only_q_ceiling_ppm": 394045,
+      "optimistic_span_only_q_ceiling_ppm": 549062,
+      "historical_N64_chord_ratio": 0.5435961216711213,
+      "historical_M16_span_ratio": 0.5354721168404855,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "main-heave",
+      "anchor_load_magnitude_lower": "237627706425870822923/500000000000000000",
+      "chord_seed_upper_relative": "3707316977717931/250000000000000000",
+      "span_seed_upper_relative": "409058753445789/125000000000000000",
+      "mixed_seed_upper_relative": "176828804198699/1000000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 352361,
+      "archived_chord_phase_degrees_lower": "400573794181/500000000000",
+      "archived_chord_phase_degrees_upper": "80114759449/100000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 428220,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "240344278347/700573797245",
+      "optimistic_chord_only_q_ceiling_ppm": 400359,
+      "optimistic_span_only_q_ceiling_ppm": 751586,
+      "historical_N64_chord_ratio": 0.5458811325348472,
+      "historical_M16_span_ratio": 0.5948682041472578,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "main-pitch",
+      "anchor_load_magnitude_lower": "1463885585316764483569/1000000000000000000",
+      "chord_seed_upper_relative": "1494065478560539/100000000000000000",
+      "span_seed_upper_relative": "4020060111448259/1000000000000000000",
+      "mixed_seed_upper_relative": "116039430642411/1000000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 342332,
+      "archived_chord_phase_degrees_lower": "403199687741/500000000000",
+      "archived_chord_phase_degrees_upper": "806399381813/1000000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 426621,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "2419198145439/7031996909065",
+      "optimistic_chord_only_q_ceiling_ppm": 398564,
+      "optimistic_span_only_q_ceiling_ppm": 711224,
+      "historical_N64_chord_ratio": 0.5447071047235023,
+      "historical_M16_span_ratio": 0.5584968194840123,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "tail-heave",
+      "anchor_load_magnitude_lower": "635799309342948513399/500000000000000000",
+      "chord_seed_upper_relative": "736042372787137/125000000000000000",
+      "span_seed_upper_relative": "836331170436763/250000000000000000",
+      "mixed_seed_upper_relative": "41878308046869/1000000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 516231,
+      "archived_chord_phase_degrees_lower": "79330441523/250000000000",
+      "archived_chord_phase_degrees_upper": "317321766153/1000000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 654078,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "317321766153/1528869610255",
+      "optimistic_chord_only_q_ceiling_ppm": 627068,
+      "optimistic_span_only_q_ceiling_ppm": 747452,
+      "historical_N64_chord_ratio": 0.5480498340627414,
+      "historical_M16_span_ratio": 0.5385104207812209,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "tail-pitch",
+      "anchor_load_magnitude_lower": "3676019460218226524331/1000000000000000000",
+      "chord_seed_upper_relative": "5828373200062411/1000000000000000000",
+      "span_seed_upper_relative": "841637508759457/250000000000000000",
+      "mixed_seed_upper_relative": "10180596013809/250000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 517305,
+      "archived_chord_phase_degrees_lower": "314133706163/1000000000000",
+      "archived_chord_phase_degrees_upper": "314133706221/1000000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 656359,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "314133706221/1523556177035",
+      "optimistic_chord_only_q_ceiling_ppm": 629459,
+      "optimistic_span_only_q_ceiling_ppm": 746256,
+      "historical_N64_chord_ratio": 0.5499503856054486,
+      "historical_M16_span_ratio": 0.5384727686115411,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "main-heave",
+      "anchor_load_magnitude_lower": "1235451299950410092139/500000000000000000",
+      "chord_seed_upper_relative": "15140112830771401/1000000000000000000",
+      "span_seed_upper_relative": "1698762920161771/500000000000000000",
+      "mixed_seed_upper_relative": "44636424088873/250000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 346995,
+      "archived_chord_phase_degrees_lower": "818769309467/1000000000000",
+      "archived_chord_phase_degrees_upper": "818769316299/1000000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 422901,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "818769316299/2364615527165",
+      "optimistic_chord_only_q_ceiling_ppm": 395389,
+      "optimistic_span_only_q_ceiling_ppm": 744518,
+      "historical_N64_chord_ratio": 0.5443739183404929,
+      "historical_M16_span_ratio": 0.5898687203257634,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "main-pitch",
+      "anchor_load_magnitude_lower": "7611837289843857836177/1000000000000000000",
+      "chord_seed_upper_relative": "1524258955403287/100000000000000000",
+      "span_seed_upper_relative": "209205735881147/50000000000000000",
+      "mixed_seed_upper_relative": "59336687044449/500000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 336905,
+      "archived_chord_phase_degrees_lower": "164597030099/200000000000",
+      "archived_chord_phase_degrees_upper": "164597031501/200000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 421648,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "54865677167/158109461945",
+      "optimistic_chord_only_q_ceiling_ppm": 393778,
+      "optimistic_span_only_q_ceiling_ppm": 702940,
+      "historical_N64_chord_ratio": 0.543309172881527,
+      "historical_M16_span_ratio": 0.5559347511294601,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "tail-heave",
+      "anchor_load_magnitude_lower": "826989821774008673341/125000000000000000",
+      "chord_seed_upper_relative": "6172671194611049/1000000000000000000",
+      "span_seed_upper_relative": "28401192019953/8000000000000000",
+      "mixed_seed_upper_relative": "8894005482637/200000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 503383,
+      "archived_chord_phase_degrees_lower": "66661741341/200000000000",
+      "archived_chord_phase_degrees_upper": "166654353391/500000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 642874,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "499963060173/2333271766955",
+      "optimistic_chord_only_q_ceiling_ppm": 615976,
+      "optimistic_span_only_q_ceiling_ppm": 736070,
+      "historical_N64_chord_ratio": 0.5462254337060896,
+      "historical_M16_span_ratio": 0.5366420403365842,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "tail-pitch",
+      "anchor_load_magnitude_lower": "9571820291849061335537/500000000000000000",
+      "chord_seed_upper_relative": "6087889596437453/1000000000000000000",
+      "span_seed_upper_relative": "356777183612677/100000000000000000",
+      "mixed_seed_upper_relative": "43400723003617/1000000000000000000",
+      "optimistic_equal_uniform_q_ceiling_ppm": 505128,
+      "archived_chord_phase_degrees_lower": "164120574201/500000000000",
+      "archived_chord_phase_degrees_upper": "164120574237/500000000000",
+      "optimistic_chord_phase_q_sufficient_ppm": 646383,
+      "archive_only_first_link_phase_rejection_threshold_upper_deg": "54706858079/257844763465",
+      "optimistic_chord_only_q_ceiling_ppm": 619242,
+      "optimistic_span_only_q_ceiling_ppm": 735107,
+      "historical_N64_chord_ratio": 0.5497188017693351,
+      "historical_M16_span_ratio": 0.5366365010745687,
+      "external_widths": {
+        "status": "unqualified",
+        "missing": [
+          "anchor",
+          "chord",
+          "core",
+          "mixed",
+          "product",
+          "span",
+          "wake"
+        ]
+      }
+    }
+  ]
+}

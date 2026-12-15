@@ -1,0 +1,126 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "finite-wing-steady-bands-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "A5-02",
+    "V-AERO",
+    "PHY-01"
+  ],
+  "package": "IM-03",
+  "base_commit": "1645fbed661f6238f235478d9fa08dd1b2a0283f",
+  "scope": "Separate numerical sensitivities of zero-angle line loads in twenty bands on two frozen geometries. No product or continuum claim.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "scipy": "1.16.3",
+    "platform": "Ubuntu 24.04 x86-64",
+    "openblas_threads": 1,
+    "independent_check": "quadrature and exact rational arithmetic"
+  },
+  "verification": {
+    "finite_rings": 10,
+    "infinite_ideal": 10,
+    "infinite_core": 4,
+    "closed_coefficients": 9216,
+    "independent_quadrature": 24,
+    "recorded_indicators": 22,
+    "rational_checks": 284,
+    "spatial_limit_certified": false
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "acceptance-criteria",
+      "hint": "docs/requirements/acceptance-criteria.md",
+      "sha256": "82acc12b597e53f2d7cba4af51ab1c76e239e27d6ff8833957c02e69057e8610"
+    },
+    {
+      "id": "check_vortex_core_load",
+      "hint": "rd/aero/kernel/experiments/check_vortex_core_load.py",
+      "sha256": "7c139bfb2e239132eb02fa43979b312f4126f44c88bb93a4d32860b5c7b2d616"
+    },
+    {
+      "id": "uvlm_steady_reference",
+      "hint": "rd/aero/finite-wing/experiments/uvlm_steady_reference.py",
+      "sha256": "36c6c6d03b6ef00bfff11697b9036c0130c364b8f9ac4a48534646d3d71e8ad1"
+    },
+    {
+      "id": "finite-wing-extended-campaign-result",
+      "hint": "rd/aero/finite-wing/records/finite-wing-extended-campaign-result.json",
+      "sha256": "046bff5c6d808dc130c5bc993b3a0e9f56ae26d48a3e4380edd90c01a11e74bc"
+    },
+    {
+      "id": "records-finite-wing-load-reference-specification",
+      "hint": "rd/aero/finite-wing/records/finite-wing-load-reference-specification.md",
+      "sha256": "0b731ec1bcd8294c893665f41a00f109de14573cdf21dacd1ffda41148f59459"
+    },
+    {
+      "id": "records-finite-wing-span-extension-protocol",
+      "hint": "rd/aero/finite-wing/records/finite-wing-span-extension-protocol.md",
+      "sha256": "0cf5e7dc4ff0483af6fe16dec289cbf5f50f0bf708eb1a7711b1126b23d40886"
+    },
+    {
+      "id": "experiments-assess_finite_wing_extended",
+      "hint": "rd/aero/finite-wing/experiments/assess_finite_wing_extended.py",
+      "sha256": "2006de665186daaa2e6ef36bf796290b71da3e8878c002eee36ccb1c0cf4fbff"
+    },
+    {
+      "id": "finite-wing-span-lines-v1-verification",
+      "hint": "docs/verification/IM-03/finite-wing-span-lines-v1/verification.md",
+      "sha256": "0ba562eb2718e8e1f97917e14ea56593c4738129244677595d19880a12e5b475"
+    },
+    {
+      "id": "finite-wing-polars-v1-verification",
+      "hint": "docs/verification/IM-03/finite-wing-polars-v1/verification.md",
+      "sha256": "2a03bdf578ec7fdf6a1e7c9e90eba6447baa7f97713c0a55cdafee0fbc566971"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "finite-wing-steady-bands-check_bands.py",
+      "file": "check_bands.py",
+      "sha256": "300b457bc25af31ed5bf8b118a03f89f3ffd85ff3d4478f457517f2831f6460f"
+    },
+    {
+      "id": "finite-wing-steady-bands-compare_bands.py",
+      "file": "compare_bands.py",
+      "sha256": "49f10a268b4e506fd4eed0f706790b2d44c56cd1ac080d65d5babee6c81818e3"
+    },
+    {
+      "id": "finite-wing-steady-bands-comparison.json",
+      "file": "comparison.json",
+      "sha256": "7ccd1c8f251894197c587f89d921732550ce00163c95cd90d61f50b2dbb99ab6"
+    },
+    {
+      "id": "finite-wing-steady-bands-horseshoes.json",
+      "file": "horseshoes.json",
+      "sha256": "e84881f28bb78bb35c52e8af02b7dce0284b77ad7b95a9aa541aee6f6a27986d"
+    },
+    {
+      "id": "finite-wing-steady-bands-horseshoes.py",
+      "file": "horseshoes.py",
+      "sha256": "53a51b10be2c6fb326011a3bbd330cf4604a797fbe70a16048dc3398b92fa5ca"
+    },
+    {
+      "id": "finite-wing-steady-bands-rings.json",
+      "file": "rings.json",
+      "sha256": "0b4b9dfab079fb2eca72aaba083ab10679ec67b3cb181d7f702df3467db7c70d"
+    },
+    {
+      "id": "finite-wing-steady-bands-rings.py",
+      "file": "rings.py",
+      "sha256": "b9d5c7c6969beec6cd3c09b857623af657febda2108906b3a28012e0c8931ea1"
+    },
+    {
+      "id": "finite-wing-steady-bands-verification.md",
+      "file": "verification.md",
+      "sha256": "5dd094a952c5a123dab1d1191a614b27b662e152ac4b0a5ee90fd2a6841eaae3"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "checkpoint_directory.hpp"
+#include "reference_input.hpp"
 
 namespace uvlas::io::detail {
 
@@ -37,19 +38,28 @@ public:
     [[nodiscard]] CheckpointResumeBudget budget() const noexcept {
         return budget_;
     }
+    /// Retain the original directory across physical recovery and publication.
+    [[nodiscard]] ReadRoot take_root() noexcept {
+        return std::move(root_);
+    }
     /// Inspect manifest metadata without releasing the authenticated payloads.
+    [[nodiscard]] core::Index chunk_count() const noexcept {
+        return saved_.manifest.size();
+    }
+    /// For numerical state, also validate the binary64 exponent bits in place.
     [[nodiscard]] core::Result<core::Index>
-    required_vector_length(std::string_view, CheckpointDtype,
-                           const std::stop_token&) const noexcept;
+    required_finite_vector_length(std::string_view, CheckpointDtype,
+                                  const std::stop_token&) const noexcept;
     [[nodiscard]] core::Result<LoadedCheckpointDirectory>
     release(const CheckpointFingerprints&, const std::stop_token&) && noexcept;
 
 private:
     PendingCheckpoint(LoadedCheckpointDirectory&& saved, CheckpointFingerprints actual,
-                      CheckpointResumeBudget budget) noexcept
-        : saved_(std::move(saved)), actual_(actual), budget_(budget) {}
+                      CheckpointResumeBudget budget, ReadRoot&& root) noexcept
+        : saved_(std::move(saved)), actual_(actual), budget_(budget), root_(std::move(root)) {}
     LoadedCheckpointDirectory saved_;
     CheckpointFingerprints actual_;
     CheckpointResumeBudget budget_;
+    ReadRoot root_;
 };
 } // namespace uvlas::io::detail

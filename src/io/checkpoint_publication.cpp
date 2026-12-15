@@ -477,6 +477,7 @@ struct Publication {
     std::optional<CheckpointPublicationDiagnostic>* diagnostic = nullptr;
     std::optional<std::size_t> chunk;
     core::Operation operation = save;
+    const std::atomic_flag* interrupt = nullptr;
 
     [[nodiscard]] auto fail(Stage stage, Code code,
                             std::optional<std::uint32_t> error = {}) const noexcept {
@@ -490,6 +491,113 @@ struct Publication {
         return fail(stage, native_code(error), error);
     }
 };
+
+[[nodiscard]] core::Result<RawHandle> result_parent(const std::filesystem::path& destination,
+                                                    const ReadRoot* root, core::ResourcePlan& plan,
+                                                    const Publication& state,
+                                                    std::optional<ReadRoot>& nested) {
+    const auto& stop = state.stop;
+    const auto parent_path = destination.parent_path();
+
+    if (root && !parent_path.empty()) {
+        const auto text = parent_path.generic_u8string();
+        const auto path =
+            normalize_reference_path({reinterpret_cast<const char*>(text.data()), text.size()},
+                                     {4096, 4096, 128}, plan, stop, nullptr);
+        if (!path)
+            return state.fail(Stage::OpenParent, path.error().code);
+#ifdef _WIN32
+        auto held = ResultDirectoryAccess::child(*root, *path, plan, stop);
+#else
+        auto held = root->open_directory(*path, plan, stop);
+#endif
+        if (!held)
+            return state.fail(Stage::OpenParent, held.error().code);
+        nested.emplace(std::move(*held));
+    }
+    const auto raw_parent =
+#ifdef _WIN32
+        nested ? NativeResult<RawHandle>{ResultDirectoryAccess::take(*nested)} :
+#endif
+               open_parent(parent_path.empty() ? std::filesystem::path{"."} : parent_path,
+                           nested ? &*nested : root);
+    if (!raw_parent)
+        return state.fail_io(Stage::OpenParent, raw_parent.error());
+
+    return *raw_parent;
+}
+
+// Compare the actual directories, including aliases of the Case root. Never
+// reopen the user-supplied checkpoint path after authenticating its contents.
+[[nodiscard]] core::Result<void> outside_checkpoint(RawHandle parent, const ReadRoot& checkpoint,
+                                                    core::ResourcePlan& plan,
+                                                    const Publication& state) noexcept {
+    const auto source = ResultDirectoryAccess::native(checkpoint);
+    if (state.stop.stop_requested())
+        return state.fail(Stage::OpenParent, Code::Cancelled);
+#ifdef _WIN32
+    FILE_ID_INFO from{}, to{};
+    if (!GetFileInformationByHandleEx(source, FileIdInfo, &from, sizeof(from)) ||
+        !GetFileInformationByHandleEx(parent, FileIdInfo, &to, sizeof(to)))
+        return state.fail_io(Stage::OpenParent, GetLastError());
+    const auto zero = [](BYTE value) { return value == 0; };
+    if (std::ranges::all_of(from.FileId.Identifier, zero) ||
+        std::ranges::all_of(to.FileId.Identifier, zero))
+        return state.fail(Stage::OpenParent, Code::Unsupported);
+    if (from.VolumeSerialNumber != to.VolumeSerialNumber)
+        return {};
+    if (std::ranges::equal(from.FileId.Identifier, to.FileId.Identifier))
+        return state.fail(Stage::OpenParent, Code::InvalidInput);
+    // Normalized NT names eliminate DOS drive aliases and short names.
+    constexpr auto flags = FILE_NAME_NORMALIZED | VOLUME_NAME_NT;
+    const auto size = GetFinalPathNameByHandleW(source, nullptr, 0, flags);
+    if (!size)
+        return state.fail_io(Stage::OpenParent, GetLastError());
+    const auto width = GetFinalPathNameByHandleW(parent, nullptr, 0, flags);
+    if (!width)
+        return state.fail_io(Stage::OpenParent, GetLastError());
+    auto storage = plan.allocate<wchar_t>(static_cast<core::Index>(size) + width, state.operation);
+    if (!storage)
+        return std::unexpected(storage.error());
+    auto* data = storage->values().data();
+    auto* output = storage->values().subspan(size).data();
+    const auto a = GetFinalPathNameByHandleW(source, data, size, flags);
+    const auto b = GetFinalPathNameByHandleW(parent, output, width, flags);
+    if (!a || !b || a >= size || b >= width)
+        return state.fail(Stage::OpenParent, Code::InvalidInput);
+    const std::wstring_view current{output, b};
+    if (current.starts_with(std::wstring_view{data, a}) && (a == b || current[a] == L'\\'))
+        return state.fail(Stage::OpenParent, Code::InvalidInput);
+    return {};
+#else
+    static_cast<void>(plan);
+    struct stat original{}, here{};
+    if (::fstat(source, &original) != 0 || ::fstat(parent, &here) != 0)
+        return state.fail_io(Stage::OpenParent, native_error());
+    const auto same = [](const struct stat& a, const struct stat& b) {
+        return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    };
+    std::optional<Handle> ancestor;
+    auto cursor = parent;
+    for (unsigned level = 0; level < 4096; ++level) {
+        if (state.stop.stop_requested())
+            return state.fail(Stage::OpenParent, Code::Cancelled);
+        if (same(original, here))
+            return state.fail(Stage::OpenParent, Code::InvalidInput);
+        const int next = ::openat(cursor, "..", O_PATH | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY);
+        if (next < 0)
+            return state.fail_io(Stage::OpenParent, native_error());
+        ancestor.emplace(next);
+        cursor = next;
+        const auto previous = here;
+        if (::fstat(cursor, &here) != 0)
+            return state.fail_io(Stage::OpenParent, native_error());
+        if (same(previous, here))
+            return {};
+    }
+    return state.fail(Stage::OpenParent, Code::ResourceExceeded);
+#endif
+}
 
 struct Staging {
     RawHandle parent;
@@ -647,7 +755,9 @@ struct Staging {
 
 [[nodiscard]] core::Result<void> commit_stage(const Publication& state, Staging& stage,
                                               const std::filesystem::path::value_type* leaf,
-                                              const PublicationDeadline* deadline) noexcept {
+                                              const PublicationDeadline* deadline,
+                                              core::ResourcePlan& plan,
+                                              const ReadRoot* checkpoint = nullptr) noexcept {
 #ifndef _WIN32
     if (const auto flushed = flush(stage.directory.get()); !flushed) {
         return state.fail_io(Stage::Flush, flushed.error());
@@ -668,6 +778,16 @@ struct Staging {
                 !admitted)
                 return std::unexpected(admitted.error());
         }
+        // The parent could have been moved while the files were written.
+        if (checkpoint) {
+            if (const auto safe = outside_checkpoint(stage.parent, *checkpoint, plan, state); !safe)
+                return safe;
+        }
+        // A console interrupt can arrive while the deadline is being checked,
+        // before a monitor thread has had time to notify the stop source.
+        if (state.stop.stop_requested() ||
+            (state.interrupt && state.interrupt->test(std::memory_order_relaxed)))
+            return state.fail(Stage::Publish, Code::Cancelled);
         const auto published = publish(stage.parent, stage.directory.get(), stage.name, leaf);
         if (published) {
             stage.published = true;
@@ -785,7 +905,25 @@ core::Result<void> publish_checkpoint_directory(
 #else
     const auto& native = final_name;
 #endif
-    return commit_stage(state, stage, native.data(), deadline);
+    return commit_stage(state, stage, native.data(), deadline, plan);
+}
+
+core::Result<void> verify_resume_output_parent(const std::filesystem::path& destination,
+                                               const ReadRoot& root, const ReadRoot& checkpoint,
+                                               core::ResourcePlan& plan,
+                                               const std::stop_token& stop) noexcept {
+    constexpr auto operation = core::Operation::WriteResults;
+    return core::guard_entry(operation, Code::InvalidInput, {}, [&]() -> core::Result<void> {
+        const Publication state{stop, nullptr, {}, operation};
+        if (destination.has_root_path())
+            return state.fail(Stage::OpenParent, Code::InvalidInput);
+        std::optional<ReadRoot> nested;
+        const auto raw = result_parent(destination, &root, plan, state, nested);
+        if (!raw)
+            return std::unexpected(raw.error());
+        const Handle parent{*raw};
+        return outside_checkpoint(parent.get(), checkpoint, plan, state);
+    });
 }
 
 core::Result<void> publish_result_directory(const std::filesystem::path& destination,
@@ -793,10 +931,12 @@ core::Result<void> publish_result_directory(const std::filesystem::path& destina
                                             core::ResourcePlan& plan, const std::stop_token& stop,
                                             std::optional<std::string_view> observations_csv,
                                             const PublicationDeadline* deadline,
-                                            const ReadRoot* root) noexcept {
+                                            const ReadRoot* root, const std::atomic_flag* interrupt,
+                                            const ReadRoot* checkpoint,
+                                            const VisualizationSeries* visualization) noexcept {
     constexpr auto operation = core::Operation::WriteResults;
     return core::guard_entry(operation, Code::InvalidInput, {}, [&]() -> core::Result<void> {
-        const Publication state{stop, nullptr, {}, operation};
+        const Publication state{stop, nullptr, {}, operation, interrupt};
         if (stop.stop_requested())
             return state.fail(Stage::Preflight, Code::Cancelled);
         const auto leaf = destination.filename();
@@ -816,60 +956,71 @@ core::Result<void> publish_result_directory(const std::filesystem::path& destina
                                  bundle.result.status(), observations_csv.value_or("")};
         const auto count = observations_csv ? content.size() : content.size() - 1;
         const auto files = std::span{content}.first(count);
+        const auto additional = visualization ? visualization->size() : 0;
+        if (!std::in_range<core::Index>(additional) ||
+            additional > static_cast<std::size_t>(std::numeric_limits<core::Index>::max()) - count)
+            return state.fail(Stage::Preflight, Code::ResourceExceeded);
+        core::PlannedBuffer<Name> all;
+        std::span<const Name> entries = std::span{names}.first(count);
+        if (additional) {
+            auto allocated =
+                plan.allocate<Name>(static_cast<core::Index>(count + additional), operation);
+            if (!allocated)
+                return std::unexpected(allocated.error());
+            all = std::move(*allocated);
+            std::ranges::copy(entries, all.values().begin());
+            entries = all.values();
+        }
         std::size_t largest = 0;
         for (const auto file : files) {
             if (file.empty())
                 return state.fail(Stage::Preflight, Code::InvalidInput);
             largest = std::max(largest, file.size());
         }
+        for (std::size_t i = 0; i < additional; ++i) {
+            if (stop.stop_requested())
+                return state.fail(Stage::Preflight, Code::Cancelled);
+            const auto file = visualization->at(i);
+            if (!file || file->text.empty() || file->name.empty() ||
+                file->name.size() >= Name{}.size() ||
+                file->name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") !=
+                    std::string_view::npos ||
+                !(file->name.ends_with(".vtu") || file->name.ends_with(".pvd")))
+                return state.fail(Stage::Preflight, Code::InvalidInput);
+            all.values()[count + i] = name_with("", file->name, "");
+            largest = std::max(largest, file->text.size());
+        }
         auto scratch = plan.allocate<std::byte>(
             static_cast<core::Index>(std::min(largest, block_size)), operation);
         if (!scratch)
             return std::unexpected(scratch.error());
         // Keep any intermediate directory handles alive until the stage is committed.
-        const auto parent_path = destination.parent_path();
         std::optional<ReadRoot> nested;
-        if (root && !parent_path.empty()) {
-            const auto text = parent_path.generic_u8string();
-            const auto path =
-                normalize_reference_path({reinterpret_cast<const char*>(text.data()), text.size()},
-                                         {4096, 4096, 128}, plan, stop, nullptr);
-            if (!path)
-                return state.fail(Stage::OpenParent, path.error().code);
-#ifdef _WIN32
-            auto held = ResultDirectoryAccess::child(*root, *path, plan, stop);
-#else
-            auto held = root->open_directory(*path, plan, stop);
-#endif
-            if (!held)
-                return state.fail(Stage::OpenParent, held.error().code);
-            nested.emplace(std::move(*held));
-        }
-        const auto raw_parent =
-#ifdef _WIN32
-            nested ? NativeResult<RawHandle>{ResultDirectoryAccess::take(*nested)} :
-#endif
-                   open_parent(parent_path.empty() ? std::filesystem::path{"."} : parent_path,
-                               nested ? &*nested : root);
+        const auto raw_parent = result_parent(destination, root, plan, state, nested);
         if (!raw_parent)
-            return state.fail_io(Stage::OpenParent, raw_parent.error());
+            return std::unexpected(raw_parent.error());
         const Handle parent{*raw_parent};
+        if (checkpoint) {
+            if (const auto safe = outside_checkpoint(parent.get(), *checkpoint, plan, state); !safe)
+                return safe;
+        }
         Name temporary{};
         const auto directory = fresh_stage(parent.get(), temporary);
         if (!directory)
             return state.fail_io(Stage::StageDirectory, directory.error());
         Staging stage{parent.get(), Handle{*directory}, temporary, {}};
-        for (std::size_t i = 0; i < count; ++i) {
+        for (std::size_t i = 0; i < entries.size(); ++i) {
             bool created = false;
+            const auto text = i < count ? files[i] : visualization->at(i - count)->text;
             const auto saved =
-                store(stage.directory.get(), names[i], std::as_bytes(std::span{files[i]}), {},
+                store(stage.directory.get(), entries[i], std::as_bytes(std::span{text}), {},
                       scratch->values(), state, created);
             if (created)
-                stage.documents = std::span{names}.first(i + 1);
+                stage.documents = entries.first(i + 1);
             if (!saved)
                 return saved;
         }
-        return commit_stage(state, stage, leaf.c_str(), deadline);
+        return commit_stage(state, stage, leaf.c_str(), deadline, plan, checkpoint);
     });
 }
 

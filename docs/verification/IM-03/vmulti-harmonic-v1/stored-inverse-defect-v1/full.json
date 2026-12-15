@@ -1,0 +1,55 @@
+{
+  "scope": "Exact stored finite Q48 matrix only. No continuous age integration or full physical validation.",
+  "matrix_sha256": "5bed4574023ffad46005a4c5dcf18cca7cdf2c60dd0390f0fc77cee6631334be",
+  "original_size": 8192,
+  "block_size": 4096,
+  "negative_and_analytic_controls": {
+    "non_diagonally_dominant_complex_matrix": true,
+    "validated_inverse_bound": "[0.6500000000277764011807265124 +/- 6.81e-30]",
+    "direct_Arb_inverse_norm": "[0.6035533905932737622004221811 +/- 3.16e-29]",
+    "zero_preconditioner_rejected": true,
+    "integer_recombination_cap": 460420808704
+  },
+  "blocks": [
+    {
+      "block": "even",
+      "formation_seconds": 7.847829620994162,
+      "approximate_inverse_seconds": 14.890046696003992,
+      "verification_seconds": 42.51227838097839,
+      "input_integer_quantization_upper": "[1.525878906250000000000000000e-5 +/- 3.86e-34]",
+      "input_projection_roundoff_upper": "[7.438346387076597802822426840e-13 +/- 7.58e-43]",
+      "quantized_preconditioner_norm_inf_upper": "[3.333422826865898969117552042 +/- 7.45e-30]",
+      "max_exact_integer_recombination_sum_cap": 1688465481629696,
+      "exact_quantized_defect_inf_upper": "[5.685834737247982879446777409e-7 +/- 7.26e-37]",
+      "original_defect_inf_upper": "[5.143258172450937271380750560e-5 +/- 4.79e-33]",
+      "inverse_bound_inf_upper": "[3.333594282226255928188203392 +/- 1.21e-28]"
+    },
+    {
+      "block": "odd",
+      "formation_seconds": 2.7545185449998826,
+      "approximate_inverse_seconds": 12.65286518103676,
+      "verification_seconds": 42.1756942080101,
+      "input_integer_quantization_upper": "[1.525878906250000000000000000e-5 +/- 3.86e-34]",
+      "input_projection_roundoff_upper": "[7.438012781551823283943773288e-13 +/- 3.18e-41]",
+      "quantized_preconditioner_norm_inf_upper": "[2.170572635470307432115077972 +/- 4.13e-28]",
+      "max_exact_integer_recombination_sum_cap": 1684364480339968,
+      "exact_quantized_defect_inf_upper": "[5.754011703158797303364418753e-7 +/- 2.13e-35]",
+      "original_defect_inf_upper": "[3.369571277426670691048376947e-5 +/- 3.97e-33]",
+      "inverse_bound_inf_upper": "[2.170645776926941437336361696 +/- 9.77e-29]"
+    }
+  ],
+  "symmetry_breaking_inf_upper": "[7.647221633366709026995039536e-10 +/- 3.76e-38]",
+  "mirror_average_inverse_norm_upper": "[5.504240059153197365524565088 +/- 2.69e-28]",
+  "mirror_perturbation_contraction_upper": "[4.209214365559998507119725040e-9 +/- 8.03e-38]",
+  "exact_original_Q48_inverse_norm_inf_upper": "[5.504240082321723791524313652 +/- 2.55e-28]",
+  "whole_original_observable": {
+    "original_reused_residual_sha256": "dec7b291b31da78a00e14145842911b5528f8a20502bccf1c9102bb8f25bb1c3",
+    "tail_My_finite_observation_bridge_upper": "[3.664672907747767927372529617e-5 +/- 2.11e-33]",
+    "dual_correction_upper": "[4.355180227435522927475402906e-12 +/- 4.01e-40]",
+    "radius_for_local_0_036008_degrees_lower": "[4.783720920105389932242295260 +/- 1.91e-29]",
+    "stored_binary_matrix_phase_upper_deg": "[2.758470562554412091321670911e-7 +/- 3.63e-35]",
+    "stored_binary_matrix_budget_fraction_upper": "[7.660716352297223245295264530e-6 +/- 2.40e-34]"
+  },
+  "elapsed_seconds": 123.60835167602636,
+  "peak_RSS_KiB": 3378360
+}

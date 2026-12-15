@@ -1,3 +1,4 @@
+#include "pg_chart_gram.hpp"
 #include "pg_conditioning_test_support.hpp"
 
 #include <algorithm>
@@ -676,6 +677,13 @@ TEST_CASE("PG curved discrete Gram encloses the selected rule and certifies its 
     REQUIRE(enclosure_owner.enclosure());
     const Q first = q(rule.front().u);
     const Q original_weight = q(weight);
+    // A chart consumes the rescaled integer endpoints directly. Prepare
+    // with the same finite points before the caller mutates those points.
+    const PgConditioningLimits factor_limits{profile, steps, {}};
+    const structure::detail::PgChartGram chart{{512, 216}, factor_limits};
+    core::ResourcePlan direct_plan{profile};
+    const auto direct = take(chart.prepare(parabolic_basis(f, scratch, setup), points, grid, caps,
+                                           scratch, direct_plan));
     points.clear();
     rule.front().u = f.r("0");
     weight = f.r("2");
@@ -695,9 +703,18 @@ TEST_CASE("PG curved discrete Gram encloses the selected rule and certifies its 
     auto certified = take(std::move(generated));
     CHECK_FALSE(enclosure_owner.enclosure());
     CHECK(enclosure_owner.rule().empty());
+    CHECK(direct_plan.allocated_bytes() < info.arithmetic.allocated_owned_payload_bytes +
+                                              take(certified.conditioning().info()).payload_bytes);
+    CHECK(direct.worker_count() == certified.worker_count());
     const auto frozen = certified.rule();
+    REQUIRE(direct.rule().size() == frozen.size());
     REQUIRE(frozen.size() == rule.size());
     for (std::size_t i = 0; i < frozen.size(); ++i) {
+        CHECK(direct.rule()[i].volume == frozen[i].volume);
+        CHECK(direct.rule()[i].u == frozen[i].u);
+        CHECK(direct.rule()[i].v == frozen[i].v);
+        CHECK(direct.rule()[i].depth == frozen[i].depth);
+        CHECK(direct.rule()[i].weight == frozen[i].weight);
         CHECK(frozen[i].volume == rule[i].volume);
         CHECK(q(frozen[i].u) == (i == 0 ? first : q(rule[i].u)));
         CHECK(q(frozen[i].v) == q(rule[i].v));
@@ -708,6 +725,9 @@ TEST_CASE("PG curved discrete Gram encloses the selected rule and certifies its 
     CHECK(take(conditioning.info()).rank == columns);
     const auto residual = q(take(conditioning.congruence_bound(caps.arithmetic.algebra, plan)));
     CHECK(residual <= Q("1/100000000000000000000"));
+    CHECK(q(take(direct.conditioning().congruence_bound(caps.arithmetic.algebra, plan))) ==
+          residual);
+    check_generated_required(direct.conditioning(), 216, independent_transform, scratch, plan);
     check_generated_required(conditioning, 216, independent_transform, scratch, plan);
     const auto source_basis = take(take(conditioning.reference_basis())->reference_identity());
     auto patch =
@@ -844,6 +864,20 @@ TEST_CASE("PG irrational curved samples enclose signed Gram entries",
     core::ResourcePlan rejected_plan{profile};
     check_failure(prepare_gram(limited, rejected_plan), core::FailureCode::ResourceExceeded);
     CHECK(rejected_plan.allocated_bytes() == 0);
+    REQUIRE(take(basis.size()) == rank);
+
+    // Exercise the full-size accumulator as well. Conditioning alone
+    // refuses the payload after all points have been integrated. The
+    // following standalone preparation reuses both the basis and lease.
+    const PgConditioningLimits no_factor{0, steps, {}};
+    const structure::detail::PgChartGram chart{{240, 160}, no_factor};
+    core::ResourcePlan rejected_factor{profile};
+    const auto refuse_after_assembly = [&] {
+        return chart.prepare(std::move(basis), points, {769, 152}, {query_limits(), steps}, scratch,
+                             rejected_factor);
+    };
+    check_failure(refuse_after_assembly(), core::FailureCode::ResourceExceeded);
+    CHECK(rejected_factor.allocated_bytes() > 0);
     REQUIRE(take(basis.size()) == rank);
 
     auto gram = take(prepare_gram({query_limits(), steps}, plan));

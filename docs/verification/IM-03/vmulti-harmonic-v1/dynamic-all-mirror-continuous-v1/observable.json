@@ -1,0 +1,9 @@
+{
+  "scope": "Horizontal M32/N128, closed ideal wake of length 128 m, tail My under main-wing pitch, with the same reconstructed rhs/load map.",
+  "full_operator_row_l1_upper": "[1.609393281856242357646395592e-7 +/- 8.72e-36]",
+  "continuous_inverse_norm_upper": "[5.504244958249970159987750498 +/- 3.50e-28]",
+  "load_circle_upper_Nm": "[0.01074792488359447994281790660 +/- 1.83e-30]",
+  "relative_load_amplitude_upper_percent": "[0.0001412001396553098535320351468 +/- 1.30e-33]",
+  "phase_upper_deg": "[8.090172068909753200956246312e-5 +/- 6.19e-34]",
+  "adopted_phase_share_deg": "0.036008"
+}

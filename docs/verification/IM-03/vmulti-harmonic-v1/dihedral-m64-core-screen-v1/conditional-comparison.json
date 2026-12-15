@@ -1,0 +1,32 @@
+{
+  "case": [
+    5,
+    64,
+    128
+  ],
+  "ideal_finite_observation_radius_upper_nm": "[0.09546408851261854284480685798 +/- 4.79e-30]",
+  "no_space_or_center_gap_example_only_remaining_disk_bound_nm": "[81.42563663769360057931798309 +/- 4.22e-27]",
+  "chosen_conditional_budget_rhs_nm": "[81.52110072620621912216278995 +/- 4.28e-27]",
+  "unweighted_ideal_inverse_sufficient_delta_m_inverse": "[0.2906595161722619210957838103 +/- 2.91e-30]",
+  "sampled_original_rows": 20,
+  "positive_sampled_original_row_l1_width_upper": [
+    8256,
+    "[1.363682604574198930179619915e-6 +/- 1.08e-34]"
+  ],
+  "sampled_forcing_abs_upper_mps": "[1.514163836010311501324609738 +/- 4.21e-28]",
+  "forcing_original_row": 127,
+  "best_sampled_refutation_of_diagonal_rescaling": [
+    16256,
+    "[5.173205027097880185551230457 +/- 4.57e-28]"
+  ],
+  "formal_comparison_coverage": {
+    "representative_rows": 8192,
+    "original_rows": 16384,
+    "original_columns": 16384,
+    "lead_release_columns": 256,
+    "representative_static_coefficients": 134217728,
+    "representative_release_coefficients": 2097152,
+    "standalone_half_archive_bytes": 2147483776,
+    "grouped_full_matrix_storage_bytes_lower": 8589934592
+  }
+}

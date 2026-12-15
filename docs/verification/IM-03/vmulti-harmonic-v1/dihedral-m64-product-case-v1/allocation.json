@@ -1,0 +1,15 @@
+{
+  "original_rows": 16384,
+  "even_rows": 8192,
+  "original_release_columns": 256,
+  "even_release_columns": 128,
+  "payload_bytes_known_lower": {
+    "real_base_and_factor_original_copy": 1073741824,
+    "complex_uv_copies_and_y": 83886080,
+    "original_finite_wake_update_enclosures": 134217728,
+    "complex_schur_coefficients": 262144
+  },
+  "payload_bytes_known_total_lower": 1292107776,
+  "eigen_backend_forecast_bytes": 1611939840,
+  "original_dense_interval_table_avoided_bytes": 8589934592
+}

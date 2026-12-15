@@ -1,0 +1,136 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-horizontal-fixed-m16-span-continuation-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "945f118bb6841ed7c0613aecc706f0067b47d624",
+  "scope": "M16/N128 finite ideal-core horizontal calculation at fixed 128 m straight wake. Span increment and separate chord increment from M16/N64. No M32/N128 mixed increment or continuous-limit certification.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "openblas_threads": 1,
+    "quadrature_order_and_subdivision": [
+      [
+        24,
+        2
+      ],
+      [
+        48,
+        4
+      ]
+    ],
+    "read_only_cross_references": [
+      {
+        "id": "vmulti-horizontal-ideal-grid-axes-v1",
+        "sha256": "a3edb98b7ecf076b5032f1bcf0e8196e616d74465f9757d23bdc399aab3ca343",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/manifest.json"
+      },
+      {
+        "id": "vmulti-horizontal-ideal-m16-n32",
+        "sha256": "2608af1becb233e6d47b789c0f142ebd137aa093860d320c272ef9c3bab49363",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m16-n32.json"
+      },
+      {
+        "id": "vmulti-horizontal-ideal-m16-n64",
+        "sha256": "10d2352283c209e42d20f0a74c9125ee1632bd2114697c70ddb1c65382deb2d4",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m16-n64.json"
+      },
+      {
+        "id": "vmulti-horizontal-closed-wake-driver",
+        "sha256": "5bfda7238f6308449dff0238929e8d803d41dd2ae7973c1a2e1ef0824080407e",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/horizontal_wake.py"
+      },
+      {
+        "id": "vmulti-grid-refinement-driver",
+        "sha256": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/refine_grid.py"
+      },
+      {
+        "id": "vmulti-horizontal-fixed-n64-chord-continuation-v1",
+        "sha256": "02cc5ffd1458ed95f2209689ba25192f1eda1901a376f84645e0eba071333828",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/manifest.json"
+      },
+      {
+        "id": "vmulti-fixed-n64-chord-analysis",
+        "sha256": "9c2191c3e1596732b74356189276d0ce80b543ad41c59067a7fcf2c5f6014051",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/axis_high.py"
+      },
+      {
+        "id": "vmulti-horizontal-ideal-m32-n64",
+        "sha256": "1428b07b1f2f2da25752202ac891ab3668c1395ef66118e6a656cc254fc207d9",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/d0-m32-n64.json"
+      },
+      {
+        "id": "vmulti-exact-grid-comparison-driver",
+        "sha256": "f845030bcd12a837b764b1af6c20fea4db7a301f26ac9c5f77b2b7d44cf4ea93",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/axis_extension.py"
+      },
+      {
+        "id": "vmulti-fixed-grid-positive-core-and-candidate-v1",
+        "sha256": "1a9a1d1c1c89d71c2973a7c119598db99bfc6bae85c768c428580576ebad2179",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/finite-core-candidate-v1/manifest.json"
+      },
+      {
+        "id": "vmulti-harmonic-finite-core-v1-independent-generator",
+        "sha256": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/reference.py"
+      },
+      {
+        "id": "uvlas.vmulti-harmonic-ideal-observations/1",
+        "sha256": "847cc69595dfddd66f4acb445f74c13f1bdc8f5423ac867e18241b603b580115",
+        "hint": "tests/aero/fixtures/vmulti-harmonic-ideal-v1.json"
+      }
+    ]
+  },
+  "verification": {
+    "new_grid": [
+      0,
+      16,
+      128
+    ],
+    "original_rows": 4096,
+    "direct_ring_receiver_rows_per_rule": 6,
+    "observations": 16,
+    "finite_span_step_over_budget": {
+      "amplitude": 0,
+      "phase": 0
+    },
+    "mixed_increment_evaluated": false,
+    "reproduced_in_separate_directory": [
+      "result.json",
+      "axes.json"
+    ],
+    "negative_control": "Changing only the candidate wake length causes the replay comparison to reject before reporting."
+  },
+  "sources": {
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/manifest.json": "a3edb98b7ecf076b5032f1bcf0e8196e616d74465f9757d23bdc399aab3ca343",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m16-n32.json": "2608af1becb233e6d47b789c0f142ebd137aa093860d320c272ef9c3bab49363",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m16-n64.json": "10d2352283c209e42d20f0a74c9125ee1632bd2114697c70ddb1c65382deb2d4",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/horizontal_wake.py": "5bfda7238f6308449dff0238929e8d803d41dd2ae7973c1a2e1ef0824080407e",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/refine_grid.py": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/manifest.json": "02cc5ffd1458ed95f2209689ba25192f1eda1901a376f84645e0eba071333828",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/axis_high.py": "9c2191c3e1596732b74356189276d0ce80b543ad41c59067a7fcf2c5f6014051",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/d0-m32-n64.json": "1428b07b1f2f2da25752202ac891ab3668c1395ef66118e6a656cc254fc207d9",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/axis_extension.py": "f845030bcd12a837b764b1af6c20fea4db7a301f26ac9c5f77b2b7d44cf4ea93",
+    "docs/verification/IM-03/vmulti-harmonic-v1/finite-core-candidate-v1/manifest.json": "1a9a1d1c1c89d71c2973a7c119598db99bfc6bae85c768c428580576ebad2179",
+    "docs/verification/IM-03/vmulti-harmonic-v1/reference.py": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332",
+    "tests/aero/fixtures/vmulti-harmonic-ideal-v1.json": "847cc69595dfddd66f4acb445f74c13f1bdc8f5423ac867e18241b603b580115",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-span-extension-v1/span-analysis.patch": "d609be1c6ec6f1f5a355824c89640fa892806b52c117c3f3f3ff6033aced1036",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-span-extension-v1/fixed_candidate_axes.py": "061f647c8a11ab2270b2f113347b407c5320bbd54a4f897eb0405e19cfaeda19",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-span-extension-v1/replay_span.py": "42f00917b3c25c80c8ef43b51104a32a3c4649dcab5c4acd9de3fca832e46449"
+  },
+  "artifacts": {
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-span-extension-v1/method.md": "9e21a68ec48ca940aa7ed54969ef4f7f6f83d890b24952a9942db481b558d56e",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-span-extension-v1/plan.md": "1bd74a5bea8c69f3fa7f782a567844a7a6c47febea5d396388f07c6b9617237a",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-span-extension-v1/reproduction.md": "eb139a51d589bbb975cb23d9dde1b6d494375c3e7bcf4e58fac97ca427c4a18e",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-span-extension-v1/verification.md": "4aad04ed73fb082d49ad83e73b4497c63c37fb1dd1f9068cfd30080a68e1a426",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-span-extension-v1/axes.json": "0c1ff9e1f2bcc7930553ab4d84c68c91f8f015c90009e37e9b3a02085fe3fdc7",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-span-extension-v1/d0-m16-n128.json": "17316dd1cd770010bb54f327c4766ea07caa4aa6155122cf5228fe12dc8aaa39",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-span-extension-v1/result.json": "1e197880b55812a169feb9a3cd634067e5192462365a9c00d99db5f07b14c763"
+  }
+}

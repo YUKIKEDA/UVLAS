@@ -1,0 +1,121 @@
+{
+  "case": [
+    5,
+    64,
+    128
+  ],
+  "observations": [
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-heave",
+      "absolute_upper": "[0.02058298487258607893895096477 +/- 2.08e-30]",
+      "relative_amplitude_upper": "[7.633080465282803504410281045e-6 +/- 2.36e-34]",
+      "phase_degrees_upper": "[0.0004373432953487062115943450452 +/- 1.54e-34]"
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-pitch",
+      "absolute_upper": "[0.06435898552699063528175426895 +/- 1.58e-30]",
+      "relative_amplitude_upper": "[7.318102460829594327458981474e-6 +/- 4.85e-34]",
+      "phase_degrees_upper": "[0.0004192963850535801316107546860 +/- 4.20e-32]"
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-heave",
+      "absolute_upper": "[0.01405918230704697632649138586 +/- 1.58e-30]",
+      "relative_amplitude_upper": "[0.0004328341865011457029455127129 +/- 2.59e-32]",
+      "phase_degrees_upper": "[0.02479957288984182440497433678 +/- 2.13e-30]"
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-pitch",
+      "absolute_upper": "[0.04023747090676877234812273015 +/- 3.62e-30]",
+      "relative_amplitude_upper": "[0.0004289433298784921249185427132 +/- 3.20e-32]",
+      "phase_degrees_upper": "[0.02457664320597797380925733767 +/- 1.98e-31]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-heave",
+      "absolute_upper": "[0.02365577487852957741190047939 +/- 4.07e-30]",
+      "relative_amplitude_upper": "[7.720190820323297387464876427e-6 +/- 4.01e-35]",
+      "phase_degrees_upper": "[0.0004423343510445597331730966913 +/- 2.65e-32]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-pitch",
+      "absolute_upper": "[0.07485098505185758979361184028 +/- 4.14e-30]",
+      "relative_amplitude_upper": "[7.128615873082611209073112626e-6 +/- 3.56e-34]",
+      "phase_degrees_upper": "[0.0004084396033010594077807138953 +/- 8.31e-33]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-heave",
+      "absolute_upper": "[0.01678828487802351102498229984 +/- 3.04e-31]",
+      "relative_amplitude_upper": "[0.0004122437256260136416065451823 +/- 2.55e-32]",
+      "phase_degrees_upper": "[0.02361982627813117440980340697 +/- 3.01e-30]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-pitch",
+      "absolute_upper": "[0.04804634769378221289579404634 +/- 3.87e-30]",
+      "relative_amplitude_upper": "[0.0004086643228798006948373290618 +/- 7.67e-33]",
+      "phase_degrees_upper": "[0.02341474159031996019511789491 +/- 4.37e-30]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-heave",
+      "absolute_upper": "[0.01323984076822408100602283861 +/- 2.72e-30]",
+      "relative_amplitude_upper": "[2.609772615316770015274494593e-5 +/- 4.60e-33]",
+      "phase_degrees_upper": "[0.001495289563634436723575757132 +/- 1.34e-31]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-pitch",
+      "absolute_upper": "[0.04069699800310446836325573274 +/- 1.12e-30]",
+      "relative_amplitude_upper": "[2.596289453397243775394521445e-5 +/- 3.78e-33]",
+      "phase_degrees_upper": "[0.001487564280907015848204773790 +/- 3.30e-31]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-heave",
+      "absolute_upper": "[0.01169674684117163399461145039 +/- 1.79e-30]",
+      "relative_amplitude_upper": "[9.205584524544809089225547654e-6 +/- 1.34e-34]",
+      "phase_degrees_upper": "[0.0005274411412148116020527685757 +/- 4.18e-32]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-pitch",
+      "absolute_upper": "[0.03389361092993240992091823563 +/- 2.60e-30]",
+      "relative_amplitude_upper": "[9.227283122366014909414028943e-6 +/- 1.48e-34]",
+      "phase_degrees_upper": "[0.0005286843792913712611639764582 +/- 4.70e-33]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-heave",
+      "absolute_upper": "[0.06880334769446620928315393046 +/- 1.47e-30]",
+      "relative_amplitude_upper": "[2.606517983567407718390734590e-5 +/- 3.02e-33]",
+      "phase_degrees_upper": "[0.001493424797002725081376904685 +/- 1.94e-31]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-pitch",
+      "absolute_upper": "[0.2117886159910475057126991745 +/- 4.95e-29]",
+      "relative_amplitude_upper": "[2.596437188090728342696598029e-5 +/- 2.22e-34]",
+      "phase_degrees_upper": "[0.001487648926651287624161249105 +/- 1.07e-31]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-heave",
+      "absolute_upper": "[0.06030941218046215154450011546 +/- 2.76e-30]",
+      "relative_amplitude_upper": "[9.123114791023702055831754127e-6 +/- 1.47e-34]",
+      "phase_degrees_upper": "[0.0005227159735462851756928602740 +/- 1.98e-32]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-pitch",
+      "absolute_upper": "[0.1743961973595713366840247229 +/- 2.61e-29]",
+      "relative_amplitude_upper": "[9.117222494812684305562107366e-6 +/- 1.89e-34]",
+      "phase_degrees_upper": "[0.0005223783698417388917805732611 +/- 4.63e-32]"
+    }
+  ]
+}
