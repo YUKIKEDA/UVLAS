@@ -391,14 +391,14 @@ void require_uncoupled(std::size_t diagonal, const CaseBeamWeldMember& member,
 
 void gather_loads(const io::SiCase& source, CaseBeamLoadList list, Chain chain,
                   std::optional<std::size_t> owner, const q::BeamMatrix3& axes, std::span<R> loads,
-                  std::optional<std::size_t>& mode, std::span<R> followers,
+                  std::optional<std::size_t>& mode, std::span<R> derivatives,
                   q::ReferenceArithmetic& math) {
     for (std::size_t j = 0; j < list.size(); ++j) {
         math.visit(1);
         const auto item = partition_take(list.at(partition_index(j))).record();
         const auto* force = std::get_if<io::schema::LoadPointForce>(&item);
         const auto* couple = std::get_if<io::schema::LoadCouple>(&item);
-        const bool follower = force && !followers.empty() && force->frame.text() == "body";
+        const bool follower = force && !derivatives.empty() && force->frame.text() == "body";
         if (!follower && ((!force && !couple) ||
                           (force ? force->frame.text() : couple->frame.text()) != "world"))
             partition_fail(FailureCode::Unsupported);
@@ -440,7 +440,7 @@ void gather_loads(const io::SiCase& source, CaseBeamLoadList list, Chain chain,
             if (value[1].sign() || value[2].sign() || (mode && *mode != 0))
                 partition_fail(FailureCode::Unsupported);
             mode = 0;
-            followers[index] = math.add(followers[index], value[0]);
+            derivatives[index] = math.add(derivatives[index], value[0]);
             loads[index] = math.add(loads[index], value[0]);
             continue;
         }
@@ -454,6 +454,8 @@ void gather_loads(const io::SiCase& source, CaseBeamLoadList list, Chain chain,
             if ((couple && axis == 0) || (mode && *mode != direction))
                 partition_fail(FailureCode::Unsupported);
             mode = direction;
+            if (couple && !derivatives.empty())
+                derivatives[index] = math.add(derivatives[index], component);
             loads[index] = math.add(loads[index], component);
         }
     }
@@ -647,12 +649,16 @@ void verify_equilibrium(const io::SiCase& source, const io::schema::Case& root,
 } // namespace
 
 namespace {
+struct EndLoads {
+    core::PlannedBuffer<R> values;
+    std::optional<std::size_t> moment_axis;
+};
 core::Result<CaseBeamChainEquilibrium>
 solve_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerations generations,
             const case_clock_detail::Grid& clock, const CaseFlowClockLimits& clock_limits,
             const q::BeamLogPrecision& log, const structure::PgReferenceLimits& geometry,
             const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace,
-            core::ResourcePlan& plan, core::PlannedBuffer<R>* axial_followers) noexcept {
+            core::ResourcePlan& plan, EndLoads* end_loads) noexcept {
     auto result = q::partition_entry([&]() -> core::Result<CaseBeamChainEquilibrium> {
         const auto start = std::chrono::steady_clock::now();
         q::ReferenceArithmetic math{geometry, plan};
@@ -687,28 +693,30 @@ solve_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerations gener
         auto load = partition_take(
             plan.allocate<R>(partition_index(q::partition_add(chain.size(), 1)), operation));
         auto values = load.values();
-        std::span<R> followers;
-        if (axial_followers) {
-            *axial_followers =
+        std::span<R> derivatives;
+        if (end_loads) {
+            end_loads->values =
                 partition_take(plan.allocate<R>(partition_index(values.size()), operation));
-            followers = axial_followers->values();
+            derivatives = end_loads->values.values();
         }
         std::optional<std::size_t> mode;
         gather_loads(source, case_beam_analysis_loads(root), chain, std::nullopt, axes, values,
-                     mode, followers, math);
+                     mode, derivatives, math);
         for (std::size_t i = 0; i < chain.size(); ++i) {
             math.visit(1);
             const auto member = partition_take(model.beams.at(partition_index(i))).record();
-            gather_loads(source, member.loads, chain, i, axes, values, mode, followers, math);
+            gather_loads(source, member.loads, chain, i, axes, values, mode, derivatives, math);
         }
         // Backward nodal equilibrium gives the section force on each cut.
         for (std::size_t n = chain.size(); n > 0; --n)
             values[n - 1] = math.add(values[n - 1], values[n]);
         // Use the same ordering as the section law: three forces, then three couples.
         const auto component = mode.value_or(0);
-        if (axial_followers && component != 0)
+        if (end_loads && (component == 1 || component == 2))
             partition_fail(FailureCode::Unsupported);
         const auto load_axis = component % 3;
+        if (end_loads && component >= 3)
+            end_loads->moment_axis = load_axis;
         const bool transverse = component == 1 || component == 2;
         const auto axis = transverse ? 3 - load_axis : load_axis;
         CaseBeamChainEquilibrium out{};
@@ -1372,10 +1380,9 @@ core::Result<CaseBeamWeldPreload> CaseBeamWeldPreload::solve(
     auto result = q::partition_entry([&]() -> core::Result<CaseBeamWeldPreload> {
         const auto start = std::chrono::steady_clock::now();
         CaseBeamWeldPreload out{};
-        core::PlannedBuffer<R> axial_followers;
-        out.state =
-            partition_take(solve_chain(source, chain, generations, clock, clock_limits, log,
-                                       geometry, limits, workspace, plan, &axial_followers));
+        EndLoads end_loads;
+        out.state = partition_take(solve_chain(source, chain, generations, clock, clock_limits, log,
+                                               geometry, limits, workspace, plan, &end_loads));
         try {
             q::ReferenceArithmetic math{geometry, plan};
             math.admit(512);
@@ -1424,16 +1431,26 @@ core::Result<CaseBeamWeldPreload> CaseBeamWeldPreload::solve(
                 add_rest_blocks(out.mass.values(), matrices.mass.values(), i, work);
                 add_rest_blocks(out.damping.values(), matrices.damping.values(), i, work);
             }
-            // At zero chart angle, d(R f) = R (dtheta x f). The residual
-            // subtracts this force in world translation rows. There is no
-            // transpose contribution: a centreline end force has zero arm.
             const auto& axes = reference(chain.front()).endpoints[0].rotation;
-            for (std::size_t n = 0; n < axial_followers.size(); ++n) {
-                const auto& force = axial_followers.values()[n];
-                if (force.sign() == 0)
+            for (std::size_t n = 0; n < end_loads.values.size(); ++n) {
+                const auto& amplitude = end_loads.values.values()[n];
+                if (amplitude.sign() == 0)
                     continue;
-                const auto p = from(force);
+                const auto p = from(amplitude);
                 auto& block = out.stiffness.values()[3 * n];
+                if (end_loads.moment_axis) {
+                    // The bend preserves the common moment axis. For a
+                    // world couple the chart force is J_l(theta)^T R^T M.
+                    // Its negative derivative at zero is -[R^T M]x / 2.
+                    const auto axis = *end_loads.moment_axis;
+                    const auto i = 3 + (axis + 1) % 3, j = 3 + (axis + 2) % 3;
+                    const auto half = m::scale(p, -1);
+                    block[6 * i + j] = m::add(block[6 * i + j], half, work);
+                    block[6 * j + i] = m::subtract(block[6 * j + i], half, work);
+                    continue;
+                }
+                // A centreline follower force contributes -R (dtheta x f)
+                // in the translation rows only.
                 for (std::size_t i = 0; i < 3; ++i) {
                     auto& y = block[6 * i + 4];
                     auto& z = block[6 * i + 5];

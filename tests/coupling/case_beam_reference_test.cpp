@@ -1,5 +1,6 @@
 #include "aero/certified_trigonometry_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
+#include "beam_curved_reference.hpp"
 #include "beam_fixed_free_test_support.hpp"
 #include "beam_preload_reference.hpp"
 #include "beam_weld_spectrum_reference.hpp"
@@ -3218,6 +3219,7 @@ enum class WeldCheck : std::uint8_t {
     SidePreload,
     Compression,
     Follower,
+    Curved,
     Damping,
     Spectrum,
     RestChain,
@@ -3669,7 +3671,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool mixed = follower || check == WeldCheck::MixedLoads;
     const bool member_loads = check == WeldCheck::MemberLoads;
     const bool junction = check == WeldCheck::BendJunction;
-    const bool bend = junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
+    const bool curved_case = check == WeldCheck::Curved;
+    const bool bend =
+        curved_case || junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
     const bool rest_chain = check == WeldCheck::Damping || check == WeldCheck::Spectrum ||
                             check == WeldCheck::ChangedLast || check == WeldCheck::WrongClamp ||
@@ -3680,8 +3684,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool dynamic = timed || rest_chain || check == WeldCheck::InitialAcceleration ||
                          check == WeldCheck::ColdMismatch;
     const bool compression = check == WeldCheck::Compression;
-    const bool preload =
-        follower || compression || check == WeldCheck::Preload || check == WeldCheck::SidePreload;
+    const bool preload = curved_case || follower || compression || check == WeldCheck::Preload ||
+                         check == WeldCheck::SidePreload;
     const bool solve = preload || dynamic || transverse || bend || check == WeldCheck::Solve ||
                        check == WeldCheck::Unsupported || mixed || member_loads ||
                        check == WeldCheck::WrongLoadOwner || check == WeldCheck::WrongOrder;
@@ -4180,8 +4184,12 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             CHECK(loaded->scalar_work > loaded->state.scalar_work);
             CHECK(loaded->scalar_work <= mass.maximum_scalar_work);
             const auto expected = std::make_unique<test::preload::Reference>();
-            for (std::size_t i = 0; i < 4; ++i)
-                test::preload::assemble(*expected, i, compression);
+            for (std::size_t i = 0; i < 4; ++i) {
+                if (curved_case)
+                    test::curved::assemble(*expected, i, axis);
+                else
+                    test::preload::assemble(*expected, i, compression);
+            }
             if (follower)
                 test::preload::follow(*expected);
             const auto threshold = from(exact_decimal("1e-12"));
@@ -4917,6 +4925,25 @@ a::JsonToken preload_case(const BendSection& section) {
                 R"([[1,0,0,0,0,0],[0,2,0,0,0,0],[0,0,3,0,0,0],[0,0,0,4,0,0],[0,0,0,0,5,0],[0,0,0,0,0,6]])"));
     configure_beam_wall_budget(input);
     return input;
+}
+
+TEST_CASE("Curved welded equilibria preserve the full three-dimensional mass damping and tangent",
+          "[.beam-weld-curved][V-BEAM][BM-D01][BM-D06][SI-D04][SI-D05][SI-D09][CN-D04][FD-05]["
+          "verification][negative]") {
+    const auto& section = bend_sections.front();
+    auto input = preload_case(section);
+    auto& beams = input.field("model").field("beams").elements;
+    beams.back().field("section").set("young", a::parse("1000000"));
+    auto& loads = input.field("analysis").field("loads").elements;
+    loads.resize(1);
+    loads.front().set("kind", a::string("couple"));
+    loads.front().field("target").field("target").set("id", a::string("4"));
+    for (const std::size_t axis : {1U, 2U}) {
+        loads.front().field("series").set("value", a::parse(axis == 1 ? "[0,300,0]" : "[0,0,75]"));
+        verify_weld(input, section, axis, WeldCheck::Curved);
+    }
+    loads.front().set("frame", a::string("body"));
+    verify_weld(input, section, 0, WeldCheck::SidePreload);
 }
 
 TEST_CASE(
