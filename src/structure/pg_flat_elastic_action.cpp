@@ -2295,6 +2295,45 @@ PgFlatTangentMoments::PgFlatTangentMoments(const PgFlatVolumeGradient& f, R&& me
       entries_(std::move(entries)),
       entry_indices_(entry_indices) {}
 
+core::Result<PgFlatTangentMoments> PgFlatTangentMoments::prepare_viscosity(
+    const PgFlatMoments& moments, PgFlatRestViscosity viscosity, const PgFlatVolumeGradient& f,
+    const PgReferenceLimits& limits, core::ResourcePlan& memory) noexcept {
+    return core::guard_entry(
+        operation, core::FailureCode::InvalidInput, {},
+        [&]() -> core::Result<PgFlatTangentMoments> {
+            try {
+                ReferenceArithmetic math{limits, memory};
+                math.cancel();
+                if (f.kind != PgFlatGradientKind::Placement ||
+                    moments.plane().size() != planar_count(moment_plane) ||
+                    moments.depth().size() != moment_depth + 1)
+                    partition_fail(core::FailureCode::InvalidInput);
+                check_terms(f, math);
+                constexpr auto shared_live =
+                    planar_count(moment_plane) + moment_depth + 1 + reference_live_rationals;
+                const auto gradient_slots = partition_mul(gradient_lanes, f.terms.size());
+                if (!has_identity_gradient(f, math))
+                    partition_fail(core::FailureCode::Unsupported);
+                math.admit(
+                    partition_add(shared_live + std::uint64_t{3} * strain_slots, gradient_slots));
+                const IsotropicLaw material{viscosity.lambda, viscosity.twice_mu};
+                const auto bulk =
+                    math.add(material.twice_mu, math.mul(math.constant("3"), material.lambda));
+                if (material.twice_mu.sign() < 0 || bulk.sign() < 0)
+                    partition_fail(core::FailureCode::InvalidInput);
+                auto tables =
+                    integrate_reference_tangent(moments, f.jacobian_cubic_metres, material, math);
+                auto measure = math.copy(f.jacobian_cubic_metres);
+                math.cancel();
+                return PgFlatTangentMoments{
+                    f,  std::move(measure), std::move(tables), reference_tangent_indices,
+                    {}, math.info()};
+            } catch (const PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
+}
+
 core::Result<PgFlatTangentMoments>
 PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElasticLaw& law,
                               const PgFlatVolumeGradient& f, const PgReferenceLimits& limits,

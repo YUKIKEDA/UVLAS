@@ -71,6 +71,8 @@ set(UVLAS_STRUCTURE_SOURCES src/structure/exact_polynomial.cpp src/structure/pg_
     src/structure/pg_full_trace.cpp src/structure/pg_global_constraints.cpp
     src/structure/pg_sparse_chart.cpp src/structure/pg_chart_candidate.cpp
     src/structure/pg_support_history.cpp src/structure/pg_rigid_support_rows.cpp
+    src/structure/pg_rigid_trace_action.cpp
+    src/structure/pg_beam_axial.cpp
     src/structure/pg_volume_mass_reference.cpp src/structure/pg_volume_position.cpp
     src/structure/pg_flat_placement.cpp src/structure/pg_flat_orientation.cpp
     src/structure/pg_flat_line_search.cpp src/structure/pg_flat_correction.cpp
@@ -222,6 +224,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
     src/coupling/case_beam_reference_velocity.cpp
     src/coupling/case_beam_inertia_newton.cpp
     src/coupling/case_beam_modal.cpp
+    src/coupling/pg_beam_rest_shell.cpp
     src/coupling/case_beam_step_state.cpp
     src/coupling/case_beam_loaded_startup.cpp
     src/coupling/case_beam_first_newton.cpp

@@ -1110,7 +1110,15 @@ core::Result<CaseBeamWeldAcceleration> recover_case_weld_acceleration(
             connect_clamped(source, model, partition_take(checked.identity()), members, math, plan,
                             balance.nodes, balance.edges);
             // Qualify every owner before projecting the ledger onto individual members.
-            static_cast<void>(particle_ledger(source, model, chain, math));
+            if (model.masses.size() == 1) {
+                const auto only = partition_take(model.masses.at(0)).record();
+                if (const auto* body = std::get_if<io::schema::MassRigid>(&only))
+                    static_cast<void>(partition_take(
+                        case_beam_tip_body(source, root, *body, reference(chain.back()), math)));
+                else
+                    static_cast<void>(particle_ledger(source, model, chain, math));
+            } else
+                static_cast<void>(particle_ledger(source, model, chain, math));
             auto nodes = balance.nodes.values();
             balance.graph_work = math.info();
             const auto order = q::partition_mul(6, chain.size());
@@ -1313,6 +1321,100 @@ bool translated_copy(const CaseBeamReferenceData& a, const CaseBeamReferenceData
     return true;
 }
 
+CaseBeamWeldTipBody tip_body_ledger(const io::SiCase& source, const io::schema::Case& root,
+                                    const io::schema::MassRigid& input,
+                                    const CaseBeamReferenceData& ref,
+                                    q::ReferenceArithmetic& math) {
+    const auto ledger = input.ledger.record();
+    const auto* add = std::get_if<io::schema::LedgerAdd>(&ledger);
+    const auto target = input.target.record();
+    if (!add || !case_beam_matches_target(target.target.record(), ref.beam) ||
+        target.side.text() != "interior")
+        partition_fail(FailureCode::Unsupported);
+    const auto station =
+        quantity(source, partition_take(target.coordinates.at(0)), {{1, 0, 0, 0}}, math);
+    if (station != ref.material_length_metres)
+        partition_fail(FailureCode::Unsupported);
+    const auto name = add->source.text();
+    math.charge(name.size());
+    if (!case_beam_matches_target(add->owner.record(), ref.beam) || name.empty() ||
+        std::ranges::equal(name, ref.declared_section_source.values()) ||
+        partition_take(target.coordinates.at(1)).number().sign != 0 ||
+        partition_take(target.coordinates.at(2)).number().sign != 0)
+        partition_fail(FailureCode::InvalidInput);
+    CaseBeamWeldTipBody out{};
+    out.beam = ref.beam;
+    out.mass_id = input.id.unsigned_value();
+    out.source = partition_take(math.plan.allocate<char>(partition_index(name.size()), operation));
+    std::ranges::copy(name, out.source.values().begin());
+    out.mass_kg = quantity(source, input.mass, {{0, 1, 0, 0}}, math);
+    if (out.mass_kg.sign() <= 0)
+        partition_fail(FailureCode::InvalidInput);
+    const auto& end = ref.endpoints[1];
+    const auto frame =
+        case_beam_read_frame(source, input.frame.record(), ref.material_length_metres, math);
+    if (frame.origin_metres != end.origin_metres || frame.rotation != end.rotation)
+        partition_fail(FailureCode::Unsupported);
+    if (!root.initial)
+        partition_fail(FailureCode::Unsupported);
+    const auto cold_input = root.initial->record();
+    const auto* cold = std::get_if<io::schema::InitialCold>(&cold_input);
+    if (!cold || cold->state.record().rigids.size() != 1)
+        partition_fail(FailureCode::InvalidInput);
+    const auto rigid = partition_take(cold->state.record().rigids.at(0)).record();
+    if (rigid.rigid.unsigned_value() != out.mass_id)
+        partition_fail(FailureCode::InvalidInput);
+    const auto state = rigid.state.record();
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto r = partition_index(i);
+        out.centre_metres[i] =
+            quantity(source, partition_take(input.center.at(r)), {{1, 0, 0, 0}}, math);
+        if (quantity(source, partition_take(state.position.at(r)), {{1, 0, 0, 0}}, math) !=
+                end.origin_metres[i] ||
+            partition_take(state.linear_velocity.at(r)).number().sign != 0 ||
+            partition_take(state.angular_velocity.at(r)).number().sign != 0)
+            partition_fail(FailureCode::InvalidInput);
+        const auto inertia = partition_take(input.inertia.at(r));
+        const auto rotation = partition_take(state.rotation.at(r));
+        for (std::size_t j = 0; j < 3; ++j) {
+            const auto c = partition_index(j);
+            out.central_inertia_kg_m2[3 * i + j] =
+                quantity(source, partition_take(inertia.at(c)), {{2, 1, 0, 0}}, math);
+            if (quantity(source, partition_take(rotation.at(c)), {{0, 0, 0, 0}}, math) !=
+                end.rotation[3 * i + j])
+                partition_fail(FailureCode::InvalidInput);
+        }
+    }
+    q::check_beam_central_inertia(out.central_inertia_kg_m2, math);
+    return out;
+}
+
+// At rest the last chart is anchored at the specified tip frame.
+// World translation is pulled back by R^T. Right angular rates are body rates.
+void add_tip_inertia(CaseBeamWeldRest::Block& block, const CaseBeamWeldTipBody& body,
+                     const q::BeamMatrix3& rotation, q::ReferenceArithmetic& math, m::Work& work) {
+    std::array<q::BeamVector, 6> columns;
+    for (std::size_t i = 0; i < 3; ++i) {
+        for (std::size_t k = 0; k < 3; ++k)
+            columns[i][k] = math.copy(rotation[3 * i + k]);
+        const auto j = (i + 1) % 3, k = (i + 2) % 3;
+        columns[3 + i][j] = math.neg(body.centre_metres[k]);
+        columns[3 + i][k] = math.copy(body.centre_metres[j]);
+    }
+    for (std::size_t i = 0; i < 6; ++i)
+        for (std::size_t j = 0; j < 6; ++j) {
+            auto entry = math.constant("0");
+            for (std::size_t k = 0; k < 3; ++k)
+                entry = math.add(entry, math.mul(columns[i][k], columns[j][k]));
+            entry = math.mul(entry, body.mass_kg);
+            if (i >= 3 && j >= 3)
+                entry = math.add(entry, body.central_inertia_kg_m2[(i - 3) * 3 + j - 3]);
+            const auto value =
+                case_pg_intervals::rational(entry, math.leaf_limits.maximum_value_bits, work);
+            block[6 * i + j] = m::add(block[6 * i + j], value, work);
+        }
+}
+
 void add_particle_mass(std::span<CaseBeamWeldRest::Block> blocks, const CaseBeamFrameResult& point,
                        const I& mass, std::size_t start, m::Work& work) {
     const auto columns = point.columns.values();
@@ -1338,6 +1440,16 @@ void add_rest_blocks(std::span<CaseBeamWeldRest::Block> blocks, std::span<const 
         }
 }
 } // namespace
+core::Result<CaseBeamWeldTipBody> case_beam_tip_body(const io::SiCase& source,
+                                                     const io::schema::Case& root,
+                                                     const io::schema::MassRigid& body,
+                                                     const CaseBeamReferenceData& ref,
+                                                     q::ReferenceArithmetic& math) noexcept {
+    return q::partition_entry([&]() -> core::Result<CaseBeamWeldTipBody> {
+        return tip_body_ledger(source, root, body, ref, math);
+    });
+}
+
 core::Result<CaseBeamWeldRest>
 CaseBeamWeldRest::assemble(const io::SiCase& source, Chain chain,
                            CaseBeamMassGenerations generations, const q::BeamLogPrecision& log,
@@ -1381,7 +1493,14 @@ CaseBeamWeldRest::assemble(const io::SiCase& source, Chain chain,
             const Members members{chain, {}};
             connect_clamped(source, model, partition_take(checked.identity()), members, math, plan,
                             out.nodes, out.edges);
-            out.added_particles = particle_ledger(source, model, chain, math);
+            if (model.masses.size() == 1) {
+                const auto item = partition_take(model.masses.at(0)).record();
+                if (const auto* body = std::get_if<io::schema::MassRigid>(&item))
+                    out.tip_body.emplace(
+                        tip_body_ledger(source, root, *body, reference(chain.back()), math));
+            }
+            if (!out.tip_body)
+                out.added_particles = particle_ledger(source, model, chain, math);
             const auto support = partition_take(model.supports.at(0)).record();
             const auto* fixed = std::get_if<io::schema::SupportConstraint>(&support);
             if (!fixed)
@@ -1468,6 +1587,9 @@ CaseBeamWeldRest::assemble(const io::SiCase& source, Chain chain,
                 add_particle_mass(out.mass.values(), point, from(particle.mass_kg), particle.member,
                                   work);
             }
+            if (out.tip_body)
+                add_tip_inertia(out.mass.values().back(), *out.tip_body,
+                                reference(chain.back()).endpoints[1].rotation, math, work);
             check_time();
             out.scalar_work = work.used;
             return out;

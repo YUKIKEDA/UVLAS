@@ -18,7 +18,9 @@
 #include "coupling/case_beam_weld_interval.hpp"
 #include "coupling/case_pg_interval_private.hpp"
 #include "coupling/enclosed_linear_private.hpp"
+#include "coupling/pg_beam_rest_shell.hpp"
 #include "io/case_schema_test_adapter.hpp"
+#include "pg_beam_modal_data.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -3427,6 +3429,8 @@ enum class WeldCheck : std::uint8_t {
     ParticleTime,
     PlanarTime,
     ParticleBend,
+    RigidBend,
+    RigidRestart,
     Preload,
     SidePreload,
     Compression,
@@ -3436,6 +3440,8 @@ enum class WeldCheck : std::uint8_t {
     Damping,
     Spectrum,
     ParticleSpectrum,
+    RigidSpectrum,
+    RotatedRigidSpectrum,
     ParticleInvalid,
     ParticleUnsupported,
     RestChain,
@@ -3698,7 +3704,8 @@ void verify_spin(const c::CaseBeamWeldInterval& result, WeldCheck check,
     }
 }
 
-void verify_planar_step(const c::CaseBeamWeldFrame& frame, bool particles) {
+void verify_planar_step(const c::CaseBeamWeldFrame& frame, WeldCheck check, bool initial = false,
+                        std::size_t index = 0) {
     namespace m = aero::detail::p1;
     using I = m::Interval;
     m::Work work{0, 1000000, {}};
@@ -3716,49 +3723,112 @@ void verify_planar_step(const c::CaseBeamWeldFrame& frame, bool particles) {
     };
     // Independently integrated in beam-weld-motion-oracle.py. The six
     // planar DOFs are repeated for displacement, speed and acceleration.
-    const auto reference = particles ? std::array{"-9.6086554223626307991576819174713e-7",
-                                                  "-0.00017761925557745244920911579470773",
-                                                  "-0.00054708356151458673668775651489444",
-                                                  "-0.000013178787619789111554883146984114",
-                                                  "0.0028081769493007183069652138503082",
-                                                  "0.012352163272879029440668067403296",
-                                                  "-0.00073794473643745004537530997126180",
-                                                  "-0.13641158828348348099260093033553",
-                                                  "-0.42016017524320261377619700343893",
-                                                  "-0.010121308891998037674150256883799",
-                                                  "2.1566798970629516597492842370367",
-                                                  "9.4864613935710946104330757657313",
-                                                  "-0.56674155758396163484823805792906",
-                                                  "-139.38464970392470740104300919127",
-                                                  "181.86462926945524662728890058559",
-                                                  "-7.7731652290544929337473972867579",
-                                                  "811.01935319891968091399286371757",
-                                                  "759.66153452458583525715124963049",
-                                                  "0.034262589101609526937238057716981",
-                                                  "-0.46104570018002774270762381868246",
-                                                  "0.051054610140429461002621921631716"}
-                                     : std::array{"-4.6162214854888016216228292542572e-7",
-                                                  "-0.00019678294425348729546360778040341",
-                                                  "-0.00060584692148542633584757701661820",
-                                                  "-0.000012719058948148889478135221535322",
-                                                  "0.0028048310546710214638264475908577",
-                                                  "0.012469969955518397282429622239015",
-                                                  "-0.00035452581008553996454063328672696",
-                                                  "-0.15112930118667824291605077534982",
-                                                  "-0.46529043570080742593093914876277",
-                                                  "-0.0097682372721783471192078501391276",
-                                                  "2.1541102499873444842187117497787",
-                                                  "9.5769369258381291129059498795638",
-                                                  "-0.27227582214569469276720636420630",
-                                                  "-109.00370641290459220664847461949",
-                                                  "740.03717782176910527866607996104",
-                                                  "-7.5020062250329705875516289068500",
-                                                  "755.76623797850089484592450723162",
-                                                  "392.39918770030335373151324189134",
-                                                  "0.015996684729673261680845709018612",
-                                                  "-0.19141113697797180452392055511894",
-                                                  "0.080128425394448320016376644587721"};
-    const auto entry = [&](std::size_t i) { return from(exact_decimal(reference.at(i))); };
+    constexpr std::array body_initial{"0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "2.4123106844472794356931251992735",
+                                      "-10.223642421785253557883008486939",
+                                      "0",
+                                      "2.2189218150810475831195362586970",
+                                      "-1.0546835770386773928637035536709",
+                                      "0",
+                                      "-0.0088539803825133281666907451694596",
+                                      "-0.00030354378872806031961394296245997"};
+    constexpr std::array body_step{
+        "-8.7208631280895068975735608844737e-12",   "0.0000039314610718924081171817317721396",
+        "0.000010633529600086023189234565262263",   "-1.0829960769758318691316381050537e-11",
+        "0.0000055046650102680255827661336544749",  "-0.0000031603299244216626601246957278647",
+        "-6.6976228823727412973364947592758e-9",    "0.0030193621032133694339955700010032",
+        "0.0081665507328660658093321461214179",     "-8.3174098711743887549309806468123e-9",
+        "0.0042275827278858436475643906466368",     "-0.0024271333819558369229757663190001",
+        "-0.0000051437743736622653163544279751238", "1.1127147530442280074620351611337",
+        "11.383732173733765320508592464719",        "-0.0000063877707810619305637869931367519",
+        "2.1373226274758041297696838872685",        "-1.3366966488227440604135367561566",
+        "-1.7728939390428593683104487687503e-7",    "-0.040510819882439240446591088534118",
+        "-0.0063274279927955335611494159787861"};
+    const auto reference = (check == WeldCheck::RigidBend || check == WeldCheck::RigidRestart)
+                               ? (initial ? body_initial : body_step)
+                           : check == WeldCheck::ParticleBend
+                               ? std::array{"-9.6086554223626307991576819174713e-7",
+                                            "-0.00017761925557745244920911579470773",
+                                            "-0.00054708356151458673668775651489444",
+                                            "-0.000013178787619789111554883146984114",
+                                            "0.0028081769493007183069652138503082",
+                                            "0.012352163272879029440668067403296",
+                                            "-0.00073794473643745004537530997126180",
+                                            "-0.13641158828348348099260093033553",
+                                            "-0.42016017524320261377619700343893",
+                                            "-0.010121308891998037674150256883799",
+                                            "2.1566798970629516597492842370367",
+                                            "9.4864613935710946104330757657313",
+                                            "-0.56674155758396163484823805792906",
+                                            "-139.38464970392470740104300919127",
+                                            "181.86462926945524662728890058559",
+                                            "-7.7731652290544929337473972867579",
+                                            "811.01935319891968091399286371757",
+                                            "759.66153452458583525715124963049",
+                                            "0.034262589101609526937238057716981",
+                                            "-0.46104570018002774270762381868246",
+                                            "0.051054610140429461002621921631716"}
+                               : std::array{"-4.6162214854888016216228292542572e-7",
+                                            "-0.00019678294425348729546360778040341",
+                                            "-0.00060584692148542633584757701661820",
+                                            "-0.000012719058948148889478135221535322",
+                                            "0.0028048310546710214638264475908577",
+                                            "0.012469969955518397282429622239015",
+                                            "-0.00035452581008553996454063328672696",
+                                            "-0.15112930118667824291605077534982",
+                                            "-0.46529043570080742593093914876277",
+                                            "-0.0097682372721783471192078501391276",
+                                            "2.1541102499873444842187117497787",
+                                            "9.5769369258381291129059498795638",
+                                            "-0.27227582214569469276720636420630",
+                                            "-109.00370641290459220664847461949",
+                                            "740.03717782176910527866607996104",
+                                            "-7.5020062250329705875516289068500",
+                                            "755.76623797850089484592450723162",
+                                            "392.39918770030335373151324189134",
+                                            "0.015996684729673261680845709018612",
+                                            "-0.19141113697797180452392055511894",
+                                            "0.080128425394448320016376644587721"};
+    // --tip-restart uses the same physical state on both sides of the boundary.
+    constexpr std::array continuation{
+        std::array{
+            "-8.9282452543793685923343275009454e-11",   "0.000011521379569531522892460282124697",
+            "0.000038874543760497513832903098185348",   "-1.4768234887045075932840274365719e-10",
+            "0.000018716146166218059458082821014156",   "-0.0000087590124223504308449472703202420",
+            "-5.9638759710469895726012308861560e-8",    "0.0048226033717823836694154033370967",
+            "0.018966915297574002877893384577790",      "-1.0233016410427366482430533293297e-7",
+            "0.0087372232851410114670550856766893",     "-0.0034907436977573483249518151806124",
+            "-0.000038944201626091192829104882572179",  "0.61193259583838035769956608186303",
+            "6.2040429980819828214660017274108",        "-0.000070072538323999600500017171510185",
+            "2.3811427696331929115923697775413",        "-0.19550657675486650443580934805422",
+            "-0.0000024697177211120710551336451950725", "-0.046739126853579549255696330378783",
+            "-0.0089747501362998032316325142908701"},
+        std::array{
+            "-1.9093840712398783704569799504196e-10",   "0.000016717767681586986362541523294986",
+            "0.000059413453751455405813514904327289",   "-3.4059389272399273456409621996727e-10",
+            "0.000028699808983258265201857298408345",   "-0.000010793316117950907231667167547142",
+            "-1.2632416637994326826093069553915e-7",    "0.0055703504542260000553370847690155",
+            "0.022064308097324320643273041945127",      "-2.4514704930690364154987251314580e-7",
+            "0.010966294444403250288910054439131",      "-0.0013793186275636575675258545502127",
+            "-0.000082956683831265503799082200650696",  "0.84257322071420458992591963849576",
+            "1.6555738413754966768901528525243",        "-0.00018433046650923984400046260305182",
+            "2.2332819158102023745730471303392",        "3.3409021961949422556241802023210",
+            "-0.0000058501671730515144004186731945936", "-0.044466050478504309644330318179202",
+            "-0.0095430777047699719097182466553589"}};
+    const auto& selected = index ? continuation.at(index - 1) : reference;
+    const auto entry = [&](std::size_t i) { return from(exact_decimal(selected.at(i))); };
     REQUIRE(frame.states.size() == 2);
     REQUIRE(frame.physical.size() == 4);
     for (std::size_t k = 0; k < 4; ++k) {
@@ -3796,8 +3866,12 @@ void verify_planar_step(const c::CaseBeamWeldFrame& frame, bool particles) {
     }
     for (std::size_t k = 0; k < 6; ++k)
         near(frame.reaction[k], k < 2 ? entry(18 + k) : k == 5 ? entry(20) : m::integer(0));
-    REQUIRE(frame.observations.size() == 1);
-    const auto& point = frame.observations.values().front();
+    if (initial)
+        return;
+    REQUIRE(frame.observations.size() == (check == WeldCheck::RigidRestart ? 3 : 1));
+    for (std::size_t j = 0; j < frame.observations.size(); ++j)
+        CHECK(frame.observations.values()[j].has_value() == (index == j));
+    const auto& point = frame.observations.values()[index];
     if (!point) {
         FAIL("missing tip position");
         return;
@@ -4008,7 +4082,8 @@ struct LinearTip {
 };
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
                  WeldCheck check = WeldCheck::Normal, TipError* previous = nullptr,
-                 LinearTip* linear_tip = nullptr) {
+                 LinearTip* linear_tip = nullptr, pg_mixed::Chain* modal_chain = nullptr,
+                 pg_mixed::Shell* shell = nullptr) {
     namespace m = aero::detail::p1;
     namespace pchip = aero::detail::pchip;
     namespace linear = numerics::linear;
@@ -4023,9 +4098,11 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         curved_case || junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
     const bool particles = check == WeldCheck::ParticleSpectrum;
+    const bool rotated_tip = check == WeldCheck::RotatedRigidSpectrum;
+    const bool rigid_tip = rotated_tip || check == WeldCheck::RigidSpectrum;
     const bool bad_particle =
         check == WeldCheck::ParticleInvalid || check == WeldCheck::ParticleUnsupported;
-    const bool rest_chain = particles || bad_particle || linear_tip ||
+    const bool rest_chain = particles || rigid_tip || bad_particle || linear_tip ||
                             check == WeldCheck::Damping || check == WeldCheck::Spectrum ||
                             check == WeldCheck::ChangedLast || check == WeldCheck::WrongClamp ||
                             check == WeldCheck::RestChain || check == WeldCheck::BrokenChain;
@@ -4033,7 +4110,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                          check == WeldCheck::SpinChart;
     const bool timed = torsion ||
                        (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime) ||
-                       check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend;
+                       check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend ||
+                       check == WeldCheck::RigidBend || check == WeldCheck::RigidRestart;
     const bool dynamic = timed || rest_chain || check == WeldCheck::InitialAcceleration ||
                          check == WeldCheck::ColdMismatch;
     const bool stronger = check == WeldCheck::CompressionModes;
@@ -4051,7 +4129,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
     const c::CaseFlowClockLimits clock_limits{
         {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
-        torsion ? 2U : 1U,
+        (torsion || check == WeldCheck::RigidRestart) ? 2U : 1U,
         3};
     const auto clock =
         take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
@@ -4155,12 +4233,14 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             core::ScopeId{12},
             core::ScopeId{13},
             0.};
-        const auto order = static_cast<core::Index>(6 * count);
-        components.resize(6 * count);
-        modal_units.resize(6 * count);
+        const auto size = 6 * count + (shell ? shell->interior : 0);
+        const auto order = static_cast<core::Index>(size);
+        components.resize(size);
+        modal_units.resize(size);
         for (std::size_t i = 0; i < components.size(); ++i) {
-            modal_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
-            components[i] = i % 6 < 3 ? 1. : 2.;
+            modal_units[i] = {
+                static_cast<std::int8_t>(i >= 6 * count || i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
+            components[i] = i >= 6 * count || i % 6 < 3 ? 1. : 2.;
         }
         return eig::GeneralizedRequest{
             {{components, 4.},
@@ -4177,11 +4257,147 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
              linear::RetainedPrecision{core::NumericalGeneration{52}},
              {},
              nullptr},
-            {order, order, {6 * count, 0, 0, 1}, linear::EstimateAdmission{1U << 28U}},
+            {order, order, {size, 0, 0, 1}, linear::EstimateAdmission{1U << 28U}},
             {},
             false};
     };
-    if (check == WeldCheck::Spectrum || particles) {
+    if (shell) {
+        const auto request = modes_request(original.front());
+        const auto intervals = [](const auto& entries) {
+            std::vector<m::Interval> result;
+            result.reserve(entries.size());
+            for (const double x : entries)
+                result.push_back(c::enclosed_linear::finite_word(x));
+            return result;
+        };
+        auto stiffness = intervals(shell->stiffness);
+        const auto inertia = intervals(shell->mass);
+        // The independently placed plate is centred at (1,0,0) on its
+        // attachment face; orientation is the identity in world axes.
+        structure::detail::BeamMatrix3 axes{};
+        for (auto i : {0U, 4U, 8U})
+            axes[i] = q("1");
+        const structure::detail::BeamVector point{q("1"), {}, {}};
+
+        const c::PgBeamRestAttachment attached{
+            request.scales.context, original.back(), {axes, point},
+            shell->interior,        stiffness,       inertia};
+        const auto extract = [&](const auto& policy, const auto& plate) {
+            return c::solve_pg_beam_rest_modes(source, members, original, generations, plate,
+                                               policy, log, chain_limits, mass, 5000000, workspace,
+                                               plan);
+        };
+        const auto reject = [&](const auto& policy, const auto& plate, core::FailureCode expected) {
+            const auto rejected = extract(policy, plate);
+            REQUIRE_FALSE(rejected);
+            CHECK(rejected.error().code == expected);
+            unchanged();
+        };
+        auto stale = attached;
+        ++stale.endpoint.revision;
+        reject(request, stale, core::FailureCode::StaleGeneration);
+        const auto& other = members.back().trial.placement().ends[0];
+        reject(request,
+               c::PgBeamRestAttachment{request.scales.context,
+                                       original.back(),
+                                       {other.rotation, other.origin_metres},
+                                       shell->interior,
+                                       stiffness,
+                                       inertia},
+               core::FailureCode::StaleGeneration);
+        auto other_context = attached;
+        other_context.context.cache.chart = core::ChartGeneration{9};
+        reject(request, other_context, core::FailureCode::StaleGeneration);
+        axes[0] = q("-1");
+        axes[4] = q("-1");
+        reject(request, attached, core::FailureCode::StaleGeneration);
+        axes[0] = q("1");
+        axes[4] = q("1");
+        const auto saved = stiffness.back();
+        stiffness.back() = {m::integer(1).lower, {}};
+        reject(request, attached, core::FailureCode::InvalidInput);
+        stiffness.back() = saved;
+        auto short_input = attached;
+        short_input.mass = short_input.mass.subspan(1);
+        reject(request, short_input, core::FailureCode::InvalidInput);
+        auto limited = request;
+        --limited.limits.maximum_order;
+        reject(limited, attached, core::FailureCode::ResourceExceeded);
+        auto loose = request;
+        loose.accuracy.residual.budget = std::nextafter(1e-10, 1.);
+        reject(loose, attached, core::FailureCode::InvalidInput);
+        const auto result = [&] {
+            if (!shell->prepared)
+                return extract(request, attached);
+            const auto& parent = *shell->prepared;
+            auto changed = parent.chart;
+            changed.bytes[0] ^= std::byte{1};
+            const auto stale_chart =
+                parent.owner.bind(changed, request.scales.context, original.back());
+            REQUIRE_FALSE(stale_chart);
+            CHECK(stale_chart.error().code == core::FailureCode::StaleGeneration);
+            auto old = request.scales.context;
+            old.cache.matrix = core::NumericalGeneration{2};
+            const auto stale_matrix = parent.owner.bind(parent.chart, old, original.back());
+            REQUIRE_FALSE(stale_matrix);
+            CHECK(stale_matrix.error().code == core::FailureCode::StaleGeneration);
+            const auto actual =
+                take(parent.owner.bind(parent.chart, request.scales.context, original.back()));
+            REQUIRE(actual.interior_order == shell->interior);
+            auto mixed_plate = actual;
+            mixed_plate.stiffness = stiffness;
+            reject(request, mixed_plate, core::FailureCode::InvalidInput);
+            return extract(request, actual);
+        }();
+        unchanged();
+        if (!result) {
+            FAIL("Joined beam modes failure " << static_cast<int>(result.error().code) << " at "
+                                              << plan.allocated_bytes());
+            return;
+        }
+        CAPTURE(plan.allocated_bytes(), result->residual_upper, result->normalization_upper,
+                result->orthogonality_upper);
+        INFO("Upper bounds " << std::scientific << result->residual_upper << " "
+                             << result->normalization_upper << " " << result->orthogonality_upper);
+        CHECK(result->endpoint == original.back());
+        CHECK(result->basis.generation() == core::NumericalGeneration{52});
+        CHECK(result->eigenvalues.generation() == core::NumericalGeneration{52});
+        CHECK(result->mass.generation() == attached.context.cache.matrix);
+        CHECK(result->stiffness.generation() == attached.context.cache.matrix);
+        CHECK(result->context == request.scales.context);
+        CHECK(result->residual_upper <= 1e-10);
+        CHECK(result->normalization_upper <= 1e-8);
+        CHECK(result->orthogonality_upper <= 1e-8);
+        const auto n = 6 * count + shell->interior;
+        REQUIRE(result->mass_error.size() == n);
+        REQUIRE(result->stiffness_error.size() == n);
+        REQUIRE(result->free_coordinates.size() == n);
+        for (std::size_t i = 0; i < n; ++i)
+            CHECK(result->free_coordinates.values()[i] == i + 6);
+        const auto unpack = [](const auto& data) {
+            const auto& pair = std::get<numerics::TwoWord<double>>(data.storage());
+            std::vector<double> words(pair.hi.values().size());
+            for (std::size_t i = 0; i < words.size(); ++i)
+                words[i] = pair.hi.values()[i] + pair.lo.values()[i];
+            return words;
+        };
+        shell->eigenvalues = unpack(result->eigenvalues);
+        shell->basis = unpack(result->basis);
+        shell->physical_k = unpack(result->stiffness);
+        shell->physical_m = unpack(result->mass);
+        REQUIRE(result->damping_error.size() == n);
+        CHECK(result->damping.generation() == attached.context.cache.matrix);
+        shell->physical_c = unpack(result->damping);
+        REQUIRE(result->clamp_reactions.size() == n);
+        for (const auto& row : result->clamp_reactions.values()) {
+            for (const auto& part : {row.force_newtons, row.moment_newton_metres})
+                for (const auto& value : part)
+                    shell->reactions.push_back(
+                        std::ldexp(value.lower.mantissa.convert_to<double>(), value.lower.power));
+        }
+        return;
+    }
+    if (check == WeldCheck::Spectrum || particles || rigid_tip) {
         const auto request = modes_request(original.front());
         const auto extract = [&](const auto& policy, const auto& ids) {
             return c::solve_case_weld_rest_modes(source, members, ids, generations, policy, log,
@@ -4222,14 +4438,23 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         REQUIRE(values.hi.values().size() == 6 * count);
         const auto& basis = std::get<numerics::TwoWord<double>>(modes->basis.storage());
         REQUIRE(basis.hi.values().size() == 36 * count * count);
-        const test::weld_spectrum::Reference<50> reference(count, particles);
-        const test::weld_spectrum::Reference<75> refined(count, particles);
-        if (particles) {
+        const test::weld_spectrum::Reference<50> reference(count, particles, rigid_tip);
+        const test::weld_spectrum::Reference<75> refined(count, particles, rigid_tip);
+        if (particles || rigid_tip) {
             namespace en = coupling::detail::enclosed_linear;
             const auto& assembly = modes->original;
-            REQUIRE(assembly.added_particles.size() == 2 * count);
+            REQUIRE(assembly.added_particles.size() == (particles ? 2 * count : 0));
+            REQUIRE(assembly.tip_body.has_value() == rigid_tip);
+            if (assembly.tip_body) {
+                const auto& body = *assembly.tip_body;
+                CHECK(body.mass_id == 19);
+                CHECK(body.beam == 4);
+                CHECK(body.mass_kg == q("1", "50000"));
+                CHECK(body.centre_metres[0] == q("1", "10"));
+                CHECK(std::ranges::equal(body.source.values(), std::string_view{"tip"}));
+            }
             CHECK(assembly.evaluations == 1);
-            for (std::size_t k = 0; k < 2 * count; ++k) {
+            for (std::size_t k = 0; k < assembly.added_particles.size(); ++k) {
                 const auto& row = assembly.added_particles.values()[k];
                 CHECK(row.mass_id == k + 1);
                 CHECK(row.beam == k / 2 + 1);
@@ -4244,14 +4469,22 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 const auto node = k / 3;
                 for (std::size_t r = 0; r < 6; ++r)
                     for (std::size_t col = 0; col < 6; ++col) {
-                        auto expected = reference.particle_element_mass(r + (k % 3 == 2 ? 6 : 0),
-                                                                        col + (k % 3 == 1 ? 6 : 0));
+                        // A quarter turn around world z only transforms translations.
+                        // Right rotation components remain in the end frame.
+                        const auto row = rotated_tip && r < 2 ? 1 - r : r;
+                        const auto column = rotated_tip && col < 2 ? 1 - col : col;
+                        auto expected = reference.particle_element_mass(
+                            row + (k % 3 == 2 ? 6 : 0), column + (k % 3 == 1 ? 6 : 0));
                         if (k % 3 == 0) {
                             if (node == count)
                                 expected = 0;
                             if (node > 0)
-                                expected += reference.particle_element_mass(r + 6, col + 6);
+                                expected += reference.particle_element_mass(row + 6, column + 6);
                         }
+                        if (node == count && rigid_tip)
+                            expected += reference.body_entry(row, column);
+                        if (rotated_tip && ((r == 0) != (col == 0)))
+                            expected = -expected;
                         const auto& actual = assembly.mass.values()[k][6 * r + col];
                         const auto delta = m::subtract(
                             actual, en::finite_word(expected.convert_to<double>()), work);
@@ -4311,6 +4544,35 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             const auto& node = result->nodes.values()[i];
             CHECK(node.target == original[i / 2]);
             CHECK(node.representative == ((i && i % 2 == 0) ? i - 1 : i));
+        }
+        if (modal_chain) {
+            const auto extract_blocks = [](auto matrix) {
+                pg_mixed::Chain::Blocks values(matrix.size());
+                const auto word = [](const m::Bound& bound) {
+                    return std::ldexp(bound.mantissa.convert_to<double>(), bound.power);
+                };
+                for (std::size_t i = 0; i < matrix.size(); ++i)
+                    for (std::size_t j = 0; j < 36; ++j) {
+                        const auto& entry = matrix[i][j];
+                        const auto lo = word(entry.lower), hi = word(entry.upper);
+                        REQUIRE(std::isfinite(lo));
+                        REQUIRE(std::isfinite(hi));
+                        // The exact straight, centred section has structural
+                        // zeros. Accept only a tiny enclosure containing zero
+                        // or a unique binary64 projection of both endpoints.
+                        if (lo <= 0 && hi >= 0) {
+                            REQUIRE(hi - lo < 1e-30);
+                            values[i][j] = 0.;
+                        } else {
+                            REQUIRE(hi == lo);
+                            values[i][j] = lo;
+                        }
+                    }
+                return values;
+            };
+            modal_chain->stiffness = extract_blocks(result->stiffness.values());
+            modal_chain->mass = extract_blocks(result->mass.values());
+            return;
         }
         if (linear_tip) {
             linear_tip->relative =
@@ -4386,7 +4648,10 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 c::J1EndpointRefinement{core::RhsGeneration{33}, core::NumericalGeneration{34}}};
             auto too_short = clock_limits;
             too_short.maximum_steps_per_interval =
-                (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime) ? 1 : 0;
+                (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime ||
+                 check == WeldCheck::RigidRestart)
+                    ? 1
+                    : 0;
             const auto rejected = c::run_case_beam_weld_interval(
                 source, members, generations, clock, too_short, log, chain_limits, mass, accuracy,
                 correction, workspace, plan);
@@ -4401,13 +4666,43 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 FAIL("weld step failure " << static_cast<int>(run.error().code) << " at "
                                           << plan.allocated_bytes() << " bytes");
             CAPTURE(run->iterations, plan.allocated_bytes());
+            if (check == WeldCheck::RigidRestart) {
+                const auto frames = run->frames.values();
+                REQUIRE(frames.size() == 5);
+                using Side = aero::detail::pchip::RequestedSide;
+                constexpr std::array steps{0U, 1U, 2U, 0U, 1U};
+                constexpr std::array sides{Side::Right, Side::Automatic, Side::Left, Side::Right,
+                                           Side::Left};
+                for (std::size_t t = 0; t < frames.size(); ++t) {
+                    CAPTURE(t, frames[t].iterations);
+                    verify_planar_step(frames[t], check, t == 0, t < 2 ? 0U : t == 4 ? 2U : 1U);
+                    for (std::size_t i = 0; i < 2; ++i) {
+                        const auto& member = frames[t].states.values()[i];
+                        REQUIRE(member.has_value());
+                        const auto& at = member->velocity().time;
+                        CHECK(at.step == steps[t]);
+                        CHECK(at.interval == (t < 3 ? 0U : 1U));
+                        CHECK(at.side == sides[t]);
+                        if (t) {
+                            const auto& ancestor = frames[t - 1].states.values()[i];
+                            REQUIRE(ancestor.has_value());
+                            CHECK(member->history().velocity.predecessor ==
+                                  ancestor->history().velocity.accepted);
+                        }
+                    }
+                }
+                return;
+            }
             if (torsion) {
                 verify_spin(*run, check, generations.chart);
                 return;
             }
-            if (check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend) {
+            if (check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend ||
+                check == WeldCheck::RigidBend) {
                 REQUIRE(run->frames.size() == 2);
-                verify_planar_step(run->frames.values()[1], check == WeldCheck::ParticleBend);
+                if (check == WeldCheck::RigidBend)
+                    verify_planar_step(run->frames.values()[0], check, true);
+                verify_planar_step(run->frames.values()[1], check);
                 return;
             }
             // The axial oracles use independent velocity unknowns.
@@ -5182,6 +5477,41 @@ void clamp_chain(a::JsonToken& model) {
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
 }
 
+namespace {
+a::JsonToken circular_input(std::size_t count) {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true, count);
+    auto& model = input.field("model");
+    clamp_chain(model);
+    for (auto& member : model.field("beams").elements)
+        member.set("section",
+                   a::parse(R"({"kind":"circle","radius":0.126156626101008002412357476118284197,
+        "young":1000,"poisson":0,"density":2,"effective_shear":[0.041666666666666666666666666666666667,0.041666666666666666666666666666666667],"warping":"free"})"));
+    input.field("resources")
+        .field("input")
+        .set("maximum_typed_bytes", a::parse(std::to_string(1000000 * (count / 4))));
+    configure_beam_wall_budget(input);
+    return input;
+}
+} // namespace
+void pg_mixed::joined_spectrum(std::size_t count, Shell& input) {
+    auto source = circular_input(count);
+    if (input.prepared)
+        for (auto& beam : source.field("model").field("beams").elements)
+            beam.set(
+                "viscosity",
+                a::parse(
+                    R"([[5,0,0,0,0,0],[0,0,0,0,0,0],[0,0,0,0,0,0],[0,0,0,0,0,0],[0,0,0,0,0,0],[0,0,0,0,0,0]])"));
+    verify_weld(source, bend_sections.front(), 0, WeldCheck::RestChain, nullptr, nullptr, nullptr,
+                &input);
+}
+pg_mixed::Chain pg_mixed::circular_chain(std::size_t count) {
+    Chain result;
+    verify_weld(circular_input(count), bend_sections.front(), 0, WeldCheck::RestChain, nullptr,
+                nullptr, &result);
+    return result;
+}
+
 TEST_CASE("Fixed-free linear tip deflections converge across three thicknesses",
           "[.beam-weld-linear-tip][V-BEAM][BM-D01][BM-D02][BM-D06][CN-D04][FD-05][verification]") {
     constexpr std::array<std::int64_t, 3> inverse_heights{10, 100, 10000};
@@ -5227,6 +5557,94 @@ TEST_CASE(
                                   [4,8,-12,20,-20,24],[-5,-10,15,-20,30,-30],[6,12,-18,24,-30,42]])"));
     configure_beam_wall_budget(input);
     verify_weld(input, section, 0, WeldCheck::Damping);
+}
+
+namespace {
+void add_rigid_scales(a::JsonToken& input) {
+    auto& scales = input.field("numerics").field("scales").elements;
+    scales.push_back(a::parse(
+        R"({"kind":"uniform_components","field":"rigid_translation","targets":[],"values":[1,1,1]})"));
+    scales.push_back(a::parse(
+        R"({"kind":"uniform_components","field":"rigid_rotation","targets":[],"values":[1,1,1]})"));
+}
+} // namespace
+
+TEST_CASE("A rigid body attached in the same tip frame adds central and offset inertia",
+          "[.beam-tip-body][V-BEAM][V-JOINT][CN-D05][CN-D06][BM-D06][EIG-03][FD-05][verification]["
+          "negative]") {
+    constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
+                                  "6.645658370790637867408353926e-11"};
+    auto input = weld_input(section, true, 4);
+    auto& model = input.field("model");
+    clamp_chain(model);
+    configure_beam_wall_budget(input);
+    add_rigid_scales(input);
+    auto body = a::parse(
+        R"({"kind":"rigid","id":"19","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"mass":0.00002,"center":[0.1,0,0],"inertia":[[1.2e-7,0,0],[0,1.5e-7,0],[0,0,2e-7]],"frame":{"origin":[1,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},"ledger":{"kind":"add","source":"tip","owner":{"kind":"beam","id":"4"}}})");
+    auto initial = a::parse(
+        R"({"rigid":"19","state":{"position":[1,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]],"linear_velocity":[0,0,0],"angular_velocity":[0,0,0]}})");
+    auto check = WeldCheck::ParticleInvalid;
+    SECTION("Full tip mass and all eigenvalues") {
+        check = WeldCheck::RigidSpectrum;
+    }
+    SECTION("Quarter turn of the beam, clamp and body in the world frame") {
+        check = WeldCheck::RotatedRigidSpectrum;
+        const auto rotation = a::parse("[[0,-1,0],[1,0,0],[0,0,1]]");
+        auto& beams = model.field("beams").elements;
+        auto& states = input.field("initial").field("state").field("beams").elements;
+        for (std::size_t i = 0; i < beams.size(); ++i)
+            for (std::size_t j = 0; j < 2; ++j) {
+                auto& node = beams[i].field("nodes").elements[j];
+                auto& state = states[i].field("nodes").elements[j];
+                node.set("rotation", rotation);
+                state.set("rotation", rotation);
+                auto& x = node.field("origin").elements;
+                std::swap(x[0], x[1]);
+                state.set("position", node.field("origin"));
+            }
+        model.field("supports")
+            .elements.front()
+            .field("motion")
+            .field("origin")
+            .set("rotation", rotation);
+        body.field("frame").set("origin", a::parse("[0,1,0]"));
+        body.field("frame").set("rotation", rotation);
+        initial.field("state").set("position", a::parse("[0,1,0]"));
+        initial.field("state").set("rotation", rotation);
+    }
+    SECTION("Wrong declared beam despite identical frame") {
+        body.field("target").field("target").set("id", a::string("3"));
+        check = WeldCheck::ParticleUnsupported;
+    }
+    SECTION("Near tip does not imply tip attachment") {
+        body.field("target").set("coordinates", a::parse("[0.2499999999999999999999,0,0]"));
+        check = WeldCheck::ParticleUnsupported;
+    }
+    SECTION("Different frame despite identical origin") {
+        body.field("frame").set("rotation", a::parse("[[1,0,0],[0,0,-1],[0,1,0]]"));
+        check = WeldCheck::ParticleUnsupported;
+    }
+    SECTION("Wrong owner") {
+        body.field("ledger").field("owner").set("id", a::string("3"));
+    }
+    SECTION("Asymmetric tensor") {
+        body.set("inertia", a::parse("[[1.2e-7,1e-8,0],[0,1.5e-7,0],[0,0,2e-7]]"));
+    }
+    SECTION("Singular tensor") {
+        body.set("inertia", a::parse("[[1e-7,1e-7,0],[1e-7,1e-7,0],[0,0,2e-7]]"));
+    }
+    SECTION("Principal triangle violation despite admissible diagonal") {
+        body.set("inertia", a::parse("[[2e-7,1.5e-7,0],[1.5e-7,2e-7,0],[0,0,2e-7]]"));
+    }
+    SECTION("Initial body frame disagrees with attachment") {
+        initial.field("state").set("position", a::parse("[1,0.00001,0]"));
+    }
+    SECTION("Nonzero rigid spin at rest") {
+        initial.field("state").set("angular_velocity", a::parse("[0,0,0.1]"));
+    }
+    model.field("masses").elements.push_back(std::move(body));
+    input.field("initial").field("state").field("rigids").elements.push_back(std::move(initial));
+    verify_weld(input, section, 0, check);
 }
 
 TEST_CASE("Particle masses on welded beams contribute only through centerline velocity",
@@ -5414,7 +5832,7 @@ void add_moving_particles(a::JsonToken& input, bool bend) {
         ])"));
 }
 
-void advance_transverse_weld(bool particle) {
+a::JsonToken transverse_weld_input(WeldCheck check) {
     const auto& section = bend_sections.front();
     auto input = weld_input(section, true, 2);
     clamp_chain(input.field("model"));
@@ -5425,22 +5843,143 @@ void advance_transverse_weld(bool particle) {
     auto& point = input.field("observations").elements.front().field("point");
     point.field("target").set("id", a::string("2"));
     point.set("coordinates", a::parse("[0.5,0,0]"));
-    if (particle)
+    if (check == WeldCheck::ParticleBend)
         add_moving_particles(input, true);
-    verify_weld(input, section, 0, particle ? WeldCheck::ParticleBend : WeldCheck::PlanarTime);
+    if (check == WeldCheck::RigidBend) {
+        add_rigid_scales(input);
+        input.field("analysis")
+            .set(
+                "loads",
+                a::parse(
+                    R"([{"kind":"gravity","id":"1","acceleration":{"kind":"constant","value":[0,2,0]}}])"));
+        input.field("model").set(
+            "masses",
+            a::parse(
+                R"([{"kind":"rigid","id":"19","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.5,0,0],"side":"interior"},"mass":0.01,"center":[0.1,0,0],"inertia":[[0.00012,0,0],[0,0.00015,0],[0,0,0.0002]],"frame":{"origin":[1,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},"ledger":{"kind":"add","source":"tip","owner":{"kind":"beam","id":"2"}}}])"));
+        input.field("initial").field("state").set(
+            "rigids",
+            a::parse(
+                R"([{"rigid":"19","state":{"position":[1,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]],"linear_velocity":[0,0,0],"angular_velocity":[0,0,0]}}])"));
+    }
+    return input;
+}
+
+void advance_transverse_weld(WeldCheck check) {
+    const auto input = transverse_weld_input(check);
+    verify_weld(input, bend_sections.front(), 0, check);
 }
 } // namespace
 
 TEST_CASE("Welded members bend under a transverse step force",
           "[.beam-weld-bend-time][V-BEAM][BM-D01][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05]["
           "verification][negative]") {
-    advance_transverse_weld(false);
+    advance_transverse_weld(WeldCheck::PlanarTime);
 }
 
 TEST_CASE("Welded particles accelerate through rotation of the loaded centreline",
           "[.beam-particle-bend][V-BEAM][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06][FD-05][J1-"
           "D01][N4-05][verification][negative]") {
-    advance_transverse_weld(true);
+    advance_transverse_weld(WeldCheck::ParticleBend);
+}
+
+TEST_CASE("Unequal principal moments contribute all three gyroscopic torque components",
+          "[.beam-tip-gyro][V-BEAM][V-JOINT][BM-D05][CN-D05][CN-D06][FD-05][N4-05][verification]") {
+    namespace m = aero::detail::p1;
+    const auto evaluate = [](const a::JsonToken& input) {
+        const auto source = checked_case_root(input);
+        core::ResourcePlan plan{take(take(source.source_case()).get().root())
+                                    .resources.record()
+                                    .maximum_memory_bytes.unsigned_value()};
+        const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83},
+                                           pchip::PchipInputGeneration{9}};
+        const c::CaseFlowClockLimits clock_limits{
+            {exact_limits,
+             {{256, 100000, budget, 10000}, numerics::linear::EstimateAdmission{budget}},
+             100},
+            1,
+            3};
+        const auto clock =
+            take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
+        const auto width = exact_decimal("1e-35");
+        const structure::detail::BeamLogPrecision log{width, width};
+        const c::CaseBeamMassGenerations generations{
+            core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
+        const c::CaseBeamMassLimits mass{768, 280'000'000, {}};
+        auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
+        const auto beam = take(c::prepare_case_beam_reference_input(
+            source, 2, BeamSectionSymmetry::Exact, limits, plan));
+        const auto law = take(c::CaseBeamConstitutiveReference::prepare(
+            beam, {generations.reference, generations.precision}, log, limits, mass, plan));
+        const core::AcceptancePlan assessments{
+            {{core::ObservationId{101}, core::ScopeId{1}, 1, core::Precision::TwoWord},
+             {core::ObservationId{102}, core::ScopeId{2}, 1, core::Precision::TwoWord},
+             {core::ObservationId{103}, core::ScopeId{3}, 1, core::Precision::TwoWord},
+             {core::ObservationId{104}, core::ScopeId{4}, 1, core::Precision::TwoWord}}};
+        const auto model = take(
+            c::prepare_case_beam_step_model(beam, core::ModelGeneration{1}, assessments, plan));
+        auto nodes = take(c::prepare_case_weld_member_nodes(source, beam, limits, plan));
+        // An uncommitted operator probe, not an admitted cold initial state.
+        constexpr std::array omega{"2", "-3", "5"};
+        for (std::size_t i = 0; i < 3; ++i)
+            nodes[1].velocity.spatial_rotation_radians_per_second[i] = {q(omega[i]), q(omega[i])};
+        const auto candidate = take(c::CaseBeamStepTrial::initial(
+            model, core::TrialId{1}, core::NumericalGeneration{1}, beam, generations,
+            {stamp, 0, 0, pchip::RequestedSide::Right}, std::move(nodes), core::Precision::TwoWord,
+            limits, plan));
+        const auto target = candidate.trial().target();
+        const auto result = take(c::CaseBeamInertiaNewton::evaluate_initial(
+            source, beam, law, candidate.placement(), generations, clock, candidate.trial(),
+            candidate.velocity(), {}, clock_limits, log, limits, mass, workspace, plan));
+        CHECK(candidate.trial().target() == target);
+        return result.residual_at_zero_acceleration;
+    };
+    auto input = transverse_weld_input(WeldCheck::RigidBend);
+    const auto base = evaluate(input);
+    input.field("model").field("masses").elements.front().set(
+        "inertia", a::parse("[[0.00024,0,0],[0,0.00030,0],[0,0,0.0004]]"));
+    const auto doubled = evaluate(input);
+    // Delta I = diag(12,15,20) * 1e-5. The three products are
+    // (Iz - Iy) wy wz, (Ix - Iz) wz wx and (Iy - Ix) wx wy.
+    constexpr std::array gyro{"-0.00075", "-0.0008", "-0.00018"};
+    m::Work work{0, 100000, {}};
+    const auto from = [&](const char* value) {
+        return c::case_pg_intervals::rational(exact_decimal(value),
+                                              limits.algebra.maximum_value_bits, work);
+    };
+    const auto threshold = from("1e-12");
+    const auto compare = [&](const auto& first, const auto& second, const char* expected) {
+        const auto difference = m::subtract(second, first, work);
+        const auto error = m::absolute(m::subtract(difference, from(expected), work));
+        CAPTURE(c::enclosed_linear::outward_word(error.upper));
+        CHECK(m::compare(error.upper, threshold.lower) < 0);
+    };
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t j = 0; j < 3; ++j) {
+            CAPTURE(i, j);
+            compare(base[i].world_newtons[j], doubled[i].world_newtons[j], "0");
+            compare(base[i].right_chart_newton_metres[j], doubled[i].right_chart_newton_metres[j],
+                    i ? gyro[j] : "0");
+        }
+}
+
+TEST_CASE("Gravity alone bends welded members carrying an eccentric tip body",
+          "[.beam-body-gravity][V-BEAM][V-JOINT][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06]["
+          "FD-05][J1-D01][N4-05][verification][negative]") {
+    advance_transverse_weld(WeldCheck::RigidBend);
+}
+
+TEST_CASE("An eccentric tip body restarts after a welded BDF2 step",
+          "[.beam-tip-restart][V-BEAM][V-JOINT][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06]["
+          "FD-05][J1-D01][N4-05][verification][negative]") {
+    auto input = transverse_weld_input(WeldCheck::RigidBend);
+    input.field("resources").set("maximum_wall_seconds", a::parse("900"));
+    configure_beam_wall_budget(input);
+    extend_beam_observations(input, {"0.00390625", "0.0048828125"});
+    input.field("observations").elements[1].field("comparison").set("side", a::string("both"));
+    input.field("analysis").set("intervals", a::parse(R"([
+        {"start":0,"end":0.00390625,"step":0.001953125,"restart":"initial"},
+        {"start":0.00390625,"end":0.0048828125,"step":0.0009765625,"restart":"step_change"}])"));
+    verify_weld(input, bend_sections.front(), 0, WeldCheck::RigidRestart);
 }
 
 namespace {
