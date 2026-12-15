@@ -456,3 +456,37 @@ ctest --test-dir "$b" --output-on-failure -R '^python\.static_(import_consistenc
 Linux Release の結合版 `cd88a2d1` で `python.static_loaded_imports` が 816.52 秒で通った。Gmsh と Nastran のどちらも、製品 CLI と Python で出力 4 ファイルがバイト単位で一致した。4 通りの観測 CSV は、外部メッシュを使わない `a129f26a` と一致した。解析値と中心値の差の絶対値に半径を加えた値の最大は、変位が約 $3.26\times10^{-33}$ m、反力が約 $1.30\times10^{-32}$ N、反力モーメントが約 $3.89\times10^{-32}$ N m だった。
 
 同じ結合版で `python.static_import_recovery` は 1,172.28 秒で通った。移設後は Gmsh の CLI と Nastran の Python で、試験用実行ファイルの公開再開処理を通した。どちらも通常実行の観測 CSV のチェックポイント番号だけを 0 から 7 に置き換えた内容と一致した。
+
+## Python で取得した Case と外部入力を使い続ける
+
+[取得済み Case の規約](../../specs/foundation/owned-case-static-contract.md)に従い、一様引張の Gmsh 入力を `load_case`、Nastran 入力を `case_from_dict` で取得した。Nastran では十進小数を `Decimal` として読み、入力ディレクトリを `reference_root` に指定した。取得後に元の辞書を空にし、両形式の Case ファイル、メッシュ、対応表、観測の参照ファイルを読めない内容に書き換えた。SI 変換要求は取得済みの Case から作り、Gmsh の275件、Nastran の273件をそれぞれ逆順にして別ファイルで渡した。
+
+短時間の試験では、キーの順序だけが異なる辞書とファイルの SI 変換要求を入れ替えると、両方とも `InvalidInput` となった。正しい要求に戻すと、8 MiB のメモリ上限により参照配置の準備で `ResourceExceeded` となった。失敗後も数量の一覧は変わらなかった。
+
+出力先を `nested/report` とし、取得後に作業ディレクトリを変更した。総反復上限を0にすると、取得時の基点の下に失敗記録ができた。作業ディレクトリにも Linux で移動前の位置に作った同名のディレクトリにも出力はなかった。同じ Case を再実行しても既存の記録は変わらなかった。Linux では中間の `nested` をシンボリックリンクに替えた場合も、出力を拒否した。
+
+Linux Release で、変更中の作業コピーからビルドした Python 拡張と CLI を使った。`python.static_prepare_snapshot` は 795.69 秒、ファイルパスを渡す既存の `python.static_prepare_reference` は 776.71 秒で通った。前者は Gmsh と Nastran の取得済みの入力、後者は外部メッシュを使わない平板を CLI と Python で検査した。どちらも結果ファイルは作らなかった。出力処理から取得時の基点を外し、作業ディレクトリに書き込む変異を入れると、`StaticRun.test_owned_run_roots` で元の基点の下にあるはずの結果を読み取れず、試験が失敗した。
+
+外部参照と `reference_root` のない辞書についても、`prepare` の成功と `run` の `InvalidInput` を同じ Case で確認した。指定した SI 変換要求以外にファイルは増えなかった。
+
+`d755d113` でビルドし直し、Case の所有権と外部入力、求解の入口、結果の照合、チェックポイントの保存と復元に関わる CTest 9 件が通った。上の作業コピーからは、出力先に絶対パスを許さない検査、出力先の親を開けない場合の失敗の記録、Windows の出力先を開く権限の扱い、静的検査の指摘箇所、試験の失敗理由の表示を修正した。
+
+### 元の入力を変更してから求解した結果
+
+上の作業コピー（`bb38b50d` に実装を追加し、`uncommitted_changes` は `true`）で、別のスクリプトから製品 CLI と Python の `run` をそれぞれ 2 形式で並行して実行した。CLI には元のファイルを渡した。Python では元の入力を書き換えた後に入力ディレクトリを移動し、移動前の位置に空のディレクトリを作った。どちらの形式でも移動先だけに出力ができた。
+
+| 形式 | CLI での通常実行 | Python で取得済みの Case を使った通常実行 | バイト単位で一致したファイル |
+|---|---:|---:|---|
+| Gmsh | 2,195.59 秒 | 2,220.84 秒 | 4 ファイルすべて |
+| Nastran | 2,164.47 秒 | 2,242.31 秒 | 観測 CSV |
+
+Nastran の辞書では荷重の十進表記が指数表記に変わり、入力は 11,497 バイトから 11,493 バイトになった。数値を十進数として読み直すと Case の内容は一致した。解決済みの 273 件の数量の違いは 1 件の元の表記だけだった。元の Case と SHA-256 を記録する文書にはこの差が残る。4 経路とも `inspect_result` で 3 文書を照合し、取得時の Case と解決済み Case 内の元入力の SHA-256 が一致した。
+
+観測 CSV の SHA-256 は 4 経路とも `e42ceed9086a1d4ebc35e86d6cf88f7849621755a3c18a3b6b9097834ba75a6a` で、先の一様引張の結果と一致した。各成分の中心と解析値の差の絶対値に半径を加えた値は、変位で最大約 $3.26 \times 10^{-33}$ m、反力で約 $1.30 \times 10^{-32}$ N、反力モーメントで約 $3.89 \times 10^{-32}$ N·m だった。いずれも各単位で Case の許容値 $10^{-14}$ 以下だった。
+
+再実行には `UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED=ON` を指定し、製品 CLI と Python 拡張をビルドする。次のコマンドで取得済み Case の準備、通常実行、入力と出力の失敗条件を検査できる。
+
+```sh
+ctest --test-dir out/build/linux-release --output-on-failure --no-tests=error \
+  -R '^python\.static_(run_inputs|prepare_snapshot|prepare_reference|prepare_without_root|run_snapshot)$'
+```
