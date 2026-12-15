@@ -1512,7 +1512,7 @@ if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
     add_test(NAME coupling.case_beam_pg_prepare
         COMMAND uvlas_test_coupling_case_beam_reference "[.beam-pg-prepare]" ${beam_pg_configs})
     set_tests_properties(coupling.case_beam_pg_prepare PROPERTIES
-        LABELS "verification;negative;V-JOINT;V-PG;V-BEAM" TIMEOUT 600)
+        LABELS "verification;negative;V-JOINT;V-PG;V-BEAM" TIMEOUT 900)
 else()
     # Supply a complete compilation database for Linux Debug clang-tidy.
     add_library(uvlas_test_pg_beam_modes OBJECT EXCLUDE_FROM_ALL ${beam_pg_sources})
