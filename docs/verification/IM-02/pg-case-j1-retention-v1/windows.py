@@ -128,13 +128,18 @@ def evaluate(data):
     return rows
 
 
+def sample_bytes(raw):
+    # Catch prints an extra empty line after the success message.
+    return raw[:-1] if raw.endswith(b"\n\n") else raw
+
+
 def read_profiles(folder):
     data = {}
     inputs = {}
     for size in TESTS:
         text = (folder / f"window-{size}.txt").read_bytes()
         data[size] = parse(size, text.decode("utf-8"))
-        inputs[str(size)] = sha256(text).hexdigest()
+        inputs[str(size)] = sha256(sample_bytes(text)).hexdigest()
     return data, inputs
 
 
