@@ -3,8 +3,131 @@
 #include "pg_beam_modal.hpp"
 #include "pg_flat_elastic_action.hpp"
 
+#include <numbers>
+
 namespace {
 using namespace pg_mixed_input;
+// The terminal element's original six rows are independent of the plate
+// reduction. Integrate the quadratic centreline shape against each test
+// function with a three-point Gauss rule.
+std::array<double, 6> tip_rows(const std::array<double, 12>& y, double lambda, double length) {
+    constexpr double area = .05;
+    constexpr double inertia = area * area / (4 * std::numbers::pi);
+    std::array<double, 6> force{};
+    for (std::size_t j = 0; j < 3; ++j) {
+        const double sign = j == 1 ? 1. : -1.;
+        const auto turn = j == 0 ? 3 : 6 - j;
+        const double arm = j == 0 ? 0. : sign * length / 2;
+        const double strain = (y[j + 6] - y[j] - arm * (y[turn] + y[turn + 6])) / length;
+        force[j] = (j == 0 ? 1000 * area : 500 * area * 5 / 6) * strain;
+        force[turn] = 1000 * inertia * (y[turn + 6] - y[turn]) / length - arm * force[j];
+        for (const auto k : {-1, 0, 1}) {
+            const auto point = (1 + k * std::sqrt(.6)) / 2;
+            const auto weight = (k == 0 ? 8. : 5.) / 18;
+            const auto lever = arm * point * (1 - point);
+            const auto u = (1 - point) * y[j] + point * y[j + 6] + lever * (y[turn] - y[turn + 6]);
+            const auto angle = (1 - point) * y[turn] + point * y[turn + 6];
+            const auto factor = 2 * lambda * length * weight;
+            force[j] -= factor * area * point * u;
+            force[turn] -= factor * ((j == 0 ? 2 : 1) * inertia * point * angle - area * lever * u);
+        }
+    }
+    return force;
+}
+void check_columns(const coupling::detail::PgBeamRestShell& owner,
+                   const structure::detail::PgBeamAxialInput& x,
+                   coupling::detail::PgBeamRestSpectrum& modes, std::size_t count,
+                   const PgReferenceLimits& limits, core::Workspace& workspace,
+                   core::ResourcePlan& plan) {
+    const auto& basis = std::get<numerics::TwoWord<double>>(modes.basis.storage());
+    const auto& eigenvalues = std::get<numerics::TwoWord<double>>(modes.eigenvalues.storage());
+    const auto read = [](const auto& pair, std::size_t i) -> Q {
+        return Q(pair.hi.values()[i]) + Q(pair.lo.values()[i]);
+    };
+    const auto n = modes.free_coordinates.size();
+    const auto generation = modes.basis.generation();
+    const auto run = [&](std::size_t index, auto endpoint, auto version) {
+        return owner.recover_mode(x.patch, x.attachment, modes, endpoint, version, index, limits,
+                                  workspace, plan);
+    };
+    // Keep the same matrix generation and chart. A different prepared
+    // attachment must not supply the native shell operators.
+    const auto saved = modes.shell_identity;
+    if (!saved) {
+        FAIL("Missing shell identity");
+        return;
+    }
+    auto altered = *saved;
+    altered.bytes[0] ^= std::byte{1};
+    modes.shell_identity = altered;
+    const auto mixed = run(0, modes.endpoint, generation);
+    modes.shell_identity = saved;
+    REQUIRE_FALSE(mixed);
+    CHECK(mixed.error().code == core::FailureCode::StaleGeneration);
+    auto old = modes.endpoint;
+    ++old.revision;
+    const auto stale = run(0, old, generation);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    const auto changed = run(0, modes.endpoint, core::NumericalGeneration{51});
+    REQUIRE_FALSE(changed);
+    CHECK(changed.error().code == core::FailureCode::StaleGeneration);
+    const auto outside = run(n, modes.endpoint, generation);
+    REQUIRE_FALSE(outside);
+    CHECK(outside.error().code == core::FailureCode::InvalidInput);
+    for (const auto index : {0U, 6U}) {
+        CAPTURE(index, count);
+        const auto before = plan.allocated_bytes();
+        const auto result = take(run(index, modes.endpoint, generation));
+        CAPTURE(plan.allocated_bytes() - before);
+        const auto lambda = read(eigenvalues, index);
+        const auto first = index * n + 6 * count;
+        const auto& chart = x.attachment.chart();
+        std::array<double, 12> end{};
+        for (std::size_t j = 0; j < 12; ++j)
+            end[j] = read(basis, first - 12 + j).convert_to<double>();
+        const auto reference =
+            tip_rows(end, lambda.convert_to<double>(), 1. / static_cast<double>(count));
+        double force_error = 0, moment_error = 0;
+        for (std::size_t j = 0; j < 3; ++j) {
+            force_error =
+                std::max(force_error, std::abs(value(result.world_force[j]) - reference[j]));
+            moment_error =
+                std::max(moment_error, std::abs(value(result.local_moment[j]) - reference[3 + j]));
+        }
+        double residual = 0;
+        bool low = false;
+        for (std::size_t i = 0; i < chart.free_columns().size(); ++i) {
+            const auto k = static_cast<std::size_t>(chart.free_columns()[i]);
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto p = (j + 1) % 3, r = (j + 2) % 3;
+                const auto arm = [&](std::size_t d) -> Q {
+                    return q(x.patch.reference_coordinates()[k][d]) -
+                           q(x.patch.translation()[k]) * q(x.endpoint.origin_metres[d]);
+                };
+                const auto source = first + 3 * i + j;
+                const auto u =
+                    read(basis, source) + q(x.patch.translation()[k]) * read(basis, first - 6 + j) +
+                    read(basis, first - 3 + p) * arm(r) - read(basis, first - 3 + r) * arm(p);
+                low = low || basis.lo.values()[source] != 0;
+                CHECK(q(result.displacement.values()[k][j]) == u);
+                residual = std::max(residual, std::abs(value(result.free_residual.values()[i][j])));
+            }
+        }
+        CHECK(low);
+        for (std::size_t i = 0; i < result.acceleration.size(); ++i)
+            for (std::size_t j = 0; j < 3; ++j) {
+                CHECK(result.velocity.values()[i][j].sign() == 0);
+                CHECK(q(result.acceleration.values()[i][j]) ==
+                      -lambda * q(result.displacement.values()[i][j]));
+            }
+        CAPTURE(force_error, moment_error, residual);
+        CHECK(force_error < 1e-10);
+        CHECK(moment_error < 1e-10);
+        CHECK(residual < 1e-10);
+    }
+}
+
 void check_recovery(const coupling::detail::PgBeamRestShell& owner, Fixture& f,
                     const structure::detail::PgBeamAxialInput& x, const pg_mixed::Rule& rule,
                     const PgReferenceLimits& limits, core::Workspace& workspace,
@@ -355,7 +478,12 @@ TEST_CASE("A prepared rigid trace and flat patch supply the joined beam spectrum
         const double error = (data.trace * columns).norm() / columns.norm();
         CAPTURE(error);
         CHECK(error < 1e-12);
-        const pg_mixed::PreparedChart prepared{{*result, id}, std::move(columns)};
+        const pg_mixed::PreparedChart prepared{{*result, id,
+                                                [&](auto& modes, std::size_t count) {
+                                                    check_columns(*result, x, modes, count, limits,
+                                                                  workspace, plan);
+                                                }},
+                                               std::move(columns)};
         const auto rule = pg_mixed::prepare(data);
         check_recovery(*result, f, x, rule, limits, workspace, plan);
         pg_mixed::check_series(data, rule, &prepared);

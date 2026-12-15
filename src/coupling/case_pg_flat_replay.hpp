@@ -5,6 +5,10 @@
 #include "structure/pg_flat_correction.hpp"
 #include "structure/pg_flat_reduction.hpp"
 
+namespace uvlas::io::detail {
+class ReferencedCase;
+}
+
 namespace uvlas::coupling::detail {
 
 struct CasePgFlatReplayLimits {
@@ -94,15 +98,16 @@ public:
     /// Check the same reference, scales and observations without entering Newton.
     [[nodiscard]] static core::Result<void>
     check_reference(const io::SiCase&, const CasePgRuleBinding&, const CasePgFlatReplayLimits&,
-                    const CasePgFlatEquilibriumLimits&, core::Workspace&,
-                    core::ResourcePlan&) noexcept;
+                    const CasePgFlatEquilibriumLimits&, core::Workspace&, core::ResourcePlan&,
+                    const io::detail::ReferencedCase*) noexcept;
 
     /// The Gram rule is explicit. Material and traction quadratures come from the Case.
     /// Once a state is published a second preparation cannot invalidate its parents.
     [[nodiscard]] core::Result<CasePgFlatReplayState>
     prepare(const io::SiCase&, const CasePgRuleBinding&, const CasePgFlatReplayLimits&,
             core::NumericalGeneration, core::Workspace&, core::ResourcePlan&,
-            const CasePgFlatReplayBoundary* = nullptr) & noexcept;
+            const CasePgFlatReplayBoundary* = nullptr,
+            const io::detail::ReferencedCase* = nullptr) & noexcept;
 
     [[nodiscard]] core::Result<CasePgFlatEquilibriumOutcome>
     solve(const io::SiCase&, CasePgFlatReplayState&&, const CasePgFlatEquilibriumLimits&,
@@ -111,10 +116,10 @@ public:
 
 private:
     /// Build and check the physical reference configuration without entering Newton.
-    [[nodiscard]] core::Result<void> prepare_reference(const io::SiCase&, const CasePgRuleBinding&,
-                                                       const CasePgFlatReplayLimits&,
-                                                       core::Workspace&,
-                                                       core::ResourcePlan&) & noexcept;
+    [[nodiscard]] core::Result<void>
+    prepare_reference(const io::SiCase&, const CasePgRuleBinding&, const CasePgFlatReplayLimits&,
+                      core::Workspace&, core::ResourcePlan&,
+                      const io::detail::ReferencedCase*) & noexcept;
 
     std::optional<CasePgChart> chart_;
     std::optional<CasePgFlatPreparedPatch> patch_;

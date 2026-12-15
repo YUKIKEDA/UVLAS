@@ -4,6 +4,7 @@ import csv
 import hashlib
 import importlib
 import json
+import math
 import runpy
 import struct
 import subprocess
@@ -11,6 +12,9 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
@@ -53,25 +57,102 @@ def flat_input(iterations):
     return case
 
 
-def zero_displacement_reference(case):
+def uniaxial_plate(*, young=200, imported=None):
+    case = flat_input(4)
+    case["resources"]["checkpoint_temporary_bytes"] = 1 << 20
+    case["observations"][0]["budget"].update(
+        absolute=[1e-12] * 3, relative=[1e-12] * 3, scale=[1] * 3
+    )
+    fixture = Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1/parametric"
+    reaction = json.loads((fixture / "case.json").read_bytes())["observations"][1]
+    reaction["comparison"]["reference"] = {"kind": "none"}
+    case["observations"].append(reaction)
+    case["output"]["observations"]["observations"].append("2")
+    case["model"]["materials"][0]["young"] = young
+    # Poisson ratio zero and Young's modulus in Pa. Prescribe the nominal
+    # traction of the exact uniaxial StVK solution without a binary64 detour.
+    stretch = 1 + Fraction(1, 2**28)
+    pressure = Fraction(young, 2) * stretch * (stretch**2 - 1)
+    case["model"]["shells"][0]["loads"][0]["spatial"]["value"][0] = "TRACTION"
+
+    if imported is not None:
+        imported(case)
+
+    def source():
+        return encode(case).replace(b'"TRACTION"', dyadic_token(pressure))
+
+    point, support = case["observations"]
+    force = pressure / 50
+    rows = [
+        {
+            "id": point["id"],
+            "observation": {k: point[k] for k in ("kind", "basis", "point", "quantity")},
+            "components": [("x", "m", Fraction(3, 2**30)), ("y", "m", 0), ("z", "m", 0)],
+        },
+        {
+            "id": support["id"],
+            "observation": {
+                "kind": support["kind"],
+                "basis": support["basis"],
+                "support": support["support"],
+                "origin_m": support["origin"],
+            },
+            "components": [
+                ("Fx", "N", -force),
+                ("Fy", "N", 0),
+                ("Fz", "N", 0),
+                ("Mx", "N*m", 0),
+                ("My", "N*m", 3 * force),
+                ("Mz", "N*m", -force / 2),
+            ],
+        },
+    ]
+    replacements = {}
+    for row in rows:
+        row["comparison"] = {"statistic": "instantaneous", "time_s": 0, "time_side": "right"}
+        components = []
+        for name, unit, number in row["components"]:
+            marker = f"VALUE_{name}"
+            replacements[encode(marker)] = dyadic_token(number)
+            components.append({"name": name, "unit": unit, "value": marker, "uncertainty": 0})
+        row["components"] = components
+    data = reference_document(source(), rows)
+    for marker, token in replacements.items():
+        data = data.replace(marker, token)
+    # One external file, two observations. The declaration order deliberately
+    # differs from the reference order, including across the force/moment units.
+    for item, row in zip(case["observations"], rows, strict=True):
+        columns = [entry["name"] for entry in reversed(row["components"])]
+        bind_reference(item, data, columns)
+    return source(), pressure, data
+
+
+def dyadic_token(value):
+    bits = value.denominator.bit_length() - 1
+    digits = str(abs(value.numerator) * 5**bits).zfill(bits + 1)
+    token = digits if not bits else f"{digits[:-bits]}.{digits[-bits:]}"
+    if value < 0:
+        token = "-" + token
+    if Fraction(token) != value:
+        raise ValueError("Inexact dyadic test value")
+    return token.encode()
+
+
+def reference_document(source, rows):
     root = Path(__file__).resolve().parents[2]
     witness = runpy.run_path(
         str(root / "docs/verification/IM-06/check-static-observation-example.py")
     )
-    observation = case["observations"][0]
-    record = {
-        "id": observation["id"],
-        "observation": {key: observation[key] for key in ("kind", "basis", "point", "quantity")},
-        "comparison": {"statistic": "instantaneous", "time_s": 0, "time_side": "right"},
-        "components": [{"name": name, "unit": "m", "value": 0, "uncertainty": 0} for name in "xyz"],
-    }
-    data = encode(
+    return encode(
         {
             "schema": "uvlas.observation-reference/1",
-            "condition_sha256": witness["condition"](witness["read_json"](encode(case))),
-            "observations": [record],
+            "condition_sha256": witness["condition"](witness["read_json"](source)),
+            "observations": rows,
         }
     )
+
+
+def bind_reference(observation, data, columns):
     observation["comparison"]["reference"] = {
         "kind": "file",
         "source": {
@@ -80,9 +161,21 @@ def zero_displacement_reference(case):
             "role": "observation-reference",
             "sha256": hashlib.sha256(data).hexdigest(),
         },
-        "columns": list("xyz"),
-        "uncertainty": [0, 0, 0],
+        "columns": columns,
+        "uncertainty": [0] * len(columns),
     }
+
+
+def zero_displacement_reference(case):
+    observation = case["observations"][0]
+    record = {
+        "id": observation["id"],
+        "observation": {key: observation[key] for key in ("kind", "basis", "point", "quantity")},
+        "comparison": {"statistic": "instantaneous", "time_s": 0, "time_side": "right"},
+        "components": [{"name": name, "unit": "m", "value": 0, "uncertainty": 0} for name in "xyz"],
+    }
+    data = reference_document(encode(case), [record])
+    bind_reference(observation, data, list("xyz"))
     return data
 
 
@@ -91,7 +184,11 @@ def encode(case):
 
 
 def requests(path):
-    catalog = json.loads(uvlas.si_catalog(uvlas.load_case(path).value).value)
+    return owned_requests(uvlas.load_case(path).value)
+
+
+def owned_requests(owner):
+    catalog = json.loads(uvlas.si_catalog(owner).value)
     catalog["schema"] = "uvlas.si-requirements/1"
     for row in catalog["quantities"]:
         row.update(si_scale="1", absolute="1e-25", relative="1e-25")
@@ -256,6 +353,217 @@ class StaticRun(unittest.TestCase):
             0,
         )
         rejects(3, uvlas.FailureCode.GeometryInvalid, b"flat reference")
+
+    def test_si_file_precision(self):
+        # FD-10, IO4-01, IO4-02. Zero Newton iterations lets us inspect the
+        # converted quantities before any equilibrium update can hide an error.
+        for unit, number, exact in (
+            ("mm", b"500", Fraction(500, 1000)),
+            ("in", b"1.20", Fraction(120, 100) * Fraction(254, 10000)),
+        ):
+            with self.subTest(unit=unit):
+                self.check_si_precision(unit, number, exact)
+
+    def check_si_precision(self, unit, number, exact):
+        case = flat_input(0)
+        case["units"]["length"] = unit
+        case["model"]["geometry"][0]["reference_length"] = "LENGTH"
+        cap = 65536
+        case["resources"]["input"]["maximum_source_bytes"] = cap
+        raw = encode(case).replace(b'"LENGTH"', number)
+        path = "/model/geometry/0/reference_length"
+        intervals = [
+            self.run_si_precision(role, unit, raw, cap, path)
+            for role in ("cli", "path", "owned", "dict")
+        ]
+        for interval in intervals[1:]:
+            self.assertEqual(interval, intervals[0])
+        interval = intervals[0]
+
+        def word(name):
+            return Fraction(struct.unpack(">d", bytes.fromhex(interval[name]))[0])
+
+        center = word("center_bits") if unit == "mm" else word("high_bits") + word("low_bits")
+        scale = Fraction(2) ** int(interval["exponent2"])
+        radius = word("radius_bits") * scale
+        self.assertLessEqual(abs(center * scale - exact), radius)
+        if unit == "mm":
+            self.assertEqual(radius, 0)
+        else:
+            self.assertGreater(radius, 0)
+            self.assertLessEqual(radius, Fraction(1, 10**25))
+
+    def run_si_precision(self, role, unit, raw, cap, path):
+        folder = self.root / f"{unit}-{role}"
+        folder.mkdir()
+        source = folder / "case.json"
+        source.write_bytes(raw)
+        if role == "dict":
+            document = json.loads(raw, parse_float=Decimal)
+            owner = uvlas.case_from_dict(document, reference_root=folder).value
+            document.clear()
+        else:
+            owner = uvlas.load_case(source).value
+        catalog = uvlas.si_catalog(owner).value
+        request = owned_requests(owner)
+        request["quantities"].reverse()
+        rows = request["quantities"]
+        index = next(i for i, q in enumerate(rows) if q["path"] == path)
+        self.assertEqual(rows[index]["dimension"], [1, 0, 0, 0])
+        rows[index].update(absolute="0", relative="0")
+        output = folder / "results"
+
+        def attempt(size, diagnostic, code, exit_code):
+            payload = encode(request).ljust(size, b" ")
+            self.assertEqual(len(payload), size)
+            self.si.write_bytes(payload)
+            if role == "cli":
+                cli = self.invoke(source, "--si-requirements", self.si)
+                self.assertEqual(cli.returncode, exit_code, cli.stderr)
+                self.assertEqual(cli.stdout, b"")
+                self.assertEqual(cli.stderr.rstrip(), f"run: {diagnostic}".encode())
+            else:
+                reply = uvlas.run(source if role == "path" else owner, si_requirements=self.si)
+                self.assertFalse(reply.ok)
+                self.assertEqual(reply.failure.code, code)
+                self.assertEqual(reply.diagnostic, diagnostic)
+            self.assertEqual(source.read_bytes(), raw)
+            self.assertEqual(self.si.read_bytes(), payload)
+            self.assertEqual(uvlas.si_catalog(owner).value, catalog)
+
+        limited = uvlas.FailureCode.ResourceExceeded
+        attempt(cap + 1, "SI requirements", limited, 5)
+        self.assertFalse(output.exists())
+        if unit == "in":
+            failure = f"SI requirements at /quantities/{index} Case {path}"
+            attempt(cap, failure, uvlas.FailureCode.PrecisionUnresolved, 4)
+            self.assertFalse(output.exists())
+            rows[index]["absolute"] = {"numerator": "1", "denominator": str(10**25)}
+        attempt(cap, "flat equilibrium", limited, 5)
+        self.assertEqual(
+            {p.name for p in output.iterdir()},
+            {"resolved-case.json", "provenance.json", "status.json"},
+        )
+        status = json.loads(uvlas.inspect_result(output).value)
+        self.assertFalse(status["completed"])
+        self.assertEqual(status["failure"]["code"], "ResourceExceeded")
+        self.assertIsNone(status["last_accepted"])
+        result = json.loads(uvlas.inspect_result(output, resolved_case=True).value)
+        self.assertEqual(result["source"]["sha256"], owner.source_sha256.hex())
+        [quantity] = [q for q in result["quantities"] if q["path"] == path]
+        interval = quantity["enclosure"]
+        self.assertEqual(interval["representation"], "Binary64" if unit == "mm" else "TwoWord")
+        return interval
+
+    def test_owned_prepare_inputs(self):
+        case = flat_input(0)
+        case["resources"]["maximum_memory_bytes"] = 8 << 20
+        self.inputs(case)
+        file = uvlas.load_case(self.case).value
+        document = dict(reversed(case.items()))
+        owned = uvlas.case_from_dict(document).value
+        document.clear()
+        self.assertNotEqual(owned.source_sha256, file.source_sha256)
+        # No path conversion of an owned Case or traversal of a mutable caller dictionary.
+        for args in ((owned,), (owned, self.si)):
+            with self.assertRaises(TypeError):
+                uvlas.prepare(*args)
+        with self.assertRaises(TypeError):
+            uvlas.prepare(case, si_requirements=self.si)
+        self.case.write_bytes(b"invalid")
+        for owner, other in ((file, owned), (owned, file)):
+            before = uvlas.si_catalog(owner).value
+            self.si.write_bytes(encode(owned_requests(other)))
+            refused = uvlas.prepare(owner, si_requirements=self.si)
+            self.assertFalse(refused.ok)
+            self.assertEqual(refused.failure.code, uvlas.FailureCode.InvalidInput)
+            self.assertEqual(refused.failure.operation, uvlas.Operation.PrepareModel)
+            self.assertIn("SI requirements", refused.diagnostic)
+            request = owned_requests(owner)
+            request["quantities"].reverse()
+            self.si.write_bytes(encode(request))
+            # Conversion succeeded. The retained Case's own memory limit still applies.
+            limited = uvlas.prepare(case=owner, si_requirements=self.si)
+            self.assertFalse(limited.ok)
+            self.assertEqual(limited.failure.code, uvlas.FailureCode.ResourceExceeded)
+            self.assertEqual(limited.diagnostic, "flat reference")
+            self.assertEqual(uvlas.si_catalog(owner).value, before)
+        self.assertEqual(set(self.root.iterdir()), {self.case, self.si})
+
+    def test_owned_run_roots(self):
+
+        document = flat_input(0)
+        document["output"]["directory"] = "nested/report"
+        unrooted = uvlas.case_from_dict(document).value
+        self.si.write_bytes(encode(owned_requests(unrooted)))
+        decoy = self.root / "nested"
+        decoy.mkdir()
+        with chdir(self.root):
+            denied = uvlas.run(unrooted, si_requirements=self.si.name)
+        self.assertFalse(denied.ok)
+        self.assertEqual(denied.failure.code, uvlas.FailureCode.InvalidInput)
+        self.assertEqual(denied.diagnostic, "output root")
+        self.assertFalse(any(decoy.iterdir()))
+        with self.assertRaises(TypeError):
+            uvlas.run(unrooted, self.si)
+        with self.assertRaises(TypeError):
+            uvlas.resume(self.root, case=unrooted, si_requirements=self.si)
+        for kind in ("file", "dict"):
+            folder = self.root / kind
+            folder.mkdir()
+            (folder / "nested").mkdir()
+            if kind == "file":
+                case = folder / "input.json"
+                case.write_bytes(encode(document))
+                owner = uvlas.load_case(case).value
+            else:
+                owner = uvlas.case_from_dict(document, reference_root=folder).value
+            self.si.write_bytes(encode(owned_requests(owner)))
+            if sys.platform == "linux":
+                moved = folder.rename(self.root / f"{kind}-moved")
+                (folder / "nested").mkdir(parents=True)
+            else:
+                moved = folder
+            result = moved / "nested/report"
+            with chdir(self.root):
+                exhausted = uvlas.run(owner, si_requirements=self.si.name)
+                self.assertFalse(exhausted.ok)
+                self.assertEqual(exhausted.failure.code, uvlas.FailureCode.ResourceExceeded)
+                self.assertEqual(exhausted.failure.operation, uvlas.Operation.LinearizeEquilibrium)
+                inspected = uvlas.inspect_result(result)
+                self.assertTrue(inspected.ok, inspected.diagnostic)
+                status = inspected.value
+                self.assertEqual(json.loads(status)["failure"]["code"], "ResourceExceeded")
+                repeated = uvlas.run(owner, si_requirements=self.si.name)
+                self.assertFalse(repeated.ok)
+                self.assertEqual(repeated.diagnostic, "result publication")
+                self.assertEqual(uvlas.inspect_result(result).value, status)
+            self.assertFalse(any(decoy.iterdir()))
+            if moved != folder:
+                self.assertFalse(any((folder / "nested").iterdir()))
+            if sys.platform == "linux":
+                (moved / "nested").rename(moved / "saved")
+                (moved / "nested").symlink_to(decoy, target_is_directory=True)
+                escaped = uvlas.run(owner, si_requirements=self.si)
+                self.assertFalse(escaped.ok)
+                self.assertEqual(escaped.diagnostic, "result publication")
+                self.assertFalse(any(decoy.iterdir()))
+            del owner
+
+    def test_owned_prepare_without_root(self):
+        source = flat_input(0)
+        owner = uvlas.case_from_dict(source).value
+        request = owned_requests(owner)
+        self.si.write_bytes(encode(request))
+        source.clear()
+        prepared = uvlas.prepare(owner, si_requirements=self.si)
+        self.assertTrue(prepared.ok, prepared.diagnostic)
+        self.assertIsNone(prepared.value)
+        refused = uvlas.run(owner, si_requirements=self.si)
+        self.assertFalse(refused.ok)
+        self.assertEqual(refused.failure.code, uvlas.FailureCode.InvalidInput)
+        self.assertEqual(refused.diagnostic, "output root")
+        self.assertEqual(set(self.root.iterdir()), {self.si})
 
     def test_prepare_reference(self):
         # Neither preparation nor input validation enters the Newton iteration.
@@ -483,6 +791,322 @@ class StaticRun(unittest.TestCase):
         self.assertFalse(reply.ok)
         self.assertEqual(reply.failure.code, uvlas.FailureCode.ResourceExceeded)
 
+    def invoke_recovery(
+        self, role, action, folder, *, exhausted=False, invalid=None, observation=0, timeout=3600
+    ):
+        worker = Path(__file__).resolve().with_name("static_resume_worker.py")
+        base = folder / "input" if action == "resume" else folder
+        if role == "cli":
+            args = [CLI, action]
+            if action == "save":
+                args = [CLI, "fixture-initial-system"]
+            elif action == "resume":
+                args.extend(
+                    [
+                        "checkpoint-7",
+                        "--case",
+                        "input/case.json",
+                        "--si-requirements",
+                        "requests.json",
+                    ]
+                )
+            else:
+                args.extend(["case.json", "--si-requirements", "requests.json"])
+        else:
+            args = [sys.executable, "-I", worker, Path(uvlas.__file__).parent, action]
+        reply = subprocess.run(args, cwd=folder, capture_output=True, timeout=timeout, check=False)
+        output = base / "results"
+        if action == "resume":
+            self.assertFalse((folder / "results").exists())
+        if invalid:
+            self.assertEqual(reply.returncode, 2, reply.stderr)
+            self.assertEqual(reply.stdout, b"")
+            prefix = b"resume: " if role == "cli" else b""
+            self.assertEqual(
+                reply.stderr.rstrip(),
+                prefix
+                + invalid
+                + f" at /observations/{observation}/comparison/reference/source".encode(),
+            )
+            self.assertFalse(output.exists())
+            return
+        self.assertEqual(reply.returncode, 5 if exhausted else 0, reply.stderr)
+        if exhausted:
+            self.assertIn(b"checkpoint admission", reply.stderr)
+        if exhausted or action == "save":
+            self.assertFalse(output.exists())
+        elif role == "python":
+            self.assertEqual(reply.stdout, (output / "status.json").read_bytes())
+        else:
+            self.assertEqual(reply.stdout, b"")
+
+    def test_material_positions(self):
+        # FD-09, IO4-05. Observe a material point and both faces during the
+        # same uniaxial stretch. Use the analytic stretch, never a solver value.
+        case = flat_input(4)
+        stretch = 1 + Fraction(1, 2**28)
+        pressure = 100 * stretch * (stretch**2 - 1)
+        case["model"]["shells"][0]["loads"][0]["spatial"]["value"][0] = "TRACTION"
+        point = case["observations"][0]
+        point["budget"].update(absolute=[1e-12] * 3, relative=[1e-12] * 3, scale=[1] * 3)
+        large = str(2**63 + 13)
+        observations = [(large, 0.5, "interior"), ("3", 1, "upper"), ("4", -1, "lower")]
+        for identifier, depth, side in observations:
+            row = json.loads(encode(point))
+            row.update(id=identifier, quantity="position")
+            row["point"].update(coordinates=[0.75, 0.25, depth], side=side)
+            case["observations"].append(row)
+        case["output"]["observations"]["observations"] = ["4", "1", large, "3"]
+        original = encode(case).replace(b'"TRACTION"', dyadic_token(pressure))
+        self.case.write_bytes(original)
+        requirements = requests(self.case)
+        units = {item["path"]: item["dimension"] for item in requirements["quantities"]}
+        for index in range(4):
+            for axis in range(3):
+                path = f"/observations/{index}/budget/absolute/{axis}"
+                self.assertEqual(units[path], [1, 0, 0, 0])
+        request = encode(requirements)
+
+        def run(role):
+            folder = self.root / role
+            folder.mkdir()
+            (folder / "case.json").write_bytes(original)
+            (folder / "requests.json").write_bytes(request)
+            self.invoke_recovery(role, "run", folder, timeout=7300)
+            result = folder / "results"
+            self.assertTrue(json.loads(uvlas.inspect_result(result).value)["completed"])
+            return {p.name: p.read_bytes() for p in result.iterdir()}
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cli, python = pool.map(run, ("cli", "python"))
+        self.check_material_positions(cli, python, stretch, large)
+
+    def check_material_positions(self, cli, python, stretch, large):
+        self.assertEqual(cli, python)
+        self.assertEqual(
+            set(cli), {"resolved-case.json", "status.json", "provenance.json", "observations.csv"}
+        )
+        rows = list(csv.DictReader(cli["observations.csv"].decode().splitlines()))
+        self.assertEqual(len(rows), 12)
+        x, y = Fraction(3, 4), Fraction(1, 4)
+        expected = [
+            ("4", 3, [x * stretch, y, Fraction(-1, 100)]),
+            ("1", 0, [x * (stretch - 1), 0, 0]),
+            (large, 1, [x * stretch, y, Fraction(1, 200)]),
+            ("3", 2, [x * stretch, y, Fraction(1, 100)]),
+        ]
+        for slot, (identifier, index, vector) in enumerate(expected):
+            for axis, exact in enumerate(vector):
+                row = rows[3 * slot + axis]
+                self.assertEqual(row["observation"], identifier)
+                self.assertEqual(row["component"], str(axis))
+                self.assertEqual(row["quantity"], "displacement" if index == 0 else "position")
+                self.assertEqual(row["reference_point"], f"/observations/{index}/point")
+                self.assertEqual(row["basis"], "world")
+                self.assertEqual(row["unit"], "m")
+                self.assertEqual(row["representation"], "two_word")
+                words = (Fraction(float(row[k])) for k in ("value_hi", "value_lo", "radius"))
+                hi, lo, radius = words
+                scale = Fraction(2) ** int(row["exponent2"])
+                self.assertGreaterEqual(radius, 0)
+                # Componentwise absolute allocation to the Case algebra group.
+                self.assertLessEqual(
+                    abs((hi + lo) * scale - exact) + radius * scale, Fraction(1, 10**14)
+                )
+
+    def test_loaded_reference(self):
+        source, pressure, reference = uniaxial_plate()
+        self.case.write_bytes(source)
+        (self.root / "observations.json").write_bytes(reference)
+        self.check_loaded_reference(source, pressure, reference, requests(self.case))
+
+        # External observation reference v1 covers point displacement only.
+        # Change just the quantity, preserving all original decimal tokens.
+        tag = b'"quantity":"displacement"'
+        self.assertEqual(source.count(tag), 1)
+        self.case.write_bytes(source.replace(tag, b'"quantity":"position"'))
+        self.assertEqual(uvlas.load_case(self.case).failure.code, uvlas.FailureCode.Unsupported)
+        reply = subprocess.run([CLI, "validate", self.case], capture_output=True, check=False)
+        self.assertEqual(reply.returncode, 2)
+        self.assertIn(b"unsupported at /observations/0/comparison/reference/source", reply.stderr)
+        self.assertFalse(self.output.exists())
+
+    def check_loaded_reference(self, source, pressure, reference, documents, *, expected_count=273):
+        dimensions = {q["path"]: q["dimension"] for q in documents["quantities"]}
+        self.assertEqual(len(dimensions), expected_count)
+        records = json.loads(reference, parse_float=Fraction)["observations"]
+        declarations = json.loads(source)["observations"]
+        self.assertEqual([row["id"] for row in records], ["1", "2"])
+        units = {"m": [1, 0, 0, 0], "N": [1, 1, -2, 0], "N*m": [2, 1, -2, 0]}
+        values = []
+        for i, (row, declaration) in enumerate(zip(records, declarations, strict=True)):
+            self.assertEqual(row["id"], declaration["id"])
+            binding = declaration["comparison"]["reference"]
+            self.assertEqual(binding["source"]["sha256"], hashlib.sha256(reference).hexdigest())
+            self.assertEqual(binding["source"]["source_id"], "11")
+            columns = ("x", "y", "z") if not i else ("Fx", "Fy", "Fz", "Mx", "My", "Mz")
+            self.assertEqual(binding["columns"], list(reversed(columns)))
+            self.assertEqual([entry["name"] for entry in row["components"]], list(columns))
+            for j, entry in enumerate(reversed(row["components"])):
+                path = f"/observations/{i}/comparison/reference/uncertainty/{j}"
+                unit = "m" if not i else "N*m" if j < 3 else "N"
+                self.assertEqual(entry["unit"], unit)
+                self.assertEqual(dimensions[path], units[unit])
+                self.assertEqual(entry["uncertainty"], 0)
+            values.extend(entry["value"] for entry in row["components"])
+        # A tensile force F along +x at y=1/2, z=0 has moment (0,-3F,F/2)
+        # about (2,1,3). The original support supplies the opposite wrench.
+        force = pressure / 50
+        expected = [Fraction(3, 4 * 2**28), 0, 0, -force, 0, 0, 0, 3 * force, -force / 2]
+        self.assertEqual(values, expected)
+        return values
+
+    def reject_changed_support(self, role, folder, source, reference, reordered):
+        # Only the second declaration disagrees. Re-sign the two declarations
+        # and the SI request without rounding the exact load through a float.
+        forged = reference.replace(b'"support":"1"', b'"support":"2"')
+        self.assertNotEqual(forged, reference)
+        digest = hashlib.sha256(reference).hexdigest().encode()
+        self.assertEqual(source.count(digest), 2)
+        rebound = source.replace(digest, hashlib.sha256(forged).hexdigest().encode())
+        request = json.loads(reordered)
+        request.update(
+            source_byte_count=len(rebound), source_sha256=hashlib.sha256(rebound).hexdigest()
+        )
+        inputs = {
+            folder / "input/observations.json": forged,
+            folder / "input/case.json": rebound,
+            folder / "requests.json": encode(request),
+        }
+        for path, data in inputs.items():
+            path.write_bytes(data)
+        self.invoke_recovery(
+            role, "resume", folder, invalid=b"observation reference format", observation=1
+        )
+        self.assertEqual(inputs, {path: path.read_bytes() for path in inputs})
+
+    @unittest.skipUnless(CLI.stem == "uvlas_test_resume_cli", "requires both fixture writers")
+    def test_loaded_resume(self):
+        source, pressure, reference = uniaxial_plate()
+        (self.root / "observations.json").write_bytes(reference)
+        self.case.write_bytes(source)
+        documents = requests(self.case)
+        values = self.check_loaded_reference(source, pressure, reference, documents)
+        original = encode(documents)
+        documents["quantities"].reverse()
+        reordered = encode(documents)
+
+        def trial(role, action):
+            folder = self.root / f"{role}-{action}"
+            folder.mkdir()
+            path = folder / "case.json"
+            path.write_bytes(source)
+            (folder / "requests.json").write_bytes(original)
+            external = folder / "observations.json"
+            external.write_bytes(reference)
+            rhs = None
+            self.invoke_recovery(role, action, folder, timeout=7300)
+            self.assertEqual(external.read_bytes(), reference)
+            self.assertEqual(path.read_bytes(), source)
+            self.assertEqual((folder / "requests.json").read_bytes(), original)
+            if action == "save":
+                folder = folder.rename(self.root / f"{role}-relocated")
+                (folder / "input").mkdir()
+                path = (folder / "case.json").rename(folder / "input/case.json")
+                (folder / "requests.json").write_bytes(reordered)
+                checkpoint = folder / "checkpoint-7"
+                saved = {p.name: p.read_bytes() for p in checkpoint.iterdir()}
+                rhs = self.check_loaded_rhs(saved)
+                external = path.parent / "observations.json"
+                # A valid decoy at the working directory must not hide a missing
+                # or altered reaction reference beside the relocated Case.
+                self.invoke_recovery(role, "resume", folder, invalid=b"reference acquisition")
+                external.write_bytes(reference + b" ")
+                self.invoke_recovery(role, "resume", folder, invalid=b"reference SHA-256 mismatch")
+                self.reject_changed_support(role, folder, source, reference, reordered)
+                path.write_bytes(source)
+                (folder / "requests.json").write_bytes(reordered)
+                self.assertEqual(saved, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
+                external.write_bytes(reference)
+                (folder / "observations.json").write_bytes(b"{}")
+                self.invoke_recovery(role, "resume", folder, timeout=7300)
+                self.assertEqual(external.read_bytes(), reference)
+                self.assertEqual((folder / "observations.json").read_bytes(), b"{}")
+                self.assertEqual(saved, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
+                self.assertEqual(path.read_bytes(), source)
+                self.assertEqual((folder / "requests.json").read_bytes(), reordered)
+            return {p.name: p.read_bytes() for p in (path.parent / "results").iterdir()}, rhs
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            tasks = {
+                (role, action): pool.submit(trial, role, action)
+                for role in ("cli", "python")
+                for action in ("run", "save")
+            }
+            results = {key: task.result() for key, task in tasks.items()}
+        self.assertEqual(results["cli", "save"][1], results["python", "save"][1])
+        self.check_loaded_plate({k: v[0] for k, v in results.items()}, values, source)
+
+    def check_loaded_rhs(self, saved):
+        chunks = json.loads(saved["manifest.json"])["chunks"]
+        self.assertEqual(len(chunks), 7)
+        for item in chunks:
+            data = saved[f"chunk-{item['name']}.bin"]
+            self.assertEqual(len(data), item["bytes"])
+            self.assertEqual(hashlib.sha256(data).hexdigest(), item["sha256"])
+        limit, elapsed, steps, consumed = struct.unpack("<4Q", saved["chunk-resume-budget-v1.bin"])
+        self.assertEqual((limit, steps, consumed), (7_200_000_000_000, 4, 1))
+        self.assertTrue(0 < elapsed < limit)
+        rhs = tuple(saved[f"chunk-flat-rhs-{word}-v2.bin"] for word in ("hi", "lo"))
+        for payload in rhs:
+            values = struct.unpack("<216d", payload)
+            self.assertTrue(all(map(math.isfinite, values)))
+            self.assertTrue(any(values[::3]))
+            self.assertFalse(any(values[1::3]) or any(values[2::3]))
+        return rhs
+
+    def check_loaded_run(self, outputs, expected, source):
+        continuous = outputs["cli", "run"]
+        self.assertEqual(outputs["python", "run"], continuous)
+        self.check_loaded_result(continuous, expected, source, checkpoint="0")
+        return continuous
+
+    def check_loaded_result(self, continuous, expected, source, *, checkpoint):
+        self.assertTrue(json.loads(continuous["status.json"])["completed"])
+        self.assertEqual(
+            json.loads(continuous["resolved-case.json"])["original_case_utf8"].encode(), source
+        )
+        data = continuous["observations.csv"]
+        rows = list(csv.DictReader(data.decode().splitlines()))
+        self.assertEqual(len(rows), len(expected))
+        for i, (row, exact) in enumerate(zip(rows, expected, strict=True)):
+            declaration = 0 if i < 3 else 1
+            self.assertEqual(row["observation"], str(declaration + 1))
+            self.assertEqual(int(row["component"]), i if i < 3 else i - 3)
+            self.assertEqual(row["basis"], "world")
+            label = "point" if i < 3 else "origin"
+            self.assertEqual(row["reference_point"], f"/observations/{declaration}/{label}")
+            quantity = ("displacement", "reaction_force", "reaction_moment")[i // 3]
+            self.assertEqual(row["quantity"], quantity)
+            self.assertEqual(row["unit"], ("m", "N", "N*m")[i // 3])
+            self.assertEqual(row["representation"], "two_word")
+            self.assertEqual(row["exponent2"], "0")
+            self.assertEqual(row["checkpoint"], checkpoint)
+            # CSV stores shortest round trips, not the exact decimal values of binary words.
+            hi, lo, radius = (Fraction(float(row[k])) for k in ("value_hi", "value_lo", "radius"))
+            self.assertGreaterEqual(radius, 0)
+            # The absolute part of the Case algebra allowance in m, N and N*m.
+            self.assertLessEqual(abs(hi + lo - exact) + radius, Fraction(1, 10**14), row)
+
+    def check_loaded_plate(self, outputs, expected, source):
+        continuous = self.check_loaded_run(outputs, expected, source)
+        data = continuous["observations.csv"]
+        resumed = b"".join(
+            line.replace(b"0,0,0,0,", b"0,0,7,0,", 1) for line in data.splitlines(keepends=True)
+        )
+        for role in ("cli", "python"):
+            self.assertEqual(outputs[role, "save"], continuous | {"observations.csv": resumed})
+
     @unittest.skipUnless(CLI.stem == "uvlas_test_resume_cli", "requires both fixture writers")
     def test_public_resume(self):
         # Four fresh processes initially: CLI and Python for both uninterrupted
@@ -495,52 +1119,8 @@ class StaticRun(unittest.TestCase):
         self.inputs(case)
         original = self.case.read_bytes()
         documents = self.si.read_bytes()
-        worker = Path(__file__).with_name("static_resume_worker.py")
+        invoke = self.invoke_recovery
         roles = ("cli", "python")
-
-        def invoke(role, action, folder, *, exhausted=False, invalid=None):
-            base = folder / "input" if action == "resume" else folder
-            if role == "cli":
-                args = [CLI, action]
-                if action == "save":
-                    args = [CLI, "fixture-initial-system"]
-                elif action == "resume":
-                    args.extend(
-                        [
-                            "checkpoint-7",
-                            "--case",
-                            "input/case.json",
-                            "--si-requirements",
-                            "requests.json",
-                        ]
-                    )
-                else:
-                    args.extend(["case.json", "--si-requirements", "requests.json"])
-            else:
-                args = [sys.executable, "-I", worker, Path(uvlas.__file__).parent, action]
-            reply = subprocess.run(args, cwd=folder, capture_output=True, timeout=3600, check=False)
-            output = base / "results"
-            if action == "resume":
-                self.assertFalse((folder / "results").exists())
-            if invalid:
-                self.assertEqual(reply.returncode, 2, reply.stderr)
-                self.assertEqual(reply.stdout, b"")
-                prefix = b"resume: " if role == "cli" else b""
-                self.assertEqual(
-                    reply.stderr.rstrip(),
-                    prefix + invalid + b" at /observations/0/comparison/reference/source",
-                )
-                self.assertFalse(output.exists())
-                return
-            self.assertEqual(reply.returncode, 5 if exhausted else 0, reply.stderr)
-            if exhausted:
-                self.assertIn(b"checkpoint admission", reply.stderr)
-            if exhausted or action == "save":
-                self.assertFalse(output.exists())
-            elif role == "python":
-                self.assertEqual(reply.stdout, (output / "status.json").read_bytes())
-            else:
-                self.assertEqual(reply.stdout, b"")
 
         def trial(role, action):
             folder = self.root / f"{role}-{action}"

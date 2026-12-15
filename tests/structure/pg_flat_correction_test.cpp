@@ -43,6 +43,7 @@ TEST_CASE("A sparse flat correction is rechecked in the entire physical tangent 
         {exact("1", "1", fixture.plan), exact("1", "1", fixture.plan)},
         {exact("1", "1", fixture.plan), exact("1", "1", fixture.plan)},
     }};
+    bool uncertain_tangent = true;
     auto correct = [&](const SparseOperator& op, std::span<const double> radius, Norm norm,
                        double backward_tolerance, double absolute_tolerance = 1.0 / 8) {
         auto policy = accuracy(norm);
@@ -50,25 +51,30 @@ TEST_CASE("A sparse flat correction is rechecked in the entire physical tangent 
         policy.componentwise_backward_tolerance = backward_tolerance;
         const auto scales = fixture.scales();
         return solve_pg_flat_correction({op, radius, rhs, exact_rhs, scales}, fixture.precision(),
-                                        policy, limits(), arithmetic, fixture.plan);
+                                        policy, limits(), arithmetic, fixture.plan,
+                                        &uncertain_tangent);
     };
 
     // The untouched center gives x=(1,1). The physical rows each have
     // absolute residual bound 3/32, so scaled norm∞=3/4, norm2²=9/8.
     const auto infinity = take(correct(original, radii, Norm::Infinity, 1));
+    CHECK_FALSE(uncertain_tangent);
     CHECK(infinity.tangent_radius_norm_upper >= 3.0 / 32);
     CHECK(values(infinity.solution)[0] == 1.0);
     CHECK(values(infinity.solution)[1] == 1.0);
     check_failure(correct(original, radii, Norm::L2, 1), core::FailureCode::PrecisionUnresolved);
+    CHECK_FALSE(uncertain_tangent);
     fixture.residual[1] = 2;
     REQUIRE(correct(original, radii, Norm::L2, 1));
     // The backward-error allowance 1/32 times (1 + 29/32) is below 3/32.
     check_failure(correct(original, radii, Norm::Infinity, 1.0 / 32),
                   core::FailureCode::PrecisionUnresolved);
+    CHECK(uncertain_tangent);
     // Loose residual/backward budgets cannot establish positive definiteness.
     const std::array wide{2.0, 2.0};
     check_failure(correct(original, wide, Norm::Infinity, 10, 10),
                   core::FailureCode::PrecisionUnresolved);
+    CHECK_FALSE(uncertain_tangent);
     auto foreign = context();
     foreign.trial = core::TrialId{12};
     check_failure(correct(SparseOperator{center, foreign}, radii, Norm::Infinity, 1),

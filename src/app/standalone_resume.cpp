@@ -52,8 +52,7 @@ End failure_exit(FailureCode code) noexcept {
 #if defined(_WIN32) || defined(__linux__)
 using Report = std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>;
 
-core::Result<std::filesystem::path> destination_path(const std::filesystem::path& original,
-                                                     std::string_view raw, core::ResourcePlan& plan,
+core::Result<std::filesystem::path> destination_path(std::string_view raw, core::ResourcePlan& plan,
                                                      const std::stop_token& stop) noexcept {
     return core::guard_entry(
         core::Operation::WriteResults, FailureCode::InvalidInput, {},
@@ -63,9 +62,8 @@ core::Result<std::filesystem::path> destination_path(const std::filesystem::path
             if (!clean)
                 return std::unexpected(clean.error());
             const auto normalized = clean->text();
-            const auto relative = std::filesystem::path{std::u8string_view{
+            return std::filesystem::path{std::u8string_view{
                 reinterpret_cast<const char8_t*>(normalized.data()), normalized.size()}};
-            return original.parent_path() / relative;
         });
 }
 
@@ -101,7 +99,8 @@ static_paths(const std::filesystem::path& original, const std::filesystem::path&
     try {
         // Python releases the GIL during preparation. Bind every host path to one
         // working directory before the first file access, including the output parent.
-        const auto cwd = (checkpoint && checkpoint->is_relative()) || original.is_relative() ||
+        const auto cwd = (checkpoint && checkpoint->is_relative()) ||
+                                 (!original.empty() && original.is_relative()) ||
                                  requirements.is_relative()
                              ? std::filesystem::current_path()
                              : std::filesystem::path{};
@@ -117,12 +116,7 @@ static_paths(const std::filesystem::path& original, const std::filesystem::path&
     }
 }
 
-struct FlatFiles {
-    StandaloneStaticLaunch prepared;
-    std::filesystem::path original;
-};
-
-std::expected<FlatFiles, CaseValidationFailure>
+std::expected<StandaloneStaticLaunch, CaseValidationFailure>
 prepare_files(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
               const std::filesystem::path& requirements, const std::stop_token& stop) noexcept {
     auto files = static_paths(original, requirements, &checkpoint, stop);
@@ -136,14 +130,13 @@ prepare_files(const std::filesystem::path& checkpoint, const std::filesystem::pa
                                                     files->requirements, {}, wall);
     if (!receiving)
         return std::unexpected(std::move(receiving.error()));
-    return FlatFiles{std::move(*receiving), std::move(files->original)};
+    return receiving;
 }
 
 std::expected<std::filesystem::path, CaseValidationFailure>
-static_destination(const StaticCaseRecoveryLaunch& run, const std::filesystem::path& original,
+static_destination(const ValidatedCase& input, core::ResourcePlan& memory,
                    const std::stop_token& stop) noexcept {
-    auto& memory = *run.memory;
-    const auto root = run.validated.input.view();
+    const auto root = input.input.view();
     if (!root)
         return reject(FailureCode::StaleGeneration, "Case source");
     const auto schema = root->schema.root();
@@ -155,17 +148,37 @@ static_destination(const StaticCaseRecoveryLaunch& run, const std::filesystem::p
         output.observations.record().every_steps.unsigned_value() != 1 ||
         !std::holds_alternative<io::schema::CheckpointOutputOff>(output.checkpoint.record()))
         return reject(FailureCode::Unsupported, "static output policy");
-    auto destination = destination_path(original, output.directory.text(), memory, stop);
+    auto destination = destination_path(output.directory.text(), memory, stop);
     if (!destination)
         return reject(destination.error().code, "output directory");
     return std::move(*destination);
 }
 
-struct RunFiles {
-    StaticCaseRecoveryLaunch launch;
-    std::filesystem::path original;
-};
-std::expected<RunFiles, CaseValidationFailure>
+std::expected<void, CaseValidationFailure>
+check_preparation(const ValidatedCase& input, const StaticCaseRecoveryInput& prepared,
+                  core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    if (auto dest = static_destination(input, memory, stop); !dest) {
+        dest.error().failure.operation = core::Operation::PrepareModel;
+        return std::unexpected(std::move(dest.error()));
+    }
+    const auto reject_stage = [](core::Failure failure, std::string_view stage) {
+        failure.operation = core::Operation::PrepareModel;
+        return std::unexpected(CaseValidationFailure{failure, stage, {}, {}});
+    };
+    const auto& clock = prepared.clock;
+    if (auto ready = clock.admit(); !ready)
+        return reject_stage(ready.error(), "preparation deadline");
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto checked =
+        check_flat_reference(prepared.source, input.references, workspace, memory, stop);
+    if (!checked)
+        return reject_stage(checked.error(), "flat reference");
+    if (auto ready = clock.admit(); !ready)
+        return reject_stage(ready.error(), "preparation deadline");
+    return {};
+}
+
+std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure>
 acquire_static_run(const std::filesystem::path& original, const std::filesystem::path& requirements,
                    const std::stop_token& stop) noexcept {
     const auto fail = [](CaseValidationFailure&& error) {
@@ -183,11 +196,10 @@ acquire_static_run(const std::filesystem::path& original, const std::filesystem:
     auto run = prepare_validated_static_case(std::move(*input), files->requirements, {}, wall);
     if (!run)
         return fail(std::move(run.error()));
-    return RunFiles{std::move(*run), std::move(files->original)};
+    return run;
 }
 
-Report finish_static(StaticCaseRecoveryLaunch& run, PendingFlatRhs* pending,
-                     const std::filesystem::path& original,
+Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
                      const CaseCheckpointEnvelopeLimits& limits,
                      const std::stop_token& stop) noexcept {
     namespace cp = io::detail;
@@ -195,7 +207,10 @@ Report finish_static(StaticCaseRecoveryLaunch& run, PendingFlatRhs* pending,
 
     auto& memory = *run.memory;
     const auto& source = run.prepared.source;
-    auto destination = static_destination(run, original, stop);
+    const auto acquired = run.validated.input.view();
+    if (!acquired || !acquired->root)
+        return reject(FailureCode::InvalidInput, "output root");
+    auto destination = static_destination(run.validated, memory, stop);
     if (!destination)
         return std::unexpected(std::move(destination.error()));
     flat::CasePgFlatReplay replay;
@@ -249,8 +264,8 @@ Report finish_static(StaticCaseRecoveryLaunch& run, PendingFlatRhs* pending,
             return failure(admitted.error(), "result deadline");
     }
     const auto deadline = run.prepared.clock.publication_deadline(ceiling);
-    if (const auto wrote = cp::publish_result_directory(*destination, *bundle, memory, stop, csv,
-                                                        error ? nullptr : &deadline);
+    if (const auto wrote = cp::publish_result_directory(
+            *destination, *bundle, memory, stop, csv, error ? nullptr : &deadline, acquired->root);
         !wrote)
         return failure(wrote.error(), "result publication");
     if (error)
@@ -339,7 +354,7 @@ std::expected<void, CaseValidationFailure> save_initial_flat_case(
         error.failure.operation = core::Operation::PrepareModel;
         return std::unexpected(std::move(error));
     }
-    auto& launch = files->prepared;
+    auto& launch = *files;
     const auto fail = [](core::Failure failure) {
         failure.operation = core::Operation::SaveCheckpoint;
         return std::unexpected(CaseValidationFailure{failure, "initial flat checkpoint", {}, {}});
@@ -373,27 +388,50 @@ check_static_case(const std::filesystem::path& original, const std::filesystem::
     auto files = acquire_static_run(original, requirements, stop);
     if (!files)
         return std::unexpected(std::move(files.error()));
-    auto& run = files->launch;
-    if (auto dest = static_destination(run, files->original, stop); !dest) {
-        dest.error().failure.operation = core::Operation::PrepareModel;
-        return std::unexpected(std::move(dest.error()));
-    }
-    const auto reject_stage = [](core::Failure failure, std::string_view stage) {
-        failure.operation = core::Operation::PrepareModel;
-        return std::unexpected(CaseValidationFailure{failure, stage, {}, {}});
-    };
-    const auto& clock = run.prepared.clock;
-    if (auto ready = clock.admit(); !ready)
-        return reject_stage(ready.error(), "preparation deadline");
-    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
-    const auto checked = check_flat_reference(run.prepared.source, workspace, *run.memory, stop);
-    if (!checked)
-        return reject_stage(checked.error(), "flat reference");
-    if (auto ready = clock.admit(); !ready)
-        return reject_stage(ready.error(), "preparation deadline");
-    return {};
+    const auto& run = *files;
+    return check_preparation(run.validated, run.prepared, *run.memory, stop);
 #else
     (void)original;
+    (void)requirements;
+    (void)stop;
+    return std::unexpected(CaseValidationFailure{
+        {FailureCode::Unsupported, core::Operation::PrepareModel}, "static platform", {}, {}});
+#endif
+}
+
+#if defined(_WIN32) || defined(__linux__)
+namespace {
+std::expected<StaticCasePreparation, CaseValidationFailure>
+prepare_owned(const ValidatedCase& input, const std::filesystem::path& requirements,
+              const std::stop_token& stop) noexcept {
+    auto files = static_paths({}, requirements, nullptr, stop);
+    if (!files) {
+        files.error().failure.operation = core::Operation::PrepareModel;
+        return std::unexpected(std::move(files.error()));
+    }
+    const auto si = si_host_limits(stop);
+    const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
+    auto run = prepare_static_input(input, files->requirements, {}, wall);
+    if (!run) {
+        run.error().failure.operation = core::Operation::PrepareModel;
+        return std::unexpected(std::move(run.error()));
+    }
+    return run;
+}
+} // namespace
+#endif
+
+std::expected<void, CaseValidationFailure>
+check_static_case(const ValidatedCase& input, const std::filesystem::path& requirements,
+                  const std::stop_token& stop) noexcept {
+#if defined(_WIN32) || defined(__linux__)
+    auto run = prepare_owned(input, requirements, stop);
+    if (!run)
+        return std::unexpected(std::move(run.error()));
+    // Only validate the relative directory and policy; no destination is published.
+    return check_preparation(input, run->prepared, *run->memory, stop);
+#else
+    (void)input;
     (void)requirements;
     (void)stop;
     return std::unexpected(CaseValidationFailure{
@@ -408,12 +446,33 @@ run_case(const std::filesystem::path& original, const std::filesystem::path& req
     auto files = acquire_static_run(original, requirements, stop);
     if (!files)
         return std::unexpected(std::move(files.error()));
-    auto result = finish_static(files->launch, nullptr, files->original, checkpoint_limits(), stop);
+    auto result = finish_static(files->view(), nullptr, checkpoint_limits(), stop);
     if (!result && result.error().failure.operation == core::Operation::Recover)
         result.error().failure.operation = core::Operation::PrepareModel;
     return result;
 #else
     (void)original;
+    (void)requirements;
+    (void)stop;
+    return std::unexpected(CaseValidationFailure{
+        {FailureCode::Unsupported, core::Operation::PrepareModel}, "static platform", {}, {}});
+#endif
+}
+
+std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
+run_case(const ValidatedCase& input, const std::filesystem::path& requirements,
+         const std::stop_token& stop) noexcept {
+#if defined(_WIN32) || defined(__linux__)
+    auto run = prepare_owned(input, requirements, stop);
+    if (!run)
+        return std::unexpected(std::move(run.error()));
+    auto result = finish_static({input, run->prepared, run->memory.get()}, nullptr,
+                                checkpoint_limits(), stop);
+    if (!result && result.error().failure.operation == core::Operation::Recover)
+        result.error().failure.operation = core::Operation::PrepareModel;
+    return result;
+#else
+    (void)input;
     (void)requirements;
     (void)stop;
     return std::unexpected(CaseValidationFailure{
@@ -428,14 +487,14 @@ resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path
     auto files = prepare_files(checkpoint, original, requirements, stop);
     if (!files)
         return std::unexpected(std::move(files.error()));
-    auto& receiving = files->prepared;
+    auto& receiving = *files;
     const auto envelope_limits = checkpoint_limits();
     auto pending = admit_standalone_flat_rhs(receiving.launch, receiving.checkpoint,
                                              io::SourceId{1}, envelope_limits, stop);
     if (!pending)
         return std::unexpected(
             CaseValidationFailure{pending.error(), "checkpoint admission", {}, {}});
-    return finish_static(receiving.launch, &*pending, files->original, envelope_limits, stop);
+    return finish_static(receiving.launch.view(), &*pending, envelope_limits, stop);
 #else
     (void)checkpoint;
     (void)original;

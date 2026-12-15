@@ -1,6 +1,7 @@
 #include "case_pg_flat_replay.hpp"
 
 #include "case_pg_flat_newton_policy.hpp"
+#include "flat_external_mesh.hpp"
 #include "io/si_case_detail.hpp"
 #include "io/source_digest.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
@@ -19,11 +20,11 @@ core::Result<void> CasePgFlatReplayState::restore_rhs(numerics::PrecisionBuffer<
     return {};
 }
 
-core::Result<void> CasePgFlatReplay::prepare_reference(const io::SiCase& source,
-                                                       const CasePgRuleBinding& gram,
-                                                       const CasePgFlatReplayLimits& limits,
-                                                       core::Workspace& workspace,
-                                                       core::ResourcePlan& plan) & noexcept {
+core::Result<void>
+CasePgFlatReplay::prepare_reference(const io::SiCase& source, const CasePgRuleBinding& gram,
+                                    const CasePgFlatReplayLimits& limits,
+                                    core::Workspace& workspace, core::ResourcePlan& plan,
+                                    const io::detail::ReferencedCase* references) & noexcept {
     using structure::detail::partition_take;
     constexpr auto operation = core::Operation::PrepareModel;
     if (seed_)
@@ -36,8 +37,19 @@ core::Result<void> CasePgFlatReplay::prepare_reference(const io::SiCase& source,
                 if (stop.stop_requested())
                     return std::unexpected(
                         core::Failure{core::FailureCode::Cancelled, operation, {}});
-                chart_.emplace(partition_take(prepare_case_pg_chart(
-                    source, {&gram, 1}, limits.chart, workspace, plan, stop)));
+                const auto root = partition_take(partition_take(source.source_case()).get().root());
+                const auto geometry = root.model.record().geometry;
+                if (geometry.size() == 1 && std::holds_alternative<io::schema::GeometryPg>(
+                                                partition_take(geometry.at(0)).record())) {
+                    chart_.emplace(partition_take(prepare_case_pg_chart(
+                        source, {&gram, 1}, limits.chart, workspace, plan, stop)));
+                } else if (references && geometry.size() == 2) {
+                    chart_.emplace(partition_take(prepare_external_flat_chart(
+                        source, *references, gram, limits.chart, workspace, plan, stop)));
+                } else {
+                    return std::unexpected(
+                        core::Failure{core::FailureCode::Unsupported, operation});
+                }
                 const auto rules =
                     partition_take(CasePgFlatQuadrature::prepare(source, work, plan));
                 auto traction = limits.traction;
@@ -64,17 +76,20 @@ core::Result<void> CasePgFlatReplay::prepare_reference(const io::SiCase& source,
     return result;
 }
 
-core::Result<CasePgFlatReplayState> CasePgFlatReplay::prepare(
-    const io::SiCase& source, const CasePgRuleBinding& gram, const CasePgFlatReplayLimits& limits,
-    core::NumericalGeneration generation, core::Workspace& workspace, core::ResourcePlan& plan,
-    const CasePgFlatReplayBoundary* boundary) & noexcept {
+core::Result<CasePgFlatReplayState>
+CasePgFlatReplay::prepare(const io::SiCase& source, const CasePgRuleBinding& gram,
+                          const CasePgFlatReplayLimits& limits,
+                          core::NumericalGeneration generation, core::Workspace& workspace,
+                          core::ResourcePlan& plan, const CasePgFlatReplayBoundary* boundary,
+                          const io::detail::ReferencedCase* references) & noexcept {
     using structure::detail::partition_take;
     constexpr auto operation = core::Operation::Recover;
     if (seed_)
         return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation, {}});
     if (boundary && !boundary->before_tangent)
         return std::unexpected(core::Failure{core::FailureCode::InvalidInput, operation, {}});
-    if (const auto ready = prepare_reference(source, gram, limits, workspace, plan); !ready)
+    if (const auto ready = prepare_reference(source, gram, limits, workspace, plan, references);
+        !ready)
         return std::unexpected(core::Failure{ready.error().code, operation, ready.error().details});
     const auto& work = limits.trial.arithmetic;
     const auto stop = work.cancellation;

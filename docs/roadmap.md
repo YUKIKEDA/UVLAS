@@ -45,6 +45,7 @@ flowchart LR
 | F-2 | Task | Linux（GCC 14）とCIでビルド・試験を確認する | #2 | Done |
 | F-3 | Task | 証拠の束をリリースのアセットへ置き、取得して照合する | #3 | Done |
 | F-4 | Design | 公開前の判断：AVL由来のGPLファイルと絶対パスの扱い、初回push | #4 | Done |
+| F-5 | Task | PRの依存関係を一覧にし、追跡表だけの競合を自動で解消する | #604 | In progress |
 
 ## REL：公開の準備
 

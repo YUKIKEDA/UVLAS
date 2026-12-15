@@ -219,6 +219,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
     src/coupling/case_wing_sharing.cpp
     src/coupling/case_motion.cpp src/coupling/case_pg_support_motion.cpp
     src/coupling/case_external_pg.cpp
+    src/coupling/flat_external_mesh.cpp
     src/coupling/case_pg_chart.cpp
     src/coupling/j1_initial_system.cpp
     src/coupling/case_beam_reference.cpp

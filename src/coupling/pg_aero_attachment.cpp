@@ -671,9 +671,11 @@ core::Result<BareMaterialJ1Rows> PgAeroTrial::bare_material_j1_rows(
             reject(Unsupported);
         const auto wake = transient->wake.record();
         const auto* active = std::get_if<io::schema::WakeActive>(&wake);
+        // At bare startup there is no oldest strip to retire. Both retention
+        // policies have the same material birth term. Subsequent transitions
+        // check the window against the Case clock and retain the retired row.
         if (!active ||
-            !std::holds_alternative<io::schema::ConvectionFree>(active->convection.record()) ||
-            !std::holds_alternative<io::schema::RetentionAll>(active->retention.record()))
+            !std::holds_alternative<io::schema::ConvectionFree>(active->convection.record()))
             reject(Unsupported);
         if (!io::detail::same_identity(source_identity, take(flow.source.case_identity())))
             reject(StaleGeneration);

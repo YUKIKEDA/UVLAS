@@ -69,6 +69,14 @@ lint:
 trace-check:
     {{python312}} -X utf8 tools/qa/trace.py check
 
+# Resolve only an untouched generated matrix conflict
+trace-resolve:
+    {{python312}} -X utf8 -m tools.qa.trace_resolve
+
+# Show open PR dependencies and checks without changing GitHub
+pr-status:
+    {{python312}} -X utf8 -m tools.dev.pr_status
+
 # not a gate: where an ID is defined, tested and recorded, for example `just trace N4-06`
 trace id:
     {{python312}} -X utf8 tools/qa/trace.py show {{id}}
