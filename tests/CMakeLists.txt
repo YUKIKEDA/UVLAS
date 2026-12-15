@@ -1102,6 +1102,11 @@ if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
     set_tests_properties(structure.pg_joint_four_response PROPERTIES
         LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08;N4-04;N4-05"
         TIMEOUT 1500)
+    add_test(NAME structure.pg_joint_four_thin_response
+        COMMAND uvlas_test_structure_pg_joint_fold "[pg-l4-response-h1]" ${pg_joint_configs})
+    set_tests_properties(structure.pg_joint_four_thin_response PROPERTIES
+        LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08;N4-04;N4-05"
+        TIMEOUT 1500)
     add_test(NAME structure.pg_joint_refinement
         COMMAND uvlas_test_structure_pg_joint_fold "[pg-refinement]" ${pg_joint_configs})
     set_tests_properties(structure.pg_joint_refinement PROPERTIES

@@ -571,6 +571,12 @@ TEST_CASE("Folded panels recover the equilibrium of the n=2 mesh at h=2/20 m",
     verify(2, 1, 2, Check::Response);
 }
 
+TEST_CASE("Folded panels recover the equilibrium of four layers at h=1/20 m",
+          "[pg-refined][pg-l4-response-h1][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04]["
+          "N4-05][verification][negative]") {
+    verify(1, 4, 1, Check::Response);
+}
+
 TEST_CASE("Folded panels recover the equilibrium of four layers at h=2/20 m",
           "[pg-refined][pg-l4-response-h2][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04]["
           "N4-05][verification][negative]") {

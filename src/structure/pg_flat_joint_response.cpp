@@ -4,6 +4,10 @@
 #include "pg_flat_projection.hpp"
 #include "pg_flat_sparse_tangent.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
 namespace uvlas::structure::detail {
 namespace {
 namespace ls = numerics::linear;
@@ -208,15 +212,30 @@ numerics::SparseReal matrix(const Problem& p, const PgFlatSparseTangent& tangent
         if (i != j)
             storage.values()[used++] = {j, i, x};
     };
-    // Balance the constraint block against the largest SI stiffness entry.
-    // A power of two changes the exponent without rounding the normalized row.
+    // Use a common power of two above the absolute SI stiffness row sums.
+    // Bound each sum upwards after projection, retaining the original order.
+    auto sums = buffer<double>(p.native, math.plan);
+    std::ranges::fill(sums.values(), 0.);
     double peak = 1;
+    const auto add = [&](core::Index row, double value) {
+        math.charge();
+        auto& sum = sums.values()[static_cast<std::size_t>(row)];
+        sum = std::nextafter(sum + std::abs(value), std::numeric_limits<double>::infinity());
+        if (!std::isfinite(sum))
+            partition_fail(FailureCode::PrecisionUnresolved);
+        peak = std::max(peak, sum);
+    };
     for (const auto& k : tangent.entries()) {
         const auto value = project(math, k.newtons_per_metre);
-        peak = std::max(peak, std::abs(value));
+        add(k.row, value);
+        if (k.row != k.column)
+            add(k.column, value);
         pair(k.row, k.column, value);
     }
-    const auto weight = reference_binary64(math, std::ldexp(1., std::ilogb(peak)));
+    const int exponent = std::ilogb(peak) + 1;
+    if (exponent >= std::numeric_limits<double>::max_exponent)
+        partition_fail(FailureCode::PrecisionUnresolved);
+    const auto weight = reference_binary64(math, std::ldexp(1., exponent));
     for (std::size_t j = 0; j < pivots.size(); ++j) {
         const auto row = partition_take(p.chart.original().row(pivots[j].original_row));
         auto& maximum = divisors[j];
