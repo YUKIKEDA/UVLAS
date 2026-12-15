@@ -70,7 +70,8 @@ public:
     begin(const CaseBeamStepState&, core::TrialId, core::NumericalGeneration,
           const CaseBeamReference&, CaseBeamMassGenerations, CaseFlowClockQuery,
           std::array<CaseBeamPhysicalNode, 2>&&, core::Precision,
-          const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+          const structure::PgReferenceLimits&, core::ResourcePlan&,
+          const case_clock_detail::Grid* = nullptr) noexcept;
 
     CaseBeamStepTrial(CaseBeamStepTrial&&) noexcept = default;
     CaseBeamStepTrial& operator=(CaseBeamStepTrial&&) noexcept = default;
@@ -108,7 +109,8 @@ private:
     make(const core::Model&, const CaseBeamStepState*, core::TrialId, core::NumericalGeneration,
          const CaseBeamReference&, CaseBeamMassGenerations, CaseFlowClockQuery,
          std::array<CaseBeamPhysicalNode, 2>&&, core::Precision,
-         const structure::PgReferenceLimits&, core::ResourcePlan&, bool restart = false) noexcept;
+         const structure::PgReferenceLimits&, core::ResourcePlan&, bool restart = false,
+         const case_clock_detail::Grid* = nullptr) noexcept;
     CaseBeamStepTrial(core::TrialState&& trial, CaseBeamCurrentPlacement&& placement,
                       CaseBeamProjectedWorldVelocity&& velocity) noexcept
         : trial_(std::move(trial)),
