@@ -6,7 +6,9 @@
 
 namespace uvlas::coupling::detail {
 
-enum class CasePgFlatObservationKind : std::uint8_t { Displacement, Reaction };
+enum class CasePgFlatObservationKind : std::uint8_t { Displacement, Reaction, Position };
+
+[[nodiscard]] CasePgFlatObservationKind flat_point_kind(const io::schema::ObservationPoint& point);
 
 struct CasePgFlatObservationLimit {
     core::ObservationId id{0};
@@ -14,13 +16,13 @@ struct CasePgFlatObservationLimit {
     std::array<structure::ExactRational, 6> tolerance;      ///< Newton stopping allowance.
     std::array<structure::ExactRational, 6> case_tolerance; ///< Full FD-09 allowance in SI.
     [[nodiscard]] std::size_t components() const noexcept {
-        return kind == CasePgFlatObservationKind::Displacement ? 3 : 6;
+        return kind == CasePgFlatObservationKind::Reaction ? 6 : 3;
     }
 };
 
 struct CasePgFlatConvergenceObservation {
     core::ObservationId id{0};
-    /// World XYZ displacement, or force XYZ then moment XYZ about the declared origin.
+    /// World XYZ position or displacement, or force XYZ then moment XYZ about the declared origin.
     std::span<const structure::PgMaterialEnclosure> values;
 };
 

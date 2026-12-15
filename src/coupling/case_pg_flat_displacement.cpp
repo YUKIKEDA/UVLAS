@@ -147,6 +147,34 @@ core::Result<CasePgFlatDisplacement>
 CasePgFlatDisplacement::prepare(const io::SiCase& si, const CasePgChart& owner,
                                 core::ObservationId id, const pg::PgReferenceLimits& limits,
                                 core::ResourcePlan& plan) noexcept {
+    return prepare_row_for(si, owner, id, limits, plan, false);
+}
+
+core::Result<CasePgFlatPosition> CasePgFlatPosition::prepare(const io::SiCase& si,
+                                                             const CasePgChart& owner,
+                                                             core::ObservationId id,
+                                                             const pg::PgReferenceLimits& limits,
+                                                             core::ResourcePlan& plan) noexcept {
+    auto row = CasePgFlatDisplacement::prepare_row_for(si, owner, id, limits, plan, true);
+    if (!row)
+        return std::unexpected(row.error());
+    return CasePgFlatPosition{std::move(*row)};
+}
+
+core::Result<pg::PgShellCartesianEnclosure>
+CasePgFlatPosition::recover(const CasePgChart& owner, pg::PgSparseChartInput accepted,
+                            const pg::PgReferenceLimits& limits,
+                            core::ResourcePlan& plan) const noexcept {
+    auto sampled = row_.evaluate(owner, accepted, false, limits, plan);
+    if (!sampled)
+        return std::unexpected(sampled.error());
+    return std::move(sampled->displacement_metres);
+}
+
+core::Result<CasePgFlatDisplacement>
+CasePgFlatDisplacement::prepare_row_for(const io::SiCase& si, const CasePgChart& owner,
+                                        core::ObservationId id, const pg::PgReferenceLimits& limits,
+                                        core::ResourcePlan& plan, bool position) noexcept {
     constexpr auto operation = core::Operation::PrepareModel;
     auto prepared = partition_entry([&]() -> core::Result<CasePgFlatDisplacement> {
         ReferenceArithmetic m{limits, plan};
@@ -156,7 +184,8 @@ CasePgFlatDisplacement::prepare(const io::SiCase& si, const CasePgChart& owner,
         const auto observation =
             find_case_pg_flat_observation<schema::ObservationPoint>(input.observations, id, m);
         const auto quantity = observation.quantity.selected();
-        if (quantity != decltype(quantity)::ItemDisplacement)
+        if (quantity !=
+            (position ? decltype(quantity)::ItemPosition : decltype(quantity)::ItemDisplacement))
             partition_fail(FailureCode::Unsupported);
         m.admit(reference_live_rationals);
         const auto basis = observation.basis.record();

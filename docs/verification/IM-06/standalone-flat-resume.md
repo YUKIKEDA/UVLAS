@@ -510,3 +510,21 @@ Linux Release で `python.static_run_inputs` に含めた `StaticRun.test_si_fil
 ```sh
 ctest --test-dir out/build/linux-release --output-on-failure --no-tests=error -R '^python\.static_run_inputs$'
 ```
+
+## 材料点の現在位置と変位
+
+FD-09 の `point.position` は受理した配置での現在位置を表す。世界座標での参照位置を引くと `point.displacement` になる。位置と変位は同じ形状関数を使い、Newton 法では観測量ごとに各成分の変化と誤差を調べる。外部の比較参照に使う `uvlas.observation-reference/1` では、現在位置の比較を扱わない。
+
+`coupling.case_pg_flat_quadrature.displacement` では、原点を移し、回転させた斜めの平板を使った。材料座標を $(s,t,\zeta)=(3/4,1/4,1/2)$ とすると、参照位置は $(1+127\zeta/100000,2+3s+t/4,3+2t)$ m である。この点に $3s(1/8,-1/16,1/32)$ m の変位を与え、参照位置と変位の和を現在位置の上下限と成分ごとに有理数で照合する。位置と変位の観測 ID を取り違えた場合と、別の座標系の識別子を渡した場合も調べる。
+
+`python.static_material_positions` は CLI と Python から同じ一様引張の Case と別ファイルの SI 変換要求を使って `run` を実行する。辺長 1 m、板厚 0.02 m、ヤング率 200 Pa、ポアソン比 0 の正方形を x 方向に引く。伸長比 $\lambda=1+2^{-28}$ に対する公称応力 $100\lambda(\lambda^2-1)$ Pa を十進数で正確に指定する。現在位置の解析値は $(3\lambda/4,1/4,\zeta/100)$ m、変位は $(3(\lambda-1)/4,0,0)$ m である。
+
+出力の順は下面の位置、内部の変位、内部の位置、上面の位置とし、Case の宣言順とは変えた。下面、内部、上面の $\zeta$ は順に $-1,1/2,1$ とした。CSV の上位語、下位語、半径を binary64 として読み、二進指数を適用して中心と半径を有理数で復元する。全 12 成分について、中心と解析値の差の絶対値に半径を足した値が、代数誤差への絶対配分 $10^{-14}$ m 以下かを検査する。
+
+再現するには Python と `UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED=ON` を有効にしてビルドし、次を実行する。
+
+```sh
+ctest --test-dir out/build/linux-release -R '^(coupling\.case_pg_flat_quadrature\.displacement|python\.static_material_positions)$' --output-on-failure
+```
+
+Linux GCC 14 Release では CTest の 6 件が通った。対象は変位と位置、収束判定、復元に関する 2 件、通常実行の入力、外部メッシュの整合性である。位置と変位の取り違えも調べた。現在位置から参照位置を引くように実装を変えると、回転した平板の 52 項目のうち、位置 3 成分の上下限を照合する 6 項目だけが失敗した。
