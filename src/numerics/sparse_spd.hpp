@@ -1,11 +1,15 @@
 #pragma once
 
+#include "owned_csc.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
+#include <utility>
 #include <uvlas/numerics/precision.hpp>
 
 namespace uvlas::numerics::linear::detail {
@@ -31,15 +35,17 @@ namespace uvlas::numerics::linear::detail {
 // Rump (2006), Corollary 2.4 and section 3 bound II. The caller verifies exact
 // symmetry/congruence first. This computes only an error upper bound, never an
 // SPD certificate: a separate downward-shifted Cholesky check is still required.
-[[nodiscard]] inline core::Result<double> rump_sparse_shift(const SparseReal& matrix) noexcept {
+[[nodiscard]] inline core::Result<double>
+rump_sparse_shift(core::Index order, std::span<const core::Index> offsets,
+                  std::span<const core::Index> rows, std::span<const double> values) noexcept {
     constexpr auto operation = core::Operation::SolveLinear;
     const auto reject = [](core::FailureCode code) -> core::Result<double> {
         return std::unexpected(core::Failure{code, operation});
     };
-    if (matrix.rows() != matrix.columns()) {
+    if (order < 0 || offsets.empty() || !std::cmp_equal(offsets.size() - 1, order) ||
+        offsets.front() != 0 || !std::cmp_equal(offsets.back(), values.size()) ||
+        rows.size() != values.size())
         return reject(core::FailureCode::InvalidInput);
-    }
-    const auto order = matrix.rows();
     if (order == 0) {
         return 0.0;
     }
@@ -53,20 +59,25 @@ namespace uvlas::numerics::linear::detail {
         return std::unexpected(environment.error());
     }
     constexpr double unit = 0x1p-53;
-    const auto offsets = matrix.column_offsets();
-    const auto rows = matrix.row_indices();
-    const auto values = matrix.values();
     double shift = 0;
     double maximum_diagonal = 0;
     for (core::Index column = 0; column < order; ++column) {
         const auto start = offsets[static_cast<std::size_t>(column)];
         const auto finish = offsets[static_cast<std::size_t>(column + 1)];
+        if (start < 0 || finish < start || std::cmp_greater(finish, values.size()))
+            return reject(core::FailureCode::InvalidInput);
         if (start == finish) {
             return reject(core::FailureCode::RankUnresolved);
         }
+        // Envelope width uses the first stored row, so also validate the
+        // ordering of a borrowed backend column before taking its bound.
+        core::Index previous = -1;
         double diagonal = 0;
         for (auto entry = start; entry < finish; ++entry) {
             const auto index = static_cast<std::size_t>(entry);
+            if (rows[index] <= previous || rows[index] >= order)
+                return reject(core::FailureCode::InvalidInput);
+            previous = rows[index];
             if (!std::isfinite(values[index])) {
                 return reject(core::FailureCode::Nonfinite);
             }
@@ -107,6 +118,14 @@ namespace uvlas::numerics::linear::detail {
         return reject(core::FailureCode::PrecisionUnresolved);
     }
     return shift;
+}
+
+[[nodiscard]] inline core::Result<double> rump_sparse_shift(const SparseReal& matrix) noexcept {
+    if (matrix.rows() != matrix.columns())
+        return std::unexpected(
+            core::Failure{core::FailureCode::InvalidInput, core::Operation::SolveLinear});
+    return rump_sparse_shift(matrix.rows(), matrix.column_offsets(), matrix.row_indices(),
+                             matrix.values());
 }
 
 // Numeric symmetry is checked on the complete original CSC, including absent
@@ -213,8 +232,8 @@ sparse_exact_congruence(const SparseReal& matrix, core::ResourcePlan& plan) noex
             scaled->values()[index] = std::scalbn(values[index], power);
         }
     }
-    auto copy = SparseReal::copy_csc(matrix.rows(), matrix.columns(), offsets, rows,
-                                     scaled->values(), plan, operation);
+    auto copy = uvlas::numerics::detail::OwnedCsc::with_pattern(matrix, std::move(*scaled), plan,
+                                                                operation);
     if (!copy) {
         return std::unexpected(copy.error());
     }

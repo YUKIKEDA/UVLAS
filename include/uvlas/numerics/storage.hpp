@@ -88,6 +88,10 @@ struct Triplet {
     double value;       ///< Finite contribution.
 };
 
+namespace detail {
+struct OwnedCsc;
+}
+
 /// Owns CSC storage with signed 64-bit indices and sorted unique rows per column.
 /// Explicit zeros remain structural entries. Borrowed arrays expire on move/assignment/destruction.
 class SparseReal {
@@ -129,11 +133,11 @@ public:
     [[nodiscard]] std::span<const core::Index> column_offsets() const& noexcept;
     /// Borrow compressed row indices.
     [[nodiscard]] std::span<const core::Index> row_indices() const& noexcept {
-        return indices_.values();
+        return indices_.values().first(used_entries());
     }
     /// Borrow numerical values.
     [[nodiscard]] std::span<const double> values() const& noexcept {
-        return values_.values();
+        return values_.values().first(used_entries());
     }
     /// A temporary cannot supply borrowed arrays.
     [[nodiscard]] std::span<const core::Index> column_offsets() const&& = delete;
@@ -143,6 +147,12 @@ public:
     [[nodiscard]] std::span<const double> values() const&& = delete;
 
 private:
+    friend struct detail::OwnedCsc;
+    // Producers may transfer spare capacity. Only the validated CSC prefix
+    // is part of the matrix, including when every column is empty.
+    [[nodiscard]] std::size_t used_entries() const noexcept {
+        return columns_ == 0 ? 0 : static_cast<std::size_t>(offsets_.values().back());
+    }
     core::Index rows_ = 0, columns_ = 0;
     core::PlannedBuffer<core::Index> offsets_, indices_;
     core::PlannedBuffer<double> values_;

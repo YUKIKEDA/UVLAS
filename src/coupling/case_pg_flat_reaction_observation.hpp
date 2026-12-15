@@ -10,7 +10,7 @@ struct CasePgFlatReactionObservationSample {
     io::SchemaIdentity source;
     structure::PgSparseChartIdentity chart;
     structure::PgConstraintId support;
-    /// World Fx,Fy,Fz in N, then Mx,My,Mz in N·m about the configured origin.
+    /// Declared-basis Fx,Fy,Fz in N, then Mx,My,Mz in N·m about the configured origin.
     std::array<structure::PgMaterialEnclosure, 6> values;
     structure::PgReferenceCallInfo work;
 };
@@ -37,17 +37,18 @@ public:
             core::Workspace&, core::ResourcePlan&) const noexcept;
 
 private:
-    CasePgFlatReactionObservation(core::ObservationId id, io::SchemaIdentity source,
-                                  structure::PgSparseChartIdentity chart,
-                                  structure::PgConstraintId support,
-                                  structure::PgCartesianExactPosition&& origin,
-                                  CasePgFlatReaction&& reaction) noexcept
+    CasePgFlatReactionObservation(
+        core::ObservationId id, io::SchemaIdentity source, structure::PgSparseChartIdentity chart,
+        structure::PgConstraintId support, structure::PgCartesianExactPosition&& origin,
+        CasePgFlatReaction&& reaction,
+        core::PlannedBuffer<std::array<structure::ExactRational, 9>>&& axes) noexcept
         : id_(id),
           source_(source),
           chart_(chart),
           support_(support),
           origin_(std::move(origin)),
-          reaction_(std::move(reaction)) {}
+          reaction_(std::move(reaction)),
+          axes_(std::move(axes)) {}
 
     core::ObservationId id_;
     io::SchemaIdentity source_;
@@ -55,6 +56,7 @@ private:
     structure::PgConstraintId support_;
     structure::PgCartesianExactPosition origin_;
     CasePgFlatReaction reaction_;
+    core::PlannedBuffer<std::array<structure::ExactRational, 9>> axes_;
 };
 
 } // namespace uvlas::coupling::detail

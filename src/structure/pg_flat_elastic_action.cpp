@@ -755,12 +755,14 @@ void second_piola(const Quadratics& strain, const IsotropicLaw& law, ReferenceAr
 
 constexpr std::array<unsigned, 9> symmetric_index{0, 5, 4, 5, 1, 3, 4, 3, 2};
 
-bool integer_piola(ActiveGradient, const Stress&, std::span<Tensor>, ReferenceArithmetic&);
+bool integer_piola(ActiveGradient, const Stress&, std::span<Tensor>, ReferenceArithmetic&,
+                   GramBuffer&);
 
 void add_first_piola(const PgFlatVolumeGradient& f, const Stress& s, std::span<Tensor> output,
-                     ReferenceArithmetic& math, bool empty = false) {
+                     ReferenceArithmetic& math, GramBuffer* empty_workspace = nullptr) {
     auto [active, count] = active_terms(f, math);
-    if (empty && integer_piola(active.values().first(count), s, output, math))
+    if (empty_workspace &&
+        integer_piola(active.values().first(count), s, output, math, *empty_workspace))
         return;
     R product;
     for (const auto* term : active.values().first(count)) {
@@ -805,7 +807,8 @@ std::span<const Powers> active_stress(std::span<const Tensor> coefficients,
 }
 
 bool integer_stress_moments(std::span<const Powers>, std::span<const Tensor>, const PgFlatMoments&,
-                            const R&, std::span<Tensor>, std::uint64_t, ReferenceArithmetic&);
+                            const R&, std::span<Tensor>, std::uint64_t, ReferenceArithmetic&,
+                            GramBuffer&);
 
 void stress_moments(std::span<const Tensor> stress, const PgFlatMoments& moments, const R& measure,
                     std::uint64_t live, ReferenceArithmetic& math, PgFlatActionScratch& storage) {
@@ -819,7 +822,8 @@ void stress_moments(std::span<const Tensor> stress, const PgFlatMoments& moments
         for (auto& term : output.values())
             term = {};
     if (terms.size() > native_slots &&
-        integer_stress_moments(terms, stress, moments, measure, output.values(), live, math))
+        integer_stress_moments(terms, stress, moments, measure, output.values(), live, math,
+                               storage.products))
         return;
     std::size_t slot = 0;
     for (unsigned depth = 0; depth <= native_depth; ++depth)
@@ -1002,7 +1006,7 @@ NativeEnclosures projected_force(const PgPreparedPatch& patch, const PgFlatVolum
             math.visit(1);
             term = {};
         }
-        add_first_piola(projected_gradient, projected_s, first_piola, math, true);
+        add_first_piola(projected_gradient, projected_s, first_piola, math, &storage.products);
         bound_projection_errors(f_lanes, spacing, math);
         bound_projection_errors(s_lanes, spacing, math);
         return piola_radius(f_lanes, s_lanes, math);
@@ -1054,7 +1058,7 @@ NativeEnclosures original_force(const PgPreparedPatch& patch, const PgFlatVolume
                                 std::optional<std::uint32_t>& force_grid, ReferenceArithmetic& math,
                                 PgFlatActionScratch& storage, PgFlatForceGrid grid) {
     try {
-        add_first_piola(f, s, first_piola, math, true);
+        add_first_piola(f, s, first_piola, math, &storage.products);
         auto exact = scatter(patch, f, first_piola, moments, live, math, storage);
         const auto rows = partition_mul(dim, exact.size());
         math.leaf_limits = math.limits.algebra;
@@ -1093,7 +1097,8 @@ projected_original_action(const PgPreparedPatch& patch, const PgFlatVolumeGradie
     math.charge();
     const auto spacing = rank_materialize_dyadic(RankWide{1}, bits, math.leaf_limits, math.plan);
     const auto gradient = project_energy_gradient(f, bits, spacing, math);
-    const auto green = bounded_gradient_strain(gradient, gradient, true, two, math, &storage.green);
+    const auto green = bounded_gradient_strain(gradient, gradient, true, two, math, &storage.green,
+                                               &storage.products);
     auto energy =
         projected_strain_energy(green, material, moments, f.jacobian_cubic_metres, two, bits,
                                 partition_add(projected_live, native_tensor_slots), math);
@@ -1116,7 +1121,7 @@ projected_original_action(const PgPreparedPatch& patch, const PgFlatVolumeGradie
     }
     auto& first_piola = piola_storage(storage.piola, math);
     const NativeDualClear reset_piola{first_piola};
-    add_first_piola(gradient.value, stress, first_piola.values(), math, true);
+    add_first_piola(gradient.value, stress, first_piola.values(), math, &storage.products);
     const auto radius = piola_radius(gradient.lanes, stress_lanes, math);
     const auto center =
         scatter(patch, f, first_piola.values(), moments, projected_live, math, storage);
@@ -1487,15 +1492,52 @@ void add_native_product(Integer& sum, const Integer& a, const Integer& b,
     sum += product;
 }
 
-// Accumulate F S in integer units, reducing each output coefficient only
+// At the origin only the two constant coefficients contribute. Test the
+// reduced entries of F(0) S(0) before convolving every pair of monomials.
+// Oversized intermediates alone do not prove that projection is needed.
+std::uint64_t constant_piola_width(const PgFlatGradientTerm& f, const Symmetric& s,
+                                   ReferenceArithmetic& math) {
+    const auto cap = math.limits.algebra.maximum_work_bits;
+    Integer df{1}, ds{1};
+    for (const auto& x : f.tensor)
+        include_denominator(df, x, math);
+    for (const auto& y : s)
+        include_denominator(ds, y, math);
+    check_native_width(partition_add(rank_bits(df), rank_bits(ds)), cap);
+    math.charge();
+    const Integer d = df * ds;
+    for (unsigned i = 0; i < dim; ++i)
+        for (unsigned j = 0; j < dim; ++j) {
+            math.visit(1);
+            Integer sum;
+            for (unsigned k = 0; k < dim; ++k) {
+                const auto x = scale_native(df, f.tensor[i * dim + k], math);
+                const auto y = scale_native(ds, s[symmetric_index[k * dim + j]], math);
+                check_native_width(partition_add(partition_add(rank_bits(x), rank_bits(y)), 2),
+                                   cap);
+                add_native_product(sum, x, y, math);
+            }
+            if (sum == 0)
+                continue;
+            math.charge(3);
+            const Integer g = boost::multiprecision::gcd(rank_abs(sum), d);
+            const auto width = std::max(rank_bits(Integer{sum / g}), rank_bits(Integer{d / g}));
+            if (width > math.leaf_limits.maximum_value_bits)
+                return width;
+        }
+    return 0;
+}
+
+// Accumulate F S in integer units and reduce each completed coefficient
 // once. This path requires an empty destination, unlike the tangent sum.
 bool integer_piola(ActiveGradient gradient, const Stress& stress, std::span<Tensor> output,
-                   ReferenceArithmetic& math) {
+                   ReferenceArithmetic& math, GramBuffer& buffer) {
     const auto pairs = partition_mul(gradient.size(), stress.count);
     const auto left = partition_mul(gradient.size(), tensor_width);
     const auto slots = partition_add(
         cubic_slots, partition_add(left, partition_mul(stress.count, mandel_components)));
-    if (pairs <= slots || partition_mul(slots, sizeof(Integer)) > math.plan.remaining_bytes())
+    if (pairs <= slots || (buffer.size() < slots &&
+                           partition_mul(slots, sizeof(Integer)) > math.plan.remaining_bytes()))
         return false;
     const auto previous = math.leaf_limits;
     try {
@@ -1509,12 +1551,31 @@ bool integer_piola(ActiveGradient gradient, const Stress& stress, std::span<Tens
             throw;
         return false;
     }
+    const auto& first = *gradient.front();
+    if (first.u == 0 && first.v == 0 && first.depth == 0 && stress.keys.values().front() == 0) {
+        std::uint64_t width = 0;
+        try {
+            width = constant_piola_width(first, stress.values.values().front(), math);
+        } catch (const PartitionAbort& error) {
+            math.leaf_limits = previous;
+            if (!exact_width_exceeded(error.failure))
+                throw;
+            return false;
+        }
+        if (width != 0) {
+            math.leaf_limits = previous;
+            check_native_width(width, previous.maximum_value_bits);
+        }
+    }
     try {
         const auto keys = stress.keys.values().first(stress.count);
-        auto buffer = allocate<Integer>(math, slots);
+        if (buffer.size() < slots)
+            buffer = allocate<Integer>(math, slots);
+        const NativeDualClear clear{buffer};
         auto sums = buffer.values().first(cubic_slots);
         auto a = buffer.values().subspan(cubic_slots, static_cast<std::size_t>(left));
-        auto b = buffer.values().subspan(cubic_slots + a.size());
+        auto b =
+            buffer.values().first(static_cast<std::size_t>(slots)).subspan(cubic_slots + a.size());
         const auto scale = [&](const auto& items, const auto& read, std::span<Integer> values) {
             Integer common{1};
             for (const auto key : items)
@@ -1804,21 +1865,24 @@ void contract_stress(std::span<const Powers> terms, std::span<const Tensor> stre
 
 bool integer_stress_moments(std::span<const Powers> terms, std::span<const Tensor> stress,
                             const PgFlatMoments& moments, const R& measure,
-                            std::span<Tensor> output, std::uint64_t live,
-                            ReferenceArithmetic& math) {
+                            std::span<Tensor> output, std::uint64_t live, ReferenceArithmetic& math,
+                            GramBuffer& scratch) {
     constexpr auto slots =
         planar_count(moment_plane) + moment_depth + 1 + stress_plane_slots * (native_depth + 1);
-    if (slots * sizeof(Integer) > math.plan.remaining_bytes())
+    if (scratch.size() < slots && slots * sizeof(Integer) > math.plan.remaining_bytes())
         return false;
     const auto previous = math.leaf_limits;
     math.leaf_limits = math.limits.algebra;
     bool admitted = false;
     try {
         math.admit(partition_add(live, native_tensor_slots + slots));
-        auto scratch = allocate<Integer>(math, slots);
+        if (scratch.size() < slots)
+            scratch = allocate<Integer>(math, slots);
+        const NativeDualClear clear{scratch};
         admitted = true;
         math.visit(native_slots);
-        contract_stress(terms, stress, moments, measure, output, scratch.values(), math);
+        contract_stress(terms, stress, moments, measure, output, scratch.values().first(slots),
+                        math);
         math.leaf_limits = previous;
         return true;
     } catch (const PartitionAbort& failure) {
@@ -2447,8 +2511,8 @@ core::Result<PgFlatTangentMoments> PgFlatTangentMoments::prepare_viscosity(
                     math.add(material.twice_mu, math.mul(math.constant("3"), material.lambda));
                 if (material.twice_mu.sign() < 0 || bulk.sign() < 0)
                     partition_fail(core::FailureCode::InvalidInput);
-                auto tables =
-                    integrate_reference_tangent(moments, f.jacobian_cubic_metres, material, math);
+                auto tables = integrate_reference_tangent(moments, f.jacobian_cubic_metres,
+                                                          material, math, {});
                 auto measure = math.copy(f.jacobian_cubic_metres);
                 math.cancel();
                 return PgFlatTangentMoments{
@@ -2843,7 +2907,7 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                 const NativeDualClear clear_second{s.values};
                 const NativeDualClear clear_projected{storage.projected.values};
                 try {
-                    green.emplace(strain(f, f, true, two, math, &storage.green));
+                    green.emplace(strain(f, f, true, two, math, &storage.green, &storage.products));
                     second_piola(*green, material, math, s);
                 } catch (const PartitionAbort& exact) {
                     if (h != nullptr || !exact_width_exceeded(exact.failure))
@@ -2874,7 +2938,8 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                         math.visit(1);
                         term = {};
                     }
-                    const auto variation = strain(f, *h, false, two, math);
+                    const auto variation =
+                        strain(f, *h, false, two, math, nullptr, &storage.products);
                     auto& ds = storage.projected;
                     second_piola(variation, material, math, ds);
                     add_first_piola(*h, s, first_piola.values(), math);

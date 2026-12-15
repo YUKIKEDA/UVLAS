@@ -33,9 +33,8 @@ void fill_limit(const io::SiCase& source, const Observation& observation,
                 ReferenceArithmetic& math) {
     using namespace flat_observation_budget;
     const auto basis = observation.basis.record();
-    require_case_pg_flat_observation_condition(source,
-                                               std::get_if<schema::BasisWorldMaterial>(&basis),
-                                               observation.comparison.record(), math);
+    require_case_pg_flat_observation_condition(source, basis, observation.comparison.record(),
+                                               math);
 
     result.id = core::ObservationId{observation.id.unsigned_value()};
     result.kind = kind;

@@ -194,9 +194,7 @@ CasePgFlatDisplacement::prepare_row_for(const io::SiCase& si, const CasePgChart&
             partition_fail(FailureCode::Unsupported);
         m.admit(reference_live_rationals);
         const auto basis = observation.basis.record();
-        require_case_pg_flat_observation_condition(si,
-                                                   std::get_if<schema::BasisWorldMaterial>(&basis),
-                                                   observation.comparison.record(), m);
+        require_case_pg_flat_observation_condition(si, basis, observation.comparison.record(), m);
         const auto point = observation.point.record();
         const auto target = point.target.record();
         if (target.kind.selected() != decltype(target.kind.selected())::ItemShell)
@@ -219,6 +217,7 @@ CasePgFlatDisplacement::prepare_row_for(const io::SiCase& si, const CasePgChart&
         m.admit(partition_add(reference_live_rationals + 74, partition_mul(6, count)));
         const auto coordinates = read_coordinates(si, point, m);
         auto row = prepare_row(bound.patch(), columns.count, coordinates, point.side.selected(), m);
+        auto axes = read_flat_observation_axes(si, basis, m);
         const auto global = partition_take(owner.chart().original().info());
         m.cancel();
         return CasePgFlatDisplacement{source,
@@ -227,7 +226,8 @@ CasePgFlatDisplacement::prepare_row_for(const io::SiCase& si, const CasePgChart&
                                       columns,
                                       global.columns,
                                       std::move(row.shape),
-                                      std::move(row.reference)};
+                                      std::move(row.reference),
+                                      std::move(axes)};
     });
     if (!prepared)
         prepared.error().operation = operation;
@@ -280,6 +280,8 @@ CasePgFlatDisplacement::evaluate(const CasePgChart& owner, pg::PgSparseChartInpu
                                             : std::move(displacement[a]);
             result.displacement_metres[a] = {m.copy(value), std::move(value)};
         }
+        if (axes_.size() != 0)
+            express_flat_observation(axes_.values().front(), result.displacement_metres, m);
         m.cancel();
         result.work = m.info();
         return result;

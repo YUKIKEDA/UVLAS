@@ -840,6 +840,103 @@ class StaticRun(unittest.TestCase):
         else:
             self.assertEqual(reply.stdout, b"")
 
+    def run_observation_case(self, case, pressure):
+        original = encode(case).replace(b'"TRACTION"', dyadic_token(pressure))
+        self.case.write_bytes(original)
+        requirements = requests(self.case)
+        units = {item["path"]: item["dimension"] for item in requirements["quantities"]}
+        for index, observation in enumerate(case["observations"]):
+            for axis in range(len(observation["budget"]["absolute"])):
+                path = f"/observations/{index}/budget/absolute/{axis}"
+                dimension = [1, 0, 0, 0]
+                if observation["kind"] == "reaction":
+                    dimension = [1 if axis < 3 else 2, 1, -2, 0]
+                self.assertEqual(units[path], dimension)
+            if observation["basis"]["kind"] == "explicit":
+                for i in range(3):
+                    for j in range(3):
+                        path = f"/observations/{index}/basis/rotation/{i}/{j}"
+                        self.assertEqual(units[path], [0, 0, 0, 0])
+        request = encode(requirements)
+
+        def run(role):
+            folder = self.root / role
+            folder.mkdir()
+            (folder / "case.json").write_bytes(original)
+            (folder / "requests.json").write_bytes(request)
+            self.invoke_recovery(role, "run", folder, timeout=7300)
+            result = folder / "results"
+            self.assertTrue(json.loads(uvlas.inspect_result(result).value)["completed"])
+            return {p.name: p.read_bytes() for p in result.iterdir()}
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cli, python = pool.map(run, ("cli", "python"))
+        self.assertEqual(cli, python)
+        self.assertEqual(
+            set(cli), {"resolved-case.json", "status.json", "provenance.json", "observations.csv"}
+        )
+        return list(csv.DictReader(cli["observations.csv"].decode().splitlines()))
+
+    def test_explicit_observations(self):
+        # FD-09, IO4-05. A signed rotation mixes the first two components
+        # and reverses the third. Its transpose is not the original map.
+        case = flat_input(4)
+        stretch = 1 + Fraction(1, 2**28)
+        pressure = 100 * stretch * (stretch**2 - 1)
+        case["model"]["shells"][0]["loads"][0]["spatial"]["value"][0] = "TRACTION"
+        fixture = (
+            Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1/parametric"
+        )
+        reaction = json.loads((fixture / "case.json").read_bytes())["observations"][1]
+        self.assertEqual(reaction["origin"], [2, 1, 3])
+        reaction["comparison"]["reference"] = {"kind": "none"}
+        displacement = case["observations"][0]
+        displacement["budget"].update(absolute=[1e-12] * 3, relative=[1e-12] * 3, scale=[1] * 3)
+        position = json.loads(encode(displacement))
+        position.update(id="3", quantity="position")
+        world = json.loads(encode(position))
+        world["id"] = "4"
+        for observation in (position, displacement, reaction):
+            observation["basis"] = {
+                "kind": "explicit",
+                "rotation": [[0.6, 0, -0.8], [0.8, 0, 0.6], [0, -1, 0]],
+            }
+        case["observations"].extend([reaction, position, world])
+        case["output"]["observations"]["observations"] = ["4", "3", "2", "1"]
+        rows = self.run_observation_case(case, pressure)
+        self.assertEqual(len(rows), 15)
+        x = 3 * stretch / 4
+        y = Fraction(1, 4)
+        z = Fraction(1, 200)
+        delta = 3 * (stretch - 1) / 4
+        f = pressure / 50
+        checks = [
+            ("4", 0, "position", "m", [x, y, z]),
+            ("3", 0, "position", "m", [(3 * x + 4 * y) / 5, -z, (-4 * x + 3 * y) / 5]),
+            ("2", 0, "reaction_force", "N", [-3 * f / 5, 0, 4 * f / 5]),
+            ("2", 3, "reaction_moment", "N*m", [12 * f / 5, f / 2, 9 * f / 5]),
+            ("1", 0, "displacement", "m", [3 * delta / 5, 0, -4 * delta / 5]),
+        ]
+        for group, (identifier, start, quantity, unit, expected) in enumerate(checks):
+            prefix = f"/observations/{int(identifier) - 1}/"
+            for axis, exact in enumerate(expected):
+                row = rows[group * 3 + axis]
+                self.assertEqual(row["observation"], identifier)
+                self.assertEqual(row["component"], str(start + axis))
+                self.assertEqual(row["quantity"], quantity)
+                self.assertEqual(row["basis"], "world" if identifier == "4" else prefix + "basis")
+                self.assertEqual(
+                    row["reference_point"], prefix + ("origin" if identifier == "2" else "point")
+                )
+                self.assertEqual(row["unit"], unit)
+                self.assertEqual(row["representation"], "two_word")
+                hi, lo, r = (Fraction(float(row[k])) for k in ("value_hi", "value_lo", "radius"))
+                scale = Fraction(2) ** int(row["exponent2"])
+                self.assertGreaterEqual(r, 0)
+                self.assertLessEqual(
+                    abs((hi + lo) * scale - exact) + r * scale, Fraction(1, 10**14)
+                )
+
     def test_material_positions(self):
         # FD-09, IO4-05. Observe a material point and both faces during the
         # same uniaxial stretch. Use the analytic stretch, never a solver value.
@@ -857,36 +954,7 @@ class StaticRun(unittest.TestCase):
             row["point"].update(coordinates=[0.75, 0.25, depth], side=side)
             case["observations"].append(row)
         case["output"]["observations"]["observations"] = ["4", "1", large, "3"]
-        original = encode(case).replace(b'"TRACTION"', dyadic_token(pressure))
-        self.case.write_bytes(original)
-        requirements = requests(self.case)
-        units = {item["path"]: item["dimension"] for item in requirements["quantities"]}
-        for index in range(4):
-            for axis in range(3):
-                path = f"/observations/{index}/budget/absolute/{axis}"
-                self.assertEqual(units[path], [1, 0, 0, 0])
-        request = encode(requirements)
-
-        def run(role):
-            folder = self.root / role
-            folder.mkdir()
-            (folder / "case.json").write_bytes(original)
-            (folder / "requests.json").write_bytes(request)
-            self.invoke_recovery(role, "run", folder, timeout=7300)
-            result = folder / "results"
-            self.assertTrue(json.loads(uvlas.inspect_result(result).value)["completed"])
-            return {p.name: p.read_bytes() for p in result.iterdir()}
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            cli, python = pool.map(run, ("cli", "python"))
-        self.check_material_positions(cli, python, stretch, large)
-
-    def check_material_positions(self, cli, python, stretch, large):
-        self.assertEqual(cli, python)
-        self.assertEqual(
-            set(cli), {"resolved-case.json", "status.json", "provenance.json", "observations.csv"}
-        )
-        rows = list(csv.DictReader(cli["observations.csv"].decode().splitlines()))
+        rows = self.run_observation_case(case, pressure)
         self.assertEqual(len(rows), 12)
         x, y = Fraction(3, 4), Fraction(1, 4)
         expected = [

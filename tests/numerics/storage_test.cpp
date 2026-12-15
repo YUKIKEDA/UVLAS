@@ -1,3 +1,5 @@
+#include "../../src/numerics/owned_csc.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
@@ -118,6 +120,63 @@ TEST_CASE("Sparse compression preserves compensated duplicate sums", "[unit][N4-
     CHECK(matrix->values()[0] == 1);
     CHECK(matrix->values()[1] == 3);
     CHECK(matrix->values()[2] == 0);
+}
+
+TEST_CASE("Owned CSC validates before transferring the original buffers", "[negative][N4-02]") {
+    constexpr auto payload = 6 * sizeof(Index) + 3 * sizeof(double);
+    ResourcePlan plan{payload};
+    auto offsets = plan.allocate<Index>(3, op);
+    auto rows = plan.allocate<Index>(3, op);
+    auto values = plan.allocate<double>(3, op);
+    REQUIRE(offsets);
+    REQUIRE(rows);
+    REQUIRE(values);
+    values->values()[0] = 4;
+    const auto* original_offsets = offsets->values().data();
+    const auto* original_rows = rows->values().data();
+    const auto* original_values = values->values().data();
+    // A 4-by-2 CSC with offsets [0,1,3] and rows [0,1,3] is valid,
+    // but one allocation cannot be transferred into both owners.
+    offsets->values()[1] = 1;
+    offsets->values()[2] = 3;
+    failure(uvlas::numerics::detail::OwnedCsc::take(3, 4, 2, std::move(*offsets),
+                                                    std::move(*offsets), std::move(*values), op),
+            FailureCode::InvalidInput);
+    REQUIRE(offsets->values().data() == original_offsets);
+    REQUIRE(values->values().data() == original_values);
+    offsets->values()[1] = 2;
+    offsets->values()[2] = 2;
+    const auto transfer = [&](std::size_t used = 2) {
+        return uvlas::numerics::detail::OwnedCsc::take(used, 2, 2, std::move(*offsets),
+                                                       std::move(*rows), std::move(*values), op);
+    };
+    failure(transfer(), FailureCode::InvalidInput);
+    REQUIRE(rows->size() == 3);
+    rows->values()[1] = 1;
+    REQUIRE(values->size() == 3);
+    values->values()[1] = quiet_nan;
+    failure(transfer(), FailureCode::Nonfinite);
+    REQUIRE(offsets->values().data() == original_offsets);
+    REQUIRE(rows->values().data() == original_rows);
+    REQUIRE(values->values().data() == original_values);
+    values->values()[1] = 0;
+    failure(transfer(4), FailureCode::InvalidInput);
+    failure(transfer(1), FailureCode::InvalidInput);
+    values->values()[2] = quiet_nan;
+    rows->values()[2] = -1;
+    auto result = transfer();
+    REQUIRE(result);
+    CHECK(offsets->size() == 0);
+    CHECK(rows->size() == 0);
+    CHECK(values->size() == 0);
+    CHECK(result->column_offsets().data() == original_offsets);
+    CHECK(result->row_indices().data() == original_rows);
+    CHECK(result->values().data() == original_values);
+    REQUIRE(result->values().size() == 2);
+    REQUIRE(result->row_indices().size() == 2);
+    CHECK(result->values()[0] == 4);
+    CHECK(result->values()[1] == 0);
+    CHECK(plan.allocated_bytes() == payload);
 }
 
 TEST_CASE("Sparse CSC rejects malformed patterns and nonfinite aggregation", "[negative][N4-02]") {

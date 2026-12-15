@@ -2,6 +2,7 @@
 #include "compensated.hpp"
 #include "linear_candidate_detail.hpp"
 #include "linear_solve_detail.hpp"
+#include "owned_csc.hpp"
 #include "sparse_spd.hpp"
 #include "sparse_spd_enclosure.hpp"
 #include "sparse_triangular.hpp"
@@ -413,7 +414,7 @@ core::Result<double> detail::inspect_sparse_spd_enclosure(const SparseOperator& 
     // Only the diagonals round toward a lower matrix in the Loewner order.
     // The production Rump check then qualifies this exact represented matrix.
     const auto shifted =
-        SparseReal::copy_csc(order, order, offsets, rows, lower->values(), plan, operation);
+        uvlas::numerics::detail::OwnedCsc::with_pattern(matrix, std::move(*lower), plan, operation);
     if (!shifted) {
         return std::unexpected(shifted.error());
     }
