@@ -1346,6 +1346,13 @@ struct Bdf2HistoryCovector {
     std::variant<aero::detail::ScaledEnclosure, InitialRateCovector> older;
 };
 
+struct FreeWakeStrengthCovector {
+    aero::detail::P1StrengthId id; ///< Bound circulation or independent old wake trace.
+    aero::detail::ScaledEnclosure value;
+};
+
+enum class KnownWakeSensitivity : std::uint8_t { Fixed, Include };
+
 enum class Bdf2HistoryPullback : std::uint8_t { Fixed, Include };
 
 struct KnownLoadTangent {
@@ -1353,11 +1360,13 @@ struct KnownLoadTangent {
     aero::detail::ScalarWords flow_time; ///< Ambient-time direction only, in seconds.
     const DiscreteCirculationRequest& request;
     std::span<const Bdf2HistoryDirection> history{}; ///< Empty holds earlier samples fixed.
+    std::span<const FrozenWakeTrace> wake{}; ///< All old strengths in original ID order or none.
 };
 struct KnownLoadAdjoint {
     const DiscreteVectorLoadWeights& weights;
     const DiscreteCirculationRequest& request;
     Bdf2HistoryPullback history = Bdf2HistoryPullback::Fixed;
+    KnownWakeSensitivity wake = KnownWakeSensitivity::Fixed;
 };
 using KnownLoadDerivative = std::variant<std::monostate, KnownLoadTangent, KnownLoadAdjoint>;
 
@@ -1412,7 +1421,7 @@ public:
     verify_wake_endpoint(const DiscreteNonpenetrationInput&, std::uint64_t maximum_steps,
                          core::ResourcePlan&, const std::stop_token& = {}) const noexcept;
     /// When the loads include a tangent solve, check its retained circulation
-    /// direction and shared point and flow directions against this wake action.
+    /// direction and shared point, old strength and flow directions against this wake action.
     [[nodiscard]] core::Result<std::uint64_t>
     verify_wake_endpoint(const DiscreteNonpenetrationInput&, const DiscreteFreeWakeDirection*,
                          std::uint64_t maximum_steps, core::ResourcePlan&,
@@ -1449,6 +1458,9 @@ public:
     circulation_dual(std::size_t) const noexcept;
     /// Only available for an explicit pullback through a checked BDF2 stencil.
     [[nodiscard]] core::Result<Bdf2HistoryCovector> history_dual(std::size_t) const noexcept;
+    /// Independent wake strengths only, including direct induction and the circulation solve.
+    [[nodiscard]] core::Result<FreeWakeStrengthCovector>
+    wake_strength_dual(std::size_t) const noexcept;
     [[nodiscard]] core::Result<CirculationCollocationCovector>
     collocation_dual(std::size_t) const noexcept;
     [[nodiscard]] core::Result<DiscreteLoadVector> uniform_component_dual() const noexcept;
@@ -1464,7 +1476,8 @@ private:
 /// One nominal circulation solve, then fixed-chart loads and the selected implicit action.
 /// The rates can be independent inputs or a qualified fixed-BDF2 history. In the latter
 /// case the implicit solve differentiates the current circulation. The past samples can
-/// also vary through the load's time derivative. Wake and geometry histories stay fixed.
+/// also vary through the load's time derivative. Independent old wake strengths may vary
+/// through the implicit circulation and the induced edge velocity. Core radius stays fixed.
 /// Midpoint wing velocity remains an explicit independent input.
 [[nodiscard]] core::Result<DiscreteKnownLoads>
 solve_discrete_known_loads(const DiscreteNonpenetrationInput&, const DiscreteVectorLoadInput&,
@@ -1503,10 +1516,6 @@ struct FreeWakeVelocityRow {
     bool includes_wake_quadrature{};
 };
 
-struct FreeWakeStrengthCovector {
-    aero::detail::P1StrengthId id; ///< Bound circulation or independent old wake trace.
-    aero::detail::ScaledEnclosure value;
-};
 struct FreeWakeFieldCovector {
     DiscreteLoadVector uniform_flow;
     aero::detail::ScaledEnclosure flow_time, core_radius;

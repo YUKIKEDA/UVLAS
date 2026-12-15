@@ -2068,7 +2068,8 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
             transpose.retained_generation = core::NumericalGeneration{75};
             return c::solve_discrete_known_loads(
                 boundary, spec, ambient,
-                c::KnownLoadAdjoint{weights, transpose, c::Bdf2HistoryPullback::Include},
+                c::KnownLoadAdjoint{weights, transpose, c::Bdf2HistoryPullback::Include,
+                                    c::KnownWakeSensitivity::Include},
                 resources.action, request, resources.shared, resources.local, resources.kernel,
                 plan);
         }
@@ -2109,8 +2110,9 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
             linear.retained_generation = core::NumericalGeneration{54};
             return c::solve_discrete_known_loads(
                 boundary, spec, ambient,
-                c::KnownLoadTangent{state, tangent->flow_time, linear, prior}, resources.action,
-                request, resources.shared, resources.local, resources.kernel, plan);
+                c::KnownLoadTangent{state, tangent->flow_time, linear, prior, tangent->history},
+                resources.action, request, resources.shared, resources.local, resources.kernel,
+                plan);
         }
         return c::solve_discrete_known_loads(boundary, spec, ambient, std::monostate{},
                                              resources.action, request, resources.shared,
@@ -2197,6 +2199,96 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
                                                   &*first_stencil, &fixed, nullptr, history_seed)));
             history_reverse.emplace(take(solve_at(proof.current, current, current_flow, 1,
                                                   &*first_stencil, nullptr, nullptr, {}, true)));
+
+            // A past wake strength is independent of the BDF2 samples in this block.
+            // At fixed geometry the solve is affine and force is at most quadratic.
+            // Symmetric differences therefore have no truncation term.
+            const auto columns = current.history.columns;
+            REQUIRE(columns.size() == 2);
+            const auto change_strength = [&](std::size_t index, const Q& delta) {
+                std::array shifted{columns[0], columns[1]};
+                const Q target = mixed_wake_word(shifted[index].strength) + delta;
+                const auto high = target.convert_to<double>();
+                shifted[index].strength =
+                    ae::DoubleWord{high, (target - high).convert_to<double>()};
+                CHECK(abs(mixed_wake_word(shifted[index].strength) - target) < Q{1e-30});
+                auto moved = current;
+                moved.history.columns = shifted;
+                return take(solve_at(proof.current, moved, current_flow, 1, &*first_stencil));
+            };
+            const auto response = [&](const auto& samples) {
+                auto varying = fixed;
+                varying.history = samples;
+                return solve_at(proof.current, current, current_flow, 1, &*first_stencil, &varying);
+            };
+            CHECK_FALSE(current_loads.wake_strength_dual(0));
+            CHECK_FALSE(history_reverse->wake_strength_dual(columns.size()));
+            const Q tolerance{1, 1'000'000'000};
+            for (std::size_t col = 0; col < columns.size(); ++col) {
+                CAPTURE(col);
+                std::array directions{columns[0], columns[1]};
+                directions[col].strength = ae::DoubleWord{1., 0.};
+                directions[1 - col].strength = ae::SingleWord{0.};
+                const auto plus = change_strength(col, Q{1, 4});
+                const auto minus = change_strength(col, Q{-1, 4});
+                const auto derived = take(response(directions));
+                const auto dual = take(history_reverse->wake_strength_dual(col));
+                REQUIRE(dual.id == columns[col].id);
+                auto endpoint_rows = current_rows;
+                for (std::size_t i = 0; i < faces.size(); ++i) {
+                    const auto bound_seed = take(derived.bound_tangent(i));
+                    const auto high = take(plus.bdf2_rate(i));
+                    const auto low = take(minus.bdf2_rate(i));
+                    REQUIRE(bound_seed.face == high.face);
+                    REQUIRE(bound_seed.face == low.face);
+                    const Q difference =
+                        2 * (mixed_wake_word(high.current) - mixed_wake_word(low.current));
+                    CHECK(abs(difference - mixed_wake_word(bound_seed.direction)) < tolerance);
+                    const auto k = faces[0] == bound_seed.face ? 0U : 1U;
+                    REQUIRE(bound_seed.face == faces[k]);
+                    endpoint_rows[k].circulation_direction = bound_seed.direction;
+                }
+                const auto compare = [&](const auto& left, const auto& right, const auto& value) {
+                    const auto [positive, up] = mixed_wake_envelope(left);
+                    const auto [negative, down] = mixed_wake_envelope(right);
+                    const auto [production, width] = mixed_wake_envelope(value);
+                    Q difference = 2 * (positive - negative);
+                    CHECK(abs(difference - production) + 2 * (up + down) + width < tolerance);
+                    return difference;
+                };
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    CAPTURE(axis);
+                    const Q dforce =
+                        compare(take(plus.total_force())[axis], take(minus.total_force())[axis],
+                                take(derived.force_direction())[axis]);
+                    compare(take(plus.total_moment())[axis], take(minus.total_moment())[axis],
+                            take(derived.moment_direction())[axis]);
+                    if (axis == 2) {
+                        REQUIRE(abs(dforce) > tolerance);
+                        compare(take(plus.total_force())[axis], take(minus.total_force())[axis],
+                                dual.value);
+                    }
+                }
+                auto endpoint = current;
+                endpoint.collocations = endpoint_rows;
+                auto varying = fixed;
+                varying.history = directions;
+                const auto check_endpoint = [&] {
+                    return derived.verify_wake_endpoint(endpoint, &varying, resources.action.steps,
+                                                        plan);
+                };
+                REQUIRE(check_endpoint());
+                directions[col].strength = ae::DoubleWord{1., 0x1p-60};
+                check_failure(check_endpoint(), core::FailureCode::StaleGeneration);
+                directions[col].strength = ae::DoubleWord{1., 0.};
+                REQUIRE(check_endpoint());
+                if (col == 0) {
+                    check_failure(response(std::span{directions}.first(1)),
+                                  core::FailureCode::InvalidInput);
+                    std::swap(directions[0], directions[1]);
+                    check_failure(response(directions), core::FailureCode::InvalidInput);
+                }
+            }
         }
         for (std::size_t i = 0; i < initial_gamma.size(); ++i) {
             const auto measured = take(current_loads.bdf2_rate(i));
