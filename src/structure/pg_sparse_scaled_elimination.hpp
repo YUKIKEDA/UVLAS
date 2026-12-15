@@ -20,6 +20,8 @@ struct PgScaledElimination {
     core::PlannedBuffer<Item> first, second;
     core::PlannedBuffer<core::PlannedBuffer<Integer>> upper_numerators;
 
+    ExactRational pivot_value;
+
     // The bound on retained terms covers all upper rows, even when a column
     // never appears in another input row. Reserve the extra limbs before use.
     bool prepare(ReferenceArithmetic& math, std::uint64_t wc, std::uint64_t pc, std::uint64_t fc) {
@@ -111,8 +113,16 @@ struct PgScaledElimination {
             // A/common - m*(U/base) = (b*A-a*U)/(b*common), where
             // a/b = A[p]/U[p] in lowest terms with positive b. Keep the
             // original LU multiplier m, not this integer ratio.
-            auto value = reduced_integer(selected->numerator, common, math);
-            lower[used++] = {pivot, math.div(value, terms.front().coefficient)};
+            pivot_value = reduced_integer(selected->numerator, common, math, &pivot_value);
+            // Published factors have moved out of lower. Recycle any
+            // uncommitted multiplier left by a dependent or retried row.
+            auto& slot = lower[used++];
+            ExactFactory::retire(slot.coefficient);
+            math.charge();
+            slot = {pivot, partition_take(ExactFactory::quotient(
+                               pivot_value, terms.front().coefficient, math.leaf_limits, math.plan,
+                               slot.coefficient))};
+            ExactFactory::retire(pivot_value);
             Integer a = selected->numerator;
             Integer b = cached.values().front();
             math.charge(3);

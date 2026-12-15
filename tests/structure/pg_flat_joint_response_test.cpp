@@ -818,6 +818,30 @@ TEST_CASE("Integer elimination preserves the original sparse LU multipliers",
         }
         if (dependent) {
             CHECK(size == 0);
+            // -U[0] + 2 U[1] is dependent too. Neither the pivot scratch
+            // nor either uncommitted multiplier needs another allocation.
+            const auto repeat = [&] {
+                row[0] = {0, f.r("4", "9")};
+                row[1] = {1, f.r("1", "6")};
+                row[2] = {2, f.r("1", "6")};
+                size = 3;
+                count = 0;
+                const auto before = plan.allocated_bytes();
+                REQUIRE(work.reduce(math, row, size, lower, count, owners, upper));
+                CHECK(size == 0);
+                REQUIRE(count == 2);
+                CHECK(q(lower[0].coefficient) == -1);
+                CHECK(q(lower[1].coefficient) == 2);
+                return plan.allocated_bytes() - before;
+            };
+            const auto retained = repeat();
+            CHECK(retained == 0);
+            // Once the multiplier is published the new row must obtain
+            // fresh storage and leave the earlier factor intact.
+            auto published = std::move(lower[0]);
+            const auto replaced = repeat();
+            CHECK(replaced == sizeof(RationalStorage));
+            CHECK(q(published.coefficient) == -1);
             return;
         }
         REQUIRE(size == 2);
