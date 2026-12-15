@@ -303,16 +303,16 @@ class CaseFileOperations(unittest.TestCase):
                         struct.pack_into("<Q", payload, index * 8, word)
                         install(vectors, {name: payload})
                         corrupt()
-            # Maximal finite, negative zero, and the least positive subnormal
-            # reach the incompatible model, well past checkpoint admission.
-            boundary = struct.pack("<QQQ", 0x7FEFFFFFFFFFFFFF, 0x8000000000000000, 1)
-            install(
-                vectors,
-                {
-                    "flat-rhs-hi-v2": boundary * 72,
-                    "flat-rhs-lo-v2": (boundary[8:] + boundary[:8]) * 72,
-                },
-            )
+            # Every finite normal exponent, maximal finite, negative zero and
+            # the least subnormal reach the incompatible model after admission.
+            finite = [float.fromhex(f"0x1.fffffffffffffp{e}") for e in range(-1022, 1024)]
+            finite.extend([0.0, -0.0, float.fromhex("0x1p-1074")])
+            self.assertEqual(len(finite), 2049)
+            boundaries = {
+                "flat-rhs-hi-v2": struct.pack("<2049d", *finite),
+                "flat-rhs-lo-v2": struct.pack("<2049d", *(-x for x in finite)),
+            }
+            install(vectors | dict.fromkeys(boundaries, ("f64", 2049)), boundaries)
             check(other, request, unsupported, b"checkpoint recovery")
             # Even a properly declared and hashed eighth file is not part of this codec.
             with self.subTest(chunk="flat-rhs-lo-v1"):
