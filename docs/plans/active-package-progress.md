@@ -16,8 +16,10 @@
 
 ## 12月15日の進捗
 
+- **連結梁の静解析と観測** [#632](https://github.com/YUKIKEDA/UVLAS/pull/632)で左端を固定した直線梁に軸荷重を与え、CLIとPythonの `run` から位置、変位、反力、モーメントを出力した。4本をつないだ梁の7観測24成分と、梁を回転・移動した場合の12成分を解析値と照合した。検証用wheelでも準備、求解、異常入力、平板の回帰を含む6試験が通った。曲げと時刻歴はこの直接解の対象外である。
+- **接合部の独立行の選定** [#631](https://github.com/YUKIKEDA/UVLAS/pull/631)で疎な2行の消去に使う領域を再利用した。面内分割1、1層の両厚さでピボット131行と因子の係数9,317項が一致した。3枚の板と接合の準備を含む累積確保量は130,840,160 Bから105,483,168 Bに減った。
 - **辞書入力の出力先** [#628](https://github.com/YUKIKEDA/UVLAS/pull/628)でLinuxの検証用wheelを使い、辞書から平板の静的平衡を求めた。`reference_root` を指定してからディレクトリを改名すると、改名後のディレクトリだけに結果が書き込まれた。移設した結果をCLIとPythonで読み、変位3成分がすべて0 mであることを確認した。外部参照のない辞書で基点を省くと `prepare` は成功し、`run` は書き込む前に `InvalidInput` を返した。
-- **Nastranの連結梁** [#627](https://github.com/YUKIKEDA/UVLAS/pull/627)で4本の梁の両端と姿勢、剛性、線密度、重心と慣性をCaseと照合した。CLIとPythonのSI変換対象800件はバイト単位で一致した。C++で連結梁の平衡を求め、先端位置1.001125 m、固定端反力−30 Nを確認した。[#629](https://github.com/YUKIKEDA/UVLAS/pull/629)では静解析用の4梁のSI変換対象653件を確認した。CLIとPythonの `prepare` は64 MiBで通り、24 MiBでは資源不足を報告した。公開の `run` で梁を解く経路は残っている。
+- **Nastranの連結梁** [#627](https://github.com/YUKIKEDA/UVLAS/pull/627)で4本の梁の両端と姿勢、剛性、線密度、重心と慣性をCaseと照合した。CLIとPythonのSI変換対象800件はバイト単位で一致した。C++で連結梁の平衡を求め、先端位置1.001125 m、固定端反力−30 Nを確認した。[#629](https://github.com/YUKIKEDA/UVLAS/pull/629)では静解析用の4梁のSI変換対象653件を確認した。CLIとPythonの `prepare` は64 MiBで通り、24 MiBでは資源不足を報告した。
 - **有限翼の誘導抗力** [#625](https://github.com/YUKIKEDA/UVLAS/pull/625)で水平翼と上反角5度の翼の保存値を比較した。近傍値と遠方中点値の相対差は0.958331%以下で、外挿値の不確かさを含めた相対差は0.927266%以下だった。以前の対数エネルギーとの比較で1%を超えた6件はそのまま残した。製品での再求解と資源上限の検証は残る。
 - **混在Caseの連続した後流の除去** [#624](https://github.com/YUKIKEDA/UVLAS/pull/624)で1行の後流を保持し、3.75秒まで解いた。2回目と3回目の放出で古い4点と2列をそれぞれ除いた。構造速度216成分は有理数で一致し、移流残差12成分はすべて $10^{-9}$ m/s 未満だった。古い履歴を拒否した後、正しい履歴で解を取得できた。
 - **曲面の可視化** [#623](https://github.com/YUKIKEDA/UVLAS/pull/623)で、伸長して回転させた二層の円筒の標本を出力し、PVDと4枚のVTUをPythonで読み出した。層境界の同じ位置でCauchy応力の $xx$ 成分は内側24 Pa、外側60 Paと区別できた。公開実行で曲面の平衡解から標本を作る処理が残る。
@@ -234,7 +236,7 @@
 
 ### IM-02の提出分
 
-- [平板の反復と線探索 #612](https://github.com/YUKIKEDA/UVLAS/pull/612)、[接合部の連立求解 #613](https://github.com/YUKIKEDA/UVLAS/pull/613)、[多層接合の拘束と反力 #615](https://github.com/YUKIKEDA/UVLAS/pull/615)、[元の方程式による補正 #622](https://github.com/YUKIKEDA/UVLAS/pull/622)、[4層の連立求解と面拘束の全系列 #626](https://github.com/YUKIKEDA/UVLAS/pull/626)、[面内分割2の連立求解 #630](https://github.com/YUKIKEDA/UVLAS/pull/630)
+- [平板の反復と線探索 #612](https://github.com/YUKIKEDA/UVLAS/pull/612)、[接合部の連立求解 #613](https://github.com/YUKIKEDA/UVLAS/pull/613)、[多層接合の拘束と反力 #615](https://github.com/YUKIKEDA/UVLAS/pull/615)、[元の方程式による補正 #622](https://github.com/YUKIKEDA/UVLAS/pull/622)、[4層の連立求解と面拘束の全系列 #626](https://github.com/YUKIKEDA/UVLAS/pull/626)、[面内分割2の連立求解 #630](https://github.com/YUKIKEDA/UVLAS/pull/630)、[接合部の消去 #631](https://github.com/YUKIKEDA/UVLAS/pull/631)
 - [平板の初回補正 #598](https://github.com/YUKIKEDA/UVLAS/pull/598)、[応力の定数項 #607](https://github.com/YUKIKEDA/UVLAS/pull/607)、[直交接合 #599](https://github.com/YUKIKEDA/UVLAS/pull/599)、[厚さ分割の慣性 #600](https://github.com/YUKIKEDA/UVLAS/pull/600)、[層間拘束 #603](https://github.com/YUKIKEDA/UVLAS/pull/603)、[折れ接合の収束 #610](https://github.com/YUKIKEDA/UVLAS/pull/610)
 - [境界係数と離散グラム行列の格納 #570](https://github.com/YUKIKEDA/UVLAS/pull/570)、[縮約と固有振動での下三角の保持 #577](https://github.com/YUKIKEDA/UVLAS/pull/577)、[接線の丸めと補正量の検査 #579](https://github.com/YUKIKEDA/UVLAS/pull/579)
 - [単梁の時刻積分 #457](https://github.com/YUKIKEDA/UVLAS/pull/457)、[刻み変更時の再始動 #464](https://github.com/YUKIKEDA/UVLAS/pull/464)、[荷重の変化点での再始動 #467](https://github.com/YUKIKEDA/UVLAS/pull/467)、[姿勢の基準変更 #471](https://github.com/YUKIKEDA/UVLAS/pull/471)
@@ -267,7 +269,7 @@
 
 ### IM-06の提出分
 
-- [SI変換と反復上限 #614](https://github.com/YUKIKEDA/UVLAS/pull/614)、[4経路の移設再開 #618](https://github.com/YUKIKEDA/UVLAS/pull/618)、[配布版での結果確認 #620](https://github.com/YUKIKEDA/UVLAS/pull/620)、[円筒の層境界の可視化 #623](https://github.com/YUKIKEDA/UVLAS/pull/623)、[Nastranの連結梁 #627](https://github.com/YUKIKEDA/UVLAS/pull/627)、[辞書入力の出力先 #628](https://github.com/YUKIKEDA/UVLAS/pull/628)、[連結梁の静解析の準備 #629](https://github.com/YUKIKEDA/UVLAS/pull/629)
+- [SI変換と反復上限 #614](https://github.com/YUKIKEDA/UVLAS/pull/614)、[4経路の移設再開 #618](https://github.com/YUKIKEDA/UVLAS/pull/618)、[配布版での結果確認 #620](https://github.com/YUKIKEDA/UVLAS/pull/620)、[円筒の層境界の可視化 #623](https://github.com/YUKIKEDA/UVLAS/pull/623)、[Nastranの連結梁 #627](https://github.com/YUKIKEDA/UVLAS/pull/627)、[辞書入力の出力先 #628](https://github.com/YUKIKEDA/UVLAS/pull/628)、[連結梁の静解析の準備 #629](https://github.com/YUKIKEDA/UVLAS/pull/629)、[連結梁の静解析と観測 #632](https://github.com/YUKIKEDA/UVLAS/pull/632)
 - [取得したCaseの準備 #583](https://github.com/YUKIKEDA/UVLAS/pull/583)、[SI変換の境界 #590](https://github.com/YUKIKEDA/UVLAS/pull/590)、[材料点の位置 #593](https://github.com/YUKIKEDA/UVLAS/pull/593)、[観測軸の指定 #609](https://github.com/YUKIKEDA/UVLAS/pull/609)
 - [Pythonで取得したCaseの準備と出力先 #571](https://github.com/YUKIKEDA/UVLAS/pull/571)
 - [再開先 #455](https://github.com/YUKIKEDA/UVLAS/pull/455)、[来歴 #456](https://github.com/YUKIKEDA/UVLAS/pull/456)、[実行環境 #459](https://github.com/YUKIKEDA/UVLAS/pull/459)、[右辺の復元 #461](https://github.com/YUKIKEDA/UVLAS/pull/461)
