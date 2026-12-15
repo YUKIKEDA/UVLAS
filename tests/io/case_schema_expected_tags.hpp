@@ -1,6 +1,6 @@
 // Independent inventory from adopted FD tables and the initial-state addendum.
 // docs/specs/foundation/case-schema-fields.md SHA-256
-// 41c7fce84f673b50e05e679334e38792677793a7d12a0ff6280ae03119ecf94b
+// 5d740256f3cca2bbd2ad7163c3c379093ec1f3859c02cb1dedc4ff42da88457c
 // docs/specs/foundation/case-initial-physical-state-contract.md SHA-256
 // 93f29370353ac23ebe48e106c949b2e7f3caa5f7ddb17a37cb17c841ca46d99c FileRef roles are the eight
 // explicitly adopted file uses, not arbitrary text.
@@ -8,7 +8,7 @@
 #include <array>
 #include <string_view>
 namespace uvlas::test::schema_inventory {
-inline constexpr std::array<std::string_view, 158> expected_tag_sets{{
+inline constexpr std::array<std::string_view, 159> expected_tag_sets{{
     std::string_view{"24gib,48gib,custom"},
     std::string_view{"absolute,reference_increment"},
     std::string_view{"acceleration,displacement,force,position,velocity"},
@@ -64,6 +64,7 @@ inline constexpr std::array<std::string_view, 158> expected_tag_sets{{
     std::string_view{"effective3d"},
     std::string_view{"elastic"},
     std::string_view{"elastic,total,viscous"},
+    std::string_view{"end,start"},
     std::string_view{"engineering,mandel"},
     std::string_view{"equilibrium"},
     std::string_view{"estimate,require_proven_bound"},
