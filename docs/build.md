@@ -223,7 +223,24 @@ else:
     print(result.failure.code, result.diagnostic)
 ```
 
-`output.checkpoint.kind` は `off`、`overwrite` は `reject_existing`、`resume` は `explicit_only` とする。可視化は無効、観測の出力間隔は1とする。相対パスの `output.directory` はCaseの親ディレクトリを起点とする。出力先の親ディレクトリを用意し、出力先にはまだ存在しない名前を指定する。SI変換要求の相対パスは呼出し時の作業ディレクトリを起点とする。
+`output.checkpoint.kind` は `off`、`overwrite` は `reject_existing`、`resume` は `explicit_only` とする。観測の出力間隔は1とし、可視化を使わない場合は無効にする。相対パスの `output.directory` はCaseの親ディレクトリを起点とする。出力先の親ディレクトリを用意し、出力先にはまだ存在しない名前を指定する。SI変換要求の相対パスは呼出し時の作業ディレクトリを起点とする。
+
+静的平板の可視化には、例えば次のように `output.visualization` を指定する。ここでは Case にある層 1 の上下面を出力する。
+
+```json
+{
+  "enabled": true,
+  "every_steps": 1,
+  "layers": ["1"],
+  "interfaces": "both",
+  "reference_geometry": true,
+  "current_geometry": true
+}
+```
+
+`run` または `resume` が正常に終了したら、結果ディレクトリの `segment-0.pvd` を開く。層の下面と上面が別々の VTU ファイルに対応する。変形後の位置を格子点とし、変形前の位置、変形前後の法線と厚さ、世界座標系でのひずみと応力を点ごとに記録する。変形後の厚さは同じ面内座標で上下の外面を結ぶ直線距離であり、板全体の厚さを表す。格子点は可視化用の標本であり、PG の自由度を表さない。
+
+この出力を使えるのは、静的平板一枚で、一つ以上の層を指定し、変形前後の形状を両方とも出力する場合である。出力間隔は 1 とする。試験 `python.static_visualization` の条件と照合手順は[静的平板の可視化](verification/IM-06/static-visualization.md)を参照する。
 
 計算結果の `status.json`、`provenance.json`、`resolved-case.json` をまとめて保存する。収束し、出力対象の観測がある場合は `observations.csv` も保存する。静解析で最初に確定した状態の番号は0となる。Pythonの成功値は、保存した `status.json` と同じ内容の `bytes` である。Case の読込みや SI 変換要求の照合に失敗したときは、結果を作らずに診断を返す。[実行例の検証](verification/IM-06/standalone-flat-resume.md#cliとpythonによる通常実行)では、総反復上限に達して計算を進められなかったときの失敗記録も確認した。
 

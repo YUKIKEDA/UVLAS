@@ -283,7 +283,14 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
             observe(flat::encode_flat_observations(source, solved->accepted,
                                                    solved->checkpoint_number, arithmetic, memory));
             if (!error && root->output.record().visualization.record().enabled.boolean()) {
-                auto series = replay.visualize(source, solved->accepted, arithmetic, memory);
+                // In a common denominator, pushing the second PK stress forward
+                // brings four factors of F, then division by J brings three.
+                // Allow eight trial widths (one for coefficients and sums).
+                // The exact kernel still checks every intermediate and byte limit.
+                auto surface = arithmetic;
+                surface.algebra.maximum_value_bits = 8 * 16'384;
+                surface.algebra.maximum_work_bits = 4 * surface.algebra.maximum_value_bits;
+                auto series = replay.visualize(source, solved->accepted, surface, memory);
                 if (!series) {
                     error = series.error();
                     csv.reset();
