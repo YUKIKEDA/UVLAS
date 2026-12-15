@@ -74,6 +74,9 @@ struct PgFlatActionScratch {
     };
     core::PlannedBuffer<Powers> active_stress;
     core::PlannedBuffer<PgFlatGradientDual> piola, dual;
+    // Pull back a volume force without retaining any coefficients between calls.
+    core::PlannedBuffer<PgFlatGradientDual> cell_dual;
+    core::PlannedBuffer<PgCartesianExactPosition> shape_dual, raw_force;
     std::optional<PgFlatOriginalBasisWorkspace> basis;
     struct Stress {
         core::PlannedBuffer<std::array<ExactRational, 6>> values;

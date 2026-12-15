@@ -890,7 +890,7 @@ auto scatter(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
     stress_moments(coefficients, moments, f.jacobian_cubic_metres, live, math, storage);
     PgReferenceCallInfo spent;
     auto result = scatter_pg_flat_gradient(patch, f, storage.dual.values(), for_scatter(math, live),
-                                           math.plan, spent);
+                                           math.plan, spent, &storage);
     math.charge(spent.scalar_operations);
     math.visit(spent.partition_visits);
     return partition_take(std::move(result));

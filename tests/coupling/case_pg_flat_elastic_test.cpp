@@ -1074,6 +1074,46 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         elastic.volume_actions(bound, gradients, nullptr, work, other_plan, &action_scratch);
     REQUIRE_FALSE(wrong_action_plan);
     CHECK(wrong_action_plan.error().code == core::FailureCode::InvalidInput);
+    auto& cell = action_scratch.cell_dual;
+    auto& shapes = action_scratch.shape_dual;
+    auto& raw = action_scratch.raw_force;
+    REQUIRE(cell.size() == unit_dual.size());
+    REQUIRE(shapes.size() > 0);
+    REQUIRE(raw.size() == columns.size());
+    const auto* cell_slots = cell.values().data();
+    const auto* shape_slots = shapes.values().data();
+    const auto* raw_slots = raw.values().data();
+    cell.values().back()[8] = own(Q{1}, work, memory);
+    shapes.values().front()[0] = own(Q{-2}, work, memory);
+    raw.values().front()[1] = own(Q{3}, work, memory);
+    const auto aliased = pg::detail::scatter_pg_flat_gradient(patch, gradients, cell.values(), work,
+                                                              memory, spent, &action_scratch);
+    REQUIRE_FALSE(aliased);
+    CHECK(aliased.error().code == core::FailureCode::InvalidInput);
+    CHECK(exact(cell.values().back()[8]) == Q{1});
+    const auto foreign_scatter = pg::detail::scatter_pg_flat_gradient(
+        patch, gradients, unit_dual, work, other_plan, spent, &action_scratch);
+    REQUIRE_FALSE(foreign_scatter);
+    CHECK(foreign_scatter.error().code == core::FailureCode::InvalidInput);
+    const auto replayed_dual = fixture::take(pg::detail::scatter_pg_flat_gradient(
+        patch, gradients, unit_dual, work, memory, spent, &action_scratch));
+    REQUIRE(replayed_dual.size() == transpose.size());
+    for (std::size_t j = 0; j < replayed_dual.size(); ++j)
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            CHECK(exact(replayed_dual.values()[j][axis]) == exact(transpose.values()[j][axis]));
+    CHECK(cell.values().data() == cell_slots);
+    CHECK(shapes.values().data() == shape_slots);
+    CHECK(raw.values().data() == raw_slots);
+    const auto rows_cleared = [](const auto& rows) {
+        for (const auto& row : rows.values())
+            for (const auto& value : row)
+                if (value.sign() != 0)
+                    return false;
+        return true;
+    };
+    CHECK(rows_cleared(cell));
+    CHECK(rows_cleared(shapes));
+    CHECK(rows_cleared(raw));
     auto& dual = action_scratch.dual;
     REQUIRE(dual.size() > 0);
     const auto* dual_storage = dual.values().data();

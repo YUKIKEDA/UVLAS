@@ -26,6 +26,7 @@ struct PgFlatVolumeGradient {
 };
 
 struct ReferenceArithmetic;
+struct PgFlatActionScratch;
 
 /// Check the original patch, triangle, material side and exact volume measure.
 void verify_pg_flat_gradient_domain(const PgPreparedPatch&, const PgFlatVolumeGradient&,
@@ -39,7 +40,8 @@ using PgFlatGradientDual = std::array<ExactRational, 9>;
 [[nodiscard]] core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
 scatter_pg_flat_gradient(const PgPreparedPatch&, const PgFlatVolumeGradient&,
                          std::span<const PgFlatGradientDual>, const PgReferenceLimits&,
-                         core::ResourcePlan&, PgReferenceCallInfo& spent) noexcept;
+                         core::ResourcePlan&, PgReferenceCallInfo& spent,
+                         PgFlatActionScratch* = nullptr) noexcept;
 
 struct PgFlatScalarGradientTerm {
     unsigned u{}, v{}, depth{};
