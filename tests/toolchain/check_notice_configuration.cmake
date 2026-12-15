@@ -20,6 +20,9 @@ endfunction()
 file(COPY "${SOURCE_ROOT}/CMakeLists.txt" "${SOURCE_ROOT}/cmake"
     "${SOURCE_ROOT}/src" "${SOURCE_ROOT}/include" "${SOURCE_ROOT}/tests"
     "${SOURCE_ROOT}/qa" "${SOURCE_ROOT}/benchmarks" DESTINATION "${work}/source")
+# The nested BUILD_TESTING configure authenticates the same frozen V-BEAM input.
+set(beam_record "rd/structure/beam/records/beam-se3-physical-v4-result.json")
+configure_file("${SOURCE_ROOT}/${beam_record}" "${work}/source/${beam_record}" COPYONLY)
 set(installed "${work}/installed")
 foreach(package IN ITEMS eigen3 spectra boost-multiprecision boost-hash2 nlohmann-json catch2)
     configure_file("${DEPENDENCY_PREFIX}/share/${package}/copyright"

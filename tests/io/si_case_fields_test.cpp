@@ -618,3 +618,48 @@ TEST_CASE("SI requirement views own all rational and decimal request tokens afte
     const io::SchemaDimension length{{1, 0, 0, 0}};
     CHECK(q.requirement.scale.dimensions == length);
 }
+
+TEST_CASE("SI reaction uncertainties follow file columns while budgets keep wrench order",
+          "[IO4-01][FD-09][verification][property]") {
+    auto source = root();
+    source.field("units").set("length", string("mm"));
+    auto reaction = fragment("Observation.reaction");
+    auto reference = fragment("ComparisonReference.file");
+    reference.set("columns", parse(R"(["Mz","Fx","Mx","Fy","My"])"));
+    reference.set("uncertainty", parse("[1000,1000,1000,1000,1000]"));
+    reaction.field("comparison").set("reference", reference);
+    source.field("observations").elements = {reaction};
+
+    const auto value = converted(source);
+    const auto observation = std::get<io::schema::ObservationReaction>(
+        take(case_root(value).observations.at(0)).record());
+    const auto file = std::get<io::schema::ComparisonReferenceFile>(
+        observation.comparison.record().reference.record());
+    const auto check = [&](const auto& fields, core::Index i, const Rat& raw, int length_power) {
+        const auto item = take(value.quantity(take(fields.at(i))));
+        const Rat expected =
+            raw / boost::multiprecision::pow(Big{1000}, static_cast<unsigned>(length_power));
+        contains(item, expected, expected);
+        if (length_power == 0)
+            dim(item, io::SchemaDimension{{0, 0, 0, 0}});
+        else if (length_power == 1)
+            dim(item, io::SchemaDimension{{1, 1, -2, 0}});
+        else
+            dim(item, io::SchemaDimension{{2, 1, -2, 0}});
+    };
+    // With mm, kg and s the same input 1000 denotes 1 N or 0.001 N m.
+    for (core::Index i = 0; i < 5; ++i)
+        check(file.uncertainty, i, Rat{1000}, i % 2 == 0 ? 2 : 1);
+
+    const auto limits = observation.budget.record();
+    const auto group = std::get<io::schema::ErrorGroupRequired>(take(limits.groups.at(7)).record());
+    const Rat tolerance = Rat{1} / boost::multiprecision::pow(Big{10}, 12);
+    for (core::Index i = 0; i < 6; ++i) {
+        const int power = i < 3 ? 1 : 2;
+        check(limits.scale, i, Rat{1}, power);
+        check(limits.absolute, i, tolerance, power);
+        check(limits.relative, i, tolerance, 0);
+        check(group.absolute, i, tolerance / 100, power);
+        check(group.relative, i, tolerance / 100, 0);
+    }
+}
