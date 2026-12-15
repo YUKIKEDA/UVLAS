@@ -62,6 +62,9 @@ struct WakeTransportRow {
 /// The linear Newton defect and its negative inverse time-stencil action.
 /// The latter alone is not a solution when fluid velocity varies.
 struct WakeTransportCorrection {
+    WakeTransportCorrection(aero::detail::MaterialReleaseKey key, DiscreteLoadVector residual,
+                            DiscreteLoadVector correction) noexcept
+        : release(key), defect(residual), displacement(correction) {}
     aero::detail::MaterialReleaseKey release;
     DiscreteLoadVector defect;       ///< R + J delta, m/s. Without a direction delta is zero.
     DiscreteLoadVector displacement; ///< -h defect (trapezoid) or -2h defect/3 (BDF2), m.

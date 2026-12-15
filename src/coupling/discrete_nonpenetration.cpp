@@ -9,11 +9,14 @@
 #include "case_dyadic_words_private.hpp"
 #include "case_wing_geometry.hpp"
 #include "fixed_bdf2_circulation.hpp"
+#include "io/si_case_detail.hpp"
+#include "wake_position_gmres.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <memory_resource>
 #include <numeric>
 #include <system_error>
 #include <thread>
@@ -1121,6 +1124,49 @@ a::GeometryContext DiscreteNonpenetration::geometry_context() const noexcept {
 a::P1ActionStamp DiscreteNonpenetration::trial_stamp() const noexcept {
     return trial_stamp_;
 }
+
+struct WakePositionData {
+    struct Staging {
+        core::PlannedBuffer<std::byte> bytes;
+        std::optional<std::pmr::monotonic_buffer_resource> arena;
+    };
+    struct Sample {
+        std::optional<a::ResolvedQuery> query;
+        std::optional<a::SharedP1Action> packet;
+        std::array<Vector, 3> spatial{};
+        std::size_t column{};
+        bool first{};
+    };
+    core::PlannedBuffer<NativeCirculationRows> bound;
+    core::PlannedBuffer<Sample> samples;
+    core::PlannedBuffer<a::P1ComplexWords> values;
+    Staging backing;
+    std::span<NonpenetrationVector> displacement;
+    p::Interval h;
+    std::uint64_t max_steps{};
+    std::stop_token stop;
+    std::atomic_flag entered = ATOMIC_FLAG_INIT;
+    a::SharedP1Workspace workspace;
+};
+
+namespace {
+p::Interval projected_midpoint(const p::Interval& interval, p::Work& work) {
+    return p::scale(
+        p::add({interval.lower, interval.lower}, {interval.upper, interval.upper}, work), -1);
+}
+template <class T>
+std::span<T> stage_vectors(WakePositionData::Staging& storage, std::size_t count,
+                           core::ResourcePlan& memory, const T& value) {
+    static_assert(std::is_trivially_destructible_v<T>);
+    auto& bytes = storage.bytes;
+    bytes = allocate<std::byte>(memory, multiply_budget(count, sizeof(T)));
+    auto& arena = storage.arena.emplace(bytes.values().data(), bytes.size(),
+                                        std::pmr::null_memory_resource());
+    auto* output = std::pmr::polymorphic_allocator<T>{&arena}.allocate(count);
+    std::uninitialized_fill_n(output, count, value);
+    return {output, count};
+}
+} // namespace
 
 struct NonpenetrationBuilder {
     static Assembly assemble(const DiscreteNonpenetrationInput& input,
@@ -6287,4 +6333,341 @@ core::Result<DiscreteFreeWakeVelocity> evaluate_discrete_free_wake_velocity(
     }
 }
 
+WakePositionAction::WakePositionAction(core::PlannedBuffer<WakePositionData>&& data,
+                                       linear::FixedPreconditionerIdentity id) noexcept
+    : data_(std::move(data)), identity_(id) {}
+WakePositionAction::WakePositionAction(WakePositionAction&&) noexcept = default;
+WakePositionAction& WakePositionAction::operator=(WakePositionAction&&) noexcept = default;
+WakePositionAction::~WakePositionAction() = default;
+
+core::Result<WakePositionAction> WakePositionAction::prepare(
+    const DiscreteNonpenetrationInput& input, const DiscreteKnownFlowInput& flow,
+    const DiscreteKnownLoads& loads, const WakeMaterialTransition& links,
+    const WakeTransportClock& clock, const FreeWakeTrialLimits& limits,
+    linear::FixedPreconditionerIdentity identity, a::SharedP1Workspace& shared,
+    a::LocalPacketWorkspace& local, a::P1Workspace& kernel, core::ResourcePlan& memory,
+    const std::stop_token& stop) noexcept {
+    return core::guard_entry(
+        evaluate, core::FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<WakePositionAction> {
+            try {
+                using Builder = NonpenetrationBuilder;
+                const auto& budget = limits.velocity.action;
+                p::Work work{0, budget.steps, stop};
+                work.step();
+                const auto count = links.size(), n = input.collocations.size();
+                if (!count || !n ||
+                    budget.induction_accuracy.representation != core::Precision::TwoWord)
+                    reject(core::FailureCode::InvalidInput);
+                if (count > limits.velocity.max_particles ||
+                    count > limits.transport.maximum_particles ||
+                    sum_budget(n, multiply_budget(3, count)) >
+                        static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max()))
+                    reject(core::FailureCode::ResourceExceeded);
+                const auto& geometry = require(input.contact.geometry()).get();
+                const auto& key = identity.target;
+                const auto& context = geometry.context();
+                const auto& address = links.binding().destination;
+                const auto& circulation = require(loads.circulation()).get();
+                if (!io::detail::same_identity(links.binding().source,
+                                               require(circulation.case_identity())) ||
+                    input.flow_stamp != address.stamp || input.flow_side != address.side ||
+                    geometry.context().current != key.cache.geometry ||
+                    context.model != key.cache.model ||
+                    context.fingerprint != key.cache.fingerprint ||
+                    context.precision != key.cache.precision || context.time != key.time ||
+                    !context.diagnostics.trial || *context.diagnostics.trial != key.trial ||
+                    links.binding().current_geometry != require(geometry.identity()) ||
+                    !io::detail::same_identity(links.binding().source, clock.clock.source) ||
+                    !io::detail::same_identity(links.binding().source,
+                                               require(flow.source.case_identity())) ||
+                    !io::detail::same_identity(links.binding().source,
+                                               require(flow.current.case_identity())) ||
+                    address.stamp != clock.destination.stamp ||
+                    address.interval != clock.destination.interval ||
+                    address.step != clock.destination.step ||
+                    address.side != clock.destination.side || !address.step)
+                    reject(core::FailureCode::StaleGeneration);
+                (void)require(evaluate_case_reference_clock(clock.clock, clock.current, address,
+                                                            limits.transport.clock, memory, stop));
+                Builder::match_flow(input, flow.time.stamp, flow.time.side, flow.time.time, work);
+                account(work,
+                        require(loads.verify_wake_endpoint(input, remaining(work), memory, stop)));
+                if (p::compare(import(require(geometry.core_radius()), work).lower, {}) <= 0)
+                    reject(core::FailureCode::GeometryInvalid);
+                auto owner = allocate<WakePositionData>(memory, 1);
+                auto& data = owner.values().front();
+                data.max_steps = budget.steps;
+                data.stop = stop;
+                const auto duration = require(io::detail::copy_rational_words(
+                    clock.clock.intervals.values()[static_cast<std::size_t>(address.interval)].step,
+                    memory, stop));
+                const auto parts = duration.view();
+                data.h = case_components::rational({parts.sign, parts.numerator, parts.denominator},
+                                                   limits.transport.maximum_integer_bits, work);
+                if (p::compare(data.h.lower, {}) <= 0)
+                    reject(core::FailureCode::InvalidInput);
+                auto assembly = Builder::assemble(input, budget, memory, work, false);
+                data.bound = Builder::retain_operator(input, assembly, budget, memory, work);
+                auto& saved = data.bound.values().front();
+                WakePositionData::Staging nodes;
+                const auto particles = stage_vectors(nodes, count, memory, a::PointId{0});
+                data.samples = allocate<WakePositionData::Sample>(memory, n + count);
+                const auto samples = data.samples.values();
+                for (std::size_t i = 0; i < count; ++i) {
+                    work.step();
+                    const auto link = require(links.row(i));
+                    particles[i] = link.current.point;
+                    samples[n + i].first = address.step == 1 || !link.parent;
+                }
+                auto queries =
+                    Builder::prepare_wake_queries(input, geometry, flow, assembly, particles,
+                                                  limits.velocity, memory, work, false);
+                for (std::size_t i = 0; i < samples.size(); ++i) {
+                    work.step();
+                    auto& sample = samples[i];
+                    if (i < n) {
+                        const auto& panel = assembly.bound.values()[i];
+                        auto normal = qualify_normal(geometry, panel.panel,
+                                                     input.collocations[panel.caller], work);
+                        for (auto& component : normal)
+                            component = projected_midpoint(component, work);
+                        saved.rows.values()[i].normal = normal;
+                        sample.query = std::move(saved.rows.values()[i].query);
+                    } else {
+                        sample.query = std::move(queries.resolved.values()[i - n]);
+                        if (!sample.query)
+                            reject(core::FailureCode::InvalidInput);
+                        const auto jet =
+                            evaluate_known_row(geometry, *sample.query, flow, memory, work);
+                        for (std::size_t row = 0; row < 3; ++row)
+                            for (std::size_t axis = 0; axis < 3; ++axis)
+                                sample.spatial[row][axis] =
+                                    projected_midpoint(jet.spatial[row][axis], work);
+                    }
+                    if (!sample.query)
+                        reject(core::FailureCode::InvalidInput);
+                    const a::P1ActionSource source{input.contact, *sample.query, input.trial_stamp};
+                    sample.packet.emplace(Builder::prepare_action(assembly, source, budget, shared,
+                                                                  local, kernel, memory, work));
+                    const auto& action = *sample.packet;
+                    if (!i) {
+                        const NonpenetrationVector zero{a::SingleWord{0}, a::SingleWord{0},
+                                                        a::SingleWord{0}};
+                        account(work, action.point_count());
+                        data.displacement =
+                            stage_vectors(data.backing, action.point_count(), memory, zero);
+                    }
+                    if (i >= n) {
+                        const auto point = a::PointId{queries.canonical.values()[i - n]};
+                        std::size_t j = 0;
+                        for (; j < action.point_count(); ++j) {
+                            work.step();
+                            if (require(action.point(j)) == point)
+                                break;
+                        }
+                        if (j >= action.point_count() || j >= data.displacement.size())
+                            reject(core::FailureCode::InvalidInput);
+                        sample.column = j;
+                    }
+                }
+                data.values = std::move(assembly.values);
+                return WakePositionAction(std::move(owner), identity);
+            } catch (const p::ArithmeticFailure& error) {
+                return std::unexpected(core::Failure{error.code, evaluate});
+            } catch (const core::Failure& error) {
+                return std::unexpected(error);
+            }
+        });
+}
+
+core::Index WakePositionAction::order() const noexcept {
+    if (!data_.size())
+        return 0;
+    const auto& data = data_.values().front();
+    const auto n = data.bound.values().front().rows.size();
+    return static_cast<core::Index>(n + 3 * (data.samples.size() - n));
+}
+
+core::Result<void> WakePositionAction::validate_frozen_state() const noexcept {
+    if (!order())
+        return std::unexpected(core::Failure{core::FailureCode::InvalidInput, evaluate});
+    if (data_.values().front().stop.stop_requested())
+        return std::unexpected(core::Failure{core::FailureCode::Cancelled, evaluate});
+    return {};
+}
+
+core::Result<void> WakePositionAction::apply_word(std::span<const double> input,
+                                                  std::span<double> high, std::span<double> low,
+                                                  std::span<double> error) const noexcept {
+    return action(input, high, low, error, false);
+}
+core::Result<void>
+WakePositionAction::absolute_action_lower(std::span<const double> input,
+                                          std::span<double> lower) const noexcept {
+    return action(input, lower, {}, {}, true);
+}
+
+namespace {
+std::array<double, 3> direction_words(const p::Interval& value, a::LocalRootScratch& scratch) {
+    const auto enclosed = a::enclose_p1_value(value, core::Precision::TwoWord, scratch);
+    const auto center = enclosed.center();
+    const auto* words = std::get_if<a::DoubleWord>(&center);
+    if (!words)
+        reject(core::FailureCode::PrecisionUnsupported);
+    const auto rescale = [&](double word) {
+        const double physical = std::scalbn(word, enclosed.exponent());
+        if (!std::isfinite(physical) || (word != 0. && !std::isnormal(physical)))
+            reject(core::FailureCode::PrecisionUnresolved);
+        return physical;
+    };
+    return {rescale(words->high), rescale(words->low), rescale(enclosed.radius())};
+}
+} // namespace
+
+core::Result<void> WakePositionAction::apply(std::span<const double> input,
+                                             std::span<double> output) const noexcept {
+    return core::guard_entry(
+        evaluate, core::FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<void> {
+            try {
+                if (auto valid = validate_frozen_state(); !valid)
+                    return valid;
+                if (input.size() != static_cast<std::size_t>(order()) ||
+                    input.size() != output.size())
+                    reject(core::FailureCode::InvalidInput);
+                const auto& data = data_.values().front();
+                const auto n = data.bound.values().front().rows.size();
+                p::Work work{0, data.max_steps, data.stop};
+                a::LocalRootScratch scratch;
+                const auto first = direction_words(data.h, scratch)[0];
+                const auto retained = direction_words(
+                    p::divide(p::scale(data.h, 1), p::integer(3), work), scratch)[0];
+                for (std::size_t i = 0; i < input.size(); ++i) {
+                    work.step();
+                    const double factor =
+                        i < n ? 1.
+                              : (data.samples.values()[n + (i - n) / 3].first ? first : retained);
+                    if (!std::isfinite(input[i]))
+                        reject(core::FailureCode::Nonfinite);
+                    output[i] = factor * input[i];
+                    if (!std::isfinite(output[i]) || (input[i] != 0. && output[i] == 0.))
+                        reject(core::FailureCode::PrecisionUnresolved);
+                }
+                return {};
+            } catch (const p::ArithmeticFailure& error) {
+                return std::unexpected(core::Failure{error.code, evaluate});
+            }
+        });
+}
+
+core::Result<void> WakePositionAction::action(std::span<const double> input, std::span<double> high,
+                                              std::span<double> low, std::span<double> error,
+                                              bool lower) const noexcept {
+    return core::guard_entry(
+        evaluate, core::FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<void> {
+            try {
+                if (auto valid = validate_frozen_state(); !valid)
+                    return valid;
+                if (input.size() != static_cast<std::size_t>(order()) ||
+                    input.size() != high.size() ||
+                    (!lower && (low.size() != input.size() || error.size() != input.size())))
+                    reject(core::FailureCode::InvalidInput);
+                auto& data = data_.values().front();
+                if (data.entered.test_and_set(std::memory_order_acquire))
+                    reject(core::FailureCode::InvalidInput);
+                struct Lease {
+                    std::atomic_flag& flag;
+                    ~Lease() {
+                        flag.clear(std::memory_order_release);
+                    }
+                };
+                const Lease lease{data.entered};
+                p::Work work{0, data.max_steps, data.stop};
+                for (const double x : input) {
+                    work.step();
+                    if (!std::isfinite(x))
+                        reject(core::FailureCode::Nonfinite);
+                    if (lower && x < 0.)
+                        reject(core::FailureCode::InvalidInput);
+                }
+                auto& saved = data.bound.values().front();
+                const auto n = saved.rows.size();
+                if (!saved.contact || !saved.limits)
+                    reject(core::FailureCode::InvalidInput);
+                const auto samples = data.samples.values();
+                for (std::size_t i = n; i < samples.size(); ++i) {
+                    work.step();
+                    auto& target = data.displacement[samples[i].column];
+                    for (std::size_t k = 0; k < 3; ++k)
+                        target[k] = a::SingleWord{input[n + 3 * (i - n) + k]};
+                }
+                for (std::size_t i = 0; i < saved.transfer.size(); ++i) {
+                    work.step();
+                    const auto& transfer = saved.transfer.values()[i];
+                    double delta = 0.;
+                    if (transfer)
+                        delta =
+                            transfer->reverse ? -input[transfer->column] : input[transfer->column];
+                    saved.directions.values()[i].real = a::SingleWord{delta};
+                }
+                a::LocalRootScratch scratch;
+                const auto publish = [&](std::size_t index, const p::Interval& value) {
+                    const auto parts = direction_words(value, scratch);
+                    if (lower) {
+                        // Triangle inequality: |J w| <= |J| w for nonnegative weights.
+                        const double gap =
+                            std::nextafter(std::abs(parts[0]) - std::abs(parts[1]), 0.);
+                        high[index] = std::max(0., std::nextafter(gap - parts[2], 0.));
+                    } else {
+                        high[index] = parts[0];
+                        low[index] = parts[1];
+                        error[index] = parts[2];
+                    }
+                };
+                for (std::size_t i = 0; i < samples.size(); ++i) {
+                    work.step();
+                    const auto& sample = samples[i];
+                    if (!sample.packet || !sample.query)
+                        reject(core::FailureCode::InvalidInput);
+                    const a::P1ActionSource source{*saved.contact, *sample.query, saved.stamp};
+                    a::P1ActionDirection direction{data.displacement, saved.directions.values(),
+                                                   std::nullopt};
+                    if (std::holds_alternative<a::FreePoint>(
+                            require(sample.query->definition()).definition))
+                        direction.free_query.emplace(NonpenetrationVector{
+                            a::SingleWord{0}, a::SingleWord{0}, a::SingleWord{0}});
+                    const auto result = require(a::apply_projected_p1_tangent(
+                        *sample.packet, source, data.values.values(), direction,
+                        std::min(remaining(work), saved.limits->action_steps), data.workspace,
+                        data.stop));
+                    account(work, result.used_steps);
+                    Vector induced{};
+                    for (std::size_t k = 0; k < 3; ++k)
+                        induced[k] = import(result.velocity_direction[k].real, work);
+                    if (i < n) {
+                        publish(i, dot(saved.rows.values()[i].normal, induced, work));
+                    } else {
+                        const auto dx = import(data.displacement[sample.column], work);
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            const auto fluid =
+                                p::add(induced[k], dot(sample.spatial[k], dx, work), work);
+                            const auto temporal = p::divide(dx[k], data.h, work);
+                            const auto lhs =
+                                sample.first
+                                    ? temporal
+                                    : p::scale(p::multiply(p::integer(3), temporal, work), -1);
+                            publish(
+                                n + 3 * (i - n) + k,
+                                p::subtract(lhs, sample.first ? p::scale(fluid, -1) : fluid, work));
+                        }
+                    }
+                }
+                return {};
+            } catch (const p::ArithmeticFailure& e) {
+                return std::unexpected(core::Failure{e.code, evaluate});
+            } catch (const core::Failure& e) {
+                return std::unexpected(e);
+            }
+        });
+}
 } // namespace uvlas::coupling::detail
