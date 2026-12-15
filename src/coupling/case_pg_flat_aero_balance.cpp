@@ -138,4 +138,84 @@ assemble_pg_flat_aero_balance(const PgFlatMomentum& structural, const CaseStatic
         });
 }
 
+core::Result<PgFlatMomentumDual>
+reduce_pg_flat_aero_balance(const CasePgChart& owner, const PgFlatAeroBalance& input,
+                            const structure::PgReferenceLimits& assembly,
+                            const structure::PgReferenceLimits& chart_call,
+                            core::Workspace& workspace, core::ResourcePlan& plan) noexcept {
+    return core::guard_entry(
+        operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<PgFlatMomentumDual> {
+            try {
+                ReferenceArithmetic math{assembly, plan};
+                math.cancel();
+                const auto& chart = owner.chart();
+                const auto id = partition_take(chart.identity());
+                if (owner.motion() != nullptr || id != input.chart)
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto info = partition_take(chart.original().info());
+                const auto count = input.residual.size();
+                const auto free = chart.free_columns().size();
+                if (!info.common_cartesian || !std::cmp_equal(info.columns, count) ||
+                    count != input.direction.size())
+                    partition_fail(FailureCode::InvalidInput);
+                // Two XYZ interval fields in each space, plus the lifted and free unit.
+                const auto live = partition_mul(15, partition_add(count, free));
+                math.admit(partition_add(live, pg::detail::reference_live_rationals));
+                auto call = chart_call;
+                call.cancellation = assembly.cancellation;
+                math.reserve_nested_rationals(call.algebra, live);
+                for (const auto rows : {input.residual.values(), input.direction.values()})
+                    for (const auto& row : rows)
+                        for (const auto& force : row)
+                            if (math.compare(force.lower, force.upper) > 0)
+                                partition_fail(FailureCode::InvalidInput);
+                auto unit = partition_take(
+                    plan.allocate<pg::PgCartesianExactPosition>(partition_index(free), operation));
+                const auto allocate = [&] {
+                    return partition_take(plan.allocate<pg::PgShellCartesianEnclosure>(
+                        partition_index(free), operation));
+                };
+                auto residual = allocate();
+                auto direction = allocate();
+                const auto one = math.constant("1");
+                for (std::size_t j = 0; j < free; ++j) {
+                    math.visit(1);
+                    unit.values()[j][0] = math.copy(one);
+                    const auto lifted =
+                        partition_take(chart.tangent({id, unit.values()}, call, workspace, plan));
+                    unit.values()[j][0] = {};
+                    if (lifted.size() != count)
+                        partition_fail(FailureCode::StaleGeneration);
+                    for (std::size_t i = 0; i < count; ++i) {
+                        math.visit(1);
+                        const auto& coefficient = lifted.values()[i][0];
+                        const auto sign = coefficient.sign();
+                        if (sign == 0)
+                            continue;
+                        const auto accumulate = [&](pg::PgShellCartesianEnclosure& out,
+                                                    const pg::PgShellCartesianEnclosure& original) {
+                            for (std::size_t k = 0; k < 3; ++k) {
+                                const auto& force = original[k];
+                                out[k].lower = math.add(
+                                    out[k].lower,
+                                    math.mul(coefficient, sign > 0 ? force.lower : force.upper));
+                                out[k].upper = math.add(
+                                    out[k].upper,
+                                    math.mul(coefficient, sign > 0 ? force.upper : force.lower));
+                            }
+                        };
+                        accumulate(residual.values()[j], input.residual.values()[i]);
+                        accumulate(direction.values()[j], input.direction.values()[i]);
+                    }
+                }
+                math.cancel();
+                return PgFlatMomentumDual{id, input.loads, std::move(residual),
+                                          std::move(direction)};
+            } catch (const pg::detail::PartitionAbort& failure) {
+                return std::unexpected(
+                    core::Failure{failure.failure.code, operation, failure.failure.details});
+            }
+        });
+}
+
 } // namespace uvlas::coupling::detail
