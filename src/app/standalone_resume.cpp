@@ -229,6 +229,14 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
     const auto failure = [](core::Failure value, std::string_view stage) {
         return std::unexpected(CaseValidationFailure{value, stage, {}, {}});
     };
+    std::optional<cp::ReadRoot> checkpoint;
+    if (pending) {
+        checkpoint.emplace(pending->snapshot.take_root());
+        if (const auto safe = cp::verify_resume_output_parent(*destination, *acquired->root,
+                                                              *checkpoint, memory, stop);
+            !safe)
+            return failure(safe.error(), "result publication");
+    }
     std::optional<core::Failure> error;
     std::optional<std::string_view> csv;
     core::PlannedBuffer<char> encoded;
@@ -286,9 +294,9 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
             return failure(admitted.error(), "result deadline");
     }
     const auto deadline = run.prepared.clock.publication_deadline(ceiling);
-    if (const auto wrote =
-            cp::publish_result_directory(*destination, *bundle, memory, stop, csv,
-                                         error ? nullptr : &deadline, acquired->root, interrupt);
+    if (const auto wrote = cp::publish_result_directory(
+            *destination, *bundle, memory, stop, csv, error ? nullptr : &deadline, acquired->root,
+            interrupt, checkpoint ? &*checkpoint : nullptr);
         !wrote)
         return failure(wrote.error(), "result publication");
     if (error)

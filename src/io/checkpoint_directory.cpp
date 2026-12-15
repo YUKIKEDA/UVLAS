@@ -318,13 +318,13 @@ core::Result<PendingCheckpoint> PendingCheckpoint::read(const std::filesystem::p
             if (stop.stop_requested())
                 reject(cancelled);
             const auto number = checked(checkpoint_number(directory));
-            const auto root = checked(NativeRoot::open(directory, stop));
+            auto root = checked(NativeRoot::open(directory, stop));
             CheckpointFingerprints actual{}, expected{};
             expected.version = version;
             auto loaded = CheckpointDirectoryReader::read(root, number, source, expected, limits,
                                                           files, plan, stop, {}, nullptr, &actual);
             const auto budget = checked(read_checkpoint_resume_budget(loaded, plan, stop));
-            return PendingCheckpoint{std::move(loaded), actual, budget};
+            return PendingCheckpoint{std::move(loaded), actual, budget, std::move(root)};
         } catch (const core::Failure& error) {
             return std::unexpected(error);
         }

@@ -117,7 +117,9 @@ class CaseFileOperations(unittest.TestCase):
             with self.assertRaises(TypeError):
                 uvlas.resume(checkpoint, si_requirements=requirements)
 
-            def check(path, payload, code, stage, exit_code=2):
+            def check(
+                path, payload, code, stage, exit_code=2, *, operation=uvlas.Operation.Recover
+            ):
                 data = payload if isinstance(payload, bytes) else json_bytes(payload)
                 requirements.write_bytes(data)
                 output = cli(
@@ -134,7 +136,7 @@ class CaseFileOperations(unittest.TestCase):
                 self.assertFalse(output.stdout)
                 result = uvlas.resume(checkpoint, case=path, si_requirements=requirements)
                 self.assert_failure(result, code)
-                self.assertEqual(result.failure.operation, uvlas.Operation.Recover)
+                self.assertEqual(result.failure.operation, operation)
                 self.assertEqual(output.stderr.rstrip(), b"resume: " + result.diagnostic.encode())
                 self.assertEqual(requirements.read_bytes(), data)
 
@@ -321,6 +323,45 @@ class CaseFileOperations(unittest.TestCase):
             (checkpoint / "chunk-flat-rhs-lo-v1.bin").unlink()
             install(vectors)
             before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
+            # Admission pins the actual source. Do not publish under it, even
+            # if the Case itself lives there. A sibling named similarly is valid.
+            notes = checkpoint / "notes"
+            sibling = root / (checkpoint.name + "0")
+            notes.mkdir()
+            sibling.mkdir()
+            for base, target, collision in (
+                (root, f"{checkpoint.name}/chunk-extra.bin", True),
+                (root, f"{checkpoint.name}/notes/results", True),
+                (notes, "results", True),
+                (root, f"{sibling.name}/results", False),
+            ):
+                with self.subTest(base=base, target=target):
+                    control = base / "probe.json"
+                    data = copy.deepcopy(incompatible)
+                    data["output"]["directory"] = target
+                    encoded = json_bytes(data)
+                    control.write_bytes(encoded)
+                    matching = request | {
+                        "source_byte_count": len(encoded),
+                        "source_sha256": hashlib.sha256(encoded).hexdigest(),
+                    }
+                    if collision:
+                        check(
+                            control,
+                            matching,
+                            uvlas.FailureCode.InvalidInput,
+                            b"result publication",
+                            6,
+                            operation=uvlas.Operation.WriteResults,
+                        )
+                    else:
+                        check(control, matching, unsupported, b"checkpoint recovery")
+                    self.assertEqual(control.read_bytes(), encoded)
+                    self.assertFalse((base / target).exists())
+                control.unlink()
+            notes.rmdir()
+            sibling.rmdir()
+            self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
             if sys.platform.startswith("linux"):
                 interrupt = runpy.run_path(str(Path(__file__).with_name("interrupt_cli.py")))[
                     "interrupt"

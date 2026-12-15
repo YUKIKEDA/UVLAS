@@ -278,6 +278,68 @@ TEST_CASE("Result publication never replaces an existing directory",
         CHECK(read("status.json") == bundle.result.status());
         CHECK(read("observations.csv") == csv);
     }
+    SECTION("protect the acquired checkpoint and its descendants, not similar sibling names") {
+        const auto source = tree.root / "checkpoint-7";
+        REQUIRE(fs::create_directories(source / "notes"));
+        REQUIRE(fs::create_directory(tree.root / "checkpoint-70"));
+        const auto checkpoint = take(ReadRoot::open(source, {}));
+        const auto root = take(ReadRoot::open(tree.root, {}));
+        const auto destination = [&](const fs::path& name) {
+            return publish_result_directory(name, bundle, plan, {}, csv, nullptr, &root, nullptr,
+                                            &checkpoint);
+        };
+        for (const auto* target : {"checkpoint-7/chunk-extra.bin", "checkpoint-7/notes/results"}) {
+            const auto result = destination(target);
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == core::FailureCode::InvalidInput);
+            CHECK(result.error().operation == core::Operation::WriteResults);
+            CHECK_FALSE(fs::exists(tree.root / target));
+        }
+#ifdef _WIN32
+        // Lookup is case-insensitive. Compare the actual directory and its normalized name.
+        CHECK_FALSE(destination("CHECKPOINT-7/chunk-extra.bin"));
+        CHECK_FALSE(destination("CHECKPOINT-7/NOTES/results"));
+#endif
+        CHECK(fs::is_empty(source / "notes"));
+        CHECK(std::distance(fs::directory_iterator(source), fs::directory_iterator{}) == 1);
+        REQUIRE(destination("checkpoint-70/results"));
+#ifdef __linux__
+        fs::rename(source, tree.root / "relocated");
+        REQUIRE(fs::create_directory(source));
+        CHECK_FALSE(destination("relocated/notes/results"));
+        REQUIRE(destination("checkpoint-7/results"));
+#endif
+    }
+#ifdef __linux__
+    SECTION("a result parent moved under the checkpoint during staging is rejected") {
+        const auto source = tree.root / "checkpoint-7";
+        REQUIRE(fs::create_directory(source));
+        struct Move {
+            fs::path from;
+            fs::path to;
+        };
+        const Move move{tree.root / "safe", source / "notes"};
+        REQUIRE(fs::create_directory(move.from));
+        const auto checkpoint = take(ReadRoot::open(source, {}));
+        const auto root = take(ReadRoot::open(tree.root, {}));
+        REQUIRE(verify_resume_output_parent("safe/results", root, checkpoint, plan, {}));
+        const PublicationDeadline deadline{
+            &move, 42, [](const void* context, std::uint64_t) noexcept -> core::Result<void> {
+                const auto& paths = *static_cast<const Move*>(context);
+                std::error_code ec;
+                fs::rename(paths.from, paths.to, ec);
+                if (ec)
+                    return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded,
+                                                         core::Operation::WriteResults});
+                return {};
+            }};
+        const auto result = publish_result_directory("safe/results", bundle, plan, {}, csv,
+                                                     &deadline, &root, nullptr, &checkpoint);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == core::FailureCode::InvalidInput);
+        CHECK(fs::is_empty(move.to));
+    }
+#endif
     SECTION("an empty directory is still an existing destination") {
         REQUIRE(fs::create_directory(path));
         CHECK_FALSE(publish_result_directory(path, bundle, plan, {}));

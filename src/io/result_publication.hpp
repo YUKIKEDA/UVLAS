@@ -9,6 +9,13 @@
 
 namespace uvlas::io::detail {
 
+/// Reject a result parent inside the admitted checkpoint before solving.
+[[nodiscard]] core::Result<void> verify_resume_output_parent(const std::filesystem::path&,
+                                                             const ReadRoot& root,
+                                                             const ReadRoot& checkpoint,
+                                                             core::ResourcePlan&,
+                                                             const std::stop_token&) noexcept;
+
 /// Publish validated result documents and optional encoded observations under
 /// one new name in an existing, caller-managed directory. Never replace it.
 /// An optional lock-free interrupt flag is borrowed until the final rename.
@@ -17,5 +24,5 @@ namespace uvlas::io::detail {
     const std::filesystem::path& destination, const ResolvedResultDocuments&, core::ResourcePlan&,
     const std::stop_token&, std::optional<std::string_view> observations_csv = {},
     const PublicationDeadline* deadline = nullptr, const ReadRoot* root = nullptr,
-    const std::atomic_flag* interrupt = nullptr) noexcept;
+    const std::atomic_flag* interrupt = nullptr, const ReadRoot* checkpoint = nullptr) noexcept;
 } // namespace uvlas::io::detail
