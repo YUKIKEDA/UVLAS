@@ -909,6 +909,9 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         const auto* initial_slots = repeated.products.values().data();
         CHECK(
             std::ranges::all_of(repeated.products.values(), [](const auto& x) { return x == 0; }));
+        REQUIRE(repeated.piola.size() > 0);
+        // The last monomial vanishes here. A retired slot must not become stress.
+        repeated.piola.values().back()[8] = own(Q{17}, work, memory);
         const auto replayed = fixture::take(
             elastic.volume_actions(bound, direction, nullptr, work, memory, &repeated));
         CHECK(initial_slots == repeated.products.values().data());
@@ -1110,9 +1113,15 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     CHECK(green.values().data() == green_storage);
     CHECK(std::ranges::all_of(green.values(), [](const auto& value) { return value.sign() == 0; }));
     CHECK(piola.values().data() == original_storage);
-    CHECK(std::ranges::all_of(piola.values(), [](const auto& term) {
-        return std::ranges::all_of(term, [](const auto& value) { return value.sign() == 0; });
-    }));
+    // Retired coefficients may retain only the canonical unit.
+    std::size_t retired = 0;
+    for (const auto& term : piola.values())
+        for (const auto& value : term)
+            if (value.sign() != 0) {
+                ++retired;
+                CHECK(exact(value) == Q{1});
+            }
+    CHECK(retired > 0);
     CHECK(dual.values().data() == dual_storage);
     CHECK(action_scratch.active_stress.values().data() == stress_storage);
     CHECK(std::ranges::all_of(dual.values(), [](const auto& term) {
