@@ -1,3 +1,5 @@
+#include "owned_csc.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -149,10 +151,10 @@ std::span<const Index> SparseReal::column_offsets() const& noexcept {
     }
     return offsets_.values();
 }
-Result<SparseReal> SparseReal::copy_csc(Index rows, Index columns, std::span<const Index> offsets,
-                                        std::span<const Index> indices,
-                                        std::span<const double> values, core::ResourcePlan& plan,
-                                        Operation operation) noexcept {
+namespace {
+Result<void> validate_csc(Index rows, Index columns, std::span<const Index> offsets,
+                          std::span<const Index> indices, std::span<const double> values,
+                          Operation operation) noexcept {
     const auto count = offset_count(rows, columns, operation);
     if (!count) {
         return std::unexpected(count.error());
@@ -184,6 +186,62 @@ Result<SparseReal> SparseReal::copy_csc(Index rows, Index columns, std::span<con
     if (const auto checked = check_finite(values, operation); !checked) {
         return std::unexpected(checked.error());
     }
+    return {};
+}
+} // namespace
+
+Result<SparseReal> detail::OwnedCsc::take(std::size_t used, Index rows, Index columns,
+                                          core::PlannedBuffer<Index>&& offsets,
+                                          core::PlannedBuffer<Index>&& indices,
+                                          core::PlannedBuffer<double>&& values,
+                                          Operation operation) noexcept {
+    if (&offsets == &indices || used > indices.size() || used > values.size())
+        return fail(FailureCode::InvalidInput, operation);
+    const auto valid = validate_csc(rows, columns, offsets.values(), indices.values().first(used),
+                                    values.values().first(used), operation);
+    if (!valid)
+        return std::unexpected(valid.error());
+    SparseReal result;
+    result.rows_ = rows;
+    result.columns_ = columns;
+    result.offsets_ = std::move(offsets);
+    result.indices_ = std::move(indices);
+    result.values_ = std::move(values);
+    return result;
+}
+
+Result<SparseReal> detail::OwnedCsc::with_pattern(const SparseReal& pattern,
+                                                  core::PlannedBuffer<double>&& values,
+                                                  core::ResourcePlan& plan,
+                                                  Operation operation) noexcept {
+    if (pattern.values().size() != values.size())
+        return fail(FailureCode::InvalidInput, operation);
+    if (const auto checked = check_finite(std::as_const(values).values(), operation); !checked)
+        return std::unexpected(checked.error());
+    auto indices = copy_buffer(pattern.row_indices(), plan, operation);
+    if (!indices)
+        return std::unexpected(indices.error());
+    SparseReal result;
+    if (pattern.columns() != 0) {
+        auto offsets = copy_buffer(pattern.column_offsets(), plan, operation);
+        if (!offsets)
+            return std::unexpected(offsets.error());
+        result.offsets_ = std::move(*offsets);
+    }
+    result.rows_ = pattern.rows();
+    result.columns_ = pattern.columns();
+    result.indices_ = std::move(*indices);
+    result.values_ = std::move(values);
+    return result;
+}
+
+Result<SparseReal> SparseReal::copy_csc(Index rows, Index columns, std::span<const Index> offsets,
+                                        std::span<const Index> indices,
+                                        std::span<const double> values, core::ResourcePlan& plan,
+                                        Operation operation) noexcept {
+    const auto valid = validate_csc(rows, columns, offsets, indices, values, operation);
+    if (!valid)
+        return std::unexpected(valid.error());
     SparseReal result;
     auto row_data = copy_buffer(indices, plan, operation);
     if (!row_data) {

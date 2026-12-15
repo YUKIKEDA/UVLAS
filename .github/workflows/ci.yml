@@ -337,6 +337,7 @@ jobs:
           ruff check .
           ruff format --check .
           pyright
+          python -m unittest tools.dev.pr_status_test tools.qa.trace_resolve_test
       - name: Traceability
         if: needs.changes.outputs.trace == 'true'
         run: python -X utf8 tools/qa/trace.py check

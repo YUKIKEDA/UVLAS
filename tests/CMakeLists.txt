@@ -1039,11 +1039,41 @@ target_include_directories(uvlas_test_structure_pg_beam_mixed PRIVATE "${PROJECT
 
 uvlas_add_test(structure.pg_joint_step
     LABELS verification V-PG V-JOINT CN-D01 CN-D03 CN-D07
+    TEST_SPEC "[pg-joint-step]"
     CONFIGURATIONS Release
     TIMEOUT 240
     SOURCES structure/pg_joint_step_fixture.cpp structure/pg_joint_step_solve.cpp
     LIBS uvlas_structure Boost::headers uvlas::eigen)
 target_include_directories(uvlas_test_structure_pg_joint_step PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
+
+if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(pg_joint_configs)
+    if(CMAKE_CONFIGURATION_TYPES)
+        set(pg_joint_configs CONFIGURATIONS Release)
+    endif()
+    add_test(NAME structure.pg_joint_branch
+        COMMAND uvlas_test_structure_pg_joint_step "[pg-joint-branch]" ${pg_joint_configs})
+    set_tests_properties(structure.pg_joint_branch PROPERTIES
+        LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D04;CN-D07;CN-D09"
+        TIMEOUT 270)
+endif()
+
+uvlas_add_test(structure.pg_joint_fold
+    LABELS verification V-PG V-JOINT CN-D01 CN-D07 CN-D08
+    CONFIGURATIONS Release
+    TIMEOUT 240
+    SOURCES structure/pg_joint_fold_basis.cpp structure/pg_joint_fold_reference.cpp
+            structure/pg_joint_fold_solve.cpp
+    LIBS uvlas_structure Boost::headers uvlas::eigen)
+target_include_directories(uvlas_test_structure_pg_joint_fold PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
+
+uvlas_add_test(structure.pg_joint_mass
+    LABELS verification negative V-PG V-JOINT CN-D01 CN-D03 CN-D07 CN-D08 CN-D09
+    CONFIGURATIONS Release
+    TIMEOUT 240
+    SOURCES structure/pg_joint_mass_test.cpp
+    LIBS uvlas_structure Boost::headers)
+target_include_directories(uvlas_test_structure_pg_joint_mass PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
 
 uvlas_add_test(structure.pg_full_trace
     LABELS property negative verification V-PG V-JOINT
@@ -1376,6 +1406,11 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
             add_test(NAME python.static_material_positions COMMAND ${static_run_test}
                 StaticRun.test_material_positions)
             set_tests_properties(python.static_material_positions PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;FD-09;V-USE;integration;verification"
+                PROCESSORS 2 TIMEOUT 7500)
+            add_test(NAME python.static_explicit_observations COMMAND ${static_run_test}
+                StaticRun.test_explicit_observations)
+            set_tests_properties(python.static_explicit_observations PROPERTIES
                 LABELS "IO4-01;IO4-02;IO4-05;FD-09;V-USE;integration;verification"
                 PROCESSORS 2 TIMEOUT 7500)
             add_test(NAME python.static_run_snapshot COMMAND ${import_test}
@@ -2004,6 +2039,16 @@ set_tests_properties(coupling.mixed_step_inputs PROPERTIES
     TIMEOUT "$<IF:$<CONFIG:Debug>,1800,600>")
 option(UVLAS_VERIFY_MIXED_NEWTON "Run the complete mixed Case Newton and direct force verification" OFF)
 if(UVLAS_VERIFY_MIXED_NEWTON)
+    add_test(NAME coupling.mixed_three_steps
+        COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-three-steps]")
+    set_tests_properties(coupling.mixed_three_steps PROPERTIES
+        LABELS "integration;verification;negative;V-PG;V-AERO;J1-D01;J1-D02;J1-D03"
+        TIMEOUT 28800)
+    add_test(NAME coupling.mixed_one_retirement
+        COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-one-retirement]")
+    set_tests_properties(coupling.mixed_one_retirement PROPERTIES
+        LABELS "integration;verification;negative;V-PG;V-AERO;J1-D01;J1-D02;J1-D03"
+        TIMEOUT 28800)
     add_test(NAME coupling.mixed_two_steps
         COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-two-steps]")
     set_tests_properties(coupling.mixed_two_steps PROPERTIES

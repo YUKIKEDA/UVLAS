@@ -28,9 +28,8 @@ core::Result<CasePgFlatReactionObservation> CasePgFlatReactionObservation::prepa
             input.observations, id, math);
         const auto basis = observation.basis.record();
         math.admit(reference_live_rationals);
-        require_case_pg_flat_observation_condition(si,
-                                                   std::get_if<schema::BasisWorldMaterial>(&basis),
-                                                   observation.comparison.record(), math);
+        require_case_pg_flat_observation_condition(si, basis, observation.comparison.record(),
+                                                   math);
         constexpr io::SchemaDimension metres{{1, 0, 0, 0}};
         pg::PgCartesianExactPosition origin;
         for (core::Index i = 0; i < 3; ++i)
@@ -39,14 +38,16 @@ core::Result<CasePgFlatReactionObservation> CasePgFlatReactionObservation::prepa
 
         const auto chart = partition_take(owner.chart().identity());
         const auto support = pg::PgConstraintId{observation.support.unsigned_value()};
+        auto axes = read_flat_observation_axes(si, basis, math);
         auto remaining = limits;
+        math.reserve_nested_rationals(remaining.arithmetic.algebra, 9 * axes.size());
         remaining.arithmetic.maximum_scalar_operations -= math.scalar_operations;
         remaining.arithmetic.maximum_partition_visits -= math.partition_visits;
         auto reaction = partition_take(
             CasePgFlatReaction::prepare(owner, support, origin, remaining, workspace, plan));
         math.cancel();
         return CasePgFlatReactionObservation{
-            id, source, chart, support, std::move(origin), std::move(reaction)};
+            id, source, chart, support, std::move(origin), std::move(reaction), std::move(axes)};
     });
 }
 
@@ -55,17 +56,25 @@ core::Result<CasePgFlatReactionObservationSample> CasePgFlatReactionObservation:
     const pg::PgReferenceLimits& limits, core::Workspace& workspace,
     core::ResourcePlan& plan) const noexcept {
     auto result = partition_entry([&]() -> core::Result<CasePgFlatReactionObservationSample> {
-        const ReferenceArithmetic math{limits, plan};
+        ReferenceArithmetic math{limits, plan};
         math.cancel();
         const auto source = owner.static_source();
         if (!source || !io::detail::same_identity(*source, source_) ||
             accepted.identity != chart_ || residual.chart != chart_)
             partition_fail(core::FailureCode::StaleGeneration);
         auto remaining = limits;
-        math.reserve_nested_rationals(remaining.algebra, origin_.size());
+        math.reserve_nested_rationals(remaining.algebra, origin_.size() + 9 * axes_.size());
         auto wrench = partition_take(
             reaction_.recover(owner, accepted, residual.values, remaining, workspace, plan));
         math.cancel();
+        if (axes_.size() != 0) {
+            math.admit();
+            math.charge(wrench.work.scalar_operations);
+            math.visit(wrench.work.partition_visits);
+            express_flat_observation(axes_.values().front(), wrench.force_newtons, math);
+            express_flat_observation(axes_.values().front(), wrench.moment_newton_metres, math);
+            wrench.work = math.info();
+        }
         CasePgFlatReactionObservationSample sample{id_, source_, chart_, support_, {}, wrench.work};
         for (std::size_t i = 0; i < 3; ++i) {
             sample.values[i] = std::move(wrench.force_newtons[i]);

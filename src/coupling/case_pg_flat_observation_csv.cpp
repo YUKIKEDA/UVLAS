@@ -21,14 +21,13 @@ constexpr auto operation = core::Operation::WriteResults;
 // Fixed path syntax plus all decimal digits of an unsigned 64-bit Case index.
 using PointLabel = std::array<char, sizeof("/observations//origin") +
                                         std::numeric_limits<std::uint64_t>::digits10 + 1>;
-std::string_view point_label(PointLabel& storage, std::uint64_t index, Kind kind) {
+std::string_view point_label(PointLabel& storage, std::uint64_t index, std::string_view suffix) {
     constexpr std::string_view prefix = "/observations/";
     auto* start = std::ranges::copy(prefix, storage.data()).out;
     auto* end = storage.data() + storage.size();
     const auto result = std::to_chars(start, end, index);
     if (result.ec != std::errc{})
         partition_fail(FailureCode::ResourceExceeded);
-    const std::string_view suffix = kind == Kind::Reaction ? "/origin" : "/point";
     auto* last = std::ranges::copy(suffix, result.ptr).out;
     return {storage.data(), last};
 }
@@ -108,8 +107,8 @@ io::ScaledTwoWord enclose(const structure::PgMaterialEnclosure& interval, const 
 namespace {
 void append_observation(const io::SiCase& source, const io::schema::ObservationBudget& budget,
                         const CasePgFlatEquilibriumObservation& observed, std::string_view point,
-                        std::span<Column> columns, std::span<io::SiEnclosure> values,
-                        ReferenceArithmetic& math) {
+                        std::string_view basis, std::span<Column> columns,
+                        std::span<io::SiEnclosure> values, ReferenceArithmetic& math) {
     const auto algebra = group_budget(budget.groups, Group::ItemAlgebra, math);
     if (!algebra)
         partition_fail(FailureCode::Unsupported);
@@ -135,7 +134,7 @@ void append_observation(const io::SiCase& source, const io::schema::ObservationB
                          material_point ? "m"
                          : axis < 3     ? "N"
                                         : "N*m",
-                         "world",
+                         basis,
                          point,
                          {},
                          io::detail::ObservationSide::None};
@@ -181,6 +180,7 @@ encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAc
                     plan.allocate<io::SiEnclosure>(partition_index(count), operation));
                 auto labels = partition_take(
                     plan.allocate<PointLabel>(partition_index(selected.size()), operation));
+                core::PlannedBuffer<PointLabel> frames;
                 std::size_t offset = 0;
                 for (std::size_t slot = 0; slot < selected.size(); ++slot) {
                     const auto i = selected.values()[slot];
@@ -191,10 +191,20 @@ encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAc
                     const auto add = [&](const auto& observation, Kind kind, std::size_t width) {
                         if (row.id.value() != observation.id.unsigned_value() || row.kind != kind)
                             partition_fail(FailureCode::StaleGeneration);
-                        append_observation(source, observation.budget.record(), row,
-                                           point_label(labels.values()[slot], i, kind),
-                                           columns.values().subspan(offset, width),
-                                           values.values().subspan(offset, width), math);
+                        std::string_view basis = "world";
+                        if (std::holds_alternative<schema::BasisExplicit>(
+                                observation.basis.record())) {
+                            if (frames.size() == 0)
+                                frames = partition_take(plan.allocate<PointLabel>(
+                                    partition_index(selected.size()), operation));
+                            basis = point_label(frames.values()[slot], i, "/basis");
+                        }
+                        append_observation(
+                            source, observation.budget.record(), row,
+                            point_label(labels.values()[slot], i,
+                                        kind == Kind::Reaction ? "/origin" : "/point"),
+                            basis, columns.values().subspan(offset, width),
+                            values.values().subspan(offset, width), math);
                         offset += width;
                     };
                     if (const auto* point = std::get_if<schema::ObservationPoint>(&definition)) {

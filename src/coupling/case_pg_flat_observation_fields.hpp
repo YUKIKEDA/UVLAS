@@ -1,9 +1,10 @@
 #pragma once
 
 #include "io/si_case_detail.hpp"
-#include "structure/pg_reference_arithmetic.hpp"
+#include "structure/pg_reference_polynomials.hpp"
 
 #include <utility>
+#include <uvlas/structure/pg_shell_material.hpp>
 
 namespace uvlas::coupling::detail {
 
@@ -37,11 +38,13 @@ read_case_pg_flat_observation_scalar(const io::SiCase& si, Field field,
 }
 
 /// The same fixed-time FD-09 condition is used for physical samples and stopping tolerances.
-inline void require_case_pg_flat_observation_condition(
-    const io::SiCase& si, const io::schema::BasisWorldMaterial* basis,
-    const io::schema::Comparison& comparison, structure::detail::ReferenceArithmetic& math) {
+inline void
+require_case_pg_flat_observation_condition(const io::SiCase& si, const auto& basis,
+                                           const io::schema::Comparison& comparison,
+                                           structure::detail::ReferenceArithmetic& math) {
     using namespace structure::detail;
-    if (basis == nullptr || basis->kind.selected() != decltype(basis->kind.selected())::ItemWorld ||
+    const auto* named = std::get_if<io::schema::BasisWorldMaterial>(&basis);
+    if ((named && named->kind.selected() != decltype(named->kind.selected())::ItemWorld) ||
         comparison.statistic.selected() !=
             decltype(comparison.statistic.selected())::ItemInstantaneous ||
         comparison.side.selected() != decltype(comparison.side.selected())::ItemRight)
@@ -55,6 +58,49 @@ inline void require_case_pg_flat_observation_condition(
         if (time.sign() > 0)
             partition_fail(core::FailureCode::Unsupported);
     }
+}
+
+// The columns of a Case rotation are the observation axes in world coordinates.
+// An empty buffer is the world basis and costs no additional matrix storage.
+using FlatObservationAxes = std::array<structure::ExactRational, 9>;
+inline core::PlannedBuffer<FlatObservationAxes>
+read_flat_observation_axes(const io::SiCase& si, const auto& basis,
+                           structure::detail::ReferenceArithmetic& math) {
+    using namespace structure::detail;
+    const auto* frame = std::get_if<io::schema::BasisExplicit>(&basis);
+    if (!frame)
+        return {};
+    auto storage =
+        partition_take(math.plan.allocate<FlatObservationAxes>(1, core::Operation::PrepareModel));
+    auto& rotation = storage.values().front();
+    for (core::Index i = 0; i < 3; ++i) {
+        const auto row = partition_take(frame->rotation.at(i));
+        for (core::Index j = 0; j < 3; ++j)
+            rotation[static_cast<std::size_t>(i * 3 + j)] =
+                read_case_pg_flat_observation_scalar(si, partition_take(row.at(j)), {}, math);
+    }
+    const structure::PgCartesianExactPosition origin{};
+    const auto one = math.constant("1");
+    validate_frame(math, {rotation, origin, one});
+    return storage;
+}
+
+inline void express_flat_observation(const FlatObservationAxes& axes,
+                                     structure::PgShellCartesianEnclosure& vector,
+                                     structure::detail::ReferenceArithmetic& math) {
+    structure::PgShellCartesianEnclosure local;
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 3; ++j) {
+            const auto& scale = axes[3 * j + i];
+            if (scale.sign() == 0)
+                continue;
+            const auto& x = vector[j];
+            local[i].lower =
+                math.add(local[i].lower, math.mul(scale, scale.sign() > 0 ? x.lower : x.upper));
+            local[i].upper =
+                math.add(local[i].upper, math.mul(scale, scale.sign() > 0 ? x.upper : x.lower));
+        }
+    vector = std::move(local);
 }
 
 } // namespace uvlas::coupling::detail

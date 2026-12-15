@@ -819,8 +819,27 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             auto& x = direction.terms.values()[0].tensor[axis];
             x = own(exact(x) + 1, work, memory);
         }
-        const auto dense_force =
-            fixture::take(elastic.volume_actions(bound, direction, nullptr, work, memory));
+        pg::detail::PgFlatActionScratch repeated{memory};
+        const auto dense_force = fixture::take(
+            elastic.volume_actions(bound, direction, nullptr, work, memory, &repeated));
+        REQUIRE(repeated.products.size() > 0);
+        const auto* initial_slots = repeated.products.values().data();
+        CHECK(
+            std::ranges::all_of(repeated.products.values(), [](const auto& x) { return x == 0; }));
+        const auto replayed = fixture::take(
+            elastic.volume_actions(bound, direction, nullptr, work, memory, &repeated));
+        CHECK(initial_slots == repeated.products.values().data());
+        CHECK(
+            std::ranges::all_of(repeated.products.values(), [](const auto& x) { return x == 0; }));
+        REQUIRE(replayed.original_force.size() == dense_force.original_force.size());
+        for (std::size_t row = 0; row < replayed.original_force.size(); ++row) {
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const auto& original = dense_force.original_force.values()[row][axis];
+                const auto& copy = replayed.original_force.values()[row][axis];
+                CHECK(exact(copy.lower) == exact(original.lower));
+                CHECK(exact(copy.upper) == exact(original.upper));
+            }
+        }
         REQUIRE_FALSE(dense_force.force_projection_fractional_bits);
         const auto affine_work = enclosed_pairing(dense_force.original_force.values(), v.values());
         const Q analytic = 6 * factor / (9 * 3 * 11 * 12);
@@ -871,6 +890,25 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                     CHECK(moment(2, 7) == 0);
                 }
             }
+
+        // Shift only the mean stretch. The odd depth moments still vanish,
+        // leaving b^3-b and three times b times the second moment of r.
+        const Q mean = 1 + Q{1, (Z{1} << 520) + 1};
+        direction.terms.values().front().tensor[0] = own(mean + Q{1, 3}, work, memory);
+        auto limited = work;
+        limited.algebra.maximum_value_bits = 1536;
+        limited.maximum_scalar_operations = 2'400'000;
+        const Q at_origin = mean + Q{1, 3};
+        const Q p00 = (lambda + two_mu) * at_origin * (at_origin * at_origin - 1) / 2;
+        REQUIRE(denominator(p00) > (Z{1} << limited.algebra.maximum_value_bits));
+        const auto shifted = fixture::take(
+            elastic.volume_actions(bound, direction, nullptr, limited, memory, &repeated));
+        REQUIRE(shifted.force_projection_fractional_bits);
+        const auto interval = enclosed_pairing(shifted.original_force.values(), v.values());
+        const Q expected_shift = factor * (mean * mean * mean - mean) + mean * analytic;
+        CHECK(interval[0] <= expected_shift);
+        CHECK(interval[1] >= expected_shift);
+        CHECK(interval[1] - interval[0] < Q{1, Z{1} << 100});
     }
     const auto polynomial = [&](const Q& step) -> Q {
         const Q a = amplitude + direction_scale * step;
