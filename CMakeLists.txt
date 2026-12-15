@@ -144,7 +144,8 @@ set(UVLAS_IO_SOURCES src/io/input_scalar.cpp src/io/input_document.cpp
     src/io/si_case.cpp src/io/si_case_storage.cpp src/io/si_case_catalog.cpp src/io/si_exact.cpp
     src/io/si_exact_center.cpp src/io/si_rational_projection.cpp src/io/si_quantity.cpp src/io/reference_declarations.cpp
     src/io/reference_root_plan.cpp src/io/reference_dependency_walk.cpp src/io/checkpoint_chunk.cpp
-    src/io/checkpoint_manifest.cpp src/io/observation_csv.cpp src/io/nastran_number_fields.cpp
+    src/io/checkpoint_fingerprints.cpp src/io/checkpoint_manifest.cpp src/io/checkpoint_case_location.cpp
+    src/io/observation_csv.cpp src/io/nastran_number_fields.cpp
     src/io/observation_binding.cpp src/io/observation_condition.cpp src/io/observation_file.cpp)
 add_library(uvlas_io STATIC ${UVLAS_IO_SOURCES}
     src/io/reference_input.cpp src/io/reference_root_snapshot.cpp src/io/reference_resolution.cpp)
@@ -154,7 +155,7 @@ uvlas_configure_target(uvlas_io)
 target_include_directories(uvlas_io PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(uvlas_io PUBLIC uvlas_core uvlas_structure PRIVATE nlohmann_json::nlohmann_json Boost::headers Boost::hash2)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_sources(uvlas_io PRIVATE src/io/checkpoint_directory.cpp
+    target_sources(uvlas_io PRIVATE src/io/checkpoint_directory.cpp src/io/checkpoint_build_record.cpp
         src/io/checkpoint_environment_record.cpp src/io/checkpoint_thread_controls.cpp
         src/io/checkpoint_runtime_images.cpp src/io/checkpoint_pe_image.cpp
         src/io/checkpoint_dense_residual_execution.cpp src/io/checkpoint_pg_gram_execution.cpp)
@@ -211,6 +212,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
     src/coupling/case_beam_mass_action.cpp
     src/coupling/case_beam_reference_velocity.cpp
     src/coupling/case_beam_inertia_newton.cpp
+    src/coupling/case_beam_modal.cpp
     src/coupling/case_beam_step_state.cpp
     src/coupling/case_beam_loaded_startup.cpp
     src/coupling/case_beam_first_newton.cpp
@@ -223,7 +225,8 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
     src/coupling/case_uniform_flow.cpp
     src/coupling/case_uniform_flow_projection.cpp src/coupling/discrete_nonpenetration.cpp)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_sources(uvlas_coupling PRIVATE src/coupling/checkpoint_closed_contour_execution.cpp)
+    target_sources(uvlas_coupling PRIVATE src/coupling/checkpoint_closed_contour_execution.cpp
+        src/coupling/checkpoint_execution_environment.cpp)
 endif()
 uvlas_configure_target(uvlas_coupling)
 target_include_directories(uvlas_coupling PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -231,6 +234,9 @@ target_link_libraries(uvlas_coupling PUBLIC uvlas_io uvlas_aero
     PRIVATE uvlas_numerics Boost::multiprecision Threads::Threads)
 
 add_library(uvlas_app_io STATIC src/app/validate_case.cpp src/app/inspect_result.cpp)
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(uvlas_app_io PRIVATE src/app/case_checkpoint_envelope.cpp)
+endif()
 uvlas_configure_target(uvlas_app_io)
 target_include_directories(uvlas_app_io PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app" "${CMAKE_CURRENT_SOURCE_DIR}/src/io")

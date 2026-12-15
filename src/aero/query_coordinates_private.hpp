@@ -4,6 +4,10 @@
 
 namespace uvlas::aero::detail {
 
+/// Match retained representations, including low words and signed zeros.
+[[nodiscard]] bool same_retained_scalar(const ScalarWords&, const ScalarWords&) noexcept;
+[[nodiscard]] bool same_query_request(const QueryRequest&, const QueryRequest&) noexcept;
+
 /// Exact dyadic point for a qualified query and the fixed-chart material pullback.
 /// Free points have no material stencil. Stencil weights have denominator 2^1074.
 struct ExactQueryCoordinates {
