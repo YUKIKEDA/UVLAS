@@ -942,6 +942,22 @@ class StaticRun(unittest.TestCase):
         self.si.write_bytes(encode(document))
         rejects(2, uvlas.FailureCode.InvalidInput, b"SI requirements")
 
+        for change in (
+            {"layers": []},
+            {"reference_geometry": False},
+            {"current_geometry": False},
+            {"every_steps": 2},
+        ):
+            with self.subTest(visualization=change):
+                case = flat_input(0)
+                view = case["output"]["visualization"]
+                view.update(
+                    enabled=True, layers=["1"], reference_geometry=True, current_geometry=True
+                )
+                view.update(change)
+                self.inputs(case)
+                rejects(2, uvlas.FailureCode.Unsupported, b"static output policy")
+
         case = flat_input(0)
         case["resources"]["maximum_memory_bytes"] = 8 << 20
         self.inputs(case)

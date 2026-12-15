@@ -255,6 +255,45 @@ TEST_CASE("Result publication never replaces an existing directory",
         REQUIRE(publish_result_directory(path, bundle, plan, {}, csv, &later));
         CHECK(read("observations.csv") == csv);
     }
+    SECTION("a visualization follows the same commit and cleanup boundary as the documents") {
+        const std::array<VisualizationPoint, 3> points{
+            {{{0, 0, 0}, {0, 0, 0}, {0, 0, 1}, {0, 0, 1}, 1, 1, 1},
+             {{1, 0, 0}, {2, 0, 0}, {0, 0, 1}, {0, 0, 1}, 1, 1, 1},
+             {{0, 1, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, 1}, 1, 1, 1}}};
+        const std::array<VisualizationTriangle, 1> triangles{{{0, 1, 2}}};
+        const std::array parts{VisualizationPart{
+            {core::ComponentId{8}, core::LayerId{4}, VisualizationLayerSide::Upper},
+            points,
+            triangles,
+            {}}};
+        const std::array frames{VisualizationFrame{0, core::AcceptedStateId{0}, 0, parts}};
+        const auto files = take(encode_visualization_series(frames, {1, 2, 3, 1, 16384}, plan));
+        const bool reject = true;
+        const PublicationDeadline deadline{
+            &reject, 0, [](const void*, std::uint64_t) noexcept -> core::Result<void> {
+                return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded,
+                                                     core::Operation::WriteResults});
+            }};
+        const auto save = [&](const PublicationDeadline* end) {
+            return publish_result_directory(path, bundle, plan, {}, csv, end, nullptr, nullptr,
+                                            nullptr, &files);
+        };
+        const auto expired = save(&deadline);
+        REQUIRE_FALSE(expired);
+        CHECK(expired.error().code == core::FailureCode::ResourceExceeded);
+        CHECK(fs::is_empty(tree.root));
+        REQUIRE(save(nullptr));
+        REQUIRE(files.size() == 2);
+        for (std::size_t i = 0; i < files.size(); ++i) {
+            const auto file = files.at(i);
+            if (!file)
+                FAIL("missing visualization output");
+            CHECK(read(file->name) == file->text);
+        }
+        CHECK(read("observations.csv") == csv);
+        CHECK_FALSE(save(nullptr));
+        CHECK(read("status.json") == bundle.result.status());
+    }
     SECTION("an interrupt at the final deadline check beats publication, but not a prior commit") {
         struct LateInterrupt {
             mutable std::atomic_flag flag{};
