@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -21,10 +22,15 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <semaphore>
 #include <span>
+#include <stop_token>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <type_traits>
 #include <utility>
+#include <uvlas/core/floating_point_environment.hpp>
 #include <uvlas/core/state.hpp>
 #include <uvlas/numerics/storage.hpp>
 #include <variant>
@@ -723,13 +729,61 @@ Reply case_failure(const uvlas::app::CaseValidationFailure& error) {
     return failure;
 }
 
+// Only the calling interpreter thread can dispatch Python signals. The native
+// operation borrows its immutable C++ arguments until join; it never calls Python.
+template <class Call>
+auto interruptible(core::Operation operation, const Call& call) {
+    using Result = decltype(call(std::declval<const std::stop_token&>()));
+    static_assert(std::is_nothrow_move_constructible_v<Result>);
+    const auto environment = core::current_floating_point_environment();
+    std::optional<Result> result;
+    std::binary_semaphore ready{0};
+    try {
+        std::jthread worker{[&](const std::stop_token& stop) noexcept {
+            if (core::current_floating_point_environment() == environment)
+                result.emplace(call(stop));
+            ready.release();
+        }};
+        for (;;) {
+            {
+                const py::gil_scoped_release release;
+                if (ready.try_acquire_for(std::chrono::milliseconds{20})) {
+                    worker.join();
+                    break;
+                }
+            }
+            if (PyErr_CheckSignals() != 0) {
+                // Preserve the handler's original exception. Publication that
+                // already committed is never undone by a late interrupt.
+                py::error_already_set error;
+                {
+                    const py::gil_scoped_release release;
+                    worker.request_stop();
+                    worker.join();
+                }
+                throw error;
+            }
+        }
+    } catch (const std::system_error&) {
+        return Result{std::unexpected(uvlas::app::CaseValidationFailure{
+            {core::FailureCode::ResourceExceeded, operation}, "static worker", {}, {}})};
+    }
+    if (!result)
+        return Result{std::unexpected(
+            uvlas::app::CaseValidationFailure{{core::FailureCode::Unsupported, operation},
+                                              "worker floating-point environment",
+                                              {},
+                                              {}})};
+    return std::move(*result);
+}
+
 template <typename Case>
 Reply static_prepare(const Case& original, const std::filesystem::path& requirements) {
     return boundary(core::Operation::PrepareModel, [&] {
-        const auto result = [&] {
-            const py::gil_scoped_release release;
-            return uvlas::app::check_static_case(original, requirements);
-        }();
+        const auto result =
+            interruptible(core::Operation::PrepareModel, [&](const std::stop_token& stop) noexcept {
+                return uvlas::app::check_static_case(original, requirements, stop);
+            });
         if (!result)
             return case_failure(result.error());
         return Reply{py::none()};
@@ -739,10 +793,7 @@ Reply static_prepare(const Case& original, const std::filesystem::path& requirem
 template <typename Call>
 Reply static_result(core::Operation operation, Call call) {
     return boundary(operation, [&] {
-        const auto result = [&] {
-            const py::gil_scoped_release release;
-            return call();
-        }();
+        const auto result = interruptible(operation, call);
         if (!result)
             return case_failure(result.error());
         const auto status = result->result.status();
@@ -974,7 +1025,9 @@ PYBIND11_MODULE(_uvlas, module) {
         "run",
         [](const std::filesystem::path& original, const std::filesystem::path& requirements) {
             return static_result(core::Operation::PrepareModel,
-                                 [&] { return uvlas::app::run_case(original, requirements); });
+                                 [&](const std::stop_token& stop) noexcept {
+                                     return uvlas::app::run_case(original, requirements, stop);
+                                 });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements").none(false),
         "Run a static flat-shell or axial beam Case file and return its published status as owned "
@@ -983,7 +1036,9 @@ PYBIND11_MODULE(_uvlas, module) {
         "run",
         [](const uvlas::app::ValidatedCase& input, const std::filesystem::path& requirements) {
             return static_result(core::Operation::PrepareModel,
-                                 [&] { return uvlas::app::run_case(input, requirements); });
+                                 [&](const std::stop_token& stop) noexcept {
+                                     return uvlas::app::run_case(input, requirements, stop);
+                                 });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements").none(false),
         "Run an owned static Case and publish under its acquired directory.");
@@ -991,9 +1046,10 @@ PYBIND11_MODULE(_uvlas, module) {
         "resume",
         [](const std::filesystem::path& checkpoint_dir, const std::filesystem::path& original,
            const std::filesystem::path& requirements) {
-            return static_result(core::Operation::Recover, [&] {
-                return uvlas::app::resume_case(checkpoint_dir, original, requirements);
-            });
+            return static_result(
+                core::Operation::Recover, [&](const std::stop_token& stop) noexcept {
+                    return uvlas::app::resume_case(checkpoint_dir, original, requirements, stop);
+                });
         },
         py::arg("checkpoint_dir").none(false), py::kw_only(), py::arg("case").none(false),
         py::arg("si_requirements").none(false),

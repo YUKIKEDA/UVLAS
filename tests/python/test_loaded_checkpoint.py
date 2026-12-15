@@ -310,6 +310,16 @@ class LoadedCheckpoint(unittest.TestCase):
                 requirements=requirements,
                 checkpoint=checkpoint,
             )
+        elif role == "python" and sys.platform.startswith("linux"):
+            helper = runpy.run_path(str(SCRIPT.with_name("interrupt_cli.py")))
+            helper["interrupt_python"](
+                self,
+                Path(uvlas.__file__).resolve().parent,
+                folder,
+                case=case,
+                requirements=requirements,
+                checkpoint=checkpoint,
+            )
         fixture.invoke_recovery(role, "resume", folder, timeout=7300)
         self.assertEqual(saved, read_files(checkpoint))
         self.assertEqual(requirements.read_bytes(), encode(request))

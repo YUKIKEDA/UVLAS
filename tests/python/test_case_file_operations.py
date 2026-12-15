@@ -363,9 +363,8 @@ class CaseFileOperations(unittest.TestCase):
             sibling.rmdir()
             self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
             if sys.platform.startswith("linux"):
-                interrupt = runpy.run_path(str(Path(__file__).with_name("interrupt_cli.py")))[
-                    "interrupt"
-                ]
+                signals = runpy.run_path(str(Path(__file__).with_name("interrupt_cli.py")))
+                interrupt = signals["interrupt"]
                 plate = root / "plate"
                 plate.mkdir()
                 ready = plate / "case.json"
@@ -394,6 +393,14 @@ class CaseFileOperations(unittest.TestCase):
                             requirements=requirements,
                             checkpoint=checkpoint if command == "resume" else None,
                         )
+                signals["interrupt_python"](
+                    self,
+                    Path(uvlas.__file__).parent,
+                    root,
+                    case=ready,
+                    requirements=requirements,
+                    checkpoint=checkpoint,
+                )
             check(other, request, unsupported, b"checkpoint recovery")
             self.assertEqual(list(copied.iterdir()), [other])
             self.assertEqual(other.read_bytes(), json_bytes(incompatible))
