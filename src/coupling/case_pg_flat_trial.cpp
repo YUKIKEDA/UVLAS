@@ -226,6 +226,76 @@ core::Result<CasePgFlatPreparedPatch> CasePgFlatPreparedPatch::prepare(
     return CasePgFlatPreparedPatch{*bound, std::move(*elastic), std::move(*force)};
 }
 
+core::Result<CasePgFlatPreparedPatch> CasePgFlatPreparedPatch::prepare_unloaded_transient(
+    const io::SiCase& source, const CasePgChart& chart, numerics::PatchId shell,
+    std::uint64_t maximum_patch_visits, const CasePgFlatQuadrature& rules,
+    const pg::PgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
+    constexpr auto stage = core::Operation::PrepareModel;
+    return core::guard_entry(
+        stage, FailureCode::InvalidInput, {}, [&]() -> core::Result<CasePgFlatPreparedPatch> {
+            try {
+                ReferenceArithmetic math{limits, plan};
+                math.cancel();
+                const auto& typed = partition_take(source.source_case()).get();
+                const auto root = partition_take(typed.root());
+                const auto analysis = root.analysis.record();
+                const auto* transient = std::get_if<io::schema::AnalysisTransient>(&analysis);
+                if (!chart.transient_source_ || !transient ||
+                    transient->physics.selected() ==
+                        decltype(transient->physics.selected())::ItemAerodynamic)
+                    partition_fail(FailureCode::Unsupported);
+                const auto identity = partition_take(typed.identity());
+                if (!io::detail::same_identity(identity, *chart.transient_source_) ||
+                    !io::detail::same_identity(identity, rules.source()))
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto model = root.model.record();
+                if (transient->loads.size() != 0 || model.beams.size() != 0 ||
+                    model.masses.size() != 0)
+                    partition_fail(FailureCode::Unsupported);
+                for (core::Index p = 0; p < partition_index(model.shells.size()); ++p) {
+                    math.visit(1);
+                    const auto member = partition_take(model.shells.at(p)).record();
+                    if (member.loads.size() != 0)
+                        partition_fail(FailureCode::Unsupported);
+                    for (core::Index l = 0; l < partition_index(member.layers.size()); ++l) {
+                        const auto tensor = partition_take(member.layers.at(l)).record().viscosity;
+                        for (core::Index row = 0; row < 6; ++row) {
+                            const auto values = partition_take(tensor.at(row));
+                            for (core::Index column = 0; column < 6; ++column) {
+                                math.visit(1);
+                                const auto component = partition_take(values.at(column));
+                                const auto recipe =
+                                    partition_take(source.quantity(component)).recipe;
+                                const auto* decimal = std::get_if<io::SiDecimalView>(&recipe.value);
+                                if (decimal ? decimal->sign != 0
+                                            : std::get<io::SiRationalView>(recipe.value)
+                                                      .numerator.sign != 0)
+                                    partition_fail(FailureCode::Unsupported);
+                            }
+                        }
+                    }
+                }
+                const auto reference = partition_take(
+                    chart.shell_reference(shell, maximum_patch_visits, limits.cancellation));
+                const auto& patch = reference.patch();
+                const CaseStaticPgPointPatch bound{identity, shell, patch};
+                auto elastic = partition_take(
+                    CasePgFlatElastic::prepare(source, bound, rules, remaining(math, 0), plan));
+                account(math, elastic.work());
+                const auto columns = reference.columns();
+                auto zeros = partition_take(
+                    plan.allocate<pg::PgShellCartesianEnclosure>(columns.count, stage));
+                math.cancel();
+                CasePgLateralTractionForce force{identity, columns.basis, shell, std::move(zeros),
+                                                 math.info()};
+                return CasePgFlatPreparedPatch{bound, std::move(elastic), std::move(force)};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, stage, error.failure.details});
+            }
+        });
+}
+
 core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                                                        std::span<const CasePgFlatTrialPatch> inputs,
                                                        pg::PgSparseChartInput placement_metres,

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "case_material_reference.hpp"
-#include "discrete_nonpenetration.hpp"
+#include "pg_aero_attachment.hpp"
 
 #include <optional>
 #include <uvlas/structure/pg_material_tangents.hpp>
@@ -15,6 +15,17 @@ struct CaseMaterialVertexSite {
     core::Index chord_column{}, span_knot{}, original_span_cell{};
 };
 using CaseMaterialSite = std::variant<CaseMaterialCollocationSite, CaseMaterialVertexSite>;
+
+struct CaseMaterialOriginalCorner;
+
+/// Batch the same qualified rows used by material loads. Collocations are in
+/// the chart's chord-major panel order. The original corners come from its
+/// checked layout, including each available closed side.
+[[nodiscard]] core::Result<PgAeroMap> prepare_case_material_pg_aero_map(
+    const CaseMaterialChart&, const CaseReferenceSurface&, const structure::PgPreparedPatch&,
+    std::span<const CaseMaterialOriginalCorner>, std::span<const PgAeroCollocation>,
+    const structure::PgPreparedReferenceProjection&, double maximum_tangent_row_error,
+    const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
 
 struct CaseMaterialPointKinematics {
     structure::PgVolumePositionResult position, velocity;
