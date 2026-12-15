@@ -874,6 +874,17 @@ Tensor piola_radius(std::span<const ProjectionLane, tensor_width> f,
 
 using NativeEnclosures = core::PlannedBuffer<PgShellCartesianEnclosure>;
 
+NativeEnclosures force_rows(ReferenceArithmetic& math, std::size_t count,
+                            PgFlatActionScratch* scratch) {
+    if (!scratch || scratch->retired_force.size() != count)
+        return allocate<PgShellCartesianEnclosure>(math, count);
+    auto rows = std::move(scratch->retired_force);
+    // Identity placements return immediately, without a scatter pass.
+    for (auto& row : rows.values())
+        row = {};
+    return rows;
+}
+
 NativeEnclosures enclose_force(const PgPreparedPatch& patch, const PgFlatVolumeGradient& f,
                                const PgFlatMoments& moments, const Tensor& piola_error,
                                std::span<const PgCartesianExactPosition> center, std::uint32_t bits,
@@ -897,7 +908,7 @@ NativeEnclosures enclose_force(const PgPreparedPatch& patch, const PgFlatVolumeG
     const auto all_live = partition_add(partition_add(live, basis.retained_rational_slots()),
                                         partition_mul(3, output_slots));
     math.admit(all_live);
-    auto output = allocate<PgShellCartesianEnclosure>(math, center.size());
+    auto output = force_rows(math, center.size(), &storage);
     // Only the outward-rounded endpoints escape this loop. Keep the
     // contraction scratch across rows, but start each moment and radius at zero.
     R weight, absolute, product, lower, upper;
@@ -1040,7 +1051,7 @@ NativeEnclosures original_force(const PgPreparedPatch& patch, const PgFlatVolume
         const auto rows = partition_mul(dim, exact.size());
         math.leaf_limits = math.limits.algebra;
         math.admit(partition_add(live, partition_mul(3, rows)));
-        auto force = allocate<PgShellCartesianEnclosure>(math, exact.size());
+        auto force = force_rows(math, exact.size(), &storage);
         for (std::size_t i = 0; i < exact.size(); ++i)
             for (unsigned a = 0; a < dim; ++a) {
                 auto& entry = exact.values()[i][a];
@@ -2665,7 +2676,7 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                                              partition_mul(std::uint64_t{2} * dim, rows)));
                     static_cast<void>(isotropic(law, math));
                     verify_pg_flat_gradient_domain(patch, f, math);
-                    auto force = allocate<PgShellCartesianEnclosure>(math, rows);
+                    auto force = force_rows(math, rows, scratch);
                     math.cancel();
                     return PgFlatOriginalElasticVolumeAction{
                         f.patch, f.volume, f.layer, {}, std::move(force), {}, math.info(), {}};

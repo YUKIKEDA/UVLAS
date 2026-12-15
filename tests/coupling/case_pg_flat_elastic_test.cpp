@@ -869,7 +869,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     candidate_limits.algebra.maximum_value_bits = 2304;
     REQUIRE(exact_candidate.energy_joules.lower.denominator_bits() >
             candidate_limits.algebra.maximum_value_bits);
-    const auto bounded_candidate = fixture::take(elastic.volume_actions(
+    auto bounded_candidate = fixture::take(elastic.volume_actions(
         bound, gradients, nullptr, candidate_limits, memory, &action_scratch));
     CHECK(green.values().data() == green_storage);
     CHECK(std::ranges::all_of(green.values(), [](const auto& value) { return value.sign() == 0; }));
@@ -924,8 +924,12 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     REQUIRE(second.size() > 0);
     const auto* second_storage = second.values().data();
     second.values().front()[0] = own(Q{1}, work, memory);
-    const auto repeated = fixture::take(
+    const auto* returned_rows = bounded_candidate.original_force.values().data();
+    action_scratch.retired_force = std::move(bounded_candidate.original_force);
+    auto repeated = fixture::take(
         elastic.volume_actions(bound, gradients, nullptr, force_limits, memory, &action_scratch));
+    CHECK(repeated.original_force.values().data() == returned_rows);
+    CHECK(action_scratch.retired_force.size() == 0);
     CHECK(second.values().data() == second_storage);
     CHECK(repeated.work.allocated_owned_payload_bytes <
           force_enclosure.work.allocated_owned_payload_bytes);
@@ -939,6 +943,29 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(actual.lower == expected.lower);
             CHECK(actual.upper == expected.upper);
         }
+    // Retire a nonzero enclosure, then switch to the undeformed branch. The live
+    // comparison result must remain independent of the recycled output.
+    {
+        const auto reference = fixture::take(pg::detail::PgFlatPlacement::prepare(
+            patch, pg::PgShellPatchState{identity, q0}, work, memory));
+        const auto unit_gradient = fixture::take(reference.gradient(patch, 0, work, memory));
+        const auto fresh =
+            fixture::take(elastic.volume_actions(bound, unit_gradient, nullptr, work, memory));
+        action_scratch.retired_force = std::move(repeated.original_force);
+        const auto clean = fixture::take(
+            elastic.volume_actions(bound, unit_gradient, nullptr, work, memory, &action_scratch));
+        REQUIRE(clean.original_force.values().data() == returned_rows);
+        REQUIRE(clean.original_force.size() == q0.size());
+        CHECK(fresh.work.allocated_owned_payload_bytes ==
+              clean.work.allocated_owned_payload_bytes +
+                  q0.size() * sizeof(pg::PgShellCartesianEnclosure));
+        for (const auto& row : clean.original_force.values())
+            for (const auto& entry : row) {
+                CHECK(entry.lower.sign() == 0);
+                CHECK(entry.upper.sign() == 0);
+            }
+        CHECK(force_enclosure.original_force.values().data() != returned_rows);
+    }
     for (const auto* stress : {&action_scratch.second, &action_scratch.projected})
         CHECK(std::ranges::all_of(stress->values.values(), [](const auto& term) {
             return std::ranges::all_of(term, [](const auto& value) { return value.sign() == 0; });

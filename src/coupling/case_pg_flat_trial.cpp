@@ -383,7 +383,7 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                                 plan));
                         account(math, certificate.work);
                         subdivisions -= certificate.subdivisions;
-                        const auto action = partition_take(input.elasticity.volume_actions(
+                        auto action = partition_take(input.elasticity.volume_actions(
                             input.bound, gradient, nullptr, remaining(math, live), plan,
                             &action_scratch));
                         account(math, action.work);
@@ -402,6 +402,7 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                                 row.lower = math.add(row.lower, elastic.lower);
                                 row.upper = math.add(row.upper, elastic.upper);
                             }
+                        action_scratch.retired_force = std::move(action.original_force);
                         retained_rationals = partition_add(retained_rationals, slots);
                         saved.volumes.values()[static_cast<std::size_t>(k)].emplace(
                             std::move(gradient));

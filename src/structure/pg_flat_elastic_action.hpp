@@ -73,6 +73,8 @@ struct PgFlatActionScratch {
         std::size_t count{};
     };
     Stress second, projected;
+    // Only a consumed volume may return its rows. Each live result owns its output.
+    core::PlannedBuffer<PgShellCartesianEnclosure> retired_force;
 };
 
 struct PgFlatElasticEnergyCoefficients {
