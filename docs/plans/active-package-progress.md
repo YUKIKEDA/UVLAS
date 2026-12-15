@@ -16,6 +16,7 @@
 
 ## 12月15日の進捗
 
+- **有限翼の誘導抗力** [#625](https://github.com/YUKIKEDA/UVLAS/pull/625)で水平翼と上反角5度の翼の保存値を比較した。近傍値と遠方中点値の相対差は0.958331%以下で、外挿値の不確かさを含めた相対差は0.927266%以下だった。以前の対数エネルギーとの比較で1%を超えた6件はそのまま残した。製品での再求解と資源上限の検証は残る。
 - **混在Caseの連続した後流の除去** [#624](https://github.com/YUKIKEDA/UVLAS/pull/624)で1行の後流を保持し、3.75秒まで解いた。2回目と3回目の放出で古い4点と2列をそれぞれ除いた。構造速度216成分は有理数で一致し、移流残差12成分はすべて $10^{-9}$ m/s 未満だった。古い履歴を拒否した後、正しい履歴で解を取得できた。
 - **曲面の可視化** [#623](https://github.com/YUKIKEDA/UVLAS/pull/623)で、伸長して回転させた二層の円筒の標本を出力し、PVDと4枚のVTUをPythonで読み出した。層境界の同じ位置でCauchy応力の $xx$ 成分は内側24 Pa、外側60 Paと区別できた。公開実行で曲面の平衡解から標本を作る処理が残る。
 - **単翼の一次調和** [#621](https://github.com/YUKIKEDA/UVLAS/pull/621)で、後流長128 mの正式試験に記録した12件の判定値から振幅差と位相差を求めた。外挿で推定した不確かさが参照の誤差を覆うと仮定すると、振幅の相対差は0.892211%以下、位相差は0.511206度以下だった。
@@ -26,8 +27,9 @@
 - **SI変換と上限の診断** [#614](https://github.com/YUKIKEDA/UVLAS/pull/614)で821件の変換、24件の拒否、12件の変異を検査した。上限1回を使い切った場合、次の反復に必要な総数を2回と報告する。
 - **V-MULTIの元の行** 13時1分に主問題と双対問題の残差を全512区画、65,536行で保存した。別に整数で求めた64件が残差区間に入り、主翼と尾翼を取り違えた64件はすべて区間外だった。後流の補正を経て、13時19分に16観測の直接比較を終えた。
 - **変形後の接線と縮約** [#612](https://github.com/YUKIKEDA/UVLAS/pull/612)で、反復ごとに新しい行列を作り、基底と接線の作業配列を再利用した。Nastran の上限を1,024 MiBにした診断で、初回の収束判定時に66,434,773 B、3回目の接線の組立直前に239,814,245 Bを累積で確保した。さらに線探索で整数配列を共用すると、3回目の組立直前は234,216,645 Bになった。力とエネルギーの配列も反復間で引き継ぐと226,434,345 Bに減った。四次係数を先に計算すると222,415,409 Bになり、16体積で比較した192区間すべての上下端が変更前と一致した。診断用に上限を広げた3入力の試験と入力検査はすべて通った。64 MiBでは3入力とも初回の判定後に次の候補を作る途中で上限を超えた。
-- **3枚の平板の連立求解** [#613](https://github.com/YUKIKEDA/UVLAS/pull/613)で製品の内部C++から拘束を含む連立系を解いた。18条件のうち厚さ0.1 m、面内分割と厚さ分割がともに1の条件で先端変位の相対差が約 $1.38\times10^{-10}$ だった。比較相手は同じ局所基底を使って拘束を別に消去した系で、二次三角形要素の解との差とは区別する。[#615](https://github.com/YUKIKEDA/UVLAS/pull/615)で厚さ0.05 mの同じ分割も解き、相対差は約 $4.61\times10^{-10}$ だった。元の面拘束と転置の照合は18条件中14条件を提出した。面内分割4での追加検証を合わせると、14時4分時点で17条件が通っている。
-- **2層の連立求解** 固定面の次に層間の拘束を処理するよう試験入力の面番号を指定した。厚さ0.1 mでは先端変位の相対差が約 $1.98\times10^{-11}$ だった。厚さ0.05 mでは力の不釣り合いが $1.4892\times10^{-8}$ N で、上限 $10^{-8}$ N を超えたため受理しなかった。[#622](https://github.com/YUKIKEDA/UVLAS/pull/622)で右辺の上位語と下位語を保持し、元の全行で測った残差から解を補正した。改良と補正は計5回で、不釣り合いは同じ上限の下で $6.631\times10^{-20}$ N 未満になった。連立求解は18条件中4条件が通り、残り14条件のうち最細の系では剛性行列の上三角用に12,974,220個の格納先を見込む。
+- **3枚の平板の連立求解** [#613](https://github.com/YUKIKEDA/UVLAS/pull/613)で製品の内部C++から拘束を含む連立系を解いた。18条件のうち厚さ0.1 m、面内分割と厚さ分割がともに1の条件で先端変位の相対差が約 $1.38\times10^{-10}$ だった。比較相手は同じ局所基底を使って拘束を別に消去した系で、二次三角形要素の解との差とは区別する。[#615](https://github.com/YUKIKEDA/UVLAS/pull/615)で厚さ0.05 mの同じ分割も解き、相対差は約 $4.61\times10^{-10}$ だった。[#626](https://github.com/YUKIKEDA/UVLAS/pull/626)で面内分割4の多層4条件も確認し、面拘束と転置は全18条件で通った。
+- **2層の連立求解** 固定面の次に層間の拘束を処理するよう試験入力の面番号を指定した。厚さ0.1 mでは先端変位の相対差が約 $1.98\times10^{-11}$ だった。厚さ0.05 mでは力の不釣り合いが $1.4892\times10^{-8}$ N で、上限 $10^{-8}$ N を超えたため受理しなかった。[#622](https://github.com/YUKIKEDA/UVLAS/pull/622)で右辺の上位語と下位語を保持し、元の全行で測った残差から解を補正した。改良と補正は計5回で、不釣り合いは同じ上限の下で $6.631\times10^{-20}$ N 未満になった。
+- **4層の連立求解** 面内分割1、厚さ0.1 mでは先端変位の相対差が約 $3.53\times10^{-12}$ で、全21面の反力とモーメントを確認した。厚さ0.05 mでは精度が足りず、面内分割2の1層では両厚さで試験用の資源上限に達した。連立求解と反力は18条件中5条件が通った。残り13条件のうち最細の系では剛性行列の上三角用に12,974,220個の格納先を見込む。
 - **V-MULTIの正式格子** 12時42分に128区画、32,768行の検査を終えた。量子化、折返し、連続年齢の誤差を含めても $\eta < 0.006987 < 1$ で、偶対称成分の逆作用の無限大ノルムを3.464以下に抑えられた。元の行の残差と逆作用の上限から、観測の誤差を求めた。
 - **R-05の3入力** [#607](https://github.com/YUKIKEDA/UVLAS/pull/607)までの実装を診断用に1 TiBの上限で動かした。パラメトリック683項目、Gmsh・Nastran各684項目が通り、応力、慣性、軸方向の固有振動まで照合した。Caseの上限64 MiBと10秒は未達である。
 - **折れ接合の収束** [#610](https://github.com/YUKIKEDA/UVLAS/pull/610)で製品の基底を使い、試験側で拘束を消去して先端変位を求めた。独立な二次三角形要素による解に対し、最細の相対誤差は厚さ0.1 mで0.3249%、0.05 mで0.1669%だった。製品による連立求解の到達点は上記の #613 を参照。
@@ -229,7 +231,7 @@
 
 ### IM-02の提出分
 
-- [平板の反復と線探索 #612](https://github.com/YUKIKEDA/UVLAS/pull/612)、[接合部の連立求解 #613](https://github.com/YUKIKEDA/UVLAS/pull/613)、[多層接合の拘束と反力 #615](https://github.com/YUKIKEDA/UVLAS/pull/615)、[元の方程式による補正 #622](https://github.com/YUKIKEDA/UVLAS/pull/622)
+- [平板の反復と線探索 #612](https://github.com/YUKIKEDA/UVLAS/pull/612)、[接合部の連立求解 #613](https://github.com/YUKIKEDA/UVLAS/pull/613)、[多層接合の拘束と反力 #615](https://github.com/YUKIKEDA/UVLAS/pull/615)、[元の方程式による補正 #622](https://github.com/YUKIKEDA/UVLAS/pull/622)、[4層の連立求解と面拘束の全系列 #626](https://github.com/YUKIKEDA/UVLAS/pull/626)
 - [平板の初回補正 #598](https://github.com/YUKIKEDA/UVLAS/pull/598)、[応力の定数項 #607](https://github.com/YUKIKEDA/UVLAS/pull/607)、[直交接合 #599](https://github.com/YUKIKEDA/UVLAS/pull/599)、[厚さ分割の慣性 #600](https://github.com/YUKIKEDA/UVLAS/pull/600)、[層間拘束 #603](https://github.com/YUKIKEDA/UVLAS/pull/603)、[折れ接合の収束 #610](https://github.com/YUKIKEDA/UVLAS/pull/610)
 - [境界係数と離散グラム行列の格納 #570](https://github.com/YUKIKEDA/UVLAS/pull/570)、[縮約と固有振動での下三角の保持 #577](https://github.com/YUKIKEDA/UVLAS/pull/577)、[接線の丸めと補正量の検査 #579](https://github.com/YUKIKEDA/UVLAS/pull/579)
 - [単梁の時刻積分 #457](https://github.com/YUKIKEDA/UVLAS/pull/457)、[刻み変更時の再始動 #464](https://github.com/YUKIKEDA/UVLAS/pull/464)、[荷重の変化点での再始動 #467](https://github.com/YUKIKEDA/UVLAS/pull/467)、[姿勢の基準変更 #471](https://github.com/YUKIKEDA/UVLAS/pull/471)
@@ -248,7 +250,7 @@
 
 ### IM-03の提出分
 
-- [調和応答の既存系列 #616](https://github.com/YUKIKEDA/UVLAS/pull/616)、[2翼の正式格子 #617](https://github.com/YUKIKEDA/UVLAS/pull/617)、[4要因の分離 #619](https://github.com/YUKIKEDA/UVLAS/pull/619)、[単翼の振幅と位相 #621](https://github.com/YUKIKEDA/UVLAS/pull/621)、[連続する後流の除去 #624](https://github.com/YUKIKEDA/UVLAS/pull/624)
+- [調和応答の既存系列 #616](https://github.com/YUKIKEDA/UVLAS/pull/616)、[2翼の正式格子 #617](https://github.com/YUKIKEDA/UVLAS/pull/617)、[4要因の分離 #619](https://github.com/YUKIKEDA/UVLAS/pull/619)、[単翼の振幅と位相 #621](https://github.com/YUKIKEDA/UVLAS/pull/621)、[連続する後流の除去 #624](https://github.com/YUKIKEDA/UVLAS/pull/624)、[誘導抗力の比較 #625](https://github.com/YUKIKEDA/UVLAS/pull/625)
 - [3回目の放出 #605](https://github.com/YUKIKEDA/UVLAS/pull/605)、[後流1行の保持 #606](https://github.com/YUKIKEDA/UVLAS/pull/606)
 - [混在Caseでの2回の連続放出 #578](https://github.com/YUKIKEDA/UVLAS/pull/578)
 - [成長後流の検査 #458](https://github.com/YUKIKEDA/UVLAS/pull/458)、[荷重と後流強度 #460](https://github.com/YUKIKEDA/UVLAS/pull/460)、[循環の時間微分 #463](https://github.com/YUKIKEDA/UVLAS/pull/463)、[混在Caseの荷重 #466](https://github.com/YUKIKEDA/UVLAS/pull/466)
