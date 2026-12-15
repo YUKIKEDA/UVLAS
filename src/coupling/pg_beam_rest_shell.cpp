@@ -44,8 +44,8 @@ struct Shell {
     }
 };
 
-void stiffness(const Shell& x, core::NumericalGeneration generation,
-               std::span<BeamMassInterval> out) {
+void tangent_block(const Shell& x, core::NumericalGeneration generation,
+                   const sd::PgFlatRestViscosity* viscosity, std::span<BeamMassInterval> out) {
     const auto& limits = x.limits;
     auto& plan = x.plan;
     const auto native = triangle(partition_mul(x.count, 3));
@@ -63,16 +63,20 @@ void stiffness(const Shell& x, core::NumericalGeneration generation,
     for (std::size_t i = 0; i < volumes.size(); ++i) {
         const auto state =
             partition_take(placement.gradient(x.patch, partition_index(i), limits, plan));
-        const auto original = partition_take(sd::integrate_pg_flat_original_elastic_action(
-            x.patch, x.moments, x.law, state, nullptr, limits, plan));
-        for (const auto& row : original.original_force.values())
-            for (const auto& entry : row)
-                if (entry.lower.sign() != 0 || entry.upper.sign() != 0)
-                    partition_fail(FailureCode::Unsupported);
+        if (!viscosity) {
+            const auto original = partition_take(sd::integrate_pg_flat_original_elastic_action(
+                x.patch, x.moments, x.law, state, nullptr, limits, plan));
+            for (const auto& row : original.original_force.values())
+                for (const auto& entry : row)
+                    if (entry.lower.sign() != 0 || entry.upper.sign() != 0)
+                        partition_fail(FailureCode::Unsupported);
+        }
         const auto basis = partition_take(sd::PgFlatOriginalBasisVolume::prepare(
             x.patch, state, columns.values(), limits, plan, &basis_ws));
         const auto moments = partition_take(
-            sd::PgFlatTangentMoments::prepare(x.moments, x.law, state, limits, plan));
+            viscosity ? sd::PgFlatTangentMoments::prepare_viscosity(x.moments, *viscosity, state,
+                                                                    limits, plan)
+                      : sd::PgFlatTangentMoments::prepare(x.moments, x.law, state, limits, plan));
         auto k = partition_take(moments.assemble_native(
             basis, native, limits, plan, sd::PgFlatTangentAssembly::Exact, &tangent_ws));
         partition_take(tangent.append_owned(0, partition_index(x.count), k, limits, plan));
@@ -259,7 +263,8 @@ PgBeamRestShell::prepare(const pg::PgPreparedPatch& patch, const pg::PgRigidSupp
                          sd::BeamReferenceFrame frame, const pg::PgShellElasticLaw& law,
                          core::NumericalGeneration generation, const pg::PgReferenceLimits& limits,
                          std::uint64_t maximum_entries, std::uint64_t interval_steps,
-                         core::Workspace& workspace, core::ResourcePlan& plan) noexcept {
+                         core::Workspace& workspace, core::ResourcePlan& plan,
+                         const sd::PgFlatRestViscosity* viscosity) noexcept {
     return sd::partition_entry([&]() -> core::Result<PgBeamRestShell> {
         try {
             sd::ReferenceArithmetic math{limits, plan};
@@ -299,7 +304,11 @@ PgBeamRestShell::prepare(const pg::PgPreparedPatch& patch, const pg::PgRigidSupp
                 result.frame_.origin_metres[i] = math.copy(frame.origin_metres[i]);
             result.mass_ = buffer<BeamMassInterval>(triangle(order + 6), plan);
             result.stiffness_ = buffer<BeamMassInterval>(triangle(order), plan);
-            stiffness(x, generation, result.stiffness_.values());
+            if (viscosity) {
+                result.damping_ = buffer<BeamMassInterval>(triangle(order), plan);
+                tangent_block(x, generation, viscosity, result.damping_.values());
+            }
+            tangent_block(x, generation, nullptr, result.stiffness_.values());
             mass(x, frame, result.mass_.values());
             math.cancel();
             return result;
@@ -314,8 +323,12 @@ PgBeamRestShell::bind(pg::PgSparseChartIdentity chart, numerics::linear::Context
     if (chart != chart_ || context.cache.matrix != generation_ || mass_.size() == 0 ||
         stiffness_.size() == 0)
         return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
-    return PgBeamRestAttachment{
-        context,       tip, {frame_.rotation, frame_.origin_metres}, order_, stiffness_.values(),
-        mass_.values()};
+    return PgBeamRestAttachment{context,
+                                tip,
+                                {frame_.rotation, frame_.origin_metres},
+                                order_,
+                                stiffness_.values(),
+                                mass_.values(),
+                                PgBeamRestViscousBlock{stiffness_.values(), damping_.values()}};
 }
 } // namespace uvlas::coupling::detail
