@@ -10,12 +10,13 @@
 |---|---|---|---|
 | [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目あり | 平板の接合では面拘束と転置が18条件すべてで通り、連立求解と反力は10条件で通った。R-05は3入力とも64 MiBで初回の線探索を終え、次の候補の評価に進んだ | R-05の3入力で64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁はV-BEAMの全系列に合格するか |
 | [IM-03 空力](#im-03-空力) | 13段階中6段階 | 混在Caseで後流を3回連続で放出した。後流を2行保持し、古い1行を除きながら残る点と新しい点を異なる積分法で移流した。V-MULTIの16観測で、格子・コア・後流長・計算方法の差を足しても振幅と位相が許容差内だった | 同じ時刻で時間刻みを半分ずつにすると荷重と変位はどう変わるか。さらに細かい格子で誤差を評価できるか |
-| [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | 一様引張の平板を内部関数で保存し、CLIとPythonで移設後に再開した。GmshとNastranでも移設後の9成分を解析解と照合した。CLIとPythonで観測ごとの軸に位置・変位・反力・モーメントを変換した | 配布版で保存を指定し、外部参照を含む載荷計算を再開できるか |
+| [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | 一様引張の平板を内部関数で保存し、CLIとPythonで移設後に再開した。GmshとNastranでも移設後の9成分を解析解と照合した。CLIとPythonの求解・再開後に平板の両面の位置と応力を出力した | 配布版で保存を指定し、外部参照を含む載荷計算を再開できるか |
 
 [提出済みのPR一覧](#提出済みのpr一覧)と[並行作業と先行条件](#並行作業と先行条件)を参照。
 
 ## 12月15日の進捗
 
+- **静的平板の求解・再開後の可視化** [#656](https://github.com/YUKIKEDA/UVLAS/pull/656)で、一様引張を受ける平板の上下面をVTUとPVDに出力した。CLIとPythonの通常実行と移設後の再開の4経路で、観測CSVのチェックポイント番号を除き7ファイルが一致した。上下面の計48点で位置、法線、全厚、Greenひずみと3種類の応力を解析値と照合した。初回の保存には試験用の入口を使った。
 - **面荷重に使った循環の時間微分** [#655](https://github.com/YUKIKEDA/UVLAS/pull/655)で、荷重の結果に循環と刻み幅を保存した。初回の放出では、初期状態での循環の時間微分を過去の循環と区別して保存した。前の解を破棄した後も、保存値から同じ微分を再計算できた。突風を受ける2面で、独立した十進50桁の計算との差は誤差半径を含めて $10^{-24}$ m²/s²以下だった。物理状態全体の確定とファイルからの再開はこの試験に含めていない。
 - **接合面での拘束行の照合** [#654](https://github.com/YUKIKEDA/UVLAS/pull/654)で、局所座標をずらすと処理済みの行の線形結合で表せる行を調べた。厚さ0.1 mの4条件で2,116行の全係数を独立に照合した。面内分割 $n=2$ の1層では、記録したピボットと三角因子の出力59,443,708 Bが変更前と一致した。一致した116行の消去を省くと、厚さ0.1 mで疎チャートの準備に要した累積確保量は11,623,160 Bから9,519,864 Bに減った。枝の接合にも整数消去を使うと9,764,088 Bに増えたが、ピボットと三角因子は一致した。板の準備から因子の出力、右辺の適合性の検査までのユーザーCPU時間は221.26秒から39.21秒に短縮した。ほかの計算と並行し、同じ優先度で各1回測った参考値である。
 - **2層の平板の連立求解と反力** [#653](https://github.com/YUKIKEDA/UVLAS/pull/653)で剛性行列の全成分の絶対値の和から拘束の重みを決めた。面内分割を $n=2$ とし、厚さ0.05 mと0.1 mでそれぞれ32,994項目を確認した。拘束を別に消去した線形解に対し、先端の平均変位の相対差はどちらも $2.8053\times10^{-10}$ 未満だった。残る8条件は両厚さの $n=2$ の4層と、$n=4$ の1・2・4層である。
@@ -295,7 +296,7 @@
 
 ### IM-06の提出分
 
-- [観測参照のエラー位置 #638](https://github.com/YUKIKEDA/UVLAS/pull/638)、[検証用wheelでの参照先の移設 #639](https://github.com/YUKIKEDA/UVLAS/pull/639)、[再開時の観測条件 #643](https://github.com/YUKIKEDA/UVLAS/pull/643)、[右辺の成分数と余分な状態 #645](https://github.com/YUKIKEDA/UVLAS/pull/645)、[CLIの中断 #647](https://github.com/YUKIKEDA/UVLAS/pull/647)、[右辺の非有限値の検出 #648](https://github.com/YUKIKEDA/UVLAS/pull/648)、[読み取り中の中断 #649](https://github.com/YUKIKEDA/UVLAS/pull/649)、[移設後のCase検査 #650](https://github.com/YUKIKEDA/UVLAS/pull/650)、[再開元への書き込みの防止 #652](https://github.com/YUKIKEDA/UVLAS/pull/652)
+- [観測参照のエラー位置 #638](https://github.com/YUKIKEDA/UVLAS/pull/638)、[検証用wheelでの参照先の移設 #639](https://github.com/YUKIKEDA/UVLAS/pull/639)、[再開時の観測条件 #643](https://github.com/YUKIKEDA/UVLAS/pull/643)、[右辺の成分数と余分な状態 #645](https://github.com/YUKIKEDA/UVLAS/pull/645)、[CLIの中断 #647](https://github.com/YUKIKEDA/UVLAS/pull/647)、[右辺の非有限値の検出 #648](https://github.com/YUKIKEDA/UVLAS/pull/648)、[読み取り中の中断 #649](https://github.com/YUKIKEDA/UVLAS/pull/649)、[移設後のCase検査 #650](https://github.com/YUKIKEDA/UVLAS/pull/650)、[再開元への書き込みの防止 #652](https://github.com/YUKIKEDA/UVLAS/pull/652)、[静的平板の可視化 #656](https://github.com/YUKIKEDA/UVLAS/pull/656)
 - [SI変換と反復上限 #614](https://github.com/YUKIKEDA/UVLAS/pull/614)、[4経路の移設再開 #618](https://github.com/YUKIKEDA/UVLAS/pull/618)、[配布版での結果確認 #620](https://github.com/YUKIKEDA/UVLAS/pull/620)、[円筒の層境界の可視化 #623](https://github.com/YUKIKEDA/UVLAS/pull/623)、[Nastranの連結梁 #627](https://github.com/YUKIKEDA/UVLAS/pull/627)、[辞書入力の出力先 #628](https://github.com/YUKIKEDA/UVLAS/pull/628)、[連結梁の静解析の準備 #629](https://github.com/YUKIKEDA/UVLAS/pull/629)、[連結梁の静解析と観測 #632](https://github.com/YUKIKEDA/UVLAS/pull/632)、[梁の観測軸 #633](https://github.com/YUKIKEDA/UVLAS/pull/633)
 - [取得したCaseの準備 #583](https://github.com/YUKIKEDA/UVLAS/pull/583)、[SI変換の境界 #590](https://github.com/YUKIKEDA/UVLAS/pull/590)、[材料点の位置 #593](https://github.com/YUKIKEDA/UVLAS/pull/593)、[観測軸の指定 #609](https://github.com/YUKIKEDA/UVLAS/pull/609)
 - [Pythonで取得したCaseの準備と出力先 #571](https://github.com/YUKIKEDA/UVLAS/pull/571)
@@ -962,7 +963,7 @@ Caseのファイル入力では親ディレクトリ、Python辞書入力では�
 | Nastran | 実装中 | 認証済みデッキとCaseの積層、厚さ、材料軸を照合した。曲面、変厚、位置依存の材料軸、梁と剛体接続を含む組み立てが残る。 |
 | Gmsh | 一部実装 | MSH 4.1 ASCIIの元面と元線を構造チャートへ渡した。外部指定の参照、自己交差、非一様な元厚さが残る。 |
 | 共通参照への変換 | 実装中 | 両形式の平面で面積と体積を独立に照合した。一般の観測、参照グラフの推定、変換前後の物理応答の照合が残る。 |
-| 結果と診断 | 実装中 | 状態と来歴のJSON、観測CSV、可視化のVTU・PVDを検査した。#623で二層の曲面の標本を検証した。成分別の許容差と求解・再開時の標本生成が残る。 |
+| 結果と診断 | 実装中 | 状態と来歴のJSON、観測CSV、可視化のVTU・PVDを検査した。#623で二層の曲面の標本を検証した。#656で一枚の静的平板の求解・再開後に、指定した層の変形前後の標本を出力した。成分別の許容差と過渡解析での標本生成が残る。 |
 | checkpoint容器 | 完了 | 型付きチャンクと指紋を確定し、GmshとNastranの別プロセス復元で確定観測が保存時と一致した。 |
 | 実状態とresume | 実装中 | #618で外部メッシュ2形式をCLIとPythonで移設再開した。全BDF2ステンシル、受理済みの微分・荷重・後流履歴、探索状態などを保存する。IM-04／05の実状態を使い、同版・同環境での再開結果のビット一致と非互換の拒否を確認する |
 | CLI | 実装中 | Caseの検査と平板の通常実行を確認した。#526と#532で無荷重平板の移設再開を検証した。一様引張の移設再開は#550と#553で検証した。配布版での保存指定が残る。 |
