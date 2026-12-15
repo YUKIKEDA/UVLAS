@@ -97,7 +97,8 @@ private:
     enum class RhsKind : std::uint8_t { Fixed, Zero, Explicit };
     [[nodiscard]] core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
     lift_impl(PgSparseChartInput, PgSparseChartInput, RhsKind, const PgReferenceLimits&,
-              core::Workspace&, core::ResourcePlan&) const noexcept;
+              core::Workspace&, core::ResourcePlan&,
+              detail::PgFlatColumnScratch* = nullptr) const noexcept;
 
     PgGlobalConstraints original_;
     core::PlannedBuffer<Data> data_;

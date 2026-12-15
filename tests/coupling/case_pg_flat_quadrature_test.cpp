@@ -751,6 +751,10 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     REQUIRE(sparse.append(0, triples, triangle, work, memory));
     const auto scaled = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
         chart, {id, residual}, sparse, generation, retain_original, workspace, memory));
+    // Even two fresh native columns per direction would exceed this budget.
+    // It covers both the recycled vectors and exact pivot arithmetic.
+    const auto repeated_columns = 2 * size * native * sizeof(pg::PgCartesianExactPosition);
+    CHECK(scaled.work().allocated_owned_payload_bytes < repeated_columns);
     CHECK(std::ranges::equal(scaled.center().column_offsets(), offsets));
     CHECK(std::ranges::equal(scaled.center().row_indices(), rows));
     CHECK(std::ranges::equal(scaled.center().values(), centers));
