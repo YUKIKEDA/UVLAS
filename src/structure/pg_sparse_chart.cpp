@@ -1,3 +1,5 @@
+#include "pg_flat_column_scratch.hpp"
+#include "pg_flat_scaled_integer.hpp"
 #include "pg_reference_hash.hpp"
 
 #include <algorithm>
@@ -230,6 +232,102 @@ struct PgSparseChart::Data {
         }
     }
 
+    // U^T with a common positive denominator for all unsolved forces.
+    // Each row may be independently scaled: only ratios to its pivot enter.
+    // Keep the input untouched until every scatter has passed its width checks.
+    bool integer_dual(ReferenceArithmetic& math, std::span<const Position> force,
+                      std::span<Position> reduced, detail::PgFlatColumnScratch& scratch) const {
+        constexpr auto limb = IntegerBackend::limb_bits;
+        const auto cap = (math.limits.algebra.maximum_work_bits / limb - 2) * limb;
+        const auto fits = [&](const ExactRational& value, const Integer& base) {
+            return partition_bits(value) <= math.limits.algebra.maximum_value_bits &&
+                   partition_add(rank_bits(base), partition_bits(value)) <= cap;
+        };
+        auto rows = scratch.rows.values();
+        Integer denominator = 1;
+        for (const auto& triple : force) {
+            math.visit(1);
+            for (const auto& value : triple) {
+                if (!fits(value, denominator))
+                    return false;
+                include_denominator(denominator, value, math);
+            }
+        }
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& value = force[i / 3][i % 3];
+            if (!fits(value, denominator))
+                return false;
+            rows[i].sum = scale_native(denominator, value, math);
+        }
+        for (std::size_t i = 0; i < rank; ++i) {
+            math.visit(1);
+            const auto active = upper(i);
+            auto pivot = rows.subspan(3 * global(active.front().column), 3);
+            if (pivot[0].sum == 0 && pivot[1].sum == 0 && pivot[2].sum == 0)
+                continue;
+            Integer base = 1;
+            for (const auto& term : active) {
+                math.visit(1);
+                if (!fits(term.coefficient, base))
+                    return false;
+                include_denominator(base, term.coefficient, math);
+            }
+            if (!fits(active.front().coefficient, base))
+                return false;
+            const auto diagonal = scale_native(base, active.front().coefficient, math);
+            // Rescale by the least factor making all three divisions exact.
+            math.charge(5);
+            Integer common = rank_abs(diagonal);
+            for (const auto& value : pivot)
+                common = boost::multiprecision::gcd(common, rank_abs(value.sum));
+            const Integer factor = rank_abs(diagonal) / common;
+            if (factor != 1) {
+                if (partition_add(rank_bits(denominator), rank_bits(factor)) > cap)
+                    return false;
+                math.charge();
+                denominator *= factor;
+                for (auto& row : rows) {
+                    math.visit(1);
+                    if (row.sum == 0)
+                        continue;
+                    if (partition_add(rank_bits(row.sum), rank_bits(factor)) > cap)
+                        return false;
+                    math.charge();
+                    row.sum *= factor;
+                }
+            }
+            math.charge(3);
+            for (auto& value : pivot)
+                value.sum /= diagonal;
+            for (const auto& term : active.subspan(1)) {
+                math.visit(1);
+                if (!fits(term.coefficient, base))
+                    return false;
+                const auto coefficient = scale_native(base, term.coefficient, math);
+                auto target = rows.subspan(3 * global(term.column), 3);
+                for (std::size_t k = 0; k < 3; ++k) {
+                    if (pivot[k].sum == 0)
+                        continue;
+                    const auto width =
+                        partition_add(rank_bits(coefficient), rank_bits(pivot[k].sum));
+                    if (std::max(width, rank_bits(target[k].sum)) >= cap)
+                        return false;
+                    math.charge(2);
+                    target[k].sum -= coefficient * pivot[k].sum;
+                }
+            }
+            for (auto& value : pivot)
+                value.sum = 0;
+        }
+        for (std::size_t i = 0; i < reduced.size(); ++i) {
+            math.visit(1);
+            const auto j = static_cast<std::size_t>(free.values()[i]);
+            for (std::size_t k = 0; k < 3; ++k)
+                reduced[i][k] = reduced_integer(std::move(rows[3 * j + k].sum), denominator, math);
+        }
+        return true;
+    }
+
     void transpose_pivots(ReferenceArithmetic& math, std::span<Position> work,
                           std::span<Position> multipliers, std::uint8_t components) const {
         // U^T, scattering to the still unsolved pivots and to the free coordinates.
@@ -244,6 +342,8 @@ struct PgSparseChart::Data {
                                 components);
             }
         }
+        if (multipliers.empty())
+            return;
         // L^T followed by injection into the original row numbering.
         for (std::size_t i = rank; i > 0;) {
             --i;
@@ -568,6 +668,13 @@ core::Result<PgSparseChartDual> PgSparseChart::transpose(PgSparseChartInput inpu
                                                          const PgReferenceLimits& limits,
                                                          core::Workspace& workspace,
                                                          core::ResourcePlan& plan) const noexcept {
+    return transpose_impl(input, limits, workspace, plan, nullptr);
+}
+
+core::Result<PgSparseChartDual>
+PgSparseChart::transpose_impl(PgSparseChartInput input, const PgReferenceLimits& limits,
+                              core::Workspace& workspace, core::ResourcePlan& plan,
+                              detail::PgFlatColumnScratch* scratch) const noexcept {
     return partition_entry([&]() -> core::Result<PgSparseChartDual> {
         ReferenceArithmetic math{limits, plan};
         math.cancel();
@@ -582,16 +689,26 @@ core::Result<PgSparseChartDual> PgSparseChart::transpose(PgSparseChartInput inpu
         const auto force = input.values;
         if (force.size() != data.stable_to_global.size())
             partition_fail(core::FailureCode::InvalidInput);
-        const auto live =
-            partition_add(partition_mul(2, force.size()), static_cast<std::uint64_t>(info.rows));
+        const auto rows = scratch ? 0 : static_cast<std::uint64_t>(info.rows);
+        const auto live = partition_add(partition_mul(2, force.size()), rows);
         math.admit(partition_add(reference_live_rationals, partition_mul(3, live)));
+        auto reduced = allocate<Position>(math, data.free.size());
+        if (scratch && scratch->rows.size() != 0) {
+            if (scratch->rows.size() != partition_mul(3, force.size()))
+                partition_fail(core::FailureCode::InvalidInput);
+            const bool success = data.integer_dual(math, force, reduced.values(), *scratch);
+            for (auto& row : scratch->rows.values())
+                row = {};
+            math.cancel();
+            if (success)
+                return PgSparseChartDual{std::move(reduced), {}, math.info()};
+        }
         auto work = allocate<Position>(math, force.size());
         for (std::size_t i = 0; i < force.size(); ++i) {
             math.visit(1);
             work.values()[i] = copy_position(math, force[i]);
         }
-        auto reduced = allocate<Position>(math, data.free.size());
-        auto multipliers = allocate<Position>(math, static_cast<std::uint64_t>(info.rows));
+        auto multipliers = allocate<Position>(math, rows);
         data.transpose_pivots(math, work.values(), multipliers.values(), 7);
         for (std::size_t i = 0; i < reduced.size(); ++i) {
             math.visit(1);

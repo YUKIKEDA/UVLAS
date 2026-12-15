@@ -100,6 +100,7 @@ public:
 private:
     friend struct CaseBeamUniformTranslationCommit;
     friend class CaseBeamLoadedInitial;
+    friend struct CaseBeamWeldIntegrator;
     friend struct CaseBeamFirstNewtonCommit;
 
     /// The full Case assessor must measure all conditions of this exact target.
