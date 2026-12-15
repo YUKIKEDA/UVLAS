@@ -1043,8 +1043,20 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
             CHECK(exact(values[first + 2].upper) == (-4 * exact(x.lower) + 3 * exact(y.upper)) / 5);
         }
     };
-    check_axes(axes_result, fixture::take(observation.recover(chart, chart_input, original, work,
-                                                              workspace, memory)));
+    const auto global_result =
+        fixture::take(observation.recover(chart, chart_input, original, work, workspace, memory));
+    check_axes(axes_result, global_result);
+    // Five nonzero coefficients, a product and a sum for each endpoint of
+    // each of two vectors. A rejected transform must preserve the observer.
+    REQUIRE(axes_result.work.scalar_operations == global_result.work.scalar_operations + 40);
+    auto bounded_axes = work;
+    bounded_axes.maximum_scalar_operations = axes_result.work.scalar_operations - 1;
+    reject(rotated.recover(chart, chart_input, original, bounded_axes, workspace, memory),
+           core::FailureCode::ResourceExceeded);
+    bounded_axes.maximum_scalar_operations = axes_result.work.scalar_operations;
+    check_axes(fixture::take(
+                   rotated.recover(chart, chart_input, original, bounded_axes, workspace, memory)),
+               global_result);
     reject(prepare_reaction(99), core::FailureCode::InvalidInput);
     const Q small{63, 64}, large{33, 32};
     for (std::size_t i = 0; i < residual.size(); ++i) {
