@@ -447,6 +447,7 @@ public:
 
 private:
     struct Data;
+    friend struct CaseBeamWeldIntegrator;
 
     [[nodiscard]] static core::Result<CaseBeamInertiaNewton> prepare_first_with_history(
         const CaseBeamReference&, const CaseBeamCurrentPlacement&, CaseBeamMassGenerations,

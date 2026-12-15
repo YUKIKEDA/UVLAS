@@ -1,7 +1,7 @@
 #include "case_beam_weld.hpp"
 
 #include "aero/certified_trigonometry_private.hpp"
-#include "case_beam_first_newton.hpp"
+#include "case_beam_newton_private.hpp"
 #include "case_beam_planar.hpp"
 #include "case_pg_interval_private.hpp"
 #include "enclosed_linear_private.hpp"
@@ -848,6 +848,8 @@ solve_case_beam_chain(const io::SiCase& source, Chain chain, CaseBeamMassGenerat
 namespace {
 using I = m::Interval;
 
+} // namespace
+namespace beam_newton {
 // Solve only the SPD physical mass left after exact constraint elimination.
 // No normal equations, diagonal perturbation or choice of multiplier is involved.
 void solve_weld_mass(std::span<I> matrix, std::span<I> rhs, m::Work& work) {
@@ -884,6 +886,8 @@ void solve_weld_mass(std::span<I> matrix, std::span<I> rhs, m::Work& work) {
     }
 }
 
+} // namespace beam_newton
+namespace {
 void check_cold_member(const io::SiCase& source, const CaseBeamWeldMember& member,
                        const structure::PgReferenceLimits& geometry, core::ResourcePlan& plan) {
     const auto declared =
@@ -899,6 +903,8 @@ void check_cold_member(const io::SiCase& source, const CaseBeamWeldMember& membe
     }
 }
 
+} // namespace
+namespace beam_newton {
 void check_clamp(const CaseBeamFixedSupportRows& support, m::Work& work) {
     std::array<bool, 6> occupied{};
     if (support.rows.size() != 6)
@@ -923,7 +929,7 @@ void check_clamp(const CaseBeamFixedSupportRows& support, m::Work& work) {
             partition_fail(FailureCode::RankUnresolved);
     }
 }
-} // namespace
+} // namespace beam_newton
 
 core::Result<CaseBeamWeldAcceleration> recover_case_weld_acceleration(
     const io::SiCase& source, Chain chain, CaseBeamMassGenerations generations,
@@ -1003,7 +1009,7 @@ core::Result<CaseBeamWeldAcceleration> recover_case_weld_acceleration(
                     partition_fail(FailureCode::ResourceExceeded);
                 work.used += response.used_work;
                 if (i == 0)
-                    check_clamp(response.constraints, work);
+                    beam_newton::check_clamp(response.constraints, work);
                 else if (response.constraints.rows.size() != 0)
                     partition_fail(FailureCode::Unsupported);
                 return response;
@@ -1058,7 +1064,7 @@ core::Result<CaseBeamWeldAcceleration> recover_case_weld_acceleration(
                     }
                 }
             }
-            solve_weld_mass(storage.values(), rhs.values(), work);
+            beam_newton::solve_weld_mass(storage.values(), rhs.values(), work);
             // Re-evaluate the original inertia action independently of the
             // dense columns. Recover the clamp reaction without a multiplier.
             for (std::size_t i = 0; i < chain.size(); ++i) {

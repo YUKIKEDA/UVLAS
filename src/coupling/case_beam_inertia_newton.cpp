@@ -693,17 +693,17 @@ struct PosePolynomial {
     }
 };
 
-Wide weighted_norm_upper(const Mat& a) {
+Wide weighted_norm_upper(const Mat& a, int shift) {
     Wide maximum = 0;
     for (const auto& row : a) {
         Wide sum = 0;
         for (const auto& item : row)
             for (unsigned mask = 0; mask < grades; ++mask)
                 sum += std::max(magnitude(item[mask].low), magnitude(item[mask].high)) *
-                       (Wide{1} << (4 * (3 - std::popcount(mask))));
+                       (Wide{1} << (shift * (3 - std::popcount(mask))));
         maximum = std::max(maximum, sum);
     }
-    return ceil_div(maximum, Math::grid() * 4'096);
+    return ceil_div(maximum, Math::grid() << (3 * shift));
 }
 
 PosePolynomial pose(const LogPose& log, Polynomials& ops) {
@@ -720,19 +720,29 @@ PosePolynomial pose(const LogPose& log, Polynomials& ops) {
         generator[i][3] = m.times(log.translation[i], normalized);
         power_coeff[i][3] = m.times(log.first_position[i], normalized);
     }
-    if (weighted_norm_upper(generator) > 6)
-        throw ArithmeticStop{FailureCode::PrecisionUnresolved};
+    // Each jet grade is weighted by rho^grade. A smaller dyadic rho
+    // bounds large time derivatives without changing the physical data.
+    // Undo that same weight on each tail. Through grade three the largest
+    // shift is 36 bits, within the checked 768-bit intermediates even for
+    // 384-bit input endpoints and the grid conversion of exp_tail below.
+    int shift = 4;
+    while (weighted_norm_upper(generator, shift) > 6) {
+        if (shift == 12)
+            throw ArithmeticStop{FailureCode::PrecisionUnresolved};
+        ++shift;
+        m.s.work.charge();
+    }
 
-    // Bound G1 exp(x G) on [0,1] in the weighted row norm (rho = 1/16).
+    // Bound G1 exp(x G) on [0,1] in the weighted row norm (rho = 2^-shift).
     // The first position and its virtual translation both scale as 1/L.
     // Only G determines the series ratio. G1 multiplies the entire remainder.
-    const Wide exp_tail = weighted_norm_upper(power_coeff) * power(6, 65) * 66;
+    const Wide exp_tail = weighted_norm_upper(power_coeff, shift) * power(6, 65) * 66;
     const Wide exp_den = factorial(65) * 60;
     for (unsigned a = 0; a < value.cell.size(); ++a) {
         for (unsigned mask = 0; mask < grades; ++mask) {
             auto& cell = value.cell[a][mask];
             cell = ops.pool.take(pose_columns);
-            const Wide factor = Wide{1} << (4 * std::popcount(mask));
+            const Wide factor = Wide{1} << (shift * std::popcount(mask));
             const auto tail = m.s.scalar(exp_tail * factor, exp_den);
             cell.tail = a % 4 == 3 ? m.s.product(tail, ops.material_length).high : tail.high;
         }
@@ -2207,10 +2217,19 @@ core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_first_candid
     const std::array<CaseBeamFirstChartCoordinates, 2>& increment, core::Precision representation,
     const CaseBeamFirstProjectionLimits& projection, const structure::PgReferenceLimits& limits,
     const CaseBeamMassLimits& mass, core::ResourcePlan& plan) noexcept {
-    if (!initial.state().accepted().active())
+    return resolve_case_beam_first_candidate(initial.state(), step_seconds, increment,
+                                             representation, projection, limits, mass, plan);
+}
+
+core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_first_candidate(
+    const CaseBeamStepState& initial, const structure::ExactRational& step_seconds,
+    const std::array<CaseBeamFirstChartCoordinates, 2>& increment, core::Precision representation,
+    const CaseBeamFirstProjectionLimits& projection, const structure::PgReferenceLimits& limits,
+    const CaseBeamMassLimits& mass, core::ResourcePlan& plan) noexcept {
+    if (!initial.accepted().active())
         return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
-    return resolve_loaded_beam_candidate(initial.state().placement(), initial.state().velocity(),
-                                         nullptr, step_seconds, &increment, nullptr, representation,
+    return resolve_loaded_beam_candidate(initial.placement(), initial.velocity(), nullptr,
+                                         step_seconds, &increment, nullptr, representation,
                                          projection, limits, mass, plan);
 }
 
