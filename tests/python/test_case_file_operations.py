@@ -17,7 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
 CLI = Path(sys.argv.pop(1)).resolve()
-EXAMPLES = json.loads(Path(sys.argv.pop(1)).read_text(encoding="utf-8"))
+EXAMPLE_PATH = Path(sys.argv.pop(1))
+EXAMPLES = json.loads(EXAMPLE_PATH.read_text(encoding="utf-8"))
 uvlas = importlib.import_module("_uvlas")
 
 
@@ -489,6 +490,76 @@ class CaseFileOperations(unittest.TestCase):
         self.assert_failure(uvlas.case_from_dict(case), uvlas.FailureCode.InvalidInput)
         self.assertTrue(uvlas.case_from_dict(case, root).ok)
 
+    def test_weld_endpoints_on_file_and_dictionary_routes(self):
+        case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
+        model = case["model"]
+        fragments = EXAMPLES["fragments"]
+        model["beams"] = [fragments["Beam"], dict(fragments["Beam"], id="2")]
+        model["masses"] = [fragments["Mass.rigid"]]
+        scales = case["numerics"]["scales"]
+        scales[-1]["constraint"]["orientation"] = {"kind": "values", "values": [1, 1, 1]}
+        for field in (
+            "beam_translation",
+            "beam_rotation",
+            "moment_balance",
+            "rigid_translation",
+            "rigid_rotation",
+        ):
+            scales.append(
+                {"kind": "uniform_components", "field": field, "targets": [], "values": [1, 1, 1]}
+            )
+        example = json.loads(EXAMPLE_PATH.with_name("case-schema-weld-example.json").read_bytes())
+        self.assertEqual(example, {**fragments["Joint.weld"], "first_end": "start"})
+        valid = copy.deepcopy(example)
+        valid["second"] = {"kind": "beam", "id": "2"}
+        valid["second_end"] = "end"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "weld.json"
+
+            def check(weld, failure=None):
+                model["joints"] = [weld]
+                data = json_bytes(case)
+                path.write_bytes(data)
+                output = cli("validate", path)
+                self.assertEqual(output.returncode, 0 if failure is None else 2, output.stderr)
+                for result in (uvlas.load_case(path), uvlas.case_from_dict(case)):
+                    if failure is None:
+                        self.assertTrue(result.ok)
+                    else:
+                        self.assert_failure(result, failure)
+                self.assertEqual(path.read_bytes(), data)
+
+            check(fragments["Joint.weld"], uvlas.FailureCode.InvalidInput)
+            check(example)
+            check(valid)
+            retained = uvlas.load_case(path).value
+            try:
+                original = retained.source_sha256
+                for side in ("first", "second"):
+                    with self.subTest(side=side):
+                        key = side + "_end"
+                        missing = copy.deepcopy(valid)
+                        del missing[key]
+                        check(missing, uvlas.FailureCode.InvalidInput)
+                        for target in ("rigid", "shell"):
+                            wrong = copy.deepcopy(valid)
+                            wrong[side] = {"kind": target, "id": "1"}
+                            check(wrong, uvlas.FailureCode.InvalidInput)
+                            del wrong[key]
+                            check(wrong)
+                        check({**valid, key: "Start"}, uvlas.FailureCode.Unsupported)
+                        check({**valid, key: 0}, uvlas.FailureCode.InvalidInput)
+                        check(
+                            {**valid, side: {"kind": "beam", "id": "99"}},
+                            uvlas.FailureCode.InvalidInput,
+                        )
+                        check({**valid, key: "end" if side == "first" else "start"})
+                        self.assertNotEqual(uvlas.load_case(path).value.source_sha256, original)
+                        self.assertEqual(retained.source_sha256, original)
+            finally:
+                # The checked file and its root must close before Windows removes them.
+                del retained
+
     def test_reference_digest_precedes_role_validation(self):
         case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
         reference = copy.deepcopy(EXAMPLES["fragments"]["ComparisonReference.file"])
@@ -549,15 +620,18 @@ class CaseFileOperations(unittest.TestCase):
                     result = uvlas.load_case(path)
                     other = uvlas.case_from_dict(case, reference_root=root)
                     output = cli("validate", path)
-                    if scenario == "matching geometry":
-                        self.assertTrue(result.ok)
-                        self.assertTrue(other.ok)
-                        self.assertEqual(output.returncode, 0, output.stderr)
-                    else:
-                        self.assert_failure(result, uvlas.FailureCode.InvalidInput)
-                        self.assert_failure(other, uvlas.FailureCode.InvalidInput)
-                        self.assertEqual(output.returncode, 2, output.stderr)
-                        self.assertIn(b"Nastran sidecar format", output.stderr)
+                    try:
+                        if scenario == "matching geometry":
+                            self.assertTrue(result.ok)
+                            self.assertTrue(other.ok)
+                            self.assertEqual(output.returncode, 0, output.stderr)
+                        else:
+                            self.assert_failure(result, uvlas.FailureCode.InvalidInput)
+                            self.assert_failure(other, uvlas.FailureCode.InvalidInput)
+                            self.assertEqual(output.returncode, 2, output.stderr)
+                            self.assertIn(b"Nastran sidecar format", output.stderr)
+                    finally:
+                        del result, other
 
     def test_static_observation_references_across_input_routes(self):
         verification = Path(__file__).resolve().parents[2] / "docs/verification/IM-06"
