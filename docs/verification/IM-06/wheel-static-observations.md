@@ -1,0 +1,69 @@
+# 検証用 wheel で求めた静変位を外部参照と照合する
+
+[IM-06](../../plans/implementation-start-review.md) の V-USE、IO4-01、IO4-02 を対象に、Linux x86-64 で CLI と CPython 拡張を同じ Release ビルドから取り出した。空の仮想環境に検証用 wheel をオフラインで導入し、別ファイルの SI 変換要求を渡して静解析を行った。CLI と Python の出力を比較し、変位の CSV から独立に求めた判定を、C++ で平衡を求めた直後の確定状態から得た判定と照合する。
+
+公開の `run` で確認するのは計算の完了と出力である。参照との比較は[検査用の Python コード](check-wheel-static-observations.py)と [C++ の試験](../../../tests/app/static_observation_probe.cpp)が別々に行う。製品の戻り値や終了コードに比較の合否を追加していない。配布用 wheel の互換性、載荷時の収束、実験との一致は対象外である。
+
+## 入力と判定の根拠
+
+一辺 1 m の無荷重の平板で、世界座標系の静変位を 3 成分ともゼロとした。比較ファイルには同じゼロの参照値を記載した。二つの入力で変えるのは比較の不確かさと成分の列順だけである。Case、比較ファイル、SI 変換要求の SHA-256 を計算開始前に記録した。検査コードの `INPUT_HASHES` はこの値を使う。
+
+[観測比較の規約](../../specs/foundation/observation-reference-json-contract.md)に従い、各成分の誤差の上限を $E=\max(|l-r|,|h-r|)+u$ とした。$[l,h]$ は変位の区間、$r$ は参照値、$u$ は不確かさである。Case の許容値 $a+b s$ と、[A5-01](../../requirements/practical-acceptance-plan.md#a5-01-判定単位) のゼロ変位の移植試験で使う固定上限 $10^{-10}L$ の両方と比べる。代表長 $L$ は 1 m である。Case の尺度 $s$ は x、y、z の順に 2、2、1 m とし、各成分の絶対許容値 $a$ は 1/16 m、相対許容値 $b$ は 1/32 とした。
+
+通常の入力では $u=0$ とした。境界を試す入力では Case の列を z、x、y の順、比較ファイルの成分を y、z、x の順にした。次の不確かさは判定境界の検査用で、実測値ではない。
+
+| 成分 | 不確かさ (m) | Case の許容値 (m) | Case の判定 | 固定上限の判定 |
+| --- | ---: | ---: | --- | --- |
+| x | $10^{-10}$ | 1/8 | 合格 | 上限と等しく合格 |
+| y | 1/8 | 1/8 | 許容値と等しく合格 | 不合格 |
+| z | 1/10 | 3/32 | 不合格 | 不合格 |
+
+## 再現手順
+
+Linux Release の作業ツリーに未コミットの変更がない状態で、CPython 3.12 と NumPy 2.3.5 を使う。ビルド時の依存は[ビルド手順](../../build.md)を参照。次の `$numpy` は Linux x86-64、CPython 3.12 用の NumPy 2.3.5 の wheel の絶対パスである。`$p` はビルドに使う Python の絶対パスとする。
+
+```sh
+set -eu
+b=out/build/linux-release
+w=$(mktemp -d)
+m=docs/verification/IM-06
+cmake --preset linux-release -DUVLAS_BUILD_PYTHON=ON -DPython3_EXECUTABLE="$p" \
+  -DUVLAS_ENABLE_PRIVATE_RUNTIME_IMAGE=ON -DUVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED=ON
+cmake --build "$b" -j2 --target uvlas_runtime_artifact_manifest uvlas_test_static_observation_probe
+cmake --install "$b" --config Release --component uvlas-private-runtime --prefix "$w/stage"
+echo "0d8163f43acde9a73c2a33605353a4f1bc4798745a8b1d73183b28e5b435ae28  $numpy" | sha256sum -c -
+sed "s/^COMMIT = .*/COMMIT = \"$(git rev-parse HEAD)\"/" \
+  "$m/private-wheel-rehearsal-probe.py" > "$w/build-wheel.py"
+"$p" -I "$w/build-wheel.py" build "$w/stage" "$b/runtime-artifacts-Release.json" \
+  "$numpy" "$w/transport"
+e="$w/env"
+"$p" -m venv "$e"
+house="$w/transport/wheelhouse"
+env -i HOME="$e" PATH="$e/bin:/usr/bin:/bin" "$e/bin/python" -I -m pip install \
+  --no-index --find-links "$house" "$house"/uvlas*.whl
+"$e/bin/python" -I -m pip check
+env -i HOME="$e" PATH="$e/bin:/usr/bin:/bin" "$e/bin/python" -I \
+  "$m/check-wheel-static-observations.py" "$w/transport/cli/bin/uvlas" \
+  "$b/tests/uvlas_test_static_observation_probe" "$w/results"
+```
+
+以前の検証記録に使ったスクリプトは変更せず、複製で対象コミットだけを差し替える。検査コードは wheel に含まれる製造記録の SHA-256 欄を CLI と読み込んだ拡張の実ファイルと照合する。結果を再検査する場合は最後のコマンドに `--verify-only` を加える。
+
+## 実行記録
+
+製品は `63caf26d`、比較試験は `467029f1` を使った。両版の `src/` と `include/` に差分はない。Linux Release、GCC 14.2、CPython 3.12.14 で、検証用 wheel と NumPy 2.3.5 の導入後に `pip check`、Python の所有権 10 試験、静解析の入力など 5 試験が通った。
+
+| 実行物 | SHA-256 |
+| --- | --- |
+| `uvlas_private_rehearsal-0.1.0.dev0+g63caf26d383a-cp312-cp312-linux_x86_64.whl` | `e2b443361fd6471f96cecc8f69c52d40be8f7587e06eb28f1655c7fefb8668c0` |
+| CLI | `4cdd6ce55bd572f2df0deab367effc9098c338d63d325406a4f6639b417ff111` |
+| 導入した拡張 | `4700fe234f4740e33a377a820d59a4e39096a8ba67d7ab1e221ccfb59615fcaa` |
+| 確定状態から比較した C++ の試験用実行ファイル | `c7f1607ea0e2b0f88ad97ef8ee6adb8dc84aaf7b5265c2835212ff50bdc5b354` |
+
+CLI と Python で各 2 入力を計算し、同じ入力を C++ で各 1 回計算した。計算は入口ごとに別プロセスで開始し、比較には検査コードの `--verify-only` を使った。C++ 試験の実行ファイルは、追加した CMake ターゲットのオブジェクトを `63caf26d` のライブラリとリンクしたものとバイト単位で一致した。
+
+境界値 $10^{-10}$ は比較ファイルに JSON 数値 `1e-10` として記載した。Python では十進字句から直接 `Fraction` を作り、C++ では比較ファイルから得た厳密な有理数を使った。固定上限は両方で整数の比 $1/10000000000$ とした。この判定には二進浮動小数点に丸めた $10^{-10}$ を使っていない。変位の CSV からは、上位語、下位語、半径、二進指数がすべてゼロであることを確認し、区間を $[0,0]$ とした。
+
+二つの入力とも、CLI と Python で状態、来歴、解決済み Case、変位 CSV の各ファイルがバイト単位で一致した。通常の入力では 3 成分とも誤差の上限はゼロで、Case の許容値と固定上限をともに満たした。境界を試した入力では、誤差の上限は x、y、z の順に $10^{-10}$ m、1/8 m、1/10 m となり、上表の判定と一致した。計 6 成分で Python と C++ の誤差の上限、Case の許容値、二つの判定がすべて一致した。
+
+Python の判定で Case の許容値と等しい場合を不合格にする、固定上限と等しい場合を不合格にする、不確かさを二重に加える、参照を y、z、x の順に誤って対応付ける、という変更を一つずつ加えた。4 通りとも C++ の結果との不一致を検出した。

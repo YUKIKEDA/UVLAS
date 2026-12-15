@@ -21,7 +21,15 @@ core::Failure failure(core::FailureCode code) noexcept {
     return {code, operation};
 }
 
-bool unpack(const TwoWord<double>& words, Matrix& target) {
+struct BackendRows {
+    Eigen::Index size;
+    CandidateOrder order;
+    Eigen::Index operator()(Eigen::Index i) const noexcept {
+        return order == CandidateOrder::Reverse ? size - 1 - i : i;
+    }
+};
+
+bool unpack(const TwoWord<double>& words, Matrix& target, BackendRows index) {
     const auto shape = words.hi.shape();
     const auto size = static_cast<std::size_t>(shape.rows);
     const auto stride = static_cast<std::size_t>(shape.leading_dimension);
@@ -35,8 +43,10 @@ bool unpack(const TwoWord<double>& words, Matrix& target) {
                 high[direct] != high[transpose] || low[direct] != low[transpose])
                 return false;
             const Quad value = Quad{high[direct]} + Quad{low[direct]};
-            target(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(col)) = value;
-            target(static_cast<Eigen::Index>(col), static_cast<Eigen::Index>(row)) = value;
+            target(index(static_cast<Eigen::Index>(row)), index(static_cast<Eigen::Index>(col))) =
+                value;
+            target(index(static_cast<Eigen::Index>(col)), index(static_cast<Eigen::Index>(row))) =
+                value;
         }
     }
     return true;
@@ -57,7 +67,7 @@ core::Result<TwoWordGeneralizedCandidate> generalized_two_word_candidate(
     const PrecisionBuffer<double>& stiffness, const PrecisionBuffer<double>& mass,
     std::span<const double> component_scales, double eigenvalue_scale,
     core::NumericalGeneration generation, linear::BackendMemoryLimit memory,
-    core::ResourcePlan& plan) noexcept {
+    core::ResourcePlan& plan, CandidateOrder coordinates) noexcept {
     return core::guard_entry(
         operation, core::FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<TwoWordGeneralizedCandidate> {
@@ -115,7 +125,8 @@ core::Result<TwoWordGeneralizedCandidate> generalized_two_word_candidate(
             if (order != 0) {
                 const auto n = static_cast<Eigen::Index>(order);
                 Matrix k(n, n), m(n, n);
-                if (!unpack(*stiffness_words, k) || !unpack(*mass_words, m))
+                const BackendRows index{n, coordinates};
+                if (!unpack(*stiffness_words, k, index) || !unpack(*mass_words, m, index))
                     return std::unexpected(failure(FailureCode::InvalidInput));
                 const Eigen::LLT<Matrix> cholesky(m);
                 if (cholesky.info() != Eigen::Success)
@@ -136,15 +147,15 @@ core::Result<TwoWordGeneralizedCandidate> generalized_two_word_candidate(
                         return std::unexpected(failure(FailureCode::PrecisionUnresolved));
                     Eigen::Index pivot = 0;
                     for (Eigen::Index row = 1; row < n; ++row) {
-                        if (abs(solver.eigenvectors()(row, col)) >
-                            abs(solver.eigenvectors()(pivot, col)))
+                        if (abs(solver.eigenvectors()(index(row), col)) >
+                            abs(solver.eigenvectors()(index(pivot), col)))
                             pivot = row;
                     }
-                    const auto sign = solver.eigenvectors()(pivot, col) < 0 ? -1 : 1;
+                    const auto sign = solver.eigenvectors()(index(pivot), col) < 0 ? -1 : 1;
                     for (std::size_t row = 0; row < size; ++row) {
                         const auto slot = column * size + row;
                         const Quad value =
-                            solver.eigenvectors()(static_cast<Eigen::Index>(row), col) *
+                            solver.eigenvectors()(index(static_cast<Eigen::Index>(row)), col) *
                             Quad{component_scales[row]} * sign;
                         if (!store_words(value, basis_high->values()[slot],
                                          basis_low->values()[slot]))
