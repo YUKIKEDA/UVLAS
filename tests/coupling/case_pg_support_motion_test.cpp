@@ -12,14 +12,23 @@
 #include "coupling/case_pg_reference.hpp"
 #include "coupling/case_pg_support_motion.hpp"
 #include "coupling/case_uniform_flow_projection.hpp"
+#include "coupling/fixed_bdf2_circulation.hpp"
+#include "coupling/fixed_wake_transport.hpp"
+#include "coupling/pg_aero_attachment.hpp"
+#include "coupling/wake_position_gmres.hpp"
+#include "coupling/wake_schur_gmres.hpp"
+#include "coupling/wake_strength_transition.hpp"
 #include "io/case_schema_test_adapter.hpp"
 #include "structure/pg_conditioning_test_support.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <string>
+#include <uvlas/numerics/dense_solve.hpp>
 #include <uvlas/structure/pg_flat_gram.hpp>
 #include <uvlas/structure/pg_full_trace.hpp>
 #include <uvlas/structure/pg_global_constraints.hpp>
@@ -116,15 +125,14 @@ const c::CaseMotionTimeLimits motion_limits{
     100,
     1000};
 
-io::SiCase checked_case_wire(std::string_view wire) {
+io::SiCase checked_case_wire(std::string_view wire, io::SourceId source = io::SourceId{19}) {
     core::ResourcePlan plan{case_budget};
     const io::InputLimits syntax{
         1000000, 256,     100000,  100000,
         1000000, 1000000, 1000000, {io::ParserAllocationMode::EstimateAdmission, case_budget}};
     std::optional<io::InputDiagnostic> parsing;
-    const auto doc =
-        take(io::read_input_document(std::as_bytes(std::span{wire.data(), wire.size()}),
-                                     io::SourceId{19}, syntax, plan, parsing));
+    const auto doc = take(io::read_input_document(
+        std::as_bytes(std::span{wire.data(), wire.size()}), source, syntax, plan, parsing));
     std::array<std::uint64_t, static_cast<std::size_t>(io::SchemaQuota::Count)> schema_caps{};
     schema_caps.fill(case_budget);
     io::SchemaDiagnostic schema_diagnostic;
@@ -311,83 +319,2056 @@ a::JsonToken material_chart_fixture() {
     attachment.set("material_map", map);
     return wire;
 }
-uvlas::aero::detail::GlobalContactState material_quad_contact(core::ResourcePlan& plan) {
+enum class MixedAdvection : std::uint8_t { Gust, Axial, Shifted };
+enum class MaterialQuadWake : std::uint8_t { None, BareParent, FirstRow, SecondRow };
+
+Q mixed_wake_word(const aero::detail::ScalarWords& words);
+using MixedCorrection = std::span<const c::NonpenetrationVector>;
+
+template <class Use>
+auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& disjoint_translation,
+                        const aero::detail::GlobalTopology* reference_topology, Use action,
+                        MaterialQuadWake wake = MaterialQuadWake::None,
+                        MixedAdvection advection = MixedAdvection::Gust, double offset = 0.,
+                        aero::detail::GeometryContext context = test_geometry::context(),
+                        MixedCorrection shift = {}, std::uint64_t generation = 4) {
     namespace ae = uvlas::aero::detail;
-    constexpr std::array ids{ae::PointId{101}, ae::PointId{102}, ae::PointId{103},
-                             ae::PointId{104}, ae::PointId{105}, ae::PointId{106}};
+    const bool disjoint = disjoint_translation.has_value();
+    const bool with_te = wake != MaterialQuadWake::None;
+    const bool second = wake == MaterialQuadWake::SecondRow;
+    const bool growth = second || wake == MaterialQuadWake::FirstRow;
+    std::optional<p::RationalView> exact_time;
+    constexpr std::array<std::uint32_t, 1> one{1}, two{2}, four{4}, five{5};
+    if (wake == MaterialQuadWake::BareParent) {
+        context.time = 0.;
+        context.current = core::GeometryGeneration{2};
+        exact_time = p::RationalView{0, {}, one};
+    } else if (second) {
+        context.time = 2.5;
+        context.current = core::GeometryGeneration{generation};
+        context.diagnostics.trial = core::TrialId{generation};
+        exact_time = p::RationalView{1, five, two};
+    } else if (growth) {
+        exact_time = p::RationalView{1, five, four};
+    }
+    const std::array ids{ae::PointId{101}, ae::PointId{102}, ae::PointId{103}, ae::PointId{104},
+                         ae::PointId{105}, ae::PointId{106}, ae::PointId{107}, ae::PointId{108},
+                         ae::PointId{109}, ae::PointId{110}, ae::PointId{111}, ae::PointId{112},
+                         ae::PointId{113}, ae::PointId{114}, ae::PointId{115}, ae::PointId{116}};
     const auto binding = test_geometry::binding();
-    const std::array bindings{binding, binding, binding, binding, binding, binding};
-    constexpr std::array<double, 18> xyz{3.75, -4., 4.9375, 3.75, -3., 5., 3.75, -2., 5.0625,
-                                         4.5,  -4., 4.9375, 4.5,  -3., 5., 4.5,  -2., 5.0625};
+    const std::array<ae::PointBinding, 16> bindings{
+        binding, binding, binding, binding, binding, binding, binding, binding,
+        binding, binding, binding, binding, binding, binding, binding, binding};
+    const auto first = std::size_t{disjoint ? 6U : 1U};
+    const auto last = std::size_t{disjoint ? 7U : 4U};
+    const double y_end = disjoint ? 0. : -2.;
+    const double old_x = second ? 6.5 : 5.5;
+    const std::array<double, 48> xyz{
+        3.75,  -4., 4.9375, 3.75,  -3.,   5.,     3.75,  y_end, 5.0625, 4.5,   -4., 4.9375,
+        4.5,   -3., 5.,     4.5,   y_end, 5.0625, 3.75,  -1.,   5.,     4.5,   -1., 5.,
+        old_x, -4., 4.9375, old_x, -3.,   5.,     old_x, -1.,   5.,     old_x, 0.,  5.0625,
+        5.5,   -4., 4.9375, 5.5,   -3.,   5.,     5.5,   -1.,   5.,     5.5,   0.,  5.0625};
+    auto current = xyz;
+    if (disjoint_translation)
+        for (const auto i : {2U, 5U, 6U, 7U})
+            current[3 * i + 2] += *disjoint_translation;
+    if (growth && advection != MixedAdvection::Gust) {
+        // U = 1 m/s, h = 5/4 s. The second prescribed release originates at x = 77/16.
+        for (std::size_t i = 8; i < 12; ++i)
+            current[3 * i] = second ? 7. : 5.75;
+        if (second) {
+            for (std::size_t i = 12; i < 16; ++i)
+                current[3 * i] = i < 14 ? 5.75 : 6.0625;
+            if (advection == MixedAdvection::Shifted)
+                current[24] += .125;
+        }
+    } else if (second) {
+        for (const auto i : {8U, 9U})
+            current[3 * i + 2] += 1. / 8.;
+        for (const auto i : {10U, 11U})
+            current[3 * i + 2] += 3. / 8.;
+        for (const auto i : {12U, 13U})
+            current[3 * i + 2] += 1. / 32.;
+        for (const auto i : {14U, 15U})
+            current[3 * i + 2] += 1. / 2.;
+    } else if (growth) {
+        // These released particles are already distinct trial unknowns.
+        // The PG and prescribed pose must leave their coordinates intact.
+        current[3 * 8 + 2] += 1. / 16.;
+        current[3 * 9 + 2] += 1. / 16.;
+        current[3 * 10 + 2] += 5. / 16.;
+        current[3 * 11 + 2] += 5. / 16.;
+    }
+    if (second && offset != 0.) {
+        for (std::size_t i = 8; i < 16; ++i) {
+            const auto index = static_cast<double>(i + 1);
+            current[3 * i] += offset * index / 32.;
+            current[3 * i + 1] -= offset * index / 64.;
+            current[3 * i + 2] += offset / 8.;
+        }
+    }
+    if (!shift.empty()) {
+        REQUIRE(second);
+        REQUIRE(shift.size() == ids.size());
+        for (std::size_t i = 8; i < ids.size(); ++i) {
+            for (std::size_t k = 0; k < 3; ++k) {
+                auto& coordinate = current[3 * i + k];
+                const Q moved = Q{coordinate} + mixed_wake_word(shift[i][k]);
+                coordinate = moved.convert_to<double>();
+                REQUIRE(abs(Q{coordinate} - moved) < Q{1} / 1000000000000);
+            }
+        }
+    }
     constexpr auto band = ae::BandId{12};
     constexpr std::array faces{ae::PhysicalFaceId{17}, ae::PhysicalFaceId{8}};
-    const std::array face_data{ae::FaceInput{faces[0], band}, ae::FaceInput{faces[1], band}};
-    constexpr std::array roles{ae::FaceRoleInput{faces[0], ae::AeroFaceRole::Bound},
-                               ae::FaceRoleInput{faces[1], ae::AeroFaceRole::Bound}};
-    constexpr std::array<std::array<std::size_t, 2>, 9> links{
-        {{0, 1}, {1, 4}, {4, 3}, {3, 0}, {0, 4}, {1, 2}, {2, 5}, {5, 4}, {1, 5}}};
-    const std::array edges{ae::EdgeInput{ae::EdgeId{1}, {ids[links[0][0]], ids[links[0][1]]}},
-                           ae::EdgeInput{ae::EdgeId{2}, {ids[links[1][0]], ids[links[1][1]]}},
-                           ae::EdgeInput{ae::EdgeId{3}, {ids[links[2][0]], ids[links[2][1]]}},
-                           ae::EdgeInput{ae::EdgeId{4}, {ids[links[3][0]], ids[links[3][1]]}},
-                           ae::EdgeInput{ae::EdgeId{5}, {ids[links[4][0]], ids[links[4][1]]}},
-                           ae::EdgeInput{ae::EdgeId{6}, {ids[links[5][0]], ids[links[5][1]]}},
-                           ae::EdgeInput{ae::EdgeId{7}, {ids[links[6][0]], ids[links[6][1]]}},
-                           ae::EdgeInput{ae::EdgeId{8}, {ids[links[7][0]], ids[links[7][1]]}},
-                           ae::EdgeInput{ae::EdgeId{9}, {ids[links[8][0]], ids[links[8][1]]}}};
-    const std::array edge_roles{ae::EdgeBindingInput{edges[0].id, ae::CanonicalEdge{}},
-                                ae::EdgeBindingInput{edges[1].id, ae::CanonicalEdge{}},
-                                ae::EdgeBindingInput{edges[2].id, ae::CanonicalEdge{}},
-                                ae::EdgeBindingInput{edges[3].id, ae::CanonicalEdge{}},
-                                ae::EdgeBindingInput{edges[4].id, ae::CanonicalEdge{}},
-                                ae::EdgeBindingInput{edges[5].id, ae::CanonicalEdge{}},
-                                ae::EdgeBindingInput{edges[6].id, ae::CanonicalEdge{}},
-                                ae::EdgeBindingInput{edges[7].id, ae::CanonicalEdge{}},
-                                ae::EdgeBindingInput{edges[8].id, ae::CanonicalEdge{}}};
+    std::vector face_data{ae::FaceInput{faces[0], band}, ae::FaceInput{faces[1], band}};
+    std::vector roles{ae::FaceRoleInput{faces[0], ae::AeroFaceRole::Bound},
+                      ae::FaceRoleInput{faces[1], ae::AeroFaceRole::Bound}};
+    const std::array<std::array<std::size_t, 2>, 10> links{{{0, 1},
+                                                            {1, 4},
+                                                            {4, 3},
+                                                            {3, 0},
+                                                            {0, 4},
+                                                            {first, 2},
+                                                            {2, 5},
+                                                            {5, last},
+                                                            {first, 5},
+                                                            {last, first}}};
+    std::vector<ae::EdgeInput> edges;
+    std::vector<ae::EdgeBindingInput> edge_roles;
+    const auto edge_count = disjoint ? links.size() : links.size() - 1;
+    for (std::size_t i = 0; i < edge_count; ++i) {
+        const ae::EdgeId id{i + 1};
+        edges.emplace_back(id, std::array{ids[links[i][0]], ids[links[i][1]]});
+        edge_roles.emplace_back(id, ae::CanonicalEdge{});
+    }
     constexpr auto facet_left = ae::FacetId{200}, facet_right = ae::FacetId{202};
-    const std::array quads{ae::QuadInput{faces[0],
-                                         {ids[0], ids[1], ids[4], ids[3]},
-                                         {edges[0].id, edges[1].id, edges[2].id, edges[3].id},
-                                         edges[4].id,
-                                         {facet_left, ae::FacetId{201}}},
-                           ae::QuadInput{faces[1],
-                                         {ids[1], ids[2], ids[5], ids[4]},
-                                         {edges[5].id, edges[6].id, edges[7].id, edges[1].id},
-                                         edges[8].id,
-                                         {facet_right, ae::FacetId{203}}}};
-    const std::array bands{band};
-    const ae::SinglePositions points{xyz};
-    const ae::GeometryInput input{ids,
-                                  bindings,
-                                  points,
-                                  points,
+    std::vector quads{
+        ae::QuadInput{faces[0],
+                      {ids[0], ids[1], ids[4], ids[3]},
+                      {edges[0].id, edges[1].id, edges[2].id, edges[3].id},
+                      edges[4].id,
+                      {facet_left, ae::FacetId{201}}},
+        ae::QuadInput{faces[1],
+                      {ids[first], ids[2], ids[5], ids[last]},
+                      {edges[5].id, edges[6].id, edges[7].id, disjoint ? edges[9].id : edges[1].id},
+                      edges[8].id,
+                      {facet_right, ae::FacetId{203}}}};
+    std::vector bands{band};
+    const auto add_wake = [&](std::uint64_t face_id, std::uint64_t band_id, std::uint64_t facet_id,
+                              ae::EdgeId leading, std::array<ae::PointId, 4> corners) {
+        const ae::PhysicalFaceId face{face_id};
+        const ae::BandId wake_band{band_id};
+        face_data.emplace_back(face, wake_band);
+        bands.push_back(wake_band);
+        roles.push_back({face, ae::AeroFaceRole::Wake});
+        const auto add_edge = [&](ae::PointId from, ae::PointId to) {
+            const ae::EdgeId id{edges.size() + 1};
+            edges.emplace_back(id, std::array{from, to});
+            edge_roles.emplace_back(id, ae::CanonicalEdge{});
+            return id;
+        };
+        const std::array outline{leading, add_edge(corners[1], corners[2]),
+                                 add_edge(corners[2], corners[3]),
+                                 add_edge(corners[3], corners[0])};
+        const auto diagonal = add_edge(corners[0], corners[2]);
+        quads.emplace_back(face, corners, outline, diagonal,
+                           std::array{ae::FacetId{facet_id}, ae::FacetId{facet_id + 1}});
+        return outline[2];
+    };
+    if (second) {
+        const auto left = add_wake(71, 13, 300, ae::EdgeId{3}, {ids[3], ids[4], ids[13], ids[12]});
+        const auto right = add_wake(72, 14, 302, ae::EdgeId{8}, {ids[7], ids[5], ids[15], ids[14]});
+        add_wake(73, 15, 304, left, {ids[12], ids[13], ids[9], ids[8]});
+        add_wake(74, 16, 306, right, {ids[14], ids[15], ids[11], ids[10]});
+    } else if (growth) {
+        add_wake(71, 13, 300, ae::EdgeId{3}, {ids[3], ids[4], ids[9], ids[8]});
+        add_wake(72, 14, 302, ae::EdgeId{8}, {ids[7], ids[5], ids[11], ids[10]});
+    }
+    const std::array trailing{ae::TrailingEdgeInput{ae::EdgeId{3}, {ids[3], ids[4]}},
+                              ae::TrailingEdgeInput{ae::EdgeId{8}, {ids[7], ids[5]}}};
+    const std::span<const ae::TrailingEdgeInput> releases =
+        with_te ? std::span{trailing} : std::span<const ae::TrailingEdgeInput>{};
+    const auto count = second ? ids.size() : growth ? std::size_t{12} : disjoint ? 8U : 6U;
+    const ae::GeometryInput input{std::span{ids}.first(count),
+                                  std::span{bindings}.first(count),
+                                  ae::SinglePositions{std::span{xyz}.first(3 * count)},
+                                  ae::SinglePositions{std::span{current}.first(3 * count)},
                                   edges,
                                   face_data,
                                   bands,
                                   {},
                                   quads,
                                   ae::SingleWord{.125},
-                                  test_geometry::context()};
+                                  context,
+                                  exact_time};
     auto geometry_work = test_geometry::workspace(plan);
     const auto owned = test_geometry::take(
         ae::prepare_owned_geometry(input, test_geometry::limits(), *geometry_work, plan));
     const ae::GlobalLimits bounds{steps, numerics::linear::EstimateAdmission{4096}};
     auto global = take(ae::GlobalWorkspace::create(plan, bounds.metadata));
+    const auto check = [&](const ae::GlobalTopology& topology) {
+        auto contact = ae::check_global_geometry(topology, owned, bounds, *global, plan);
+        if (!contact)
+            throw std::runtime_error("Case panel fixture contact failed");
+        return action(input, topology, std::move(*contact), bounds, *geometry_work, *global);
+    };
+    if (reference_topology)
+        return check(*reference_topology);
     const auto topology = ae::build_global_topology(
-        owned, ae::GlobalTopologyInput{roles, edge_roles, {}}, bounds, *global, plan);
+        owned, ae::GlobalTopologyInput{roles, edge_roles, releases}, bounds, *global, plan);
     if (!topology)
         throw std::runtime_error("Case panel fixture topology failed");
-    auto contact = ae::check_global_geometry(*topology, owned, bounds, *global, plan);
-    if (!contact)
-        throw std::runtime_error("Case panel fixture contact failed");
-    return std::move(*contact);
+    return check(*topology);
+}
+
+uvlas::aero::detail::GlobalContactState
+material_quad_contact(core::ResourcePlan& plan, std::optional<double> disjoint_translation = {},
+                      const aero::detail::GlobalTopology* reference_topology = nullptr,
+                      aero::detail::GeometryContext context = test_geometry::context()) {
+    return with_material_quad(
+        plan, disjoint_translation, reference_topology,
+        [](const auto&, const auto&, auto contact, const auto&, auto&, auto&) { return contact; },
+        MaterialQuadWake::None, MixedAdvection::Gust, 0., context);
+}
+
+enum class ExternalTestAttachment : std::uint8_t { Prescribed, Fixed };
+
+struct MixedMaterialTest {
+    ExternalTestAttachment attachment;
+    double translation, velocity;
+    std::span<const c::CaseMaterialSurfaceModel* const> foreign_models;
+    const c::PgAeroTrial* stage{};
+    const io::SiCase* other_case{};
+};
+
+constexpr double mixed_step = 0x1p-16;
+struct MixedWakeContinuation {
+    const c::WakeTransportClock& clock;
+    const c::CaseMixedAeroWake& release;
+    const c::PgAeroTrial& stage;
+    const c::CaseMaterialSurfaceModel& routes;
+    const c::PgAeroTrial* plus{};
+    const c::PgAeroTrial* minus{};
+    const c::PgAeroTrial* corrected{};
+    std::function<c::PgAeroTrial(MixedCorrection, std::uint64_t, double, double)> update;
+    std::function<c::PgAeroMotion(const c::PgAeroTrial&, double, double)> project;
+    std::function<c::CaseMaterialSurfaceModel(const c::PgAeroTrial&)> bind_loads;
+    std::function<c::PgWakeDirection(const c::PgAeroTrial&, double, double,
+                                     std::span<const c::PgWakeIncrement>)>
+        compose;
+    bool iterate;
+    bool coupled;
+    bool kinematic;
+    bool displacement;
+};
+
+struct MixedWakeBirthProof {
+    const c::WakeTransportClock& clock;
+    const c::CaseMixedAeroWake& birth;
+    const c::PgAeroTrial& current;
+    const c::CaseMaterialSurfaceModel& current_routes;
+    const MixedWakeContinuation* continuation{};
+    MixedAdvection advection{MixedAdvection::Gust};
+};
+
+Q mixed_wake_word(const aero::detail::ScalarWords& words) {
+    namespace ae = aero::detail;
+    if (const auto* scalar = std::get_if<ae::SingleWord>(&words))
+        return Q{scalar->value};
+    const auto& pair = std::get<ae::DoubleWord>(words);
+    return Q{pair.high} + Q{pair.low};
+}
+
+std::pair<Q, Q> mixed_wake_envelope(const aero::detail::ScaledEnclosure& value) {
+    const Q unit{std::scalbn(1., value.exponent())};
+    return {mixed_wake_word(value.center()) * unit, Q{value.radius()} * unit};
+}
+
+void verify_mixed_wake_trapezoid(const c::FreeWakeTrial& trial,
+                                 const c::DiscreteNonpenetrationInput& parent,
+                                 const c::DiscreteNonpenetrationInput& current,
+                                 std::span<const c::WakeMaterialPoint> released) {
+    namespace ae = aero::detail;
+    if (!trial.trapezoid) {
+        FAIL("New material must use trapezoidal transport");
+        return;
+    }
+    if (parent.wake.empty())
+        CHECK_FALSE(trial.bdf2);
+    const auto& time_step = *trial.trapezoid;
+    const auto& parent_velocity = take(time_step.parent_free_velocity()).get();
+    const auto& current_velocity = take(time_step.free_velocity()).get();
+    const auto parent_geometry = parent.contact.geometry();
+    const auto current_geometry = current.contact.geometry();
+    if (!parent_geometry || !current_geometry)
+        FAIL("Both solved endpoints retain the geometry used for transport");
+    const auto& before = parent_geometry->get();
+    const auto& after = current_geometry->get();
+    const auto parent_source = take(parent_velocity.source());
+    const auto current_source = take(current_velocity.source());
+    CHECK(parent_source.geometry == before.context());
+    CHECK(parent_source.stamp == parent.trial_stamp);
+    CHECK(parent_source.parent == parent.history.parent);
+    CHECK(current_source.geometry == after.context());
+    CHECK(current_source.stamp == current.trial_stamp);
+    CHECK(current_source.parent == current.history.parent);
+    REQUIRE(time_step.size() == released.size());
+    REQUIRE(parent_velocity.size() == released.size());
+    REQUIRE(current_velocity.size() == released.size());
+    for (std::size_t i = 0; i < released.size(); ++i) {
+        CAPTURE(i);
+        const auto row = take(time_step.row(i));
+        const auto previous_speed = take(parent_velocity.row(i));
+        const auto trial_speed = take(current_velocity.row(i));
+        const auto origin = released[i].release.point;
+        const auto particle = released[i].point;
+        CHECK(row.release == released[i].release);
+        CHECK_FALSE(row.prescribed_position);
+        CHECK(previous_speed.particle == origin);
+        CHECK(previous_speed.owner == origin);
+        CHECK(previous_speed.source_facets == 2 * test_geometry::take(before.counts()).quads);
+        if (parent.wake.empty())
+            CHECK_FALSE(previous_speed.includes_wake_quadrature);
+        CHECK(trial_speed.particle == particle);
+        CHECK(trial_speed.owner == particle);
+        CHECK(trial_speed.source_facets == 2 * test_geometry::take(after.counts()).quads);
+        const auto origin_xyz =
+            test_geometry::take(before.point_words(origin, ae::Configuration::Current));
+        const auto particle_xyz =
+            test_geometry::take(after.point_words(particle, ae::Configuration::Current));
+        for (std::size_t axis = 0; axis < origin_xyz.size(); ++axis) {
+            CAPTURE(axis);
+            const auto [before_center, before_error] =
+                mixed_wake_envelope(previous_speed.velocity[axis]);
+            const auto [after_center, after_error] =
+                mixed_wake_envelope(trial_speed.velocity[axis]);
+            const auto [center, error] = mixed_wake_envelope(row.residual[axis]);
+            const Q independent =
+                (mixed_wake_word(particle_xyz[axis]) - mixed_wake_word(origin_xyz[axis])) * 4 / 5 -
+                (before_center + after_center) / 2;
+            const Q radius = error + (before_error + after_error) / 2;
+            CHECK(radius < Q{1} / 1000000000);
+            CHECK(abs(center - independent) <= radius);
+        }
+    }
+}
+
+void verify_mixed_wake_bdf2(const c::FreeWakeTrial& trial,
+                            const c::DiscreteNonpenetrationInput& initial,
+                            const c::DiscreteNonpenetrationInput& previous,
+                            const c::DiscreteNonpenetrationInput& current,
+                            std::span<const c::WakeMaterialPoint> retained) {
+    namespace ae = aero::detail;
+    if (!trial.bdf2) {
+        FAIL("Existing material needs the same-interval BDF2 stencil");
+        return;
+    }
+    const auto initial_geometry = initial.contact.geometry();
+    const auto previous_geometry = previous.contact.geometry();
+    const auto current_geometry = current.contact.geometry();
+    if (!initial_geometry || !previous_geometry || !current_geometry)
+        FAIL("The BDF2 stencil must retain actual geometry at each clock node");
+    const auto& bdf2 = *trial.bdf2;
+    const auto& velocity = take(bdf2.free_velocity()).get();
+    CHECK(take(velocity.source()).geometry == current_geometry->get().context());
+    CHECK(take(velocity.source()).stamp == current.trial_stamp);
+    REQUIRE(bdf2.size() == retained.size());
+    REQUIRE(velocity.size() == retained.size());
+    const auto point = [](const auto& geometry, ae::PointId id) {
+        return test_geometry::take(geometry.get().point_words(id, ae::Configuration::Current));
+    };
+    for (std::size_t i = 0; i < retained.size(); ++i) {
+        CAPTURE(i);
+        const auto row = take(bdf2.row(i));
+        const auto speed = take(velocity.row(i));
+        CHECK(row.release == retained[i].release);
+        CHECK(speed.owner == retained[i].point);
+        const auto x0 = point(*initial_geometry, retained[i].release.point);
+        const auto x1 = point(*previous_geometry, retained[i].point);
+        const auto x2 = point(*current_geometry, retained[i].point);
+        for (std::size_t axis = 0; axis < x2.size(); ++axis) {
+            CAPTURE(axis);
+            const auto [speed_center, speed_error] = mixed_wake_envelope(speed.velocity[axis]);
+            const auto [center, error] = mixed_wake_envelope(row.residual[axis]);
+            const Q independent = (3 * mixed_wake_word(x2[axis]) - 4 * mixed_wake_word(x1[axis]) +
+                                   mixed_wake_word(x0[axis])) *
+                                      2 / 5 -
+                                  speed_center;
+            CHECK(error + speed_error < Q{1} / 1000000000);
+            CHECK(abs(center - independent) <= error + speed_error);
+        }
+    }
+}
+
+// The physical residual is evaluated separately through a fresh coupled action.
+class WakeAlgebraicOnly final : public numerics::linear::ConsumerEvaluator<double> {
+public:
+    [[nodiscard]] numerics::SupportedPrecision supported_precision() const noexcept override {
+        return numerics::SupportedPrecision::Binary64AndTwoWord;
+    }
+    [[nodiscard]] core::Result<core::ErrorCertificate>
+    assess(const numerics::PrecisionBuffer<double>&, const numerics::PrecisionBuffer<double>&,
+           const numerics::linear::Context&, const numerics::linear::ConsumerCheck& check,
+           core::CertificateContext expected) const override {
+        FAIL_CHECK("No additional algebraic consumers requested");
+        return core::ErrorCertificate::unevaluated(expected, check.budget);
+    }
+};
+
+// Small explicit Schur reference only. One unknown for each material coordinate.
+constexpr std::size_t wake_order = 24;
+auto retained_solution(const numerics::linear::Solution<double>& solution, std::size_t order) {
+    namespace ae = aero::detail;
+    std::vector<ae::ScalarWords> result;
+    result.reserve(order);
+    const auto& storage = solution.values().storage();
+    if (const auto* one = std::get_if<numerics::Binary64<double>>(&storage)) {
+        for (std::size_t i = 0; i < order; ++i)
+            result.emplace_back(ae::SingleWord{one->values.values()[i]});
+    } else {
+        const auto& stored = std::get<numerics::TwoWord<double>>(storage);
+        for (std::size_t i = 0; i < order; ++i)
+            result.emplace_back(ae::DoubleWord{stored.hi.values()[i], stored.lo.values()[i]});
+    }
+    return result;
+}
+
+auto wake_linear_context(const aero::detail::GeometryContext& geometry) {
+    return numerics::linear::Context{
+        {geometry.fingerprint, geometry.model, geometry.current, core::ChartGeneration{1},
+         core::SparsityGeneration{2}, core::NumericalGeneration{81}, core::ScaleGeneration{82},
+         geometry.precision, core::Precision::Binary64, core::WakePolicyGeneration{5},
+         core::TimeIntervalGeneration{6}, core::BackendGeneration{7}},
+        geometry.diagnostics.trial.value_or(core::TrialId{0}),
+        core::ScopeId{83},
+        core::ScopeId{84},
+        geometry.time};
+}
+auto solve_wake_schur(std::span<const double> jacobian, std::span<const double> rhs,
+                      const aero::detail::GeometryContext& geometry, core::ResourcePlan& plan) {
+    namespace ls = numerics::linear;
+    namespace ae = aero::detail;
+    constexpr core::Index n = wake_order;
+    const auto context = wake_linear_context(geometry);
+    std::array<double, wake_order> scale{};
+    scale.fill(1.);
+    std::array<ls::UnitDimensions, wake_order> position{}, velocity{};
+    position.fill({1, 0, 0, 0, 0, 0, 0});
+    velocity.fill({1, 0, -1, 0, 0, 0, 0});
+    const ls::Scales scales{scale, scale, position, velocity, context};
+    const ls::Limits limits{n, 1, 0, 5, ls::EstimateAdmission{1U << 20U}};
+    const ls::Accuracy accuracy{ls::Norm::Infinity,     1e-24, 0., 1e-22, core::ObservationId{85},
+                                core::ObservationId{86}};
+    constexpr auto operation = core::Operation::SolveLinear;
+    const auto matrix = take(numerics::DenseReal::copy({n, n, n}, jacobian, plan, operation));
+    auto source = take(numerics::DenseReal::copy({n, 1, n}, rhs, plan, operation));
+    const auto right = take(numerics::PrecisionBuffer<double>::binary64(
+        std::move(source), core::NumericalGeneration{87}));
+    const ls::DenseOperator op{matrix, context};
+    auto prepared = take(ls::DensePrepared::prepare(op, scales, limits, plan));
+    const WakeAlgebraicOnly algebraic;
+    const ls::Precision<double> precision{
+        ls::RetainedPrecision{core::NumericalGeneration{88}}, {}, algebraic};
+    const auto solved = take(ls::solve_linear(op, ls::Rhs{right, context, core::RhsGeneration{89}},
+                                              scales, precision, accuracy, limits, prepared, plan));
+    const auto reference = retained_solution(solved, wake_order);
+    // Material order alternates retained BDF2 and newly detached trapezoid points.
+    std::array<double, wake_order / 3> factors{};
+    for (std::size_t i = 0; i < factors.size(); ++i)
+        factors[i] = i % 2 == 0 ? 5. / 6. : 5. / 4.;
+    auto key = context.cache;
+    key.matrix = core::NumericalGeneration{91};
+    const ls::FixedPreconditionerIdentity identity{context, key};
+    auto projected = std::vector<double>(jacobian.begin(), jacobian.end());
+    const auto system = take(c::WakeSchurSystem::prepare(projected, factors, identity, plan));
+    std::ranges::fill(projected, 0.);
+    factors.fill(0.);
+    check_failure(c::WakeSchurSystem::prepare(jacobian, factors, identity, plan),
+                  core::FailureCode::InvalidInput);
+    std::array<double, wake_order> x{}, hi{}, lo{}, errors{}, lower{}, preconditioned{};
+    for (std::size_t j = 0; j < wake_order; ++j)
+        x[j] = (static_cast<double>(j) + 1.) / 32.;
+    const auto held = plan.allocated_bytes();
+    REQUIRE(system.apply_word(x, hi, lo, errors));
+    REQUIRE(system.absolute_action_lower(x, lower));
+    REQUIRE(system.apply(x, preconditioned));
+    CHECK(plan.allocated_bytes() == held);
+    for (std::size_t i = 0; i < wake_order; ++i) {
+        Q action = 0, denominator = 0;
+        for (std::size_t j = 0; j < wake_order; ++j) {
+            const Q term = Q{jacobian[j * wake_order + i]} * Q{x[j]};
+            action += term;
+            denominator += abs(term);
+        }
+        CHECK(abs(action - Q{hi[i]} - Q{lo[i]}) <= Q{errors[i]});
+        CHECK(lower[i] > 0.);
+        CHECK(Q{lower[i]} <= denominator);
+        const Q inverse = (i / 3) % 2 == 0 ? Q{5} / 6 : Q{5} / 4;
+        CHECK(abs(Q{preconditioned[i]} - inverse * Q{x[i]}) < Q{1e-15});
+    }
+    x[0] = -1.;
+    check_failure(system.absolute_action_lower(x, lower), core::FailureCode::InvalidInput);
+    check_failure(system.apply_word({}, hi, lo, errors), core::FailureCode::InvalidInput);
+    check_failure(system.apply(x, {}), core::FailureCode::InvalidInput);
+    x[0] = std::numeric_limits<double>::infinity();
+    check_failure(system.apply(x, preconditioned), core::FailureCode::Nonfinite);
+    const ls::GmresLimits gmres{n, 1, ls::EstimateAdmission{1U << 20U}};
+    auto workspace = ls::GmresPrepared::prepare(system, system, scales, gmres, plan);
+    REQUIRE(workspace);
+    const ls::Precision<double> retain{
+        ls::RetainedPrecision{core::NumericalGeneration{92}}, {}, algebraic};
+    const auto run = [&](const ls::GmresLimits& budget) {
+        return ls::solve_linear(system, system, ls::Rhs{right, context, core::RhsGeneration{89}},
+                                scales, retain, accuracy, budget, *workspace, plan);
+    };
+    auto insufficient = gmres;
+    insufficient.maximum_operator_actions = 1;
+    const auto rejected = run(insufficient);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().diagnostics().stop == ls::GmresStopReason::OperatorLimit);
+    const auto iterative = run(gmres);
+    if (!iterative) {
+        FAIL("GMRES failure " << static_cast<int>(iterative.error().diagnostics().stop)
+                              << " actions " << iterative.error().diagnostics().operator_actions);
+    }
+    const auto counts = iterative->diagnostics();
+    CHECK(counts.stop == ls::GmresStopReason::Qualified);
+    CHECK(counts.operator_actions <= 512);
+    CHECK(counts.operator_actions == counts.forward_actions + counts.absolute_actions);
+    CHECK(counts.absolute_actions > 0);
+    CHECK(counts.preconditioner_actions > 0);
+    CHECK(counts.total_action_callbacks == counts.operator_actions + counts.preconditioner_actions);
+    const auto answer = retained_solution(iterative->solution(), wake_order);
+    for (std::size_t i = 0; i < wake_order; ++i)
+        CHECK(abs(mixed_wake_word(answer[i]) - mixed_wake_word(reference[i])) < Q{1e-22});
+    return answer;
+}
+
+auto solve_joint_wake(const c::WakePositionAction& system, const c::FreeWakeTrial& trial,
+                      core::ResourcePlan& plan, std::optional<double> velocity_error,
+                      const c::FreeWakeTrial* imposed) {
+    namespace ls = numerics::linear;
+    const auto n = wake_order + 2 + (velocity_error ? 1U : 0U);
+    const auto order = static_cast<core::Index>(n);
+    REQUIRE(system.order() == order);
+    const auto context = system.context();
+    std::vector<double> scale(n, 1.), rhs(n);
+    if (velocity_error)
+        rhs.back() = -*velocity_error;
+    for (std::size_t j = 0; j < wake_order; ++j) {
+        const auto row = take(trial.material_row(j / 3));
+        const auto [value, radius] = mixed_wake_envelope(
+            imposed ? take(imposed->material_correction(j / 3, 10000)).defect[j % 3]
+                    : row.residual[j % 3]);
+        rhs[j + 2] = -value.convert_to<double>();
+        REQUIRE(abs(value + Q{rhs[j + 2]}) + radius < Q{1} / 1000000000000);
+    }
+    std::vector<ls::UnitDimensions> variable(n), velocity(n);
+    std::ranges::fill(variable, ls::UnitDimensions{1, 0, 0, 0, 0, 0, 0});
+    variable[0] = variable[1] = {2, 0, -1, 0, 0, 0, 0};
+    std::ranges::fill(velocity, ls::UnitDimensions{1, 0, -1, 0, 0, 0, 0});
+    if (velocity_error)
+        variable.back() = velocity.back();
+    const ls::Scales scales{scale, scale, variable, velocity, context};
+    constexpr auto operation = core::Operation::SolveLinear;
+    const auto pack = [&](const auto& values) {
+        auto source = take(numerics::DenseReal::copy({order, 1, order}, values, plan, operation));
+        return take(numerics::PrecisionBuffer<double>::binary64(std::move(source),
+                                                                core::NumericalGeneration{87}));
+    };
+    const auto right = pack(rhs);
+    const WakeAlgebraicOnly algebraic;
+    const ls::Precision<double> precision{
+        ls::RetainedPrecision{core::NumericalGeneration{92}}, {}, algebraic};
+    const ls::Accuracy accuracy{ls::Norm::Infinity,     1e-24, 0., 1e-22, core::ObservationId{85},
+                                core::ObservationId{86}};
+    const ls::GmresLimits gmres{order, 1, ls::EstimateAdmission{1U << 20U}};
+    auto workspace = ls::GmresPrepared::prepare(system, system, scales, gmres, plan);
+    REQUIRE(workspace);
+    const auto iterative =
+        ls::solve_linear(system, system, ls::Rhs{right, context, core::RhsGeneration{89}}, scales,
+                         precision, accuracy, gmres, *workspace, plan);
+    if (!iterative) {
+        FAIL("joint solve stop " << static_cast<int>(iterative.error().diagnostics().stop)
+                                 << " actions "
+                                 << iterative.error().diagnostics().operator_actions);
+    }
+    CHECK(iterative->diagnostics().stop == ls::GmresStopReason::Qualified);
+    const auto counts = iterative->diagnostics();
+    CHECK(counts.operator_actions == counts.forward_actions + counts.absolute_actions);
+    CHECK(counts.absolute_actions > 0);
+    CHECK(counts.preconditioner_actions > 0);
+    const auto answer = retained_solution(iterative->solution(), n);
+    // Only the independent LU comparison probes unit vectors. Retain both words
+    // and radii for a separate rational residual check.
+    std::vector<double> matrix_values(n * n);
+    std::vector<Q> centers(n * n), widths(n * n);
+    std::vector<double> x(n), hi(n), lo(n), errors(n), lower(n);
+    const auto held = plan.allocated_bytes();
+    for (std::size_t j = 0; j < n; ++j) {
+        x[j] = 1.;
+        REQUIRE(system.apply_word(x, hi, lo, errors));
+        x[j] = 0.;
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto index = j * n + i;
+            matrix_values[index] = hi[i];
+            centers[index] = Q{hi[i]} + Q{lo[i]};
+            widths[index] = Q{errors[i]};
+            REQUIRE(abs(Q{lo[i]}) + widths[index] < Q{1} / 1000000000000);
+        }
+    }
+    for (std::size_t j = 0; j < n; ++j)
+        x[j] = (static_cast<double>(j) + 1.) / 32.;
+    REQUIRE(system.apply_word(x, hi, lo, errors));
+    REQUIRE(system.absolute_action_lower(x, lower));
+    std::vector<double> preconditioned(n);
+    REQUIRE(system.apply(x, preconditioned));
+    CHECK(plan.allocated_bytes() == held);
+    for (std::size_t i = 0; i < n; ++i) {
+        Q action = 0, denominator = 0, radius = 0;
+        for (std::size_t j = 0; j < n; ++j) {
+            const Q term = centers[j * n + i] * Q{x[j]};
+            action += term;
+            denominator += abs(term);
+            radius += widths[j * n + i] * Q{x[j]};
+        }
+        CHECK(abs(action - Q{hi[i]} - Q{lo[i]}) <= radius + Q{errors[i]});
+        CHECK(lower[i] >= 0.);
+        CHECK(Q{lower[i]} <= denominator + radius);
+        const Q factor = i < 2 || i >= wake_order + 2 ? Q{1}
+                         : ((i - 2) / 3) % 2 == 0     ? Q{5} / 6
+                                                      : Q{5} / 4;
+        CHECK(abs(Q{preconditioned[i]} - factor * Q{x[i]}) < Q{1e-15});
+    }
+    check_failure(system.apply_word({}, hi, lo, errors), core::FailureCode::InvalidInput);
+    check_failure(system.apply(x, {}), core::FailureCode::InvalidInput);
+    x[2] = -1.;
+    check_failure(system.absolute_action_lower(x, lower), core::FailureCode::InvalidInput);
+    x[2] = std::numeric_limits<double>::infinity();
+    check_failure(system.apply_word(x, hi, lo, errors), core::FailureCode::Nonfinite);
+    check_failure(system.apply(x, preconditioned), core::FailureCode::Nonfinite);
+    const auto matrix =
+        take(numerics::DenseReal::copy({order, order, order}, matrix_values, plan, operation));
+    const ls::DenseOperator op{matrix, context};
+    const ls::Limits limits{order, 1, 0, 5, ls::EstimateAdmission{1U << 20U}};
+    auto prepared = take(ls::DensePrepared::prepare(op, scales, limits, plan));
+    const auto lu = [&](const auto& b, core::RhsGeneration generation) {
+        const auto result = take(ls::solve_linear(op, ls::Rhs{b, context, generation}, scales,
+                                                  precision, accuracy, limits, prepared, plan));
+        return retained_solution(result, n);
+    };
+    const auto first = lu(right, core::RhsGeneration{89});
+    // Correct the binary64 matrix rounding once with the two-word residual.
+    std::vector<double> remainder(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        Q residual = Q{rhs[i]};
+        for (std::size_t j = 0; j < n; ++j)
+            residual -= centers[j * n + i] * mixed_wake_word(first[j]);
+        remainder[i] = residual.convert_to<double>();
+    }
+    const auto second = lu(pack(remainder), core::RhsGeneration{90});
+    const auto reference = [&](std::size_t i) -> Q {
+        return mixed_wake_word(first[i]) + mixed_wake_word(second[i]);
+    };
+    for (std::size_t i = 0; i < n; ++i) {
+        CAPTURE(i);
+        CHECK(abs(mixed_wake_word(answer[i]) - reference(i)) < Q{1e-22});
+        for (const bool direct : {false, true}) {
+            Q residual = Q{rhs[i]}, radius = 0;
+            for (std::size_t j = 0; j < n; ++j) {
+                const Q component = direct ? reference(j) : mixed_wake_word(answer[j]);
+                residual -= centers[j * n + i] * component;
+                radius += widths[j * n + i] * abs(component);
+            }
+            CHECK(abs(residual) + radius <= Q{1e-24});
+        }
+    }
+    if (velocity_error) {
+        CHECK(abs(mixed_wake_word(answer.back()) + Q{*velocity_error}) < Q{1e-22});
+        CHECK(abs(centers[(n - 1) * n]) < Q{1e-22});
+        CHECK(abs(centers[(n - 1) * n + 1]) > Q{1} / 2);
+    }
+    return answer;
+}
+struct MixedWakeNumerics {
+    const c::DiscreteKnownFlowInput& parent_flow;
+    const c::DiscreteVectorLoadInput& load;
+    const c::DiscreteNonpenetrationLimits& action;
+    const c::DiscreteCirculationRequest& request;
+    aero::detail::SharedP1Workspace& shared;
+    aero::detail::LocalPacketWorkspace& local;
+    aero::detail::P1Workspace& kernel;
+    const PgPreparedPatch& patch;
+    const PgReferenceLimits& preparation;
+    const PgPreparedReferenceProjection& projection;
+    const PgVolumePositionLimits& apply;
+};
+
+struct OriginalWakeWork {
+    using Axes = std::array<std::pair<Q, Q>, 3>;
+    std::vector<c::DiscreteOriginalLoadContribution> loads;
+    std::vector<Axes> work;
+};
+
+OriginalWakeWork original_wake_work(const c::DiscreteKnownLoads& loads,
+                                    const c::CaseMaterialSurfaceModel& routes,
+                                    const MixedWakeNumerics& resources, bool differential,
+                                    core::ResourcePlan& plan) {
+    namespace ae = aero::detail;
+    OriginalWakeWork result;
+    REQUIRE(loads.original_count() == 24);
+    result.loads.reserve(loads.original_count());
+    if (differential)
+        result.work.resize(loads.original_count());
+    std::size_t structural = 0;
+    for (std::size_t i = 0; i < loads.original_count(); ++i) {
+        const auto item = take(differential ? loads.original_direction(i) : loads.original(i));
+        result.loads.push_back(item);
+        if (!differential)
+            continue;
+        auto force = routes.pullback_direction(loads, i, resources.patch, resources.projection,
+                                               resources.preparation, resources.apply, plan);
+        if (item.face == ae::PhysicalFaceId{8}) {
+            check_failure(force, core::FailureCode::Unsupported);
+            continue;
+        }
+        REQUIRE(item.face == ae::PhysicalFaceId{17});
+        REQUIRE(force);
+        REQUIRE(force->surface.surface_id == 1);
+        REQUIRE(force->force.size() == resources.patch.translation().size());
+        ++structural;
+        for (std::size_t j = 0; j < force->force.size(); ++j) {
+            const auto& coefficient = force->force.values()[j];
+            if (!coefficient)
+                FAIL("Missing structural load coefficient");
+            const Q multiplier = q(resources.patch.reference_coordinates()[j][0]) -
+                                 3 * q(resources.patch.translation()[j]);
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto [value, radius] = mixed_wake_envelope((*coefficient)[k]);
+                auto& pair = result.work[i][k];
+                pair.first += multiplier * value;
+                pair.second += abs(multiplier) * radius;
+            }
+        }
+    }
+    if (differential)
+        REQUIRE(structural == 12);
+    return result;
+}
+
+void verify_original_wake_work(const OriginalWakeWork& up, const OriginalWakeWork& down,
+                               const OriginalWakeWork& tangent, double step) {
+    namespace ae = aero::detail;
+    const Q tolerance = Q{1} / 1000000000;
+    REQUIRE(up.loads.size() == tangent.loads.size());
+    REQUIRE(down.loads.size() == tangent.loads.size());
+    REQUIRE(tangent.work.size() == tangent.loads.size());
+    std::array<Q, 3> difference{}, uncertainty{};
+    bool edge_active = false, area_active = false;
+    for (std::size_t i = 0; i < tangent.loads.size(); ++i) {
+        CAPTURE(i);
+        const auto& item = tangent.loads[i];
+        for (const auto* endpoint : {&up.loads[i], &down.loads[i]}) {
+            REQUIRE(item.face == endpoint->face);
+            REQUIRE(item.facet == endpoint->facet);
+            REQUIRE(item.local_vertex == endpoint->local_vertex);
+            REQUIRE(item.canonical == endpoint->canonical);
+            REQUIRE(item.edge == endpoint->edge);
+        }
+        for (std::size_t k = 0; k < 3; ++k) {
+            const auto [a, da] = mixed_wake_envelope(up.loads[i].force[k]);
+            const auto [b, db] = mixed_wake_envelope(down.loads[i].force[k]);
+            const auto [value, radius] = mixed_wake_envelope(item.force[k]);
+            const Q reference = (a - b) / (2 * Q{step});
+            const Q bound = (da + db) / (2 * Q{step});
+            const Q force_error = abs(value - reference) + radius + bound;
+            CHECK(force_error < tolerance);
+            if (item.face != ae::PhysicalFaceId{17})
+                continue;
+            const bool leading =
+                item.canonical == ae::PointId{101} || item.canonical == ae::PointId{102};
+            const Q displacement = leading ? Q{3} / 4 : Q{3} / 2;
+            const auto& [work, width] = tangent.work[i][k];
+            const Q residual = work - displacement * reference;
+            const Q error = width + displacement * bound;
+            const Q contribution_error = abs(residual) + error;
+            CHECK(contribution_error < 2 * tolerance);
+            difference[k] += residual;
+            uncertainty[k] += error;
+            if (abs(reference) > bound + tolerance) {
+                if (item.edge)
+                    edge_active = true;
+                else
+                    area_active = true;
+            }
+        }
+    }
+    CHECK(edge_active);
+    CHECK(area_active);
+    for (std::size_t k = 0; k < 3; ++k) {
+        const Q total_error = abs(difference[k]) + uncertainty[k];
+        CHECK(total_error < 2 * tolerance);
+    }
+}
+
+struct MixedWakeLoads {
+    c::DiscreteKnownLoads first;
+    std::optional<c::DiscreteKnownLoads> second;
+};
+
+void verify_mixed_position_action(const c::FreeWakeTrial& trial,
+                                  std::span<const c::WakeMaterialPoint> frontier,
+                                  const c::DiscreteFreeWakeDirection& perturbation,
+                                  std::span<const c::NonpenetrationVector> seeds, bool axial) {
+    check_failure(trial.material_position_dual(frontier.size()), core::FailureCode::InvalidInput);
+    REQUIRE(frontier.size() == 8);
+    REQUIRE(seeds.size() == frontier.size());
+    Q forward{}, transpose{}, error{}, fluid{};
+    for (std::size_t i = 0; i < frontier.size(); ++i) {
+        CAPTURE(i);
+        const auto row = take(trial.material_row(i));
+        const auto dual = take(trial.material_position_dual(i));
+        CHECK(dual.release == frontier[i].release);
+        if (!row.direction) {
+            FAIL("A differentiated transport row must own its tangent");
+            return;
+        }
+        const bool retained = i % 2 == 0;
+        // The two stencils have step 5/4 s. Order is current, previous, older.
+        const auto weights = retained ? std::array{6, -8, 2} : std::array{4, -4, 0};
+        const auto column = static_cast<std::size_t>(frontier[i].point.value() - 101);
+        REQUIRE(column < perturbation.displacements.size());
+        REQUIRE(perturbation.points[column] == frontier[i].point);
+        const auto& dx = perturbation.displacements[column];
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            CAPTURE(axis);
+            const auto seed = mixed_wake_word(seeds[i][axis]);
+            const auto shift = mixed_wake_word(dx[axis]);
+            const auto [value, radius] = mixed_wake_envelope((*row.direction)[axis]);
+            if (axial)
+                CHECK(abs(value - Q{weights[0]} * shift / 5) + radius < Q{1} / 1000000000);
+            forward += seed * value;
+            error += abs(seed) * radius;
+            for (std::size_t time = 0; time < 3; ++time) {
+                const auto [weight, width] = mixed_wake_envelope(dual.stencil[time][axis]);
+                CHECK(abs(weight - Q{weights[time]} * seed / 5) <= width);
+                CHECK(width < Q{1} / 1000000000);
+                if (time == 0) {
+                    transpose += shift * weight;
+                    error += abs(shift) * width;
+                }
+            }
+        }
+    }
+    // Parent geometry, circulation, strengths and ambient parameters stay fixed.
+    // Add each current fluid pullback once, including the moving query.
+    if (!trial.trapezoid || !trial.bdf2) {
+        FAIL("Both transport stencils must own their current velocity pullbacks");
+        return;
+    }
+    for (const auto* part : std::array{&*trial.trapezoid, &*trial.bdf2}) {
+        const auto& velocity = take(part->free_velocity()).get();
+        REQUIRE(velocity.point_count() == perturbation.points.size());
+        for (std::size_t i = 0; i < velocity.point_count(); ++i) {
+            const auto point = take(velocity.point_dual(i));
+            CHECK(point.point == perturbation.points[i]);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const auto shift = mixed_wake_word(perturbation.displacements[i][axis]);
+                const auto [weight, radius] = mixed_wake_envelope(point.position[axis]);
+                fluid += shift * weight;
+                error += abs(shift) * radius;
+            }
+        }
+    }
+    CHECK(error < Q{1} / 1000000000);
+    CHECK(abs(forward - transpose - fluid) <= error);
+    if (!axial)
+        CHECK(abs(fluid) > error);
+}
+
+MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeBirthProof& proof,
+                                       const c::DiscreteNonpenetrationInput& source,
+                                       const c::DiscreteKnownLoads& initial_loads,
+                                       const MixedWakeNumerics& resources,
+                                       core::ResourcePlan& plan) {
+    namespace ae = aero::detail;
+    constexpr std::array faces{ae::PhysicalFaceId{17}, ae::PhysicalFaceId{8}};
+    const auto bind_words = [&](const c::DiscreteKnownLoads& loads,
+                                std::array<c::DiscreteCollocation, 2>& rows) {
+        const auto& solved = take(loads.circulation()).get();
+        const auto& gamma = take(solved.solution()).get().values().storage();
+        const auto coefficient = [&](std::size_t column) -> ae::ScalarWords {
+            if (const auto* binary = std::get_if<numerics::Binary64<double>>(&gamma))
+                return ae::SingleWord{binary->values.values()[column]};
+            const auto& paired = std::get<numerics::TwoWord<double>>(gamma);
+            return ae::DoubleWord{paired.hi.values()[column], paired.lo.values()[column]};
+        };
+        for (std::size_t column = 0; column < rows.size(); ++column) {
+            const auto face = take(solved.row(column)).face;
+            REQUIRE((face == faces[0] || face == faces[1]));
+            rows[face == faces[0] ? 0 : 1].circulation = coefficient(column);
+        }
+    };
+    REQUIRE(source.collocations.size() == 2);
+    std::array initial_rows{source.collocations[0], source.collocations[1]};
+    bind_words(initial_loads, initial_rows);
+    auto initial = source;
+    initial.collocations = initial_rows;
+    std::array current_rows{take(proof.current.collocation(0)), take(proof.current.collocation(1))};
+    const std::array panels{
+        c::DiscreteWakePanel{ae::FacetId{300}, c::AttachedWakeFront{}, ae::P1StrengthId{81}},
+        c::DiscreteWakePanel{ae::FacetId{302}, c::AttachedWakeFront{}, ae::P1StrengthId{82}}};
+    const auto& contact = take(proof.current.contact()).get();
+    const c::DiscreteNonpenetrationInput draft{contact,
+                                               current_rows,
+                                               panels,
+                                               {source.history.parent, {}},
+                                               {713, 3},
+                                               source.flow_stamp,
+                                               p::RequestedSide::Automatic};
+    const auto derive = [&](const c::DiscreteNonpenetrationInput& preceding) {
+        return c::derive_wake_strength_transition(
+            typed, proof.clock, {preceding, proof.birth.parent.points}, initial_loads,
+            {draft, proof.birth.points}, proof.birth.epoch, proof.birth.limits, plan);
+    };
+    const auto transition = take(derive(initial));
+    REQUIRE(transition.history().size() == 2);
+    REQUIRE(transition.parents().size() == 2);
+    REQUIRE(transition.history_material().size() == 2);
+    constexpr std::array starts{ae::PointId{104}, ae::PointId{108}};
+    constexpr std::array ends{ae::PointId{105}, ae::PointId{106}};
+    const auto words = [](const ae::ScalarWords& value) {
+        const auto bits = [](double word) { return std::bit_cast<std::uint64_t>(word); };
+        if (const auto* binary = std::get_if<ae::SingleWord>(&value))
+            return std::array<std::uint64_t, 3>{1, bits(binary->value), 0};
+        const auto& paired = std::get<ae::DoubleWord>(value);
+        return std::array<std::uint64_t, 3>{2, bits(paired.high), bits(paired.low)};
+    };
+    const bool axial = proof.advection != MixedAdvection::Gust;
+    if (!axial)
+        REQUIRE(words(initial_rows[0].circulation) != words(initial_rows[1].circulation));
+    for (std::size_t i = 0; i < transition.history().size(); ++i) {
+        CHECK(transition.history()[i].id == ae::P1StrengthId{81 + i});
+        CHECK(transition.parents()[i].id == ae::P1StrengthId::bound(faces[i]));
+        CHECK_FALSE(transition.parents()[i].reversed);
+        const auto& history = transition.history_material()[i];
+        CHECK(history.from == starts[i]);
+        CHECK(history.to == ends[i]);
+        CHECK(history.epoch == proof.birth.epoch);
+        CHECK(words(transition.history()[i].strength) == words(initial_rows[i].circulation));
+    }
+    const auto& trial_material = take(proof.current.wake_material()).get();
+    CHECK(transition.material().binding().current_geometry ==
+          trial_material.binding().current_geometry);
+
+    struct VelocityColumn {
+        std::array<c::WakeKinematicVelocity, 2> rows;
+        std::vector<c::EdgeMidpointVelocity> edges;
+        const c::PgAeroMotion* geometry{};
+        const c::PgWakeDirection* joint{};
+    };
+    const auto solve = [&](const c::PgAeroTrial& stage,
+                           const c::DiscreteNonpenetrationInput& boundary,
+                           const c::DiscreteKnownFlowInput& ambient, std::uint64_t step,
+                           const c::FixedBdf2Circulation* stencil = nullptr,
+                           const c::DiscreteFreeWakeDirection* tangent = nullptr,
+                           const VelocityColumn* motion = nullptr) {
+        const auto geometry = boundary.contact.geometry();
+        if (!geometry)
+            FAIL("Loads must use the checked mixed geometry");
+        const auto context = geometry->get().context();
+        auto request = resources.request;
+        request.scales.context.cache.geometry = context.current;
+        request.scales.context.time = context.time;
+        request.scales.context.trial = context.diagnostics.trial.value_or(core::TrialId{0});
+        request.rhs_generation = core::RhsGeneration{4 + step};
+        request.retained_generation = core::NumericalGeneration{31 + step};
+        auto spec = resources.load;
+        spec.stamp = boundary.trial_stamp;
+        spec.circulation = request.retained_generation;
+        std::vector<c::EdgeMidpointVelocity> edges;
+        edges.reserve(stage.midpoint_count());
+        for (std::size_t i = 0; i < stage.midpoint_count(); ++i)
+            edges.push_back(take(stage.midpoint(i)));
+        spec.edges = edges;
+        if (stencil) {
+            spec.fixed_bdf2 = stencil;
+            spec.rates = {};
+        }
+        if (tangent) {
+            const auto& zero = tangent->uniform_flow;
+            const auto site = [&](std::size_t index) {
+                if (motion && motion->geometry) {
+                    REQUIRE(motion->geometry->rows.size() == faces.size());
+                    REQUIRE(motion->geometry->rows.values()[index]);
+                    return *motion->geometry->rows.values()[index];
+                }
+                const auto query =
+                    test_geometry::take(boundary.collocations[index].query.definition());
+                const auto position = std::holds_alternative<ae::FreePoint>(query.definition)
+                                          ? std::optional{zero}
+                                          : std::nullopt;
+                return c::CirculationCollocationDirection{faces[index],
+                                                          position,
+                                                          {zero, zero},
+                                                          motion ? motion->rows[index].response
+                                                                 : zero};
+            };
+            const std::array drows{site(1), site(0)};
+            const c::DiscreteCirculationDirection variation{tangent->points, tangent->displacements,
+                                                            drows, zero};
+            auto speeds = edges;
+            if (motion)
+                speeds = motion->edges;
+            else
+                for (auto& speed : speeds)
+                    speed.velocity = zero;
+            const auto state = motion && motion->joint
+                                   ? take(motion->joint->loads(spec.circulation))
+                                   : c::DiscreteImplicitVectorLoadDirection{
+                                         spec.stamp, spec.circulation, variation, speeds, {}};
+            auto linear = request;
+            linear.rhs_generation = core::RhsGeneration{53};
+            linear.retained_generation = core::NumericalGeneration{54};
+            return take(c::solve_discrete_known_loads(
+                boundary, spec, ambient, c::KnownLoadTangent{state, tangent->flow_time, linear},
+                resources.action, request, resources.shared, resources.local, resources.kernel,
+                plan));
+        }
+        return take(c::solve_discrete_known_loads(boundary, spec, ambient, std::monostate{},
+                                                  resources.action, request, resources.shared,
+                                                  resources.local, resources.kernel, plan));
+    };
+    auto current = draft;
+    current.history = {source.history.parent, transition.history()};
+    auto current_flow = resources.parent_flow;
+    current_flow.time = take(proof.current.known_flow_time());
+    auto current_loads = solve(proof.current, current, current_flow, 1);
+    bind_words(current_loads, current_rows);
+    const c::FreeWakeTrialLimits transport_limits{
+        proof.birth.limits, proof.birth.limits, {resources.action, proof.birth.points.size()}};
+    const auto evaluate = [&](const c::CheckedFreeWakeLoads& checked) {
+        return c::evaluate_free_wake_trial(
+            typed, proof.clock, {{initial, proof.birth.parent.points}, resources.parent_flow, {}},
+            {{current, proof.birth.points}, current_flow, {}}, {}, proof.birth.epoch, {}, checked,
+            transport_limits, resources.shared, resources.local, resources.kernel, plan);
+    };
+    check_failure(evaluate({current_loads, initial_loads}), core::FailureCode::StaleGeneration);
+    const auto same_trial = take(evaluate({initial_loads, current_loads}));
+    verify_mixed_wake_trapezoid(same_trial, initial, current, proof.birth.points);
+
+    const auto verify_order = [&](const c::FreeWakeTrial& trial,
+                                  std::span<const c::WakeMaterialPoint> points, bool second_step) {
+        check_failure(trial.material_row(points.size()), core::FailureCode::InvalidInput);
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const auto row = take(trial.material_row(i));
+            CHECK(row.release == points[i].release);
+            if (!axial)
+                continue;
+            for (std::size_t axis = 0; axis < row.residual.size(); ++axis) {
+                CAPTURE(second_step, i, axis);
+                const auto [center, radius] = mixed_wake_envelope(row.residual[axis]);
+                // At constant axial speed, only the displaced old particle
+                // changes rate: 3 (1/8 m) / (2 * 5/4 s) = 3/20 m/s.
+                const bool displaced = second_step && proof.advection == MixedAdvection::Shifted &&
+                                       points[i].point == ae::PointId{109} && axis == 0;
+                const Q expected = displaced ? Q{3} / 20 : Q{0};
+                CHECK(abs(center - expected) + radius < Q{1} / 1000000000);
+            }
+        }
+    };
+    verify_order(same_trial, proof.birth.points, false);
+    check_failure(same_trial.material_position_dual(0), core::FailureCode::InvalidInput);
+
+    std::optional<c::DiscreteKnownLoads> second_loads;
+    if (const auto* next = proof.continuation) {
+        const auto frontier = next->release.points;
+        REQUIRE(frontier.size() == 8);
+        const auto& continued = take(next->stage.wake_material()).get();
+        REQUIRE(continued.size() == frontier.size());
+        CHECK(continued.binding().parent_geometry == trial_material.binding().current_geometry);
+        for (std::size_t i = 0; i < frontier.size(); ++i) {
+            const auto row = take(continued.row(i));
+            CHECK(row.current.point == frontier[i].point);
+            CHECK(row.current.release == frontier[i].release);
+            CHECK(row.current.wake_facet == frontier[i].wake_facet);
+            if (i % 2 == 0) {
+                if (row.parent) {
+                    const auto& previous = proof.birth.points[i / 2];
+                    CHECK(row.parent->point == previous.point);
+                    CHECK(row.parent->release == previous.release);
+                    CHECK(row.parent->wake_facet == previous.wake_facet);
+                } else {
+                    FAIL("A retained point must keep the preceding material owner");
+                }
+            } else {
+                CHECK_FALSE(row.parent);
+            }
+        }
+        check_failure(continued.row(frontier.size()), core::FailureCode::InvalidInput);
+        std::array next_rows{take(next->stage.collocation(0)), take(next->stage.collocation(1))};
+        const std::array next_panels{
+            c::DiscreteWakePanel{ae::FacetId{300}, c::AttachedWakeFront{}, ae::P1StrengthId{91}},
+            c::DiscreteWakePanel{ae::FacetId{302}, c::AttachedWakeFront{}, ae::P1StrengthId{92}},
+            c::DiscreteWakePanel{ae::FacetId{304}, ae::P1StrengthId{91}, ae::P1StrengthId{111}},
+            c::DiscreteWakePanel{ae::FacetId{306}, ae::P1StrengthId{92}, ae::P1StrengthId{112}}};
+        const auto& contact_next = take(next->stage.contact()).get();
+        c::DiscreteNonpenetrationInput boundary{contact_next,
+                                                next_rows,
+                                                next_panels,
+                                                {source.history.parent, {}},
+                                                {714, 4},
+                                                source.flow_stamp,
+                                                p::RequestedSide::Automatic};
+        auto next_flow = current_flow;
+        next_flow.time = take(next->stage.known_flow_time());
+        const auto next_transition = take(c::derive_wake_strength_transition(
+            typed, next->clock, {current, proof.birth.points}, current_loads, {boundary, frontier},
+            next->release.epoch, next->release.limits, plan));
+        REQUIRE(next_transition.history().size() == 4);
+        REQUIRE(next_transition.history_material().size() == 4);
+        bool retained_low_word = false;
+        for (std::size_t i = 0; i < faces.size(); ++i) {
+            const auto newest = next_transition.history()[i];
+            const auto older = next_transition.history()[i + 2];
+            CHECK(newest.id == ae::P1StrengthId{91 + i});
+            CHECK(older.id == ae::P1StrengthId{111 + i});
+            CHECK(words(newest.strength) == words(current_rows[i].circulation));
+            CHECK(words(older.strength) == words(transition.history()[i].strength));
+            CHECK(next_transition.history_material()[i].epoch == next->release.epoch);
+            CHECK(next_transition.history_material()[i + 2].epoch == proof.birth.epoch);
+            const auto* pair = std::get_if<ae::DoubleWord>(&older.strength);
+            retained_low_word |= pair != nullptr && pair->low != 0.;
+        }
+        CHECK(retained_low_word == !axial);
+        const auto& solved_first = take(current_loads.circulation()).get();
+        const auto& solved_initial = take(initial_loads.circulation()).get();
+        const auto stencil = take(c::FixedBdf2Circulation::prepare_free_wake(
+            next->clock, trial_material, continued, solved_first, solved_initial,
+            source.history.parent, next->release.limits, plan));
+        boundary.history = {source.history.parent, next_transition.history()};
+        auto new_loads = solve(next->stage, boundary, next_flow, 2, &stencil);
+        bind_words(new_loads, next_rows);
+        REQUIRE(new_loads.bdf2_rate_count() == faces.size());
+        std::array<bool, faces.size()> checked_rate{};
+        for (std::size_t i = 0; i < checked_rate.size(); ++i) {
+            const auto measured = take(new_loads.bdf2_rate(i));
+            const auto [center, radius] = mixed_wake_envelope(measured.rate);
+            const auto j = measured.face == faces[0] ? 0U : 1U;
+            REQUIRE(measured.face == faces[j]);
+            CHECK_FALSE(checked_rate[j]);
+            checked_rate[j] = true;
+            const Q rate = (3 * mixed_wake_word(next_rows[j].circulation) -
+                            4 * mixed_wake_word(current_rows[j].circulation) +
+                            mixed_wake_word(initial_rows[j].circulation)) *
+                           2 / 5;
+            if (axial) {
+                CHECK(mixed_wake_word(initial_rows[j].circulation) == 0);
+                CHECK(abs(mixed_wake_word(current_rows[j].circulation)) < Q{1} / 1000000000);
+                CHECK(abs(mixed_wake_word(next_rows[j].circulation)) < Q{1} / 1000000000);
+                CHECK(abs(rate) < Q{1} / 1000000000);
+            } else
+                CHECK(rate != 0);
+            CHECK(abs(center - rate) <= radius);
+        }
+
+        const auto origin = [](const c::WakeMaterialPoint& row) {
+            return c::WakeMaterialPoint{row.release, row.release.point, {}};
+        };
+        const std::array prebirth{origin(proof.birth.points[0]), origin(proof.birth.points[1]),
+                                  origin(proof.birth.points[2]), origin(proof.birth.points[3])};
+        if (!same_trial.trapezoid)
+            FAIL("The first checked trial must supply the points' actual birth history");
+        const c::WakeMaterialSnapshot older{initial.contact, prebirth, &*same_trial.trapezoid};
+        const c::FreeWakeTrialLimits step_caps{
+            next->release.limits, next->release.limits, {resources.action, frontier.size()}};
+        const auto evaluate_second = [&](const c::WakeMaterialSnapshot& origin_history) {
+            return c::evaluate_free_wake_trial(
+                typed, next->clock, {{current, proof.birth.points}, current_flow, {}},
+                {{boundary, frontier}, next_flow, {}}, {&origin_history, {}}, next->release.epoch,
+                {}, {current_loads, new_loads}, step_caps, resources.shared, resources.local,
+                resources.kernel, plan);
+        };
+        const c::WakeMaterialSnapshot unwitnessed{initial.contact, prebirth};
+        check_failure(evaluate_second(unwitnessed), core::FailureCode::InvalidInput);
+        const auto vector = [](double a, double b, double z) -> c::NonpenetrationVector {
+            return {ae::SingleWord{a}, ae::SingleWord{b}, ae::SingleWord{z}};
+        };
+        const auto zero = vector(0., 0., 0.);
+        std::vector<ae::PointId> ids;
+        std::vector<c::NonpenetrationVector> displacements, seeds;
+        for (std::uint64_t i = 0; i < 16; ++i) {
+            ids.emplace_back(101 + i);
+            const auto q = static_cast<double>(i + 1);
+            displacements.push_back(i < 8 ? zero : vector(q / 32., -q / 64., 1. / 8.));
+            if (i < 8)
+                seeds.push_back(vector(q / 8., (q - 4.) / 8., -q / 16.));
+        }
+        const std::array history_zero{zero, zero, zero, zero};
+        const c::DiscreteFreeWakeDirection perturbation{
+            ids, displacements, {}, zero, ae::SingleWord{0.}, ae::SingleWord{0.}};
+        const auto differentiated = [&](std::span<const c::NonpenetrationVector> weights) {
+            return c::evaluate_free_wake_trial(
+                typed, next->clock, {{current, proof.birth.points}, current_flow, {}},
+                {{boundary, frontier}, next_flow, &perturbation},
+                {&older, {history_zero, history_zero}}, next->release.epoch, weights,
+                {current_loads, new_loads}, step_caps, resources.shared, resources.local,
+                resources.kernel, plan);
+        };
+        check_failure(differentiated(std::span{seeds}.first(7)), core::FailureCode::InvalidInput);
+        const auto nominal = take(evaluate_second(older));
+        check_failure(nominal.material_position_dual(0), core::FailureCode::InvalidInput);
+        auto second = take(differentiated(seeds));
+        for (std::size_t i = 0; i < frontier.size(); ++i) {
+            const auto plain = take(nominal.material_row(i));
+            const auto seeded = take(second.material_row(i));
+            CHECK_FALSE(plain.direction);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                CHECK(mixed_wake_envelope(plain.residual[axis]) ==
+                      mixed_wake_envelope(seeded.residual[axis]));
+            }
+        }
+        verify_mixed_position_action(second, frontier, perturbation, seeds, axial);
+        verify_order(second, frontier, true);
+        const std::array new_material{frontier[1], frontier[3], frontier[5], frontier[7]};
+        const std::array retained{frontier[0], frontier[2], frontier[4], frontier[6]};
+        verify_mixed_wake_trapezoid(second, current, boundary, new_material);
+        verify_mixed_wake_bdf2(second, initial, current, boundary, retained);
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+        std::stop_source interrupted;
+        REQUIRE(interrupted.request_stop());
+        const auto speed_column = [&](double amplitude, std::uint64_t generation) {
+            const auto perturbed = next->update({}, generation, amplitude, 0.);
+            const auto difference = [](const c::NonpenetrationVector& moved,
+                                       const c::NonpenetrationVector& base) {
+                auto result = moved;
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const Q change = mixed_wake_word(moved[k]) - mixed_wake_word(base[k]);
+                    const double high = change.convert_to<double>();
+                    REQUIRE(Q{high} == change);
+                    result[k] = ae::SingleWord{high};
+                }
+                return result;
+            };
+            const auto site = [&](std::size_t i) {
+                const auto row = take(perturbed.collocation(i));
+                const auto nominal_row = take(next->stage.collocation(i));
+                REQUIRE(row.facet == nominal_row.facet);
+                return c::WakeKinematicVelocity{row.facet,
+                                                difference(row.velocity, nominal_row.velocity)};
+            };
+            VelocityColumn result{{site(0), site(1)}, {}};
+            for (std::size_t i = 0; i < perturbed.midpoint_count(); ++i) {
+                const auto edge = take(perturbed.midpoint(i));
+                const auto base = take(next->stage.midpoint(i));
+                REQUIRE(edge.edge == base.edge);
+                result.edges.emplace_back(edge.edge, difference(edge.velocity, base.velocity));
+            }
+            for (const auto& value : result.rows[1].response)
+                CHECK(mixed_wake_word(value) == 0);
+            return result;
+        };
+        const auto structural_column = [&](const c::PgAeroTrial& stage,
+                                           const c::PgAeroMotion& projected,
+                                           std::vector<c::NonpenetrationVector>& shift) {
+            REQUIRE(projected.vertices.size() == 4);
+            for (const auto& entry : projected.vertices.values()) {
+                REQUIRE(entry);
+                const auto found = std::ranges::find(ids, entry->point);
+                REQUIRE(found != ids.end());
+                shift.at(static_cast<std::size_t>(found - ids.begin())) = entry->displacement;
+            }
+            REQUIRE(projected.rows.size() == faces.size());
+            const auto row = [&](std::size_t i) {
+                REQUIRE(projected.rows.values()[i]);
+                const auto& item = *projected.rows.values()[i];
+                REQUIRE(item.face == faces[i]);
+                return c::WakeKinematicVelocity{take(stage.collocation(i)).facet, item.velocity};
+            };
+            VelocityColumn response{{row(0), row(1)}, {}, &projected};
+            REQUIRE(stage.midpoint_count() == projected.midpoints.size());
+            for (const auto& edge : projected.midpoints.values()) {
+                REQUIRE(edge);
+                response.edges.push_back(*edge);
+            }
+            return response;
+        };
+        std::optional<VelocityColumn> velocity_mode;
+        if (next->kinematic)
+            velocity_mode.emplace(speed_column(1., 41));
+        struct SpeedResult {
+            OriginalWakeWork original;
+            std::array<Q, 2> circulation{};
+            std::array<std::pair<Q, Q>, 3> force{};
+        };
+        const auto sample = [&](const c::PgAeroTrial& stage, MixedCorrection input = {},
+                                std::optional<c::WakePositionAction>* system = nullptr,
+                                std::span<const ae::ScalarWords> gamma = {},
+                                const VelocityColumn* motion = nullptr,
+                                SpeedResult* measured = nullptr) {
+            std::array rows{take(stage.collocation(0)), take(stage.collocation(1))};
+            const auto& moved = take(stage.contact()).get();
+            const auto active = moved.geometry();
+            REQUIRE(active);
+            const auto generation = active->get().context().current.value();
+            const c::DiscreteNonpenetrationInput data{moved,
+                                                      rows,
+                                                      next_panels,
+                                                      boundary.history,
+                                                      {714, generation},
+                                                      boundary.flow_stamp,
+                                                      boundary.flow_side};
+            auto ambient = next_flow;
+            ambient.time = take(stage.known_flow_time());
+            const auto history = take(c::FixedBdf2Circulation::prepare_free_wake(
+                next->clock, trial_material, take(stage.wake_material()).get(), solved_first,
+                solved_initial, source.history.parent, next->release.limits, plan));
+            auto tangent = perturbation;
+            tangent.displacements = input;
+            if (motion && motion->joint) {
+                tangent = take(motion->joint->wake());
+                REQUIRE(std::ranges::equal(tangent.points, ids));
+                REQUIRE(tangent.displacements.size() == input.size());
+                for (std::size_t index = 0; index < input.size(); ++index)
+                    for (std::size_t k = 0; k < 3; ++k)
+                        CHECK(mixed_wake_word(tangent.displacements[index][k]) ==
+                              mixed_wake_word(input[index][k]));
+            }
+            const auto* delta = input.empty() ? nullptr : &tangent;
+            auto loads = solve(stage, data, ambient, 2, &history, delta, motion);
+            if (measured) {
+                if (delta && &stage != &next->stage) {
+                    check_failure(next->routes.pullback_direction(
+                                      loads, 0, resources.patch, resources.projection,
+                                      resources.preparation, resources.apply, plan),
+                                  core::FailureCode::StaleGeneration);
+                    const auto changed = next->bind_loads(stage);
+                    measured->original = original_wake_work(loads, changed, resources, true, plan);
+                } else {
+                    measured->original =
+                        original_wake_work(loads, next->routes, resources, delta != nullptr, plan);
+                }
+                const auto force =
+                    delta ? take(loads.force_direction()) : take(loads.total_force());
+                for (std::size_t k = 0; k < 3; ++k)
+                    measured->force[k] = mixed_wake_envelope(force[k]);
+            }
+            const auto& circulation = take(loads.circulation()).get();
+            for (std::size_t i = 0; i < faces.size(); ++i) {
+                const auto [value, radius] =
+                    mixed_wake_envelope(take(circulation.row(i)).original_residual);
+                REQUIRE(abs(value) + radius < Q{1} / 100000000000);
+                if (delta) {
+                    const auto item = take(loads.bound_tangent(i));
+                    REQUIRE(item.face == faces[1 - i]);
+                    rows[1 - i].circulation_direction = item.direction;
+                    if (!gamma.empty())
+                        CHECK(abs(mixed_wake_word(gamma[i]) - mixed_wake_word(item.direction)) <
+                              Q{1e-11});
+                }
+            }
+            bind_words(loads, rows);
+            if (measured) {
+                for (std::size_t i = 0; i < rows.size(); ++i)
+                    measured->circulation[i] = mixed_wake_word(delta ? rows[i].circulation_direction
+                                                                     : rows[i].circulation);
+            }
+            if (system) {
+                auto context = wake_linear_context(active->get().context());
+                if (velocity_mode)
+                    context.cache.matrix = core::NumericalGeneration{88};
+                auto key = context.cache;
+                key.matrix = core::NumericalGeneration{91};
+                std::span<const c::WakeKinematicVelocity> mode{};
+                std::optional<std::array<c::WakeKinematicVelocity, 2>> live;
+                if (velocity_mode) {
+                    const auto basis = next->project(stage, 0., 1.);
+                    REQUIRE(basis.rows.size() == faces.size());
+                    const auto entry = [&](std::size_t i) {
+                        REQUIRE(basis.rows.values()[i]);
+                        const auto& site = *basis.rows.values()[i];
+                        REQUIRE(site.face == faces[i]);
+                        return c::WakeKinematicVelocity{rows[i].facet, site.velocity};
+                    };
+                    live.emplace(std::array{entry(0), entry(1)});
+                    mode = *live;
+                }
+                const auto build = [&](const auto& target_context, const auto& caps,
+                                       const std::stop_token& stop = {}) {
+                    return c::WakePositionAction::prepare(
+                        data, ambient, loads, take(stage.wake_material()).get(), next->clock, caps,
+                        {target_context, key}, resources.shared, resources.local, resources.kernel,
+                        plan, stop, mode);
+                };
+                auto stale = context;
+                stale.cache.geometry = core::GeometryGeneration{generation + 1};
+                check_failure(build(stale, step_caps), core::FailureCode::StaleGeneration);
+                auto limited = step_caps;
+                limited.transport.maximum_particles = frontier.size() - 1;
+                check_failure(build(context, limited), core::FailureCode::ResourceExceeded);
+                check_failure(build(context, step_caps, interrupted.get_token()),
+                              core::FailureCode::Cancelled);
+                if (velocity_mode) {
+                    mode = mode.first(1);
+                    check_failure(build(context, step_caps), core::FailureCode::InvalidInput);
+                    auto exchanged = *live;
+                    std::ranges::reverse(exchanged);
+                    mode = exchanged;
+                    check_failure(build(context, step_caps), core::FailureCode::StaleGeneration);
+                    if (generation == 44) {
+                        const auto& unit = *live;
+                        const std::array repeated{unit[0], unit[1], unit[0], unit[1]};
+                        mode = repeated;
+                        auto paired_context = context;
+                        paired_context.cache.matrix = core::NumericalGeneration{89};
+                        const auto paired = take(build(paired_context, step_caps));
+                        REQUIRE(paired.order() == wake_order + 4);
+                        std::array<double, wake_order + 4> coefficients{}, high_parts{},
+                            low_parts{}, bounds{};
+                        coefficients[wake_order + 2] = 1.;
+                        coefficients[wake_order + 3] = -1.;
+                        REQUIRE(paired.apply_word(coefficients, high_parts, low_parts, bounds));
+                        for (std::size_t j = 0; j < coefficients.size(); ++j)
+                            CHECK(abs(Q{high_parts[j]} + Q{low_parts[j]} - Q{coefficients[j]}) +
+                                      Q{bounds[j]} <
+                                  Q{1e-11});
+                    }
+                    mode = *live;
+                }
+                system->emplace(take(build(context, step_caps)));
+            }
+            auto transported = take(c::evaluate_free_wake_trial(
+                typed, next->clock, {{current, proof.birth.points}, current_flow, {}},
+                {{data, frontier}, ambient, delta},
+                {&older, delta ? c::WakeTransportHistoryDirection{history_zero, history_zero}
+                               : c::WakeTransportHistoryDirection{}},
+                next->release.epoch, {}, {current_loads, loads}, step_caps, resources.shared,
+                resources.local, resources.kernel, plan));
+            return std::pair{std::array{mixed_wake_word(rows[0].circulation),
+                                        mixed_wake_word(rows[1].circulation)},
+                             std::move(transported)};
+        };
+        const Q tolerance = Q{1} / 1000000000;
+        check_failure(nominal.material_correction(frontier.size(), 10000),
+                      core::FailureCode::InvalidInput);
+        check_failure(nominal.material_correction(0, 1), core::FailureCode::ResourceExceeded);
+        check_failure(nominal.material_correction(0, 10000, interrupted.get_token()),
+                      core::FailureCode::Cancelled);
+        if (proof.advection != MixedAdvection::Axial) {
+            auto shifts = displacements;
+            const auto check_defect = [&](const c::FreeWakeTrial& trial, std::size_t i) {
+                const auto row = take(trial.material_row(i));
+                const auto result = take(trial.material_correction(i, 10000));
+                CHECK(result.release == frontier[i].release);
+                const Q factor = i % 2 == 0 ? Q{5} / 6 : Q{5} / 4;
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto [r, e] = mixed_wake_envelope(row.residual[k]);
+                    const auto [j, w] = row.direction ? mixed_wake_envelope((*row.direction)[k])
+                                                      : std::pair<Q, Q>{};
+                    const auto [value, width] = mixed_wake_envelope(result.defect[k]);
+                    const auto [delta, radius] = mixed_wake_envelope(result.displacement[k]);
+                    CHECK(abs(value - (r + j)) + e + w <= width);
+                    CHECK(abs(delta + factor * (r + j)) + factor * (e + w) <= radius);
+                    CHECK(width < tolerance);
+                    CHECK(radius < tolerance);
+                }
+                return result;
+            };
+            for (std::size_t i = 0; i < frontier.size(); ++i) {
+                const auto result = check_defect(nominal, i);
+                const auto pos = std::ranges::find(ids, frontier[i].point);
+                REQUIRE(pos != ids.end());
+                auto& target = shifts.at(static_cast<std::size_t>(pos - ids.begin()));
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto [delta, radius] = mixed_wake_envelope(result.displacement[k]);
+                    const double hi = delta.convert_to<double>();
+                    const Q remainder = delta - Q{hi};
+                    target[k] = ae::DoubleWord{hi, remainder.convert_to<double>()};
+                    REQUIRE(mixed_wake_word(target[k]) == delta);
+                    if (axial) {
+                        const Q expected =
+                            frontier[i].point == ae::PointId{109} && k == 0 ? -Q{1} / 8 : Q{0};
+                        CHECK(abs(delta - expected) + radius < tolerance);
+                    }
+                }
+            }
+            const auto action = [&](MixedCorrection input) {
+                auto candidate = perturbation;
+                candidate.displacements = input;
+                const auto linear =
+                    solve(next->stage, boundary, next_flow, 2, &stencil, &candidate);
+                bool circulation_changes = false;
+                for (std::size_t i = 0; i < faces.size(); ++i) {
+                    const auto item = take(linear.bound_tangent(i));
+                    REQUIRE(item.face == faces[1 - i]);
+                    next_rows[1 - i].circulation_direction = item.direction;
+                    circulation_changes |= abs(mixed_wake_word(item.direction)) > tolerance;
+                }
+
+                auto trial = take(c::evaluate_free_wake_trial(
+                    typed, next->clock, {{current, proof.birth.points}, current_flow, {}},
+                    {{boundary, frontier}, next_flow, &candidate},
+                    {&older, {history_zero, history_zero}}, next->release.epoch, {},
+                    {current_loads, linear}, step_caps, resources.shared, resources.local,
+                    resources.kernel, plan));
+                return std::pair{std::move(trial), circulation_changes};
+            };
+            const auto [updated, changed] = action(shifts);
+            CHECK(changed == !axial);
+            bool unresolved = false;
+            for (std::size_t i = 0; i < frontier.size(); ++i) {
+                const auto result = check_defect(updated, i);
+                for (const auto& component : result.defect) {
+                    const auto [value, radius] = mixed_wake_envelope(component);
+                    if (axial)
+                        CHECK(abs(value) + radius < tolerance);
+                    unresolved |= abs(value) > tolerance + radius;
+                }
+            }
+            CHECK(unresolved == !axial);
+            if (next->iterate) {
+                std::vector<c::NonpenetrationVector> cumulative(ids.size(), zero);
+                std::optional<c::PgAeroTrial> advanced;
+                std::optional<double> velocity_error;
+                if (velocity_mode) {
+                    const std::vector<c::NonpenetrationVector> fixed(ids.size(), zero);
+                    constexpr double perturb = 1. / 16.;
+                    SpeedResult high, low, derivative;
+                    const auto upper =
+                        sample(next->update({}, 42, perturb, 0.), {}, nullptr, {}, nullptr, &high);
+                    const auto lower =
+                        sample(next->update({}, 43, -perturb, 0.), {}, nullptr, {}, nullptr, &low);
+                    const auto tangent =
+                        sample(next->stage, fixed, nullptr, {}, &*velocity_mode, &derivative);
+                    verify_original_wake_work(high.original, low.original, derivative.original,
+                                              perturb);
+                    for (std::size_t i = 0; i < faces.size(); ++i) {
+                        const Q difference = (high.circulation[i] - low.circulation[i]) * 8;
+                        CHECK(abs(difference - derivative.circulation[i]) < tolerance);
+                    }
+                    CHECK(abs(derivative.circulation[0]) > Q{1} / 100);
+                    CHECK(abs(derivative.force[2].first) > Q{1} / 100);
+                    const auto compare = [&](const auto& up, const auto& down, const auto& test) {
+                        const Q error = abs((up.first - down.first) * 8 - test.first) +
+                                        8 * (up.second + down.second) + test.second;
+                        CHECK(error < tolerance);
+                    };
+                    for (std::size_t k = 0; k < 3; ++k)
+                        compare(high.force[k], low.force[k], derivative.force[k]);
+                    for (std::size_t i = 0; i < frontier.size(); ++i) {
+                        const auto up = take(upper.second.material_row(i));
+                        const auto down = take(lower.second.material_row(i));
+                        const auto test = take(tangent.second.material_row(i));
+                        REQUIRE(test.direction);
+                        for (std::size_t k = 0; k < 3; ++k)
+                            compare(mixed_wake_envelope(up.residual[k]),
+                                    mixed_wake_envelope(down.residual[k]),
+                                    mixed_wake_envelope((*test.direction)[k]));
+                    }
+                    const auto unit_speed = next->project(next->stage, 0., 1.);
+                    REQUIRE(unit_speed.rows.size() == faces.size());
+                    for (std::size_t i = 0; i < faces.size(); ++i) {
+                        REQUIRE(unit_speed.rows.values()[i]);
+                        const auto& actual = *unit_speed.rows.values()[i];
+                        REQUIRE(actual.face == faces[i]);
+                        for (std::size_t k = 0; k < 3; ++k)
+                            CHECK(mixed_wake_word(actual.velocity[k]) ==
+                                  mixed_wake_word(velocity_mode->rows[i].response[k]));
+                    }
+                    REQUIRE(unit_speed.midpoints.size() == velocity_mode->edges.size());
+                    for (std::size_t i = 0; i < unit_speed.midpoints.size(); ++i) {
+                        REQUIRE(unit_speed.midpoints.values()[i]);
+                        const auto& edge = *unit_speed.midpoints.values()[i];
+                        REQUIRE(edge.edge == velocity_mode->edges[i].edge);
+                        for (std::size_t k = 0; k < 3; ++k)
+                            CHECK(mixed_wake_word(edge.velocity[k]) ==
+                                  mixed_wake_word(velocity_mode->edges[i].velocity[k]));
+                    }
+                    const auto deformation = next->project(next->stage, 1., 0.);
+                    auto variation = fixed;
+                    const auto structural = structural_column(next->stage, deformation, variation);
+                    for (const auto& entry : deformation.vertices.values()) {
+                        const bool leading =
+                            entry->point == ae::PointId{101} || entry->point == ae::PointId{102};
+                        CHECK(abs(mixed_wake_word(entry->displacement[2]) -
+                                  (leading ? Q{3} / 4 : Q{3} / 2)) < tolerance);
+                    }
+                    SpeedResult shape;
+                    const auto projected =
+                        sample(next->stage, variation, nullptr, {}, &structural, &shape);
+                    CHECK(abs(shape.circulation[0]) > Q{1} / 100);
+                    CHECK(abs(shape.force[2].first) > Q{1} / 100);
+                    for (const auto level : {0U, 1U}) {
+                        CAPTURE(level);
+                        const double h = level == 0 ? 0x1p-16 : 0x1p-17;
+                        SpeedResult positive, negative;
+                        const auto up = sample(next->update({}, 70 + 2 * level, 0., h), {}, nullptr,
+                                               {}, nullptr, &positive);
+                        const auto down = sample(next->update({}, 71 + 2 * level, 0., -h), {},
+                                                 nullptr, {}, nullptr, &negative);
+                        verify_original_wake_work(positive.original, negative.original,
+                                                  shape.original, h);
+                        const auto compare_shape = [&](const auto& left, const auto& right,
+                                                       const auto& analytic) {
+                            const Q distance =
+                                abs((left.first - right.first) / (2 * Q{h}) - analytic.first) +
+                                (left.second + right.second) / (2 * Q{h}) + analytic.second;
+                            CHECK(distance < tolerance);
+                        };
+                        for (std::size_t i = 0; i < faces.size(); ++i)
+                            compare_shape(std::pair{positive.circulation[i], Q{0}},
+                                          std::pair{negative.circulation[i], Q{0}},
+                                          std::pair{shape.circulation[i], Q{0}});
+                        for (std::size_t k = 0; k < 3; ++k)
+                            compare_shape(positive.force[k], negative.force[k], shape.force[k]);
+                        for (std::size_t i = 0; i < frontier.size(); ++i) {
+                            const auto up_row = take(up.second.material_row(i));
+                            const auto down_row = take(down.second.material_row(i));
+                            const auto shape_row = take(projected.second.material_row(i));
+                            REQUIRE(shape_row.direction);
+                            for (std::size_t k = 0; k < 3; ++k)
+                                compare_shape(mixed_wake_envelope(up_row.residual[k]),
+                                              mixed_wake_envelope(down_row.residual[k]),
+                                              mixed_wake_envelope((*shape_row.direction)[k]));
+                        }
+                    }
+                    velocity_error = 1. / 8.;
+                    advanced.emplace(next->update({}, 44, *velocity_error, 0.));
+                    const auto initial_speed = take(advanced->collocation(0));
+                    CHECK(abs(mixed_wake_word(initial_speed.velocity[2])) > Q{1} / 16);
+                    for (std::size_t k = 0; k < 3; ++k)
+                        CHECK(abs(mixed_wake_word(initial_speed.velocity[k]) -
+                                  Q{*velocity_error} *
+                                      mixed_wake_word(velocity_mode->rows[0].response[k])) <
+                              tolerance);
+                }
+                constexpr double initial_bend = 1. / 32.;
+                if (next->displacement)
+                    advanced.emplace(next->update({}, 80, 0., initial_bend));
+                bool converged = false;
+                for (std::uint64_t step = 0; step < 6; ++step) {
+                    CAPTURE(step);
+                    const auto& stage = advanced ? *advanced : next->stage;
+                    const auto column = [&](std::size_t j) {
+                        const auto pos = std::ranges::find(ids, frontier[j / 3].point);
+                        REQUIRE(pos != ids.end());
+                        return static_cast<std::size_t>(pos - ids.begin());
+                    };
+                    std::vector<c::NonpenetrationVector> direction(ids.size(), zero);
+                    std::vector<ae::ScalarWords> correction, gamma;
+                    std::optional<VelocityColumn> structural_step;
+                    std::optional<c::PgAeroMotion> bending;
+                    double endpoint_bend = 0., speed_change = 0.;
+                    if (next->coupled) {
+                        std::optional<c::WakePositionAction> system;
+                        const auto state = sample(stage, {}, &system);
+                        REQUIRE(system);
+                        // With endpoint speed held at zero, eliminate D_h q = 0 exactly.
+                        // Hold the two past positions fixed. Solve for the bound response
+                        // to the imposed position increment before the remaining 26 columns.
+                        std::optional<c::FreeWakeTrial> imposed;
+                        SpeedResult lifted;
+                        if (next->displacement && step == 0) {
+                            const Q kinematic_residual = Q{6} * Q{initial_bend} / 5;
+                            const Q dq = -Q{5} * kinematic_residual / 6;
+                            const double bend_change = dq.convert_to<double>();
+                            REQUIRE(Q{bend_change} == dq);
+                            endpoint_bend = initial_bend + bend_change;
+                            REQUIRE(kinematic_residual + Q{6} * Q{bend_change} / 5 == 0);
+                            bending.emplace(next->project(stage, bend_change, 0.));
+                            structural_step.emplace(structural_column(stage, *bending, direction));
+                            auto projection =
+                                sample(stage, direction, nullptr, {}, &*structural_step, &lifted);
+                            CHECK(abs(lifted.circulation[0]) > tolerance);
+                            // Differentiate along the actual eliminated correction at the
+                            // displaced trial. The two endpoint increments are +/- 2^-16 m.
+                            constexpr double fraction = 0x1p-11;
+                            SpeedResult positive, negative;
+                            (void)sample(
+                                next->update({}, 90, 0., initial_bend + fraction * bend_change), {},
+                                nullptr, {}, nullptr, &positive);
+                            (void)sample(
+                                next->update({}, 91, 0., initial_bend - fraction * bend_change), {},
+                                nullptr, {}, nullptr, &negative);
+                            verify_original_wake_work(positive.original, negative.original,
+                                                      lifted.original, fraction);
+                            imposed.emplace(std::move(projection.second));
+                            bool changed_rhs = false;
+                            for (std::size_t i = 0; i < frontier.size(); ++i) {
+                                const auto row = take(imposed->material_row(i));
+                                REQUIRE(row.direction);
+                                REQUIRE(row.release == take(state.second.material_row(i)).release);
+                                for (const auto& term : *row.direction) {
+                                    const auto [value, radius] = mixed_wake_envelope(term);
+                                    changed_rhs |= abs(value) > tolerance + radius;
+                                }
+                            }
+                            CHECK(changed_rhs);
+                        }
+                        const auto joint =
+                            solve_joint_wake(*system, state.second, plan, velocity_error,
+                                             imposed ? &*imposed : nullptr);
+                        if (velocity_error) {
+                            const auto change = mixed_wake_word(joint.back()).convert_to<double>();
+                            speed_change = change;
+                            *velocity_error += change;
+                            REQUIRE(std::abs(*velocity_error) < 1e-22);
+                            structural_step.emplace(speed_column(change, 50 + step));
+                        }
+                        gamma.assign(joint.begin(), joint.begin() + 2);
+                        if (imposed) {
+                            for (std::size_t i = 0; i < faces.size(); ++i) {
+                                const Q restored =
+                                    mixed_wake_word(gamma[i]) + lifted.circulation[1 - i];
+                                const auto high = restored.convert_to<double>();
+                                const Q low = restored - Q{high};
+                                gamma[i] = ae::DoubleWord{high, low.convert_to<double>()};
+                                REQUIRE(abs(restored - mixed_wake_word(gamma[i])) < Q{1e-24});
+                            }
+                        }
+                        correction.assign(joint.begin() + 2, joint.begin() + 2 + wake_order);
+                    } else {
+                        std::array<double, wake_order * wake_order> jacobian{};
+                        std::array<double, wake_order> rhs{};
+                        const auto project = [](const ae::ScaledEnclosure& component) {
+                            const auto [value, radius] = mixed_wake_envelope(component);
+                            const double rounded = value.convert_to<double>();
+                            REQUIRE(abs(value - Q{rounded}) + radius < Q{1} / 1000000000000);
+                            return rounded;
+                        };
+                        for (std::size_t j = 0; j < wake_order; ++j) {
+                            CAPTURE(j);
+                            auto& component = direction.at(column(j))[j % 3];
+                            component = ae::SingleWord{1.};
+                            const auto basis = sample(stage, direction);
+                            component = ae::SingleWord{0.};
+                            for (std::size_t i = 0; i < frontier.size(); ++i) {
+                                const auto row = take(basis.second.material_row(i));
+                                REQUIRE(row.release == frontier[i].release);
+                                if (!row.direction)
+                                    FAIL("Missing Schur column");
+                                for (std::size_t k = 0; k < 3; ++k) {
+                                    const auto index = 3 * i + k;
+                                    jacobian[wake_order * j + index] = project((*row.direction)[k]);
+                                    if (j == 0)
+                                        rhs[index] = -project(row.residual[k]);
+                                    else
+                                        REQUIRE(rhs[index] == -project(row.residual[k]));
+                                }
+                            }
+                        }
+                        const auto geometry = take(stage.contact()).get().geometry();
+                        REQUIRE(geometry);
+                        correction =
+                            solve_wake_schur(jacobian, rhs, geometry->get().context(), plan);
+                        for (std::size_t i = 0; i < wake_order; ++i) {
+                            Q defect = -Q{rhs[i]};
+                            for (std::size_t j = 0; j < wake_order; ++j)
+                                defect += Q{jacobian[wake_order * j + i]} *
+                                          mixed_wake_word(correction[j]);
+                            CHECK(abs(defect) <= Q{1e-24});
+                        }
+                    }
+                    for (std::size_t j = 0; j < wake_order; ++j)
+                        direction.at(column(j))[j % 3] = correction[j];
+                    std::optional<c::PgWakeDirection> composite;
+                    SpeedResult combined;
+                    if (structural_step) {
+                        std::vector<c::PgWakeIncrement> increments;
+                        increments.reserve(frontier.size());
+                        for (std::size_t i = 0; i < frontier.size(); ++i) {
+                            increments.emplace_back(frontier[i].release, frontier[i].point,
+                                                    direction.at(column(3 * i)));
+                        }
+                        const auto bend_change =
+                            next->displacement && step == 0 ? endpoint_bend - initial_bend : 0.;
+                        composite.emplace(
+                            next->compose(stage, bend_change, speed_change, increments));
+                        structural_step->joint = &*composite;
+                    }
+                    const bool measure = next->displacement && step == 0;
+                    const auto full = sample(stage, direction, nullptr, gamma,
+                                             structural_step ? &*structural_step : nullptr,
+                                             measure ? &combined : nullptr);
+                    if (measure) {
+                        constexpr double fraction = 0x1p-16;
+                        const auto probe = [&](double sign, std::uint64_t generation,
+                                               SpeedResult& result) {
+                            auto shift = direction;
+                            for (auto& value : shift)
+                                for (auto& component : value) {
+                                    const Q scaled =
+                                        mixed_wake_word(component) * Q{sign} * Q{fraction};
+                                    const auto high = scaled.convert_to<double>();
+                                    const Q low = scaled - Q{high};
+                                    component = ae::DoubleWord{high, low.convert_to<double>()};
+                                    REQUIRE(mixed_wake_word(component) == scaled);
+                                }
+                            const auto endpoint = next->update(
+                                shift, generation, 0.,
+                                initial_bend + sign * fraction * (endpoint_bend - initial_bend));
+                            return sample(endpoint, {}, nullptr, {}, nullptr, &result);
+                        };
+                        SpeedResult positive, negative;
+                        const auto upper = probe(1., 92, positive);
+                        const auto lower = probe(-1., 93, negative);
+                        verify_original_wake_work(positive.original, negative.original,
+                                                  combined.original, fraction);
+                        for (std::size_t i = 0; i < frontier.size(); ++i) {
+                            const auto a = take(upper.second.material_row(i));
+                            const auto b = take(lower.second.material_row(i));
+                            const auto analytic = take(full.second.material_row(i));
+                            if (!analytic.direction)
+                                FAIL("Missing combined wake action");
+                            for (std::size_t k = 0; k < 3; ++k) {
+                                const auto [up, eu] = mixed_wake_envelope(a.residual[k]);
+                                const auto [down, ed] = mixed_wake_envelope(b.residual[k]);
+                                const auto [change, error] =
+                                    mixed_wake_envelope((*analytic.direction)[k]);
+                                const Q transport_error =
+                                    abs((up - down) / (2 * Q{fraction}) - change) +
+                                    (eu + ed) / (2 * Q{fraction}) + error;
+                                CHECK(transport_error < tolerance);
+                            }
+                        }
+                        for (std::size_t i = 0; i < faces.size(); ++i) {
+                            const Q circulation_error =
+                                abs((positive.circulation[i] - negative.circulation[i]) /
+                                        (2 * Q{fraction}) -
+                                    combined.circulation[i]);
+                            CHECK(circulation_error < tolerance);
+                        }
+                    }
+                    Q increment = 0;
+                    for (std::size_t i = 0; i < wake_order; ++i) {
+                        auto& carried = cumulative.at(column(i))[i % 3];
+                        const Q change = mixed_wake_word(correction[i]);
+                        increment = std::max(increment, Q{abs(change)});
+                        const Q sum = mixed_wake_word(carried) + change;
+                        const double hi = sum.convert_to<double>();
+                        const Q remainder = sum - Q{hi};
+                        carried = ae::DoubleWord{hi, remainder.convert_to<double>()};
+                        REQUIRE(abs(mixed_wake_word(carried) - sum) < Q{1e-24});
+                    }
+                    const auto epoch_base = velocity_mode ? 60U : (next->displacement ? 82U : 5U);
+                    advanced.emplace(next->update(cumulative, step + epoch_base,
+                                                  velocity_error.value_or(0.), endpoint_bend));
+                    if (next->displacement) {
+                        const auto corrected = take(advanced->collocation(0));
+                        const auto nominal_site = take(next->stage.collocation(0));
+                        const auto corrected_query =
+                            test_geometry::take(corrected.query.definition());
+                        const auto reference_query =
+                            test_geometry::take(nominal_site.query.definition());
+                        REQUIRE(std::holds_alternative<ae::FreePoint>(corrected_query.definition));
+                        const auto position_words = [](const ae::FreePoint& point) {
+                            return std::visit(
+                                [](const auto& value) {
+                                    if constexpr (requires { value.high; })
+                                        return std::pair{value.high, value.low};
+                                    else
+                                        return std::pair{value.words, std::array<double, 3>{}};
+                                },
+                                point.words);
+                        };
+                        CHECK(position_words(std::get<ae::FreePoint>(corrected_query.definition)) ==
+                              position_words(std::get<ae::FreePoint>(reference_query.definition)));
+                    }
+                    if (velocity_mode) {
+                        // All three structural positions are identical, so D_h q = 0.
+                        const auto corrected = take(advanced->collocation(0));
+                        for (const auto& speed : corrected.velocity)
+                            CHECK(abs(mixed_wake_word(speed)) < tolerance);
+                    }
+                    const auto moved = sample(*advanced);
+                    Q before = 0, after = 0;
+                    for (std::size_t i = 0; i < frontier.size(); ++i) {
+                        const auto result = check_defect(full.second, i);
+                        const auto row = take(moved.second.material_row(i));
+                        const auto initial_row = take(full.second.material_row(i));
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            const auto [value, width] = mixed_wake_envelope(result.defect[k]);
+                            REQUIRE(abs(value) + width < tolerance);
+                            const auto [old_value, old_radius] =
+                                mixed_wake_envelope(initial_row.residual[k]);
+                            const auto [moved_value, radius] = mixed_wake_envelope(row.residual[k]);
+                            before = std::max(before, Q{abs(old_value) - old_radius});
+                            after = std::max(after, Q{abs(moved_value) + radius});
+                        }
+                    }
+                    INFO("Trial " << step << " residuals " << before.convert_to<double>() << " / "
+                                  << after.convert_to<double>() << " delta "
+                                  << increment.convert_to<double>());
+                    if (step == 0)
+                        CHECK(after > tolerance);
+                    Q gamma_change = 0;
+                    for (std::size_t i = 0; i < faces.size(); ++i)
+                        gamma_change =
+                            std::max(gamma_change, Q{abs(moved.first[i] - full.first[i])});
+                    if (after < tolerance && increment < tolerance && gamma_change < tolerance) {
+                        converged = true;
+                        const auto replay = sample(*advanced);
+                        CHECK(replay.first == moved.first);
+                        for (std::size_t i = 0; i < frontier.size(); ++i) {
+                            const auto x = take(moved.second.material_row(i));
+                            const auto y = take(replay.second.material_row(i));
+                            for (std::size_t k = 0; k < 3; ++k)
+                                CHECK(mixed_wake_envelope(x.residual[k]) ==
+                                      mixed_wake_envelope(y.residual[k]));
+                        }
+                        break;
+                    }
+                    CHECK(after < before);
+                }
+                REQUIRE(converged);
+                const auto original = sample(next->stage);
+                for (std::size_t i = 0; i < frontier.size(); ++i) {
+                    const auto x = take(original.second.material_row(i));
+                    const auto y = take(nominal.material_row(i));
+                    for (std::size_t k = 0; k < 3; ++k)
+                        CHECK(mixed_wake_envelope(x.residual[k]) ==
+                              mixed_wake_envelope(y.residual[k]));
+                }
+            }
+            for (auto& row : next_rows)
+                row.circulation_direction = ae::SingleWord{0.};
+            if (axial) {
+                if (!next->corrected)
+                    FAIL("Expected the corrected trial geometry");
+                const auto verify_corrected = [&](const c::PgAeroTrial& stage) {
+                    const auto corrected = sample(stage);
+                    for (const auto& gamma : corrected.first)
+                        CHECK(abs(gamma) < tolerance);
+                    for (std::size_t i = 0; i < frontier.size(); ++i) {
+                        const auto result = take(corrected.second.material_row(i));
+                        for (const auto& component : result.residual) {
+                            const auto [value, radius] = mixed_wake_envelope(component);
+                            CHECK(abs(value) + radius < tolerance);
+                        }
+                    }
+                };
+                verify_corrected(*next->corrected);
+                verify_corrected(next->update(shifts, 5, 0., 0.));
+            }
+        }
+        if (!axial) {
+            if (!next->plus || !next->minus)
+                FAIL("Both displaced Case stages are required");
+            const auto solved = solve(next->stage, boundary, next_flow, 2, &stencil, &perturbation);
+            const auto action = [&](const c::DiscreteFreeWakeDirection& d) {
+                return c::evaluate_free_wake_trial(
+                    typed, next->clock, {{current, proof.birth.points}, current_flow, {}},
+                    {{boundary, frontier}, next_flow, &d}, {&older, {history_zero, history_zero}},
+                    next->release.epoch, {}, {current_loads, solved}, step_caps, resources.shared,
+                    resources.local, resources.kernel, plan);
+            };
+            check_failure(action(perturbation), core::FailureCode::StaleGeneration);
+            check_failure(new_loads.bound_tangent(0), core::FailureCode::InvalidInput);
+            check_failure(solved.bound_tangent(2), core::FailureCode::InvalidInput);
+            for (std::size_t i = 0; i < faces.size(); ++i) {
+                const auto tangent = take(solved.bound_tangent(i));
+                REQUIRE(tangent.face == faces[1 - i]);
+                next_rows[1 - i].circulation_direction = tangent.direction;
+            }
+            const auto saved = next_rows[0].circulation_direction;
+            const auto& pair = std::get<ae::DoubleWord>(saved);
+            REQUIRE(pair.low != 0.);
+            next_rows[0].circulation_direction = ae::DoubleWord{pair.high, 0.};
+            check_failure(action(perturbation), core::FailureCode::StaleGeneration);
+            next_rows[0].circulation_direction = saved;
+            auto altered = perturbation;
+            auto wrong_displacements = displacements;
+            wrong_displacements.at(8) = displacements.at(9);
+            wrong_displacements.at(9) = displacements.at(8);
+            altered.displacements = wrong_displacements;
+            check_failure(action(altered), core::FailureCode::StaleGeneration);
+            altered = perturbation;
+            altered.core_radius = ae::SingleWord{.25};
+            check_failure(action(altered), core::FailureCode::StaleGeneration);
+            altered = perturbation;
+            altered.flow_time = ae::SingleWord{.25};
+            check_failure(action(altered), core::FailureCode::StaleGeneration);
+            altered = perturbation;
+            altered.uniform_flow = vector(.125, 0., 0.);
+            check_failure(action(altered), core::FailureCode::StaleGeneration);
+            std::swap(ids[8], ids[9]);
+            check_failure(action(perturbation), core::FailureCode::StaleGeneration);
+            std::swap(ids[8], ids[9]);
+            std::vector<c::FrozenWakeTrace> old_direction;
+            for (const auto& column : boundary.history.columns)
+                old_direction.push_back({column.id, ae::SingleWord{0.}});
+            altered = perturbation;
+            altered.history = old_direction;
+            const auto used =
+                take(solved.verify_wake_endpoint(boundary, &altered, 1'000'000, plan));
+            REQUIRE(solved.verify_wake_endpoint(boundary, &altered, used, plan));
+            check_failure(solved.verify_wake_endpoint(boundary, &altered, used - 1, plan),
+                          core::FailureCode::ResourceExceeded);
+            old_direction.front().strength = ae::SingleWord{.125};
+            check_failure(solved.verify_wake_endpoint(boundary, &altered, used, plan),
+                          core::FailureCode::StaleGeneration);
+            const auto implicit = take(action(perturbation));
+
+            const auto plus = sample(*next->plus);
+            const auto minus = sample(*next->minus);
+            const Q step = 2 * Q{mixed_step};
+            const Q limit = Q{1} / 1000000000;
+            for (std::size_t i = 0; i < faces.size(); ++i) {
+                const Q slope = (plus.first[i] - minus.first[i]) / step;
+                CHECK(abs(slope - mixed_wake_word(next_rows[i].circulation_direction)) < limit);
+                CHECK(abs(slope) > limit);
+            }
+            bool detects_fixed = false;
+            for (std::size_t i = 0; i < frontier.size(); ++i) {
+                CAPTURE(i);
+                const auto a = take(plus.second.material_row(i));
+                const auto b = take(minus.second.material_row(i));
+                const auto coupled = take(implicit.material_row(i));
+                const auto fixed = take(second.material_row(i));
+                if (!coupled.direction || !fixed.direction) {
+                    FAIL("Expected both circulation treatments");
+                    continue;
+                }
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    CAPTURE(axis);
+                    const auto [hi, rhi] = mixed_wake_envelope(a.residual[axis]);
+                    const auto [lo, rlo] = mixed_wake_envelope(b.residual[axis]);
+                    const auto [value, radius] = mixed_wake_envelope((*coupled.direction)[axis]);
+                    const auto [partial, width] = mixed_wake_envelope((*fixed.direction)[axis]);
+                    const Q slope = (hi - lo) / step;
+                    CHECK(abs(slope - value) + radius + (rhi + rlo) / step < limit);
+                    detects_fixed |= abs(slope - partial) > width + limit + (rhi + rlo) / step;
+                }
+            }
+            CHECK(detects_fixed);
+        }
+        std::swap(second.bdf2, second.trapezoid);
+        check_failure(second.material_correction(0, 10000), core::FailureCode::StaleGeneration);
+        check_failure(second.material_row(0), core::FailureCode::StaleGeneration);
+        check_failure(second.material_position_dual(0), core::FailureCode::StaleGeneration);
+        check_failure(second.material_row(1), core::FailureCode::StaleGeneration);
+        second.trapezoid.reset();
+        check_failure(second.material_row(1), core::FailureCode::StaleGeneration);
+        second_loads.emplace(std::move(new_loads));
+    }
+
+    if (axial)
+        initial_rows[0].circulation = ae::SingleWord{1};
+    else
+        std::swap(initial_rows[0].circulation, initial_rows[1].circulation);
+    check_failure(derive(initial), core::FailureCode::StaleGeneration);
+    return {std::move(current_loads), std::move(second_loads)};
 }
 
 void verify_surface_original_loads(const io::SiCase& typed,
                                    const c::CaseMaterialSurfaceModel& material,
                                    const aero::detail::GlobalContactState& contact,
                                    const PgPreparedPatch& patch_ready,
-                                   const PgReferenceLimits& preparation, core::ResourcePlan& plan) {
+                                   const PgReferenceLimits& preparation, core::ResourcePlan& plan,
+                                   bool known_flow, const MixedMaterialTest* mixed = nullptr,
+                                   const c::CaseMaterialSurfaceModel* stale = nullptr,
+                                   const MixedWakeBirthProof* growth = nullptr) {
     namespace ae = aero::detail;
     namespace ls = numerics::linear;
     const auto owner = contact.geometry();
@@ -406,43 +2387,70 @@ void verify_surface_original_loads(const io::SiCase& typed,
             ae::resolve_query(geometry, {id, ae::FreePoint{ae::FreeSingle{{4.125, y, z}}}},
                               geometry.context(), geometry_limits, *geometry_work, plan));
     };
-    const auto left = point(ae::QueryId{1}, -3.5, 4.96875);
-    const auto right = point(ae::QueryId{2}, -2.5, 5.03125);
-    const std::array rows{c::DiscreteCollocation{ae::FacetId{200}, left, tangents, zero,
+    const bool axial = growth && growth->advection != MixedAdvection::Gust;
+    const auto right_velocity = axial   ? vector(.25, 0, 0)
+                                : mixed ? vector(0, 0, mixed->velocity)
+                                        : zero;
+    std::optional<ae::ResolvedQuery> left, right;
+    const auto rows = [&] {
+        if (mixed && mixed->stage)
+            return std::array{take(mixed->stage->collocation(0)),
+                              take(mixed->stage->collocation(1))};
+        left.emplace(point(ae::QueryId{1}, -3.5, 4.96875));
+        right.emplace(mixed ? point(ae::QueryId{2}, -.5, 5.03125 + mixed->translation)
+                            : point(ae::QueryId{2}, -2.5, 5.03125));
+        return std::array{c::DiscreteCollocation{ae::FacetId{200}, *left, tangents, zero,
                                                  ae::SingleWord{0}, ae::SingleWord{0}},
-                          c::DiscreteCollocation{ae::FacetId{202}, right, tangents, zero,
+                          c::DiscreteCollocation{ae::FacetId{202}, *right, tangents, right_velocity,
                                                  ae::SingleWord{0}, ae::SingleWord{0}}};
-    const std::array rates{c::BoundCirculationRate{ae::PhysicalFaceId{8}, ae::SingleWord{1}},
-                           c::BoundCirculationRate{ae::PhysicalFaceId{17}, ae::SingleWord{2}}};
-    const std::array edges{
-        c::EdgeMidpointVelocity{ae::EdgeId{1}, zero}, c::EdgeMidpointVelocity{ae::EdgeId{2}, zero},
-        c::EdgeMidpointVelocity{ae::EdgeId{3}, zero}, c::EdgeMidpointVelocity{ae::EdgeId{4}, zero},
-        c::EdgeMidpointVelocity{ae::EdgeId{6}, zero}, c::EdgeMidpointVelocity{ae::EdgeId{7}, zero},
-        c::EdgeMidpointVelocity{ae::EdgeId{8}, zero}};
-    constexpr ae::P1ActionStamp trial{713, 3};
+    }();
+    const std::array rates{
+        c::BoundCirculationRate{ae::PhysicalFaceId{8}, ae::SingleWord{axial ? 0. : 1.}},
+        c::BoundCirculationRate{ae::PhysicalFaceId{17}, ae::SingleWord{axial ? 0. : 2.}}};
+    std::vector edges{c::EdgeMidpointVelocity{ae::EdgeId{1}, zero},
+                      c::EdgeMidpointVelocity{ae::EdgeId{2}, zero},
+                      c::EdgeMidpointVelocity{ae::EdgeId{3}, zero},
+                      c::EdgeMidpointVelocity{ae::EdgeId{4}, zero},
+                      c::EdgeMidpointVelocity{ae::EdgeId{6}, right_velocity},
+                      c::EdgeMidpointVelocity{ae::EdgeId{7}, right_velocity},
+                      c::EdgeMidpointVelocity{ae::EdgeId{8}, right_velocity}};
+    if (mixed)
+        edges.emplace_back(ae::EdgeId{10}, right_velocity);
+    if (mixed && mixed->stage) {
+        edges.clear();
+        for (std::size_t i = 0; i < mixed->stage->midpoint_count(); ++i)
+            edges.push_back(take(mixed->stage->midpoint(i)));
+    }
+    if (growth)
+        std::erase_if(edges, [](const auto& edge) {
+            return edge.edge == ae::EdgeId{3} || edge.edge == ae::EdgeId{8};
+        });
+    const ae::P1ActionStamp trial = growth ? ae::P1ActionStamp{712, 2} : ae::P1ActionStamp{713, 3};
     constexpr core::NumericalGeneration retained{31};
-    const c::DiscreteNonpenetrationInput boundary{contact,
-                                                  rows,
-                                                  {},
-                                                  {core::AcceptedStateId{2}, {}},
-                                                  trial,
-                                                  stamp,
-                                                  p::RequestedSide::Automatic};
     c::DiscreteVectorLoadInput load_spec{trial, retained, edges, rates, ae::SingleWord{1}, zero};
     load_spec.retention = c::DiscreteLoadRetention::OriginalRows;
     const c::CaseUniformFlowLimits uniform{motion_exact_limits(), motion_limits.curve, 100};
     ae::UniformFlowWorkspace flow_work;
-    const auto field =
-        take(c::prepare_case_uniform_flow(typed, stamp, {}, flow_work, uniform, plan));
     constexpr std::array<std::uint32_t, 1> one{1}, four{4}, five{5}, billion{1000000000};
     const p::RationalView instant{1, five, four}, unit{1, one, one}, error{1, one, billion},
         no_relative{0, {}, one};
+    const auto flow_time = [&] {
+        if (mixed && mixed->stage)
+            return take(mixed->stage->known_flow_time());
+        if (growth) {
+            const auto time = test_geometry::take(geometry.exact_time());
+            if (!time)
+                FAIL("First-release parent needs the exact start of the Case clock");
+            return c::CaseUniformFlowQuery{stamp, *time, p::RequestedSide::Right};
+        }
+        return c::CaseUniformFlowQuery{stamp, instant};
+    }();
+    c::DiscreteNonpenetrationInput boundary{
+        contact, rows, {}, {core::AcceptedStateId{2}, {}}, trial, flow_time.stamp, flow_time.side};
+    if (growth)
+        boundary.wake_extent = c::DiscreteWakeExtent::InitialUnreleased;
     const c::CaseFlowComponentBudget component{unit, error, no_relative};
     const std::array budgets{component, component, component};
-    auto sampled = take(c::evaluate_case_uniform_flow(field, field, {stamp, instant}, flow_work,
-                                                      uniform.flow, plan));
-    auto ambient = take(c::project_case_uniform_flow(
-        std::move(sampled), {core::Precision::TwoWord, budgets, budgets, {4096, case_budget}}));
 
     const c::DiscreteNonpenetrationLimits limits{
         {core::Precision::TwoWord, 1e-12},
@@ -483,10 +2491,6 @@ void verify_surface_original_loads(const io::SiCase& typed,
     ae::SharedP1Workspace shared;
     auto local = take(ae::LocalPacketWorkspace::create(plan));
     auto kernel = take(ae::P1Workspace::create(plan));
-    const auto loads = take(c::solve_discrete_circulation_loads(
-        boundary, load_spec, std::move(ambient), limits, request, *geometry_work, shared, *local,
-        *kernel, plan));
-
     const PgPreparedReferenceProjection projection{
         core::Precision::TwoWord, 1e-13, 1e-13, 1e-13, 1e-13, 1e-13};
     const PgVolumePositionLimits apply{steps, 1e-9, {}};
@@ -502,42 +2506,338 @@ void verify_surface_original_loads(const io::SiCase& typed,
         const Q exponent{std::scalbn(1., value.exponent())};
         return std::pair<Q, Q>{mantissa * exponent, Q{value.radius()} * exponent};
     };
-    std::size_t checked = 0;
-    for (std::size_t index = 0; index < loads.original_count(); ++index) {
-        const auto load = take(loads.original(index));
-        const bool on_left = load.facet == ae::FacetId{200} && load.local_vertex == 2;
-        const bool on_right = load.facet == ae::FacetId{202} && load.local_vertex == 0;
-        if (load.edge || (!on_left && !on_right))
-            continue;
-        CAPTURE(index, on_left);
-        CHECK(load.canonical == ae::PointId{102});
-        const auto result = take(
-            material.pullback(loads, index, patch_ready, projection, preparation, apply, plan));
-        CHECK(result.surface.surface_id == (on_left ? 1U : 2U));
-        CHECK(result.original_site.span_knot == (on_left ? 1 : 0));
-        CHECK(result.patch == take(patch_ready.info()).identity);
-        REQUIRE(result.force.size() == patch_ready.translation().size());
-        Q work{}, radius{};
-        for (std::size_t column = 0; column < result.force.size(); ++column) {
-            const auto& row = result.force.values()[column];
-            if (!row) {
-                FAIL("The routed force must own each structure column");
-                return;
+    const auto verify_loads = [&](const auto& loads, const c::CaseMaterialSurfaceModel& routes) {
+        std::size_t checked = 0;
+        std::array<bool, 2> edge_checked{};
+        for (std::size_t index = 0; index < loads.original_count(); ++index) {
+            const auto load = take(loads.original(index));
+            if (mixed)
+                for (const auto* foreign : mixed->foreign_models)
+                    check_failure(foreign->load_route(loads, index),
+                                  core::FailureCode::StaleGeneration);
+            const auto routed = take(routes.load_route(loads, index));
+            if (axial)
+                for (const auto& component_force : load.force) {
+                    const auto [center, radius] = encode(component_force);
+                    CHECK(abs(center) + radius < Q{1} / 1000000000);
+                }
+            const bool on_left = load.facet == ae::FacetId{200} && load.local_vertex == 2;
+            const bool on_right = load.facet == ae::FacetId{202} && load.local_vertex == 0;
+            if (!on_left && !on_right)
+                continue;
+            // At the common point the two exterior edges each contribute
+            // half of their own force. Ignore the shared interior edge.
+            if (load.edge &&
+                (mixed || !known_flow || *load.edge != (on_left ? ae::EdgeId{1} : ae::EdgeId{6})))
+                continue;
+            CAPTURE(index, on_left);
+            CHECK(load.canonical == ae::PointId{mixed && on_right ? 107U : 102U});
+            if (mixed && on_right) {
+                if (mixed->attachment == ExternalTestAttachment::Prescribed) {
+                    REQUIRE(std::holds_alternative<c::CasePrescribedAeroLoadRoute>(routed));
+                    CHECK(std::get<c::CasePrescribedAeroLoadRoute>(routed).surface == 2);
+                } else {
+                    REQUIRE(std::holds_alternative<c::CaseFixedAeroLoadRoute>(routed));
+                    CHECK(std::get<c::CaseFixedAeroLoadRoute>(routed).surface == 2);
+                }
+                if (!axial)
+                    CHECK(abs(encode(load.force[2]).first) > Q{1} / 100);
+                check_failure(routes.pullback(loads, index, patch_ready, projection, preparation,
+                                              apply, plan),
+                              core::FailureCode::Unsupported);
+                ++checked;
+                continue;
             }
-            const auto [center, width] = encode((*row)[2]);
-            const auto z = q(patch_ready.translation()[column]);
-            work += z * center;
-            radius += abs(z) * width;
+            REQUIRE(std::holds_alternative<c::CaseStructuralAeroLoadRoute>(routed));
+            const auto& destination = std::get<c::CaseStructuralAeroLoadRoute>(routed);
+            CHECK(destination.corner.original.face == load.face);
+            CHECK(destination.corner.original.facet == load.facet);
+            CHECK(destination.corner.original.local_vertex == load.local_vertex);
+            CHECK(destination.corner.original.canonical == load.canonical);
+            CHECK(destination.patch == take(patch_ready.info()).identity);
+            const auto result = take(
+                routes.pullback(loads, index, patch_ready, projection, preparation, apply, plan));
+            CHECK(result.surface.surface_id == (on_left ? 1U : 2U));
+            CHECK(result.original_site.span_knot == (on_left ? 1 : 0));
+            CHECK(result.patch == take(patch_ready.info()).identity);
+            REQUIRE(result.force.size() == patch_ready.translation().size());
+            for (std::size_t axis = 0; axis < load.force.size(); ++axis) {
+                Q work{}, radius{};
+                for (std::size_t column = 0; column < result.force.size(); ++column) {
+                    const auto& row = result.force.values()[column];
+                    if (!row) {
+                        FAIL("The routed force must own each structure column");
+                        return;
+                    }
+                    const auto [center, width] = encode((*row)[axis]);
+                    const auto z = q(patch_ready.translation()[column]);
+                    work += z * center;
+                    radius += abs(z) * width;
+                }
+                const auto [expected, tolerance] = encode(load.force[axis]);
+                CHECK(abs(work - expected) <= radius + tolerance + Q{1e-9});
+                if (load.edge) {
+                    const auto edge = take(loads.edge(on_left ? 0U : 4U));
+                    REQUIRE(edge.edge == *load.edge);
+                    const auto [force, width] = encode(edge.force[axis]);
+                    if (axis == 2)
+                        REQUIRE(abs(force) > width + Q{1e-8});
+                    CHECK(abs(2 * work - force) <= 2 * radius + width + Q{2e-9});
+                } else if (!axial && axis == 2) {
+                    REQUIRE(abs(expected) > Q{1} / 100);
+                }
+            }
+            if (load.edge) {
+                const auto side = on_left ? 0U : 1U;
+                CHECK_FALSE(edge_checked[side]);
+                edge_checked[side] = true;
+            } else {
+                ++checked;
+            }
         }
-        const auto [expected, tolerance] = encode(load.force[2]);
-        REQUIRE(abs(expected) > Q{1} / 100);
-        CHECK(abs(work - expected) <= radius + tolerance + Q{1e-9});
-        ++checked;
+        CHECK(checked == 2);
+        CHECK(edge_checked[0] == (known_flow && !mixed));
+        CHECK(edge_checked[1] == (known_flow && !mixed));
+        check_failure(routes.load_route(loads, loads.original_count()),
+                      core::FailureCode::InvalidInput);
+        const auto invalid = routes.pullback(loads, loads.original_count(), patch_ready, projection,
+                                             preparation, apply, plan);
+        REQUIRE_FALSE(invalid);
+        CHECK(invalid.error().code == core::FailureCode::InvalidInput);
+    };
+    if (known_flow) {
+        constexpr auto representation = core::Precision::TwoWord;
+        const c::CaseKnownFlowLimits known_limits{uniform, 2048, 50'000};
+        const auto known =
+            take(c::prepare_case_known_flow(typed, stamp, {}, flow_work, known_limits, plan));
+        const std::array gradient{component, component, component, component, component,
+                                  component, component, component, component};
+        const c::DiscreteKnownFlowInput flow{
+            known,          known,
+            flow_time,      {representation, budgets, budgets, gradient},
+            known_limits,   geometry_limits,
+            *geometry_work, flow_work};
+        const auto loads =
+            take(c::solve_discrete_known_loads(boundary, load_spec, flow, std::monostate{}, limits,
+                                               request, shared, *local, *kernel, plan));
+        const auto source = take(loads.source());
+        CHECK(source.context == geometry.context());
+        CHECK(source.geometry == test_geometry::take(geometry.identity()));
+        CHECK(source.stamp == trial);
+        if (mixed && mixed->other_case) {
+            const auto alternate = take(c::prepare_case_known_flow(*mixed->other_case, stamp, {},
+                                                                   flow_work, known_limits, plan));
+            const c::DiscreteKnownFlowInput other{alternate,       alternate,    flow_time,
+                                                  flow.projection, known_limits, geometry_limits,
+                                                  *geometry_work,  flow_work};
+            const auto foreign =
+                take(c::solve_discrete_known_loads(boundary, load_spec, other, std::monostate{},
+                                                   limits, request, shared, *local, *kernel, plan));
+            check_failure(material.load_route(foreign, 0), core::FailureCode::StaleGeneration);
+            check_failure(
+                material.pullback(foreign, 0, patch_ready, projection, preparation, apply, plan),
+                core::FailureCode::StaleGeneration);
+        }
+        if (stale)
+            check_failure(
+                stale->pullback(loads, 0, patch_ready, projection, preparation, apply, plan),
+                core::FailureCode::StaleGeneration);
+        if (!growth && (!mixed || !mixed->stage)) {
+            // At fixed geometry the circulation is affine, so all force samples
+            // are at most quadratic in this velocity and rate perturbation.
+            const auto count = mixed ? 8U : 6U;
+            std::vector<ae::PointId> point_ids;
+            point_ids.reserve(count);
+            for (unsigned j = 0; j < count; ++j)
+                point_ids.emplace_back(101U + j);
+            const std::vector<c::NonpenetrationVector> fixed_points(count, zero);
+            const std::array sites{c::CirculationCollocationDirection{
+                                       rates[0].face, zero, {zero, zero}, vector(0, 0, -.5)},
+                                   c::CirculationCollocationDirection{
+                                       rates[1].face, zero, {zero, zero}, vector(0, 0, 1.)}};
+            const c::DiscreteCirculationDirection variation{point_ids, fixed_points, sites, zero};
+            auto edge_direction = edges;
+            for (auto& edge : edge_direction)
+                edge.velocity = vector(0, 0, .25);
+            const std::array rate_direction{
+                c::BoundCirculationRate{rates[0].face, ae::SingleWord{-1.}},
+                c::BoundCirculationRate{rates[1].face, ae::SingleWord{1.}}};
+            const c::DiscreteImplicitVectorLoadDirection direction{trial, retained, variation,
+                                                                   edge_direction, rate_direction};
+            auto tangent = request;
+            tangent.rhs_generation = core::RhsGeneration{53};
+            tangent.retained_generation = core::NumericalGeneration{54};
+            const c::KnownLoadTangent derivative{direction, ae::SingleWord{0.}, tangent};
+            const auto action = [&](const c::DiscreteVectorLoadInput& spec) {
+                return take(c::solve_discrete_known_loads(boundary, spec, flow, derivative, limits,
+                                                          request, shared, *local, *kernel, plan));
+            };
+            const auto linear = action(load_spec);
+            REQUIRE(linear.original_count() == 28);
+            check_failure(loads.original_direction(0), core::FailureCode::InvalidInput);
+            check_failure(material.pullback_direction(loads, 0, patch_ready, projection,
+                                                      preparation, apply, plan),
+                          core::FailureCode::InvalidInput);
+            check_failure(linear.original_direction(linear.original_count()),
+                          core::FailureCode::InvalidInput);
+            if (stale)
+                check_failure(stale->pullback_direction(linear, 0, patch_ready, projection,
+                                                        preparation, apply, plan),
+                              core::FailureCode::StaleGeneration);
+            if (mixed)
+                for (const auto* alternate : mixed->foreign_models)
+                    check_failure(alternate->pullback_direction(linear, 0, patch_ready, projection,
+                                                                preparation, apply, plan),
+                                  core::FailureCode::StaleGeneration);
+            auto aggregate = load_spec;
+            aggregate.retention = c::DiscreteLoadRetention::Aggregates;
+            const auto reduced = action(aggregate);
+            CHECK(reduced.original_count() == 0);
+            check_failure(reduced.original_direction(0), core::FailureCode::InvalidInput);
+            const auto shifted = [&](double amount) {
+                auto displaced_rows = rows;
+                displaced_rows[0].velocity = vector(0, 0, amount);
+                displaced_rows[1].velocity =
+                    vector(0, 0, (mixed ? mixed->velocity : 0.) - .5 * amount);
+                auto trial_boundary = boundary;
+                trial_boundary.collocations = displaced_rows;
+                auto trial_edges = edges;
+                for (auto& edge : trial_edges) {
+                    const auto speed = mixed_wake_word(edge.velocity[2]).convert_to<double>();
+                    edge.velocity = vector(0, 0, speed + .25 * amount);
+                }
+                auto trial_rates = rates;
+                trial_rates[0].rate = ae::SingleWord{1. - amount};
+                trial_rates[1].rate = ae::SingleWord{2. + amount};
+                auto spec = load_spec;
+                spec.edges = trial_edges;
+                spec.rates = trial_rates;
+                return take(c::solve_discrete_known_loads(trial_boundary, spec, flow,
+                                                          std::monostate{}, limits, request, shared,
+                                                          *local, *kernel, plan));
+            };
+            const auto up = shifted(1. / 16.);
+            const auto down = shifted(-1. / 16.);
+            const Q tolerance = Q{1} / 1000000000;
+            std::array<Q, 3> sum{}, width{};
+            std::array<Q, 2> shared_load{};
+            Q structural_work = 0, aerodynamic_work = 0, work_radius = 0;
+            std::size_t transferred = 0, shared_rows = 0;
+            for (std::size_t i = 0; i < linear.original_count(); ++i) {
+                CAPTURE(i);
+                const auto row = take(linear.original_direction(i));
+                const auto high = take(up.original(i));
+                const auto low = take(down.original(i));
+                for (const auto& original : {high, low, take(linear.original(i))}) {
+                    REQUIRE(row.face == original.face);
+                    REQUIRE(row.facet == original.facet);
+                    REQUIRE(row.local_vertex == original.local_vertex);
+                    REQUIRE(row.canonical == original.canonical);
+                    REQUIRE(row.edge == original.edge);
+                }
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto [force, radius] = encode(row.force[k]);
+                    const auto [positive, a_radius] = encode(high.force[k]);
+                    const auto [negative, b_radius] = encode(low.force[k]);
+                    const Q discrepancy =
+                        abs(force - 8 * (positive - negative)) + radius + 8 * (a_radius + b_radius);
+                    CHECK(discrepancy < tolerance);
+                    sum[k] += force;
+                    width[k] += radius;
+                }
+                if (row.edge == ae::EdgeId{2} && !mixed) {
+                    ++shared_rows;
+                    if (row.canonical == ae::PointId{102})
+                        shared_load[row.face == rates[0].face ? 0U : 1U] =
+                            encode(row.force[2]).first;
+                }
+                auto response = material.pullback_direction(linear, i, patch_ready, projection,
+                                                            preparation, apply, plan);
+                if (mixed && row.face == rates[0].face) {
+                    check_failure(response, core::FailureCode::Unsupported);
+                    continue;
+                }
+                REQUIRE(response);
+                ++transferred;
+                REQUIRE(response->surface.surface_id == (row.face == rates[0].face ? 2U : 1U));
+                REQUIRE(response->force.size() == patch_ready.translation().size());
+                Q work{}, radius{};
+                for (std::size_t j = 0; j < response->force.size(); ++j) {
+                    const auto& item = response->force.values()[j];
+                    REQUIRE(item);
+                    const auto [center, error_radius] = encode((*item)[2]);
+                    const Q displacement = q(patch_ready.reference_coordinates()[j][0]) -
+                                           3 * q(patch_ready.translation()[j]);
+                    work += displacement * center;
+                    radius += abs(displacement) * error_radius;
+                }
+                // In the virtual displacement field z = x - 3 m the front
+                // and rear vertices move by 3/4 and 3/2 m, respectively.
+                const bool leading = row.canonical == ae::PointId{101} ||
+                                     row.canonical == ae::PointId{102} ||
+                                     row.canonical == ae::PointId{103};
+                const Q shift = leading ? Q{3} / 4 : Q{3} / 2;
+                const auto [positive, a_radius] = encode(high.force[2]);
+                const auto [negative, b_radius] = encode(low.force[2]);
+                const Q work_error = abs(work - shift * 8 * (positive - negative)) + radius +
+                                     shift * 8 * (a_radius + b_radius);
+                CHECK(work_error < 2 * tolerance);
+                structural_work += work;
+                aerodynamic_work += shift * 8 * (positive - negative);
+                work_radius += radius + shift * 8 * (a_radius + b_radius);
+            }
+            const Q total_work_error = abs(structural_work - aerodynamic_work) + work_radius;
+            CHECK(total_work_error < 2 * tolerance);
+            CHECK(transferred == (mixed ? 14U : 28U));
+            CHECK(shared_rows == (mixed ? 0U : 4U));
+            if (!mixed) {
+                CHECK(abs(shared_load[0]) > tolerance);
+                CHECK(abs(shared_load[1]) > tolerance);
+                CHECK(abs(shared_load[0] - shared_load[1]) > tolerance);
+            }
+            const auto total = take(linear.force_direction());
+            const auto without_rows = take(reduced.force_direction());
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto [value, radius] = encode(total[k]);
+                CHECK(abs(value - sum[k]) + width[k] + radius < tolerance);
+                CHECK(encode(total[k]) == encode(without_rows[k]));
+            }
+        }
+        verify_loads(loads, material);
+        if (growth) {
+            const MixedWakeNumerics transport{flow,        load_spec,  limits,  request,
+                                              shared,      *local,     *kernel, patch_ready,
+                                              preparation, projection, apply};
+            const auto wake_loads =
+                verify_mixed_wake_trial(typed, *growth, boundary, loads, transport, plan);
+            check_failure(material.load_route(wake_loads.first, 0),
+                          core::FailureCode::StaleGeneration);
+            verify_loads(wake_loads.first, growth->current_routes);
+            if (growth->continuation) {
+                if (!wake_loads.second) {
+                    FAIL("The second transport stage must own its original loads");
+                    return;
+                }
+                const auto& second = *wake_loads.second;
+                check_failure(growth->current_routes.load_route(second, 0),
+                              core::FailureCode::StaleGeneration);
+                check_failure(growth->continuation->routes.load_route(wake_loads.first, 0),
+                              core::FailureCode::StaleGeneration);
+                verify_loads(second, growth->continuation->routes);
+            }
+        }
+    } else {
+        const auto field =
+            take(c::prepare_case_uniform_flow(typed, stamp, {}, flow_work, uniform, plan));
+        auto sampled = take(c::evaluate_case_uniform_flow(field, field, {stamp, instant}, flow_work,
+                                                          uniform.flow, plan));
+        auto ambient = take(c::project_case_uniform_flow(
+            std::move(sampled), {core::Precision::TwoWord, budgets, budgets, {4096, case_budget}}));
+        const auto loads = take(c::solve_discrete_circulation_loads(
+            boundary, load_spec, std::move(ambient), limits, request, *geometry_work, shared,
+            *local, *kernel, plan));
+        verify_loads(loads, material);
     }
-    CHECK(checked == 2);
-    check_failure(material.pullback(loads, loads.original_count(), patch_ready, projection,
-                                    preparation, apply, plan),
-                  core::FailureCode::InvalidInput);
 }
 } // namespace
 
@@ -1566,16 +3866,79 @@ TEST_CASE(
     REQUIRE(check(shared));
 }
 
-TEST_CASE("Case material assembly qualifies every surface and its shared original vertices",
-          "[verification][negative][AE-02][SH-D05][SH-D06][V-MULTI]") {
+namespace {
+void check_material_assembly(bool iterate, bool coupled = false, bool kinematic = false,
+                             bool is_bending = false) {
     namespace ae = uvlas::aero::detail;
-    bool displaced = false;
-    SECTION("The two qualified sides share the same exact row") {}
-    SECTION("Individually qualified nearby sides cannot share one canonical point") {
-        displaced = true;
+    bool displaced = false, known_flow = false, typed_stage = false, first_growth = false;
+    bool second_growth = false;
+    MixedAdvection advection = MixedAdvection::Gust;
+    std::optional<ExternalTestAttachment> external;
+    if (iterate) {
+        external = ExternalTestAttachment::Prescribed;
+        known_flow = true;
+        typed_stage = true;
+        first_growth = true;
+        second_growth = true;
+    } else {
+        SECTION("The two qualified sides share the same exact row") {}
+        SECTION("The same original rows receive a spatially varying known flow load") {
+            known_flow = true;
+        }
+        SECTION("The PG routes its load and the disjoint prescribed panel owns its own load") {
+            external = ExternalTestAttachment::Prescribed;
+            known_flow = true;
+        }
+        SECTION("One Case clock connects mixed motion to circulation and structural work") {
+            external = ExternalTestAttachment::Prescribed;
+            known_flow = true;
+            typed_stage = true;
+        }
+        SECTION("Both mixed-stage trailing spans release their first material row") {
+            external = ExternalTestAttachment::Prescribed;
+            known_flow = true;
+            typed_stage = true;
+            first_growth = true;
+        }
+        SECTION("The second mixed stage transports retained and newly released material") {
+            external = ExternalTestAttachment::Prescribed;
+            known_flow = true;
+            typed_stage = true;
+            first_growth = true;
+            second_growth = true;
+        }
+        SECTION("Axial flow convects two cohorts from the mixed trailing edges") {
+            external = ExternalTestAttachment::Prescribed;
+            known_flow = true;
+            typed_stage = true;
+            first_growth = true;
+            second_growth = true;
+            advection = MixedAdvection::Axial;
+            SECTION("Exact convection") {}
+            SECTION("One retained point displaced downstream") {
+                advection = MixedAdvection::Shifted;
+            }
+        }
+        SECTION("A disjoint fixed panel has its own distinct load route") {
+            external = ExternalTestAttachment::Fixed;
+            known_flow = true;
+        }
+        SECTION("Individually qualified nearby sides cannot share one canonical point") {
+            displaced = true;
+        }
     }
     auto wire = a::root("coupled_transient");
     wire.field("units").set("length", a::string("m"));
+    const bool axial = advection != MixedAdvection::Gust;
+    if (axial)
+        wire.field("flow").set("uniform", a::parse(R"({"kind":"constant","value":[1,0,0]})"));
+    else if (known_flow) {
+        wire.field("units").set("angle", a::string("rad"));
+        wire.field("flow").set(
+            "gust",
+            a::parse(
+                R"({"kind":"sine","amplitude":{"kind":"constant","value":[0.25]},"direction":[0,0,1],"wavevector":[0,1,0],"angular_frequency":1,"phase":0,"origin":[0,0,0],"time_origin":0})"));
+    }
     wire.field("numerics").field("patch").set("geometry_error", a::parse("0.000001"));
     wire.set("model", material_chart_fixture().field("model"));
     auto& model = wire.field("model");
@@ -1585,7 +3948,8 @@ TEST_CASE("Case material assembly qualifies every surface and its shared origina
     auto second_geometry = first_geometry;
     second_geometry.set("id", a::string("3"));
     second_geometry.field("frame").set(
-        "origin", a::parse(displaced ? "[3.5,-3,5.00000011920928955078125]" : "[3.5,-3,5]"));
+        "origin", a::parse(displaced ? "[3.5,-3,5.00000011920928955078125]"
+                                     : (external ? "[3.5,-1,5]" : "[3.5,-3,5]")));
     model.field("geometry").elements.push_back(std::move(second_geometry));
 
     auto& first_surface = model.field("aero_surfaces").elements.front();
@@ -1618,7 +3982,37 @@ TEST_CASE("Case material assembly qualifies every surface and its shared origina
         pieces = {std::move(piece)};
     };
     trim_half(first_surface, false);
-    trim_half(second_surface, true);
+    if (external == ExternalTestAttachment::Prescribed) {
+        const auto intervals_json =
+            second_growth  ? R"([{"start":0,"end":3.75,"step":1.25,"restart":"initial"}])"
+            : first_growth ? R"([{"start":0,"end":2.5,"step":1.25,"restart":"initial"}])"
+                           : R"([{"start":0,"end":2,"step":0.25,"restart":"initial"}])";
+        wire.field("analysis").set("intervals", a::parse(intervals_json));
+        second_surface.set("attachment", a::parse(R"({
+            "kind":"prescribed_motion",
+            "motion":{
+                "origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
+                "translation":{"kind":"polynomial","origin":0,"scale":1,
+                    "coefficients":[[0,0,0],[0,0,0.25]],"domain":[0,2]},
+                "rotation_vector":{"kind":"constant","value":[0,0,0]},
+                "events":[]
+            }
+        })"));
+        if (axial)
+            second_surface.field("attachment")
+                .field("motion")
+                .field("translation")
+                .set("coefficients", a::parse("[[0,0,0],[0.25,0,0]]"));
+        if (first_growth)
+            second_surface.field("attachment")
+                .field("motion")
+                .field("translation")
+                .set("domain", a::parse(second_growth ? "[0,3.75]" : "[0,2.5]"));
+    } else if (external == ExternalTestAttachment::Fixed) {
+        second_surface.set("attachment", a::parse(R"({"kind":"fixed_reference"})"));
+    } else {
+        trim_half(second_surface, true);
+    }
     model.field("aero_surfaces").elements.push_back(std::move(second_surface));
 
     const auto typed = checked_case(wire);
@@ -1679,10 +4073,493 @@ TEST_CASE("Case material assembly qualifies every surface and its shared origina
         typed, std::move(chart), patches, std::array{trace_id}, stamp, workspace, curves,
         support_limits, plan));
 
-    const auto contact = material_quad_contact(plan);
+    // At 5/4 s the prescribed translation is 5/16 m and its velocity is 1/4 m/s.
+    const double translation = external == ExternalTestAttachment::Prescribed ? 5. / 16. : 0.;
+    const double velocity = external == ExternalTestAttachment::Prescribed ? 1. / 4. : 0.;
+    const auto contact =
+        material_quad_contact(plan, external ? std::optional{translation} : std::nullopt);
     constexpr std::array left{ae::PhysicalFaceId{17}}, right{ae::PhysicalFaceId{8}};
     const std::array mapping{c::CaseAeroSurfacePanels{2, right}, c::CaseAeroSurfacePanels{1, left}};
     const c::CaseMaterialSurfaceModelLimits limits{material, exact, 2, 2, 16, 1000};
+    if (typed_stage) {
+        constexpr ae::ReleaseEpoch epoch{9001};
+        struct BareMixedWake {
+            ae::GlobalContactState contact;
+            std::array<c::WakeMaterialPoint, 4> particles;
+        };
+        std::optional<BareMixedWake> bare;
+        if (first_growth) {
+            bare.emplace(with_material_quad(
+                plan, 0., nullptr,
+                [&](const auto&, const ae::GlobalTopology& parent_topology, auto parent_contact,
+                    const auto&, auto&, auto&) {
+                    const auto trailing = parent_topology.trailing_edges();
+                    REQUIRE(trailing.size() == 2);
+                    CHECK(trailing[0].edge == ae::EdgeId{3});
+                    CHECK(trailing[0].bound_face == ae::PhysicalFaceId{17});
+                    CHECK(trailing[0].wake_sign == 1);
+                    CHECK(trailing[1].edge == ae::EdgeId{8});
+                    CHECK(trailing[1].bound_face == ae::PhysicalFaceId{8});
+                    CHECK(trailing[1].wake_sign == -1);
+                    const auto particle = [&](std::uint64_t origin, std::uint64_t point,
+                                              std::uint64_t facet) {
+                        const auto key = parent_topology.release_key(ae::PointId{origin}, epoch);
+                        REQUIRE(key);
+                        return c::WakeMaterialPoint{*key, ae::PointId{point}, ae::FacetId{facet}};
+                    };
+                    return BareMixedWake{std::move(parent_contact),
+                                         {particle(104, 109, 300), particle(105, 110, 300),
+                                          particle(106, 112, 302), particle(108, 111, 302)}};
+                },
+                MaterialQuadWake::BareParent));
+        }
+        const auto verify_mixed_trial = [&](ae::GeometryInput input,
+                                            const ae::GlobalTopology& topology,
+                                            const ae::GlobalContactState& initial,
+                                            const ae::GlobalLimits& global_limits,
+                                            ae::GeometryWorkspace& coordinates,
+                                            ae::GlobalWorkspace& global) {
+            const auto& initial_contact = bare ? bare->contact : initial;
+            const auto map_source = take(c::CaseMaterialSurfaceModel::prepare(
+                typed, mapping, initial_contact, support, patches, limits, workspace, plan));
+            constexpr auto format = core::Precision::Binary64;
+            const PgPreparedReferenceProjection projection{format, 1e-12, 1e-12,
+                                                           1e-12,  1e-12, 1e-12};
+            const auto map =
+                take(map_source.prepare_pg_map(1, patch_ready, projection, 1e-12, exact, plan));
+            const auto& clock_limits = clock.flow.clock_and_wake;
+            const auto grid = take(
+                c::prepare_case_reference_clock(typed, stamp, clock_limits, case_budget, plan));
+            const auto current_grid = take(
+                c::prepare_case_reference_clock(typed, stamp, clock_limits, case_budget, plan));
+            constexpr std::array<std::uint32_t, 1> one_word{1}, four{4}, five{5},
+                billion{1000000000};
+            const p::RationalView seconds{1, five, four};
+            input.exact_time = seconds;
+            constexpr std::array edges{ae::EdgeId{1}, ae::EdgeId{2}, ae::EdgeId{3}, ae::EdgeId{4},
+                                       ae::EdgeId{6}, ae::EdgeId{7}, ae::EdgeId{8}, ae::EdgeId{10}};
+            static constexpr std::array wake_edges{ae::EdgeId{1}, ae::EdgeId{2}, ae::EdgeId{4},
+                                                   ae::EdgeId{6}, ae::EdgeId{7}, ae::EdgeId{10}};
+            const c::PgAeroChart shared_chart{topology, input,
+                                              first_growth ? std::span<const ae::EdgeId>{wake_edges}
+                                                           : std::span<const ae::EdgeId>{edges}};
+            const c::WakeTransportLimits material_limits{clock_limits, 4, 1'000'000, 4096, format};
+            std::optional<c::WakeMaterialSnapshot> parent_snapshot;
+            std::optional<c::CaseMixedAeroWake> wake;
+            if (bare) {
+                parent_snapshot.emplace(bare->contact, std::span<const c::WakeMaterialPoint>{});
+                wake.emplace(*parent_snapshot, bare->particles, epoch, material_limits);
+            }
+            const c::CaseMixedAeroAssembly assembly{
+                shared_chart,
+                mapping,
+                grid,
+                current_grid,
+                {stamp, 0, first_growth ? 1U : 5U, p::RequestedSide::Automatic},
+                clock_limits,
+                wake ? &*wake : nullptr};
+
+            const auto declarations =
+                take(take(typed.source_case()).get().root()).model.record().aero_surfaces;
+            const auto selected = take(declarations.at(1)).record().attachment.record();
+            const auto& prescribed = std::get<io::schema::AeroAttachmentPrescribed>(selected);
+            const auto interval = std::span{grid.intervals.values()};
+            REQUIRE(interval.size() == 1);
+            const auto motion = take(c::prepare_prescribed_aero_attachment(
+                typed, prescribed, {interval.front().begin, interval.front().end}, stamp, curves,
+                clock.motion, plan));
+            const c::CaseFlowComponentBudget component{
+                {1, one_word, one_word}, {1, one_word, billion}, {0, {}, one_word}};
+            std::array<c::CaseFlowComponentBudget, 24> budgets{};
+            budgets.fill(component);
+            const c::PrescribedAeroProjection motion_projection{format, budgets,
+                                                                std::span{budgets}.first<6>()};
+            const c::PrescribedAeroLimits attachment_limits{clock.motion, test_geometry::limits(),
+                                                            global_limits, UINT64_C(1000000000)};
+            constexpr std::array vertices{ae::PointId{103}, ae::PointId{106}, ae::PointId{107},
+                                          ae::PointId{108}};
+            const std::array nominal_rows{c::PrescribedAeroRow{
+                ae::QueryId{202},
+                ae::SourceFacePoint{ae::FacetId{202}, ae::SingleWord{.5}, ae::SingleWord{.25}},
+                ae::SingleWord{0}, ae::SingleWord{0}}};
+            const std::array stages{c::PgPrescribedAeroStage{2, motion, motion, vertices,
+                                                             nominal_rows, motion_projection,
+                                                             attachment_limits.sampling()}};
+
+            const auto reference_coefficients = patch_ready.reference_coordinates();
+            std::vector<double> positions(3 * reference_coefficients.size());
+            const std::vector<double> zero_velocity(positions.size());
+            for (std::size_t i = 0; i < reference_coefficients.size(); ++i)
+                for (std::size_t k = 0; k < 3; ++k)
+                    positions[3 * i + k] = q(reference_coefficients[i][k]).convert_to<double>();
+            auto vertical_mode = zero_velocity;
+            if (kinematic || is_bending) {
+                const auto& support_chart = support.support().chart();
+                const auto free = support_chart.free_columns();
+                std::vector<PgCartesianExactPosition> independent(free.size());
+                const auto field = [&](std::size_t index) -> Q {
+                    return q(reference_coefficients[index][0]) -
+                           3 * q(patch_ready.translation()[index]);
+                };
+                for (std::size_t i = 0; i < free.size(); ++i) {
+                    const auto value = field(static_cast<std::size_t>(free[i]));
+                    independent[i][2] = rat(fixture, numerator(value), denominator(value));
+                }
+                const auto lifted = take(support_chart.tangent(
+                    {take(support_chart.identity()), independent}, exact, workspace, plan));
+                REQUIRE(lifted.size() == reference_coefficients.size());
+                for (std::size_t i = 0; i < lifted.size(); ++i) {
+                    REQUIRE(q(lifted.values()[i][2]) == field(i));
+                    vertical_mode[3 * i + 2] = field(i).convert_to<double>();
+                }
+                const auto& velocity_constraints = support_chart.original();
+                REQUIRE_FALSE(velocity_constraints.original_rows().empty());
+                for (std::size_t row = 0; row < velocity_constraints.original_rows().size();
+                     ++row) {
+                    Q exact_residual = 0, rounded_residual = 0;
+                    const auto terms =
+                        take(velocity_constraints.row(static_cast<core::Index>(row)));
+                    for (const auto& term : terms) {
+                        const auto index = static_cast<std::size_t>(term.column);
+                        exact_residual += q(term.coefficient) * q(lifted.values()[index][2]);
+                        rounded_residual += q(term.coefficient) * Q{vertical_mode[3 * index + 2]};
+                    }
+                    CHECK(exact_residual == 0);
+                    CHECK(abs(rounded_residual) < Q{1e-9});
+                }
+            }
+            const c::PgAeroState state{take(patch_ready.info()).identity,
+                                       input.context,
+                                       {format, positions, {}},
+                                       {format, zero_velocity, {}},
+                                       {713, 3}};
+            const PgVolumePositionLimits position_limits{1'000'000, 1e-9, {}};
+            const c::PgAeroLimits trial_limits{position_limits,
+                                               position_limits,
+                                               position_limits,
+                                               test_geometry::limits(),
+                                               global_limits,
+                                               first_growth ? UINT64_C(200000000000)
+                                                            : UINT64_C(32000000000),
+                                               1e-8,
+                                               1e-8};
+            auto storage = take(plan.allocate<std::byte>(4096, core::Operation::EvaluateAero));
+            core::Workspace kinematics{std::move(storage)};
+            const auto evaluate = [&](const c::CaseMixedAeroAssembly& request) {
+                return c::evaluate_case_mixed_pg_aero_trial(typed, map, state, request, stages,
+                                                            curves, trial_limits, kinematics,
+                                                            coordinates, global, plan);
+            };
+            if (!first_growth) {
+                auto wrong_time = assembly;
+                wrong_time.address.step = 4;
+                check_failure(evaluate(wrong_time), core::FailureCode::StaleGeneration);
+                auto wrong_side = assembly;
+                wrong_side.address.step = 8;
+                wrong_side.address.side = p::RequestedSide::Right;
+                check_failure(evaluate(wrong_side), core::FailureCode::InvalidInput);
+            }
+            const std::array swapped{c::CaseAeroSurfacePanels{2, left},
+                                     c::CaseAeroSurfacePanels{1, right}};
+            auto wrong_panels = assembly;
+            wrong_panels.surfaces = swapped;
+            check_failure(evaluate(wrong_panels), core::FailureCode::StaleGeneration);
+            const auto stage = take(evaluate(assembly));
+            const auto address = stage.clock_address();
+            REQUIRE(address);
+            CHECK(address->step == (first_growth ? 1U : 5U));
+            CHECK(address->side == p::RequestedSide::Automatic);
+            REQUIRE(stage.collocation_count() == 2);
+            const auto structural = take(stage.collocation(0));
+            const auto prescribed_row = take(stage.collocation(1));
+            CHECK(std::get<ae::SingleWord>(structural.velocity[2]).value == 0.);
+            CHECK(std::get<ae::SingleWord>(prescribed_row.velocity[axial ? 0 : 2]).value == .25);
+            const auto& actual = take(stage.contact()).get();
+            if (wake) {
+                const auto& transition = take(stage.wake_material()).get();
+                REQUIRE(transition.size() == 4);
+                CHECK(transition.retired_count() == 0);
+                const auto& binding = transition.binding();
+                CHECK(binding.destination.step == 1);
+                CHECK(binding.destination.side == p::RequestedSide::Automatic);
+                const auto actual_topology = take(actual.reference_topology());
+                const auto bare_topology = take(wake->parent.contact.reference_topology());
+                CHECK(binding.parent_topology.same_owner(bare_topology));
+                CHECK(binding.current_topology.same_owner(actual_topology));
+                CHECK_FALSE(bare_topology.same_owner(actual_topology));
+                const auto newest_owner = actual.geometry();
+                const auto oldest_owner = wake->parent.contact.geometry();
+                if (!newest_owner || !oldest_owner)
+                    FAIL("Both wake endpoints retain their actual geometry");
+                const auto& newest = newest_owner->get();
+                const auto& oldest = oldest_owner->get();
+                CHECK(binding.parent_geometry == test_geometry::take(oldest.identity()));
+                CHECK(binding.current_geometry == test_geometry::take(newest.identity()));
+                REQUIRE(wake->parent.points.empty());
+                CHECK(test_geometry::take(oldest.counts()).quads == 2);
+                CHECK(test_geometry::take(newest.counts()).quads == 4);
+
+                constexpr std::array expected_z{5., 5.0625, 5.375, 5.3125};
+                for (std::size_t i = 0; i < wake->points.size(); ++i) {
+                    const auto row = take(transition.row(i));
+                    CHECK(row.current.release == wake->points[i].release);
+                    CHECK(row.current.point == wake->points[i].point);
+                    CHECK(row.current.wake_facet == wake->points[i].wake_facet);
+                    CHECK_FALSE(row.parent);
+                    const auto words = test_geometry::take(
+                        newest.point_words(row.current.point, ae::Configuration::Current));
+                    CHECK(std::get<ae::SingleWord>(words[0]).value == (axial ? 5.75 : 5.5));
+                    if (axial) {
+                        const auto origin = test_geometry::take(oldest.point_words(
+                            row.current.release.point, ae::Configuration::Current));
+                        CHECK(mixed_wake_word(words[2]) == mixed_wake_word(origin[2]));
+                    } else
+                        CHECK(std::get<ae::SingleWord>(words[2]).value == expected_z[i]);
+                }
+
+                auto incomplete = *wake;
+                incomplete.points = wake->points.first(3);
+                auto bad = assembly;
+                bad.wake = &incomplete;
+                check_failure(evaluate(bad), core::FailureCode::StaleGeneration);
+
+                if (!bare)
+                    FAIL("The first growth trial uses the bare parent fixture");
+                auto crossed_points = bare->particles;
+                std::swap(crossed_points[0].point, crossed_points[1].point);
+                auto crossed = *wake;
+                crossed.points = crossed_points;
+                bad.wake = &crossed;
+                check_failure(evaluate(bad), core::FailureCode::StaleGeneration);
+
+                const c::WakeTransportClock release_clock{grid, current_grid, assembly.address};
+                const auto routes = take(c::CaseMaterialSurfaceModel::prepare(
+                    typed, mapping, actual, support, patches, limits, workspace, plan));
+                const MixedMaterialTest parent_loads{
+                    ExternalTestAttachment::Prescribed, 0., .25, {}};
+                const auto check_strength = [&](const MixedWakeContinuation* next) {
+                    const MixedWakeBirthProof strength{release_clock, *wake, stage,
+                                                       routes,        next,  advection};
+                    verify_surface_original_loads(typed, map_source, bare->contact, patch_ready,
+                                                  exact, plan, true, &parent_loads, nullptr,
+                                                  &strength);
+                };
+                if (second_growth) {
+                    const c::WakeMaterialSnapshot following_parent{actual, wake->points};
+                    constexpr auto next_epoch = ae::ReleaseEpoch{9002};
+                    constexpr std::array targets{ae::PointId{113}, ae::PointId{114},
+                                                 ae::PointId{116}, ae::PointId{115}};
+                    const auto old_material = [&](std::size_t i, ae::FacetId facet) {
+                        auto record = wake->points[i];
+                        record.wake_facet = facet;
+                        return record;
+                    };
+                    const auto new_material = [&](std::size_t i, ae::FacetId facet) {
+                        return c::WakeMaterialPoint{
+                            {wake->points[i].release.point, next_epoch}, targets[i], facet};
+                    };
+                    const std::array following{
+                        old_material(0, ae::FacetId{304}), new_material(0, ae::FacetId{300}),
+                        old_material(1, ae::FacetId{304}), new_material(1, ae::FacetId{300}),
+                        old_material(2, ae::FacetId{306}), new_material(2, ae::FacetId{302}),
+                        old_material(3, ae::FacetId{306}), new_material(3, ae::FacetId{302})};
+                    auto next_limits = material_limits;
+                    next_limits.maximum_particles = following.size();
+                    const c::CaseMixedAeroWake next_wake{following_parent, following, next_epoch,
+                                                         next_limits};
+                    const c::CaseFlowClockQuery next_address{stamp, 0, 2,
+                                                             p::RequestedSide::Automatic};
+                    const c::WakeTransportClock next_clock{grid, current_grid, next_address};
+                    const auto build_stage = [&](MixedAdvection flow_kind, double offset,
+                                                 MixedCorrection shift = {},
+                                                 std::uint64_t generation = 4,
+                                                 double amplitude = 0., double bend = 0.) {
+                        return with_material_quad(
+                            plan, 0., nullptr,
+                            [&](const ae::GeometryInput& next_input,
+                                const ae::GlobalTopology& next_topology,
+                                const ae::GlobalContactState&, const ae::GlobalLimits& next_global,
+                                ae::GeometryWorkspace& next_coordinates,
+                                ae::GlobalWorkspace& next_workspace) {
+                                const c::PgAeroChart next_chart{next_topology, next_input,
+                                                                shared_chart.load_edges};
+                                const c::CaseMixedAeroAssembly next_assembly{
+                                    next_chart,   mapping,      grid,      current_grid,
+                                    next_address, clock_limits, &next_wake};
+                                auto next_state = state;
+                                auto deformed = positions;
+                                for (std::size_t i = 0; i < deformed.size(); ++i)
+                                    deformed[i] += bend * vertical_mode[i];
+                                next_state.position = {format, deformed, {}};
+                                auto speeds = vertical_mode;
+                                for (auto& component_speed : speeds)
+                                    component_speed *= amplitude;
+                                next_state.velocity = {format, speeds, {}};
+                                next_state.context = next_input.context;
+                                next_state.stamp = {714, generation};
+                                auto next_caps = trial_limits;
+                                next_caps.contact = next_global;
+                                next_caps.maximum_steps = UINT64_C(500000000000);
+                                return take(c::evaluate_case_mixed_pg_aero_trial(
+                                    typed, map, next_state, next_assembly, stages, curves,
+                                    next_caps, kinematics, next_coordinates, next_workspace, plan));
+                            },
+                            MaterialQuadWake::SecondRow, flow_kind, offset,
+                            test_geometry::context(), shift, generation);
+                    };
+                    const auto next_stage = build_stage(advection, 0.);
+                    std::optional<c::PgAeroTrial> plus, minus, corrected;
+                    if (!axial) {
+                        plus.emplace(build_stage(advection, mixed_step));
+                        minus.emplace(build_stage(advection, -mixed_step));
+                    } else if (advection == MixedAdvection::Shifted) {
+                        corrected.emplace(build_stage(MixedAdvection::Axial, 0.));
+                    }
+                    const auto& next_contact = take(next_stage.contact()).get();
+                    const auto next_routes = take(c::CaseMaterialSurfaceModel::prepare(
+                        typed, mapping, next_contact, support, patches, limits, workspace, plan));
+                    const MixedWakeContinuation next{
+                        next_clock,
+                        next_wake,
+                        next_stage,
+                        next_routes,
+                        plus ? &*plus : nullptr,
+                        minus ? &*minus : nullptr,
+                        corrected ? &*corrected : nullptr,
+                        [&](MixedCorrection shift, std::uint64_t generation, double amplitude,
+                            double bend) {
+                            return build_stage(advection, 0., shift, generation, amplitude, bend);
+                        },
+                        [&](const c::PgAeroTrial& active_stage, double bend, double amplitude) {
+                            const auto selected_geometry =
+                                take(active_stage.contact()).get().geometry();
+                            REQUIRE(selected_geometry);
+                            auto dx = vertical_mode;
+                            auto dv = vertical_mode;
+                            for (auto& value : dx)
+                                value *= bend;
+                            for (auto& value : dv)
+                                value *= amplitude;
+                            c::PgAeroState delta{
+                                state.patch,
+                                selected_geometry->get().context(),
+                                {format, dx, {}},
+                                {format, dv, {}},
+                                {714, selected_geometry->get().context().current.value()}};
+                            const auto apply = [&](const c::PgAeroLimits& caps,
+                                                   const std::stop_token& stop = {}) {
+                                return active_stage.structural_direction(delta, caps, kinematics,
+                                                                         plan, stop);
+                            };
+                            if (&active_stage == &next_stage || delta.stamp.generation == 80) {
+                                auto tiny = trial_limits;
+                                tiny.maximum_steps = 1;
+                                check_failure(apply(tiny), core::FailureCode::ResourceExceeded);
+                                const auto context_before = delta.context;
+                                delta.context.current = core::GeometryGeneration{110};
+                                check_failure(apply(trial_limits),
+                                              core::FailureCode::StaleGeneration);
+                                delta.context = context_before;
+                                ++delta.stamp.generation;
+                                check_failure(apply(trial_limits),
+                                              core::FailureCode::StaleGeneration);
+                                --delta.stamp.generation;
+                                // MSVC 14.51 needs a mutable stop source.
+                                // NOLINTNEXTLINE(misc-const-correctness)
+                                std::stop_source stopped;
+                                REQUIRE(stopped.request_stop());
+                                check_failure(apply(trial_limits, stopped.get_token()),
+                                              core::FailureCode::Cancelled);
+                            }
+                            return take(apply(trial_limits));
+                        },
+                        [&](const c::PgAeroTrial& shifted) {
+                            const auto& owner = take(shifted.contact()).get();
+                            return take(c::CaseMaterialSurfaceModel::prepare(
+                                typed, mapping, owner, support, patches, limits, workspace, plan));
+                        },
+                        [&](const c::PgAeroTrial& current_trial, double bend, double amplitude,
+                            std::span<const c::PgWakeIncrement> increments) {
+                            const auto selected_geometry =
+                                take(current_trial.contact()).get().geometry();
+                            REQUIRE(selected_geometry);
+                            auto dx = vertical_mode;
+                            auto dv = vertical_mode;
+                            for (auto& value : dx)
+                                value *= bend;
+                            for (auto& value : dv)
+                                value *= amplitude;
+                            const auto trial_context = selected_geometry->get().context();
+                            const c::PgAeroState delta{state.patch,
+                                                       trial_context,
+                                                       {format, dx, {}},
+                                                       {format, dv, {}},
+                                                       {714, trial_context.current.value()}};
+                            const auto action = [&](std::span<const c::PgWakeIncrement> change,
+                                                    const std::stop_token& stop = {}) {
+                                return current_trial.coupled_direction(delta, change, trial_limits,
+                                                                       kinematics, plan, stop);
+                            };
+                            if (bend != 0.) {
+                                check_failure(action(increments.first(1)),
+                                              core::FailureCode::InvalidInput);
+                                std::vector<c::PgWakeIncrement> permuted(increments.begin(),
+                                                                         increments.end());
+                                std::swap(permuted[0].release, permuted[1].release);
+                                check_failure(action(permuted), core::FailureCode::StaleGeneration);
+                                std::swap(permuted[0].release, permuted[1].release);
+                                std::swap(permuted[0].point, permuted[1].point);
+                                check_failure(action(permuted), core::FailureCode::StaleGeneration);
+                                std::swap(permuted[0].point, permuted[1].point);
+                                permuted[0].displacement[0] =
+                                    ae::DoubleWord{1., std::numeric_limits<double>::infinity()};
+                                check_failure(action(permuted), core::FailureCode::Nonfinite);
+                                permuted[0].displacement[0] =
+                                    ae::SingleWord{std::numeric_limits<double>::quiet_NaN()};
+                                check_failure(action(permuted), core::FailureCode::Nonfinite);
+                                core::ResourcePlan tiny_plan{0};
+                                check_failure(
+                                    current_trial.coupled_direction(delta, increments, trial_limits,
+                                                                    kinematics, tiny_plan),
+                                    core::FailureCode::ResourceExceeded);
+                                // NOLINTNEXTLINE(misc-const-correctness): MSVC request_stop.
+                                std::stop_source cancelled;
+                                REQUIRE(cancelled.request_stop());
+                                check_failure(action(increments, cancelled.get_token()),
+                                              core::FailureCode::Cancelled);
+                            }
+                            return take(action(increments));
+                        },
+                        iterate,
+                        coupled,
+                        kinematic,
+                        is_bending};
+                    check_strength(&next);
+                } else {
+                    check_strength(nullptr);
+                }
+
+                // A returned trial owns its correspondence and is not
+                // invalidated by changing the caller's input array.
+                bare->particles.front().point = crossed_points.front().point;
+                CHECK(take(transition.row(0)).current.point == ae::PointId{109});
+                return;
+            }
+            check_failure(stage.wake_material(), core::FailureCode::InvalidInput);
+            const auto actual_model = take(c::CaseMaterialSurfaceModel::prepare(
+                typed, mapping, actual, support, patches, limits, workspace, plan));
+            const auto other_case = checked_case_wire(wire.wire(), io::SourceId{20});
+            const std::array foreign{&map_source};
+            const MixedMaterialTest proof{
+                ExternalTestAttachment::Prescribed, 5. / 16., .25, foreign, &stage, &other_case};
+            verify_surface_original_loads(typed, actual_model, actual, patch_ready, exact, plan,
+                                          true, &proof);
+        };
+        with_material_quad(plan, 0., nullptr, verify_mixed_trial,
+                           first_growth ? MaterialQuadWake::FirstRow : MaterialQuadWake::None,
+                           advection);
+        return;
+    }
     auto candidate = c::CaseMaterialSurfaceModel::prepare(typed, mapping, contact, support, patches,
                                                           limits, workspace, plan);
     if (displaced) {
@@ -1700,6 +4577,45 @@ TEST_CASE("Case material assembly qualifies every surface and its shared origina
     }
     const auto prepared = take(std::move(candidate));
     CHECK(prepared.surface_count() == 2);
+    if (external) {
+        const auto source_geometry = contact.geometry();
+        REQUIRE(source_geometry);
+        const auto identity = source_geometry->get().context();
+        const auto topology = take(contact.reference_topology());
+        const auto foreign_contact = material_quad_contact(plan, translation);
+        REQUIRE_FALSE(topology.same_owner(take(foreign_contact.reference_topology())));
+        const auto foreign_geometry = foreign_contact.geometry();
+        REQUIRE(foreign_geometry);
+        const auto digest = test_geometry::take(source_geometry->get().identity());
+        CHECK(digest == test_geometry::take(foreign_geometry->get().identity()));
+        const auto foreign = take(c::CaseMaterialSurfaceModel::prepare(
+            typed, mapping, foreign_contact, support, patches, limits, workspace, plan));
+        const auto retained = contact.retain_reference_topology();
+        REQUIRE(retained);
+        const auto other_stage = material_quad_contact(plan, translation + .125, &*retained);
+        CHECK(topology.same_owner(take(other_stage.reference_topology())));
+        const auto stage_geometry = other_stage.geometry();
+        REQUIRE(stage_geometry);
+        CHECK(stage_geometry->get().context() == identity);
+        CHECK(digest != test_geometry::take(stage_geometry->get().identity()));
+        const auto stale = take(c::CaseMaterialSurfaceModel::prepare(
+            typed, mapping, other_stage, support, patches, limits, workspace, plan));
+        const std::array foreign_models{&stale, &foreign};
+        const MixedMaterialTest mixed{*external, translation, velocity, foreign_models};
+        verify_surface_original_loads(typed, prepared, contact, patch_ready, exact, plan, true,
+                                      &mixed);
+        if (*external == ExternalTestAttachment::Prescribed) {
+            const std::array previous_models{&prepared};
+            const MixedMaterialTest moved{*external, translation + .125, velocity, previous_models};
+            verify_surface_original_loads(typed, stale, other_stage, patch_ready, exact, plan, true,
+                                          &moved);
+        }
+        const auto shared = material_quad_contact(plan);
+        check_failure(c::CaseMaterialSurfaceModel::prepare(typed, mapping, shared, support, patches,
+                                                           limits, workspace, plan),
+                      core::FailureCode::Unsupported);
+        return;
+    }
     const auto original_left = take(prepared.corner(ae::FacetId{200}, 2));
     const auto original_right = take(prepared.corner(ae::FacetId{202}, 0));
     CHECK(original_left.surface.surface_id == 1);
@@ -1708,7 +4624,17 @@ TEST_CASE("Case material assembly qualifies every surface and its shared origina
     CHECK(original_right.original.canonical == original_left.original.canonical);
     CHECK(original_left.original.site.span_knot == 1);
     CHECK(original_right.original.site.span_knot == 0);
-    verify_surface_original_loads(typed, prepared, contact, patch_ready, exact, plan);
+    if (known_flow) {
+        auto alternate = test_geometry::context();
+        alternate.current = core::GeometryGeneration{103};
+        const auto foreign_contact = material_quad_contact(plan, {}, nullptr, alternate);
+        const auto stale = take(c::CaseMaterialSurfaceModel::prepare(
+            typed, mapping, foreign_contact, support, patches, limits, workspace, plan));
+        verify_surface_original_loads(typed, prepared, contact, patch_ready, exact, plan, true,
+                                      nullptr, &stale);
+    } else {
+        verify_surface_original_loads(typed, prepared, contact, patch_ready, exact, plan, false);
+    }
     check_failure(c::CaseMaterialSurfaceModel::prepare(typed, std::span{mapping}.first(1), contact,
                                                        support, patches, limits, workspace, plan),
                   core::FailureCode::InvalidInput);
@@ -1727,4 +4653,31 @@ TEST_CASE("Case material assembly qualifies every surface and its shared origina
                                                        without_alias_checks, workspace, plan),
                   core::FailureCode::ResourceExceeded);
     CHECK(take(prepared.corner(ae::FacetId{202}, 0)).original.canonical == ae::PointId{102});
+}
+} // namespace
+
+TEST_CASE("Case material assembly qualifies every surface and its shared original vertices",
+          "[verification][negative][AE-02][SH-D05][SH-D06][UW-D03][UW-D04][UW-D06][J1-D01][J1-D02]["
+          "V-MULTI]") {
+    check_material_assembly(false);
+}
+
+TEST_CASE("A mixed Case converges its wake and circulation in a gust",
+          "[verification][negative][UW-D03][UW-D04][J1-D02][V-MULTI][N4-05][mixed-gust-newton]") {
+    check_material_assembly(true);
+}
+
+TEST_CASE("Joint circulation and position actions correct a mixed wake in a gust",
+          "[verification][negative][UW-D03][UW-D04][J1-D02][V-MULTI][N4-05][mixed-jvp-newton]") {
+    check_material_assembly(true, true);
+}
+
+TEST_CASE("A constrained PG velocity correction drives circulation and both free-wake cohorts",
+          "[verification][negative][J1-D01][J1-D02][UW-D03][UW-D04][N4-05][mixed-kinematic]") {
+    check_material_assembly(true, true, true);
+}
+
+TEST_CASE("A mixed wake correction includes a constrained PG displacement at fixed endpoint speed",
+          "[verification][negative][J1-D01][J1-D02][UW-D03][UW-D04][N4-05][mixed-displacement]") {
+    check_material_assembly(true, true, false, true);
 }

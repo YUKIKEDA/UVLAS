@@ -84,11 +84,11 @@ struct CaseBeamFirstTaylorEnd {
 /// Resolve a BDF2 candidate using the actual two-state ancestry. The current
 /// chart is anchored on the immediately preceding physical orientation.
 [[nodiscard]] core::Result<std::array<CaseBeamPhysicalNode, 2>>
-resolve_case_beam_second_candidate(const CaseBeamStepState& first, const CaseBeamStepState& initial,
-                                   const structure::ExactRational& step_seconds,
-                                   const std::array<CaseBeamFirstChartCoordinates, 2>&,
-                                   core::Precision, const CaseBeamFirstProjectionLimits&,
-                                   const structure::PgReferenceLimits&, const CaseBeamMassLimits&,
-                                   core::ResourcePlan&) noexcept;
+resolve_case_beam_bdf2_candidate(const CaseBeamStepState& parent, const CaseBeamStepState& older,
+                                 const structure::ExactRational& step_seconds,
+                                 const std::array<CaseBeamFirstChartCoordinates, 2>&,
+                                 core::Precision, const CaseBeamFirstProjectionLimits&,
+                                 const structure::PgReferenceLimits&, const CaseBeamMassLimits&,
+                                 core::ResourcePlan&) noexcept;
 
 } // namespace uvlas::coupling::detail
