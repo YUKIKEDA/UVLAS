@@ -94,8 +94,9 @@ q::BeamIsotropicSection isotropic(const io::SiCase& config, const Shape& in,
             values<2>(config, in.effective_shear, area, arithmetic)};
 }
 
-CaseBeamReferenceEndpoint frame(const io::SiCase& config, const schema::Frame& input, const R& L,
-                                q::ReferenceArithmetic& arithmetic) {
+} // namespace
+CaseBeamReferenceEndpoint case_beam_read_frame(const io::SiCase& config, const schema::Frame& input,
+                                               const R& L, q::ReferenceArithmetic& arithmetic) {
     CaseBeamReferenceEndpoint out{
         matrix<3>(
             config, input.rotation, [](auto, auto) { return dimensionless; }, arithmetic),
@@ -104,6 +105,7 @@ CaseBeamReferenceEndpoint frame(const io::SiCase& config, const schema::Frame& i
     return out;
 }
 
+namespace {
 CaseBeamReferenceData prepare(const io::SiCase& config, const schema::Beam& beam,
                               std::uint64_t load_count, io::SchemaIdentity source,
                               q::BeamSectionSymmetry symmetry, q::ReferenceArithmetic& arithmetic) {
@@ -122,8 +124,8 @@ CaseBeamReferenceData prepare(const io::SiCase& config, const schema::Beam& beam
         partition_fail(FailureCode::InvalidInput);
     const auto arc_length = arithmetic.mul(L, alpha);
     std::array<CaseBeamReferenceEndpoint, 2> reference{
-        frame(config, partition_take(beam.nodes.at(0)).record(), L, arithmetic),
-        frame(config, partition_take(beam.nodes.at(1)).record(), L, arithmetic)};
+        case_beam_read_frame(config, partition_take(beam.nodes.at(0)).record(), L, arithmetic),
+        case_beam_read_frame(config, partition_take(beam.nodes.at(1)).record(), L, arithmetic)};
     if (reference[0].origin_metres == reference[1].origin_metres)
         partition_fail(FailureCode::GeometryInvalid);
     CaseBeamSectionKind kind{};

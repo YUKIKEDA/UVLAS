@@ -69,6 +69,7 @@ public:
     }
 
 private:
+    friend class CaseFlatCheckpointGroups;
     friend core::Result<CasePgFlatNewtonPolicy>
     prepare_case_pg_flat_newton_policy(const io::SiCase&, const CasePgChart&,
                                        const structure::PgReferenceLimits&,
