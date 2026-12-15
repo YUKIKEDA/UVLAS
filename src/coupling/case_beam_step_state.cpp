@@ -95,10 +95,10 @@ core::PlannedBuffer<std::byte> encode(CaseFlowClockQuery clock, std::uint64_t be
 }
 } // namespace
 
+namespace {
 core::Result<std::array<CaseBeamPhysicalNode, 2>>
-prepare_case_beam_cold_start_nodes(const io::SiCase& source, const CaseBeamReference& owner,
-                                   const structure::PgReferenceLimits& limits,
-                                   core::ResourcePlan& plan) noexcept {
+read_cold_beam(bool welded, const io::SiCase& source, const CaseBeamReference& owner,
+               const structure::PgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
     return sd::partition_entry([&]() -> core::Result<std::array<CaseBeamPhysicalNode, 2>> {
         sd::ReferenceArithmetic math{limits, plan};
         math.admit();
@@ -114,19 +114,30 @@ prepare_case_beam_cold_start_nodes(const io::SiCase& source, const CaseBeamRefer
         if (!root.initial || !transient ||
             transient->physics.selected() !=
                 decltype(transient->physics.selected())::ItemStructural ||
-            model.beams.size() != 1 || model.shells.size() != 0 ||
-            model.aero_surfaces.size() != 0 || model.joints.size() != 0 || model.masses.size() != 0)
+            (!welded && (model.beams.size() != 1 || model.joints.size() != 0)) ||
+            model.shells.size() != 0 || model.aero_surfaces.size() != 0 || model.masses.size() != 0)
             partition_fail(FailureCode::Unsupported);
         const auto initial = root.initial->record();
         const auto* cold = std::get_if<io::schema::InitialCold>(&initial);
         if (!cold || cold->circulation.size() != 0)
             partition_fail(FailureCode::Unsupported);
         const auto state = cold->state.record();
-        if (state.beams.size() != 1 || state.shells.size() != 0 || state.rigids.size() != 0)
+        if (state.beams.size() != model.beams.size() || state.shells.size() != 0 ||
+            state.rigids.size() != 0)
             partition_fail(FailureCode::Unsupported);
-        const auto beam = partition_take(state.beams.at(0)).record();
-        if (beam.beam.unsigned_value() != ref.beam)
+        std::optional<core::Index> selected;
+        for (std::size_t i = 0; i < state.beams.size(); ++i) {
+            math.visit(1);
+            const auto index = sd::partition_index(i);
+            if (partition_take(state.beams.at(index)).record().beam.unsigned_value() == ref.beam) {
+                if (selected)
+                    partition_fail(FailureCode::InvalidInput);
+                selected = index;
+            }
+        }
+        if (!selected)
             partition_fail(FailureCode::StaleGeneration);
+        const auto beam = partition_take(state.beams.at(*selected)).record();
 
         std::array<CaseBeamPhysicalNode, 2> nodes;
         for (std::size_t n = 0; n < nodes.size(); ++n) {
@@ -165,6 +176,21 @@ prepare_case_beam_cold_start_nodes(const io::SiCase& source, const CaseBeamRefer
         }
         return nodes;
     });
+}
+
+} // namespace
+core::Result<std::array<CaseBeamPhysicalNode, 2>>
+prepare_case_beam_cold_start_nodes(const io::SiCase& source, const CaseBeamReference& owner,
+                                   const structure::PgReferenceLimits& limits,
+                                   core::ResourcePlan& plan) noexcept {
+    return read_cold_beam(false, source, owner, limits, plan);
+}
+
+core::Result<std::array<CaseBeamPhysicalNode, 2>>
+prepare_case_weld_member_nodes(const io::SiCase& source, const CaseBeamReference& owner,
+                               const structure::PgReferenceLimits& limits,
+                               core::ResourcePlan& plan) noexcept {
+    return read_cold_beam(true, source, owner, limits, plan);
 }
 
 core::Result<core::Model> prepare_case_beam_step_model(const CaseBeamReference& owner,

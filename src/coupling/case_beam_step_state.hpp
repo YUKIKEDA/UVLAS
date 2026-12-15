@@ -13,6 +13,12 @@ prepare_case_beam_cold_start_nodes(const io::SiCase&, const CaseBeamReference&,
                                    const structure::PgReferenceLimits&,
                                    core::ResourcePlan&) noexcept;
 
+/// Read a single member of a structural cold start. The chain solver checks
+/// the joint topology before solving the coupled initial acceleration.
+[[nodiscard]] core::Result<std::array<CaseBeamPhysicalNode, 2>>
+prepare_case_weld_member_nodes(const io::SiCase&, const CaseBeamReference&,
+                               const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
 [[nodiscard]] core::Result<core::Model> prepare_case_beam_step_model(const CaseBeamReference&,
                                                                      core::ModelGeneration,
                                                                      core::AcceptancePlan,
