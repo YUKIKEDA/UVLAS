@@ -163,7 +163,7 @@ Pythonでは `checked = _uvlas.load_case(path)` または `checked = _uvlas.case
 [一覧](specs/foundation/public-si-requirements-contract.md)には、入力のバイト数とSHA-256、各数量のJSON Pointerと次元を記載する。尺度と許容差は補わない。
 一覧の出力上限は8 MiBで、超過時に部分的な結果は返さない。
 
-非公開ランタイムの配置検査に `--case-validation-suite tests/python/test_case_file_operations.py docs/specs/foundation/case-schema-examples.json` を加えると、移設した CLI と新規仮想環境に導入した Python 拡張で、この入口を再検証する。
+[非公開ランタイムの配置検査](verification/IM-06/private-runtime-case-suite.md)に `--case-validation-suite tests/python/test_case_file_operations.py docs/specs/foundation/case-schema-examples.json` を加えると、移設した CLI と新規仮想環境に導入した Python 拡張で、この入口を再検証する。
 
 ## 連結梁の静解析
 

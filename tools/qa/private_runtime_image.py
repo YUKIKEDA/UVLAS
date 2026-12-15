@@ -171,9 +171,30 @@ def copy_case_validation_suite(script: Path, examples: Path, work: Path) -> tupl
     copied_root = work / "case-validation"
     verification = Path("docs/verification/IM-06")
     fixtures = Path("tests/python/fixtures/static-observation")
+    # Only the repository suite has sidecars. Do not copy entire fixture
+    # trees, local probe outputs, or unrelated siblings of custom scripts.
+    plate = Path("tests/io/fixtures/r05-dead-traction-v1")
+    chain = Path("tests/io/fixtures/nastran-weld-v1")
+    weld = "case-schema-weld-example.json"
+    shutil.copyfile(examples.with_name(weld), work / weld)
     script_path = script.relative_to(source_root)
     for path in (
         script_path,
+        script_path.with_name("interrupt_cli.py"),
+        verification / "r05-si-requirements-v1/reference.py",
+        plate / "parametric/case.json",
+        plate / "parametric/observations.json",
+        plate / "gmsh/case.json",
+        plate / "gmsh/observations.json",
+        plate / "gmsh/plate.msh",
+        plate / "gmsh/plate-gmsh.json",
+        plate / "nastran/case.json",
+        plate / "nastran/observations.json",
+        plate / "nastran/plate.bdf",
+        plate / "nastran/plate-nastran.json",
+        chain / "case.json",
+        chain / "chain.bdf",
+        chain / "chain.json",
         verification / "check-static-observation-example.py",
         verification / "static-observation-case.json",
         verification / "parametric-observations.json",
