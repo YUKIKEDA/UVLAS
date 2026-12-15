@@ -629,17 +629,19 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial_impl(
                 Work dispatch{0, limits.transport.maximum_steps, stop};
                 const auto match_endpoint = [&](const DiscreteKnownLoads& loads,
                                                 const DiscreteNonpenetrationInput& input,
-                                                const DiscreteKnownFlowInput& flow) {
+                                                const DiscreteKnownFlowInput& flow,
+                                                const DiscreteFreeWakeDirection* direction) {
                     const auto& circulation = read(loads.circulation()).get();
                     const auto identity = read(circulation.case_identity());
                     if (!io::detail::same_identity(identity, read(flow.source.case_identity())) ||
                         !io::detail::same_identity(identity, read(flow.current.case_identity())))
                         reject(StaleGeneration);
                     dispatch.used += read(loads.verify_wake_endpoint(
-                        input, dispatch.limit - dispatch.used, memory, stop));
+                        input, direction, dispatch.limit - dispatch.used, memory, stop));
                 };
                 if (checked_loads)
-                    match_endpoint(checked_loads->parent, parent.wake.source, parent.flow);
+                    match_endpoint(checked_loads->parent, parent.wake.source, parent.flow,
+                                   parent.direction);
                 auto strength = read(prepare_wake_strength_transition(
                     si, clock, parent.wake, trial.wake, epoch, limits.material, memory, stop));
                 const auto& links = strength.material();
@@ -785,7 +787,8 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial_impl(
                     trial.wake.source.flow_stamp,
                     trial.wake.source.flow_side};
                 if (checked_loads)
-                    match_endpoint(checked_loads->trial, source, trial.flow);
+                    match_endpoint(checked_loads->trial, source, trial.flow,
+                                   current_direction ? &*current_direction : nullptr);
                 evaluation.maximum_steps = dispatch.limit - dispatch.used;
                 std::optional<WakeTransportResult> trapezoid, bdf2;
                 if (first_count != 0) {

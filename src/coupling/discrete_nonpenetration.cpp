@@ -1034,7 +1034,19 @@ KnownLoadWakeBinding known_load_wake_binding(const a::GlobalContactState& contac
             trailing ? std::optional{*trailing} : std::nullopt};
 }
 
+struct KnownWakePointDirection {
+    a::PointId point{0};
+    NonpenetrationVector displacement{a::SingleWord{0}, a::SingleWord{0}, a::SingleWord{0}};
+};
+
+struct KnownWakeDirection {
+    core::PlannedBuffer<KnownWakePointDirection> points;
+    NonpenetrationVector flow{a::SingleWord{0}, a::SingleWord{0}, a::SingleWord{0}};
+    a::ScalarWords time{a::SingleWord{0}};
+};
+
 struct KnownLoadRun {
+    core::PlannedBuffer<KnownWakeDirection> tangent;
     std::optional<DiscreteLoadSource> source;
     core::AcceptedStateId history_parent{0};
     DiscreteWakeExtent wake_extent{DiscreteWakeExtent::Complete};
@@ -4700,10 +4712,23 @@ struct NonpenetrationBuilder {
             memory, stop, direction ? &*direction : nullptr, pullback ? &*pullback : nullptr,
             implicit ? &*implicit : nullptr, implicit_tangent ? &*implicit_tangent : nullptr,
             &boundary, result.midpoints.values());
+        account(admission, computed.steps);
         if (direction && implicit_tangent) {
             auto& linearization = implicit_tangent->result;
-            if (!linearization)
+            if (!linearization || !tangent)
                 reject(core::FailureCode::InvalidInput);
+            const auto& state = tangent->state.state;
+            result.tangent = allocate<KnownWakeDirection>(memory, 1);
+            auto& saved = result.tangent.values().front();
+            saved.flow = state.uniform_flow;
+            saved.time = tangent->flow_time;
+            if (state.points.size() != state.displacements.size())
+                reject(core::FailureCode::InvalidInput);
+            saved.points = allocate<KnownWakePointDirection>(memory, state.points.size());
+            for (std::size_t i = 0; i < state.points.size(); ++i) {
+                admission.step();
+                saved.points.values()[i] = {state.points[i], state.displacements[i]};
+            }
             circulation.linearization = std::move(linearization);
             result.edges = std::move(direction->edges);
             result.facets = std::move(direction->facets);
@@ -4725,7 +4750,6 @@ struct NonpenetrationBuilder {
             result.flow_time.emplace(a::enclose_p1_value(
                 pullback->flow_time, limits.induction_accuracy.representation, rounding));
         }
-        account(admission, computed.steps);
         admission.step();
         result.history_parent = input.history.parent;
         result.wake_extent = input.wake_extent;
@@ -5747,8 +5771,34 @@ core::Result<DiscreteLoadSource> DiscreteKnownLoads::source() const noexcept {
     return *records.front().source;
 }
 
+core::Result<RetainedBoundTangent>
+DiscreteKnownLoads::bound_tangent(std::size_t index) const noexcept {
+    return core::guard_entry(
+        evaluate, core::FailureCode::PrecisionUnresolved, {},
+        [&]() -> core::Result<RetainedBoundTangent> {
+            try {
+                const auto& linear = require(require(circulation()).get().linearization()).get();
+                if (linear.sense() != CirculationSense::Tangent)
+                    reject(core::FailureCode::InvalidInput);
+                const auto row = require(linear.row(index));
+                return RetainedBoundTangent{row.face,
+                                            retained_word(linear.solution().values(), index)};
+            } catch (const core::Failure& failure) {
+                return std::unexpected(failure);
+            }
+        });
+}
+
 core::Result<std::uint64_t>
 DiscreteKnownLoads::verify_wake_endpoint(const DiscreteNonpenetrationInput& input,
+                                         std::uint64_t maximum_steps, core::ResourcePlan& memory,
+                                         const std::stop_token& stop) const noexcept {
+    return verify_wake_endpoint(input, nullptr, maximum_steps, memory, stop);
+}
+
+core::Result<std::uint64_t>
+DiscreteKnownLoads::verify_wake_endpoint(const DiscreteNonpenetrationInput& input,
+                                         const DiscreteFreeWakeDirection* direction,
                                          std::uint64_t maximum_steps, core::ResourcePlan& memory,
                                          const std::stop_token& stop) const noexcept {
     return core::guard_entry(
@@ -5792,6 +5842,37 @@ DiscreteKnownLoads::verify_wake_endpoint(const DiscreteNonpenetrationInput& inpu
                     work.step();
                     return std::ranges::equal(left, right, a::same_retained_scalar);
                 };
+                const bool solved = direction && original.tangent.size() != 0;
+                if (solved) {
+                    const auto& saved = original.tangent.values().front();
+                    if (direction->points.size() != saved.points.size() ||
+                        direction->displacements.size() != saved.points.size() ||
+                        !same_vector(direction->uniform_flow, saved.flow) ||
+                        !a::same_retained_scalar(direction->flow_time, saved.time))
+                        reject(core::FailureCode::StaleGeneration);
+                    for (std::size_t i = 0; i < saved.points.size(); ++i) {
+                        work.step();
+                        if (direction->points[i] != saved.points.values()[i].point ||
+                            !same_vector(direction->displacements[i],
+                                         saved.points.values()[i].displacement))
+                            reject(core::FailureCode::StaleGeneration);
+                    }
+                    // The implicit circulation action holds the core and history fixed.
+                    const auto require_zero = [&](const a::ScalarWords& value) {
+                        const auto held = import(value, work);
+                        if (p::compare(held.lower, {}) != 0 || p::compare(held.upper, {}) != 0)
+                            reject(core::FailureCode::StaleGeneration);
+                    };
+                    require_zero(direction->core_radius);
+                    if (direction->history.size() != original.history.size())
+                        reject(core::FailureCode::StaleGeneration);
+                    for (std::size_t i = 0; i < direction->history.size(); ++i) {
+                        work.step();
+                        if (direction->history[i].id != original.history.values()[i].id)
+                            reject(core::FailureCode::StaleGeneration);
+                        require_zero(direction->history[i].strength);
+                    }
+                }
                 const auto same_frame = [&](const auto& left, const auto& right) {
                     if (const auto* explicit_left =
                             std::get_if<ExplicitCollocationTangents>(&left)) {
@@ -5872,6 +5953,13 @@ DiscreteKnownLoads::verify_wake_endpoint(const DiscreteNonpenetrationInput& inpu
                     const auto expected = retained_word(words, low);
                     if (!a::same_retained_scalar(expected, row.circulation))
                         reject(core::FailureCode::StaleGeneration);
+                    if (solved) {
+                        work.step();
+                        const auto tangent = require(bound_tangent(low));
+                        if (tangent.face != face.face ||
+                            !a::same_retained_scalar(tangent.direction, row.circulation_direction))
+                            reject(core::FailureCode::StaleGeneration);
+                    }
                 }
                 work.step();
                 return work.used;
