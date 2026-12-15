@@ -249,8 +249,9 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
     const auto lift_unit = [&](std::size_t column) {
         auto& unit = direction.values()[column / components][column % components];
         unit = arithmetic.copy(one);
-        auto native = partition_take(
-            chart.tangent({chart_identity, direction.values()}, chart_budget, workspace, plan));
+        auto native = partition_take(chart.lift_impl({chart_identity, direction.values()}, {},
+                                                     PgSparseChart::RhsKind::Zero, chart_budget,
+                                                     workspace, plan, &scratch));
         unit = {};
         if (native.size() != native_count)
             partition_fail(FailureCode::InvalidInput);
@@ -279,7 +280,7 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
         R maximum_norm;
         for (std::size_t column = 0; column < rhs.size(); ++column) {
             arithmetic.visit(1);
-            const auto native = lift_unit(column);
+            auto native = lift_unit(column);
             R norm;
             for (const auto& triple : native.values())
                 for (const auto& word : triple) {
@@ -292,12 +293,13 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
                 maximum_norm = std::move(norm);
             if (proofs.size() != 0)
                 proofs.values()[column] = prove(native.values(), true);
+            PgFlatColumnScratch::recycle(scratch.native, std::move(native));
         }
         uniform_radius = arithmetic.mul(*native_radius, arithmetic.square(maximum_norm));
     }
     for (std::size_t column = 0; column < rhs.size(); ++column) {
         arithmetic.visit(1);
-        const auto native_direction = lift_unit(column);
+        auto native_direction = lift_unit(column);
         auto force = reduced_rhs(native_direction.values(), original_residual.values, arithmetic);
         if (original_residual.zero_check && force.lower.sign() <= 0 && force.upper.sign() >= 0 &&
             (force.lower.sign() != 0 || force.upper.sign() != 0)) {
@@ -312,7 +314,7 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
         high.values()[column] = nearest;
         low.values()[column] = pg_flat_round_word(arithmetic, remainder);
         rhs.values()[column] = std::move(force);
-        const auto native_action = partition_take(original_tangent.apply_column(
+        auto native_action = partition_take(original_tangent.apply_column(
             {chart_identity, native_direction.values()}, tangent_budget, plan, &scratch));
         if (native_action.size() != native_count)
             partition_fail(FailureCode::InvalidInput);
@@ -323,6 +325,11 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
             partition_fail(FailureCode::InvalidInput);
         columns.append(column, dual.independent_force.values(), uniform_radius, proofs.values(),
                        arithmetic);
+        PgFlatColumnScratch::recycle(scratch.native, std::move(native_direction));
+        // Only the sparse action participates in this reduction's scratch protocol.
+        if (scratch.inspected)
+            PgFlatColumnScratch::recycle(scratch.action, std::move(native_action));
+        PgFlatColumnScratch::recycle(scratch.reduced, std::move(dual.independent_force));
     }
     auto center = columns.center(plan);
     auto projected = partition_take(numerics::PrecisionBuffer<double>::two_word(

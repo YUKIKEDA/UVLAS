@@ -412,8 +412,10 @@ PgFlatSparseTangent::apply_column(PgSparseChartInput direction, const PgReferenc
                 math.admit(partition_add(
                     reference_live_rationals,
                     partition_add(partition_add(entries_.size(), staging_.size()), vectors)));
-                auto output =
-                    partition_take(memory.allocate<PgCartesianExactPosition>(triples_, operation));
+                auto output = scratch && scratch->action.size() != 0
+                                  ? std::move(scratch->action)
+                                  : partition_take(memory.allocate<PgCartesianExactPosition>(
+                                        triples_, operation));
                 if (scratch && grid_action(entries(), direction, output.values(), *scratch, math)) {
                     math.cancel();
                     return output;
