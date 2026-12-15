@@ -25,7 +25,14 @@ const ExactRational* PgFlatLowerView::match(std::size_t row, const Integer& sum,
 
     // The transposed entry is only a candidate. Both cross products must fit
     // and agree exactly before its already reduced fraction can be copied.
-    const auto& candidate = values[start + static_cast<std::size_t>(at - prior.begin())];
+    if (row >= lower_ends.size())
+        return nullptr;
+    const auto end = static_cast<std::size_t>(lower_ends[row]);
+    const auto begin = row == 0 ? 0 : static_cast<std::size_t>(lower_ends[row - 1]);
+    const auto distance = static_cast<std::size_t>(prior.end() - at);
+    if (end > values.size() || begin > end || distance > end - begin)
+        return nullptr;
+    const auto& candidate = values[end - distance];
     if (candidate.sign() == 0 ||
         partition_add(rank_bits(sum), candidate.denominator_bits()) > cap ||
         partition_add(rank_bits(denominator), candidate.numerator_bits()) > cap)

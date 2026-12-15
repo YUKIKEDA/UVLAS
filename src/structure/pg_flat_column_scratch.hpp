@@ -12,6 +12,7 @@ struct PgFlatLowerView {
     std::span<const core::Index> offsets;
     std::span<const core::Index> indices;
     std::span<const ExactRational> values;
+    std::span<const core::Index> lower_ends;
 
     [[nodiscard]] const ExactRational* match(std::size_t row, const Integer& sum,
                                              const Integer& denominator, std::uint64_t cap,

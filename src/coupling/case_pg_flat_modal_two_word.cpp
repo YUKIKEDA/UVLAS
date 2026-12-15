@@ -139,6 +139,7 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                 auto mr = partition_take(plan.allocate<double>(order, operation));
                 const auto offsets = csc.column_offsets();
                 const auto indices = csc.row_indices();
+                std::size_t lower_slot = 0;
                 for (std::size_t col = 0; col < size; ++col) {
                     math.cancel();
                     for (auto position = offsets[col]; position < offsets[col + 1]; ++position) {
@@ -146,9 +147,9 @@ core::Result<CasePgFlatEigenSpectrum> CasePgFlatEquilibriumAccepted::eigen_spect
                         const auto row = static_cast<std::size_t>(indices[slot]);
                         if (row >= col)
                             assemble_pair(k, scaled_k, kr.values(), row, col,
-                                          original->lower_centers[slot], original->entry_radius,
-                                          stiffness_measure, component_scales.values(), math,
-                                          compare);
+                                          original->lower_centers[lower_slot++],
+                                          original->entry_radius, stiffness_measure,
+                                          component_scales.values(), math, compare);
                     }
                 }
                 std::size_t slot = 0;

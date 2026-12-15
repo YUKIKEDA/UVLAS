@@ -236,14 +236,15 @@ TEST_CASE("Flat transpose reuses a lower fraction only after an exact signed com
     ReferenceArithmetic math{limits, memory};
     // Columns 0..3 are complete. Column 1 lacks row 4, column 2 stores
     // an explicit zero there, and column 3 has a negative coefficient.
-    const std::array<core::Index, 5> offsets{0, 2, 3, 4, 6};
-    const std::array<core::Index, 6> rows{0, 4, 2, 4, 3, 4};
+    const std::array<core::Index, 5> offsets{0, 2, 3, 5, 8};
+    const std::array<core::Index, 8> rows{0, 4, 2, 1, 4, 0, 3, 4};
     const auto fraction = [&](std::string_view numerator) {
         return take(ExactRational::from_integer_pair(numerator, "7", limits.algebra, memory));
     };
     const std::array values{fraction("1"),   fraction("3"), fraction("3"),
                             ExactRational{}, fraction("1"), fraction("-3")};
-    const PgFlatLowerView lower{offsets, rows, values};
+    const std::array<core::Index, 4> ends{2, 3, 4, 6};
+    const PgFlatLowerView lower{offsets, rows, values, ends};
     const auto before = memory.allocated_bytes();
     const Integer factor = Integer{1} << 511;
     const Integer denominator = 7 * factor;
