@@ -366,6 +366,7 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                 const auto& parent = history ? history->parent : initial.state();
                 const auto& older = history ? history->older : initial.state();
                 const auto step = sd::partition_add(parent.velocity().time.step, 1);
+                const auto segment = initial.state().velocity().time.interval;
                 const auto layout = free_beam_rows(initial);
                 const auto free = std::span{layout.indices}.first(layout.size);
                 if (correction.scales.unknown.size() != original_rows ||
@@ -374,20 +375,22 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                     correction.scales.residual_units.size() != original_rows)
                     partition_fail(FailureCode::InvalidInput);
                 if (!initial.state().accepted().active() || !parent.accepted().active() ||
-                    !older.accepted().active() || clock.intervals.size() == 0 ||
-                    clock.intervals.values()[0].steps < step)
+                    !older.accepted().active() || segment >= clock.intervals.size() ||
+                    clock.intervals.values()[segment].steps < step)
                     partition_fail(FailureCode::StaleGeneration);
                 if (history &&
                     (parent.history().velocity.predecessor != older.history().velocity.accepted ||
                      history->supports.target != parent.placement().target ||
-                     parent.velocity().time.interval != 0 || older.velocity().time.interval != 0 ||
+                     parent.velocity().time.interval != segment ||
+                     older.velocity().time.interval != segment ||
                      parent.velocity().time.stamp != clock.stamp ||
                      older.velocity().time.stamp != clock.stamp || step < 2 ||
                      older.velocity().time.step != step - 2 || history->iterations < step - 1))
                     partition_fail(FailureCode::StaleGeneration);
                 const std::array poses{parent.history(), older.history()};
                 const std::array velocities{poses[0].velocity, poses[1].velocity};
-                if (resources.maximum_steps.unsigned_value() < step ||
+                if (resources.maximum_steps.unsigned_value() <
+                        sd::partition_add(initial.prior_steps(), step) ||
                     plan.byte_limit() > resources.maximum_memory_bytes.unsigned_value())
                     partition_fail(FailureCode::ResourceExceeded);
                 if (geometry.cancellation != mass.cancellation)
@@ -439,7 +442,7 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                         partition_fail(FailureCode::ResourceExceeded);
                 };
                 check_budget();
-                const auto& grid = clock.intervals.values()[0];
+                const auto& grid = clock.intervals.values()[segment];
                 const auto h = interval(grid.step);
                 const auto slope = p::divide(p::scale(p::integer(3), -1), h, work);
                 const auto h2 = p::scale(p::multiply(h, h, work), -1);
@@ -508,7 +511,8 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                         core::NumericalGeneration{
                             sd::partition_add(first_generation.value(), trials)},
                         reference, generations,
-                        {clock.stamp, 0, step, grid.steps == step ? Side::Left : Side::Automatic},
+                        {clock.stamp, segment, step,
+                         grid.steps == step ? Side::Left : Side::Automatic},
                         std::move(nodes), rep, geometry, plan));
                     ++trials;
                     auto stage = partition_take(
@@ -534,7 +538,7 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
                                      std::move(momentum)};
                 };
 
-                const auto spent = history ? history->iterations : 0;
+                const auto spent = history ? history->iterations : initial.prior_iterations();
                 const auto budget = resources.maximum_total_iterations.unsigned_value();
                 if (spent >= budget)
                     partition_fail(FailureCode::ResourceExceeded);
@@ -928,8 +932,13 @@ core::Result<Result> advance_loaded_beam_step(
                                   initial.state().history().velocity.accepted,
                                   history->iterations + converged.iterations};
                 else
-                    return Result{std::move(accepted), std::move(recovered),
-                                  std::move(converged.observations), upper, converged.iterations};
+                    return Result{
+                        std::move(accepted),
+                        std::move(recovered),
+                        std::move(converged.observations),
+                        upper,
+                        converged.iterations,
+                        sd::partition_add(initial.prior_iterations(), converged.iterations)};
             } catch (const p::ArithmeticFailure& error) {
                 return std::unexpected(core::Failure{error.code, operation});
             } catch (const sd::PartitionAbort& error) {
@@ -967,7 +976,7 @@ core::Result<CaseBeamLoadedBdf2> advance_case_beam_second_newton(
     const CaseBeamEndpointBalanceRequest& physical_endpoint, CaseBeamInertiaWorkspace& workspace,
     core::ResourcePlan& plan) noexcept {
     const BeamHistory history{initial.state(), first.state, first.endpoint.physical.supports,
-                              first.endpoint.physical.physical_world, first.iterations};
+                              first.endpoint.physical.physical_world, first.total_iterations};
     return advance_loaded_beam_step<CaseBeamLoadedBdf2>(
         source, reference, law, clock, generations, initial, &history, first_id, first_generation,
         clock_limits, log, geometry, mass, correction, physical_endpoint, workspace, plan);
@@ -1000,6 +1009,36 @@ core::Result<CaseBeamLoadedBdf2> advance_case_beam_next_newton(
         clock_limits, log, geometry, mass, correction, physical_endpoint, workspace, plan);
 }
 
+struct CaseBeamIntervalRestart {
+    static CaseBeamLoadedInitial
+    prepare(const io::SiCase& source, const CaseBeamReference& reference,
+            const CaseBeamConstitutiveReference& law, const case_clock_detail::Grid& clock,
+            CaseBeamMassGenerations generations, const CaseBeamLoadedInitial& initial,
+            const CaseBeamLoadedStep& final, const CaseFlowClockLimits& clock_limits,
+            const structure::detail::BeamLogPrecision& log,
+            const structure::PgReferenceLimits& geometry, const CaseBeamMassLimits& mass,
+            const CaseBeamEndpointBalanceRequest& policy, CaseBeamInertiaWorkspace& workspace,
+            core::ResourcePlan& plan) {
+        return std::visit(
+            [&](const auto& last) {
+                const auto& parent = last.state;
+                const auto target = parent.placement().target;
+                const CaseBeamStartupIdentity identity{
+                    core::TrialId{sd::partition_add(target.trial.value(), 1)},
+                    core::NumericalGeneration{
+                        sd::partition_add(target.numerical_generation.value(), 1)},
+                    parent.accepted().id()};
+                return partition_take(CaseBeamLoadedInitial::prepare(
+                    source, reference, law, clock, generations, parent.accepted().model(), identity,
+                    clock_limits, log, geometry, mass, policy, workspace, plan,
+                    initial.accuracy_ ? &*initial.accuracy_ : nullptr, &parent,
+                    sd::partition_add(initial.prior_steps(), parent.velocity().time.step),
+                    last.total_iterations));
+            },
+            final);
+    }
+};
+
 core::Result<CaseBeamLoadedInterval> run_case_beam_loaded_interval(
     const io::SiCase& source, const CaseBeamReference& reference,
     const CaseBeamConstitutiveReference& law, const case_clock_detail::Grid& clock,
@@ -1017,23 +1056,33 @@ core::Result<CaseBeamLoadedInterval> run_case_beam_loaded_interval(
                 sd::ReferenceArithmetic math{geometry, plan};
                 math.admit();
                 math.cancel();
-                if (clock.intervals.size() != 1 ||
+                if (clock.intervals.size() == 0 ||
                     clock.intervals.values().front().restart != CaseClockRestart::ItemInitial)
                     partition_fail(FailureCode::Unsupported);
                 if (!initial.state().accepted().active() ||
                     initial.state().velocity().time.stamp != clock.stamp ||
+                    initial.state().velocity().time.interval != 0 ||
                     geometry.cancellation != mass.cancellation)
                     partition_fail(FailureCode::StaleGeneration);
-                const auto steps = clock.intervals.values().front().steps;
+                const auto intervals = clock.intervals.values();
                 const auto root = partition_take(partition_take(source.source_case()).get().root());
                 const auto resources = root.resources.record();
-                if (steps == 0)
-                    partition_fail(FailureCode::InvalidInput);
-                if (clock_limits.maximum_intervals == 0 ||
-                    steps > clock_limits.maximum_steps_per_interval ||
-                    steps > resources.maximum_steps.unsigned_value() ||
+                if (intervals.size() > clock_limits.maximum_intervals ||
                     plan.byte_limit() > resources.maximum_memory_bytes.unsigned_value())
                     partition_fail(FailureCode::ResourceExceeded);
+                std::uint64_t total_steps{};
+                for (std::size_t segment = 0; segment < intervals.size(); ++segment) {
+                    const auto& interval = intervals[segment];
+                    if (segment && interval.restart != CaseClockRestart::ItemStepChange)
+                        partition_fail(FailureCode::Unsupported);
+                    if (!interval.steps ||
+                        (segment && intervals[segment - 1].end != interval.begin))
+                        partition_fail(FailureCode::InvalidInput);
+                    total_steps = sd::partition_add(total_steps, interval.steps);
+                    if (interval.steps > clock_limits.maximum_steps_per_interval ||
+                        total_steps > resources.maximum_steps.unsigned_value())
+                        partition_fail(FailureCode::ResourceExceeded);
+                }
                 const auto limit = exact_si(source, resources.maximum_wall_seconds, seconds, math);
                 p::Work work{0, correction.maximum_interval_steps, mass.cancellation};
                 const auto wall =
@@ -1049,69 +1098,97 @@ core::Result<CaseBeamLoadedInterval> run_case_beam_loaded_interval(
                 };
                 check_budget();
                 CaseBeamLoadedInterval output{
-                    partition_take(plan.allocate<std::optional<CaseBeamLoadedStep>>(
-                        sd::partition_index(std::min<std::uint64_t>(steps, 3)), operation)),
+                    partition_take(plan.allocate<std::optional<CaseBeamLoadedBoundary>>(
+                        sd::partition_index(intervals.size() - 1), operation)),
+                    {},
                     partition_take(plan.allocate<std::optional<CaseBeamFirstPoint>>(
                         sd::partition_index(root.observations.size()), operation))};
-                auto history = output.history.values();
                 auto samples = output.observations.values();
-                const auto retained = [&](std::size_t index) -> const CaseBeamLoadedStep& {
-                    const auto& step = history[index];
-                    if (!step)
-                        partition_fail(FailureCode::StaleGeneration);
-                    return *step;
-                };
-                const auto state =
-                    [](const CaseBeamLoadedStep& accepted) -> const CaseBeamStepState& {
-                    return std::visit(
-                        [](const auto& step) -> const CaseBeamStepState& { return step.state; },
-                        accepted);
-                };
-                std::size_t count{};
-                for (std::uint64_t i = 0; i < steps; ++i) {
-                    const auto& parent = count == 0 ? initial.state() : state(retained(count - 1));
-                    const auto target = parent.placement().target;
-                    const core::TrialId id{sd::partition_add(target.trial.value(), 1)};
-                    const core::NumericalGeneration generation{
-                        sd::partition_add(target.numerical_generation.value(), 1)};
-                    const auto advance = [&]() -> CaseBeamLoadedStep {
-                        if (count == 0)
-                            return partition_take(advance_case_beam_first_newton(
-                                source, reference, law, clock, generations, initial, id, generation,
-                                clock_limits, log, geometry, mass, correction, physical_endpoint,
-                                workspace, plan));
-                        if (count == 1)
-                            return partition_take(advance_case_beam_second_newton(
-                                source, reference, law, clock, generations, initial,
-                                std::get<CaseBeamLoadedFirst>(retained(0)), id, generation,
-                                clock_limits, log, geometry, mass, correction, physical_endpoint,
-                                workspace, plan));
-                        return partition_take(advance_case_beam_next_newton(
-                            source, reference, law, clock, generations, initial,
-                            state(retained(count - 2)),
-                            std::get<CaseBeamLoadedBdf2>(retained(count - 1)), id, generation,
-                            clock_limits, log, geometry, mass, correction, physical_endpoint,
-                            workspace, plan));
+                const CaseBeamLoadedInitial* start = &initial;
+                for (std::size_t segment = 0; segment < intervals.size(); ++segment) {
+                    const auto steps = intervals[segment].steps;
+                    auto correction_policy = correction;
+                    auto endpoint_policy = physical_endpoint;
+                    for (auto* policy : {&correction_policy, &endpoint_policy}) {
+                        auto& generation = policy->scales.context.cache.interval;
+                        generation = core::TimeIntervalGeneration{
+                            sd::partition_add(generation.value(), segment)};
+                    }
+                    if (segment) {
+                        auto& left = output.history.values().back();
+                        if (!left)
+                            partition_fail(FailureCode::StaleGeneration);
+                        auto right = CaseBeamIntervalRestart::prepare(
+                            source, reference, law, clock, generations, *start, *left, clock_limits,
+                            log, geometry, mass, endpoint_policy, workspace, plan);
+                        auto& boundary = output.boundaries.values()[segment - 1].emplace(
+                            CaseBeamLoadedBoundary{std::move(*left), std::move(right)});
+                        start = &boundary.right;
+                        check_budget();
+                    }
+                    output.history =
+                        partition_take(plan.allocate<std::optional<CaseBeamLoadedStep>>(
+                            sd::partition_index(std::min<std::uint64_t>(steps, 3)), operation));
+                    auto history = output.history.values();
+                    const auto retained = [&](std::size_t index) -> const CaseBeamLoadedStep& {
+                        const auto& step = history[index];
+                        if (!step)
+                            partition_fail(FailureCode::StaleGeneration);
+                        return *step;
                     };
-                    auto accepted = advance();
-                    const auto points = std::visit(
-                        [](const auto& step) { return step.observations.values(); }, accepted);
-                    if (points.size() != samples.size())
-                        partition_fail(FailureCode::StaleGeneration);
-                    for (std::size_t j = 0; j < points.size(); ++j) {
-                        if (!points[j])
-                            continue;
-                        if (samples[j])
-                            partition_fail(FailureCode::InvalidInput);
-                        samples[j] = points[j];
+                    const auto state =
+                        [](const CaseBeamLoadedStep& accepted) -> const CaseBeamStepState& {
+                        return std::visit(
+                            [](const auto& step) -> const CaseBeamStepState& { return step.state; },
+                            accepted);
+                    };
+                    std::size_t count{};
+                    for (std::uint64_t i = 0; i < steps; ++i) {
+                        const auto& parent =
+                            count == 0 ? start->state() : state(retained(count - 1));
+                        const auto target = parent.placement().target;
+                        const core::TrialId id{sd::partition_add(target.trial.value(), 1)};
+                        const core::NumericalGeneration generation{
+                            sd::partition_add(target.numerical_generation.value(), 1)};
+                        const auto advance = [&]() -> CaseBeamLoadedStep {
+                            if (count == 0)
+                                return partition_take(advance_case_beam_first_newton(
+                                    source, reference, law, clock, generations, *start, id,
+                                    generation, clock_limits, log, geometry, mass,
+                                    correction_policy, endpoint_policy, workspace, plan));
+                            if (count == 1)
+                                return partition_take(advance_case_beam_second_newton(
+                                    source, reference, law, clock, generations, *start,
+                                    std::get<CaseBeamLoadedFirst>(retained(0)), id, generation,
+                                    clock_limits, log, geometry, mass, correction_policy,
+                                    endpoint_policy, workspace, plan));
+                            return partition_take(advance_case_beam_next_newton(
+                                source, reference, law, clock, generations, *start,
+                                state(retained(count - 2)),
+                                std::get<CaseBeamLoadedBdf2>(retained(count - 1)), id, generation,
+                                clock_limits, log, geometry, mass, correction_policy,
+                                endpoint_policy, workspace, plan));
+                        };
+                        auto accepted = advance();
+                        const auto points = std::visit(
+                            [](const auto& step) { return step.observations.values(); }, accepted);
+                        if (points.size() != samples.size())
+                            partition_fail(FailureCode::StaleGeneration);
+                        for (std::size_t j = 0; j < points.size(); ++j) {
+                            if (!points[j])
+                                continue;
+                            if (samples[j])
+                                partition_fail(FailureCode::InvalidInput);
+                            samples[j] = points[j];
+                        }
+                        if (count == history.size()) {
+                            history[0] = std::move(history[1]);
+                            history[1] = std::move(history[2]);
+                            --count;
+                        }
+                        history[count++].emplace(std::move(accepted));
+                        check_budget();
                     }
-                    if (count == history.size()) {
-                        history[0] = std::move(history[1]);
-                        history[1] = std::move(history[2]);
-                        --count;
-                    }
-                    history[count++].emplace(std::move(accepted));
-                    check_budget();
                 }
                 for (const auto& sample : samples)
                     if (!sample)

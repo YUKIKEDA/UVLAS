@@ -38,7 +38,7 @@ struct CaseBeamLoadedFirst {
     CaseBeamFirstEndpointBalance endpoint;
     core::PlannedBuffer<std::optional<CaseBeamFirstPoint>> observations;
     std::array<double, 4> qualification_upper;
-    std::uint64_t iterations;
+    std::uint64_t iterations, total_iterations;
 };
 
 /// Evaluate and commit a converged first endpoint of a structural beam.
@@ -76,7 +76,7 @@ struct CaseBeamLoadedBdf2 {
     const CaseBeamEndpointBalanceRequest& physical_endpoint, CaseBeamInertiaWorkspace&,
     core::ResourcePlan&) noexcept;
 
-/// Continue the first constant-step interval using two consecutive accepted
+/// Continue the current constant-step interval using two consecutive accepted
 /// states. Neither parent is consumed on success, cancellation, or failure.
 [[nodiscard]] core::Result<CaseBeamLoadedBdf2> advance_case_beam_next_newton(
     const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,
@@ -90,14 +90,21 @@ struct CaseBeamLoadedBdf2 {
 
 using CaseBeamLoadedStep = std::variant<CaseBeamLoadedFirst, CaseBeamLoadedBdf2>;
 
-/// Accepted steps in chronological order, retaining at most the last three.
+/// Same physical time, distinct accepted targets and recovered accelerations.
+struct CaseBeamLoadedBoundary {
+    CaseBeamLoadedStep left;
+    CaseBeamLoadedInitial right;
+};
+
+/// Last interval in chronological order, retaining at most its last three steps.
 /// Each requested point is also retained once in Case declaration order.
 struct CaseBeamLoadedInterval {
+    core::PlannedBuffer<std::optional<CaseBeamLoadedBoundary>> boundaries;
     core::PlannedBuffer<std::optional<CaseBeamLoadedStep>> history;
     core::PlannedBuffer<std::optional<CaseBeamFirstPoint>> observations;
 };
 
-/// Run a single fixed-step interval from its immutable, qualified cold start.
+/// Run fixed-step intervals separated only by explicit step changes.
 /// Return no partial series on cancellation, missed samples, or an exhausted budget.
 [[nodiscard]] core::Result<CaseBeamLoadedInterval> run_case_beam_loaded_interval(
     const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,

@@ -2461,6 +2461,7 @@ enum class SupportedBeamStep : std::uint8_t {
     Initial,
     First,
     Series,
+    Restart,
     Modes,
     LoadedModes,
     ShortRest,
@@ -2477,6 +2478,13 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture}, {}});
     if (requested == SupportedBeamStep::Series)
         extend_beam_observations(input, {"0.00390625", "0.005859375", "0.0078125"});
+    if (requested == SupportedBeamStep::Restart) {
+        extend_beam_observations(input, {"0.0029296875", "0.00390625"});
+        input.field("analysis").set("intervals", a::parse(R"([
+          {"start":0,"end":0.001953125,"step":0.001953125,"restart":"initial"},
+          {"start":0.001953125,"end":0.00390625,"step":0.0009765625,"restart":"step_change"}])"));
+        input.field("resources").set("maximum_wall_seconds", a::parse("600"));
+    }
     auto& model_input = input.field("model");
     model_input.field("beams").elements.front().field("section").set("center", a::parse("[0,0,0]"));
     model_input.set("supports", a::parse(R"([{"id":"2","kind":"constraint",
@@ -2573,7 +2581,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
     const c::CaseFlowClockLimits clock_limits{
         {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
-        1,
+        2,
         4};
     const auto clock =
         take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
@@ -2815,6 +2823,137 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         placement_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
     correction.scales = {std::span{unknown_scale}.first(12), std::span{residual_scale}.first(12),
                          placement_units, std::span{residual_units}.first(12), context};
+    if (requested == SupportedBeamStep::Restart) {
+        const auto run = [&](const c::CaseFlowClockLimits& allowed) {
+            return c::run_case_beam_loaded_interval(source, beam, law, clock, generations, *initial,
+                                                    allowed, log, limits, mass, correction,
+                                                    recovery, workspace, plan);
+        };
+        auto insufficient = clock_limits;
+        insufficient.maximum_intervals = 1;
+        const auto rejected = run(insufficient);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == core::FailureCode::ResourceExceeded);
+        auto solved = run(clock_limits);
+        if (!solved)
+            FAIL("Step change failed with " << static_cast<int>(solved.error().code));
+        const auto result = take(std::move(solved));
+        CHECK(std::ranges::equal(initial->state().accepted().payload(), parent_payload));
+        REQUIRE(result.boundaries.size() == 1);
+        REQUIRE(result.history.size() == 2);
+        REQUIRE(result.observations.size() == 3);
+        const auto& boundary = result.boundaries.values().front();
+        const auto& start = result.history.values().front();
+        const auto& end = result.history.values().back();
+        if (!boundary || !start || !end) {
+            FAIL("missing accepted step change");
+            return;
+        }
+        const auto& left = std::get<c::CaseBeamLoadedFirst>(boundary->left);
+        const auto& right = boundary->right;
+        const auto& first = std::get<c::CaseBeamLoadedFirst>(*start);
+        const auto& second = std::get<c::CaseBeamLoadedBdf2>(*end);
+        CHECK(left.state.velocity().time.side == pchip::RequestedSide::Left);
+        CHECK(right.state().velocity().time.side == pchip::RequestedSide::Right);
+        CHECK(right.state().velocity().time.interval == 1);
+        CHECK(right.state().velocity().time.step == 0);
+        CHECK(left.endpoint.physical.supports.time.seconds ==
+              right.physical().supports.time.seconds);
+        CHECK(right.state().history().velocity.predecessor ==
+              left.state.history().velocity.accepted);
+        CHECK(first.state.history().velocity.predecessor ==
+              right.state().history().velocity.accepted);
+        CHECK(second.state.history().velocity.predecessor ==
+              first.state.history().velocity.accepted);
+        CHECK(second.start == right.state().history().velocity.accepted);
+        CHECK(second.total_iterations == left.iterations + first.iterations + second.iterations);
+        CHECK(right.prior_steps() == 1);
+        CHECK(second.state.velocity().time.step == 2);
+        CHECK(second.state.velocity().time.side == pchip::RequestedSide::Left);
+        for (std::size_t n = 0; n < 2; ++n) {
+            CHECK(left.state.placement().ends[n].origin_metres ==
+                  right.state().placement().ends[n].origin_metres);
+            CHECK(left.state.placement().ends[n].rotation ==
+                  right.state().placement().ends[n].rotation);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const auto& before = left.state.velocity().ends[n];
+                const auto& after = right.state().velocity().ends[n];
+                CHECK(before.translation_metres_per_second[axis].lower ==
+                      after.translation_metres_per_second[axis].lower);
+                CHECK(before.translation_metres_per_second[axis].upper ==
+                      after.translation_metres_per_second[axis].upper);
+                CHECK(before.spatial_rotation_radians_per_second[axis].lower ==
+                      after.spatial_rotation_radians_per_second[axis].lower);
+                CHECK(before.spatial_rotation_radians_per_second[axis].upper ==
+                      after.spatial_rotation_radians_per_second[axis].upper);
+            }
+        }
+        // Scalar axial balance, independent of the beam chart and Newton iteration.
+        // At each right limit the auxiliary prior values use the NEW step.
+        const auto ratio = [&](int a0, int b0) {
+            return m::divide(m::integer(a0), m::integer(b0), work);
+        };
+        const auto mass_tip = ratio(7, 6), stiffness = ratio(200, 7);
+        auto q_now = m::integer(0), u_now = m::integer(0), a_now = m::integer(6);
+        auto q_old = q_now, u_old = u_now;
+        const auto interval = [&](const R& x) {
+            return c::case_pg_intervals::rational(x, limits.algebra.maximum_value_bits, work);
+        };
+        const auto verify = [&](std::size_t index, const c::CaseBeamStepState& state,
+                                const auto& acceleration, const auto& reaction) {
+            const auto h = ratio(1, index == 0 ? 512 : 1024);
+            if (index < 2) {
+                q_old = m::subtract(q_now, m::multiply(h, u_now, work), work);
+                u_old = m::subtract(u_now, m::multiply(h, a_now, work), work);
+            }
+            const auto rate = m::divide(ratio(3, 2), h, work);
+            const auto past = [&](const auto& now, const auto& old) {
+                return m::divide(m::subtract(m::scale(now, 2), old, work), m::scale(h, 1), work);
+            };
+            const auto q_rhs = past(q_now, q_old), u_rhs = past(u_now, u_old);
+            const auto rhs = m::add(
+                m::integer(7),
+                m::multiply(mass_tip, m::add(m::multiply(rate, q_rhs, work), u_rhs, work), work),
+                work);
+            q_old = q_now;
+            u_old = u_now;
+            q_now = m::divide(
+                rhs,
+                m::add(stiffness, m::multiply(mass_tip, m::multiply(rate, rate, work), work), work),
+                work);
+            u_now = m::subtract(m::multiply(rate, q_now, work), q_rhs, work);
+            a_now = m::subtract(m::multiply(rate, u_now, work), u_rhs, work);
+            const auto expected = m::add(ratio(7, 4), q_now, work);
+            near(interval(state.placement().ends[1].origin_metres[0]), expected);
+            near(interval(state.velocity().ends[1].translation_metres_per_second[0].lower), u_now);
+            near(acceleration, a_now);
+            near(reaction, m::subtract(m::multiply(ratio(7, 12), a_now, work),
+                                       m::multiply(stiffness, q_now, work), work));
+            const auto& sample = result.observations.values()[index];
+            if (!sample) {
+                FAIL("missing step-change sample");
+                return;
+            }
+            const auto& x = std::get<io::ScaledTwoWord>(sample->world_position[0]);
+            near(m::scale(
+                     enclosed_linear::word_enclosure(aero::detail::DoubleWord{x.high, x.low}, work),
+                     m::exponent(x.exponent2)),
+                 expected);
+        };
+        verify(0, left.state,
+               left.endpoint.physical.physical_world[1].translation_metres_per_second_squared[0],
+               left.endpoint.physical.support_force_newtons[0][0]);
+        near(right.physical().physical_world[1].translation_metres_per_second_squared[0], a_now);
+        near(right.physical().support_force_newtons[0][0],
+             left.endpoint.physical.support_force_newtons[0][0]);
+        verify(1, first.state,
+               first.endpoint.physical.physical_world[1].translation_metres_per_second_squared[0],
+               first.endpoint.physical.support_force_newtons[0][0]);
+        verify(2, second.state,
+               second.endpoint.physical_world[1].translation_metres_per_second_squared[0],
+               second.endpoint.physical_support_force_newtons[0][0]);
+        return;
+    }
     if (requested == SupportedBeamStep::First) {
         auto wrong_recovery_scale = recovery;
         auto inflated = unknown_scale;
@@ -3056,6 +3195,12 @@ TEST_CASE(
     "A supported loaded beam commits its first physical time step",
     "[.beam-supported-first][V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification][negative]") {
     check_supported_beam(SupportedBeamStep::First);
+}
+
+TEST_CASE(
+    "A supported loaded beam restarts from a new physical right limit after a step change",
+    "[.beam-supported-restart][V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification][negative]") {
+    check_supported_beam(SupportedBeamStep::Restart);
 }
 
 TEST_CASE("A supported loaded beam advances through consecutive BDF2 histories",

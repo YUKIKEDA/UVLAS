@@ -1612,10 +1612,22 @@ add_test(NAME coupling.case_beam_supported_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-second]")
 set_tests_properties(coupling.case_beam_supported_second PROPERTIES
     LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_supported_restart
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-restart]")
+set_tests_properties(coupling.case_beam_supported_restart PROPERTIES
+    LABELS "V-BEAM;N4-05;verification;negative" TIMEOUT ${beam_free_series_timeout})
 add_test(NAME coupling.case_beam_loaded_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-second]")
 set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
     LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_free_series_timeout})
+
+# A parallel CTest run should not place several loaded Newton series under
+# their independent Case wall limits at once. Other tests may still overlap.
+set_tests_properties(
+    coupling.case_beam_loaded_first coupling.case_beam_supported_first
+    coupling.case_beam_loaded_second coupling.case_beam_supported_second
+    coupling.case_beam_supported_restart
+    PROPERTIES RESOURCE_LOCK beam_newton)
 
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
