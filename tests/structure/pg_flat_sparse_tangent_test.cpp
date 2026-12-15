@@ -131,4 +131,93 @@ TEST_CASE("The first planned original triangle transfers coefficient storage",
     CHECK(original.storage.size() == 3);
     CHECK(original.entries().empty());
 }
+
+TEST_CASE("Whole patch assembly stages overlaps before publishing every sparsity pattern",
+          "[R-05][N4-05][negative][verification]") {
+    constexpr auto bytes = std::uint64_t{64} << 20;
+    core::ResourcePlan memory{bytes};
+    const PgReferenceLimits arithmetic{{256, 256, 256, 8, 8, 8192, 32768,
+                                        ExactEstimateAdmission{bytes}, ExactTimingMode::Disabled},
+                                       10000,
+                                       1000,
+                                       {}};
+    const auto rational = [&](int x) {
+        return take(
+            ExactRational::from_integer_pair(std::to_string(x), "1", arithmetic.algebra, memory));
+    };
+    using Entry = PgFlatNativeStiffnessEntry;
+    auto storage = take(memory.allocate<Entry>(6, core::Operation::EvaluateStructure));
+    PgFlatNativeStiffnessTriangle input{{}, 0,  3, core::LayerId{1}, 1, std::move(storage),
+                                        0,  {}, {}};
+    constexpr std::array<int, 6> values{1, 2, 3, 4, 5, 6};
+    constexpr std::array<int, 6> increments{-1, 3, -3, 5, -5, 7};
+    const auto fill = [&](unsigned mask, const auto& numbers, int sign) {
+        input.used = 0;
+        std::size_t k = 0;
+        for (core::Index col = 0; col < 3; ++col)
+            for (core::Index row = 0; row <= col; ++row, ++k)
+                if (mask & (1U << k))
+                    input.storage.values()[input.used++] = {row, col, rational(sign * numbers[k])};
+        input.entry_radius = rational(1);
+    };
+    const auto verify = [&](const auto& tangent, unsigned before, unsigned add, int radius) {
+        std::size_t k = 0, slot = 0;
+        for (core::Index col = 0; col < 3; ++col)
+            for (core::Index row = 0; row <= col; ++row, ++k) {
+                const int expected = ((before & (1U << k)) ? values[k] : 0) +
+                                     ((add & (1U << k)) ? increments[k] : 0);
+                if (expected == 0)
+                    continue;
+                REQUIRE(slot < tangent.entries().size());
+                const auto& entry = tangent.entries()[slot++];
+                CHECK(entry.row == row);
+                CHECK(entry.column == col);
+                CHECK(entry.newtons_per_metre == rational(expected));
+            }
+        CHECK(slot == tangent.entries().size());
+        CHECK(*tangent.absolute_entry_radius() == rational(radius));
+    };
+    // A compact first pattern covers later subsets, but not new keys.
+    {
+        auto compact = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        fill(5, values, 1);
+        REQUIRE(compact.append_owned(0, 1, input, arithmetic, memory));
+        const auto* original = compact.entries().data();
+        fill(1, increments, 1);
+        REQUIRE(compact.append_owned(0, 1, input, arithmetic, memory));
+        CHECK(compact.entries().data() == original);
+        CHECK(input.entries().empty());
+        verify(compact, 5, 1, 2);
+        fill(10, increments, 1);
+        REQUIRE(compact.append_owned(0, 1, input, arithmetic, memory));
+        verify(compact, 5, 11, 3);
+    }
+    for (unsigned before = 0; before < 64; ++before) {
+        for (unsigned add = 0; add < 64; ++add) {
+            CAPTURE(before, add);
+            auto tangent = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+            const auto first = before | 0b101101U;
+            fill(first, values, 1);
+            REQUIRE(tangent.append_owned(0, 1, input, arithmetic, memory));
+            const auto* published = tangent.entries().data();
+            fill(first ^ before, values, -1);
+            REQUIRE(tangent.append_owned(0, 1, input, arithmetic, memory));
+            if (before == 63 && add == 63) {
+                fill(add, increments, 1);
+                auto limited = arithmetic;
+                limited.maximum_partition_visits = 12;
+                const auto interrupted = tangent.append_owned(0, 1, input, limited, memory);
+                REQUIRE_FALSE(interrupted);
+                CHECK(interrupted.error().code == core::FailureCode::ResourceExceeded);
+                CHECK(input.entries().empty());
+                verify(tangent, before, 0, 2);
+            }
+            fill(add, increments, 1);
+            REQUIRE(tangent.append_owned(0, 1, input, arithmetic, memory));
+            CHECK(input.entries().empty());
+            CHECK(tangent.entries().data() == published);
+            verify(tangent, before, add, 3);
+        }
+    }
+}
 } // namespace
