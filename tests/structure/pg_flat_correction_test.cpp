@@ -75,6 +75,33 @@ TEST_CASE("A sparse flat correction is rechecked in the entire physical tangent 
                   core::FailureCode::StaleGeneration);
 }
 
+TEST_CASE("Flat correction accumulates signed off-diagonal terms before bounding each row",
+          "[R-05][N4-05][negative]") {
+    Fixture fixture{2};
+    const std::array<Triplet, 4> entries{{{0, 0, 2}, {1, 0, -1}, {0, 1, -1}, {1, 1, 2}}};
+    const auto matrix = fixture.matrix(2, entries);
+    const SparseOperator original{matrix, context()};
+    const std::array radii{0.125, 0.0625, 0.0625, 0.125};
+    const auto input = fixture.rhs(2, 1, std::array{3.0, -3.0});
+    const Rhs<double> rhs{input, context(), core::RhsGeneration{91}};
+    const std::array<pg::PgMaterialEnclosure, 2> bounds{{
+        {exact("3", "1", fixture.plan), exact("3", "1", fixture.plan)},
+        {exact("-3", "1", fixture.plan), exact("-3", "1", fixture.plan)},
+    }};
+    const auto scales = fixture.scales();
+    const auto solve = [&](double tolerance) {
+        auto policy = accuracy(Norm::Infinity);
+        policy.absolute_tolerance = 0.25;
+        policy.componentwise_backward_tolerance = tolerance;
+        return solve_pg_flat_correction({original, radii, rhs, bounds, scales}, fixture.precision(),
+                                        policy, limits(), arithmetic, fixture.plan);
+    };
+    // x=(1,-1). Each row has residual radius 3/16 and denominator
+    // floor 3 + (2 - 1/8) + (1 - 1/16) = 93/16. Its ratio is 1/31.
+    REQUIRE(solve(1.0 / 30));
+    check_failure(solve(1.0 / 32), core::FailureCode::PrecisionUnresolved);
+}
+
 TEST_CASE(
     "Flat correction qualification treats both retained words and exact RHS bounds as physical",
     "[R-05][N4-05][negative]") {

@@ -1,7 +1,7 @@
 #include "pg_flat_reduction.hpp"
 
 #include "pg_flat_column_scratch.hpp"
-#include "pg_reference_projection.hpp"
+#include "pg_flat_projection.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -25,21 +25,38 @@ const R& scalar(std::span<const Cartesian> vector, std::size_t index) {
     return vector[index / components][index % components];
 }
 
-double round_word(ReferenceArithmetic& arithmetic, const R& value) {
-    const PgProjectionComparator exact{arithmetic, {}, 0};
-    return pg_round_word(exact, value);
-}
-
-double round_radius(ReferenceArithmetic& arithmetic, const R& value) {
+double round_radius(ReferenceArithmetic& arithmetic, const R& value, R& rounded) {
     if (value.sign() == 0)
         return 0;
-    const double nearest = round_word(arithmetic, value);
-    const auto rounded = reference_binary64(arithmetic, nearest);
+    const double nearest = pg_flat_round_word(arithmetic, value);
+    rounded = reference_binary64(arithmetic, nearest, &rounded);
     const double upper = arithmetic.compare(rounded, value) < 0
                              ? std::nextafter(nearest, std::numeric_limits<double>::infinity())
                              : nearest;
     if (!std::isfinite(upper))
         partition_fail(FailureCode::PrecisionUnresolved);
+    return upper;
+}
+
+// The projected center is temporary. Reuse its rational storage through
+// |value - center| + uniform_radius, never the retained exact coefficient.
+double projected_radius(ReferenceArithmetic& math, const R& value, double center,
+                        const R& uniform_radius, R& scratch, R& rounded) {
+    scratch = reference_binary64(math, center, &scratch);
+    math.charge();
+    scratch = partition_take(
+        ExactFactory::difference(value, scratch, math.leaf_limits, math.plan, scratch));
+    if (scratch.sign() < 0) {
+        math.charge();
+        scratch = partition_take(
+            ExactFactory::difference({}, scratch, math.leaf_limits, math.plan, scratch));
+    }
+    math.charge();
+    scratch = partition_take(
+        ExactFactory::sum_or_copy(scratch, &uniform_radius, math.leaf_limits, math.plan, &scratch));
+    const auto upper = round_radius(math, scratch, rounded);
+    ExactFactory::retire(scratch);
+    ExactFactory::retire(rounded);
     return upper;
 }
 
@@ -113,11 +130,10 @@ public:
             } else {
                 if (lower_count_ == lower.size())
                     partition_fail(FailureCode::ResourceExceeded);
-                const auto center = round_word(arithmetic, value);
-                const auto error =
-                    arithmetic.abs(arithmetic.sub(value, reference_binary64(arithmetic, center)));
+                const auto center = pg_flat_round_word(arithmetic, value);
                 values[count_] = center;
-                radii[count_] = round_radius(arithmetic, arithmetic.add(error, uniform_radius));
+                radii[count_] =
+                    projected_radius(arithmetic, value, center, uniform_radius, error_, rounded_);
                 lower[lower_count_++] = arithmetic.copy(value);
             }
             ++count_;
@@ -150,6 +166,7 @@ private:
     core::PlannedBuffer<double> values_, radii_;
     core::PlannedBuffer<core::Index> lower_ends_;
     core::PlannedBuffer<R> lower_;
+    R error_, rounded_;
     std::size_t lower_count_ = 0;
     std::size_t count_ = 0;
 };
@@ -290,10 +307,10 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
                 force = {};
         }
         const auto midpoint = arithmetic.div(arithmetic.add(force.lower, force.upper), two);
-        const auto nearest = round_word(arithmetic, midpoint);
+        const auto nearest = pg_flat_round_word(arithmetic, midpoint);
         const auto remainder = arithmetic.sub(midpoint, reference_binary64(arithmetic, nearest));
         high.values()[column] = nearest;
-        low.values()[column] = round_word(arithmetic, remainder);
+        low.values()[column] = pg_flat_round_word(arithmetic, remainder);
         rhs.values()[column] = std::move(force);
         const auto native_action = partition_take(original_tangent.apply_column(
             {chart_identity, native_direction.values()}, tangent_budget, plan, &scratch));

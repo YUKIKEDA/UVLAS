@@ -1,6 +1,6 @@
 #pragma once
 
-#include "exact_polynomial_detail.hpp"
+#include "pg_reference_accumulate.hpp"
 #include "pg_reference_polynomials.hpp"
 
 #include <algorithm>
@@ -37,18 +37,6 @@ trace_affine(ReferenceArithmetic& math, const ExactRational& begin, const ExactR
     return output;
 }
 
-// Only private trace coefficients are overwritten. Both arithmetic calls
-// retain their own operand checks, work charges and result width limits.
-inline void trace_accumulate(ReferenceArithmetic& math, ExactRational& sum, const ExactRational& a,
-                             const ExactRational& b, ExactRational& product) {
-    math.charge();
-    product = partition_take(ExactFactory::product(a, b, math.leaf_limits, math.plan, product));
-    math.charge();
-    sum =
-        partition_take(ExactFactory::sum_or_copy(sum, &product, math.leaf_limits, math.plan, &sum));
-    ExactFactory::retire(product);
-}
-
 inline void trace_add_scaled(ReferenceArithmetic& math, PgTracePolynomial& sum,
                              const PgTracePolynomial& value, const ExactRational& scale) {
     if (scale.sign() == 0 || value.zero())
@@ -58,7 +46,8 @@ inline void trace_add_scaled(ReferenceArithmetic& math, PgTracePolynomial& sum,
     for (std::size_t k = 0; k <= value.degree; ++k) {
         math.visit(1);
         if (value.coefficients[k].sign() != 0)
-            trace_accumulate(math, sum.coefficients[k], value.coefficients[k], scale, product);
+            accumulate_exact_product(math, sum.coefficients[k], value.coefficients[k], scale,
+                                     product);
     }
     sum.trim();
 }
@@ -80,8 +69,8 @@ inline void trace_add_scaled(ReferenceArithmetic& math, PgTracePolynomial& sum,
         for (std::size_t j = 0; j <= right.degree; ++j) {
             math.visit(1);
             if (right.coefficients[j].sign() != 0)
-                trace_accumulate(math, result.coefficients[i + j], left.coefficients[i],
-                                 right.coefficients[j], product);
+                accumulate_exact_product(math, result.coefficients[i + j], left.coefficients[i],
+                                         right.coefficients[j], product);
         }
     }
     result.trim();

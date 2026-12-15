@@ -253,7 +253,7 @@ void fill_trace_columns(ReferenceArithmetic& math, const TracePatch& side,
                 math.visit(1);
                 const auto& source = entries[i * pg_trace_row_count + k];
                 if (source.sign() != 0)
-                    trace_accumulate(math, output[k], source, factor, product);
+                    accumulate_exact_product(math, output[k], source, factor, product);
             }
         }
         for (std::size_t k = 0; k < output.size(); ++k)
@@ -282,7 +282,7 @@ trace_row_value(ReferenceArithmetic& math, std::span<const PgTraceSparseEntry> t
         const auto& xyz = column < left.size() ? left[column] : right[column - left.size()];
         math.visit(1);
         for (std::size_t k = 0; k < value.size(); ++k)
-            trace_accumulate(math, value[k], term.coefficient, xyz[k], product);
+            accumulate_exact_product(math, value[k], term.coefficient, xyz[k], product);
     }
     return value;
 }
