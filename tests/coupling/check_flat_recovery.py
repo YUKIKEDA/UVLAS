@@ -16,6 +16,10 @@ from pathlib import Path
 
 PROBE = Path(sys.argv.pop(1)).resolve()
 CLI = Path(sys.argv.pop(1)).resolve()
+PHYSICAL = "--physical" in sys.argv
+if PHYSICAL:
+    sys.argv.remove("--physical")
+MODE = "physical" if PHYSICAL else "recovery"
 if len(sys.argv) > 1:
     sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
     binding = importlib.import_module("_uvlas")
@@ -67,6 +71,8 @@ class FlatRecovery(unittest.TestCase):
             payload = (folder / f"chunk-{chunk['name']}.bin").read_bytes()
             self.assertEqual(len(payload), chunk["bytes"])
             self.assertEqual(digest(payload), chunk["sha256"])
+        if PHYSICAL:
+            return digest(manifest)
         exact = Fraction(1, 3)
         high = float(exact)
         low = float(exact - Fraction(high))
@@ -75,26 +81,99 @@ class FlatRecovery(unittest.TestCase):
             self.assertEqual(payload, struct.pack("<216d", 0, word, *([0] * 214)))
         return digest(manifest)
 
+    def check_accepted(self, source):
+        path = source / "continuous-accepted.txt"
+        data = path.read_bytes()
+        path.unlink()
+        values = [Fraction(x) for x in data.decode("ascii").splitlines()]
+        self.assertEqual(len(values), 1 + 327 + 2 + 6)
+        self.assertEqual(values[0], 1)
+        lower, upper = values[-8:-6]
+        self.assertLessEqual(lower, upper)
+        # Dead traction times lateral area and reference length is 2 * .02 * 1.
+        self.assertLess(upper, Fraction(-1, 25))
+        # The first linearization is uniform extension for zero Poisson ratio.
+        # Compare against the Case's algebra allocation, not the total budget.
+        case = json.loads((source / "original.json").read_bytes(), parse_float=Decimal)
+        point = case["observations"][0]
+        algebra = next(g for g in point["budget"]["groups"] if g["kind"] == "algebra")
+        extension = Fraction(2, 200)
+        expected = (Fraction(3, 4) * extension, Fraction(0), Fraction(0))
+        for axis, target in enumerate(expected):
+            index = -6 + 2 * axis
+            self.assertEqual(values[index], values[index + 1])
+            self.assertLessEqual(abs(values[index] - target), Fraction(algebra["absolute"][axis]))
+        intervals = source / "continuous-following.txt"
+        raw = intervals.read_bytes()
+        intervals.unlink()
+        entries = [Fraction(line) for line in raw.decode("ascii").splitlines()]
+        self.assertEqual(len(entries), 2 * (327 + 327 + 216) + 2)
+        for lo, hi in zip(entries[:-2:2], entries[1:-2:2], strict=True):
+            self.assertLessEqual(lo, hi)
+        self.assertGreater(entries[-2], 0)
+        self.assertGreater(entries[-1], 0)
+        rhs = entries[4 * 327 : -2]
+        midpoints = [(lo + hi) / 2 for lo, hi in zip(rhs[::2], rhs[1::2], strict=True)]
+        high = list(map(float, midpoints))
+        low = [float(x - Fraction(h)) for x, h in zip(midpoints, high, strict=True)]
+        binary = source / "continuous-following.bin"
+        words = binary.read_bytes()
+        binary.unlink()
+        self.assertEqual(len(words), 4 * 216 * 8)
+        self.assertEqual(words[: 2 * 216 * 8], struct.pack("<432d", *high, *low))
+        second = source / "continuous-second.txt"
+        advanced = second.read_bytes()
+        second.unlink()
+        candidate = [Fraction(line) for line in advanced.decode("ascii").splitlines()]
+        self.assertEqual(len(candidate), len(values))
+        self.assertEqual(candidate[0], 1)
+        self.assertLessEqual(candidate[-8], candidate[-7])
+        self.assertLess(candidate[-7], lower)
+        # Uniform uniaxial StVK with zero Poisson ratio. Differentiate the
+        # nominal stress directly, independently of the reduced tangent.
+        stretch = 1 + extension
+        residual = 100 * stretch * (stretch**2 - 1) - 2
+        derivative = 100 * (3 * stretch**2 - 1)
+        next_extension = extension - residual / derivative
+        self.assertLess(next_extension, extension)
+        expected = (Fraction(3, 4) * next_extension, Fraction(0), Fraction(0))
+        for axis, target in enumerate(expected):
+            index = -6 + 2 * axis
+            self.assertEqual(candidate[index], candidate[index + 1])
+            self.assertLessEqual(
+                abs(candidate[index] - target), Fraction(algebra["absolute"][axis])
+            )
+        return {
+            "accepted.txt": data,
+            "following.txt": raw,
+            "following.bin": words,
+            "second.txt": advanced,
+        }
+
+    def check_candidate(self, source):
+        baseline = {}
+        for plane in ("hi", "lo"):
+            path = source / f"continuous-{plane}.bin"
+            baseline[f"{plane}.bin"] = path.read_bytes()
+            self.assertEqual(len(baseline[f"{plane}.bin"]), 216 * 8)
+            path.unlink()
+        for name, count in (("candidate.txt", 327), ("displacement.txt", 3)):
+            path = source / f"continuous-{name}"
+            baseline[name] = path.read_bytes()
+            values = [Fraction(x) for x in baseline[name].decode("ascii").splitlines()]
+            self.assertEqual(len(values), count)
+            if name == "displacement.txt":
+                self.assertEqual([bool(x) for x in values], [True, True, False])
+            path.unlink()
+        return baseline
+
     def test_replay(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            subprocess.run([PROBE, "[.flat-recovery-save]"], cwd=root, check=True)
+            subprocess.run([PROBE, f"[.flat-{MODE}-save]"], cwd=root, check=True)
             # Keep the uninterrupted result out of the receiving process's input.
             source = root / "flat-replay"
-            baseline = {}
-            for plane in ("hi", "lo"):
-                path = source / f"continuous-{plane}.bin"
-                baseline[f"{plane}.bin"] = path.read_bytes()
-                self.assertEqual(len(baseline[f"{plane}.bin"]), 216 * 8)
-                path.unlink()
-            for name, count in (("candidate.txt", 327), ("displacement.txt", 3)):
-                path = source / f"continuous-{name}"
-                baseline[name] = path.read_bytes()
-                values = [Fraction(x) for x in baseline[name].decode("ascii").splitlines()]
-                self.assertEqual(len(values), count)
-                if name == "displacement.txt":
-                    self.assertEqual([bool(x) for x in values], [True, True, False])
-                path.unlink()
+            baseline = self.check_accepted(source) if PHYSICAL else self.check_candidate(source)
             target = root / "relocated"
             target.mkdir()
             base = source.rename(target / "flat-replay")
@@ -122,11 +201,11 @@ class FlatRecovery(unittest.TestCase):
                 self.assertTrue(binding.case_from_dict(case, base).ok)
                 self.assertFalse(binding.case_from_dict(case).ok)
             saved = {p: p.read_bytes() for p in base.rglob("*") if p.is_file()}
-            subprocess.run([PROBE, "[.flat-recovery-read]"], cwd=target, check=True)
+            subprocess.run([PROBE, f"[.flat-{MODE}-read]"], cwd=target, check=True)
             for p, data in saved.items():
                 self.assertEqual(p.read_bytes(), data, p)
             build = json.loads(self.cli("--build-info"))
-            for route in ("file", "memory"):
+            for route in ("file",) if PHYSICAL else ("file", "memory"):
                 for name, data in baseline.items():
                     result = base / "received" / f"{route}-{name}"
                     if build["uncommitted_changes"] or build["commit"] == "unknown":
