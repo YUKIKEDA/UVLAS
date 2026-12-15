@@ -890,6 +890,36 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                 CHECK(depth_only.quadratic.upper == depth_only.quadratic.lower);
                 CHECK(depth_only.cubic.upper == depth_only.cubic.lower);
                 CHECK(depth_only.quartic.upper == depth_only.quartic.lower);
+
+                // Add (1-u-v)^5 to z^2. The cubic pairs 22 terms with 88,
+                // and the quartic pairs 88 with 88. Their depth supports
+                // skip the odd slots used by the preceding dense polynomial.
+                for (auto& term : axial.terms.values()) {
+                    const auto degree = term.u + term.v;
+                    if (degree > 5 || term.depth != 0)
+                        continue;
+                    const auto count = factorial[5] / (factorial[term.u] * factorial[term.v] *
+                                                       factorial[5 - degree]);
+                    term.tensor[0] = own(degree % 2 == 0 ? Q{count} : -Q{count}, work, memory);
+                }
+                const auto sparse = fixture::take(
+                    elastic.volume_energy_coefficients(bound, f, axial, work, memory, &compact));
+                REQUIRE_FALSE(sparse.projection_fractional_bits);
+                CHECK(compact.products.values().data() == product_slots);
+                CHECK(cleared());
+                const std::array sparse_terms{&sparse.quadratic, &sparse.cubic, &sparse.quartic};
+                for (unsigned power = 2; power <= 4; ++power) {
+                    Q integral{};
+                    for (unsigned k = 0; k <= power; ++k) {
+                        const auto choose =
+                            factorial[power] / (factorial[k] * factorial[power - k]);
+                        const auto n = 5 * (power - k);
+                        integral += Q{choose, (2 * k + 1) * (n + 1) * (n + 2)};
+                    }
+                    const Q reference = 2 * factor * integral / (power == 4 ? 4 : 1);
+                    CHECK(exact(sparse_terms[power - 2]->lower) == reference);
+                    CHECK(exact(sparse_terms[power - 2]->upper) == reference);
+                }
             }
 
             // Two laws and three moment tables, the input tensors, three

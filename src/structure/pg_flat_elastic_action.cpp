@@ -2024,16 +2024,50 @@ R integer_pair(const Quadratics& a, const Quadratics& b, unsigned component,
     const auto count = partition_mul(left.size(), right.size());
     const auto other_bits = partition_add(partition_add(plane_bits, depth_bits),
                                           partition_add(right_bits, partition_log(count)));
+    // The prism moment factors into a planar and a thickness moment.
+    // Contract the right polynomial through the thickness once per planar
+    // key. Only marked slots belong to this component of the scratch array.
+    check_native_width(other_bits, cap);
+    constexpr auto stride = planar_count(strain_plane);
+    std::array<unsigned, stride> masks{};
+    std::array<unsigned, stride> keys{};
+    unsigned used = 0;
+    for (auto k : right) {
+        const auto key = k % stride;
+        if (masks[key] == 0)
+            keys[used++] = key;
+        masks[key] |= 1U << (k / stride);
+    }
+    unsigned depths = 0;
+    for (auto k : left)
+        depths |= 1U << (k / stride);
+    const auto active = std::span{keys}.first(used);
+    for (auto key : active) {
+        std::array<Integer, strain_depth + 1> rows{};
+        for (unsigned d = 0; d <= strain_depth; ++d) {
+            if ((depths & (1U << d)) == 0)
+                continue;
+            for (unsigned z = 0; z <= strain_depth; ++z) {
+                if ((masks[key] & (1U << z)) == 0)
+                    continue;
+                math.charge(2);
+                rows[d] += terms[key + z * stride] * depth[d + z];
+            }
+        }
+        // Read every input depth before overwriting this column in place.
+        for (unsigned d = 0; d <= strain_depth; ++d)
+            terms[key + d * stride] = std::move(rows[d]);
+    }
     Integer total{};
     for (auto i : left) {
         const auto x = scale_native(da, a.coefficient(component, i), math);
         check_native_width(partition_add(rank_bits(x), other_bits), cap);
         const auto p = all_powers[i];
-        math.charge(partition_mul(4, right.size()));
+        math.charge(partition_mul(2, used));
         Integer row{};
-        for (auto j : right) {
-            const auto q = all_powers[j];
-            row += terms[j] * plane[planar_key(p.u + q.u, p.v + q.v)] * depth[p.depth + q.depth];
+        for (auto key : active) {
+            const auto q = all_powers[key];
+            row += terms[key + p.depth * stride] * plane[planar_key(p.u + q.u, p.v + q.v)];
         }
         math.charge(2);
         total += x * row;
