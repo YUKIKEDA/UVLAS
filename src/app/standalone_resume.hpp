@@ -10,6 +10,7 @@ namespace uvlas::app {
 struct StandaloneResumeInput {
     ValidatedCase original;
     std::filesystem::path checkpoint;
+    std::uint64_t number;
 };
 
 /// Capture the original Case and all its external references under its own root.
@@ -22,6 +23,18 @@ acquire_standalone_resume(const std::filesystem::path& checkpoint,
 [[nodiscard]] std::expected<io::SiCase, CaseValidationFailure>
 convert_resume_case(const ValidatedCase&, const std::filesystem::path&, core::ResourcePlan&,
                     const std::stop_token&) noexcept;
+
+/// Internal static boundary. The caller chooses a canonical committed directory;
+/// public selection and continuation policies do not belong to this operation.
+[[nodiscard]] std::expected<void, CaseValidationFailure> save_initial_flat_case(
+    const std::filesystem::path& checkpoint, const std::filesystem::path& original,
+    const std::filesystem::path& requirements, const std::stop_token& = {}) noexcept;
+
+[[nodiscard]] std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
+run_case(const std::filesystem::path& original, const std::filesystem::path& requirements,
+         const std::stop_token& = {}) noexcept;
+
+int run_static(const std::filesystem::path& original, const std::filesystem::path& requirements);
 
 [[nodiscard]] std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
 resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path& original,

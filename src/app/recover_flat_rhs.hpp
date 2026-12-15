@@ -60,11 +60,22 @@ recover_standalone_flat_rhs(const StandaloneFlatInput&, PendingFlatRhs&&, core::
     const CaseCheckpointEnvelopeLimits&, io::detail::CheckpointRuntimeImageLimits,
     io::detail::CheckpointPublicationLimits, const std::stop_token&) noexcept;
 
+/// Enter the first outer iteration once, then save the uncorrected physical system.
+[[nodiscard]] core::Result<void> save_initial_flat_rhs(const StaticCaseRecoveryLaunch&,
+                                                       coupling::detail::CasePgFlatReplay&,
+                                                       const std::filesystem::path&, std::uint64_t,
+                                                       const CaseCheckpointEnvelopeLimits&,
+                                                       const std::stop_token&) noexcept;
+
 struct ResumedFlatEquilibrium {
     coupling::detail::CasePgFlatEquilibriumAccepted accepted;
     ResumeBudget::Record consumed;
     std::uint64_t checkpoint_number;
 };
+
+[[nodiscard]] core::Result<ResumedFlatEquilibrium>
+run_flat_equilibrium(const StaticCaseRecoveryLaunch&, coupling::detail::CasePgFlatReplay&,
+                     const std::stop_token&) noexcept;
 
 /// Keep the replay owner and launch live while using borrowed physical actions.
 [[nodiscard]] core::Result<ResumedFlatEquilibrium>

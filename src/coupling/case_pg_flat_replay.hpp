@@ -81,6 +81,8 @@ struct CasePgFlatReplayAdmission {
     core::Result<void> (*check)(void*, bool next_iteration) noexcept;
 };
 
+enum class CasePgFlatSystemOrigin : std::uint8_t { Initial, Restored };
+
 /// Stable storage for the parents of the initial physical linearization.
 /// Keep this owner and the SI Case alive until the last borrowed trial is released.
 class CasePgFlatReplay {
@@ -97,8 +99,9 @@ public:
             const CasePgFlatReplayBoundary* = nullptr) & noexcept;
 
     [[nodiscard]] core::Result<CasePgFlatEquilibriumOutcome>
-    resume(const io::SiCase&, CasePgFlatReplayState&&, const CasePgFlatEquilibriumLimits&,
-           CasePgFlatReplayAdmission, core::Workspace&, core::ResourcePlan&) & noexcept;
+    solve(const io::SiCase&, CasePgFlatReplayState&&, const CasePgFlatEquilibriumLimits&,
+          CasePgFlatSystemOrigin, CasePgFlatReplayAdmission, core::Workspace&,
+          core::ResourcePlan&) & noexcept;
 
 private:
     std::optional<CasePgChart> chart_;

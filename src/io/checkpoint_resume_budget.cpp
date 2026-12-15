@@ -49,7 +49,8 @@ read_checkpoint_resume_budget(const LoadedCheckpointDirectory& checkpoint, core:
         const auto chunk = owned->get().view();
         const auto matches = [](const CheckpointChunkHeader& h) {
             return h.dtype == CheckpointDtype::U64 && h.shape.size() == 1 &&
-                   h.shape.front() == shape.front() && h.byte_count == 32;
+                   h.shape.front() == shape.front() &&
+                   h.byte_count == checkpoint_resume_budget_bytes;
         };
         if (!chunk || !matches(entry->header) || !matches(chunk->header) ||
             chunk->header.digest != entry->header.digest)

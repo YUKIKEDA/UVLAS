@@ -1,0 +1,200 @@
+"""IO4-01, IO4-02, IO4-05, FD-08, FD-11: exercise both public static file entries."""
+
+import csv
+import hashlib
+import importlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve()))
+CLI = Path(sys.argv.pop(1)).resolve()
+uvlas = importlib.import_module("_uvlas")
+
+
+def flat_input(iterations):
+    # Use the R-05 topology and Case rules, but prescribe zero traction on an
+    # undeformed, homogeneous square. No R-05 expected result is reused here.
+    root = Path(__file__).resolve().parents[1]
+    source = root / "io/fixtures/r05-dead-traction-v1/parametric/case.json"
+    case = json.loads(source.read_bytes())
+    model = case["model"]
+    patch = model["geometry"][0]
+    patch.update(
+        reference_length=1,
+        frame={"origin": [0, 0, 0], "rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]},
+    )
+    patch["thickness"]["values"] = [0.02] * 4
+    model["materials"][0].update(young=200, density=5)
+    shell = model["shells"][0]
+    shell["layers"][0]["axis"]["direction"]["value"] = [1, 0, 0]
+    shell["loads"][0]["spatial"]["value"] = [0, 0, 0]
+    case["observations"].pop()
+    observation = case["observations"][0]
+    observation["comparison"]["reference"] = {"kind": "none"}
+    observation["point"]["coordinates"] = [0.75, 0.25, 0.5]
+    observation["budget"].update(scale=[2, 2, 1], absolute=[0.0625] * 3, relative=[0.03125] * 3)
+    case["resources"].update(
+        maximum_wall_seconds=7200,
+        maximum_memory_bytes=1 << 40,
+        maximum_total_iterations=iterations,
+        checkpoint_temporary_bytes=0,
+    )
+    return case
+
+
+def encode(case):
+    return json.dumps(case, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def requests(path):
+    catalog = json.loads(uvlas.si_catalog(uvlas.load_case(path).value).value)
+    catalog["schema"] = "uvlas.si-requirements/1"
+    for row in catalog["quantities"]:
+        row.update(si_scale="1", absolute="1e-25", relative="1e-25")
+    return catalog
+
+
+class StaticRun(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+        self.case = self.root / "平板 input.json"
+        self.si = self.root / "要求.json"
+        self.output = self.root / "results"
+
+    def inputs(self, case):
+        self.case.write_bytes(encode(case))
+        self.si.write_bytes(encode(requests(self.case)))
+
+    def invoke(self, *args):
+        return subprocess.run(
+            [str(CLI), "run", *map(str, args)], capture_output=True, timeout=3600, check=False
+        )
+
+    def test_inputs(self):
+        self.inputs(flat_input(0))
+        flag = "--si-requirements"
+        for args in (
+            (),
+            (self.case,),
+            (self.case, flag),
+            (self.case, flag, self.si, flag, self.si),
+            (flag, flag, self.si),
+            (self.case, flag, flag),
+        ):
+            rejected = self.invoke(*args)
+            self.assertEqual(rejected.returncode, 2)
+            self.assertIn(b"Usage:", rejected.stderr)
+        with self.assertRaises(TypeError):
+            uvlas.run(self.case)
+        with self.assertRaises(TypeError):
+            uvlas.run(self.case, self.si)
+        document = json.loads(self.si.read_bytes())
+        document["source_sha256"] = "0" * 64
+        self.si.write_bytes(encode(document))
+        rejected = self.invoke(self.case, flag, self.si)
+        self.assertEqual(rejected.returncode, 2, rejected.stderr)
+        result = uvlas.run(self.case, si_requirements=self.si)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure.operation, uvlas.Operation.PrepareModel)
+        self.assertEqual(rejected.stderr.rstrip(), b"run: " + result.diagnostic.encode())
+        self.assertFalse(self.output.exists())
+        case = flat_input(0)
+        case["output"]["checkpoint"] = {
+            "kind": "on",
+            "directory": "saved",
+            "every_steps": 1,
+            "retain": 1,
+        }
+        self.inputs(case)
+        self.assertEqual(self.invoke(self.case, flag, self.si).returncode, 2)
+        refused = uvlas.run(self.case, si_requirements=self.si)
+        self.assertFalse(refused.ok)
+        self.assertEqual(refused.failure.code, uvlas.FailureCode.Unsupported)
+        self.assertEqual(set(self.root.iterdir()), {self.case, self.si})
+
+    def check_run(self, iterations):
+        self.inputs(flat_input(iterations))
+        original = self.case.read_bytes()
+        request_bytes = self.si.read_bytes()
+        files = {"status.json", "provenance.json", "resolved-case.json"}
+        if iterations:
+            files.add("observations.csv")
+        cli_root = self.root / "cli"
+        cli_root.mkdir()
+        cli_case = cli_root / self.case.name
+        cli_case.write_bytes(original)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            child = pool.submit(self.invoke, cli_case, "--si-requirements", self.si)
+            result = uvlas.run(self.case, si_requirements=self.si)
+            cli = child.result()
+        self.assertEqual(cli_case.read_bytes(), original)
+        self.assertEqual(cli.returncode, 0 if iterations else 5, cli.stderr)
+        self.assertEqual(cli.stdout, b"")
+        initial = {p.name: p.read_bytes() for p in (cli_root / "results").iterdir()}
+        self.assertEqual(set(initial), files)
+        status = json.loads(initial["status.json"])
+        self.assertEqual(status["completed"], bool(iterations))
+        self.assertEqual(status["exit_code"], cli.returncode)
+        self.assertEqual(
+            status["provenance_sha256"], hashlib.sha256(initial["provenance.json"]).hexdigest()
+        )
+        provenance = json.loads(initial["provenance.json"])
+        self.assertEqual(
+            provenance["original_case"]["sha256"], hashlib.sha256(original).hexdigest()
+        )
+        self.assertEqual(
+            provenance["resolved_case_sha256"],
+            hashlib.sha256(initial["resolved-case.json"]).hexdigest(),
+        )
+        self.assertEqual(result.ok, bool(iterations), result.diagnostic)
+        self.assertEqual(initial, {p.name: p.read_bytes() for p in self.output.iterdir()})
+        self.assertEqual(self.case.read_bytes(), original)
+        self.assertEqual(self.si.read_bytes(), request_bytes)
+        self.assertEqual(uvlas.inspect_result(self.output).value, initial["status.json"])
+        if not iterations:
+            self.assertEqual(result.failure.code, uvlas.FailureCode.ResourceExceeded)
+            self.assertEqual(result.failure.operation, uvlas.Operation.LinearizeEquilibrium)
+            self.assertEqual(status["failure"]["code"], "ResourceExceeded")
+            self.assertIsNone(status["last_accepted"])
+            self.assertEqual(self.invoke(self.case, "--si-requirements", self.si).returncode, 6)
+            self.assertEqual(initial, {p.name: p.read_bytes() for p in self.output.iterdir()})
+            return
+        self.assertIsNone(status["failure"])
+        owned = result.value
+        del result
+        self.output.rename(self.root / "python")
+        self.assertEqual(owned, initial["status.json"])
+        rows = list(csv.DictReader(initial["observations.csv"].decode().splitlines()))
+        self.assertEqual(len(rows), 3)
+        for axis, row in enumerate(rows):
+            self.assertEqual(row["quantity"], "displacement")
+            self.assertEqual(row["component"], str(axis))
+            self.assertEqual(row["unit"], "m")
+            self.assertEqual(row["representation"], "two_word")
+            for key in (
+                "value_hi",
+                "value_lo",
+                "radius",
+                "time_hi_s",
+                "time_lo_s",
+                "checkpoint",
+                "segment",
+            ):
+                self.assertEqual(row[key], "0")
+
+    def test_exhausted(self):
+        self.check_run(0)
+
+    def test_equilibrium(self):
+        self.check_run(1)
+
+
+if __name__ == "__main__":
+    unittest.main()

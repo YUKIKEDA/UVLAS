@@ -8,6 +8,8 @@
 #include "schema_identity.hpp"
 #include "si_host_limits.hpp"
 
+#include <algorithm>
+
 namespace uvlas::app {
 
 core::Result<numerics::PrecisionBuffer<double>>
@@ -283,8 +285,137 @@ core::Result<void> save_standalone_flat_rhs(
         cp::NamedCheckpointChunk{cp::checkpoint_resume_budget_name, *record}};
     if (const auto admitted = clock.admit(budget.execution_limit_ns()); !admitted)
         return fail(admitted.error().code);
+    const auto deadline = clock.publication_deadline(budget.execution_limit_ns());
+    publication.maximum_total_bytes =
+        std::min(publication.maximum_total_bytes,
+                 root->resources.record().checkpoint_temporary_bytes.unsigned_value());
     return cp::save_checkpoint_directory(parent, number, chunks, *fingerprints, limits.manifest,
-                                         publication, plan, stop);
+                                         publication, plan, stop, nullptr, &deadline);
+}
+
+namespace {
+struct InitialFlatSystem {
+    coupling::detail::CasePgFlatReplayState state;
+    ResumeBudget budget;
+};
+
+core::Result<InitialFlatSystem> initial_system(const StaticCaseRecoveryLaunch& run,
+                                               coupling::detail::CasePgFlatReplay& owner,
+                                               core::Operation operation,
+                                               const std::stop_token& stop) noexcept {
+    namespace flat = coupling::detail;
+    const auto& clock = run.prepared.clock;
+    if (stop.stop_requested())
+        return std::unexpected(core::Failure{core::FailureCode::Cancelled, operation});
+    if (!run.memory || !clock.ready_for(run.validated.identity, stop))
+        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
+    const auto policy = clock.resume_limits();
+    if (!policy)
+        return std::unexpected(policy.error());
+    if (policy->iterations == 0)
+        return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation});
+    if (operation == core::Operation::SaveCheckpoint) {
+        // Reject provably impossible saves before the expensive primary-rule preparation.
+        // The complete manifest and all chunk sizes are still checked at publication.
+        const auto input = run.validated.input.view();
+        if (!input)
+            return std::unexpected(input.error());
+        const auto schema = input->schema.root();
+        if (!schema)
+            return std::unexpected(schema.error());
+        if (schema->resources.record().checkpoint_temporary_bytes.unsigned_value() <
+            io::detail::checkpoint_resume_budget_bytes)
+            return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation});
+    }
+    auto budget = ResumeBudget::restore({policy->wall_ns, 0, policy->iterations, 0}, {0, false},
+                                        *policy, clock.elapsed_ns(), stop);
+    if (!budget)
+        return std::unexpected(budget.error());
+    struct Initial {
+        ResumeBudget& budget;
+        const StaticCaseRecoveryClock& clock;
+        const std::stop_token& stop;
+    } initial{*budget, clock, stop};
+    const flat::CasePgFlatReplayBoundary boundary{
+        &initial, [](void* pointer) noexcept {
+            const auto& access = *static_cast<Initial*>(pointer);
+            return access.budget.enter_newton(access.clock.elapsed_ns(), access.stop);
+        }};
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto state = prepare_flat_replay(owner, run.prepared.source, core::NumericalGeneration{1},
+                                     workspace, *run.memory, stop, &boundary);
+    if (!state)
+        return std::unexpected(state.error());
+
+    return InitialFlatSystem{std::move(*state), *budget};
+}
+
+struct Accounting {
+    const StaticCaseRecoveryClock& clock;
+    std::uint64_t ceiling;
+    const std::stop_token& stop;
+    ResumeBudget& budget;
+};
+
+core::Result<ResumedFlatEquilibrium>
+solve_initial_system(const StaticCaseRecoveryLaunch& run,
+                     coupling::detail::CasePgFlatReplay& replay,
+                     coupling::detail::CasePgFlatReplayState&& state, ResumeBudget& budget,
+                     coupling::detail::CasePgFlatSystemOrigin origin, std::uint64_t number,
+                     const std::stop_token& stop) noexcept {
+    namespace flat = coupling::detail;
+    const auto& clock = run.prepared.clock;
+    auto& plan = *run.memory;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    Accounting account{clock, budget.execution_limit_ns(), stop, budget};
+    const flat::CasePgFlatReplayAdmission admission{
+        &account, [](void* pointer, bool next) noexcept -> core::Result<void> {
+            const auto& charge = *static_cast<Accounting*>(pointer);
+            if (next)
+                return charge.budget.enter_newton(charge.clock.elapsed_ns(), charge.stop);
+            return charge.clock.admit(charge.ceiling);
+        }};
+    auto solution = replay.solve(run.prepared.source, std::move(state),
+                                 flat_replay_equilibrium_limits(plan, stop), origin, admission,
+                                 workspace, plan);
+    if (!solution)
+        return std::unexpected(solution.error());
+    if (const auto* rejected = std::get_if<flat::CasePgFlatEquilibriumUnconverged>(&*solution))
+        return std::unexpected(rejected->failure);
+    const auto consumed = budget.snapshot(clock.elapsed_ns(), stop);
+    if (!consumed)
+        return std::unexpected(consumed.error());
+    return ResumedFlatEquilibrium{
+        std::get<flat::CasePgFlatEquilibriumAccepted>(std::move(*solution)), *consumed, number};
+}
+
+} // namespace
+
+core::Result<ResumedFlatEquilibrium>
+run_flat_equilibrium(const StaticCaseRecoveryLaunch& run,
+                     coupling::detail::CasePgFlatReplay& replay,
+                     const std::stop_token& stop) noexcept {
+    auto initial = initial_system(run, replay, core::Operation::LinearizeEquilibrium, stop);
+    if (!initial)
+        return std::unexpected(initial.error());
+    return solve_initial_system(run, replay, std::move(initial->state), initial->budget,
+                                coupling::detail::CasePgFlatSystemOrigin::Initial, 0, stop);
+}
+
+core::Result<void> save_initial_flat_rhs(const StaticCaseRecoveryLaunch& run,
+                                         coupling::detail::CasePgFlatReplay& owner,
+                                         const std::filesystem::path& parent, std::uint64_t number,
+                                         const CaseCheckpointEnvelopeLimits& limits,
+                                         const std::stop_token& stop) noexcept {
+    auto initial = initial_system(run, owner, core::Operation::SaveCheckpoint, stop);
+    if (!initial)
+        return std::unexpected(initial.error());
+    const auto& manifest = limits.manifest;
+    return save_standalone_flat_rhs({run, initial->state}, initial->budget, parent, number, limits,
+                                    {512, 512ULL * 1024 * 1024},
+                                    {manifest.maximum_chunks, manifest.chunk.maximum_payload_bytes,
+                                     manifest.maximum_total_payload_bytes},
+                                    stop);
 }
 
 core::Result<ResumedFlatEquilibrium>
@@ -302,15 +433,13 @@ resume_flat_equilibrium(const StaticCaseRecoveryLaunch& run, PendingFlatRhs&& pe
         return std::unexpected(core::Failure{Code::StaleGeneration, operation});
     if (const auto checked = clock.admit(pending.execution_limit_ns); !checked)
         return std::unexpected(checked.error());
-    struct Accounting {
+    struct Readmission {
         const StaticCaseRecoveryClock& clock;
         std::uint64_t ceiling;
-        const std::stop_token& stop;
-        ResumeBudget* budget;
-    } account{clock, pending.execution_limit_ns, stop, nullptr};
+    } account{clock, pending.execution_limit_ns};
     const flat::CasePgFlatReplayBoundary boundary{&account, [](void* pointer) noexcept {
                                                       const auto& charge =
-                                                          *static_cast<Accounting*>(pointer);
+                                                          *static_cast<Readmission*>(pointer);
                                                       return charge.clock.admit(charge.ceiling);
                                                   }};
     const auto& source = run.prepared.source;
@@ -329,27 +458,8 @@ resume_flat_equilibrium(const StaticCaseRecoveryLaunch& run, PendingFlatRhs&& pe
         return std::unexpected(bound.error());
     if (authenticated)
         *authenticated = true;
-    account.budget = &restored->budget;
-    const flat::CasePgFlatReplayAdmission admission{
-        &account, [](void* pointer, bool next) noexcept -> core::Result<void> {
-            const auto& charge = *static_cast<Accounting*>(pointer);
-            if (next)
-                return charge.budget->enter_newton(charge.clock.elapsed_ns(), charge.stop);
-            return charge.clock.admit(charge.ceiling);
-        }};
-    auto solution =
-        replay.resume(source, std::move(*state), flat_replay_equilibrium_limits(plan, stop),
-                      admission, workspace, plan);
-    if (!solution)
-        return std::unexpected(solution.error());
-    if (const auto* rejected = std::get_if<flat::CasePgFlatEquilibriumUnconverged>(&*solution))
-        return std::unexpected(rejected->failure);
-    const auto consumed = restored->budget.snapshot(clock.elapsed_ns(), stop);
-    if (!consumed)
-        return std::unexpected(consumed.error());
-    return ResumedFlatEquilibrium{
-        std::get<flat::CasePgFlatEquilibriumAccepted>(std::move(*solution)), *consumed,
-        restored->checkpoint_number};
+    return solve_initial_system(run, replay, std::move(*state), restored->budget,
+                                flat::CasePgFlatSystemOrigin::Restored, restored->checkpoint_number,
+                                stop);
 }
-
 } // namespace uvlas::app

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "checkpoint_publication.hpp"
 #include "inspect_result.hpp"
 #include "resolved_case_document.hpp"
 #include "resume_budget.hpp"
@@ -26,6 +27,15 @@ public:
     /// During SI conversion only the host cap is known. Later checks use both caps.
     [[nodiscard]] core::Result<void>
     admit(std::optional<std::uint64_t> host_cap = {}) const noexcept;
+    /// The deadline borrows this clock during synchronous directory publication.
+    [[nodiscard]] io::detail::PublicationDeadline
+    publication_deadline(std::uint64_t limit_ns) const& noexcept {
+        return {this, limit_ns, [](const void* clock, std::uint64_t limit) noexcept {
+                    return static_cast<const StaticCaseRecoveryClock*>(clock)->admit(limit);
+                }};
+    }
+    [[nodiscard]] io::detail::PublicationDeadline
+    publication_deadline(std::uint64_t) const&& = delete;
     [[nodiscard]] bool ready_for(const io::SchemaIdentity&, const std::stop_token&) const noexcept;
 
 private:
@@ -84,9 +94,15 @@ struct StaticCaseRecoveryLaunch {
     std::unique_ptr<core::ResourcePlan> memory;
 };
 
+[[nodiscard]] std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure>
+prepare_validated_static_case(ValidatedCase&&, const std::filesystem::path& requirements,
+                              StaticCaseRecoveryHostLimits,
+                              const structure::PgReferenceLimits&) noexcept;
+
 struct StandaloneStaticLaunch {
     StaticCaseRecoveryLaunch launch;
     std::filesystem::path checkpoint;
+    std::uint64_t number;
 };
 
 [[nodiscard]] std::expected<StandaloneStaticLaunch, CaseValidationFailure>
