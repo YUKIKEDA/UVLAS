@@ -234,7 +234,8 @@ target_include_directories(uvlas_coupling PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/s
 target_link_libraries(uvlas_coupling PUBLIC uvlas_io uvlas_aero
     PRIVATE uvlas_numerics Boost::multiprecision Threads::Threads)
 
-add_library(uvlas_app_io STATIC src/app/validate_case.cpp src/app/inspect_result.cpp)
+add_library(uvlas_app_io STATIC src/app/validate_case.cpp src/app/inspect_result.cpp
+    src/app/si_catalog_preview.cpp)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(uvlas_app_io PRIVATE src/app/case_checkpoint_envelope.cpp)
     add_library(uvlas_app_recovery STATIC src/app/recover_flat_rhs.cpp

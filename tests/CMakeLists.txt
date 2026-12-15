@@ -190,6 +190,12 @@ uvlas_add_test(io.observation_csv
 target_include_directories(uvlas_test_io_observation_csv PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    uvlas_add_test(io.si_catalog_preview
+        LABELS IO4-01 FD-10 integration negative verification
+        SOURCES io/si_catalog_preview_test.cpp
+        LIBS uvlas_app_io nlohmann_json::nlohmann_json)
+    target_compile_definitions(uvlas_test_io_si_catalog_preview PRIVATE
+        UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1")
     uvlas_add_test(io.saved_static_case
         LABELS IO4-01 IO4-05 QA-06 FD-11 integration negative verification
         SOURCES io/saved_static_case_test.cpp
