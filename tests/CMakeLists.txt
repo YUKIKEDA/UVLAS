@@ -1058,6 +1058,14 @@ if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
         TIMEOUT 270)
 endif()
 
+uvlas_add_test(structure.pg_joint_mass
+    LABELS verification V-PG V-JOINT CN-D07 CN-D08
+    CONFIGURATIONS Release
+    TIMEOUT 240
+    SOURCES structure/pg_joint_mass_test.cpp
+    LIBS uvlas_structure Boost::headers)
+target_include_directories(uvlas_test_structure_pg_joint_mass PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
+
 uvlas_add_test(structure.pg_full_trace
     LABELS property negative verification V-PG V-JOINT
     TIMEOUT 240
