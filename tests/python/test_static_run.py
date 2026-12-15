@@ -318,7 +318,7 @@ class StaticRun(unittest.TestCase):
         self.assertTrue(json.loads(reply.value)["completed"])
         self.check_split_comparison(files, documents, comparison)
 
-    def check_split_comparison(self, files, documents, comparison):
+    def split_csv_errors(self, files, documents):
         case = json.loads(
             json.loads(files["resolved-case.json"])["original_case_utf8"], parse_float=Fraction
         )
@@ -363,18 +363,22 @@ class StaticRun(unittest.TestCase):
                 error = abs(component["value"]) + component["uncertainty"]
                 limit = budget["absolute"][i] + budget["relative"][i] * budget["scale"][i]
                 expected[identifier, i] = (error, limit, error <= limit, error <= fixed)
+        self.assertEqual(len(expected), 5)
+        self.assertEqual(
+            [v[2:] for v in expected.values()],
+            [(True, False), (True, True), (True, False), (True, True), (False, False)],
+        )
+        return expected
+
+    def check_split_comparison(self, files, documents, comparison):
+        expected = self.split_csv_errors(files, documents)
         actual = {}
         for line in comparison.decode().splitlines():
             identifier, axis, error, limit, policy, cap = line.split()
             key = (identifier, int(axis))
             self.assertNotIn(key, actual)
             actual[key] = (Fraction(error), Fraction(limit), int(policy), int(cap))
-        self.assertEqual(len(expected), 5)
         self.assertEqual(actual, expected)
-        self.assertEqual(
-            [v[2:] for v in expected.values()],
-            [(True, False), (True, True), (True, False), (True, True), (False, False)],
-        )
 
     def test_split_reference_diagnostics(self):
         # Invalid input must fail before opening the absent SI or checkpoint.

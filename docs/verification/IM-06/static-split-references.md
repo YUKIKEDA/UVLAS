@@ -35,3 +35,40 @@ cmake --preset linux-release -DUVLAS_BUILD_PYTHON=ON -DUVLAS_VERIFY_FLAT_EQUILIB
 cmake --build out/build/linux-release -j2 --target uvlas_cli uvlas_python uvlas_test_static_observation_probe
 ctest --preset linux-release --output-on-failure -R '^python\.static_(split_references|run_inputs)$'
 ```
+
+## 検証用 wheel と辞書の参照先を組み合わせる
+
+[Python の所有 Case](../../specs/foundation/owned-case-static-contract.md) を対象に、Linux 上で取得時と実行時のディレクトリを分けた。CLI で使う Case、二つの参照ファイル、322 件の SI 変換要求は、上記の直接実行と同じバイト列を使う。[検査コード](check-wheel-split-root.py) にその SHA-256 を記録した。
+
+1. 検証用 wheel を入れた環境で、`case_from_dict(document, reference_root="input")` を呼び出す。十進数は `Decimal` として辞書に取り込む。
+2. 取得後に元の辞書を空にする。`input/` を `moved/` に改名し、空の `input/` を作り直す。実行時の作業場所 `caller/` を用意する。
+3. 3 か所すべてに無効な内容の `additional.json` と `primary.json` を置く。正しい `requests.json` は `caller/` にだけ置き、残る 2 か所には無効な同名ファイルを置く。
+4. `caller/` から `run(owner, si_requirements="requests.json")` を呼び出す。取得済みの参照を使い、結果は `moved/results/` にだけ保存する。別の `cli/` にある未変更の Case と参照ファイルを使い、同じ SI 変換要求で CLI からも実行する。
+
+CLI の結果は Python で、Python の結果は CLI で読み出す。双方の `inspect` で読み出すのは状態、来歴、解決済み Case の 3 文書である。観測 CSV は別に読み、9 成分の変位を確認する。上の表にある 5 成分の誤差と判定を Python で再計算する。wheel の求解結果には比較の合否を追加していない。
+
+### 新規環境での実行
+
+[検証用 wheel の作成手順](wheel-static-observations.md#再現手順) に従い、変更のないソースから `pip check` まで進める。そこまでに設定した変数を使って以下を実行する。再計算せずに保存済みの結果を検査するには、末尾に `--verify-only` を追加する。
+
+```sh
+env -i HOME="$e" PATH="$e/bin:/usr/bin:/bin" "$e/bin/python" -I \
+  "$m/check-wheel-split-root.py" "$w/transport/cli/bin/uvlas" "$w/split-root"
+```
+
+製品の版は `e0172aff`。Linux x86-64、GCC 14.2、CPython 3.12.14 で検証用 wheel と NumPy 2.3.5 を新しい仮想環境にオフラインで導入し、`pip check` が通った。導入した拡張と実行した CLI の SHA-256 が同じ製造記録の各欄に一致することを確認した。公開用 wheel の配布認定や Windows でのディレクトリの改名は対象外とした。
+
+### 取得した内容と再取得した内容の違い
+
+正しい 2 ファイルがある `cli/` に移動してから、`reference_root` を省いて新たに辞書から取得すると `InvalidInput` になった。次に、片方のファイルの末尾に空白を 1 バイト足した複製を指定した。作業場所の正しいファイルを使って処理を続けることはなかった。`additional.json` の変更では `/observations/0`、`primary.json` の変更では `/observations/2` の比較元を指し、SHA-256 の不一致を報告した。
+
+一方、取得済みの Case では `moved/results/` に 4 ファイルを保存でき、CLI の結果とすべてバイト単位で一致した。9 成分の変位と、選択した 5 成分の誤差・許容値・判定は上の表と一致した。
+
+求解を開始した後、取得し直した場合の拒否と入力の照合を検査コードに加えた。保存した結果に対し、最終版の `--verify-only` で再検査した。観測 CSV の SHA-256 は `0880ee7f495b5267beae6b971ba22dfc8ec34c61bef77111da82e0c3c60f5b7f` だった。
+
+結果の複製に次の変更を一つずつ加え、再検査が 5 通りとも失敗することを確認した。
+
+- 余分な出力を `input/` または `caller/` に置く。
+- `moved/` にも正しい SI 変換要求を置き、取得元が一意に分からない条件にする。
+- `caller/requests.json` の末尾に空白を 1 バイト加える。
+- 両方の CSV の先頭行で、変位の上位語を 0 から 1 に変更する。CSV 同士は一致するので、無荷重で変位が 0 になることを調べる検査で検出した。
