@@ -1379,7 +1379,8 @@ core::Result<CaseBeamWeldPreload> CaseBeamWeldPreload::solve(
     core::ResourcePlan& plan) noexcept {
     auto result = q::partition_entry([&]() -> core::Result<CaseBeamWeldPreload> {
         const auto start = std::chrono::steady_clock::now();
-        CaseBeamWeldPreload out{};
+        CaseBeamWeldPreload owner{};
+        auto& out = owner.data_;
         EndLoads end_loads;
         out.state = partition_take(solve_chain(source, chain, generations, clock, clock_limits, log,
                                                geometry, limits, workspace, plan, &end_loads));
@@ -1432,10 +1433,14 @@ core::Result<CaseBeamWeldPreload> CaseBeamWeldPreload::solve(
                 add_rest_blocks(out.damping.values(), matrices.damping.values(), i, work);
             }
             const auto& axes = reference(chain.front()).endpoints[0].rotation;
+            out.time_zero =
+                clock.intervals.size() != 0 && clock.intervals.values().front().begin.sign() == 0;
+            out.conservative = !end_loads.moment_axis;
             for (std::size_t n = 0; n < end_loads.values.size(); ++n) {
                 const auto& amplitude = end_loads.values.values()[n];
                 if (amplitude.sign() == 0)
                     continue;
+                out.conservative = false;
                 const auto p = from(amplitude);
                 auto& block = out.stiffness.values()[3 * n];
                 if (end_loads.moment_axis) {
@@ -1460,7 +1465,7 @@ core::Result<CaseBeamWeldPreload> CaseBeamWeldPreload::solve(
             }
             check_time();
             out.scalar_work = work.used;
-            return out;
+            return owner;
         } catch (const m::ArithmeticFailure& failure) {
             partition_fail(failure.code);
         }

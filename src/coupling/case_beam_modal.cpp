@@ -106,7 +106,8 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
            std::span<const core::EvaluationTarget> targets, const auto& build,
            CaseBeamMassGenerations generations, const eig::GeneralizedRequest& request,
            const structure::PgReferenceLimits& geometry, const CaseBeamMassLimits& limits,
-           std::uint64_t interval_steps, core::ResourcePlan& plan) noexcept {
+           std::uint64_t interval_steps, core::ResourcePlan& plan,
+           const CaseBeamWeldPreload::Data* preload = nullptr) noexcept {
     const auto started = std::chrono::steady_clock::now();
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Spectrum> {
@@ -145,6 +146,7 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                 if (retained->generation == context.cache.matrix)
                     partition_fail(FailureCode::StaleGeneration);
                 a::LocalRootScratch scratch;
+                const auto count = preload ? preload->state.trials.size() : chain.size();
                 if (single) {
                     const auto at =
                         case_pg_intervals::rational(single->physical().supports.time.seconds,
@@ -155,18 +157,25 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                     if (context.time != std::scalbn(time_word, encoded_time.exponent()))
                         partition_fail(FailureCode::StaleGeneration);
                 } else {
-                    if (context.time != 0. || targets.size() != chain.size())
+                    if (context.time != 0. || targets.size() != count)
                         partition_fail(FailureCode::StaleGeneration);
-                    for (std::size_t i = 0; i < chain.size(); ++i) {
+                    const auto at = [&](std::size_t index) -> const CaseBeamStepTrial& {
+                        if (!preload)
+                            return chain[index].trial;
+                        const auto& row = preload->state.trials.values()[index];
+                        if (!row || row->placement().generations != generations)
+                            partition_fail(FailureCode::StaleGeneration);
+                        return *row;
+                    };
+                    for (std::size_t i = 0; i < count; ++i) {
                         work.step();
-                        const auto& member = chain[i].trial;
+                        const auto& member = at(i);
                         const auto current = member.trial().target();
                         if (current != targets[i] || current != member.placement().target ||
                             current.model != target.model ||
                             current.model_generation != target.model_generation ||
                             current.numerical_generation != target.numerical_generation ||
-                            member.velocity().time.stamp !=
-                                chain.front().trial.velocity().time.stamp)
+                            member.velocity().time.stamp != at(0).velocity().time.stamp)
                             partition_fail(FailureCode::StaleGeneration);
                     }
                 }
@@ -193,8 +202,7 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                     single ? single_supports(*single)
                            : std::array<bool, extent>{true, true, true, true, true, true};
                 const auto dimension =
-                    chain.empty() ? extent
-                                  : sd::partition_mul(6, sd::partition_add(chain.size(), 1));
+                    single ? extent : sd::partition_mul(6, sd::partition_add(count, 1));
                 const auto n = static_cast<std::size_t>(sd::partition_index(
                     dimension - static_cast<std::size_t>(std::ranges::count(fixed, true))));
                 const auto order = sd::partition_index(n);
@@ -252,8 +260,7 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                     auto radii = scratch_rows.values();
                     std::ranges::fill(radii, p::Interval{});
                     for (std::size_t i = 0; i < n; ++i)
-                        for (std::size_t j = chain.empty() || i < 6 ? 0 : 6 * (i / 6 - 1); j <= i;
-                             ++j) {
+                        for (std::size_t j = single || i < 6 ? 0 : 6 * (i / 6 - 1); j <= i; ++j) {
                             const auto value =
                                 symmetric(values, free.values()[i], free.values()[j]);
                             const auto words = raw.assign(i, j, n, value, scratch);
@@ -349,5 +356,39 @@ solve_case_weld_rest_modes(const io::SiCase& source, std::span<const CaseBeamWel
     return solve_rest<CaseBeamWeldSpectrum>(source, chain.front().trial.placement(), nullptr, chain,
                                             targets, build, generations, request, geometry, limits,
                                             interval_steps, plan);
+}
+
+core::Result<CaseBeamPreloadSpectrum> solve_case_weld_preload_modes(
+    const io::SiCase& source, const CaseBeamWeldPreload& owner,
+    std::span<const core::EvaluationTarget> targets, CaseBeamMassGenerations generations,
+    const eig::GeneralizedRequest& request, const structure::PgReferenceLimits& geometry,
+    const CaseBeamMassLimits& limits, std::uint64_t interval_steps,
+    core::ResourcePlan& plan) noexcept {
+    const auto& preload = owner.view();
+    const auto trials = preload.state.trials.values();
+    if (trials.empty() || !trials.front())
+        return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
+    // Symmetry comes from the elastic energy and linear load potential.
+    // Overlap of interval entries alone cannot certify a conservative load.
+    if (!preload.conservative || !preload.time_zero)
+        return std::unexpected(core::Failure{FailureCode::Unsupported, operation});
+    const auto build = [&]() -> core::Result<CaseBeamPreloadSnapshot> {
+        return sd::partition_entry([&]() -> core::Result<CaseBeamPreloadSnapshot> {
+            const auto snapshot = [&]<class T>(std::span<const T> values) {
+                auto copy =
+                    partition_take(plan.allocate<T>(sd::partition_index(values.size()), operation));
+                std::ranges::copy(values, copy.values().begin());
+                return copy;
+            };
+            auto identities = partition_take(plan.allocate<std::optional<core::EvaluationTarget>>(
+                sd::partition_index(targets.size()), operation));
+            std::ranges::copy(targets, identities.values().begin());
+            return CaseBeamPreloadSnapshot{snapshot(preload.stiffness.values()),
+                                           snapshot(preload.mass.values()), std::move(identities)};
+        });
+    };
+    return solve_rest<CaseBeamPreloadSpectrum>(source, trials.front()->placement(), nullptr, {},
+                                               targets, build, generations, request, geometry,
+                                               limits, interval_steps, plan, &preload);
 }
 } // namespace uvlas::coupling::detail

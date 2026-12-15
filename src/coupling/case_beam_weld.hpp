@@ -114,13 +114,27 @@ struct CaseBeamWeldRest {
 /// solved node. Fixed rows and nonconservative load tangents are retained.
 /// No self-adjoint modal reduction or stability assumption is made.
 struct CaseBeamWeldPreload {
-    CaseBeamChainEquilibrium state;
-    core::PlannedBuffer<CaseBeamWeldRest::Block> stiffness, mass, damping;
-    std::uint64_t scalar_work{};
+    struct Data {
+        CaseBeamChainEquilibrium state;
+        core::PlannedBuffer<CaseBeamWeldRest::Block> stiffness, mass, damping;
+        std::uint64_t scalar_work{};
+        bool conservative{}, time_zero{};
+    };
+    [[nodiscard]] const Data& view() const& noexcept {
+        return data_;
+    }
+    [[nodiscard]] const Data& view() const&& = delete;
+    [[nodiscard]] CaseBeamChainEquilibrium release_state() && noexcept {
+        return std::move(data_.state);
+    }
     [[nodiscard]] static core::Result<CaseBeamWeldPreload>
     solve(const io::SiCase&, std::span<const CaseBeamWeldMember>, CaseBeamMassGenerations,
           const case_clock_detail::Grid&, const CaseFlowClockLimits&,
           const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
           const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&) noexcept;
+
+private:
+    CaseBeamWeldPreload() = default;
+    Data data_;
 };
 } // namespace uvlas::coupling::detail

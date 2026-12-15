@@ -21,6 +21,22 @@ struct BeamRestSpectrum {
 using CaseBeamRestSpectrum = BeamRestSpectrum<CaseBeamRestOperators>;
 using CaseBeamWeldSpectrum = BeamRestSpectrum<CaseBeamWeldRest>;
 
+/// Undamped K/M spectrum at a solved conservative axial equilibrium at
+/// time zero. The context and targets must identify the solved trials, not
+/// their undeformed inputs. C stays in the immutable equilibrium owner.
+struct CaseBeamPreloadSnapshot {
+    core::PlannedBuffer<CaseBeamWeldRest::Block> stiffness, mass;
+    core::PlannedBuffer<std::optional<core::EvaluationTarget>> targets;
+};
+using CaseBeamPreloadSpectrum = BeamRestSpectrum<CaseBeamPreloadSnapshot>;
+
+[[nodiscard]] core::Result<CaseBeamPreloadSpectrum>
+solve_case_weld_preload_modes(const io::SiCase&, const CaseBeamWeldPreload&,
+                              std::span<const core::EvaluationTarget>, CaseBeamMassGenerations,
+                              const numerics::eigen::GeneralizedRequest&,
+                              const structure::PgReferenceLimits&, const CaseBeamMassLimits&,
+                              std::uint64_t interval_steps, core::ResourcePlan&) noexcept;
+
 /// All six free components per member, without assuming decoupled motion.
 /// The context names the first trial; targets bind all members in Case order.
 /// Every member must share the physical model, matrix generation and time zero.
