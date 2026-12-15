@@ -56,3 +56,23 @@ Linux Release の `b9d662d5` で、CLI と Python の通常実行と試験用の
 別プロセスの CLI と Python で再開すると、観測 CSV はチェックポイント番号を 0 から 7 に変更した通常実行のファイルと一致し、ほかの 6 件は通常実行とそのままバイト単位で一致した。両方とも、再開中に取得した保存データ 8 ファイルの SHA-256 は再開後も変わらなかった。Python の `inspect_result` は結果文書 3 件を検査し、返した内容は `status.json` と一致した。観測 CSV、VTU、PVD は別に Python で照合した。
 
 長時間試験 `python.static_visualization` は CTest への登録を確認した。上記の測定では各経路を並行実行し、生成したファイルに対してこの試験の照合処理を実行した。CTest から一括で起動した結果とは区別している。
+
+## Gmsh と Nastran の入力で同じ平板を出力する
+
+`python.static_imported_surfaces` は、Gmsh または Nastran の外部メッシュに対応表を添え、製品の CLI と Python で `run` を実行する。上と同じ一辺 1 m、全厚 0.02 m の平板を使う。外部入力では長さの単位を mm とする。変位と支持反力の参照は別々のファイルに記録し、SI 変換要求は Case と別に指定する。要求は Gmsh で 275 件、Nastran で 273 件となる。
+
+```sh
+ctest --output-on-failure -R '^python\.static_(imported_surfaces|import_consistency)$'
+```
+
+各形式で CLI と Python が同じ結果を返すことを 7 ファイルの比較で調べる。形式間では Case とその来歴が異なるので、観測 CSV、PVD、下面と上面の VTU を比較する。これとは別に、変位 3 成分と支持反力と支持モーメント各 3 成分を一様引張の解析値と照合し、各 VTU の位置、法線、全厚、ひずみ、応力を[上記の検査](#解析値との照合)にかける。
+
+`python.static_import_consistency` は入力の不一致を調べる。Gmsh の対応表と Nastran の PSHELL でそれぞれ厚さを 20 mm から 21 mm に変える。別に Nastran の MAT1 でヤング率とせん断弾性係数をともに 2 倍にする。ファイルの SHA-256 と SI 変換要求を更新し、ハッシュが一致していても物理条件の不一致を検出できるかを調べる。
+
+可視化の有効・無効の両方で、CLI と Python の `prepare` と `run` が 3 種類の不一致をすべて `InvalidInput` として拒否した。`prepare` は結果ディレクトリを作らなかった。`run` は失敗を記録した 3 文書だけを残し、観測 CSV、PVD、VTU を出力しなかった。
+
+Linux Release の `b9d662d5` から取り出した製品の CLI と Python 拡張で、Gmsh と Nastran の通常実行を並行して検証した。各形式で結果の 7 ファイルが両入口間でバイト単位で一致した。観測 CSV、PVD、下面と上面の VTU は 4 経路すべてで同じだった。外部メッシュを使わない上の一様引張の出力とも、この 4 ファイルがバイト単位で一致した。
+
+全経路で変位と反力の 9 成分、上下面の計 48 標本を解析値と照合した。入力は試験の生成処理でもう一度作り、実行後の各入力ファイルとバイト単位で比較した。長時間の CTest は登録を確認し、4 経路を個別に起動して得たファイルに対して同じ照合処理を実行した。`python.static_run_inputs` と `python.static_import_consistency` は CTest で合格した。
+
+この試験ではメモリ上限を 1 TiB、時間上限を 7,200 秒とした。R-05 の 64 MiB、10 秒以内での求解の認定には含めない。
