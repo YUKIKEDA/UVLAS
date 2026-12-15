@@ -1,6 +1,6 @@
 # IM-02・IM-03・IM-06の進捗と残作業
 
-2026年12月15日更新。統合状況は `main` の `5441998a` 時点。完了数は統合済みの成果に基づく。
+2026年12月15日更新。統合状況は `main` の `6e790e3f` 時点。完了数は統合済みの成果に基づく。
 
 ## 現在地
 
@@ -9,16 +9,20 @@
 | 対象 | 残り | 提出済みの到達点 | 次の判定 |
 |---|---|---|---|
 | [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目あり | 連結梁の断面力、付加質量、先端剛体付きの再始動を照合した。梁とシェルを直列に接続して軸荷重2条件で変位と反力を照合した。#598では平板の3入力で64 MiBのまま初回の216列を縮約し、補正量と観測を求めた | R-05の3入力で64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁はV-BEAMの全系列に合格するか |
-| [IM-03 空力](#im-03-空力) | 13段階中6段階 | 混在Caseで後流を3回連続で放出した。後流を1行だけ保持する条件でも構造と後流を同時に解いた。V-MULTIの正式格子で逆行列32,768列を保存した | 後流を除いた後も履歴を引き継げるか。V-MULTIの全行と16観測を認定できるか |
-| [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | 一様引張の平板を内部関数で保存し、CLIとPythonで移設後に再開した。GmshとNastranでも移設後の9成分を解析解と照合した。CLIとPythonで材料点の位置と変位を出力した | 配布版で保存を指定し、外部参照を含む載荷計算を再開できるか |
+| [IM-03 空力](#im-03-空力) | 13段階中6段階 | 混在Caseで後流を3回連続で放出した。後流を1行だけ保持する条件でも構造と後流を同時に解いた。V-MULTIの正式格子で偶対称成分の逆作用の上限を求めた | 古い後流を除いた次の時刻も履歴を引き継げるか。V-MULTIの全行と16観測を認定できるか |
+| [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | 一様引張の平板を内部関数で保存し、CLIとPythonで移設後に再開した。GmshとNastranでも移設後の9成分を解析解と照合した。CLIとPythonで観測ごとの軸に位置・変位・反力・モーメントを変換した | 配布版で保存を指定し、外部参照を含む載荷計算を再開できるか |
 
 [提出済みのPR一覧](#提出済みのpr一覧)と[並行作業と先行条件](#並行作業と先行条件)を参照。
 
 ## 12月15日の進捗
 
+- **V-MULTIの正式格子** 12時42分に128区画、32,768行の検査を終えた。量子化、折返し、連続年齢の誤差を含めても $\eta < 0.006987 < 1$ で、偶対称成分の逆作用の無限大ノルムを3.464以下に抑えられた。元の65,536行の主問題・双対問題の残差と16観測は検査中である。
+- **R-05の3入力** [#607](https://github.com/YUKIKEDA/UVLAS/pull/607)までの実装を診断用に1 TiBの上限で動かした。パラメトリック683項目、Gmsh・Nastran各684項目が通り、応力、慣性、軸方向の固有振動まで照合した。Caseの上限64 MiBと10秒は未達である。
+- **折れ接合の収束** [#610](https://github.com/YUKIKEDA/UVLAS/pull/610)で製品の基底を使い、試験側で拘束を消去して先端変位を求めた。独立な二次三角形要素による解に対し、最細の相対誤差は厚さ0.1 mで0.3249%、0.05 mで0.1669%だった。製品の連立求解での確認は残っている。
+- **観測ごとの軸** [#609](https://github.com/YUKIKEDA/UVLAS/pull/609)で、世界座標と明示した観測軸を同じCaseに指定した。CLIとPythonの出力4ファイルはバイト単位で一致し、位置・変位・反力・モーメントの15成分がすべて許容範囲に収まった。
 - **混在Caseの3回目と後流の除去** [#605](https://github.com/YUKIKEDA/UVLAS/pull/605)で3回目の放出後の構造速度216成分が独立計算と有理数で一致した。元の力から求めた運動方程式の残差の絶対値は全216成分で $6.521\times10^{-13}$ N 以下だった。後流を1行だけ保持する[#606](https://github.com/YUKIKEDA/UVLAS/pull/606)では、2回目の放出時に初回の4点をすべて除いた。#605は6,932項目、#606は6,515項目が通った。
 - **変形後の平板の力** [#602](https://github.com/YUKIKEDA/UVLAS/pull/602)で整数配列を再利用し、[#607](https://github.com/YUKIKEDA/UVLAS/pull/607)で応力の定数項を先に約分した。Nastran の診断で2回目の接線の組立直前の累積確保量が121,937,205 Bから117,447,381 Bに減った。上限を192 MiBに広げた診断であり、64 MiBではまだ平衡を求められない。
-- **厚さ方向の分割** [#600](https://github.com/YUKIKEDA/UVLAS/pull/600)で42個の子パッチの質量と慣性を分割前の直方体から求めた値と照合した。[#603](https://github.com/YUKIKEDA/UVLAS/pull/603)では隣り合う層の位置拘束と転置力を検査した。非アフィン荷重に対する収束とCaseからの自動分割は残っている。
+- **厚さ方向の分割** [#600](https://github.com/YUKIKEDA/UVLAS/pull/600)で42個の子パッチの質量と慣性を分割前の直方体から求めた値と照合した。[#603](https://github.com/YUKIKEDA/UVLAS/pull/603)では隣り合う層の位置拘束と転置力を検査した。Caseからの自動分割は残っている。
 - **統合状況とビルド** 梁と平板の接続、混在Caseの2回連続放出、R-05の初回縮約までを統合した。統合後の `e259e519` は、粘性と質量の計算で、作業領域の変更が呼び出し側に反映されず、GCC 14 でビルドできなかった。[#597](https://github.com/YUKIKEDA/UVLAS/pull/597)で3か所を直した。修正後に平板の質量・剛性・粘性、梁との連成固有モード、変形勾配を検査し、計40,790項目が通った。
 - **段差と取付端** [#595](https://github.com/YUKIKEDA/UVLAS/pull/595)で厚さの違う平板を接合し、変位と接合力を独立計算と比べた。相対差はそれぞれ約 $3.1\times10^{-11}$、$1.7\times10^{-11}$ だった。[#596](https://github.com/YUKIKEDA/UVLAS/pull/596)では、連成固有モード6列から平板の運動を復元し、梁の取付端の力とモーメントを照合した。
 - **直交する平板の接合** [#599](https://github.com/YUKIKEDA/UVLAS/pull/599)で底板と枝の接合面全体に位置の一致を課した。折れ、T字、交差をC++で指定し、拘束と反力を検査した。
@@ -213,6 +217,7 @@
 
 ### IM-02の提出分
 
+- [平板の初回補正 #598](https://github.com/YUKIKEDA/UVLAS/pull/598)、[応力の定数項 #607](https://github.com/YUKIKEDA/UVLAS/pull/607)、[直交接合 #599](https://github.com/YUKIKEDA/UVLAS/pull/599)、[厚さ分割の慣性 #600](https://github.com/YUKIKEDA/UVLAS/pull/600)、[層間拘束 #603](https://github.com/YUKIKEDA/UVLAS/pull/603)、[折れ接合の収束 #610](https://github.com/YUKIKEDA/UVLAS/pull/610)
 - [境界係数と離散グラム行列の格納 #570](https://github.com/YUKIKEDA/UVLAS/pull/570)、[縮約と固有振動での下三角の保持 #577](https://github.com/YUKIKEDA/UVLAS/pull/577)、[接線の丸めと補正量の検査 #579](https://github.com/YUKIKEDA/UVLAS/pull/579)
 - [単梁の時刻積分 #457](https://github.com/YUKIKEDA/UVLAS/pull/457)、[刻み変更時の再始動 #464](https://github.com/YUKIKEDA/UVLAS/pull/464)、[荷重の変化点での再始動 #467](https://github.com/YUKIKEDA/UVLAS/pull/467)、[姿勢の基準変更 #471](https://github.com/YUKIKEDA/UVLAS/pull/471)
 - [中心線の内部点の位置 #475](https://github.com/YUKIKEDA/UVLAS/pull/475)、[中心線の速度 #477](https://github.com/YUKIKEDA/UVLAS/pull/477)、[中心線の物理加速度 #479](https://github.com/YUKIKEDA/UVLAS/pull/479)、[単要素の純曲げ #482](https://github.com/YUKIKEDA/UVLAS/pull/482)
@@ -230,6 +235,7 @@
 
 ### IM-03の提出分
 
+- [3回目の放出 #605](https://github.com/YUKIKEDA/UVLAS/pull/605)、[後流1行の保持 #606](https://github.com/YUKIKEDA/UVLAS/pull/606)
 - [混在Caseでの2回の連続放出 #578](https://github.com/YUKIKEDA/UVLAS/pull/578)
 - [成長後流の検査 #458](https://github.com/YUKIKEDA/UVLAS/pull/458)、[荷重と後流強度 #460](https://github.com/YUKIKEDA/UVLAS/pull/460)、[循環の時間微分 #463](https://github.com/YUKIKEDA/UVLAS/pull/463)、[混在Caseの荷重 #466](https://github.com/YUKIKEDA/UVLAS/pull/466)
 - [混在Caseの後流 #469](https://github.com/YUKIKEDA/UVLAS/pull/469)、[後流の解析解 #472](https://github.com/YUKIKEDA/UVLAS/pull/472)、[後流の位置微分 #476](https://github.com/YUKIKEDA/UVLAS/pull/476)、[循環を解き直す位置微分 #478](https://github.com/YUKIKEDA/UVLAS/pull/478)
@@ -242,6 +248,7 @@
 
 ### IM-06の提出分
 
+- [取得したCaseの準備 #583](https://github.com/YUKIKEDA/UVLAS/pull/583)、[SI変換の境界 #590](https://github.com/YUKIKEDA/UVLAS/pull/590)、[材料点の位置 #593](https://github.com/YUKIKEDA/UVLAS/pull/593)、[観測軸の指定 #609](https://github.com/YUKIKEDA/UVLAS/pull/609)
 - [Pythonで取得したCaseの準備と出力先 #571](https://github.com/YUKIKEDA/UVLAS/pull/571)
 - [再開先 #455](https://github.com/YUKIKEDA/UVLAS/pull/455)、[来歴 #456](https://github.com/YUKIKEDA/UVLAS/pull/456)、[実行環境 #459](https://github.com/YUKIKEDA/UVLAS/pull/459)、[右辺の復元 #461](https://github.com/YUKIKEDA/UVLAS/pull/461)
 - [Newton補正 #462](https://github.com/YUKIKEDA/UVLAS/pull/462)、[保存時の入力照合 #465](https://github.com/YUKIKEDA/UVLAS/pull/465)、[解決済みCaseの取得 #473](https://github.com/YUKIKEDA/UVLAS/pull/473)、[別プロセスでの復元 #474](https://github.com/YUKIKEDA/UVLAS/pull/474)
@@ -318,9 +325,9 @@
 
 | パッケージ | 先行工程を待たずに進めている作業 | 先行工程が必要な検証 |
 |---|---|---|
-| IM-02 | 折れ、T字、交差の接合で力と変位を照合する。R-05では次の候補を作るときの確保量を減らす | シェル接続の照合が残る。V-PGの全受入系列には、同じ試行状態での求解と観測の照合が必要 |
-| IM-03 | 混在Caseの初期状態から3回目の放出まで連続で解く。V-MULTIは逆行列の誤差を検査中 | 正式格子で全行の残差と16観測を認定するには逆作用の誤差評価が必要。有限窓の採用には観測量別のSI尺度と距離の定義が必要 |
-| IM-06 | 静解析と過渡解析の回帰5件を#550で確認した。次はCLIとPythonで材料点の観測を一括検査する | 配布版での保存指定と、R-05の3入力での載荷平衡の照合が残る。全状態の保存と再開にはIM-04・05の受理状態、Windowsの来歴、V-STATEの環境対を使う |
+| IM-02 | 3枚の平板をつなぎ、元の反力と仕事を照合する。R-05では変形後の接線を縮約する際の確保量を減らす | シェル接続の照合が残る。V-PGの全受入系列には、同じ試行状態での求解と観測の照合が必要 |
+| IM-03 | V-MULTIで元の65,536行の残差と16観測を検査する | 有限窓の採用には観測量別のSI尺度と距離の定義が必要 |
+| IM-06 | GmshとNastranの結果だけを移し、CLIとPythonで相互に読み戻す | 配布版での保存指定と、R-05の3入力での載荷平衡の照合が残る。全状態の保存と再開にはIM-04・05の受理状態、Windowsの来歴、V-STATEの環境対を使う |
 
 ### これまでの検証記録
 
