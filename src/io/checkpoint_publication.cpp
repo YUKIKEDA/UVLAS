@@ -932,7 +932,8 @@ core::Result<void> publish_result_directory(const std::filesystem::path& destina
                                             std::optional<std::string_view> observations_csv,
                                             const PublicationDeadline* deadline,
                                             const ReadRoot* root, const std::atomic_flag* interrupt,
-                                            const ReadRoot* checkpoint) noexcept {
+                                            const ReadRoot* checkpoint,
+                                            const VisualizationSeries* visualization) noexcept {
     constexpr auto operation = core::Operation::WriteResults;
     return core::guard_entry(operation, Code::InvalidInput, {}, [&]() -> core::Result<void> {
         const Publication state{stop, nullptr, {}, operation, interrupt};
@@ -955,11 +956,39 @@ core::Result<void> publish_result_directory(const std::filesystem::path& destina
                                  bundle.result.status(), observations_csv.value_or("")};
         const auto count = observations_csv ? content.size() : content.size() - 1;
         const auto files = std::span{content}.first(count);
+        const auto additional = visualization ? visualization->size() : 0;
+        if (!std::in_range<core::Index>(additional) ||
+            additional > static_cast<std::size_t>(std::numeric_limits<core::Index>::max()) - count)
+            return state.fail(Stage::Preflight, Code::ResourceExceeded);
+        core::PlannedBuffer<Name> all;
+        std::span<const Name> entries = std::span{names}.first(count);
+        if (additional) {
+            auto allocated =
+                plan.allocate<Name>(static_cast<core::Index>(count + additional), operation);
+            if (!allocated)
+                return std::unexpected(allocated.error());
+            all = std::move(*allocated);
+            std::ranges::copy(entries, all.values().begin());
+            entries = all.values();
+        }
         std::size_t largest = 0;
         for (const auto file : files) {
             if (file.empty())
                 return state.fail(Stage::Preflight, Code::InvalidInput);
             largest = std::max(largest, file.size());
+        }
+        for (std::size_t i = 0; i < additional; ++i) {
+            if (stop.stop_requested())
+                return state.fail(Stage::Preflight, Code::Cancelled);
+            const auto file = visualization->at(i);
+            if (!file || file->text.empty() || file->name.empty() ||
+                file->name.size() >= Name{}.size() ||
+                file->name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") !=
+                    std::string_view::npos ||
+                !(file->name.ends_with(".vtu") || file->name.ends_with(".pvd")))
+                return state.fail(Stage::Preflight, Code::InvalidInput);
+            all.values()[count + i] = name_with("", file->name, "");
+            largest = std::max(largest, file->text.size());
         }
         auto scratch = plan.allocate<std::byte>(
             static_cast<core::Index>(std::min(largest, block_size)), operation);
@@ -980,13 +1009,14 @@ core::Result<void> publish_result_directory(const std::filesystem::path& destina
         if (!directory)
             return state.fail_io(Stage::StageDirectory, directory.error());
         Staging stage{parent.get(), Handle{*directory}, temporary, {}};
-        for (std::size_t i = 0; i < count; ++i) {
+        for (std::size_t i = 0; i < entries.size(); ++i) {
             bool created = false;
+            const auto text = i < count ? files[i] : visualization->at(i - count)->text;
             const auto saved =
-                store(stage.directory.get(), names[i], std::as_bytes(std::span{files[i]}), {},
+                store(stage.directory.get(), entries[i], std::as_bytes(std::span{text}), {},
                       scratch->values(), state, created);
             if (created)
-                stage.documents = std::span{names}.first(i + 1);
+                stage.documents = entries.first(i + 1);
             if (!saved)
                 return saved;
         }

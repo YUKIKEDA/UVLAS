@@ -3,6 +3,7 @@
 #include "checkpoint_publication.hpp"
 #include "reference_input.hpp"
 #include "resolved_case_document.hpp"
+#include "visualization_series.hpp"
 
 #include <atomic>
 #include <filesystem>
@@ -24,5 +25,6 @@ namespace uvlas::io::detail {
     const std::filesystem::path& destination, const ResolvedResultDocuments&, core::ResourcePlan&,
     const std::stop_token&, std::optional<std::string_view> observations_csv = {},
     const PublicationDeadline* deadline = nullptr, const ReadRoot* root = nullptr,
-    const std::atomic_flag* interrupt = nullptr, const ReadRoot* checkpoint = nullptr) noexcept;
+    const std::atomic_flag* interrupt = nullptr, const ReadRoot* checkpoint = nullptr,
+    const VisualizationSeries* visualization = nullptr) noexcept;
 } // namespace uvlas::io::detail

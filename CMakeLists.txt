@@ -191,6 +191,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
                          src/coupling/case_pg_flat_newton_policy.cpp
                          src/coupling/case_pg_flat_convergence.cpp
                          src/coupling/case_pg_flat_observation_csv.cpp
+                         src/coupling/case_pg_flat_visualization.cpp
                          src/coupling/case_pg_flat_equilibrium.cpp
                          src/coupling/case_pg_flat_replay.cpp
                          src/coupling/case_pg_flat_modal_two_word.cpp

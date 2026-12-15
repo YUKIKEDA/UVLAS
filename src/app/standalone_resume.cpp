@@ -143,8 +143,13 @@ static_destination(const ValidatedCase& input, core::ResourcePlan& memory,
     if (!schema)
         return reject(FailureCode::StaleGeneration, "Case root");
     const auto output = schema->output.record();
+    const auto view = output.visualization.record();
+    if (view.enabled.boolean() &&
+        (view.every_steps.unsigned_value() != 1 || !view.reference_geometry.boolean() ||
+         !view.current_geometry.boolean() || !view.layers.size() ||
+         schema->model.record().shells.size() != 1 || schema->model.record().beams.size() != 0))
+        return reject(FailureCode::Unsupported, "static output policy");
     if (output.overwrite.text() != "reject_existing" || output.resume.text() != "explicit_only" ||
-        output.visualization.record().enabled.boolean() ||
         output.observations.record().every_steps.unsigned_value() != 1 ||
         !std::holds_alternative<io::schema::CheckpointOutputOff>(output.checkpoint.record()))
         return reject(FailureCode::Unsupported, "static output policy");
@@ -239,6 +244,7 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
     }
     std::optional<core::Failure> error;
     std::optional<std::string_view> csv;
+    std::optional<cp::VisualizationSeries> visualization;
     core::PlannedBuffer<char> encoded;
     const auto root = acquired->schema.root();
     if (!root)
@@ -272,10 +278,19 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
             return failure(solved.error(), "checkpoint recovery");
         if (!solved)
             error = solved.error();
-        else
-            observe(flat::encode_flat_observations(
-                source, solved->accepted, solved->checkpoint_number,
-                flat_replay_trial_limits(memory, stop).arithmetic, memory));
+        else {
+            const auto arithmetic = flat_replay_trial_limits(memory, stop).arithmetic;
+            observe(flat::encode_flat_observations(source, solved->accepted,
+                                                   solved->checkpoint_number, arithmetic, memory));
+            if (!error && root->output.record().visualization.record().enabled.boolean()) {
+                auto series = replay.visualize(source, solved->accepted, arithmetic, memory);
+                if (!series) {
+                    error = series.error();
+                    csv.reset();
+                } else
+                    visualization.emplace(std::move(*series));
+            }
+        }
     }
     if (stop.stop_requested() || (interrupt && interrupt->test(std::memory_order_relaxed)))
         return reject(FailureCode::Cancelled, beam ? "beam equilibrium" : "flat equilibrium");
@@ -296,7 +311,8 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
     const auto deadline = run.prepared.clock.publication_deadline(ceiling);
     if (const auto wrote = cp::publish_result_directory(
             *destination, *bundle, memory, stop, csv, error ? nullptr : &deadline, acquired->root,
-            interrupt, checkpoint ? &*checkpoint : nullptr);
+            interrupt, checkpoint ? &*checkpoint : nullptr,
+            visualization ? &*visualization : nullptr);
         !wrote)
         return failure(wrote.error(), "result publication");
     if (error)
