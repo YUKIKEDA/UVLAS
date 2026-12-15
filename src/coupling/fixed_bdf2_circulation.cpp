@@ -520,7 +520,9 @@ FixedBdf2Circulation::retain_rates(const numerics::PrecisionBuffer<double>& valu
     const auto& data = data_.values().front();
     const auto rows = data.rows.values();
     if (rows.size() != rates.size() || std::cmp_not_equal(values.shape().rows, rows.size()) ||
-        values.shape().columns != 1 || !data.destination)
+        values.shape().columns != 1)
+        reject(InvalidInput);
+    if (!data.destination)
         reject(InvalidInput);
     const auto step = std::visit(
         [](const auto& sample) -> p::RationalView {
