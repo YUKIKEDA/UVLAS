@@ -3595,11 +3595,11 @@ CaseBeamInertiaNewton::apply(const core::TrialState& trial, CaseBeamMassGenerati
                                        result->used_work};
 }
 
-core::Result<std::array<BeamMassInterval, 3>> CaseBeamInertiaNewton::centerline_offset(
+core::Result<CaseBeamCenterlineMotion> CaseBeamInertiaNewton::centerline_motion(
     const core::TrialState& trial, CaseBeamMassGenerations generations,
     const structure::ExactRational& fraction, const CaseBeamMassLimits& limits,
     CaseBeamInertiaWorkspace& workspace) const noexcept {
-    return guarded([&]() -> core::Result<std::array<BeamMassInterval, 3>> {
+    return guarded([&]() -> core::Result<CaseBeamCenterlineMotion> {
         Counter counter{limits.cancellation, limits.maximum_scalar_work};
         counter.charge();
         if (!trial.active() || data_.size() != 1 || workspace.data_.size() != 1)
@@ -3617,9 +3617,14 @@ core::Result<std::array<BeamMassInterval, 3>> CaseBeamInertiaNewton::centerline_
         // Evaluate the same bounded SE(3) exponential used for prescribed loads.
         const auto stage = apply_direction(data.nodes, {}, data.bdf_slope, m);
         const auto curve = pose(beam_motion(stage, m), polynomials);
-        std::array<BeamMassInterval, 3> point;
-        for (unsigned axis = 0; axis < 3; ++axis)
-            point[axis] = from_grid(at_point(curve.at(axis, 3, 0), station, m.s));
+        // current_nodes removes a constant shift. The time jet retains
+        // both absolute world velocities, including the first node's.
+        CaseBeamCenterlineMotion point;
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            point.offset_metres[axis] = from_grid(at_point(curve.at(axis, 3, 0), station, m.s));
+            point.world_metres_per_second[axis] =
+                from_grid(at_point(curve.at(axis, 3, time_a), station, m.s));
+        }
         return point;
     });
 }
