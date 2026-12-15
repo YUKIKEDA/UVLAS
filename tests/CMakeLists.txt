@@ -1292,6 +1292,10 @@ if(TARGET uvlas_app_recovery)
         set(import_test "${Python3_EXECUTABLE}" -I
             "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_import.py"
             "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
+        add_test(NAME python.static_import_si COMMAND ${static_run_test}
+            StaticRun.test_r05_si_conversion)
+        set_tests_properties(python.static_import_si PROPERTIES
+            LABELS "IO4-01;IO4-02;IO4-04;FD-10;V-USE;integration;negative;verification" TIMEOUT 240)
         add_test(NAME python.static_import_consistency COMMAND ${import_test}
             LoadedImport.test_thickness_mismatch LoadedImport.test_material_mismatch)
         set_tests_properties(python.static_import_consistency PROPERTIES

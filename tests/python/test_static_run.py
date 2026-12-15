@@ -6,6 +6,7 @@ import importlib
 import json
 import math
 import runpy
+import shutil
 import struct
 import subprocess
 import sys
@@ -353,6 +354,126 @@ class StaticRun(unittest.TestCase):
             0,
         )
         rejects(3, uvlas.FailureCode.GeometryInvalid, b"flat reference")
+
+    def test_r05_si_conversion(self):
+        # IO4-01, IO4-02, IO4-04, FD-10. Use the frozen declarations rather
+        # than populating the request from the product SI catalog.
+        root = Path(__file__).resolve().parents[2]
+        fixtures = root / "tests/io/fixtures/r05-dead-traction-v1"
+        reference = root / "docs/verification/IM-06/r05-si-requirements-v1/reference.py"
+        oracle = runpy.run_path(str(reference))
+        generated = self.root / "reference"
+        oracle["generate"](fixtures, generated)
+        common = None
+        for kind, count in (("parametric", 273), ("gmsh", 275), ("nastran", 273)):
+            with self.subTest(kind=kind):
+                folder = generated / kind
+                request = json.loads((folder / "requirements.json").read_bytes())
+                expected = json.loads((folder / "oracle.json").read_bytes())["quantities"]
+                self.assertEqual(len(expected), count)
+                # Only the iteration cap changes. The resulting failed run
+                # publishes the SI ledger before the first Newton correction.
+                raw = (fixtures / kind / "case.json").read_bytes()
+                token = b'"maximum_total_iterations":1000'
+                self.assertEqual(raw.count(token), 1)
+                raw = raw.replace(token, b'"maximum_total_iterations":0')
+                request.update(
+                    source_byte_count=len(raw), source_sha256=hashlib.sha256(raw).hexdigest()
+                )
+                request["quantities"].reverse()
+                cli, python = (
+                    self.r05_ledger(fixtures / kind, raw, request, role, oracle["THICKNESS"])
+                    for role in ("cli", "python")
+                )
+                self.assertEqual(cli, python)
+                rows = json.loads(cli)["quantities"]
+                for row, required, ref in zip(
+                    rows, reversed(request["quantities"]), expected, strict=True
+                ):
+                    self.assertEqual(row["path"], ref["path"])
+                    self.assertEqual(
+                        {"path": row["path"], "dimension": row["dimension"], **row["requirements"]},
+                        required,
+                    )
+                    self.check_r05_interval(row["enclosure"], ref)
+                shared = {
+                    q["path"]: q["enclosure"]
+                    for q in rows
+                    if not q["path"].startswith("/model/geometry/1/")
+                }
+                self.assertEqual(len(shared), 273)
+                if common is None:
+                    common = shared
+                self.assertEqual(shared, common)
+
+    def r05_ledger(self, fixture, raw, request, role, thickness):
+        folder = self.root / f"{fixture.name}-{role}"
+        shutil.copytree(fixture, folder)
+        case = folder / "case.json"
+        case.write_bytes(raw)
+        source = {p: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+        output = folder / "results"
+
+        def run(document, diagnostic, code, exit_code):
+            payload = encode(document)
+            self.si.write_bytes(payload)
+            if role == "cli":
+                reply = self.invoke(case, "--si-requirements", self.si)
+                self.assertEqual(reply.returncode, exit_code, reply.stderr)
+                self.assertEqual(reply.stdout, b"")
+                self.assertEqual(reply.stderr.rstrip(), f"run: {diagnostic}".encode())
+            else:
+                reply = uvlas.run(case, si_requirements=self.si)
+                self.assertFalse(reply.ok)
+                self.assertEqual(reply.failure.code, code)
+                self.assertEqual(reply.diagnostic, diagnostic)
+                if code == uvlas.FailureCode.ResourceExceeded:
+                    self.assertEqual(
+                        reply.failure.details["resources"],
+                        {"kind": uvlas.ResourceKind.Iterations, "required": 1, "observed": 0},
+                    )
+            self.assertEqual(self.si.read_bytes(), payload)
+            self.assertEqual({p: p.read_bytes() for p in source}, source)
+
+        for i in range(4):
+            path = thickness + str(i)
+            rows = request["quantities"].copy()
+            index = next(j for j, q in enumerate(rows) if q["path"] == path)
+            rows[index] = rows[index] | {"absolute": "0", "relative": "0"}
+            diagnostic = f"SI requirements at /quantities/{index} Case {path}"
+            run(
+                request | {"quantities": rows}, diagnostic, uvlas.FailureCode.PrecisionUnresolved, 4
+            )
+            self.assertFalse(output.exists())
+
+        run(request, "flat equilibrium", uvlas.FailureCode.ResourceExceeded, 5)
+        self.assertFalse((output / "observations.csv").exists())
+        status = json.loads(uvlas.inspect_result(output).value)
+        self.assertFalse(status["completed"])
+        self.assertEqual(
+            status["failure"]["details"]["resources"],
+            {"kind": "Iterations", "required": "1", "observed": "0"},
+        )
+        return uvlas.inspect_result(output, resolved_case=True).value
+
+    def check_r05_interval(self, interval, ref):
+        two = ref["words"] == 2
+        self.assertEqual(interval["representation"], "TwoWord" if two else "Binary64")
+        self.assertEqual(int(interval["exponent2"]), ref["q"])
+
+        def word(key):
+            return struct.unpack(">d", bytes.fromhex(interval[key]))[0]
+
+        high = word("high_bits" if two else "center_bits")
+        low = word("low_bits") if two else 0.0
+        self.assertEqual(high.hex(), ref["high"])
+        self.assertEqual(low.hex(), ref["low"])
+        factor = Fraction(2) ** ref["q"]
+        exact = Fraction(ref["exact"])
+        center = (Fraction(high) + Fraction(low)) * factor
+        radius = Fraction(word("radius_bits")) * factor
+        self.assertLessEqual(abs(center - exact), radius, ref["path"])
+        self.assertLessEqual(radius, (1 + abs(exact)) / 10**25, ref["path"])
 
     def test_si_file_precision(self):
         # FD-10, IO4-01, IO4-02. Zero Newton iterations lets us inspect the
