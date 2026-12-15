@@ -92,8 +92,8 @@ public:
     /// Certify vanishing internal and applied work in an odd thickness direction.
     [[nodiscard]] core::Result<structure::detail::PgFlatResidualZeroProof>
     certify_zero_virtual_work(structure::PgSparseChartInput, const structure::PgReferenceLimits&,
-                              core::ResourcePlan&,
-                              bool classify_tangent = false) const noexcept override;
+                              core::ResourcePlan&, bool classify_tangent,
+                              structure::detail::PgFlatDirectionScratch&) const noexcept override;
 
     [[nodiscard]] const structure::PgMaterialEnclosure& potential() const& noexcept {
         return potential_;

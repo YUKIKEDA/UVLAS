@@ -9,6 +9,7 @@
 namespace uvlas::structure::detail {
 
 struct PgFlatColumnScratch;
+class PgFlatDirectionScratch;
 
 /// Apply the original elastic tangent of one immutable flat-shell trial.
 /// Input and output use the full chart's exact coefficient triples, in XYZ order.
@@ -62,7 +63,7 @@ public:
     virtual ~PgFlatResidualZeroCheck() = default;
     [[nodiscard]] virtual core::Result<PgFlatResidualZeroProof>
     certify_zero_virtual_work(PgSparseChartInput, const PgReferenceLimits&, core::ResourcePlan&,
-                              bool classify_tangent = false) const = 0;
+                              bool classify_tangent, PgFlatDirectionScratch&) const = 0;
 };
 
 struct PgFlatOriginalResidual {

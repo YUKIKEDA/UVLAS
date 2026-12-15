@@ -447,7 +447,7 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
 
 core::Result<pg::detail::PgFlatResidualZeroProof> CasePgFlatTrial::certify_zero_virtual_work(
     pg::PgSparseChartInput direction, const pg::PgReferenceLimits& limits, core::ResourcePlan& plan,
-    bool classify_tangent) const noexcept {
+    bool classify_tangent, pg::detail::PgFlatDirectionScratch& scratch) const noexcept {
     using Parity = pg::detail::PgFlatReflectionParity;
     using Proof = pg::detail::PgFlatResidualZeroProof;
     return core::guard_entry(
@@ -484,7 +484,6 @@ core::Result<pg::detail::PgFlatResidualZeroProof> CasePgFlatTrial::certify_zero_
                 if (!classify_tangent && !zero_load)
                     return Proof{false, math.info()};
                 bool odd = true, even = classify_tangent;
-                pg::detail::PgFlatDirectionScratch scratch{plan};
                 for (const auto& saved : patches_.values()) {
                     if (!saved.bound || !saved.rotation)
                         partition_fail(FailureCode::StaleGeneration);

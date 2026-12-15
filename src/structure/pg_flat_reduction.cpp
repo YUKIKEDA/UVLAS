@@ -2,6 +2,7 @@
 
 #include "../numerics/owned_csc.hpp"
 #include "pg_flat_column_scratch.hpp"
+#include "pg_flat_placement.hpp"
 #include "pg_flat_projection.hpp"
 
 #include <algorithm>
@@ -261,13 +262,14 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
             partition_fail(FailureCode::InvalidInput);
         return native;
     };
+    PgFlatDirectionScratch directions{plan};
     const auto prove = [&](std::span<const Cartesian> native, bool classify_tangent) {
         auto proof_limits = arithmetic.limits;
         proof_limits.maximum_scalar_operations -= arithmetic.scalar_operations;
         proof_limits.maximum_partition_visits -= arithmetic.partition_visits;
         arithmetic.reserve_nested_rationals(proof_limits.algebra, partition_add(live, 4));
         const auto proof = partition_take(original_residual.zero_check->certify_zero_virtual_work(
-            {chart_identity, native}, proof_limits, plan, classify_tangent));
+            {chart_identity, native}, proof_limits, plan, classify_tangent, directions));
         arithmetic.charge(proof.work.scalar_operations);
         arithmetic.visit(proof.work.partition_visits);
         return proof;

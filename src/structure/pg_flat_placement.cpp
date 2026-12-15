@@ -161,21 +161,23 @@ void uncondition_displacement(const PgPreparedPatch& patch, std::span<const Cart
 void sum_basis(const PgRankPreparation& rank, std::span<const Cartesian> raw, core::Index axis,
                std::span<const R, 3> scale, std::span<Cartesian> cells, ReferenceArithmetic& math) {
     R factor, product;
+    R coefficient;
     const auto rows = partition_take(rank.rows());
     for (std::size_t i = 0; i < raw.size(); ++i) {
         math.visit(1);
         if (zero(raw[i]))
             continue;
         const PgRankBasisColumn column{partition_index(i)};
-        for (auto index : partition_take(rank.basis_indices(column))) {
+        const auto source = PgComposedBasis::source_column(rank, column);
+        for (std::size_t entry = 0; entry < source.rows.size(); ++entry) {
             math.charge();
-            const auto row_index = static_cast<core::Index>(index);
+            const auto row_index = static_cast<core::Index>(source.rows[entry]);
             const auto& row = reference_at(rows, row_index);
             const auto depth = static_cast<unsigned>(row.field);
             const auto u = static_cast<unsigned>(row.powers.first);
             const auto v = static_cast<unsigned>(row.powers.second);
-            const auto coefficient =
-                partition_take(rank.basis(column, row_index, math.leaf_limits, math.plan));
+            coefficient =
+                rank_exact(source.values[entry], math.leaf_limits, math.plan, &coefficient);
             store_product(coefficient, scale[depth], factor, math);
             const auto slot =
                 cell_index(row.cell, axis) * placement_slots + placement_key(u, v, depth);
@@ -747,12 +749,14 @@ void pull_shape_dual(std::span<const Tensor> gradient, const std::array<Cartesia
 void raw_rows(const PgRankPreparation& rank, PgCellIndex cell, std::span<const Cartesian> dual,
               std::span<Cartesian> output, ReferenceArithmetic& math) {
     R scratch;
+    R coefficient;
     const auto rows = partition_take(rank.rows());
     for (std::size_t i = 0; i < output.size(); ++i) {
         const PgRankBasisColumn column{partition_index(i)};
-        for (auto index : partition_take(rank.basis_indices(column))) {
+        const auto source = PgComposedBasis::source_column(rank, column);
+        for (std::size_t entry = 0; entry < source.rows.size(); ++entry) {
             math.visit(1);
-            const auto row_index = static_cast<core::Index>(index);
+            const auto row_index = static_cast<core::Index>(source.rows[entry]);
             const auto& row = reference_at(rows, row_index);
             if (row.cell != cell)
                 continue;
@@ -762,8 +766,8 @@ void raw_rows(const PgRankPreparation& rank, PgCellIndex cell, std::span<const C
             if (zero(piece))
                 continue;
             math.charge();
-            const auto coefficient =
-                partition_take(rank.basis(column, row_index, math.leaf_limits, math.plan));
+            coefficient =
+                rank_exact(source.values[entry], math.leaf_limits, math.plan, &coefficient);
             for (unsigned axis = 0; axis < dimension; ++axis)
                 if (piece[axis].sign() != 0)
                     add_scaled(output[i][axis], coefficient, piece[axis], scratch, math);
@@ -851,10 +855,12 @@ void raw_basis_gradient(const PgRankPreparation& rank, PgRankBasisColumn column,
     // Each temporary has a distinct owner. The previous accumulator is
     // available as scratch only after its replacement has been admitted.
     R scaled, factor, product, contribution, sum;
+    R raw;
     const auto rows = partition_take(rank.rows());
-    for (auto index : partition_take(rank.basis_indices(column))) {
+    const auto source = PgComposedBasis::source_column(rank, column);
+    for (std::size_t entry = 0; entry < source.rows.size(); ++entry) {
         math.visit(1);
-        const auto row_index = static_cast<core::Index>(index);
+        const auto row_index = static_cast<core::Index>(source.rows[entry]);
         const auto& row = reference_at(rows, row_index);
         if (row.cell != cell)
             continue;
@@ -862,7 +868,7 @@ void raw_basis_gradient(const PgRankPreparation& rank, PgRankBasisColumn column,
         const std::array powers{static_cast<unsigned>(row.powers.first),
                                 static_cast<unsigned>(row.powers.second), depth};
         math.charge();
-        const auto raw = partition_take(rank.basis(column, row_index, math.leaf_limits, math.plan));
+        raw = rank_exact(source.values[entry], math.leaf_limits, math.plan, &raw);
         store_product(raw, scale[depth], scaled, math);
         for (unsigned direction = 0; direction < dimension; ++direction) {
             if (powers[direction] == 0)

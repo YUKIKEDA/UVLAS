@@ -2077,14 +2077,25 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         transverse[i][2] = own(exact(reference[i][0]), work, memory);
     // For the symmetric placement, delta z = x is odd and the x traction
     // supplies no work. An in-plane shear has zero applied work but is even.
-    CHECK(
-        fixture::take(trial.certify_zero_virtual_work({id, transverse}, work, memory)).exact_zero);
+    pg::detail::PgFlatDirectionScratch directions{memory};
+    const auto check_direction = [&](const auto& values) {
+        return fixture::take(
+            trial.certify_zero_virtual_work({id, values}, work, memory, true, directions));
+    };
+    const auto odd = check_direction(transverse);
+    CHECK(odd.exact_zero);
+    CHECK(odd.parity == pg::detail::PgFlatReflectionParity::Odd);
+    const auto again = check_direction(transverse);
+    CHECK(again.exact_zero);
+    CHECK(again.work.allocated_owned_payload_bytes < odd.work.allocated_owned_payload_bytes);
     for (auto& entry : transverse)
         entry[1] = std::move(entry[2]);
-    CHECK_FALSE(
-        fixture::take(trial.certify_zero_virtual_work({id, transverse}, work, memory)).exact_zero);
-    CHECK_FALSE(
-        fixture::take(trial.certify_zero_virtual_work({id, direction}, work, memory)).exact_zero);
+    const auto even = check_direction(transverse);
+    CHECK_FALSE(even.exact_zero);
+    CHECK(even.parity == pg::detail::PgFlatReflectionParity::Even);
+    CHECK_FALSE(fixture::take(trial.certify_zero_virtual_work({id, direction}, work, memory, false,
+                                                              directions))
+                    .exact_zero);
 
     const auto action = fixture::take(trial.apply({id, direction}, work, memory));
     Q virtual_work = 0;
