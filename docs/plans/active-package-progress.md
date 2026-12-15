@@ -16,6 +16,7 @@
 
 ## 12月15日の進捗
 
+- **接合面での拘束行の照合** [#654](https://github.com/YUKIKEDA/UVLAS/pull/654)で、局所座標をずらすと処理済みの行の線形結合で表せる行を調べた。厚さ0.1 mの4条件で2,116行の全係数を独立に照合した。面内分割 $n=2$ の1層では、記録したピボットと三角因子の出力59,443,708 Bが変更前と一致した。疎チャートの準備での累積確保量は11,623,160 Bから9,519,864 Bに減った。
 - **2層の平板の連立求解と反力** [#653](https://github.com/YUKIKEDA/UVLAS/pull/653)で剛性行列の全成分の絶対値の和から拘束の重みを決めた。面内分割を $n=2$ とし、厚さ0.05 mと0.1 mでそれぞれ32,994項目を確認した。拘束を別に消去した線形解に対し、先端の平均変位の相対差はどちらも $2.8053\times10^{-10}$ 未満だった。残る8条件は両厚さの $n=2$ の4層と、$n=4$ の1・2・4層である。
 - **再開元の保護** [#652](https://github.com/YUKIKEDA/UVLAS/pull/652)で、CLIとPythonの両方で再開元の下に結果を書き込む指定を求解前に拒否した。変更前は結果の追加で次の再開が失敗した。変更後は元の8ファイルの内容がすべて一致した。Linuxでは結果の確定直前に出力先の親を再開元の下へ移す場合も検出した。
 - **混在Caseでの後流の保持行数** [#651](https://github.com/YUKIKEDA/UVLAS/pull/651)で1行、2行、全履歴の3条件について3時刻分の2,259成分を記録した。3.75秒時点で全履歴と比較した合力の成分差の上限は、1行では最大0.0041245 N、2行では最大0.0014707 Nだった。2.5秒では2行と全履歴の251成分がすべて一致した。
@@ -257,7 +258,7 @@
 
 ### IM-02の提出分
 
-- [比例する拘束行の除外 #636](https://github.com/YUKIKEDA/UVLAS/pull/636)、[層間の拘束の消去 #640](https://github.com/YUKIKEDA/UVLAS/pull/640)、[面内分割2の2層の応答と反力 #653](https://github.com/YUKIKEDA/UVLAS/pull/653)
+- [比例する拘束行の除外 #636](https://github.com/YUKIKEDA/UVLAS/pull/636)、[層間の拘束の消去 #640](https://github.com/YUKIKEDA/UVLAS/pull/640)、[面内分割2の2層の応答と反力 #653](https://github.com/YUKIKEDA/UVLAS/pull/653)、[局所座標をずらして一致する拘束行 #654](https://github.com/YUKIKEDA/UVLAS/pull/654)
 - [平板の反復と線探索 #612](https://github.com/YUKIKEDA/UVLAS/pull/612)、[接合部の連立求解 #613](https://github.com/YUKIKEDA/UVLAS/pull/613)、[多層接合の拘束と反力 #615](https://github.com/YUKIKEDA/UVLAS/pull/615)、[元の方程式による補正 #622](https://github.com/YUKIKEDA/UVLAS/pull/622)、[4層の連立求解と面拘束の全系列 #626](https://github.com/YUKIKEDA/UVLAS/pull/626)、[面内分割2の連立求解 #630](https://github.com/YUKIKEDA/UVLAS/pull/630)、[接合部の消去 #631](https://github.com/YUKIKEDA/UVLAS/pull/631)、[拘束の尺度と薄い4層の反力 #635](https://github.com/YUKIKEDA/UVLAS/pull/635)
 - [平板の初回補正 #598](https://github.com/YUKIKEDA/UVLAS/pull/598)、[応力の定数項 #607](https://github.com/YUKIKEDA/UVLAS/pull/607)、[直交接合 #599](https://github.com/YUKIKEDA/UVLAS/pull/599)、[厚さ分割の慣性 #600](https://github.com/YUKIKEDA/UVLAS/pull/600)、[層間拘束 #603](https://github.com/YUKIKEDA/UVLAS/pull/603)、[折れ接合の収束 #610](https://github.com/YUKIKEDA/UVLAS/pull/610)
 - [境界係数と離散グラム行列の格納 #570](https://github.com/YUKIKEDA/UVLAS/pull/570)、[縮約と固有振動での下三角の保持 #577](https://github.com/YUKIKEDA/UVLAS/pull/577)、[接線の丸めと補正量の検査 #579](https://github.com/YUKIKEDA/UVLAS/pull/579)
