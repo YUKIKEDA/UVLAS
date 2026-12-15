@@ -206,4 +206,107 @@ evaluate_pg_flat_momentum(const CasePgChart& owner, std::span<const CasePgFlatTr
         });
 }
 
+core::Result<pg::detail::PgFlatSparseTangent>
+assemble_pg_flat_bdf2_tangent(const CasePgFlatTrial& trial, const ExactRational& step_seconds,
+                              const PgFlatEffectiveLimits& limits,
+                              core::ResourcePlan& plan) noexcept {
+    using Tangent = pg::detail::PgFlatSparseTangent;
+    using Entry = pg::detail::PgFlatNativeStiffnessEntry;
+    return core::guard_entry(
+        operation, core::FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Tangent> {
+            try {
+                pg::detail::ReferenceArithmetic math{limits.assembly, plan};
+                math.cancel();
+                if (step_seconds.sign() <= 0)
+                    partition_fail(core::FailureCode::InvalidInput);
+                const auto original = trial.residual();
+                const auto count = original.values.size();
+                if (count == 0)
+                    partition_fail(core::FailureCode::StaleGeneration);
+                const auto triangle = partition_mul(count, partition_add(count, 1)) / 2;
+                const auto entries = partition_mul(3, triangle);
+                if (entries > limits.maximum_entries)
+                    partition_fail(core::FailureCode::ResourceExceeded);
+                const auto scratch = partition_add(entries, partition_mul(6, count));
+                math.admit(partition_add(pg::detail::reference_live_rationals,
+                                         partition_add(scratch, trial.retained_rationals())));
+                const auto scale =
+                    math.square(math.div(math.constant("3"), math.add(step_seconds, step_seconds)));
+                auto mass = allocate<Entry>(entries, plan);
+                {
+                    auto columns = allocate<PgCartesianExactPosition>(count, plan);
+                    // The scalar consistent mass is repeated on x,y,z. A single
+                    // action probes up to three distinct columns without mixing them.
+                    for (std::size_t first = 0; first < count; first += 3) {
+                        const auto width = std::min<std::size_t>(3, count - first);
+                        for (std::size_t axis = 0; axis < width; ++axis)
+                            columns.values()[first + axis][axis] = math.constant("1");
+                        auto call = limits.assembly;
+                        call.maximum_scalar_operations -= math.scalar_operations;
+                        call.maximum_partition_visits -= math.partition_visits;
+                        math.reserve_nested_rationals(call.algebra, entries);
+                        const auto evaluated = partition_take(trial.original_mass_action(
+                            {original.chart, columns.values()}, call, plan));
+                        math.charge(evaluated.work.scalar_operations);
+                        math.visit(evaluated.work.partition_visits);
+                        for (std::size_t axis = 0; axis < width; ++axis) {
+                            const auto j = first + axis;
+                            columns.values()[j][axis] = {};
+                            for (std::size_t i = 0; i < count; ++i) {
+                                math.visit(1);
+                                const auto hi = std::max(i, j), lo = std::min(i, j);
+                                // Reserve three consecutive triangular columns per
+                                // scalar column. The first axis holds the mass until checked.
+                                const auto offset = 3 * (hi * (hi + 1) / 2) + lo;
+                                const auto& value = evaluated.original_kg_metres.values()[i][axis];
+                                auto& stored = mass.values()[offset].newtons_per_metre;
+                                if (i >= j)
+                                    stored = math.copy(value);
+                                else if (math.compare(value, stored) != 0)
+                                    partition_fail(core::FailureCode::PrecisionUnresolved);
+                            }
+                        }
+                    }
+                }
+                std::size_t used = 0;
+                for (std::size_t j = 0; j < count; ++j) {
+                    const auto base = 3 * (j * (j + 1) / 2);
+                    for (std::size_t i = 0; i <= j; ++i) {
+                        const auto scaled =
+                            math.mul(mass.values()[base + i].newtons_per_metre, scale);
+                        if (scaled.sign() != 0)
+                            for (std::size_t axis = 0; axis < 3; ++axis)
+                                mass.values()[base + axis * (j + 1) + i] = {
+                                    partition_index(3 * i + axis), partition_index(3 * j + axis),
+                                    math.copy(scaled)};
+                    }
+                }
+                for (auto& item : mass.values()) {
+                    math.visit(1);
+                    if (item.newtons_per_metre.sign() == 0)
+                        continue;
+                    if (&item != &mass.values()[used])
+                        mass.values()[used] = std::move(item);
+                    ++used;
+                }
+                auto elastic = limits.elastic_call;
+                elastic.cancellation = limits.assembly.cancellation;
+                math.reserve_nested_rationals(elastic.algebra, entries);
+                auto matrix = partition_take(trial.assemble_native_tangent(
+                    limits.maximum_entries, elastic, plan,
+                    pg::detail::PgFlatTangentAssembly::BoundedDyadic));
+                auto merge = limits.assembly;
+                merge.maximum_scalar_operations -= math.scalar_operations;
+                merge.maximum_partition_visits -= math.partition_visits;
+                math.reserve_nested_rationals(
+                    merge.algebra, partition_add(trial.retained_rationals(), entries - used));
+                partition_take(matrix.append(0, partition_index(count), mass.values().first(used),
+                                             merge, plan));
+                return matrix;
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, operation, error.failure.details});
+            }
+        });
+}
 } // namespace uvlas::coupling::detail

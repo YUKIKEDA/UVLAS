@@ -2148,8 +2148,8 @@ TEST_CASE("Flat Case trial connects admissibility, dead load and original tangen
     verify_flat_case_trial(FlatCaseTrialCheck::Loaded);
 }
 
-TEST_CASE("Fixed transient Case keeps the structural inertia separate from aerodynamic loads",
-          "[flat-transient-momentum][J1-D01][ST-08][FD-10][negative][verification]") {
+namespace {
+void verify_transient_block(bool effective) {
     using namespace coupling::detail;
     auto input = case_with_rules("coupled_transient");
     auto& model = input.field("model");
@@ -2187,6 +2187,54 @@ TEST_CASE("Fixed transient Case keeps the structural inertia separate from aerod
             CHECK(item.upper.sign() == 0);
         }
     const CasePgFlatTrialLimits caps{work, work, 32, 10};
+    if (effective) {
+        const auto id = fixture::take(chart.chart().identity());
+        const auto reference = patch.bound.patch().reference_coordinates();
+        const auto trial = fixture::take(
+            CasePgFlatTrial::prepare(chart, inputs, {id, reference}, caps, workspace, memory));
+        const auto order = 3 * reference.size();
+        auto mass_budget = work;
+        mass_budget.maximum_partition_visits = 500'000'000;
+        mass_budget.maximum_scalar_operations = 5'000'000'000ULL;
+        const PgFlatEffectiveLimits limits{mass_budget, work, order * (order + 1) / 2};
+        const auto h = own(Q{1, 2}, work, memory);
+        const auto zero = assemble_pg_flat_bdf2_tangent(trial, {}, limits, memory);
+        REQUIRE_FALSE(zero);
+        CHECK(zero.error().code == core::FailureCode::InvalidInput);
+        const auto matrix = fixture::take(assemble_pg_flat_bdf2_tangent(trial, h, limits, memory));
+        std::vector<pg::PgCartesianExactPosition> probe(reference.size());
+        const std::array<Q, 3> amplitude{1, 2, -3};
+        Q magnitude{};
+        for (std::size_t i = 0; i < reference.size(); ++i)
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const Q value = amplitude[axis] * exact(reference[i][0]);
+                magnitude += abs(value);
+                probe[i][axis] = own(value, work, memory);
+            }
+        const auto action = fixture::take(matrix.apply({id, probe}, work, memory));
+        const auto elastic = fixture::take(trial.apply({id, probe}, work, memory));
+        const auto inertial = fixture::take(trial.original_mass_action({id, probe}, work, memory));
+        const Q radius = magnitude * exact(*matrix.absolute_entry_radius());
+        std::array<Q, 3> energy{};
+        Q norm{};
+        for (std::size_t i = 0; i < reference.size(); ++i) {
+            const auto x = exact(reference[i][0]);
+            norm += abs(x);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const auto value = exact(action.values()[i][axis]);
+                const Q direct = exact(elastic.values()[i][axis]) +
+                                 9 * exact(inertial.original_kg_metres.values()[i][axis]);
+                CHECK(abs(value - direct) <= radius);
+                energy[axis] += x * value;
+            }
+        }
+        const std::array<Q, 3> expected{Q{43, 10}, Q{46, 10}, Q{-69, 10}};
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            CHECK(abs(energy[axis] - expected[axis]) <= norm * radius);
+            CHECK(abs(energy[axis] - expected[axis]) + norm * radius < Q{1, 1'000'000'000});
+        }
+        return;
+    }
     verify_momentum_block(chart, inputs, caps, workspace, memory, 1, 0);
 
     auto moving = input;
@@ -2238,6 +2286,18 @@ TEST_CASE("Fixed transient Case keeps the structural inertia separate from aerod
         .elements.front()
         .elements.front() = fixture::json("1");
     reject(damped);
+}
+
+} // namespace
+
+TEST_CASE("Fixed transient Case keeps the structural inertia separate from aerodynamic loads",
+          "[flat-transient-momentum][J1-D01][ST-08][FD-10][negative][verification]") {
+    verify_transient_block(false);
+}
+
+TEST_CASE("The fixed-step dynamic tangent retains consistent inertia in all three axes",
+          "[.flat-effective-tangent][J1-D01][ST-08][FD-10][negative][verification]") {
+    verify_transient_block(true);
 }
 
 TEST_CASE("Flat Case volumes assemble, merge and reduce the same exact native tangent",
