@@ -2087,6 +2087,11 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
         boost::multiprecision::multiply(product, x, y);
         sum += product;
     };
+    // The reference tangent has only three nonzero moment tables.
+    // Keep one contraction for each (table, trial derivative) pair in
+    // the existing dual storage. A deformed tangent uses all 27 lanes.
+    const bool reference = std::ranges::equal(moments.indices, reference_tangent_indices) &&
+                           scaled_moments[Zero].empty();
     NativeProbePowers probes;
     std::size_t used = 0;
     for (std::size_t right = 0; right < columns.size(); ++right) {
@@ -2106,6 +2111,20 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
                 math.visit(1);
                 const auto& q = trial[index];
                 const auto key = strain_key({p.u + q.u, p.v + q.v, p.depth + q.depth});
+                if (reference) {
+                    for (unsigned l = 0; l < dim; ++l) {
+                        const auto& x = right_coefficients[index][l];
+                        if (x == 0)
+                            continue;
+                        if (!scaled_moments[Mu].empty())
+                            accumulate(response[Mu][l], x, scaled_moments[Mu][key]);
+                        if ((mask & (1U << l)) && !scaled_moments[Normal].empty())
+                            accumulate(response[Normal][l], x, scaled_moments[Normal][key]);
+                        if ((mask & ~(1U << l)) && !scaled_moments[Lambda].empty())
+                            accumulate(response[Lambda][l], x, scaled_moments[Lambda][key]);
+                    }
+                    continue;
+                }
                 for (unsigned j = 0; j < dim; ++j) {
                     if ((mask & (1U << j)) == 0)
                         continue;
@@ -2134,6 +2153,24 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
                 math.visit(1);
                 const auto& p = probe[index];
                 const auto& response = dual.values()[native_key({p.u, p.v, p.depth})];
+                if (reference) {
+                    const auto& x = left_coefficients[index];
+                    for (unsigned a = 0; a < dim; ++a) {
+                        // D_aa = (lambda + 2 mu) x_a y_a + mu sum_{j!=a} x_j y_j.
+                        accumulate(block[a * dim + a], x[a], response[Normal][a]);
+                        for (unsigned j = 0; j < dim; ++j)
+                            if (j != a)
+                                accumulate(block[a * dim + a], x[j], response[Mu][j]);
+                        for (unsigned b = left == right ? a + 1 : 0; b < dim; ++b) {
+                            if (a == b)
+                                continue;
+                            // D_ab = lambda x_a y_b + mu x_b y_a.
+                            accumulate(block[a * dim + b], x[a], response[Lambda][b]);
+                            accumulate(block[a * dim + b], x[b], response[Mu][a]);
+                        }
+                    }
+                    continue;
+                }
                 for (unsigned b = 0; b < dim; ++b)
                     for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a)
                         for (unsigned j = 0; j < dim; ++j)

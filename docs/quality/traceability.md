@@ -133,7 +133,7 @@
 | N4-01 | [numerical-foundation-adoption-specification.md:6](../specs/foundation/numerical-foundation-adoption-specification.md) | 14 | 4 | 0 |
 | N4-02 | [numerical-foundation-adoption-specification.md:19](../specs/foundation/numerical-foundation-adoption-specification.md) | 301 | 120 | 4 |
 | N4-03 | [numerical-foundation-adoption-specification.md:37](../specs/foundation/numerical-foundation-adoption-specification.md) | 156 | 69 | 2 |
-| N4-04 | [numerical-foundation-adoption-specification.md:47](../specs/foundation/numerical-foundation-adoption-specification.md) | 19 | 14 | 0 |
+| N4-04 | [numerical-foundation-adoption-specification.md:47](../specs/foundation/numerical-foundation-adoption-specification.md) | 20 | 14 | 0 |
 | N4-05 | [numerical-foundation-adoption-specification.md:57](../specs/foundation/numerical-foundation-adoption-specification.md) | 177 | 27 | 6 |
 | N4-06 | [numerical-foundation-adoption-specification.md:75](../specs/foundation/numerical-foundation-adoption-specification.md) | 230 | 96 | 0 |
 | N4-07 | [numerical-foundation-adoption-specification.md:85](../specs/foundation/numerical-foundation-adoption-specification.md) | 104 | 7 | 1 |
@@ -162,7 +162,7 @@
 | SI-D02 | [structural-adopted-specification.md:10](../specs/structure/structural-adopted-specification.md) | 1 | 0 | 0 |
 | SI-D03 | [structural-adopted-specification.md:11](../specs/structure/structural-adopted-specification.md) | 0 | 0 | 0 |
 | SI-D04 | [structural-adopted-specification.md:12](../specs/structure/structural-adopted-specification.md) | 4 | 0 | 0 |
-| SI-D05 | [structural-adopted-specification.md:13](../specs/structure/structural-adopted-specification.md) | 6 | 0 | 1 |
+| SI-D05 | [structural-adopted-specification.md:13](../specs/structure/structural-adopted-specification.md) | 7 | 0 | 1 |
 | SI-D06 | [structural-adopted-specification.md:14](../specs/structure/structural-adopted-specification.md) | 2 | 0 | 1 |
 | SI-D07 | [structural-adopted-specification.md:15](../specs/structure/structural-adopted-specification.md) | 2 | 1 | 0 |
 | SI-D08 | [structural-adopted-specification.md:16](../specs/structure/structural-adopted-specification.md) | 0 | 0 | 0 |
@@ -208,11 +208,11 @@
 | V-AERO | [practical-acceptance-plan.md:36](../requirements/practical-acceptance-plan.md) | 18 | 11 | 0 |
 | V-BEAM | [practical-acceptance-plan.md:32](../requirements/practical-acceptance-plan.md) | 60 | 0 | 0 |
 | V-J1 | [practical-acceptance-plan.md:38](../requirements/practical-acceptance-plan.md) | 1 | 0 | 0 |
-| V-JOINT | [practical-acceptance-plan.md:33](../requirements/practical-acceptance-plan.md) | 35 | 0 | 0 |
+| V-JOINT | [practical-acceptance-plan.md:33](../requirements/practical-acceptance-plan.md) | 36 | 0 | 0 |
 | V-LOAD | [practical-acceptance-plan.md:34](../requirements/practical-acceptance-plan.md) | 5 | 1 | 0 |
 | V-MAT | [practical-acceptance-plan.md:31](../requirements/practical-acceptance-plan.md) | 21 | 0 | 0 |
 | V-MULTI | [practical-acceptance-plan.md:37](../requirements/practical-acceptance-plan.md) | 11 | 5 | 0 |
-| V-PG | [practical-acceptance-plan.md:30](../requirements/practical-acceptance-plan.md) | 48 | 12 | 0 |
+| V-PG | [practical-acceptance-plan.md:30](../requirements/practical-acceptance-plan.md) | 49 | 12 | 0 |
 | V-RECOVER | [practical-acceptance-plan.md:35](../requirements/practical-acceptance-plan.md) | 4 | 0 | 0 |
 | V-SEARCH | [practical-acceptance-plan.md:39](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | V-STATE | [practical-acceptance-plan.md:40](../requirements/practical-acceptance-plan.md) | 5 | 0 | 1 |

@@ -1,4 +1,5 @@
 #include "../numerics/sparse_test_support.hpp"
+#include "pg_flat_elastic_action.hpp"
 #include "pg_flat_joint_response.hpp"
 #include "pg_joint_fold.hpp"
 #include "pg_joint_panel.hpp"
@@ -877,5 +878,81 @@ TEST_CASE("An earlier surface polynomial certifies a row only across its full co
     CHECK(surface_identity(narrow, std::array{x, x, x, x}, weights));
     CHECK_FALSE(surface_identity(narrow, std::array{x, x, y, y}, weights));
     CHECK(surface_identity(math, std::array{x, x, y, y}, weights));
+}
+
+TEST_CASE("The resting tangent integrates each Cartesian pair on a rotated flat panel",
+          "[pg-joint-rest][V-PG][V-JOINT][SI-D05][N4-04][verification]") {
+    Fixture f;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    core::ResourcePlan plan{profile};
+    const auto limits = query_limits();
+    const auto patch = panel_at(Q{1} / 2, Q{1} / 10, Q{1} / 2, Q{1} / 20, true, workspace, plan);
+    const auto placement = take(PgFlatPlacement::prepare(
+        patch, {take(patch.info()).identity, patch.reference_coordinates()}, limits, plan));
+    const auto state = take(placement.gradient(patch, 0, limits, plan));
+    const auto moments = take(PgFlatMoments::prepare(limits, plan));
+    constexpr std::array<core::Index, 4> columns{0, 1, 2, 54};
+    constexpr std::size_t n = 3 * columns.size(), count = n * (n + 1) / 2;
+    const auto basis =
+        take(PgFlatOriginalBasisVolume::prepare(patch, state, columns, limits, plan));
+    // Direct prism integration of products of derivatives, independent
+    // of the packed constitutive tables and integer contraction.
+    const auto factorial = [](unsigned degree) {
+        Q result{1};
+        for (unsigned j = 2; j <= degree; ++j)
+            result *= j;
+        return result;
+    };
+    std::array<std::array<Q, n>, n> gram{};
+    for (std::size_t i = 0; i < columns.size(); ++i)
+        for (std::size_t j = i; j < columns.size(); ++j)
+            for (const auto& x : take(basis.gradient(i)))
+                for (const auto& y : take(basis.gradient(j))) {
+                    const auto a = x.u + y.u, b = x.v + y.v;
+                    const Q integral = q(state.jacobian_cubic_metres) * factorial(a) *
+                                       factorial(b) /
+                                       (factorial(a + b + 2) * (x.depth + y.depth + 1));
+                    for (unsigned r = 0; r < 3; ++r)
+                        for (unsigned s = 0; s < 3; ++s)
+                            gram[3 * i + r][3 * j + s] +=
+                                integral * q(x.physical[r]) * q(y.physical[s]);
+                }
+    auto scratch = take(PgFlatNativeTangentWorkspace::prepare(count, limits, plan));
+    const auto check = [&](const Q& lambda, const Q& mu, std::uint64_t upper) {
+        const auto l = exact(f, lambda), twice = exact(f, 2 * mu);
+        const auto kernel =
+            take(PgFlatTangentMoments::prepare_viscosity(moments, {l, twice}, state, limits, plan));
+        auto triangle = take(kernel.assemble_native(basis, count, limits, plan,
+                                                    PgFlatTangentAssembly::Exact, &scratch));
+        CHECK(triangle.work.scalar_operations <= upper);
+        if (mu == 0)
+            CHECK(triangle.work.allocated_owned_payload_bytes == 0);
+        std::size_t used = 0;
+        for (std::size_t column = 0; column < n; ++column)
+            for (std::size_t row = 0; row <= column; ++row) {
+                const auto i = row - row % 3, j = column - column % 3;
+                Q value = lambda * gram[row][column] + mu * gram[i + column % 3][j + row % 3];
+                if (row % 3 == column % 3)
+                    for (unsigned k = 0; k < 3; ++k)
+                        value += mu * gram[i + k][j + k];
+                if (value == 0)
+                    continue;
+                REQUIRE(used < triangle.entries().size());
+                const auto& entry = triangle.entries()[used++];
+                CHECK(entry.row == 3 * columns[row / 3] + static_cast<core::Index>(row % 3));
+                CHECK(entry.column ==
+                      3 * columns[column / 3] + static_cast<core::Index>(column % 3));
+                CHECK(q(entry.newtons_per_metre) == value);
+            }
+        CHECK(used == triangle.entries().size());
+        if (lambda != 0 || mu != 0)
+            CHECK(used > 0);
+        const auto recycled = scratch.recycle(std::move(triangle));
+        REQUIRE(recycled);
+    };
+    check(-1, Q{3} / 2, 27471);
+    check(2, 0, 16664);
+    check(0, 0, 312);
+    check(0, 1, 20816);
 }
 } // namespace
