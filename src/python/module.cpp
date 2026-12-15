@@ -735,6 +735,16 @@ template <class Call>
 auto interruptible(core::Operation operation, const Call& call) {
     using Result = decltype(call(std::declval<const std::stop_token&>()));
     static_assert(std::is_nothrow_move_constructible_v<Result>);
+    const auto failure = [operation](core::FailureCode code, std::string_view stage) -> Result {
+        const core::Failure reason{code, operation};
+        using Error = typename Result::error_type;
+        if constexpr (std::is_same_v<Error, core::Failure>)
+            return std::unexpected(reason);
+        else if constexpr (std::is_same_v<Error, uvlas::app::ResultInspectionFailure>)
+            return std::unexpected(Error{reason, stage});
+        else
+            return std::unexpected(Error{reason, stage, {}, {}});
+    };
     const auto environment = core::current_floating_point_environment();
     std::optional<Result> result;
     std::binary_semaphore ready{0};
@@ -765,15 +775,14 @@ auto interruptible(core::Operation operation, const Call& call) {
             }
         }
     } catch (const std::system_error&) {
-        return Result{std::unexpected(uvlas::app::CaseValidationFailure{
-            {core::FailureCode::ResourceExceeded, operation}, "static worker", {}, {}})};
+        return failure(core::FailureCode::ResourceExceeded, "operation worker");
     }
+    // Dispatch a signal that arrived during the final wait before copying
+    // the selected result (up to 256 MiB) into a Python object.
+    if (PyErr_CheckSignals() != 0)
+        throw py::error_already_set{};
     if (!result)
-        return Result{std::unexpected(
-            uvlas::app::CaseValidationFailure{{core::FailureCode::Unsupported, operation},
-                                              "worker floating-point environment",
-                                              {},
-                                              {}})};
+        return failure(core::FailureCode::Unsupported, "worker floating-point environment");
     return std::move(*result);
 }
 
@@ -982,10 +991,10 @@ PYBIND11_MODULE(_uvlas, module) {
         "load_case",
         [](const std::filesystem::path& path) {
             return boundary(core::Operation::PrepareModel, [&] {
-                auto result = [&] {
-                    const py::gil_scoped_release release;
-                    return uvlas::app::validate_case_file(path);
-                }();
+                auto result = interruptible(core::Operation::PrepareModel,
+                                            [&](const std::stop_token& stop) noexcept {
+                                                return uvlas::app::validate_case_file(path, stop);
+                                            });
                 if (!result)
                     return case_failure(result.error());
                 return Reply{py::cast(std::move(*result))};
@@ -1002,10 +1011,10 @@ PYBIND11_MODULE(_uvlas, module) {
                     return Reply{encoded.error()};
                 }
                 const auto bytes = std::as_bytes(std::span{encoded->data(), encoded->size()});
-                auto result = [&] {
-                    const py::gil_scoped_release release;
-                    return uvlas::app::validate_case_memory(bytes, reference_root);
-                }();
+                auto result = interruptible(
+                    core::Operation::PrepareModel, [&](const std::stop_token& stop) noexcept {
+                        return uvlas::app::validate_case_memory(bytes, reference_root, stop);
+                    });
                 if (!result)
                     return case_failure(result.error());
                 return Reply{py::cast(std::move(*result))};
@@ -1058,10 +1067,11 @@ PYBIND11_MODULE(_uvlas, module) {
         "si_catalog",
         [](const uvlas::app::ValidatedCase& input) {
             return boundary(core::Operation::PrepareModel, [&] {
-                const auto result = [&] {
-                    const py::gil_scoped_release release;
-                    return uvlas::app::si_catalog_preview(input);
-                }();
+                const auto result = interruptible(
+                    core::Operation::PrepareModel, [&](const std::stop_token& stop) noexcept {
+                        return uvlas::app::si_catalog_preview(
+                            input, uvlas::app::si_host_output_bytes, stop);
+                    });
                 if (!result)
                     return Reply{result.error()};
                 return Reply{py::bytes(result->values().data(), result->size())};
@@ -1075,14 +1085,14 @@ PYBIND11_MODULE(_uvlas, module) {
             return boundary(core::Operation::WriteResults, [&] {
                 if (provenance && resolved_case)
                     return invalid(core::Operation::WriteResults);
-                const auto result = [&] {
-                    const py::gil_scoped_release release;
-                    using uvlas::app::InspectionOutput;
-                    const auto output = provenance      ? InspectionOutput::Provenance
-                                        : resolved_case ? InspectionOutput::ResolvedCase
-                                                        : InspectionOutput::Status;
-                    return uvlas::app::inspect_result_file(directory, output);
-                }();
+                using uvlas::app::InspectionOutput;
+                const auto output = provenance      ? InspectionOutput::Provenance
+                                    : resolved_case ? InspectionOutput::ResolvedCase
+                                                    : InspectionOutput::Status;
+                const auto result = interruptible(
+                    core::Operation::WriteResults, [&](const std::stop_token& stop) noexcept {
+                        return uvlas::app::inspect_result_file(directory, output, stop);
+                    });
                 if (!result) {
                     return Reply{result.error().failure};
                 }

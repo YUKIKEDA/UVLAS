@@ -2,6 +2,8 @@
 
 #include "source_digest.hpp"
 
+#include <boost/hash2/sha2.hpp>
+
 #include <algorithm>
 #include <limits>
 #include <utility>
@@ -220,7 +222,19 @@ core::Result<ReferenceFileSnapshot> ReferenceFileSnapshot::read_from_handle(
     if (*after != *before) {
         return reject(ReferenceFileFailure::Modified);
     }
-    const auto digest = source_digest(bytes);
+    // Keep the same cancellation granularity after the final metadata check
+    // even when the entire payload is already resident in memory.
+    boost::hash2::sha2_256 hash;
+    auto remaining = bytes;
+    while (!remaining.empty()) {
+        if (stop.stop_requested()) {
+            return cancelled();
+        }
+        const auto count = std::min(read_chunk, remaining.size());
+        hash.update(remaining.data(), count);
+        remaining = remaining.subspan(count);
+    }
+    const auto digest = finish_source_digest(hash);
     if (stop.stop_requested()) {
         return cancelled();
     }

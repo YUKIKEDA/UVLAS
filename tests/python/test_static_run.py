@@ -6,11 +6,14 @@ import hashlib
 import importlib
 import json
 import math
+import os
 import runpy
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir
@@ -1372,6 +1375,47 @@ class StaticRun(unittest.TestCase):
         for owned, wanted in snapshots:
             self.assertEqual(owned, wanted)
 
+    def interrupt_inspection(self, resolved):
+        # IO4-02. Signal only this process after the reader has opened
+        # the largest accepted file. No assumption about disk or CPU speed.
+        def reading():
+            for fd in Path("/proc/self/fd").iterdir():
+                try:
+                    if fd.samefile(resolved):
+                        return True
+                except FileNotFoundError:
+                    pass
+            return False
+
+        stop = threading.Event()
+
+        def notify():
+            while not stop.wait(0.002):
+                if reading():
+                    os.kill(os.getpid(), signal.SIGINT)
+                    return
+
+        class Cancelled(Exception):
+            pass
+
+        def handler(_signum, _frame):
+            # A delayed signal after constructing the Python result would
+            # still raise an exception but the file would already be closed.
+            self.assertTrue(reading(), "SIGINT handled only after the read")
+            raise Cancelled
+
+        sender = threading.Thread(target=notify)
+        saved = signal.signal(signal.SIGINT, handler)
+        try:
+            sender.start()
+            with self.assertRaises(Cancelled):
+                uvlas.inspect_result(self.output, resolved_case=True)
+        finally:
+            stop.set()
+            sender.join()
+            signal.signal(signal.SIGINT, saved)
+        self.assertFalse(reading())
+
     def test_inspection_capacity(self):
         self.inputs(flat_input(0))
         result = uvlas.run(self.case, si_requirements=self.si)
@@ -1404,6 +1448,8 @@ class StaticRun(unittest.TestCase):
             self.assertEqual(captured.tell(), limit)
             captured.seek(0)
             self.assertEqual(hashlib.file_digest(captured, "sha256").hexdigest(), digest)
+        if sys.platform.startswith("linux"):
+            self.interrupt_inspection(resolved)
         owned = uvlas.inspect_result(self.output, resolved_case=True)
         self.assertTrue(owned.ok)
         with resolved.open("ab") as stream:
