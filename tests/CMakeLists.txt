@@ -1341,7 +1341,7 @@ if(TARGET uvlas_app_recovery)
         add_test(NAME python.static_import_consistency COMMAND ${import_test}
             LoadedImport.test_thickness_mismatch LoadedImport.test_material_mismatch)
         set_tests_properties(python.static_import_consistency PROPERTIES
-            LABELS "IO4-01;IO4-02;IO4-04;integration;negative;verification" TIMEOUT 240)
+            LABELS "IO4-01;IO4-02;IO4-03;IO4-04;IO4-05;FD-11;integration;negative;verification" TIMEOUT 240)
         add_test(NAME python.static_inspection_capacity COMMAND ${static_run_test}
             StaticRun.test_inspection_capacity)
         set_tests_properties(python.static_inspection_capacity PROPERTIES
@@ -1495,10 +1495,18 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
                 PROCESSORS 4 TIMEOUT 7500)
             add_test(NAME python.static_visualization COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_visualization.py"
-                "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>")
+                "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>"
+                StaticVisualization.test_static_layer_series)
             set_tests_properties(python.static_visualization PROPERTIES
                 LABELS "IO4-01;IO4-02;IO4-05;IO4-06;FD-11;V-STATE;integration;verification"
                 PROCESSORS 4 TIMEOUT 11000)
+            add_test(NAME python.static_imported_surfaces COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_visualization.py"
+                "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>"
+                StaticVisualization.test_imported_surfaces)
+            set_tests_properties(python.static_imported_surfaces PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-03;IO4-04;IO4-05;FD-11;V-USE;integration;verification"
+                PROCESSORS 4 TIMEOUT 7500)
             add_test(NAME python.static_import_recovery COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_import.py"
                 "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>"

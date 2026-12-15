@@ -58,6 +58,12 @@ def flat_input(iterations):
     return case
 
 
+def enable_visualization(case):
+    case["output"]["visualization"].update(
+        enabled=True, reference_geometry=True, current_geometry=True, layers=["1"]
+    )
+
+
 def uniaxial_plate(*, young=200, imported=None, separate=False):
     case = flat_input(4)
     case["resources"]["checkpoint_temporary_bytes"] = 1 << 20

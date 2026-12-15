@@ -1,5 +1,6 @@
 """IO4-05, FD-11, V-STATE. Check accepted layer surfaces against uniform extension."""
 
+import hashlib
 import json
 import runpy
 import tempfile
@@ -13,14 +14,34 @@ FIXTURE = runpy.run_path(str(Path(__file__).with_name("test_static_run.py")))
 uvlas = FIXTURE["uvlas"]
 
 
-def enable_visualization(case):
-    case["output"]["visualization"].update(
-        enabled=True, reference_geometry=True, current_geometry=True, layers=["1"]
-    )
+enable_visualization = FIXTURE["enable_visualization"]
 
 
 def read_files(directory):
     return {p.name: p.read_bytes() for p in directory.iterdir()}
+
+
+def prepare_inputs(folder, kind):
+    folder.mkdir()
+    here = Path(__file__).resolve().parent
+    load = runpy.run_path(str(here / f"{kind}_input.py"))[kind + "_input"]
+    declare = load(folder, here.parent / "io/fixtures/r05-dead-traction-v1" / kind)
+
+    def change(case):
+        declare(case)
+        enable_visualization(case)
+
+    source, pressure, docs = FIXTURE["uniaxial_plate"](imported=change, separate=True)
+    for name, data in (docs | {"case.json": source}).items():
+        (folder / name).write_bytes(data)
+    requests = FIXTURE["requests"](folder / "case.json")
+    (folder / "requests.json").write_bytes(FIXTURE["encode"](requests))
+    return pressure
+
+
+def expected_observations(pressure):
+    force = pressure / 50
+    return [Fraction(3, 4 * 2**28), 0, 0, -force, 0, 0, 0, 3 * force, -force / 2]
 
 
 class StaticVisualization(unittest.TestCase):
@@ -122,6 +143,49 @@ class StaticVisualization(unittest.TestCase):
                         tol * (200 if field.startswith("stress") else 1),
                     )
 
+    def check_run(self, source, pressure, output):
+        data = read_files(output)
+        self.assertEqual(len(data), 7)
+        self.assertEqual(uvlas.inspect_result(output).value, data["status.json"])
+        FIXTURE["StaticRun"]().check_loaded_result(
+            data, expected_observations(pressure), source, checkpoint="0"
+        )
+        self.check_plate(data)
+        return data
+
+    def test_imported_surfaces(self):
+        kinds = ("gmsh", "nastran")
+
+        def run(folder, kind, role):
+            pressure = prepare_inputs(folder, kind)
+            original = read_files(folder)
+            source = original["case.json"]
+            request = json.loads(original["requests.json"])
+            self.assertEqual(request["source_sha256"], hashlib.sha256(source).hexdigest())
+            self.assertEqual(len(request["quantities"]), {"gmsh": 275, "nastran": 273}[kind])
+            FIXTURE["StaticRun"]().invoke_recovery(role, "run", folder, timeout=7300)
+            for name, data in original.items():
+                self.assertEqual((folder / name).read_bytes(), data)
+            return self.check_run(source, pressure, folder / "results")
+
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=4) as pool:
+            root = Path(directory)
+            jobs = {
+                (k, r): pool.submit(run, root / f"{k}-{r}", k, r)
+                for k in kinds
+                for r in ("cli", "python")
+            }
+            results = {key: t.result() for key, t in jobs.items()}
+        for kind in kinds:
+            self.assertEqual(results[kind, "cli"], results[kind, "python"])
+        for name in (
+            "observations.csv",
+            "segment-0.pvd",
+            "accepted-0-part-0.vtu",
+            "accepted-0-part-1.vtu",
+        ):
+            self.assertEqual(results["gmsh", "cli"][name], results["nastran", "cli"][name])
+
     def test_static_layer_series(self):
         source, pressure, references = FIXTURE["uniaxial_plate"](
             imported=enable_visualization, separate=True
@@ -172,8 +236,7 @@ class StaticVisualization(unittest.TestCase):
 
     def check_results(self, cli, python, resumed, restored, *, pressure, source):
         self.assertEqual(len(cli), 7)
-        force = pressure / 50
-        expected = [Fraction(3, 4 * 2**28), 0, 0, -force, 0, 0, 0, 3 * force, -force / 2]
+        expected = expected_observations(pressure)
         FIXTURE["StaticRun"]().check_loaded_plate(
             {
                 ("cli", "run"): cli,

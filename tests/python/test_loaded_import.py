@@ -19,13 +19,15 @@ IMPORTS = ("gmsh", "nastran")
 ROLES = ("cli", "python")
 
 
-def inputs(folder, kind, *, mismatch=None):
+def inputs(folder, kind, *, mismatch=None, visualize=False):
     folder.mkdir()
     load = runpy.run_path(str(HERE / f"{kind}_input.py"))[f"{kind}_input"]
     declare = load(folder, FIXTURES / kind)
 
     def imported(case):
         declare(case)
+        if visualize:
+            STATIC["enable_visualization"](case)
         if mismatch is not None:
             # Keep all file digests, the physical-condition fingerprint and the
             # SI declaration in agreement. Only the imported shell is different.
@@ -74,10 +76,15 @@ class LoadedImport(unittest.TestCase):
         self.check_mismatch("nastran", "stiffness")
 
     def check_mismatch(self, kind, mismatch):
+        for visualize in (False, True):
+            with self.subTest(kind=kind, visualize=visualize):
+                self.check_rejection(kind, mismatch, visualize=visualize)
+
+    def check_rejection(self, kind, mismatch, *, visualize):
         failures = []
         for role in ROLES:
-            folder = self.root / f"{kind}-{role}"
-            inputs(folder, kind, mismatch=mismatch)
+            folder = self.root / f"{kind}-{role}-{visualize}"
+            inputs(folder, kind, mismatch=mismatch, visualize=visualize)
             original = files(folder)
             case = folder / "case.json"
             requirements = folder / "requests.json"
