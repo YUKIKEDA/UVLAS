@@ -10,12 +10,13 @@
 |---|---|---|---|
 | [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目あり | 平板の接合では面拘束と転置が18条件すべてで通り、連立求解と反力は10条件で通った。R-05は3入力とも64 MiBで初回の線探索を終え、次の候補の評価に進んだ | R-05の3入力で64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁はV-BEAMの全系列に合格するか |
 | [IM-03 空力](#im-03-空力) | 13段階中6段階 | 混在Caseで後流を3回連続で放出した。後流を2行保持し、古い1行を除きながら残る点と新しい点を異なる積分法で移流した。V-MULTIの16観測で、格子・コア・後流長・計算方法の差を足しても振幅と位相が許容差内だった | 同じ時刻で時間刻みを半分ずつにすると荷重と変位はどう変わるか。さらに細かい格子で誤差を評価できるか |
-| [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | 一様引張の平板を内部関数で保存し、CLIとPythonで移設後に再開した。GmshとNastranでも移設後の9成分を解析解と照合した。CLIとPythonの求解・再開後に平板の両面の位置と応力を出力した | 配布版で保存を指定し、外部参照を含む載荷計算を再開できるか |
+| [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | 一様引張の平板を内部関数で保存し、CLIとPythonで移設後に再開した。GmshとNastranでも移設後の9成分を解析解と照合した。CLIとPythonで異材4層の上下面192点を解析値と照合した | 配布版で保存を指定し、外部参照を含む載荷計算を再開できるか |
 
 [提出済みのPR一覧](#提出済みのpr一覧)と[並行作業と先行条件](#並行作業と先行条件)を参照。
 
 ## 12月15日の進捗
 
+- **異なる材料を重ねた4層の平板** [#663](https://github.com/YUKIKEDA/UVLAS/pull/663)で、求解に使った各層の材料から上下面の応力を求めた。全192点で解析値と照合し、3か所の界面で両側の応力を平均する誤りをすべて検出した。CLIとPythonの13ファイルはバイト単位で一致した。CLIで内側2層だけを選んでも、96点の全厚は全層の出力から求めた外面間の距離と $10^{-12}$ m以内で一致した。
 - **R-05の実行上限** [#612の積分順序の変更](https://github.com/YUKIKEDA/UVLAS/commit/f58a0e0dc41b3eb7695bbb97c821f608bdda1bff)で、厚さ方向の積分を先に行うようにした。LinuxでNastran入力を各1回測ると、起動から4回目の接線組み立て直前までのCPU時間は188.56秒から174.34秒になった。累積確保量はどちらも219,365,157 Bだった。3種類の入力とも、上限を1 TiBに広げた試験では平衡と9件の観測結果を確認できた。64 MiBでは初回の線探索後に次の候補を評価する途中で上限を超えた。64 MiB・10秒以内での求解は未達である。
 - **層間で消去する拘束行** [#662](https://github.com/YUKIKEDA/UVLAS/pull/662)で、共通辺での係数の和と、隣り合う4区画の係数の関係を使った。面内分割2では、層間の1面ごとに個別に消去する行が164行から124行に減った。追加の982行について全列の係数を独立に照合した。連立求解と反力が通った条件は引き続き18条件中10条件である。
 - **板を重ねた面の拘束** [#661](https://github.com/YUKIKEDA/UVLAS/pull/661)で、層間の拘束を面内の2方向で照合した。面内分割2の2層と4層で、厚さ0.05 mと0.1 mを合わせて新たに288行が一致することを全列の有理係数で確認した。面内分割1の2層で、疎チャートの準備の累積確保量は8,958,784 Bから8,786,624 Bに減った。#640と#654の記録では、この2層のCPU時間と演算回数が厚さごとに逆になっていた。厚さ別に再実行し、出力のハッシュを照合して訂正した。行数、項数、累積確保量は変わらない。
@@ -302,7 +303,7 @@
 
 ### IM-06の提出分
 
-- [観測参照のエラー位置 #638](https://github.com/YUKIKEDA/UVLAS/pull/638)、[検証用wheelでの参照先の移設 #639](https://github.com/YUKIKEDA/UVLAS/pull/639)、[再開時の観測条件 #643](https://github.com/YUKIKEDA/UVLAS/pull/643)、[右辺の成分数と余分な状態 #645](https://github.com/YUKIKEDA/UVLAS/pull/645)、[CLIの中断 #647](https://github.com/YUKIKEDA/UVLAS/pull/647)、[右辺の非有限値の検出 #648](https://github.com/YUKIKEDA/UVLAS/pull/648)、[読み取り中の中断 #649](https://github.com/YUKIKEDA/UVLAS/pull/649)、[移設後のCase検査 #650](https://github.com/YUKIKEDA/UVLAS/pull/650)、[再開元への書き込みの防止 #652](https://github.com/YUKIKEDA/UVLAS/pull/652)、[静的平板の可視化 #656](https://github.com/YUKIKEDA/UVLAS/pull/656)、[外部メッシュの平板の可視化 #657](https://github.com/YUKIKEDA/UVLAS/pull/657)
+- [観測参照のエラー位置 #638](https://github.com/YUKIKEDA/UVLAS/pull/638)、[検証用wheelでの参照先の移設 #639](https://github.com/YUKIKEDA/UVLAS/pull/639)、[再開時の観測条件 #643](https://github.com/YUKIKEDA/UVLAS/pull/643)、[右辺の成分数と余分な状態 #645](https://github.com/YUKIKEDA/UVLAS/pull/645)、[CLIの中断 #647](https://github.com/YUKIKEDA/UVLAS/pull/647)、[右辺の非有限値の検出 #648](https://github.com/YUKIKEDA/UVLAS/pull/648)、[読み取り中の中断 #649](https://github.com/YUKIKEDA/UVLAS/pull/649)、[移設後のCase検査 #650](https://github.com/YUKIKEDA/UVLAS/pull/650)、[再開元への書き込みの防止 #652](https://github.com/YUKIKEDA/UVLAS/pull/652)、[静的平板の可視化 #656](https://github.com/YUKIKEDA/UVLAS/pull/656)、[外部メッシュの平板の可視化 #657](https://github.com/YUKIKEDA/UVLAS/pull/657)、[異材4層の界面での応力 #663](https://github.com/YUKIKEDA/UVLAS/pull/663)
 - [SI変換と反復上限 #614](https://github.com/YUKIKEDA/UVLAS/pull/614)、[4経路の移設再開 #618](https://github.com/YUKIKEDA/UVLAS/pull/618)、[配布版での結果確認 #620](https://github.com/YUKIKEDA/UVLAS/pull/620)、[円筒の層境界の可視化 #623](https://github.com/YUKIKEDA/UVLAS/pull/623)、[Nastranの連結梁 #627](https://github.com/YUKIKEDA/UVLAS/pull/627)、[辞書入力の出力先 #628](https://github.com/YUKIKEDA/UVLAS/pull/628)、[連結梁の静解析の準備 #629](https://github.com/YUKIKEDA/UVLAS/pull/629)、[連結梁の静解析と観測 #632](https://github.com/YUKIKEDA/UVLAS/pull/632)、[梁の観測軸 #633](https://github.com/YUKIKEDA/UVLAS/pull/633)
 - [取得したCaseの準備 #583](https://github.com/YUKIKEDA/UVLAS/pull/583)、[SI変換の境界 #590](https://github.com/YUKIKEDA/UVLAS/pull/590)、[材料点の位置 #593](https://github.com/YUKIKEDA/UVLAS/pull/593)、[観測軸の指定 #609](https://github.com/YUKIKEDA/UVLAS/pull/609)
 - [Pythonで取得したCaseの準備と出力先 #571](https://github.com/YUKIKEDA/UVLAS/pull/571)
