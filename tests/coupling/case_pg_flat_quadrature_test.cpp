@@ -2639,6 +2639,8 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
     add_observation("2", "[1.125,0.25,0.5]", "interior");
     add_observation("3", "[0.75,0.25,1]", "upper");
     add_observation("4", "[0.75,0.25,0.5]", "upper");
+    add_observation("6", "[0.75,0.25,0.5]", "interior");
+    observations.back().set("quantity", fixture::string("position"));
     add_observation("5", "[0.75,0.25,0.5]", "interior");
     observations.back().set("basis", fixture::json(R"({
         "kind":"explicit", "rotation":[[0,0,1],[1,0,0],[0,1,0]]
@@ -2713,10 +2715,26 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
     reject(prepare(2), core::FailureCode::GeometryInvalid);
     reject(prepare(4), core::FailureCode::GeometryInvalid);
     reject(prepare(5), core::FailureCode::Unsupported);
+    using coupling::detail::CasePgFlatPosition;
+    reject(prepare(6), core::FailureCode::Unsupported);
+    reject(CasePgFlatPosition::prepare(source, chart, core::ObservationId{1}, work, memory),
+           core::FailureCode::Unsupported);
+    const auto position = fixture::take(
+        CasePgFlatPosition::prepare(source, chart, core::ObservationId{6}, work, memory));
+    const auto point = fixture::take(position.recover(chart, {id, q.values()}, work, memory));
+    // X=1+h*zeta/2, Y=2+3*s+t/4, Z=3+2*t in this rotated skew plate.
+    const std::array<Q, 3> world{1 + Q{127, 200'000}, 2 + Q{9, 4} + Q{1, 16}, Q{7, 2}};
+    for (std::size_t a = 0; a < 3; ++a) {
+        const Q expected = world[a] + direction[a] * Q{9, 4};
+        CHECK(exact(point[a].lower) == expected);
+        CHECK(exact(point[a].upper) == expected);
+    }
     reject(prepare(80), core::FailureCode::InvalidInput);
 
     auto wrong_chart_id = id;
     wrong_chart_id.bytes.back() ^= std::byte{1};
+    reject(position.recover(chart, {wrong_chart_id, q.values()}, work, memory),
+           core::FailureCode::StaleGeneration);
     reject(displacement.recover(chart, {wrong_chart_id, q.values()}, work, memory),
            core::FailureCode::StaleGeneration);
     reject(displacement.recover(chart, {id, q.values().first(1)}, work, memory),

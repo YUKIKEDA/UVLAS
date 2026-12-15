@@ -181,6 +181,8 @@ if not checked.ok:
 
 静的な平板1枚を、CLIとPythonから同じC++の処理で解析できる。元のCaseには `restart` を書かない。Caseの主求積を使い、荷重係数を固定し、Newton法の相対許容差をゼロにした場合が対象である。[数量別のSI変換要求](specs/foundation/public-si-requirements-contract.md)をファイルで渡す。
 
+シェルの材料点を世界座標で観測するには、`observations` の要素に `kind: "point"` と `basis: {"kind":"world"}` を指定する。`quantity` が `"position"` なら現在位置、`"displacement"` なら同じ点の参照位置からの変位を得る。`output.observations.observations` に観測 ID を列挙すると、その順に各点の x、y、z 成分を `observations.csv` に m 単位で出力する。[上面・下面・内部の例](verification/IM-06/standalone-flat-resume.md#材料点の現在位置と変位)では、一つの Case で両方の量を観測する。現在位置の観測には外部の比較参照を指定できない。
+
 `model.geometry` の PG 形状に加え、対応する Gmsh または Nastran の宣言を一つ指定できる。メッシュと対応表の相対パスは Case の親ディレクトリを起点とする。[一様引張の例](verification/IM-06/standalone-flat-resume.md#一様引張の平板を-gmsh-と-nastran-で指定する)では、Gmsh は MSH 4.1 ASCII と対応表、Nastran は単一の Bulk Data ファイルと対応表を使う。外部入力の厚さや材料が Case と一致しない場合、`prepare` は結果を作らずに停止し、`run` は失敗を記録して停止する。
 
 ```sh

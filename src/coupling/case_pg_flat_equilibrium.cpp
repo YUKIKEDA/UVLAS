@@ -19,8 +19,8 @@ using pg::detail::partition_index;
 using pg::detail::partition_mul;
 using pg::detail::partition_take;
 constexpr auto operation = core::Operation::AdvanceTrial;
-using Observation =
-    std::variant<std::monostate, CasePgFlatDisplacement, CasePgFlatReactionObservation>;
+using Observation = std::variant<std::monostate, CasePgFlatDisplacement, CasePgFlatPosition,
+                                 CasePgFlatReactionObservation>;
 
 core::PlannedBuffer<Observation>
 prepare_observations(const io::SiCase& source, const CasePgChart& chart,
@@ -33,6 +33,9 @@ prepare_observations(const io::SiCase& source, const CasePgChart& chart,
         const auto& declaration = observations[index];
         if (declaration.kind == CasePgFlatObservationKind::Displacement) {
             prepared.values()[index] = partition_take(CasePgFlatDisplacement::prepare(
+                source, chart, declaration.id, limits.trial.arithmetic, plan));
+        } else if (declaration.kind == CasePgFlatObservationKind::Position) {
+            prepared.values()[index] = partition_take(CasePgFlatPosition::prepare(
                 source, chart, declaration.id, limits.trial.arithmetic, plan));
         } else {
             prepared.values()[index] = partition_take(CasePgFlatReactionObservation::prepare(
@@ -64,6 +67,13 @@ Observations recover_observations(const CasePgChart& chart, const CasePgFlatIter
             value.kind = CasePgFlatObservationKind::Displacement;
             std::move(observed.displacement_metres.begin(), observed.displacement_metres.end(),
                       value.values.begin());
+            views.values()[index] = {value.id, std::span{value.values}.first(3)};
+        } else if (const auto* position = std::get_if<CasePgFlatPosition>(&observer)) {
+            auto observed =
+                partition_take(position->recover(chart, iterate.placement(), limits, plan));
+            value.id = position->id();
+            value.kind = CasePgFlatObservationKind::Position;
+            std::move(observed.begin(), observed.end(), value.values.begin());
             views.values()[index] = {value.id, std::span{value.values}.first(3)};
         } else {
             const auto* reaction = std::get_if<CasePgFlatReactionObservation>(&observer);
@@ -793,8 +803,7 @@ CasePgFlatEquilibriumAccepted::compare_observation(
                     }
                 }
                 if (observation == retained.end() || observation->kind != kind ||
-                    reference.size() !=
-                        (kind == CasePgFlatObservationKind::Displacement ? 3U : 6U) ||
+                    reference.size() != (kind == CasePgFlatObservationKind::Reaction ? 6U : 3U) ||
                     std::ranges::none_of(reference,
                                          [](const auto& value) { return value.has_value(); }))
                     partition_fail(FailureCode::InvalidInput);
