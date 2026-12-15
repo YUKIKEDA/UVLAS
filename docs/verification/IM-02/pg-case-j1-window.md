@@ -67,3 +67,15 @@ ctest --test-dir out/build/linux-release -R '^coupling\.mixed_(startup|step_inpu
 3回目の構造では直前の2時刻の履歴が必要である。独立座標の速度216成分と運動方程式の残差216成分を全履歴の場合と同じ方法で調べる。
 3回目の計算結果に対し、2回目の放出に使った古い履歴から次の入力を作ろうとすると、`StaleGeneration` で拒否することを確かめる。
 同じ計算結果に正しい履歴を渡して、3回目に収束した解を読み出す。
+
+Linux Release の `coupling.mixed_repeated_retirement` は 3,285.10 秒で6,880件の検査に通った。
+3回目に残る後流4点の移流残差12成分は、誤差半径を含めて全て $10^{-9}$ m/s 未満だった。
+構造の独立座標の速度216成分は、3時刻の位置から有理数で求めた値と一致した。
+運動方程式を慣性力、弾性力、構造面に戻した荷重から組み直すと、残差216成分は区間の両端で絶対値が $10^{-8}$ N 未満、製品が返した値との差が $10^{-9}$ N 未満だった。
+2回目の放出に使った履歴を渡すと `StaleGeneration` が返り、その後に3回目の正しい履歴で解を取得できた。
+
+上記と同じビルドで次の試験を実行した。
+
+```sh
+ctest --test-dir out/build/linux-release -R '^coupling\.mixed_repeated_retirement$' --output-on-failure
+```
