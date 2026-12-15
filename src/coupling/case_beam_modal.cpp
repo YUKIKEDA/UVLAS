@@ -370,10 +370,14 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                 static_cast<void>(partition_take(eig::detail::qualify_two_word_original_mass(
                     certified_m, request.limits.backend_memory, plan)));
                 check_budget();
+                // Eliminate the plate before the chain. Its mass couples to the tip
+                // alone, so the update on the beam side is confined to the tip block.
+                const auto coordinates = shell ? eig::detail::CandidateOrder::Reverse
+                                               : eig::detail::CandidateOrder::Forward;
                 auto candidate = partition_take(eig::detail::generalized_two_word_candidate(
                     candidate_k, candidate_m, request.scales.metric.components,
                     request.scales.metric.eigenvalue_scale, retained->generation,
-                    request.limits.backend_memory, plan));
+                    request.limits.backend_memory, plan, coordinates));
                 const auto bounds = partition_take(eig::detail::bound_two_word_generalized(
                     certified_k, certified_m, candidate, request.scales.metric.components,
                     request.scales.metric.eigenvalue_scale, request.scales.mass_scale,

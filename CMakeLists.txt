@@ -216,6 +216,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
     src/coupling/case_beam_reference_velocity.cpp
     src/coupling/case_beam_inertia_newton.cpp
     src/coupling/case_beam_modal.cpp
+    src/coupling/pg_beam_rest_shell.cpp
     src/coupling/case_beam_step_state.cpp
     src/coupling/case_beam_loaded_startup.cpp
     src/coupling/case_beam_first_newton.cpp
