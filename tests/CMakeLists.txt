@@ -1278,6 +1278,7 @@ if(TARGET uvlas_app_recovery)
         add_test(NAME python.static_run_inputs COMMAND ${static_run_test}
             StaticRun.test_inputs StaticRun.test_exhausted StaticRun.test_prepare_inputs
             StaticRun.test_owned_prepare_inputs StaticRun.test_owned_run_roots
+            StaticRun.test_si_file_precision
             StaticRun.test_inspection StaticRun.test_external_reference_admission
             StaticRun.test_loaded_reference)
         set(import_test "${Python3_EXECUTABLE}" -I
@@ -1293,7 +1294,7 @@ if(TARGET uvlas_app_recovery)
             LABELS "IO4-01;IO4-02;IO4-05;integration;negative;verification"
             PROCESSORS 2 TIMEOUT 240)
         set_tests_properties(python.static_run_inputs PROPERTIES
-            LABELS "IO4-01;IO4-02;IO4-05;FD-08;FD-11;integration;negative;verification" TIMEOUT 90)
+            LABELS "IO4-01;IO4-02;IO4-05;FD-08;FD-10;FD-11;integration;negative;verification" TIMEOUT 90)
     endif()
     add_test(NAME coupling.case_pg_flat_quadrature.recovery
         COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/coupling/check_flat_recovery.py"

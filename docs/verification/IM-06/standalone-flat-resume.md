@@ -490,3 +490,23 @@ Nastran の辞書では荷重の十進表記が指数表記に変わり、入力
 ctest --test-dir out/build/linux-release --output-on-failure --no-tests=error \
   -R '^python\.static_(run_inputs|prepare_snapshot|prepare_reference|prepare_without_root|run_snapshot)$'
 ```
+
+## 別ファイルで指定した SI 変換の許容差を公開入口で検査する
+
+[公開入口の検証条件](../../specs/foundation/public-si-requirements-contract.md#検証条件)に従い、平板の `/model/geometry/0/reference_length` の変換結果を調べた。CLI のファイル指定と、Python のファイル指定、取得済みのファイル入力、`Decimal` を使った辞書入力の計 4 経路で `run` を呼んだ。
+
+Case の入力上限を 65,536 バイトとし、SI 変換要求の行を一覧と逆の順序にして、末尾に空白を加えた。上限を 1 バイト超えると、どの経路でも SI 変換要求を読み込む段階で停止し、結果を作らなかった。上限と同じ長さにして、尺度を 1 m、相対項をゼロに固定し、次の条件で同じ入力に対して再試行した。
+
+| 参照長さ | 絶対項の係数 | SI 変換の結果 |
+|---|---:|---|
+| 500 mm | 0 | 1 語で 1/2 m と一致し、半径はゼロ |
+| 1.20 in | 0 | `PrecisionUnresolved`。要求の位置 `/quantities/204` と Case の参照長さの位置を示した。結果は作らなかった |
+| 1.20 in | $10^{-25}$ | 2 語の中心と正の半径で 381/12,500 m を包み、半径は $10^{-25}$ m 以下 |
+
+総反復上限を 0 にして、SI 変換を通過した場合は求解の開始時に `ResourceExceeded` で停止させた。保存された状態文書には正常完了の印も受理済みの状態もない。解決済み Case から中心と半径のビット列を読み、各語を有理数に戻して二進指数を適用した。1 in を 254/10,000 m として、解析値が区間に入ること、4 経路で表現、中心、半径、指数が一致することを確認した。求解の収束は別の試験で確認する。
+
+Linux Release で `python.static_run_inputs` に含めた `StaticRun.test_si_file_precision` を実行した。入力上限を 1 バイト多く認める変異では両方の単位で試験が失敗し、解決済み Case の半径をゼロで出力する変異では 1.20 in の区間が解析値を含まなくなった。
+
+```sh
+ctest --test-dir out/build/linux-release --output-on-failure --no-tests=error -R '^python\.static_run_inputs$'
+```
