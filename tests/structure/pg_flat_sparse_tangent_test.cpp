@@ -48,7 +48,7 @@ TEST_CASE("Reduced flat tangent rounds signed coefficients at both sides of a bi
         check(sign * 3, Z{1} << 1075, sign * 0x1p-1073);
         check(sign, Z{1} << 1021, sign * 0x1p-1021);
         check(sign * (Z{1} << 1022), 1, sign * 0x1p1022);
-        for (const unsigned shift : {64U, 1024U, 7200U, 8084U, 8085U}) {
+        for (const unsigned shift : {64U, 1024U, 7200U, 8084U, 8085U, 16276U, 16277U}) {
             CAPTURE(sign, shift);
             const Z denominator = scale << shift;
             const Z middle = (scale + 1) << shift;

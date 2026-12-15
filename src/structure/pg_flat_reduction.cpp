@@ -306,7 +306,19 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
     const auto one = arithmetic.constant("1");
     const auto two = arithmetic.constant("2");
     const auto lift_unit = [&](std::size_t column) {
-        auto& unit = direction.values()[column / components][column % components];
+        // A homogeneous common-Cartesian chart is J_scalar tensor I_3.
+        // The complete original-row check for x therefore proves the y and z
+        // lifts too. Only the kinematic column moves, never its force or parity.
+        const auto lane = column % components;
+        if (lane != 0) {
+            if (scratch.native.size() != native_count)
+                partition_fail(FailureCode::InvalidInput);
+            arithmetic.visit(native_count);
+            for (auto& triple : scratch.native.values())
+                std::swap(triple[lane - 1], triple[lane]);
+            return std::move(scratch.native);
+        }
+        auto& unit = direction.values()[column / components][0];
         unit = arithmetic.copy(one);
         auto native = partition_take(chart.lift_impl({chart_identity, direction.values()}, {},
                                                      PgSparseChart::RhsKind::Zero, chart_budget,
@@ -315,6 +327,12 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
         if (native.size() != native_count)
             partition_fail(FailureCode::InvalidInput);
         return native;
+    };
+    const auto finish_lift = [&](std::size_t column, PgFlatColumnScratch::Column&& native) {
+        if (column % components == components - 1)
+            PgFlatColumnScratch::recycle(scratch.native, std::move(native));
+        else
+            scratch.native = std::move(native);
     };
     PgFlatDirectionScratch directions{plan};
     const auto prove = [&](std::span<const Cartesian> native, bool classify_tangent) {
@@ -358,7 +376,7 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
                 odd += proof.parity == PgFlatReflectionParity::Odd;
                 even += proof.parity == PgFlatReflectionParity::Even;
             }
-            PgFlatColumnScratch::recycle(scratch.native, std::move(native));
+            finish_lift(column, std::move(native));
         }
         uniform_radius = arithmetic.mul(*native_radius, arithmetic.square(maximum_norm));
     }
@@ -403,7 +421,7 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
             partition_fail(FailureCode::InvalidInput);
         columns.append(column, dual.independent_force.values(), uniform_radius, proofs.values(),
                        arithmetic);
-        PgFlatColumnScratch::recycle(scratch.native, std::move(native_direction));
+        finish_lift(column, std::move(native_direction));
         // Only the sparse action participates in this reduction's scratch protocol.
         if (scratch.inspected) {
             // Discard the old values and their dynamic limbs. The next grid
