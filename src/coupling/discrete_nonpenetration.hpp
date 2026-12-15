@@ -1328,14 +1328,36 @@ private:
     aero::detail::LocalPacketWorkspace&, aero::detail::P1Workspace&, core::ResourcePlan&,
     const std::stop_token& = {}) noexcept;
 
+/// Derivatives of past physical samples, in the same face order and units as
+/// RetainedBdf2Rate. At startup the final entry is an initial rate, not Γ(-h).
+struct Bdf2HistoryDirection {
+    aero::detail::PhysicalFaceId face;
+    aero::detail::ScalarWords previous;
+    EarlierCirculation older;
+};
+
+struct InitialRateCovector {
+    aero::detail::ScaledEnclosure value;
+};
+
+struct Bdf2HistoryCovector {
+    aero::detail::PhysicalFaceId face;
+    aero::detail::ScaledEnclosure previous;
+    std::variant<aero::detail::ScaledEnclosure, InitialRateCovector> older;
+};
+
+enum class Bdf2HistoryPullback : std::uint8_t { Fixed, Include };
+
 struct KnownLoadTangent {
     const DiscreteImplicitVectorLoadDirection& state;
     aero::detail::ScalarWords flow_time; ///< Ambient-time direction only, in seconds.
     const DiscreteCirculationRequest& request;
+    std::span<const Bdf2HistoryDirection> history{}; ///< Empty holds earlier samples fixed.
 };
 struct KnownLoadAdjoint {
     const DiscreteVectorLoadWeights& weights;
     const DiscreteCirculationRequest& request;
+    Bdf2HistoryPullback history = Bdf2HistoryPullback::Fixed;
 };
 using KnownLoadDerivative = std::variant<std::monostate, KnownLoadTangent, KnownLoadAdjoint>;
 
@@ -1425,6 +1447,8 @@ public:
     /// Dual to independent Γdot. The solved Γ response is included in the other covectors.
     [[nodiscard]] core::Result<LoadCirculationRateCovector>
     circulation_dual(std::size_t) const noexcept;
+    /// Only available for an explicit pullback through a checked BDF2 stencil.
+    [[nodiscard]] core::Result<Bdf2HistoryCovector> history_dual(std::size_t) const noexcept;
     [[nodiscard]] core::Result<CirculationCollocationCovector>
     collocation_dual(std::size_t) const noexcept;
     [[nodiscard]] core::Result<DiscreteLoadVector> uniform_component_dual() const noexcept;
@@ -1439,7 +1463,8 @@ private:
 
 /// One nominal circulation solve, then fixed-chart loads and the selected implicit action.
 /// The rates can be independent inputs or a qualified fixed-BDF2 history. In the latter
-/// case the implicit JVP/VJP differentiates the current solve with the past values held fixed.
+/// case the implicit solve differentiates the current circulation. The past samples can
+/// also vary through the load's time derivative. Wake and geometry histories stay fixed.
 /// Midpoint wing velocity remains an explicit independent input.
 [[nodiscard]] core::Result<DiscreteKnownLoads>
 solve_discrete_known_loads(const DiscreteNonpenetrationInput&, const DiscreteVectorLoadInput&,

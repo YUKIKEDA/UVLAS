@@ -2014,7 +2014,9 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
                               const c::DiscreteKnownFlowInput& ambient, std::uint64_t step,
                               const c::FixedBdf2Circulation* stencil = nullptr,
                               const c::DiscreteFreeWakeDirection* tangent = nullptr,
-                              const VelocityColumn* motion = nullptr) {
+                              const VelocityColumn* motion = nullptr,
+                              std::span<const c::Bdf2HistoryDirection> prior = {},
+                              bool history_dual = false) {
         const auto geometry = boundary.contact.geometry();
         if (!geometry)
             FAIL("Loads must use the checked mixed geometry");
@@ -2036,6 +2038,39 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
         if (stencil) {
             spec.fixed_bdf2 = stencil;
             spec.rates = {};
+        }
+        if (history_dual) {
+            const c::NonpenetrationVector zero{ae::SingleWord{0.}, ae::SingleWord{0.},
+                                               ae::SingleWord{0.}};
+            const c::DiscreteLoadSampleWeights none{zero, zero};
+            const std::vector<c::DiscreteLoadSampleWeights> edge_weights(edges.size(), none);
+            const std::vector<c::DiscreteLoadSampleWeights> facet_weights(4, none);
+            const std::vector<c::NonpenetrationVector> point_weights(8, zero);
+            const c::DiscreteVectorLoadWeights weights{
+                spec.stamp,
+                spec.circulation,
+                edge_weights,
+                facet_weights,
+                point_weights,
+                c::NonpenetrationVector{ae::SingleWord{0.}, ae::SingleWord{0.}, ae::SingleWord{1.}},
+                zero};
+            auto transpose = request;
+            constexpr numerics::linear::UnitDimensions gamma{-2, 0, 1, 0, 0, 0, 0},
+                speed{-1, 0, 1, 0, 0, 0, 0};
+            const std::array dual_gamma{gamma, gamma}, dual_speed{speed, speed};
+            transpose.scales.unknown_units = dual_speed;
+            transpose.scales.residual_units = dual_gamma;
+            transpose.scales.context.cache.matrix = core::NumericalGeneration{70};
+            transpose.scales.context.cache.scales = core::ScaleGeneration{71};
+            transpose.scales.context.unknown_layout = core::ScopeId{72};
+            transpose.scales.context.residual_layout = core::ScopeId{73};
+            transpose.rhs_generation = core::RhsGeneration{74};
+            transpose.retained_generation = core::NumericalGeneration{75};
+            return c::solve_discrete_known_loads(
+                boundary, spec, ambient,
+                c::KnownLoadAdjoint{weights, transpose, c::Bdf2HistoryPullback::Include},
+                resources.action, request, resources.shared, resources.local, resources.kernel,
+                plan);
         }
         if (tangent) {
             const auto& zero = tangent->uniform_flow;
@@ -2073,9 +2108,9 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
             linear.rhs_generation = core::RhsGeneration{53};
             linear.retained_generation = core::NumericalGeneration{54};
             return c::solve_discrete_known_loads(
-                boundary, spec, ambient, c::KnownLoadTangent{state, tangent->flow_time, linear},
-                resources.action, request, resources.shared, resources.local, resources.kernel,
-                plan);
+                boundary, spec, ambient,
+                c::KnownLoadTangent{state, tangent->flow_time, linear, prior}, resources.action,
+                request, resources.shared, resources.local, resources.kernel, plan);
         }
         return c::solve_discrete_known_loads(boundary, spec, ambient, std::monostate{},
                                              resources.action, request, resources.shared,
@@ -2141,6 +2176,28 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
         check_failure(retained_start.verify(h, sample, 4096, 100000),
                       core::FailureCode::StaleGeneration);
         REQUIRE(initial_gamma.size() == faces.size());
+        const auto seed = [&](std::size_t i, double gamma, double rate) {
+            return c::Bdf2HistoryDirection{initial_gamma[i].face, ae::SingleWord{gamma},
+                                           c::InitialCirculationRate{ae::SingleWord{rate}}};
+        };
+        const std::array history_seed{seed(0, .5, -.25), seed(1, -.25, .125)};
+        std::optional<c::DiscreteKnownLoads> history_tangent, history_reverse;
+        if (!proof.first_solve) {
+            REQUIRE(first_stencil);
+            const c::NonpenetrationVector zero{ae::SingleWord{0.}, ae::SingleWord{0.},
+                                               ae::SingleWord{0.}};
+            std::vector<ae::PointId> ids;
+            ids.reserve(12);
+            for (std::uint64_t i = 0; i < 12; ++i)
+                ids.emplace_back(101 + i);
+            const std::vector<c::NonpenetrationVector> displacements(ids.size(), zero);
+            const c::DiscreteFreeWakeDirection fixed{ids,  displacements,      {},
+                                                     zero, ae::SingleWord{0.}, ae::SingleWord{0.}};
+            history_tangent.emplace(take(solve_at(proof.current, current, current_flow, 1,
+                                                  &*first_stencil, &fixed, nullptr, history_seed)));
+            history_reverse.emplace(take(solve_at(proof.current, current, current_flow, 1,
+                                                  &*first_stencil, nullptr, nullptr, {}, true)));
+        }
         for (std::size_t i = 0; i < initial_gamma.size(); ++i) {
             const auto measured = take(current_loads.bdf2_rate(i));
             const auto j = measured.face == faces[0] ? 0U : 1U;
@@ -2161,6 +2218,7 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
             CHECK(abs(center - independent) <= radius);
             CHECK(radius < Q{1, 10'000'000});
 
+            Q vertical_area{0};
             for (std::size_t child = 0; child < 2; ++child) {
                 const auto facet = take(current_loads.facet(2 * i + child));
                 REQUIRE(facet.face == measured.face);
@@ -2179,7 +2237,28 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
                     const auto [force, error] = mixed_wake_envelope(facet.force[axis]);
                     CHECK(abs(force - density * independent * doubled_area / 2) <= error);
                     CHECK(error < Q{1, 10'000'000});
+                    if (axis == 2)
+                        vertical_area += doubled_area / 2;
+                    if (history_tangent) {
+                        const auto variation =
+                            take(history_tangent->facet_direction(2 * i + child));
+                        const auto [value, width] = mixed_wake_envelope(variation.force[axis]);
+                        const Q increment = i == 0 ? Q{-19, 40} : Q{19, 80};
+                        CHECK(abs(value - density * doubled_area * increment / 2) <= width);
+                        CHECK(width < Q{1, 10'000'000});
+                    }
                 }
+            }
+            if (history_reverse) {
+                const auto item = take(history_reverse->history_dual(i));
+                REQUIRE(item.face == measured.face);
+                const auto [last, width] = mixed_wake_envelope(item.previous);
+                const auto [old, spread] =
+                    mixed_wake_envelope(std::get<c::InitialRateCovector>(item.older).value);
+                CHECK(abs(last + density * vertical_area * 6 / 5) <= width);
+                CHECK(abs(old + density * vertical_area / 2) <= spread);
+                CHECK(width < Q{1, 10'000'000});
+                CHECK(spread < Q{1, 10'000'000});
             }
         }
     }

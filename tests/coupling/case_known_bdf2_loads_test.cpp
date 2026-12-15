@@ -696,6 +696,83 @@ TEST_CASE("Case gust and retained BDF2 circulation drive endpoint loads and impl
     expect(pullback_time, expected_time_dual);
     CHECK(abs(pairing - expected_vertical_direction) < High{"1e-11"});
 
+    // For a unit-area face at h = 1/4 the previous histories contribute
+    // -8 δΓ1 + 2 δΓ0. Perturb the current aerodynamic state at the same time.
+    const auto direction_at = [&](std::size_t i, double last, double old) {
+        return cf::Bdf2HistoryDirection{fixture.faces[i].id, a::SingleWord{last},
+                                        a::ScalarWords{a::SingleWord{old}}};
+    };
+    const std::array history_direction{direction_at(0, .25, -.5), direction_at(1, -.125, .25)};
+    const auto vary = [&](std::span<const cf::Bdf2HistoryDirection> samples) {
+        return cf::KnownLoadTangent{variation, a::SingleWord{time_direction}, tangent_request,
+                                    samples};
+    };
+    const auto combined = run(vary(history_direction));
+    const auto complete =
+        run(cf::KnownLoadAdjoint{weights, transpose, cf::Bdf2HistoryPullback::Include});
+    CHECK_FALSE(dual.history_dual(0));
+    CHECK_FALSE(complete.history_dual(2));
+    const std::array<High, 2> extra{-3, High{1.5}};
+    High full_pairing = pairing;
+    for (std::size_t i = 0; i < history_direction.size(); ++i) {
+        const auto item = take(complete.history_dual(i));
+        REQUIRE(item.face == history_direction[i].face);
+        expect(item.previous, -8 * density);
+        const auto& old = std::get<a::ScaledEnclosure>(item.older);
+        expect(old, 2 * density);
+        full_pairing +=
+            center(item.previous) * std::get<a::SingleWord>(history_direction[i].previous).value +
+            center(old) *
+                std::get<a::SingleWord>(std::get<a::ScalarWords>(history_direction[i].older)).value;
+        for (std::size_t j = 0; j < 2; ++j)
+            expect(take(combined.facet_direction(2 * i + j)).force[2],
+                   density * (6 * expected_dgamma[i] + extra[i]) / 2);
+        expect(take(complete.collocation_dual(i)).velocity[2],
+               center(take(dual.collocation_dual(i)).velocity[2]));
+    }
+    expect(take(complete.flow_time_dual()), center(pullback_time));
+    const auto full_force = take(combined.force_direction())[2];
+    expect(full_force, expected_vertical_direction + density * (extra[0] + extra[1]));
+    expect(full_force, full_pairing);
+    reject(solve(input, load, flow, request, vary(std::span{history_direction}.first(1))),
+           core::FailureCode::InvalidInput);
+    auto bad_history = history_direction;
+    bad_history[0].face = bad_history[1].face;
+    reject(solve(input, load, flow, request, vary(bad_history)),
+           core::FailureCode::StaleGeneration);
+    bad_history[0] = history_direction[0];
+    bad_history[0].older = cf::InitialCirculationRate{a::SingleWord{-.5}};
+    reject(solve(input, load, flow, request, vary(bad_history)),
+           core::FailureCode::StaleGeneration);
+    bad_history[0] = direction_at(0, .25, std::numeric_limits<double>::infinity());
+    reject(solve(input, load, flow, request, vary(bad_history)), core::FailureCode::Nonfinite);
+
+    // The high words cancel. A binary64 projection before differencing would
+    // erase the entire vertical response from both history entries.
+    auto stationary = drows;
+    for (auto& row : stationary)
+        row.velocity = no_motion;
+    const cf::DiscreteCirculationDirection fixed_state{base.points, displacements, stationary,
+                                                       no_motion};
+    const cf::DiscreteImplicitVectorLoadDirection fixed_variation{
+        load.stamp, load.circulation, fixed_state, midpoints, {}};
+    auto isolated = std::array{direction_at(0, .25, 1.), direction_at(1, .25, 1.)};
+    isolated[0].previous = a::DoubleWord{.25, 0x1p-60};
+    isolated[1].older = a::ScalarWords{a::DoubleWord{1., -0x1p-59}};
+    const auto low_words =
+        run(cf::KnownLoadTangent{fixed_variation, a::SingleWord{0.}, tangent_request, isolated});
+    expect(take(low_words.force_direction())[2], -density * ldexp(High{12}, -60), High{"1e-24"});
+    auto independent_rates = load;
+    independent_rates.fixed_bdf2 = nullptr;
+    const std::array free_rates{cf::BoundCirculationRate{fixture.faces[0].id, a::SingleWord{0.}},
+                                cf::BoundCirculationRate{fixture.faces[1].id, a::SingleWord{0.}}};
+    independent_rates.rates = free_rates;
+    reject(solve(input, independent_rates, flow, request, vary(history_direction)),
+           core::FailureCode::InvalidInput);
+    reject(solve(input, independent_rates, flow, request,
+                 cf::KnownLoadAdjoint{weights, transpose, cf::Bdf2HistoryPullback::Include}),
+           core::FailureCode::InvalidInput);
+
     const PlanePoint midpoint{0., .5};
     const High edge_speed = wind(0., High{.5}) + influence(midpoint, 0) * expected_gamma[2][0] +
                             influence(midpoint, 1) * expected_gamma[2][1];

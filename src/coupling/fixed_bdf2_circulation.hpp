@@ -90,6 +90,13 @@ private:
     [[nodiscard]] aero::detail::p1::Interval value(std::size_t, aero::detail::PhysicalFaceId,
                                                    const aero::detail::p1::Interval&,
                                                    aero::detail::p1::Work&) const;
+    [[nodiscard]] aero::detail::p1::Interval full_action(std::size_t,
+                                                         const aero::detail::p1::Interval&,
+                                                         const Bdf2HistoryDirection&,
+                                                         aero::detail::p1::Work&) const;
+    [[nodiscard]] Bdf2HistoryCovector
+    history_pullback(std::size_t, const aero::detail::p1::Interval&, core::Precision,
+                     aero::detail::LocalRootScratch&, aero::detail::p1::Work&) const;
     [[nodiscard]] aero::detail::p1::Interval current_action(const aero::detail::p1::Interval&,
                                                             aero::detail::p1::Work&) const;
 };

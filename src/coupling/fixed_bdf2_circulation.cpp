@@ -609,6 +609,48 @@ RetainedBdf2History::verify(p::RationalView step, std::span<const RetainedBdf2Ra
         });
 }
 
+m::Interval FixedBdf2Circulation::full_action(std::size_t i, const m::Interval& current,
+                                              const Bdf2HistoryDirection& seed,
+                                              m::Work& work) const {
+    work.step();
+    const auto& data = data_.values().front();
+    const auto& row = data.rows.values()[i];
+    if (row.face != seed.face || row.older.index() != seed.older.index())
+        reject(StaleGeneration);
+    const auto check = [](const a::ScalarWords& value) {
+        if (const auto* one = std::get_if<a::SingleWord>(&value)) {
+            if (!std::isfinite(one->value))
+                reject(Nonfinite);
+        } else {
+            const auto& two = std::get<a::DoubleWord>(value);
+            if (!std::isfinite(two.high) || !std::isfinite(two.low))
+                reject(Nonfinite);
+        }
+    };
+    check(seed.previous);
+    const auto* initial = std::get_if<InitialCirculationRate>(&seed.older);
+    check(initial ? initial->value : std::get<a::ScalarWords>(seed.older));
+    return difference(current, seed.previous, seed.older, data.twice_step, work);
+}
+
+Bdf2HistoryCovector FixedBdf2Circulation::history_pullback(std::size_t i, const m::Interval& seed,
+                                                           core::Precision precision,
+                                                           a::LocalRootScratch& rounding,
+                                                           m::Work& work) const {
+    work.step();
+    const auto& data = data_.values().front();
+    const auto& row = data.rows.values()[i];
+    const auto enclose = [&](const m::Interval& value) {
+        return a::enclose_p1_value(value, precision, rounding);
+    };
+    // For a Taylor start the derivative is 3(Γ1-Γ0)/(2h) - Γdot0/2.
+    const auto scale = m::divide(seed, data.twice_step, work);
+    if (std::holds_alternative<InitialCirculationRate>(row.older))
+        return {row.face, enclose(m::multiply(m::integer(-3), scale, work)),
+                InitialRateCovector{enclose(m::scale(m::subtract(m::integer(0), seed, work), -1))}};
+    return {row.face, enclose(m::multiply(m::integer(-4), scale, work)), enclose(scale)};
+}
+
 m::Interval FixedBdf2Circulation::current_action(const m::Interval& seed, m::Work& work) const {
     return m::divide(m::multiply(m::integer(3), seed, work), data_.values().front().twice_step,
                      work);

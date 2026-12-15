@@ -818,6 +818,7 @@ struct LoadTangentData {
     const DiscreteImplicitVectorLoadDirection& input;
     const DiscreteCirculationRequest& request;
     std::optional<DiscreteCirculationLinearization> result{};
+    std::span<const Bdf2HistoryDirection> history{};
 };
 
 struct LoadDirections {
@@ -1256,6 +1257,7 @@ struct KnownLoadRun {
     core::PlannedBuffer<std::optional<CirculationPointCovector>> points_dual;
     core::PlannedBuffer<std::optional<LoadEdgeVelocityCovector>> edges_dual;
     core::PlannedBuffer<std::optional<LoadCirculationCovector>> rates_dual;
+    core::PlannedBuffer<std::optional<Bdf2HistoryCovector>> history_dual;
     core::PlannedBuffer<std::optional<CirculationCollocationCovector>> rows_dual;
     std::optional<a::ScaledEnclosure> flow_time;
     std::uint64_t steps = 0;
@@ -3866,7 +3868,10 @@ struct NonpenetrationBuilder {
             direction.gamma.values()[i] = import(gamma(i), work);
             if (loads.fixed_bdf2 != nullptr) {
                 direction.rate.values()[i] =
-                    loads.fixed_bdf2->current_action(direction.gamma.values()[i], work);
+                    tangent && !tangent->history.empty()
+                        ? loads.fixed_bdf2->full_action(i, direction.gamma.values()[i],
+                                                        tangent->history[i], work)
+                        : loads.fixed_bdf2->current_action(direction.gamma.values()[i], work);
                 continue;
             }
             const auto rate = [&] {
@@ -5523,11 +5528,18 @@ struct NonpenetrationBuilder {
             direct.emplace(s.stamp, s.circulation, s.state.points, s.state.displacements, s.edges,
                            std::span<const BoundLoadDirection>{}, s.state.uniform_flow);
             direction.emplace(*direct);
+            if (!tangent->history.empty() &&
+                (!loads.fixed_bdf2 || tangent->history.size() != order))
+                reject(core::FailureCode::InvalidInput);
             implicit_tangent.emplace(s, tangent->request);
+            implicit_tangent->history = tangent->history;
         }
         std::optional<LoadPullbackData> pullback;
         std::optional<PullbackData> implicit;
         if (adjoint != nullptr) {
+            if (adjoint->history != Bdf2HistoryPullback::Fixed &&
+                (adjoint->history != Bdf2HistoryPullback::Include || !loads.fixed_bdf2))
+                reject(core::FailureCode::InvalidInput);
             pullback.emplace(adjoint->weights);
             implicit.emplace(adjoint->request, std::span<const CirculationLinearRhs>{});
         }
@@ -5573,6 +5585,13 @@ struct NonpenetrationBuilder {
             result.rows_dual = std::move(implicit->rows);
             result.uniform = pullback->flow;
             a::LocalRootScratch rounding;
+            if (adjoint && adjoint->history == Bdf2HistoryPullback::Include) {
+                result.history_dual = allocate<std::optional<Bdf2HistoryCovector>>(memory, order);
+                for (std::size_t i = 0; i < order; ++i)
+                    result.history_dual.values()[i].emplace(loads.fixed_bdf2->history_pullback(
+                        i, pullback->rate.values()[i], limits.induction_accuracy.representation,
+                        rounding, admission));
+            }
             result.flow_time.emplace(a::enclose_p1_value(
                 pullback->flow_time, limits.induction_accuracy.representation, rounding));
         }
@@ -6965,6 +6984,13 @@ DiscreteKnownLoads::circulation_dual(std::size_t i) const noexcept {
     if (!dual)
         return std::unexpected(dual.error());
     return LoadCirculationRateCovector{dual->face, dual->circulation_rate};
+}
+
+core::Result<Bdf2HistoryCovector> DiscreteKnownLoads::history_dual(std::size_t i) const noexcept {
+    const auto records = data_.values();
+    if (records.empty())
+        return std::unexpected(absent());
+    return known_load_item(records.front().history_dual, i);
 }
 
 core::Result<CirculationCollocationCovector>
