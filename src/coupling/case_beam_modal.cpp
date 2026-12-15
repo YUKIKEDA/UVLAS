@@ -140,11 +140,11 @@ void check_attachment(const PgBeamRestAttachment& shell, const CaseBeamCurrentPl
         shell.frame.origin_metres != tip.ends[1].origin_metres)
         partition_fail(FailureCode::StaleGeneration);
     const auto size = shell.interior_order;
-    if (!shell.viscosity.matches(shell.stiffness) || !size || size % 3 ||
-        shell.stiffness.size() != packed(size) ||
+    if (!shell.binding.matches(shell.stiffness, shell.mass, shell.frame, context.cache.matrix) ||
+        !size || size % 3 || shell.stiffness.size() != packed(size) ||
         shell.mass.size() != packed(sd::partition_add(size, 6)))
         partition_fail(FailureCode::InvalidInput);
-    for (const auto entries : {shell.stiffness, shell.mass, shell.viscosity.entries()})
+    for (const auto entries : {shell.stiffness, shell.mass, shell.binding.entries()})
         for (const auto& value : entries) {
             work.step();
             if (!p::ordinary_endpoint(value.lower) || !p::ordinary_endpoint(value.upper) ||
@@ -406,7 +406,7 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                     Planes c{order, plan};
                     auto cr = partition_take(plan.allocate<double>(order, operation));
                     pack(original.damping.values(), c, nullptr, cr.values(), {}, false,
-                         shell->viscosity.entries());
+                         shell->binding.entries());
                     auto physical_c = std::move(c).finish(context.cache.matrix);
                     auto reactions = recover_clamp(original, candidate, order, work, plan);
                     check_budget();
@@ -419,7 +419,8 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                                     std::move(kr),
                                     std::move(mr),
                                     std::move(cr),
-                                    std::move(reactions)};
+                                    std::move(reactions),
+                                    shell->binding.chart()};
                 } else if constexpr (std::same_as<Spectrum, CaseBeamPreloadSpectrum>) {
                     auto reactions = recover_clamp(original, candidate, order, work, plan);
                     check_budget();

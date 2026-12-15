@@ -4339,6 +4339,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             const auto actual =
                 take(parent.owner.bind(parent.chart, request.scales.context, original.back()));
             REQUIRE(actual.interior_order == shell->interior);
+            auto mixed_inertia = actual;
+            mixed_inertia.mass = inertia;
+            reject(request, mixed_inertia, core::FailureCode::InvalidInput);
             auto mixed_plate = actual;
             mixed_plate.stiffness = stiffness;
             reject(request, mixed_plate, core::FailureCode::InvalidInput);
@@ -4376,6 +4379,10 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 words[i] = pair.hi.values()[i] + pair.lo.values()[i];
             return words;
         };
+        if (shell->prepared) {
+            shell->prepared->recover(*result, count);
+            unchanged();
+        }
         shell->eigenvalues = unpack(result->eigenvalues);
         shell->basis = unpack(result->basis);
         shell->physical_k = unpack(result->stiffness);
