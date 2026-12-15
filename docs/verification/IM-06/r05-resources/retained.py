@@ -28,11 +28,13 @@ def interpolate(row):
 
 rules = [list(interpolate(nodes[key])) for key in ("37", "36", "8")]
 assert all(sum(w for _, w in rule) == 1 for rule in rules)
+nonzero = 0
 widths = [0] * 4
 count = 0
 for (a, p), (b, q), (d, r) in product(*rules):
     count += 1
     for i, value in enumerate((a, (1 - a) * b, d, (1 - a) * p * q * r)):
+        nonzero += int(value != 0)
         widths[i] = max(widths[i], value.numerator.bit_length(), value.denominator.bit_length())
 assert widths == [25, 49, 25, 1819] and count == 12654
 print("per volume", count, "bits", widths)
@@ -74,3 +76,8 @@ for offset in (0, 11, 22):
         "margin before sums",
         2**26 - start - shared,
     )
+    # R17. A contiguous owned result must retain every nonzero scalar at once.
+    assert nonzero == 4 * count
+    minimum = start + payload + 8 * nonzero * storage_size
+    assert 2**26 < minimum <= after
+    print(case, "owned minimum", minimum, "shortfall", minimum - 2**26)
