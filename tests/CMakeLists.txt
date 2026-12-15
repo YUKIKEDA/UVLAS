@@ -1037,6 +1037,14 @@ uvlas_add_test(structure.pg_beam_mixed
     LIBS uvlas_structure Boost::headers uvlas::eigen)
 target_include_directories(uvlas_test_structure_pg_beam_mixed PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
 
+uvlas_add_test(structure.pg_joint_step
+    LABELS verification V-PG V-JOINT CN-D01 CN-D03 CN-D07
+    CONFIGURATIONS Release
+    TIMEOUT 240
+    SOURCES structure/pg_joint_step_fixture.cpp structure/pg_joint_step_solve.cpp
+    LIBS uvlas_structure Boost::headers uvlas::eigen)
+target_include_directories(uvlas_test_structure_pg_joint_step PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
+
 uvlas_add_test(structure.pg_full_trace
     LABELS property negative verification V-PG V-JOINT
     TIMEOUT 240
