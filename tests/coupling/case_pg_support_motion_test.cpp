@@ -2420,6 +2420,167 @@ void verify_surface_original_loads(const io::SiCase& typed,
             check_failure(
                 stale->pullback(loads, 0, patch_ready, projection, preparation, apply, plan),
                 core::FailureCode::StaleGeneration);
+        if (!growth && (!mixed || !mixed->stage)) {
+            // At fixed geometry the circulation is affine, so all force samples
+            // are at most quadratic in this velocity and rate perturbation.
+            const auto count = mixed ? 8U : 6U;
+            std::vector<ae::PointId> point_ids;
+            point_ids.reserve(count);
+            for (unsigned j = 0; j < count; ++j)
+                point_ids.emplace_back(101U + j);
+            const std::vector<c::NonpenetrationVector> fixed_points(count, zero);
+            const std::array sites{c::CirculationCollocationDirection{
+                                       rates[0].face, zero, {zero, zero}, vector(0, 0, -.5)},
+                                   c::CirculationCollocationDirection{
+                                       rates[1].face, zero, {zero, zero}, vector(0, 0, 1.)}};
+            const c::DiscreteCirculationDirection variation{point_ids, fixed_points, sites, zero};
+            auto edge_direction = edges;
+            for (auto& edge : edge_direction)
+                edge.velocity = vector(0, 0, .25);
+            const std::array rate_direction{
+                c::BoundCirculationRate{rates[0].face, ae::SingleWord{-1.}},
+                c::BoundCirculationRate{rates[1].face, ae::SingleWord{1.}}};
+            const c::DiscreteImplicitVectorLoadDirection direction{trial, retained, variation,
+                                                                   edge_direction, rate_direction};
+            auto tangent = request;
+            tangent.rhs_generation = core::RhsGeneration{53};
+            tangent.retained_generation = core::NumericalGeneration{54};
+            const c::KnownLoadTangent derivative{direction, ae::SingleWord{0.}, tangent};
+            const auto action = [&](const c::DiscreteVectorLoadInput& spec) {
+                return take(c::solve_discrete_known_loads(boundary, spec, flow, derivative, limits,
+                                                          request, shared, *local, *kernel, plan));
+            };
+            const auto linear = action(load_spec);
+            REQUIRE(linear.original_count() == 28);
+            check_failure(loads.original_direction(0), core::FailureCode::InvalidInput);
+            check_failure(material.pullback_direction(loads, 0, patch_ready, projection,
+                                                      preparation, apply, plan),
+                          core::FailureCode::InvalidInput);
+            check_failure(linear.original_direction(linear.original_count()),
+                          core::FailureCode::InvalidInput);
+            if (stale)
+                check_failure(stale->pullback_direction(linear, 0, patch_ready, projection,
+                                                        preparation, apply, plan),
+                              core::FailureCode::StaleGeneration);
+            if (mixed)
+                for (const auto* alternate : mixed->foreign_models)
+                    check_failure(alternate->pullback_direction(linear, 0, patch_ready, projection,
+                                                                preparation, apply, plan),
+                                  core::FailureCode::StaleGeneration);
+            auto aggregate = load_spec;
+            aggregate.retention = c::DiscreteLoadRetention::Aggregates;
+            const auto reduced = action(aggregate);
+            CHECK(reduced.original_count() == 0);
+            check_failure(reduced.original_direction(0), core::FailureCode::InvalidInput);
+            const auto shifted = [&](double amount) {
+                auto displaced_rows = rows;
+                displaced_rows[0].velocity = vector(0, 0, amount);
+                displaced_rows[1].velocity =
+                    vector(0, 0, (mixed ? mixed->velocity : 0.) - .5 * amount);
+                auto trial_boundary = boundary;
+                trial_boundary.collocations = displaced_rows;
+                auto trial_edges = edges;
+                for (auto& edge : trial_edges) {
+                    const auto speed = mixed_wake_word(edge.velocity[2]).convert_to<double>();
+                    edge.velocity = vector(0, 0, speed + .25 * amount);
+                }
+                auto trial_rates = rates;
+                trial_rates[0].rate = ae::SingleWord{1. - amount};
+                trial_rates[1].rate = ae::SingleWord{2. + amount};
+                auto spec = load_spec;
+                spec.edges = trial_edges;
+                spec.rates = trial_rates;
+                return take(c::solve_discrete_known_loads(trial_boundary, spec, flow,
+                                                          std::monostate{}, limits, request, shared,
+                                                          *local, *kernel, plan));
+            };
+            const auto up = shifted(1. / 16.);
+            const auto down = shifted(-1. / 16.);
+            const Q tolerance = Q{1} / 1000000000;
+            std::array<Q, 3> sum{}, width{};
+            std::array<Q, 2> shared_load{};
+            Q structural_work = 0, aerodynamic_work = 0, work_radius = 0;
+            std::size_t transferred = 0, shared_rows = 0;
+            for (std::size_t i = 0; i < linear.original_count(); ++i) {
+                CAPTURE(i);
+                const auto row = take(linear.original_direction(i));
+                const auto high = take(up.original(i));
+                const auto low = take(down.original(i));
+                for (const auto& original : {high, low, take(linear.original(i))}) {
+                    REQUIRE(row.face == original.face);
+                    REQUIRE(row.facet == original.facet);
+                    REQUIRE(row.local_vertex == original.local_vertex);
+                    REQUIRE(row.canonical == original.canonical);
+                    REQUIRE(row.edge == original.edge);
+                }
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto [force, radius] = encode(row.force[k]);
+                    const auto [positive, a_radius] = encode(high.force[k]);
+                    const auto [negative, b_radius] = encode(low.force[k]);
+                    const Q discrepancy =
+                        abs(force - 8 * (positive - negative)) + radius + 8 * (a_radius + b_radius);
+                    CHECK(discrepancy < tolerance);
+                    sum[k] += force;
+                    width[k] += radius;
+                }
+                if (row.edge == ae::EdgeId{2} && !mixed) {
+                    ++shared_rows;
+                    if (row.canonical == ae::PointId{102})
+                        shared_load[row.face == rates[0].face ? 0U : 1U] =
+                            encode(row.force[2]).first;
+                }
+                auto response = material.pullback_direction(linear, i, patch_ready, projection,
+                                                            preparation, apply, plan);
+                if (mixed && row.face == rates[0].face) {
+                    check_failure(response, core::FailureCode::Unsupported);
+                    continue;
+                }
+                REQUIRE(response);
+                ++transferred;
+                REQUIRE(response->surface.surface_id == (row.face == rates[0].face ? 2U : 1U));
+                REQUIRE(response->force.size() == patch_ready.translation().size());
+                Q work{}, radius{};
+                for (std::size_t j = 0; j < response->force.size(); ++j) {
+                    const auto& item = response->force.values()[j];
+                    REQUIRE(item);
+                    const auto [center, error_radius] = encode((*item)[2]);
+                    const Q displacement = q(patch_ready.reference_coordinates()[j][0]) -
+                                           3 * q(patch_ready.translation()[j]);
+                    work += displacement * center;
+                    radius += abs(displacement) * error_radius;
+                }
+                // In the virtual displacement field z = x - 3 m the front
+                // and rear vertices move by 3/4 and 3/2 m, respectively.
+                const bool leading = row.canonical == ae::PointId{101} ||
+                                     row.canonical == ae::PointId{102} ||
+                                     row.canonical == ae::PointId{103};
+                const Q shift = leading ? Q{3} / 4 : Q{3} / 2;
+                const auto [positive, a_radius] = encode(high.force[2]);
+                const auto [negative, b_radius] = encode(low.force[2]);
+                const Q work_error = abs(work - shift * 8 * (positive - negative)) + radius +
+                                     shift * 8 * (a_radius + b_radius);
+                CHECK(work_error < 2 * tolerance);
+                structural_work += work;
+                aerodynamic_work += shift * 8 * (positive - negative);
+                work_radius += radius + shift * 8 * (a_radius + b_radius);
+            }
+            const Q total_work_error = abs(structural_work - aerodynamic_work) + work_radius;
+            CHECK(total_work_error < 2 * tolerance);
+            CHECK(transferred == (mixed ? 14U : 28U));
+            CHECK(shared_rows == (mixed ? 0U : 4U));
+            if (!mixed) {
+                CHECK(abs(shared_load[0]) > tolerance);
+                CHECK(abs(shared_load[1]) > tolerance);
+                CHECK(abs(shared_load[0] - shared_load[1]) > tolerance);
+            }
+            const auto total = take(linear.force_direction());
+            const auto without_rows = take(reduced.force_direction());
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto [value, radius] = encode(total[k]);
+                CHECK(abs(value - sum[k]) + width[k] + radius < tolerance);
+                CHECK(encode(total[k]) == encode(without_rows[k]));
+            }
+        }
         verify_loads(loads, material);
         if (growth) {
             const MixedWakeNumerics transport{flow,   load_spec, limits, request,

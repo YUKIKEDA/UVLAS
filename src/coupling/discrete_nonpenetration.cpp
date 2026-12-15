@@ -999,6 +999,7 @@ struct LoadValues {
     core::PlannedBuffer<std::optional<RetainedBdf2Rate>> bdf2_rates;
     core::PlannedBuffer<std::optional<DiscreteOriginalLoadContribution>> original;
     std::size_t original_count{};
+    core::PlannedBuffer<std::optional<DiscreteLoadVector>> original_direction;
 };
 
 struct ComputedLoads {
@@ -4009,6 +4010,12 @@ struct NonpenetrationBuilder {
             original_loads =
                 allocate<std::optional<DiscreteOriginalLoadContribution>>(memory, 18 * order);
         }
+        core::PlannedBuffer<std::optional<DiscreteLoadVector>> original_direction;
+        const bool differentiate_original =
+            retain_original && direction != nullptr && known != nullptr;
+        if (differentiate_original)
+            original_direction =
+                allocate<std::optional<DiscreteLoadVector>>(memory, original_loads.size());
         std::size_t original_count = 0;
         auto occurrences = allocate<LoadEdgeOccurrence>(memory, 6 * order);
         auto nodes = allocate<NodalLoad>(memory, 6 * order);
@@ -4036,10 +4043,16 @@ struct NonpenetrationBuilder {
         const auto third = p::divide(p::integer(1), p::integer(3), work);
         const auto emit_original =
             [&](a::PhysicalFaceId face, a::FacetId facet, std::uint8_t corner, a::PointId vertex,
-                std::optional<a::EdgeId> edge, const DiscreteLoadVector& contribution) {
+                std::optional<a::EdgeId> edge, const DiscreteLoadVector& contribution,
+                const std::optional<DiscreteLoadVector>& derivative) {
                 work.step();
                 if (original_count >= original_loads.size())
                     reject(core::FailureCode::ResourceExceeded);
+                if (differentiate_original) {
+                    if (!derivative)
+                        reject(core::FailureCode::InvalidInput);
+                    original_direction.values()[original_count] = derivative;
+                }
                 original_loads.values()[original_count++].emplace(DiscreteOriginalLoadContribution{
                     face, facet, corner, require(geometry.owner(vertex)), edge, contribution});
             };
@@ -4179,6 +4192,34 @@ struct NonpenetrationBuilder {
             const auto velocity_cross_edge = cross(effective, edge_vector, work);
             const auto factor = p::multiply(density, edge.strength, work);
             const auto force = scale_vector(velocity_cross_edge, factor, work);
+            std::optional<Vector> cross_direction;
+            if (direction != nullptr) {
+                if (!induced)
+                    reject(core::FailureCode::InvalidInput);
+                const auto da = point_direction(*direction, edge.endpoints[0], work);
+                const auto db = point_direction(*direction, edge.endpoints[1], work);
+                const auto dx = scale_vector(add_vectors(da, db, work), half, work);
+                const auto d_edge = difference(db, da, work);
+                const auto d_ambient = midpoint && known != nullptr
+                                           ? known_direction(*midpoint, dx, direction->ambient,
+                                                             known->time_direction, work)
+                                           : direction->ambient;
+                const auto d_relative =
+                    difference(d_ambient, import(direction->input.edges[i].velocity, work), work);
+                const auto d_effective =
+                    add_vectors(d_relative, induction_direction(*induced, work), work);
+                const auto d_cross = add_vectors(cross(d_effective, edge_vector, work),
+                                                 cross(effective, d_edge, work), work);
+                if (differentiate_original)
+                    cross_direction = d_cross;
+                const auto d_factor = p::multiply(density, direction->strength.values()[i], work);
+                const auto df = add_vectors(scale_vector(velocity_cross_edge, d_factor, work),
+                                            scale_vector(d_cross, factor, work), work);
+                direction->totals.add_direction(center, force, dx, df, origin, work);
+                distribute_load(direction->nodal.values(), edge.endpoints, df, half, work);
+                direction->edges.values()[i].emplace(
+                    DiscreteLoadSampleDirection{finish(dx), finish(df)});
+            }
             if (retain_original) {
                 const auto sorted = occurrences.values();
                 while (original_edge_cursor < sorted.size() &&
@@ -4202,37 +4243,22 @@ struct NonpenetrationBuilder {
                         p::multiply(half, p::multiply(density, signed_gamma, work), work);
                     const auto contribution =
                         finish(scale_vector(velocity_cross_edge, half_strength, work));
+                    std::optional<DiscreteLoadVector> derivative;
+                    if (differentiate_original) {
+                        const auto& dg = direction->gamma.values()[panel];
+                        const auto signed_dg = orientation > 0 ? dg : p::subtract({}, dg, work);
+                        const auto d_strength =
+                            p::multiply(half, p::multiply(density, signed_dg, work), work);
+                        derivative = finish(
+                            add_vectors(scale_vector(velocity_cross_edge, d_strength, work),
+                                        scale_vector(*cross_direction, half_strength, work), work));
+                    }
                     const auto next = static_cast<std::uint8_t>((original.side + 1) % 3);
                     emit_original(bound[panel].panel.face, facet, original.side,
-                                  points[original.side], edge.edge, contribution);
+                                  points[original.side], edge.edge, contribution, derivative);
                     emit_original(bound[panel].panel.face, facet, next, points[next], edge.edge,
-                                  contribution);
+                                  contribution, derivative);
                 }
-            }
-            if (direction != nullptr) {
-                if (!induced)
-                    reject(core::FailureCode::InvalidInput);
-                const auto da = point_direction(*direction, edge.endpoints[0], work);
-                const auto db = point_direction(*direction, edge.endpoints[1], work);
-                const auto dx = scale_vector(add_vectors(da, db, work), half, work);
-                const auto d_edge = difference(db, da, work);
-                const auto d_ambient = midpoint && known != nullptr
-                                           ? known_direction(*midpoint, dx, direction->ambient,
-                                                             known->time_direction, work)
-                                           : direction->ambient;
-                const auto d_relative =
-                    difference(d_ambient, import(direction->input.edges[i].velocity, work), work);
-                const auto d_effective =
-                    add_vectors(d_relative, induction_direction(*induced, work), work);
-                const auto d_cross = add_vectors(cross(d_effective, edge_vector, work),
-                                                 cross(effective, d_edge, work), work);
-                const auto d_factor = p::multiply(density, direction->strength.values()[i], work);
-                const auto df = add_vectors(scale_vector(velocity_cross_edge, d_factor, work),
-                                            scale_vector(d_cross, factor, work), work);
-                direction->totals.add_direction(center, force, dx, df, origin, work);
-                distribute_load(direction->nodal.values(), edge.endpoints, df, half, work);
-                direction->edges.values()[i].emplace(
-                    DiscreteLoadSampleDirection{finish(dx), finish(df)});
             }
             if (pullback != nullptr) {
                 if (!action)
@@ -4291,6 +4317,7 @@ struct NonpenetrationBuilder {
                 accumulate_vector(center, y, work);
                 accumulate_vector(center, z, work);
                 center = scale_vector(center, third, work);
+                std::optional<DiscreteLoadVector> derivative;
                 if (direction != nullptr) {
                     const auto dx = point_direction(*direction, points[0], work);
                     const auto dy = point_direction(*direction, points[1], work);
@@ -4303,6 +4330,8 @@ struct NonpenetrationBuilder {
                         half, p::multiply(density, direction->rate.values()[i], work), work);
                     const auto df = add_vectors(scale_vector(doubled_area, d_factor, work),
                                                 scale_vector(darea, factor, work), work);
+                    if (differentiate_original)
+                        derivative = finish(scale_vector(df, third, work));
                     direction->totals.add_direction(center, force, dcenter, df, origin, work);
                     distribute_load(direction->nodal.values(), points, df, third, work);
                     direction->facets.values()[2 * i + child].emplace(
@@ -4334,7 +4363,7 @@ struct NonpenetrationBuilder {
                     const auto contribution = finish(scale_vector(force, third, work));
                     for (std::size_t corner = 0; corner < points.size(); ++corner)
                         emit_original(bound[i].panel.face, facet, static_cast<std::uint8_t>(corner),
-                                      points[corner], std::nullopt, contribution);
+                                      points[corner], std::nullopt, contribution, derivative);
                 }
                 facet_loads.values()[2 * i + child].emplace(DiscreteNoncirculatoryLoad{
                     bound[i].panel.face, facet, points, finish(center), finish(force)});
@@ -4374,7 +4403,7 @@ struct NonpenetrationBuilder {
         return {std::move(primal),
                 {std::move(edge_loads), std::move(facet_loads), std::move(point_loads), force,
                  moment, reference, std::move(bdf2_rates), std::move(original_loads),
-                 original_count},
+                 original_count, std::move(original_direction)},
                 work.used};
     }
 
@@ -6035,6 +6064,24 @@ DiscreteKnownLoads::original(std::size_t i) const noexcept {
     if (!values || i >= values->original_count)
         return std::unexpected(absent());
     return known_load_item(values->original, i);
+}
+
+core::Result<DiscreteOriginalLoadContribution>
+DiscreteKnownLoads::original_direction(std::size_t i) const noexcept {
+    const auto records = data_.values();
+    if (records.empty())
+        return std::unexpected(absent());
+    const auto& values = records.front().values;
+    if (!values || i >= values->original_count)
+        return std::unexpected(absent());
+    auto row = known_load_item(values->original, i);
+    if (!row)
+        return std::unexpected(row.error());
+    const auto value = known_load_item(values->original_direction, i);
+    if (!value)
+        return std::unexpected(value.error());
+    row->force = *value;
+    return row;
 }
 
 std::size_t DiscreteKnownLoads::bdf2_rate_count() const noexcept {
