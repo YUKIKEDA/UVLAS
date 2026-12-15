@@ -990,6 +990,81 @@ void check_clamp(const CaseBeamFixedSupportRows& support, m::Work& work) {
 }
 } // namespace beam_newton
 
+namespace {
+core::PlannedBuffer<CaseBeamWeldParticle>
+particle_ledger(const io::SiCase& source, const io::schema::Model& model, Chain chain,
+                q::ReferenceArithmetic& math, const CaseBeamReferenceData* member = nullptr) {
+    if (!model.masses.size())
+        return {};
+    auto result = partition_take(
+        math.plan.allocate<CaseBeamWeldParticle>(partition_index(model.masses.size()), operation));
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        math.visit(1);
+        const auto item = partition_take(model.masses.at(partition_index(i))).record();
+        const auto* particle = std::get_if<io::schema::MassParticle>(&item);
+        if (!particle)
+            partition_fail(FailureCode::Unsupported);
+        const auto entry = particle->ledger.record();
+        const auto* add = std::get_if<io::schema::LedgerAdd>(&entry);
+        if (!add)
+            partition_fail(FailureCode::Unsupported);
+        const auto target = particle->target.record();
+        const auto point = target.target.record();
+        if (target.side.text() != "interior" || point.kind.text() != "beam")
+            partition_fail(FailureCode::Unsupported);
+        auto& row = result.values()[i];
+        row.beam = point.id.unsigned_value();
+        if (member && member->beam != row.beam)
+            continue;
+        row.mass_id = particle->id.unsigned_value();
+        for (; row.member < chain.size(); ++row.member) {
+            math.visit(1);
+            if (row.beam == reference(chain[row.member]).beam)
+                break;
+        }
+        const auto name = add->source.text();
+        if ((!member && row.member == chain.size()) ||
+            !case_beam_matches_target(add->owner.record(), row.beam) || name.empty() ||
+            partition_take(target.coordinates.at(1)).number().sign != 0 ||
+            partition_take(target.coordinates.at(2)).number().sign != 0)
+            partition_fail(FailureCode::InvalidInput);
+        const auto& ref = member ? *member : reference(chain[row.member]);
+        row.mass_kg = quantity(source, particle->mass, {{0, 1, 0, 0}}, math);
+        row.station_metres =
+            quantity(source, partition_take(target.coordinates.at(0)), {{1, 0, 0, 0}}, math);
+        math.charge(name.size());
+        if (row.mass_kg.sign() <= 0 || row.station_metres.sign() < 0 ||
+            math.compare(row.station_metres, ref.material_length_metres) > 0 ||
+            std::ranges::equal(name, ref.declared_section_source.values()))
+            partition_fail(FailureCode::InvalidInput);
+        for (const auto& previous : result.values().first(i)) {
+            math.visit(1);
+            if (member && previous.beam != row.beam)
+                continue;
+            if (previous.beam == row.beam)
+                math.charge(name.size());
+            if (previous.mass_id == row.mass_id ||
+                (previous.beam == row.beam && std::ranges::equal(name, previous.source.values())))
+                partition_fail(FailureCode::InvalidInput);
+        }
+        row.source =
+            partition_take(math.plan.allocate<char>(partition_index(name.size()), operation));
+        std::ranges::copy(name, row.source.values().begin());
+    }
+    return result;
+}
+
+} // namespace
+
+core::Result<core::PlannedBuffer<CaseBeamWeldParticle>>
+case_beam_member_particles(const io::SiCase& source, const io::schema::Model& model,
+                           const CaseBeamReferenceData& ref,
+                           q::ReferenceArithmetic& math) noexcept {
+    return q::partition_entry([&]() -> core::Result<core::PlannedBuffer<CaseBeamWeldParticle>> {
+        return particle_ledger(source, model, {}, math, &ref);
+    });
+}
+
 core::Result<CaseBeamWeldAcceleration> recover_case_weld_acceleration(
     const io::SiCase& source, Chain chain, CaseBeamMassGenerations generations,
     const case_clock_detail::Grid& clock, const CaseFlowClockLimits& clock_limits,
@@ -1011,8 +1086,7 @@ core::Result<CaseBeamWeldAcceleration> recover_case_weld_acceleration(
                 partition_fail(FailureCode::ResourceExceeded);
             if (chain.empty() || chain.size() != model.beams.size())
                 partition_fail(FailureCode::InvalidInput);
-            if (model.supports.size() != 1 || model.shells.size() || model.masses.size() ||
-                model.aero_surfaces.size())
+            if (model.supports.size() != 1 || model.shells.size() || model.aero_surfaces.size())
                 partition_fail(FailureCode::Unsupported);
             m::Work work{0, limits.maximum_scalar_work, limits.cancellation};
             const auto from = [&](const R& value) {
@@ -1035,6 +1109,8 @@ core::Result<CaseBeamWeldAcceleration> recover_case_weld_acceleration(
             const Members members{chain, {}};
             connect_clamped(source, model, partition_take(checked.identity()), members, math, plan,
                             balance.nodes, balance.edges);
+            // Qualify every owner before projecting the ledger onto individual members.
+            static_cast<void>(particle_ledger(source, model, chain, math));
             auto nodes = balance.nodes.values();
             balance.graph_work = math.info();
             const auto order = q::partition_mul(6, chain.size());
@@ -1235,66 +1311,6 @@ bool translated_copy(const CaseBeamReferenceData& a, const CaseBeamReferenceData
             return false;
     }
     return true;
-}
-
-core::PlannedBuffer<CaseBeamWeldParticle> particle_ledger(const io::SiCase& source,
-                                                          const io::schema::Model& model,
-                                                          Chain chain,
-                                                          q::ReferenceArithmetic& math) {
-    if (!model.masses.size())
-        return {};
-    auto result = partition_take(
-        math.plan.allocate<CaseBeamWeldParticle>(partition_index(model.masses.size()), operation));
-    for (std::size_t i = 0; i < result.size(); ++i) {
-        math.visit(1);
-        const auto item = partition_take(model.masses.at(partition_index(i))).record();
-        const auto* particle = std::get_if<io::schema::MassParticle>(&item);
-        if (!particle)
-            partition_fail(FailureCode::Unsupported);
-        const auto entry = particle->ledger.record();
-        const auto* add = std::get_if<io::schema::LedgerAdd>(&entry);
-        if (!add)
-            partition_fail(FailureCode::Unsupported);
-        const auto target = particle->target.record();
-        const auto point = target.target.record();
-        if (target.side.text() != "interior" || point.kind.text() != "beam")
-            partition_fail(FailureCode::Unsupported);
-        auto& row = result.values()[i];
-        row.beam = point.id.unsigned_value();
-        row.mass_id = particle->id.unsigned_value();
-        for (; row.member < chain.size(); ++row.member) {
-            math.visit(1);
-            if (row.beam == reference(chain[row.member]).beam)
-                break;
-        }
-        const auto name = add->source.text();
-        if (row.member == chain.size() ||
-            !case_beam_matches_target(add->owner.record(), row.beam) || name.empty() ||
-            partition_take(target.coordinates.at(1)).number().sign != 0 ||
-            partition_take(target.coordinates.at(2)).number().sign != 0)
-            partition_fail(FailureCode::InvalidInput);
-        const auto& ref = reference(chain[row.member]);
-        row.mass_kg = quantity(source, particle->mass, {{0, 1, 0, 0}}, math);
-        row.station_metres =
-            quantity(source, partition_take(target.coordinates.at(0)), {{1, 0, 0, 0}}, math);
-        math.charge(name.size());
-        if (row.mass_kg.sign() <= 0 || row.station_metres.sign() < 0 ||
-            math.compare(row.station_metres, ref.material_length_metres) > 0 ||
-            std::ranges::equal(name, ref.declared_section_source.values()))
-            partition_fail(FailureCode::InvalidInput);
-        for (const auto& previous : result.values().first(i)) {
-            math.visit(1);
-            if (previous.beam == row.beam)
-                math.charge(name.size());
-            if (previous.mass_id == row.mass_id ||
-                (previous.beam == row.beam && std::ranges::equal(name, previous.source.values())))
-                partition_fail(FailureCode::InvalidInput);
-        }
-        row.source =
-            partition_take(math.plan.allocate<char>(partition_index(name.size()), operation));
-        std::ranges::copy(name, row.source.values().begin());
-    }
-    return result;
 }
 
 void add_particle_mass(std::span<CaseBeamWeldRest::Block> blocks, const CaseBeamFrameResult& point,

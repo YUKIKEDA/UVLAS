@@ -3424,7 +3424,9 @@ enum class WeldCheck : std::uint8_t {
     IterationLimit,
     InitialAcceleration,
     WeldTime,
+    ParticleTime,
     PlanarTime,
+    ParticleBend,
     Preload,
     SidePreload,
     Compression,
@@ -3696,7 +3698,7 @@ void verify_spin(const c::CaseBeamWeldInterval& result, WeldCheck check,
     }
 }
 
-void verify_planar_step(const c::CaseBeamWeldFrame& frame) {
+void verify_planar_step(const c::CaseBeamWeldFrame& frame, bool particles) {
     namespace m = aero::detail::p1;
     using I = m::Interval;
     m::Work work{0, 1000000, {}};
@@ -3714,18 +3716,48 @@ void verify_planar_step(const c::CaseBeamWeldFrame& frame) {
     };
     // Independently integrated in beam-weld-motion-oracle.py. The six
     // planar DOFs are repeated for displacement, speed and acceleration.
-    constexpr std::array reference{
-        "-4.6162214854888016216228292542572e-7",  "-0.00019678294425348729546360778040341",
-        "-0.00060584692148542633584757701661820", "-0.000012719058948148889478135221535322",
-        "0.0028048310546710214638264475908577",   "0.012469969955518397282429622239015",
-        "-0.00035452581008553996454063328672696", "-0.15112930118667824291605077534982",
-        "-0.46529043570080742593093914876277",    "-0.0097682372721783471192078501391276",
-        "2.1541102499873444842187117497787",      "9.5769369258381291129059498795638",
-        "-0.27227582214569469276720636420630",    "-109.00370641290459220664847461949",
-        "740.03717782176910527866607996104",      "-7.5020062250329705875516289068500",
-        "755.76623797850089484592450723162",      "392.39918770030335373151324189134",
-        "0.015996684729673261680845709018612",    "-0.19141113697797180452392055511894",
-        "0.080128425394448320016376644587721"};
+    const auto reference = particles ? std::array{"-9.6086554223626307991576819174713e-7",
+                                                  "-0.00017761925557745244920911579470773",
+                                                  "-0.00054708356151458673668775651489444",
+                                                  "-0.000013178787619789111554883146984114",
+                                                  "0.0028081769493007183069652138503082",
+                                                  "0.012352163272879029440668067403296",
+                                                  "-0.00073794473643745004537530997126180",
+                                                  "-0.13641158828348348099260093033553",
+                                                  "-0.42016017524320261377619700343893",
+                                                  "-0.010121308891998037674150256883799",
+                                                  "2.1566798970629516597492842370367",
+                                                  "9.4864613935710946104330757657313",
+                                                  "-0.56674155758396163484823805792906",
+                                                  "-139.38464970392470740104300919127",
+                                                  "181.86462926945524662728890058559",
+                                                  "-7.7731652290544929337473972867579",
+                                                  "811.01935319891968091399286371757",
+                                                  "759.66153452458583525715124963049",
+                                                  "0.034262589101609526937238057716981",
+                                                  "-0.46104570018002774270762381868246",
+                                                  "0.051054610140429461002621921631716"}
+                                     : std::array{"-4.6162214854888016216228292542572e-7",
+                                                  "-0.00019678294425348729546360778040341",
+                                                  "-0.00060584692148542633584757701661820",
+                                                  "-0.000012719058948148889478135221535322",
+                                                  "0.0028048310546710214638264475908577",
+                                                  "0.012469969955518397282429622239015",
+                                                  "-0.00035452581008553996454063328672696",
+                                                  "-0.15112930118667824291605077534982",
+                                                  "-0.46529043570080742593093914876277",
+                                                  "-0.0097682372721783471192078501391276",
+                                                  "2.1541102499873444842187117497787",
+                                                  "9.5769369258381291129059498795638",
+                                                  "-0.27227582214569469276720636420630",
+                                                  "-109.00370641290459220664847461949",
+                                                  "740.03717782176910527866607996104",
+                                                  "-7.5020062250329705875516289068500",
+                                                  "755.76623797850089484592450723162",
+                                                  "392.39918770030335373151324189134",
+                                                  "0.015996684729673261680845709018612",
+                                                  "-0.19141113697797180452392055511894",
+                                                  "0.080128425394448320016376644587721"};
     const auto entry = [&](std::size_t i) { return from(exact_decimal(reference.at(i))); };
     REQUIRE(frame.states.size() == 2);
     REQUIRE(frame.physical.size() == 4);
@@ -3999,7 +4031,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                             check == WeldCheck::RestChain || check == WeldCheck::BrokenChain;
     const bool torsion = check == WeldCheck::SpinStep || check == WeldCheck::SpinEvent ||
                          check == WeldCheck::SpinChart;
-    const bool timed = torsion || check == WeldCheck::WeldTime || check == WeldCheck::PlanarTime;
+    const bool timed = torsion ||
+                       (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime) ||
+                       check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend;
     const bool dynamic = timed || rest_chain || check == WeldCheck::InitialAcceleration ||
                          check == WeldCheck::ColdMismatch;
     const bool stronger = check == WeldCheck::CompressionModes;
@@ -4351,7 +4385,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 20'000'000,
                 c::J1EndpointRefinement{core::RhsGeneration{33}, core::NumericalGeneration{34}}};
             auto too_short = clock_limits;
-            too_short.maximum_steps_per_interval = check == WeldCheck::WeldTime ? 1 : 0;
+            too_short.maximum_steps_per_interval =
+                (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime) ? 1 : 0;
             const auto rejected = c::run_case_beam_weld_interval(
                 source, members, generations, clock, too_short, log, chain_limits, mass, accuracy,
                 correction, workspace, plan);
@@ -4370,27 +4405,46 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 verify_spin(*run, check, generations.chart);
                 return;
             }
-            if (check == WeldCheck::PlanarTime) {
+            if (check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend) {
                 REQUIRE(run->frames.size() == 2);
-                verify_planar_step(run->frames.values()[1]);
+                verify_planar_step(run->frames.values()[1], check == WeldCheck::ParticleBend);
                 return;
             }
-            // beam-weld-time-oracle.py uses independent velocity unknowns.
-            const std::array reference{
-                std::array{q("0"), q("0"), q("0"), q("0"), q("-12000", "161"), q("48000", "161"),
-                           q("-2", "7")},
-                std::array{q("27640875", "620161473088"), q("32608875", "310080736544"),
-                           q("331690500", "9690023017"), q("782613000", "9690023017"),
-                           q("99153005046000", "1560093705737"),
-                           q("-135792020184000", "1560093705737"),
-                           q("-104403327284", "67830161119")},
-                std::array{q("247885657498470625", "3004689474239673033248"),
-                           q("224406873079230625", "1502344737119836516624"),
-                           q("1663804340602977000", "93896546069989782289"),
-                           q("660145929931842000", "93896546069989782289"),
-                           q("-2013424971845637888000", "93896546069989782289"),
-                           q("-7258550820817448448000", "93896546069989782289"),
-                           q("-317575200931829893154", "93896546069989782289")}};
+            // The axial oracles use independent velocity unknowns.
+            const auto reference =
+                check == WeldCheck::ParticleTime
+                    ? std::array{std::array{q("0"), q("0"), q("0"), q("0"), q("-6352848", "84313"),
+                                            q("24995088", "84313"), q("-9867017", "21078250")},
+                                 std::array{q("226332081", "5509259661824"),
+                                            q("558032139", "5509259661824"),
+                                            q("678996243", "21520545554"),
+                                            q("1674096417", "21520545554"),
+                                            q("56162501426056104", "907230878647201"),
+                                            q("-80276115459255624", "907230878647201"),
+                                            q("-301179825661389959", "226807719661800250")},
+                                 std::array{
+                                     q("2549152035992077395", "29640568380274506682624"),
+                                     q("4535072669304737505", "29640568380274506682624"),
+                                     q("2776666248484114311", "115783470235447291729"),
+                                     q("1596061939968652509", "115783470235447291729"),
+                                     q("-1608286933254146736384", "115783470235447291729"),
+                                     q("-7997256290286264957696", "115783470235447291729"),
+                                     q("-102971353850842044418661", "28945867558861822932250")}}
+                    : std::array{
+                          std::array{q("0"), q("0"), q("0"), q("0"), q("-12000", "161"),
+                                     q("48000", "161"), q("-2", "7")},
+                          std::array{q("27640875", "620161473088"), q("32608875", "310080736544"),
+                                     q("331690500", "9690023017"), q("782613000", "9690023017"),
+                                     q("99153005046000", "1560093705737"),
+                                     q("-135792020184000", "1560093705737"),
+                                     q("-104403327284", "67830161119")},
+                          std::array{q("247885657498470625", "3004689474239673033248"),
+                                     q("224406873079230625", "1502344737119836516624"),
+                                     q("1663804340602977000", "93896546069989782289"),
+                                     q("660145929931842000", "93896546069989782289"),
+                                     q("-2013424971845637888000", "93896546069989782289"),
+                                     q("-7258550820817448448000", "93896546069989782289"),
+                                     q("-317575200931829893154", "93896546069989782289")}};
             REQUIRE(run->frames.size() == reference.size());
             const auto near = [&](const m::Interval& actual, const m::Interval& expected) {
                 const auto error = m::absolute(m::subtract(actual, expected, work));
@@ -5347,9 +5401,20 @@ TEST_CASE("A welded shaft keeps two accepted states across a chart change",
     welded_spin_input(WeldCheck::SpinChart);
 }
 
-TEST_CASE("Welded members bend under a transverse step force",
-          "[.beam-weld-bend-time][V-BEAM][BM-D01][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05]["
-          "verification][negative]") {
+namespace {
+void add_moving_particles(a::JsonToken& input, bool bend) {
+    auto gravity = a::parse(
+        R"({"kind":"gravity","id":"2","acceleration":{"kind":"constant","value":[2,0,0]}})");
+    if (bend)
+        gravity.field("acceleration").set("value", a::parse("[0,2,0]"));
+    input.field("analysis").field("loads").elements.push_back(std::move(gravity));
+    input.field("model").set("masses", a::parse(R"([
+            {"kind":"particle","id":"1","target":{"target":{"kind":"beam","id":"1"},"coordinates":[0.125,0,0],"side":"interior"},"mass":0.01,"ledger":{"kind":"add","source":"quarter","owner":{"kind":"beam","id":"1"}}},
+            {"kind":"particle","id":"2","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.125,0,0],"side":"interior"},"mass":0.01,"ledger":{"kind":"add","source":"quarter","owner":{"kind":"beam","id":"2"}}}
+        ])"));
+}
+
+void advance_transverse_weld(bool particle) {
     const auto& section = bend_sections.front();
     auto input = weld_input(section, true, 2);
     clamp_chain(input.field("model"));
@@ -5360,12 +5425,26 @@ TEST_CASE("Welded members bend under a transverse step force",
     auto& point = input.field("observations").elements.front().field("point");
     point.field("target").set("id", a::string("2"));
     point.set("coordinates", a::parse("[0.5,0,0]"));
-    verify_weld(input, section, 0, WeldCheck::PlanarTime);
+    if (particle)
+        add_moving_particles(input, true);
+    verify_weld(input, section, 0, particle ? WeldCheck::ParticleBend : WeldCheck::PlanarTime);
+}
+} // namespace
+
+TEST_CASE("Welded members bend under a transverse step force",
+          "[.beam-weld-bend-time][V-BEAM][BM-D01][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05]["
+          "verification][negative]") {
+    advance_transverse_weld(false);
 }
 
-TEST_CASE("Welded members advance the coupled BDF2 history with Case observations",
-          "[.beam-weld-time][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05][verification]["
-          "negative]") {
+TEST_CASE("Welded particles accelerate through rotation of the loaded centreline",
+          "[.beam-particle-bend][V-BEAM][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06][FD-05][J1-"
+          "D01][N4-05][verification][negative]") {
+    advance_transverse_weld(true);
+}
+
+namespace {
+void advance_axial_weld(bool particle) {
     const auto& section = bend_sections.front();
     auto input = weld_input(section, true, 2);
     clamp_chain(input.field("model"));
@@ -5384,7 +5463,22 @@ TEST_CASE("Welded members advance the coupled BDF2 history with Case observation
         observations[i].field("point").set("coordinates", a::parse("[0.5,0,0]"));
         observations[i].set("quantity", a::string(i == 1 ? "velocity" : "acceleration"));
     }
-    verify_weld(input, section, 0, WeldCheck::WeldTime);
+    if (particle)
+        add_moving_particles(input, false);
+    verify_weld(input, section, 0, particle ? WeldCheck::ParticleTime : WeldCheck::WeldTime);
+}
+} // namespace
+
+TEST_CASE("Welded members advance the coupled BDF2 history with Case observations",
+          "[.beam-weld-time][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05][verification]["
+          "negative]") {
+    advance_axial_weld(false);
+}
+
+TEST_CASE("Welded particles follow BDF2 motion and receive gravity at the material station",
+          "[.beam-particle-time][V-BEAM][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06][FD-05][J1-D01][N4-"
+          "05][verification][negative]") {
+    advance_axial_weld(true);
 }
 
 TEST_CASE(

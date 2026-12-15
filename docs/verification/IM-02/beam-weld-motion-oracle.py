@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal as D
 from decimal import getcontext
 from math import cos, pi
+from sys import argv
 
 getcontext().prec = 56
 L, H = D("0.5"), D(1) / 512
@@ -75,7 +76,7 @@ def cycle(angle):
     return result
 
 
-def rows(q, v, a, rule):
+def rows(q, v, a, rule, particles):
     result = [D(0)] * 9
     for first in (0, 3):
         # In the plane one relative angle determines the entire centreline.
@@ -98,7 +99,7 @@ def rows(q, v, a, rule):
         local = [L * stress.dot(column) for column in virtual]
         local[2] -= bend * angle / L
         local[5] += bend * angle / L
-        for t, weight in rule:
+        for t, weight, particle in rule:
             part, d1, d2 = arc(angle, t)
             f = part * inv
             g = (d1 - f * tangent) * inv
@@ -110,8 +111,13 @@ def rows(q, v, a, rule):
                 + (g * alpha + k * speed**2) * chord
             )
             derivatives = [ex - f, ey * (ex - f), g * chord * -1, f, ey * f, g * chord]
+            if particles:
+                acceleration -= ey * D("2")
+            mass = weight if particle else rho * L * weight
             for j, column in enumerate(derivatives):
-                local[j] += rho * L * weight * acceleration.dot(column)
+                local[j] += mass * acceleration.dot(column)
+            if particle:
+                continue
             spin = inertia * L * weight * (a[first + 2] + t * alpha)
             local[2] += spin * (1 - t)
             local[5] += spin * t
@@ -149,10 +155,12 @@ def solve(evaluate):
     raise ArithmeticError("planar residual did not converge")
 
 
-def endpoint(order):
-    rule = list(gauss(order))
+def endpoint(order, particles=False):
+    rule = [(t, w, False) for t, w in gauss(order)]
+    if particles:
+        rule.append((D("0.25"), D("0.01"), True))
     zero = [D(0)] * 9
-    initial, _ = solve(lambda a: rows(zero, zero, a, rule))
+    initial, _ = solve(lambda a: rows(zero, zero, a, rule, particles))
 
     def speed(q):
         return [3 * x / (2 * H) for x in q]
@@ -160,16 +168,19 @@ def endpoint(order):
     def dynamic(q):
         v = speed(q)
         a = [3 * x / (2 * H) - y / 2 for x, y in zip(v, initial, strict=True)]
-        return rows(q, v, a, rule)
+        return rows(q, v, a, rule, particles)
 
     q, _ = solve(dynamic)
     v = speed(q)
-    a, reaction = solve(lambda values: rows(q, v, values, rule))
+    a, reaction = solve(lambda values: rows(q, v, values, rule, particles))
     return q[3:] + v[3:] + a[3:] + reaction
 
 
 if __name__ == "__main__":
-    base, refined = endpoint(8), endpoint(12)
+    if argv[1:] not in ([], ["--particles"]):
+        raise SystemExit("expected [--particles]")
+    enabled = bool(argv[1:])
+    base, refined = endpoint(8, enabled), endpoint(12, enabled)
     assert max(abs(x - y) for x, y in zip(base, refined, strict=True)) < D("1e-35")
     for value in refined:
         print(f"{value:.32g}")

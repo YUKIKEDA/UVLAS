@@ -101,6 +101,13 @@ struct CaseBeamWeldParticle {
     structure::ExactRational mass_kg, station_metres;
 };
 
+/// Validate a member's mass ledger with the same rules as the complete chain.
+/// Rows for other members carry only their beam ID.
+[[nodiscard]] core::Result<core::PlannedBuffer<CaseBeamWeldParticle>>
+case_beam_member_particles(const io::SiCase&, const io::schema::Model&,
+                           const CaseBeamReferenceData&,
+                           structure::detail::ReferenceArithmetic&) noexcept;
+
 /// Row-major 6x6 endpoint blocks in node order, with the fixed start retained.
 /// Block 3*i is the diagonal at node i, 3*i+1 and 3*i+2 are the upper and
 /// lower neighbors (i,i+1) and (i+1,i). The first six coordinates are fixed.

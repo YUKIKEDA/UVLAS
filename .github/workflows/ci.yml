@@ -53,7 +53,7 @@ jobs:
       matrix:
         # Keep targeted toolchain runs intact. Only a full selection contains the
         # beam tests, whose Debug endpoints would share a runner with the flat shell.
-        suite: ${{ fromJSON(needs.changes.outputs.test_regex == '.*' && '["windows-debug","windows-release","beam-reference","beam-transverse","beam-weld-time","beam-weld-bend-time","beam-weld-step","beam-weld-event","beam-weld-chart","beam-weld-rest","beam-weld-curved","beam-weld-spectrum","beam-first","beam-second","beam-restart","beam-event","beam-chart","beam-material"]' || '["windows-debug","windows-release"]') }}
+        suite: ${{ fromJSON(needs.changes.outputs.test_regex == '.*' && '["windows-debug","windows-release","beam-reference","beam-transverse","beam-weld-time","beam-particle-time","beam-particle-bend","beam-weld-bend-time","beam-weld-step","beam-weld-event","beam-weld-chart","beam-weld-rest","beam-weld-curved","beam-weld-spectrum","beam-first","beam-second","beam-restart","beam-event","beam-chart","beam-material"]' || '["windows-debug","windows-release"]') }}
     env:
       CI_TEST_REGEX: ${{ needs.changes.outputs.test_regex }}
       CI_BUILD_TARGETS: ${{ needs.changes.outputs.build_targets }}
@@ -104,6 +104,8 @@ jobs:
             'beam-reference' { $filters = @('-R', '^coupling[.]case_beam_reference') }
             'beam-transverse' { $filters = @('-R', '^coupling[.]case_beam_(transverse|initial_weld)$') }
             'beam-weld-time' { $filters = @('-R', '^coupling[.]case_beam_weld_time$') }
+            'beam-particle-time' { $filters = @('-R', '^coupling[.]case_beam_particle_time$') }
+            'beam-particle-bend' { $filters = @('-R', '^coupling[.]case_beam_particle_bend$') }
             'beam-weld-bend-time' { $filters = @('-R', '^coupling[.]case_beam_weld_bend_time$') }
             'beam-weld-step' { $filters = @('-R', '^coupling[.]case_beam_weld_step$') }
             'beam-weld-event' { $filters = @('-R', '^coupling[.]case_beam_weld_event$') }
