@@ -129,7 +129,15 @@ TEST_CASE("SPD congruence keeps every coefficient exact or skips scaling", "[N4-
     const double tiny = std::ldexp(1.0, -500);
     const double coupling = std::ldexp(0.5, -250);
     auto matrix = sparse(2, {{0, 0, 1}, {1, 0, coupling}, {0, 1, coupling}, {1, 1, tiny}}, plan);
-    auto transformed = linear::detail::sparse_exact_congruence(matrix, plan);
+    constexpr auto payload = 2 * sizeof(int) + 7 * sizeof(core::Index) + 4 * sizeof(double);
+    core::ResourcePlan exact_budget{payload};
+    auto transformed = linear::detail::sparse_exact_congruence(matrix, exact_budget);
+    CHECK(exact_budget.allocated_bytes() == payload);
+    core::ResourcePlan short_budget{payload - 1};
+    const auto limited = linear::detail::sparse_exact_congruence(matrix, short_budget);
+    REQUIRE_FALSE(limited);
+    CHECK(limited.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(matrix.values()[1] == coupling);
     if (!transformed) {
         FAIL("Exact congruence failed");
         return;
@@ -163,7 +171,11 @@ TEST_CASE("Shifted Cholesky certifies original non-diagonal-dominant SPD matrice
     core::ResourcePlan plan{100000};
     auto matrix = sparse(
         3, {{0, 0, 2}, {1, 0, 4}, {2, 0, -6}, {0, 1, 4}, {1, 1, 11}, {0, 2, -6}, {2, 2, 71}}, plan);
-    auto proof = linear::detail::qualify_sparse_positive_definite(matrix, plan);
+    // Only the exact congruence requires planned arrays. The admitted
+    // backend already owns the permutation and its shifted coefficients.
+    core::ResourcePlan budget{3 * sizeof(int) + 7 * (2 * sizeof(double) + sizeof(core::Index)) +
+                              4 * sizeof(core::Index)};
+    auto proof = linear::detail::qualify_sparse_positive_definite(matrix, budget);
     if (!proof) {
         FAIL("SPD qualification did not complete");
         return;
@@ -205,4 +217,19 @@ TEST_CASE("Failed shifted Cholesky remains uncertified instead of proving negati
     auto invalid = linear::detail::qualify_sparse_positive_definite(nonsymmetric, plan);
     REQUIRE_FALSE(invalid);
     CHECK(invalid.error().code == core::FailureCode::InvalidInput);
+}
+
+TEST_CASE("Borrowed Rump columns must have a canonical envelope", "[N4-05][negative]") {
+    const std::array<core::Index, 3> offsets{0, 2, 4};
+    const std::array<core::Index, 4> indices{0, 1, 0, 1};
+    const std::array values{4.0, 1.0, 1.0, 4.0};
+    const auto reject = [&](auto starts, auto rows) {
+        const auto result = linear::detail::rump_sparse_shift(2, starts, rows, values);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == core::FailureCode::InvalidInput);
+    };
+    reject(std::array<core::Index, 3>{0, 5, 4}, indices);
+    reject(offsets, std::array<core::Index, 4>{0, 1, 1, 0});
+    reject(offsets, std::array<core::Index, 4>{0, 0, 0, 1});
+    reject(offsets, std::array<core::Index, 4>{0, 2, 0, 1});
 }
