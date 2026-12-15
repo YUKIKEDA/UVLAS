@@ -2,7 +2,7 @@
 
 #include "case_pg_interval_private.hpp"
 #include "structure/pg_flat_sparse_tangent.hpp"
-#include "structure/pg_reference_arithmetic.hpp"
+#include "structure/pg_reference_hash.hpp"
 
 namespace uvlas::coupling::detail {
 namespace {
@@ -24,6 +24,30 @@ std::size_t triangle(std::size_t n) {
 template <class T>
 auto buffer(std::size_t n, core::ResourcePlan& plan) {
     return partition_take(plan.allocate<T>(partition_index(n), operation));
+}
+
+PgBeamShellIdentity shell_identity(sd::ReferenceArithmetic& math, pg::PgSparseChartIdentity chart,
+                                   sd::BeamReferenceFrame frame, const pg::PgShellElasticLaw& law,
+                                   const sd::PgFlatRestViscosity* viscosity) {
+    sd::ReferenceHash digest{math};
+    constexpr std::string_view tag = "uvlas.pg.beam.rest-shell.v1";
+    digest.bytes(tag.data(), tag.size());
+    digest.bytes(chart.bytes.data(), chart.bytes.size());
+    for (const auto& x : frame.rotation)
+        digest.rational(x);
+    for (const auto& x : frame.origin_metres)
+        digest.rational(x);
+    digest.rational(law.density_kg_m3());
+    for (const auto& x : law.stiffness()) {
+        digest.rational(x.rational);
+        digest.rational(x.radical);
+    }
+    digest.word(viscosity ? 1 : 0);
+    if (viscosity) {
+        digest.rational(viscosity->lambda);
+        digest.rational(viscosity->twice_mu);
+    }
+    return {digest.result().bytes};
 }
 
 struct Shell {
@@ -295,6 +319,7 @@ PgBeamRestShell::prepare(const pg::PgPreparedPatch& patch, const pg::PgRigidSupp
                 partition_fail(FailureCode::ResourceExceeded);
             PgBeamRestShell result{generation};
             result.chart_ = partition_take(chart.identity());
+            result.identity_ = shell_identity(math, result.chart_, frame, law, viscosity);
             result.order_ = order;
             const auto moments = partition_take(sd::PgFlatMoments::prepare(limits, plan));
             const auto source =
@@ -342,7 +367,12 @@ PgBeamRestShell::bind(pg::PgSparseChartIdentity chart, numerics::linear::Context
                                 order_,
                                 stiffness_.values(),
                                 mass_.values(),
-                                PgBeamRestViscousBlock{stiffness_.values(), damping_.values()}};
+                                PgBeamRestBinding{stiffness_.values(),
+                                                  mass_.values(),
+                                                  damping_.values(),
+                                                  {frame_.rotation, frame_.origin_metres},
+                                                  generation_,
+                                                  identity_}};
 }
 core::Result<PgBeamRestRecovery>
 PgBeamRestShell::recover(const pg::PgPreparedPatch& patch, const pg::PgRigidSupportRows& support,
@@ -455,6 +485,82 @@ PgBeamRestShell::recover(const pg::PgPreparedPatch& patch, const pg::PgRigidSupp
             partition_fail(FailureCode::InvalidInput);
         math.cancel();
         return out;
+    });
+}
+
+core::Result<PgBeamRestRecovery>
+PgBeamRestShell::recover_mode(const pg::PgPreparedPatch& patch,
+                              const pg::PgRigidSupportRows& support,
+                              const PgBeamRestSpectrum& modes, core::EvaluationTarget endpoint,
+                              core::NumericalGeneration mode_generation, std::size_t column,
+                              const pg::PgReferenceLimits& limits, core::Workspace& workspace,
+                              core::ResourcePlan& plan) const noexcept {
+    return sd::partition_entry([&]() -> core::Result<PgBeamRestRecovery> {
+        sd::ReferenceArithmetic math{limits, plan};
+        math.cancel();
+        const auto nodes = modes.original.nodes.values();
+        if (!native_mass_.size() || modes.shell_identity != identity_ ||
+            partition_take(support.chart().identity()) != chart_ ||
+            modes.context.cache.matrix != generation_ || modes.endpoint != endpoint ||
+            nodes.empty() || nodes.back().target != endpoint || nodes.size() % 2 ||
+            modes.stiffness.generation() != generation_ || modes.mass.generation() != generation_ ||
+            modes.basis.generation() != mode_generation ||
+            modes.eigenvalues.generation() != mode_generation)
+            partition_fail(FailureCode::StaleGeneration);
+        const auto beam = partition_mul(3, nodes.size());
+        const auto n = partition_add(beam, order_);
+        if (column >= n || modes.free_coordinates.size() != n)
+            partition_fail(FailureCode::InvalidInput);
+        for (std::size_t i = 0; i < n; ++i) {
+            math.visit(1);
+            if (modes.free_coordinates.values()[i] != partition_add(i, 6))
+                partition_fail(FailureCode::InvalidInput);
+        }
+        const auto retained = [&](const auto& data,
+                                  std::size_t cols) -> const numerics::TwoWord<double>& {
+            const auto* pair = std::get_if<numerics::TwoWord<double>>(&data.storage());
+            if (!pair)
+                partition_fail(FailureCode::PrecisionUnsupported);
+            const auto shape = data.shape();
+            const auto size = partition_mul(n, cols);
+            if (shape.rows != partition_index(n) || shape.columns != partition_index(cols) ||
+                shape.leading_dimension != shape.rows || pair->hi.values().size() != size ||
+                pair->lo.values().size() != size)
+                partition_fail(FailureCode::InvalidInput);
+            return *pair;
+        };
+        const auto& basis = retained(modes.basis, n);
+        const auto& eigenvalues = retained(modes.eigenvalues, 1);
+        auto nested = limits;
+        const auto slots = partition_add(
+            sd::reference_live_rationals,
+            partition_add(partition_mul(order_, 3), partition_mul(rigid_.front().size(), 3)));
+        math.admit(slots);
+        math.reserve_nested_rationals(nested.algebra, slots);
+        const auto read = [&](const auto& pair, std::size_t index) {
+            const auto word = [&](double x) {
+                math.charge();
+                return partition_take(R::from_binary64(x, math.leaf_limits, plan));
+            };
+            return math.add(word(pair.hi.values()[index]), word(pair.lo.values()[index]));
+        };
+        const auto factor = math.neg(read(eigenvalues, column));
+        const auto offset = partition_add(partition_mul(column, n), beam - 6);
+        auto u = buffer<V>(order_ / 3, plan);
+        const auto v = buffer<V>(order_ / 3, plan);
+        auto a = buffer<V>(order_ / 3, plan);
+        const auto load = buffer<V>(rigid_.front().size(), plan);
+        PgBeamRestState state{chart_,           generation_,      {{}, u.values()},
+                              {{}, v.values()}, {{}, a.values()}, load.values()};
+        for (std::size_t i = 0; i < order_ + 6; ++i) {
+            auto& displacement =
+                i < 6 ? state.displacement.endpoint[i] : u.values()[(i - 6) / 3][i % 3];
+            auto& acceleration =
+                i < 6 ? state.acceleration.endpoint[i] : a.values()[(i - 6) / 3][i % 3];
+            displacement = read(basis, offset + i);
+            acceleration = math.mul(factor, displacement);
+        }
+        return recover(patch, support, state, nested, workspace, plan);
     });
 }
 } // namespace uvlas::coupling::detail
