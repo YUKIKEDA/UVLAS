@@ -305,7 +305,7 @@ ContourContactWork qualify_contour_point(const GeometryData&, const GlobalTopolo
                                          std::optional<EdgeId>, Run&);
 std::uint64_t tree_shape(std::uint64_t);
 std::uint64_t pair_stack(std::uint64_t);
-inline std::size_t lookup(std::span<const IdLookup> table, std::uint64_t id, Run& r,
+inline std::size_t lookup(std::span<const IdLookup> table, std::uint64_t id, auto& r,
                           std::optional<GeometryProblem> problem = {}) {
     std::size_t lo = 0, hi = table.size();
     while (lo < hi) {

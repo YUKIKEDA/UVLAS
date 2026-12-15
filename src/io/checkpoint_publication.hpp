@@ -11,6 +11,13 @@ struct CheckpointPublicationChunk {
     CheckpointChunkView chunk;
 };
 
+/// Optional final admission using the caller's clock after all staged files are checked.
+struct PublicationDeadline {
+    const void* clock;
+    std::uint64_t limit_ns;
+    core::Result<void> (*check)(const void*, std::uint64_t) noexcept;
+};
+
 struct CheckpointPublicationLimits {
     std::uint64_t maximum_chunks;
     std::uint64_t maximum_file_bytes;
@@ -46,6 +53,7 @@ struct CheckpointPublicationDiagnostic {
     const std::filesystem::path& parent, std::uint64_t checkpoint_number,
     std::span<const CheckpointPublicationChunk> chunks, std::span<const std::byte> manifest,
     CheckpointPublicationLimits limits, core::ResourcePlan& plan, const std::stop_token& stop,
-    std::optional<CheckpointPublicationDiagnostic>* diagnostic = nullptr) noexcept;
+    std::optional<CheckpointPublicationDiagnostic>* diagnostic = nullptr,
+    const PublicationDeadline* deadline = nullptr) noexcept;
 
 } // namespace uvlas::io::detail

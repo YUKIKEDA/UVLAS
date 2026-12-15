@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <cmath>
 #include <limits>
 #include <source_location>
 #include <vector>
@@ -493,6 +494,34 @@ TEST_CASE("Case gust and retained BDF2 circulation drive endpoint loads and impl
         return take(solve(input, load, flow, request, derivative));
     };
     const auto primal = run(std::monostate{});
+
+    // The transport endpoint must use the actual solved words even when its
+    // caller enumerates the same physical faces in a different order.
+    const auto& solved = take(primal.circulation()).get();
+    const auto& solution = take(solved.solution()).get().values();
+    const auto& words = std::get<numerics::TwoWord<double>>(solution.storage());
+    auto matched = rows;
+    for (auto& row : matched) {
+        const auto face = take_global(contact.uvlm_quad(row.facet, 1000, {})).face;
+        const auto slot = take(solved.row(0)).face == face ? 0U : 1U;
+        REQUIRE(take(solved.row(slot)).face == face);
+        row.circulation = a::DoubleWord{words.hi.values()[slot], words.lo.values()[slot]};
+    }
+    const auto verify = [&](std::span<const cf::DiscreteCollocation> endpoint_rows,
+                            core::AcceptedStateId parent_state, std::uint64_t maximum_steps) {
+        const cf::DiscreteNonpenetrationInput endpoint{
+            contact, endpoint_rows, {}, {parent_state, {}}, input.trial_stamp, stamp, side(2)};
+        return primal.verify_wake_endpoint(endpoint, maximum_steps, memory);
+    };
+    constexpr std::uint64_t verify_steps = 10'000;
+    const auto matched_work = take(verify(matched, parent, verify_steps));
+    REQUIRE(verify(std::array{matched[1], matched[0]}, parent, verify_steps));
+    reject(verify(matched, core::AcceptedStateId{parent.value() + 1}, verify_steps),
+           core::FailureCode::StaleGeneration);
+    reject(verify(matched, parent, matched_work - 1), core::FailureCode::ResourceExceeded);
+    auto& first = std::get<a::DoubleWord>(matched[0].circulation);
+    first.low = std::nextafter(first.low, std::numeric_limits<double>::infinity());
+    reject(verify(matched, parent, verify_steps), core::FailureCode::StaleGeneration);
 
     std::array<Pair, 3> expected_gamma{};
     for (std::size_t i = 0; i < times.size(); ++i) {
