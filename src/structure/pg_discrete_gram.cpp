@@ -470,6 +470,18 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                                             std::span<Numerators> point_cache, auto output) {
                 std::size_t depth_slot = 0;
                 ExactRational squared_g;
+                // Each worker owns its product buffers. Retire the limbs after
+                // each sample so that no old numerator enters the next depth.
+                ExactRational curvature, director, sum;
+                const auto multiply = [&](const ExactRational& a, const ExactRational& b,
+                                          ExactRational& target) {
+                    if (a.sign() == 0 || b.sign() == 0)
+                        return false;
+                    point_math.charge();
+                    target = partition_take(ExactFactory::product(a, b, point_math.leaf_limits,
+                                                                  point_math.plan, target));
+                    return true;
+                };
                 // One full point plus the two depth-dependent tangents fits
                 // in the admitted basis reference work set.
                 std::optional<BasisReferencePoint> surface;
@@ -513,24 +525,26 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                         squared_g = point_math.square(geometry.g);
                     const auto director_radical = point_math.div(z, squared_g);
                     const auto evaluate = [&](const Numerators& terms) {
-                        const auto curvature = terms[2].sign() != 0 && half_z_squared.sign() != 0
-                                                   ? point_math.mul(half_z_squared, terms[2])
-                                                   : ExactRational{};
-                        const auto director = terms[1].sign() != 0 && director_radical.sign() != 0
-                                                  ? point_math.mul(director_radical, terms[1])
-                                                  : ExactRational{};
+                        const ExactRational zero;
                         const auto* rational = &terms[0];
-                        ExactRational sum;
-                        if (curvature.sign() != 0) {
+                        if (multiply(half_z_squared, terms[2], curvature)) {
                             if (rational->sign() == 0) {
                                 rational = &curvature;
                             } else {
-                                sum = point_math.add(*rational, curvature);
+                                point_math.charge();
+                                sum = partition_take(ExactFactory::sum_or_copy(
+                                    *rational, &curvature, point_math.leaf_limits, point_math.plan,
+                                    &sum));
                                 rational = &sum;
                             }
                         }
+                        const auto& radical =
+                            multiply(director_radical, terms[1], director) ? director : zero;
                         const auto bounded =
-                            radical_bounds(point_work, *rational, director, root, bits);
+                            radical_bounds(point_work, *rational, radical, root, bits);
+                        ExactFactory::retire(curvature);
+                        ExactFactory::retire(director);
+                        ExactFactory::retire(sum);
                         return Sample{RankCell{bounded.lower}, RankCell{bounded.upper}};
                     };
                     std::optional<PgRankMonomialPowers> monomials;
@@ -540,20 +554,22 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                     auto values = point_samples;
                     for (std::size_t i = 0; i < values.size(); ++i) {
                         point_math.visit(1);
-                        const auto numerator_values = [&]() -> Numerators {
+                        const auto numerator_values = [&](Numerators* scratch) -> Numerators {
                             auto jet = basis.numerator_jet(
                                 point_math, {partition_index(i)}, located,
-                                /*derivatives=*/false, monomials ? &*monomials : nullptr);
+                                /*derivatives=*/false, monomials ? &*monomials : nullptr, scratch);
                             return {std::move(jet[0][0]), std::move(jet[1][0]),
                                     std::move(jet[2][0])};
                         };
                         if (point_cache.size() == 0) {
-                            values[i] = evaluate(numerator_values());
+                            values[i] = evaluate(numerator_values(nullptr));
                             continue;
                         }
                         auto& terms = point_cache[i];
                         if (depth_slot == 0)
-                            terms = numerator_values();
+                            // The preceding surface point has consumed its last depth.
+                            // Reuse only this worker's unpublished coefficient storage.
+                            terms = numerator_values(&terms);
                         values[i] = evaluate(terms);
                     }
                     accumulate_sample(point_work, output, values, measure);
