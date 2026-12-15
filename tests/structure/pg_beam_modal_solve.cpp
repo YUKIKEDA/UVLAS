@@ -74,6 +74,20 @@ M shell_factor(const Rule& rule) {
     const Eigen::HouseholderQR<M> qr(b);
     return qr.matrixQR().topRows(3 * n).triangularView<Eigen::Upper>();
 }
+std::vector<double> lower_rows(const M& matrix) {
+    std::vector<double> values;
+    for (Index i = 0; i < matrix.rows(); ++i)
+        for (Index j = 0; j <= i; ++j)
+            values.push_back(matrix(i, j));
+    return values;
+}
+M root_coupling(const Chain::Blocks& blocks) {
+    M matrix(6, 6);
+    for (Index i = 0; i < 6; ++i)
+        for (Index j = 0; j < 6; ++j)
+            matrix(i, j) = blocks.at(1).at(static_cast<std::size_t>(6 * i + j));
+    return matrix;
+}
 void check_modes(const Modes& modes, const M& basis, const M& stiffness, const M& mass,
                  const M& jacobian) {
     const auto& v = modes.vectors;
@@ -159,6 +173,34 @@ void check_series(const Model& data, const Rule& rule) {
                                     .maxCoeff();
         CAPTURE(spectral);
         CHECK(spectral < 1e-8);
+        const auto p = g.cols();
+        Shell assembly;
+        assembly.interior = static_cast<std::size_t>(homogeneous.cols());
+        assembly.stiffness = lower_rows(homogeneous.transpose() * reference_k * homogeneous);
+        const auto lift = g.bottomRightCorner(3 * n, 6 + homogeneous.cols());
+        assembly.mass = lower_rows(lift.transpose() * shell_mass * lift);
+        joined_spectrum(static_cast<std::size_t>(count), assembly);
+        const auto unpack = [](const auto& entries, Index rows, Index cols) -> M {
+            REQUIRE(entries.size() == static_cast<std::size_t>(rows * cols));
+            return Eigen::Map<const M>(entries.data(), rows, cols);
+        };
+        const V solved = unpack(assembly.eigenvalues, p, 1);
+        const M basis = unpack(assembly.basis, p, p);
+        const M stored_k = unpack(assembly.physical_k, p, p);
+        const M stored_m = unpack(assembly.physical_m, p, p);
+        const M reactions = unpack(assembly.reactions, 6, p);
+        CHECK(stored_k.isApprox(g.transpose() * stiffness * g, 1e-12));
+        CHECK(stored_m.isApprox(g.transpose() * mass * g, 1e-12));
+        const M root_force = root_coupling(chain.stiffness) * basis.topRows(6) -
+                             root_coupling(chain.mass) * basis.topRows(6) * solved.asDiagonal();
+        CHECK(reactions.isApprox(root_force, 1e-12));
+        const auto product_difference =
+            ((direct.squared - solved).cwiseAbs().array() / direct.squared.cwiseMax(1.).array())
+                .maxCoeff();
+        CAPTURE(product_difference);
+        CHECK(product_difference < 1e-8);
+        const Modes product{solved, g * basis};
+        check_modes(product, z, stiffness, mass, j);
         std::array<Index, 3> indices{};
         for (std::size_t k = 0; k < waves.size(); ++k) {
             const auto wave = waves[k];
@@ -179,6 +221,16 @@ void check_series(const Model& data, const Rule& rule) {
             const auto best = mac.maxCoeff(&indices[k]);
             const double error = std::abs(std::sqrt(direct.squared[indices[k]] / 500.) / wave - 1.);
             CAPTURE(k, indices[k], best, error);
+            Index selected{};
+            const V product_mac =
+                (product.vectors.transpose() * dual).array().square() / target.dot(dual);
+            const auto product_best = product_mac.maxCoeff(&selected);
+            const double product_error = std::abs(std::sqrt(solved[selected] / 500.) / wave - 1.);
+            CAPTURE(selected, product_best, product_error);
+            CHECK(selected == indices[k]);
+            CHECK(product_best > (count == 16 ? .99 : .9));
+            if (count == 16)
+                CHECK(product_error < .004);
             CHECK(best > (count == 16 ? .99 : .9));
             CHECK(error < previous[k]);
             if (count == 16)

@@ -76,6 +76,7 @@ void check_shell(const PgPreparedPatch& patch, const pg_mixed::Model& data,
 } // namespace
 TEST_CASE("Beam and plate spectra agree under attachment elimination and original constraints",
           "[.beam-pg-modes][V-JOINT][V-PG][V-BEAM][BM-D01][BM-D03][CN-D02][CN-D03][CN-D04][SH-D05]["
+          "EIG-03][N4-07]["
           "verification]") {
     with_model([](Fixture& f, const auto& x, const auto&, const pg_mixed::Model& data,
                   const Selection&, const PgReferenceLimits& limits, core::ResourcePlan& plan) {
