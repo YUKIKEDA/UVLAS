@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import math
 import runpy
 import tempfile
 import unittest
@@ -225,6 +226,22 @@ class StaticVisualization(unittest.TestCase):
             self.assertEqual(
                 full[f"accepted-0-part-{index + 2}.vtu"], subset[f"accepted-0-part-{index}.vtu"]
             )
+
+        def samples(files, part, field):
+            mesh = ET.fromstring(files[f"accepted-0-part-{part}.vtu"])
+            array = mesh.find(f'.//DataArray[@Name="{field}"]')
+            return [float(word) for word in array.text.split()]
+
+        for state in ("reference", "current"):
+            bottom = samples(full, 0, state + "_position_m")
+            top = samples(full, 7, state + "_position_m")
+            self.assertEqual(len(bottom), len(top))
+            for part in range(4):
+                thickness = samples(subset, part, state + "_thickness_m")
+                self.assertEqual(3 * len(thickness), len(bottom))
+                for k, h in enumerate(thickness):
+                    point = slice(3 * k, 3 * k + 3)
+                    self.assertLessEqual(abs(h - math.dist(bottom[point], top[point])), 1e-12)
 
     def check_inputs(self, kinds):
         def run(folder, kind, role):
