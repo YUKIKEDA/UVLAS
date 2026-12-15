@@ -381,6 +381,22 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         fixture::take(elastic.mass_action(bound, {identity, h.values()}, work, memory));
     REQUIRE(mass.patch == identity);
     CHECK(mass.work.allocated_owned_payload_bytes == memory.allocated_bytes() - mass_before);
+    {
+        // Repeat the full asymmetric two-layer sweep at its exact cumulative budget.
+        const auto bytes = mass.work.allocated_owned_payload_bytes;
+        REQUIRE(bytes > 0);
+        core::ResourcePlan short_plan{bytes - 1};
+        const auto rejected = elastic.mass_action(bound, {identity, h.values()}, work, short_plan);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == core::FailureCode::ResourceExceeded);
+        CHECK(short_plan.allocated_bytes() < bytes);
+        core::ResourcePlan full_plan{bytes};
+        const auto repeat =
+            fixture::take(elastic.mass_action(bound, {identity, h.values()}, work, full_plan));
+        CHECK(full_plan.allocated_bytes() == bytes);
+        CHECK(repeat.mass_kg == mass.mass_kg);
+        CHECK(std::ranges::equal(repeat.action_kg_metres.values(), mass.action_kg_metres.values()));
+    }
     const auto rho_moment = [&layers](unsigned depth) {
         Q value;
         for (const auto& layer : layers)
@@ -838,6 +854,21 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                                          surface(10) * (m0 - 4 * m1 + 4 * m2) / 6);
                     CHECK(exact(fixture::take(dense_tangent.moment({0, 0, u, w, d})).get()) ==
                           reference);
+                    // F=diag(1+t,1,1). The mixed normal and transposed shear
+                    // derivatives are lambda*(1+t) and mu*(1+t); the same
+                    // shear direction also includes S_yy=lambda*(t+t^2/2).
+                    const Q unit = exact(f.jacobian_cubic_metres);
+                    const Q area = unit * surface(0) * m0;
+                    const Q linear = unit * surface(5) * (m0 - 2 * m1) / 3;
+                    const Q square = unit * surface(10) * (m0 - 4 * m1 + 4 * m2) / 9;
+                    const auto moment = [&](unsigned a, unsigned b) {
+                        return exact(fixture::take(dense_tangent.moment({a, b, u, w, d})).get());
+                    };
+                    CHECK(moment(0, 4) == lambda * (area + linear));
+                    CHECK(moment(1, 3) == two_mu * (area + linear) / 2);
+                    CHECK(moment(1, 1) == two_mu * (area + 2 * linear + square) / 2 +
+                                              lambda * (linear + square / 2));
+                    CHECK(moment(2, 7) == 0);
                 }
             }
     }
@@ -937,7 +968,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     candidate_limits.algebra.maximum_value_bits = 2304;
     REQUIRE(exact_candidate.energy_joules.lower.denominator_bits() >
             candidate_limits.algebra.maximum_value_bits);
-    const auto bounded_candidate = fixture::take(elastic.volume_actions(
+    auto bounded_candidate = fixture::take(elastic.volume_actions(
         bound, gradients, nullptr, candidate_limits, memory, &action_scratch));
     CHECK(green.values().data() == green_storage);
     CHECK(std::ranges::all_of(green.values(), [](const auto& value) { return value.sign() == 0; }));
@@ -992,8 +1023,12 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     REQUIRE(second.size() > 0);
     const auto* second_storage = second.values().data();
     second.values().front()[0] = own(Q{1}, work, memory);
-    const auto repeated = fixture::take(
+    const auto* returned_rows = bounded_candidate.original_force.values().data();
+    action_scratch.retired_force = std::move(bounded_candidate.original_force);
+    auto repeated = fixture::take(
         elastic.volume_actions(bound, gradients, nullptr, force_limits, memory, &action_scratch));
+    CHECK(repeated.original_force.values().data() == returned_rows);
+    CHECK(action_scratch.retired_force.size() == 0);
     CHECK(second.values().data() == second_storage);
     CHECK(repeated.work.allocated_owned_payload_bytes <
           force_enclosure.work.allocated_owned_payload_bytes);
@@ -1007,6 +1042,29 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(actual.lower == expected.lower);
             CHECK(actual.upper == expected.upper);
         }
+    // Retire a nonzero enclosure, then switch to the undeformed branch. The live
+    // comparison result must remain independent of the recycled output.
+    {
+        const auto reference = fixture::take(pg::detail::PgFlatPlacement::prepare(
+            patch, pg::PgShellPatchState{identity, q0}, work, memory));
+        const auto unit_gradient = fixture::take(reference.gradient(patch, 0, work, memory));
+        const auto fresh =
+            fixture::take(elastic.volume_actions(bound, unit_gradient, nullptr, work, memory));
+        action_scratch.retired_force = std::move(repeated.original_force);
+        const auto clean = fixture::take(
+            elastic.volume_actions(bound, unit_gradient, nullptr, work, memory, &action_scratch));
+        REQUIRE(clean.original_force.values().data() == returned_rows);
+        REQUIRE(clean.original_force.size() == q0.size());
+        CHECK(fresh.work.allocated_owned_payload_bytes ==
+              clean.work.allocated_owned_payload_bytes +
+                  q0.size() * sizeof(pg::PgShellCartesianEnclosure));
+        for (const auto& row : clean.original_force.values())
+            for (const auto& entry : row) {
+                CHECK(entry.lower.sign() == 0);
+                CHECK(entry.upper.sign() == 0);
+            }
+        CHECK(force_enclosure.original_force.values().data() != returned_rows);
+    }
     for (const auto* stress : {&action_scratch.second, &action_scratch.projected})
         CHECK(std::ranges::all_of(stress->values.values(), [](const auto& term) {
             return std::ranges::all_of(term, [](const auto& value) { return value.sign() == 0; });

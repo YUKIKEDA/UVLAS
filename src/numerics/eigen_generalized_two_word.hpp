@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <stop_token>
 #include <uvlas/numerics/backend_memory.hpp>
 #include <uvlas/numerics/precision.hpp>
@@ -14,13 +15,17 @@ struct TwoWordGeneralizedCandidate {
     linear::BackendAdmission admission;
 };
 
+// Only the backend changes coordinate order. The phase convention, component
+// scales and returned basis always refer to the original order.
+enum class CandidateOrder : std::uint8_t { Forward, Reverse };
+
 // Inputs are the two independent planes of the scaled, symmetric K/M. The
 // returned words have physical units and are ordered by ascending eigenvalue.
 [[nodiscard]] core::Result<TwoWordGeneralizedCandidate> generalized_two_word_candidate(
     const PrecisionBuffer<double>& stiffness, const PrecisionBuffer<double>& mass,
     std::span<const double> component_scales, double eigenvalue_scale,
     core::NumericalGeneration generation, linear::BackendMemoryLimit memory,
-    core::ResourcePlan& plan) noexcept;
+    core::ResourcePlan& plan, CandidateOrder coordinates = CandidateOrder::Forward) noexcept;
 
 struct TwoWordMatrixEnclosure {
     const PrecisionBuffer<double>& center;
