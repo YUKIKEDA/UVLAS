@@ -614,6 +614,7 @@ struct MixedWakeContinuation {
         dynamic;
 };
 
+enum class PressureCheck : std::uint8_t { None, Upper, Lower, Twice };
 struct MixedWakeBirthProof {
     const c::WakeTransportClock& clock;
     const c::CaseMixedAeroWake& birth;
@@ -629,6 +630,7 @@ struct MixedWakeBirthProof {
     std::function<void(const c::PgMixedHistory&, const MixedWakeNumerics&,
                        const c::FreeWakeTrialLimits&)>
         first_solve{};
+    PressureCheck pressure{PressureCheck::None};
 };
 
 Q mixed_wake_word(const aero::detail::ScalarWords& words) {
@@ -1385,7 +1387,7 @@ verify_assembled_bare_j1(const io::SiCase& typed, const MixedWakeBirthProof& pro
     const c::CasePgJ1ShellForceLimits force_limits{
         elastic, viscous, exact, lateral_accuracy, side_limits, gravity, projection};
     ae::UniformFlowWorkspace load_curves;
-    const c::CasePgBareJ1Shell shell_input{
+    c::CasePgBareJ1Shell shell_input{
         typed,
         shell,
         volume,
@@ -1400,9 +1402,185 @@ verify_assembled_bare_j1(const io::SiCase& typed, const MixedWakeBirthProof& pro
         load_curves};
     auto mass = take(c::project_case_pg_j1_flat_mass(shell, volume, exact, projection, plan));
     const auto entries = mass.matrix().lower.size();
+    const auto third = fixture.r("1", "3"), two = fixture.r("2"), four = fixture.r("4");
+    const c::CasePgPressureLimits caps{exact, 1e-25, 1e-12, 65536, 20'000'000};
+    std::vector<c::CasePgPressurePoint> chosen;
+    if (proof.pressure != PressureCheck::None) {
+        const auto state = take(proof.initial->startup_state());
+        const auto faces = take(::partition(patch).horizontal_faces());
+        const auto layers = take(::partition(patch).layers());
+        std::vector<double> high(state.position.high.size()), low(state.position.low.size());
+        for (std::size_t j = 0; j < high.size(); j += 3) {
+            high[j + 2] = state.position.high[j];
+            if (!low.empty())
+                low[j + 2] = state.position.low[j];
+        }
+        const c::CasePgPressureDirection delta{take(patch.info()).identity,
+                                               {state.position.representation, high, low}};
+        const auto evaluate = [&](std::span<const c::CasePgPressurePoint> samples,
+                                  const c::CasePgPressureLimits& limits) {
+            return c::evaluate_case_pg_startup_pressure(
+                typed, shell, proof.clock.clock, *proof.initial, samples, delta, limits, plan);
+        };
+        const auto invalid = [&](const c::CasePgBareJ1Shell& input, core::FailureCode code) {
+            check_failure(c::assemble_case_pg_bare_j1(aero, input, std::move(mass), 20'000, plan),
+                          code);
+            // NOLINTNEXTLINE(bugprone-use-after-move): rejection must preserve the mass owner.
+            REQUIRE(mass.matrix().lower.size() == entries);
+        };
+        invalid(shell_input, core::FailureCode::Unsupported);
+        check_failure(c::evaluate_case_pg_j1_shell_force(
+                          typed, shell, proof.clock.clock, *proof.initial, volume, mass, side,
+                          std::nullopt, force_limits, load_curves, plan),
+                      core::FailureCode::Unsupported);
+        for (const auto mode : {PressureCheck::Upper, PressureCheck::Lower, PressureCheck::Twice}) {
+            CAPTURE(mode);
+            std::vector<c::CasePgPressurePoint> samples;
+            for (std::size_t i = 0; i < faces.size(); ++i) {
+                const auto& face = faces[i];
+                const bool lower = face.side == PgPartitionFaceSide::Lower && face.layer == 0;
+                const bool upper = face.side == PgPartitionFaceSide::Upper &&
+                                   std::cmp_equal(face.layer + 1, layers.size());
+                if (mode == PressureCheck::Lower ? lower : upper)
+                    samples.push_back(
+                        {PgReferenceHorizontalPoint{static_cast<core::Index>(i), third, third},
+                         mode == PressureCheck::Twice ? four : two, midpoint});
+            }
+            REQUIRE(samples.size() == 8);
+            if (mode != proof.pressure) {
+                auto wrong = shell_input;
+                wrong.pressure.emplace(c::CasePgJ1PressureRule{samples, caps});
+                invalid(wrong, core::FailureCode::InvalidInput);
+                check_failure(evaluate(samples, caps), core::FailureCode::InvalidInput);
+            } else {
+                chosen = std::move(samples);
+            }
+        }
+        shell_input.pressure.emplace(c::CasePgJ1PressureRule{chosen, caps});
+        // The unit direction is delta_z = x. For upper pressure p the
+        // resultant is -4p e_z and its variation is +4p e_x.
+        const Q load = proof.pressure == PressureCheck::Lower
+                           ? -8
+                           : (proof.pressure == PressureCheck::Twice ? 16 : 8);
+        const auto check_action = [&](std::span<const c::CasePgPressurePoint> samples) {
+            const auto action = take(evaluate(samples, caps));
+            const auto verify = [&](const auto& values, std::size_t selected, const Q& expected) {
+                REQUIRE(values.size() == 3 * patch.translation().size());
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    Q center{}, radius{};
+                    for (std::size_t j = 0; j < patch.translation().size(); ++j) {
+                        const auto& value = values.values()[3 * j + axis];
+                        REQUIRE(value);
+                        const auto [mid, err] = mixed_wake_envelope(*value);
+                        const auto& w = q(patch.translation()[j]);
+                        center += mid * w;
+                        radius += err * abs(w);
+                    }
+                    const Q target = axis == selected ? expected : Q{};
+                    CHECK(abs(center - target) + radius < Q{1, 1'000'000'000});
+                }
+            };
+            verify(action.newtons, 2, -load);
+            verify(action.directional_newtons, 0, load);
+            return action.reference_work;
+        };
+        const auto used = check_action(chosen);
+        if (proof.pressure == PressureCheck::Upper) {
+            auto short_work = exact;
+            short_work.maximum_scalar_operations = used.scalar_operations - 1;
+            const c::CasePgPressureLimits reduced{
+                short_work, caps.derivative_error, caps.force_error_newtons,
+                caps.maximum_rational_bits, caps.maximum_interval_steps};
+            check_failure(evaluate(chosen, reduced), core::FailureCode::ResourceExceeded);
+            check_failure(evaluate(std::span{chosen}.first(chosen.size() - 1), caps),
+                          core::FailureCode::InvalidInput);
+            auto duplicate = chosen;
+            duplicate.pop_back();
+            duplicate.push_back(chosen.front());
+            check_failure(evaluate(duplicate, caps), core::FailureCode::InvalidInput);
+            const auto loc = std::get<PgReferenceHorizontalPoint>(chosen.back().location);
+            duplicate.pop_back();
+            duplicate.push_back({loc, two, one});
+            check_failure(evaluate(duplicate, caps), core::FailureCode::InvalidInput);
+            duplicate.pop_back();
+            duplicate.push_back(
+                {PgReferenceHorizontalPoint{loc.face, midpoint, third}, two, midpoint});
+            check_failure(evaluate(duplicate, caps), core::FailureCode::InvalidInput);
+            const auto sixth = fixture.r("1", "6"), twothirds = fixture.r("2", "3");
+            std::vector<c::CasePgPressurePoint> quadratic;
+            for (const auto& item : chosen) {
+                const auto index = std::get<PgReferenceHorizontalPoint>(item.location).face;
+                for (int i = 0; i < 3; ++i)
+                    quadratic.push_back(
+                        {PgReferenceHorizontalPoint{index, i == 0 ? twothirds : sixth,
+                                                    i == 1 ? twothirds : sixth},
+                         two, sixth});
+            }
+            check_action(quadratic);
+        }
+    }
     const auto shell_force = take(c::evaluate_case_pg_j1_shell_force(
-        typed, shell, proof.clock.clock, *proof.initial, volume, mass, side, std::nullopt,
+        typed, shell, proof.clock.clock, *proof.initial, volume, mass, side, shell_input.pressure,
         force_limits, load_curves, plan));
+
+    if (proof.pressure != PressureCheck::None) {
+        REQUIRE(shell_force.pressure_interval_steps > 0);
+        // Rebuild the individual rows outside the combined force evaluator. A
+        // permutation can preserve the resultant but change the work of a mode.
+        const auto applied = take(c::CasePgLateralTraction::evaluate_startup(
+            typed, shell, proof.clock.clock, *proof.initial, side, lateral_accuracy, side_limits,
+            plan));
+        const auto internal =
+            take(volume.elastic_from_trial(shell, *proof.initial, elastic, exact, plan));
+        const auto damping =
+            take(volume.viscous_from_trial(typed, shell, *proof.initial, viscous, exact, plan));
+        const auto normal = take(c::evaluate_case_pg_prescribed_pressure(
+            shell, *proof.initial, chosen, std::nullopt, caps, plan));
+        const auto weights = patch.translation();
+        std::vector<Q> center(weights.size()), radius(weights.size());
+        std::size_t slot{};
+        for (std::size_t i = 0; i < weights.size(); ++i) {
+            for (std::size_t j = 0; j <= i; ++j) {
+                const auto* entry = mass.matrix().lower.value(slot++);
+                if (!entry)
+                    FAIL("The complete lower triangle must be present");
+                const auto [m, r] = mixed_wake_envelope(*entry);
+                center[i] += m * q(weights[j]);
+                radius[i] += r * abs(q(weights[j]));
+                if (i != j) {
+                    center[j] += m * q(weights[i]);
+                    radius[j] += r * abs(q(weights[i]));
+                }
+            }
+        }
+        REQUIRE(slot == entries);
+        REQUIRE(normal.newtons.size() == 3 * weights.size());
+        REQUIRE(shell_force.newtons.size() == normal.newtons.size());
+        REQUIRE(applied.newtons.size() == weights.size());
+        REQUIRE(internal.internal_force_newtons.size() == weights.size());
+        REQUIRE(damping.internal_force_newtons.size() == weights.size());
+        constexpr std::array acceleration{3, -4, 5};
+        for (std::size_t row = 0; row < normal.newtons.size(); ++row) {
+            const auto col = row / 3, axis = row % 3;
+            const auto& traction = applied.newtons.values()[col][axis];
+            const auto& stiffness = internal.internal_force_newtons.values()[col][axis];
+            const auto& drag = damping.internal_force_newtons.values()[col][axis];
+            const auto& extra = normal.newtons.values()[row];
+            const auto& combined = shell_force.newtons.values()[row];
+            if (!extra || !combined)
+                FAIL("Both pressure and combined force must carry every row");
+            const auto [f, rf] = mixed_wake_envelope(*extra);
+            const auto [y, ry] = mixed_wake_envelope(*combined);
+            const Q external = f + center[col] * acceleration[axis];
+            const Q width_bound = rf + radius[col] * std::abs(acceleration[axis]);
+            const Q lo =
+                external - width_bound + q(traction.lower) - q(stiffness.upper) - q(drag.upper);
+            const Q hi =
+                external + width_bound + q(traction.upper) - q(stiffness.lower) - q(drag.lower);
+            CHECK(y - ry <= hi);
+            CHECK(y + ry >= lo);
+        }
+    }
 
     // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
     std::stop_source cancelled;
@@ -1438,6 +1616,30 @@ verify_assembled_bare_j1(const io::SiCase& typed, const MixedWakeBirthProof& pro
         CHECK(force - radius <= material_force - material_radius + aero_force - aero_radius);
         CHECK(force + radius >= material_force + material_radius + aero_force + aero_radius);
         CHECK(radius < Q{1, 1'000'000'000});
+    }
+    if (proof.pressure != PressureCheck::None) {
+        // The other applied forces are 2 kg times (3,-4,5) m/s² and a
+        // lateral resultant (9/2,-9,27/2) N. Internal work vanishes on translations.
+        const Q pressure = proof.pressure == PressureCheck::Lower
+                               ? 8
+                               : (proof.pressure == PressureCheck::Twice ? -16 : -8);
+        const std::array<Q, 3> expected{Q{21, 2}, Q{-17}, Q{47, 2} + pressure};
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            Q total{}, radius{};
+            for (std::size_t col = 0; col < patch.translation().size(); ++col) {
+                const auto row = 3 * col + axis;
+                const auto* combined = rows.force.value(row);
+                const auto& circulation = aero_rows.circulatory_force.values()[row];
+                if (!combined || !circulation)
+                    FAIL("A missing original row invalidates the resultant");
+                const auto [full, rf] = mixed_wake_envelope(*combined);
+                const auto [air, ra] = mixed_wake_envelope(*circulation);
+                const auto& t = q(patch.translation()[col]);
+                total += t * (full - air);
+                radius += abs(t) * (rf + ra);
+            }
+            CHECK(abs(total - expected[axis]) + radius < Q{1, 1'000'000'000});
+        }
     }
     return verify_flat_j1_solution(std::move(model), aero, request, plan);
 }
@@ -6806,6 +7008,8 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
     const bool dynamic = solve_check != MixedSolveCheck::Skip;
     namespace ae = uvlas::aero::detail;
     bool second_kinematics = false, initial_acceleration = false;
+    PressureCheck pressure_check = PressureCheck::None;
+    bool member_pressure = false;
     bool displaced = false, known_flow = false, typed_stage = false, first_growth = false;
     bool second_growth = false;
     MixedAdvection advection = MixedAdvection::Gust;
@@ -6837,6 +7041,20 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
             first_growth = true;
             second_growth = true;
             initial_acceleration = true;
+            SECTION("Without a prescribed pressure") {}
+            SECTION("Upper pressure in Analysis") {
+                pressure_check = PressureCheck::Upper;
+            }
+            SECTION("Lower pressure in Analysis") {
+                pressure_check = PressureCheck::Lower;
+            }
+            SECTION("A polynomial pressure multiplier comes from the shell") {
+                pressure_check = PressureCheck::Twice;
+                member_pressure = true;
+            }
+            SECTION("Pressure with twice the multiplier in Analysis") {
+                pressure_check = PressureCheck::Twice;
+            }
         }
     } else {
         SECTION("The two qualified sides share the same exact row") {}
@@ -7000,6 +7218,23 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                 "kind":"gravity","id":"74","acceleration":{"kind":"pchip","times":[-1.25,0,3.75],
                 "values":[[-3,-6,3],[-2,-5,2],[2,4,0]],"outside":{"kind":"reject"}}
             }])"));
+            if (pressure_check != PressureCheck::None) {
+                auto declared = a::fragment("Load.pressure");
+                declared.set("id", a::string("75"));
+                declared.field("spatial").set("value", a::parse("[2]"));
+                if (pressure_check == PressureCheck::Lower)
+                    declared.field("region").set("side", a::string("lower"));
+                if (pressure_check == PressureCheck::Twice)
+                    declared.field("multiplier").set("value", a::parse("[2]"));
+                if (member_pressure) {
+                    declared.set("multiplier", a::parse(R"({"kind":"polynomial","origin":-1,
+                        "scale":2,"coefficients":[[1],[2]],"domain":[0,3.75]})"));
+                    model.field("shells").elements.front().field("loads").elements.push_back(
+                        std::move(declared));
+                } else {
+                    wire.field("analysis").field("loads").elements.push_back(std::move(declared));
+                }
+            }
             // The added degree-six term and its slope vanish at both released
             // samples, and at startup only its second derivative is nonzero.
             second_surface.field("attachment")
@@ -7335,7 +7570,7 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                         CHECK(abs(center) <= radius);
                     }
                     check_failure(constrain(old), core::FailureCode::InvalidInput);
-                    if (initial_acceleration) {
+                    if (initial_acceleration && pressure_check == PressureCheck::None) {
                         const auto& support_rows = support.support().chart().original();
                         const auto terms = take(support_rows.row(0));
                         REQUIRE(!terms.empty());
@@ -7637,26 +7872,14 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                                 std::nullopt, force_limits, load_curves, plan);
                         };
                         const auto combined = take(combine(grid, deformed, combined_limits));
-                        const auto loaded = take(c::evaluate_case_pg_j1_shell_force(
-                            typed, shell, grid, deformed, material_volume, mass, side_rule,
-                            c::CasePgJ1PressureRule{pressure_rule, pressure_limits},
-                            combined_limits, load_curves, plan));
-                        REQUIRE(loaded.pressure_interval_steps > 0);
-                        REQUIRE(loaded.newtons.size() == combined.newtons.size());
-                        for (std::size_t i = 0; i < loaded.newtons.size(); ++i) {
-                            const auto& ordinary = combined.newtons.values()[i];
-                            const auto& additional = pressure.newtons.values()[i];
-                            const auto& loaded_value = loaded.newtons.values()[i];
-                            if (!ordinary || !additional || !loaded_value)
-                                FAIL("Each combined pressure row must carry an enclosure");
-                            const auto [base_center, base_radius] = mixed_wake_envelope(*ordinary);
-                            const auto [load_center, load_radius] =
-                                mixed_wake_envelope(*additional);
-                            const auto [center, radius] = mixed_wake_envelope(*loaded_value);
-                            CHECK(abs(center - base_center - load_center) <=
-                                  radius + base_radius + load_radius);
-                        }
-
+                        // The generic pressure kernel above accepts independent face samples.
+                        // This Case has no pressure declaration, so J1 must reject the extra force.
+                        check_failure(c::evaluate_case_pg_j1_shell_force(
+                                          typed, shell, grid, deformed, material_volume, mass,
+                                          side_rule,
+                                          c::CasePgJ1PressureRule{pressure_rule, pressure_limits},
+                                          combined_limits, load_curves, plan),
+                                      core::FailureCode::InvalidInput);
                         CHECK(combined.patch == identity);
                         REQUIRE(combined.gravity_curve_steps > 0);
                         REQUIRE(gravity.action_kg_metres.size() == independent.size());
@@ -8066,6 +8289,7 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                         routes,        next,
                         advection,     initial_acceleration,
                         support,       bare->support_sample ? &*bare->support_sample : nullptr};
+                    strength.pressure = pressure_check;
                     if (first_dynamic) {
                         REQUIRE(fixed);
                         strength.fixed = &*fixed;

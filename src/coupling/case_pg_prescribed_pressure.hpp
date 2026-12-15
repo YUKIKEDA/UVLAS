@@ -35,6 +35,15 @@ struct CasePgPressureForce {
     std::uint64_t interval_steps;
 };
 
+/// Check the Case declaration against a supplied face rule before evaluating
+/// either the force alone or the force and its configuration derivative.
+[[nodiscard]] core::Result<CasePgPressureForce>
+evaluate_case_pg_startup_pressure(const io::SiCase&, const CasePgMaterialPatch&,
+                                  const case_clock_detail::Grid&, const PgAeroTrial&,
+                                  std::span<const CasePgPressurePoint>,
+                                  std::optional<CasePgPressureDirection>,
+                                  const CasePgPressureLimits&, core::ResourcePlan&) noexcept;
+
 /// Evaluate an already selected finite rule of prescribed pressure on physical
 /// material faces of the same Case and original placement as the bare trial.
 [[nodiscard]] core::Result<CasePgPressureForce>

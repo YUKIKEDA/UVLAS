@@ -1,6 +1,7 @@
 #include "case_pg_prescribed_pressure.hpp"
 
 #include "case_pg_interval_private.hpp"
+#include "case_pg_load_private.hpp"
 #include "enclosed_linear_private.hpp"
 #include "io/si_case_detail.hpp"
 #include "pg_aero_attachment.hpp"
@@ -223,5 +224,153 @@ core::Result<CasePgPressureForce> evaluate_case_pg_prescribed_pressure(
                 return std::unexpected(core::Failure{error.code, operation});
             }
         });
+}
+namespace {
+struct PressureMoments {
+    s::ExactRational weight, u, v;
+};
+
+void check_face_rule(const CasePgMaterialPatch& bound, bool upper, const s::ExactRational& pressure,
+                     std::span<const CasePgPressurePoint> rule,
+                     s::detail::ReferenceArithmetic& math) {
+    using namespace s::detail;
+    const auto* basis = partition_take(bound.patch().conditioning().reference_basis());
+    const auto& mesh = partition_take(basis->source()).partition;
+    const auto triangles = partition_take(mesh.triangles());
+    const auto layers = partition_take(mesh.layers());
+    const auto faces = partition_take(mesh.horizontal_faces());
+    if (triangles.empty() || layers.empty() || rule.size() < triangles.size())
+        partition_fail(InvalidInput);
+    math.visit(triangles.size());
+    math.admit(partition_add(reference_live_rationals, partition_mul(3, triangles.size())));
+    auto moments = partition_take(
+        math.plan.allocate<PressureMoments>(partition_index(triangles.size()), operation));
+    const auto one = math.constant("1");
+    const auto half = math.div(one, math.constant("2"));
+    const auto sixth = math.div(one, math.constant("6"));
+    for (const auto& sample : rule) {
+        math.visit(1);
+        const auto* point = std::get_if<s::PgReferenceHorizontalPoint>(&sample.location);
+        if (!point || point->face < 0 || std::cmp_greater_equal(point->face, faces.size()))
+            partition_fail(InvalidInput);
+        const auto& face = faces[static_cast<std::size_t>(point->face)];
+        const auto selected = upper ? face.side == s::PgPartitionFaceSide::Upper &&
+                                          std::cmp_equal(face.layer, layers.size() - 1)
+                                    : face.side == s::PgPartitionFaceSide::Lower && face.layer == 0;
+        if (!selected || face.triangle < 0 ||
+            std::cmp_greater_equal(face.triangle, triangles.size()) || sample.weight.sign() <= 0 ||
+            point->u.sign() < 0 || point->v.sign() < 0 ||
+            math.compare(math.add(point->u, point->v), one) > 0 ||
+            math.compare(sample.pascals, pressure) != 0)
+            partition_fail(InvalidInput);
+        auto& m = moments.values()[static_cast<std::size_t>(face.triangle)];
+        m.weight = math.add(m.weight, sample.weight);
+        m.u = math.add(m.u, math.mul(sample.weight, point->u));
+        m.v = math.add(m.v, math.mul(sample.weight, point->v));
+    }
+    // Verify coverage and affine moments, without imposing a particular node
+    // order or limiting callers to one point per triangle.
+    for (const auto& m : moments.values()) {
+        math.visit(1);
+        if (math.compare(m.weight, half) != 0 || math.compare(m.u, sixth) != 0 ||
+            math.compare(m.v, sixth) != 0)
+            partition_fail(InvalidInput);
+    }
+}
+
+void check_pressure_input(const io::SiCase& source, const CasePgMaterialPatch& bound,
+                          const case_clock_detail::Grid& clock, const PgAeroTrial& trial,
+                          std::span<const CasePgPressurePoint> rule,
+                          s::detail::ReferenceArithmetic& math) {
+    using namespace s::detail;
+    namespace schema = io::schema;
+    const auto& instant = case_pg_load_detail::startup_time(source, bound, clock, trial, math);
+    const auto root = partition_take(partition_take(source.source_case()).get().root());
+    const auto model = root.model.record();
+    const auto mode = root.analysis.record();
+    const auto* transient = std::get_if<schema::AnalysisTransient>(&mode);
+    if (!transient || model.shells.size() != 1)
+        partition_fail(Unsupported);
+    const auto member = partition_take(model.shells.at(0)).record();
+    if (member.id.unsigned_value() != bound.shell().value())
+        partition_fail(StaleGeneration);
+    const auto geometry = member.geometry.unsigned_value();
+    bool pg = false;
+    for (std::size_t i = 0; i < model.geometry.size(); ++i) {
+        math.visit(1);
+        const auto item = partition_take(model.geometry.at(partition_index(i))).record();
+        if (const auto* graph = std::get_if<schema::GeometryPg>(&item);
+            graph && graph->id.unsigned_value() == geometry) {
+            pg = true;
+            break;
+        }
+    }
+    if (!pg)
+        partition_fail(Unsupported);
+    std::optional<schema::LoadPressure> declared;
+    const auto scan = [&](const auto& list) {
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            math.visit(1);
+            const auto entry = partition_take(list.at(partition_index(i))).record();
+            if (const auto* value = std::get_if<schema::LoadPressure>(&entry)) {
+                if (declared)
+                    partition_fail(Unsupported);
+                declared.emplace(*value);
+            }
+        }
+    };
+    scan(member.loads);
+    scan(transient->loads);
+    if (!declared)
+        partition_fail(InvalidInput);
+    const auto region = declared->region.record();
+    const auto target = region.target.record();
+    if (target.kind.selected() != decltype(target.kind.selected())::ItemShell ||
+        target.id.unsigned_value() != bound.shell().value() ||
+        region.geometry.unsigned_value() != geometry)
+        partition_fail(InvalidInput);
+    // A single parametric mid-surface, with its two physical outer traces.
+    const auto side = region.side.selected();
+    if (region.kind.selected() != decltype(region.kind.selected())::ItemFace ||
+        region.boundary.unsigned_value() != 0 ||
+        (side != decltype(side)::ItemLower && side != decltype(side)::ItemUpper))
+        partition_fail(Unsupported);
+    const auto field = declared->spatial.record();
+    const auto* constant = std::get_if<schema::ReferenceFieldConstant>(&field);
+    if (!constant)
+        partition_fail(Unsupported);
+    if (constant->value.size() != 1)
+        partition_fail(InvalidInput);
+    math.admit();
+    constexpr io::SchemaDimension pascals{{-1, 1, -2, 0}};
+    const auto value = case_pg_load_detail::read_quantity(
+        source, partition_take(constant->value.at(0)), pascals, math);
+    const auto factor =
+        case_pg_load_detail::multiplier(source, declared->multiplier, &instant, math);
+    const auto pressure = math.mul(value, factor);
+    math.leaf_limits = math.limits.algebra;
+    check_face_rule(bound, side == decltype(side)::ItemUpper, pressure, rule, math);
+}
+} // namespace
+
+core::Result<CasePgPressureForce> evaluate_case_pg_startup_pressure(
+    const io::SiCase& source, const CasePgMaterialPatch& bound,
+    const case_clock_detail::Grid& clock, const PgAeroTrial& trial,
+    std::span<const CasePgPressurePoint> rule, std::optional<CasePgPressureDirection> direction,
+    const CasePgPressureLimits& limits, core::ResourcePlan& plan) noexcept {
+    return s::detail::partition_entry([&]() -> core::Result<CasePgPressureForce> {
+        s::detail::ReferenceArithmetic math{limits.reference, plan};
+        math.cancel();
+        check_pressure_input(source, bound, clock, trial, rule, math);
+        const auto rest = remaining(math);
+        const CasePgPressureLimits caps{rest, limits.derivative_error, limits.force_error_newtons,
+                                        limits.maximum_rational_bits,
+                                        limits.maximum_interval_steps};
+        auto result = s::detail::partition_take(
+            evaluate_case_pg_prescribed_pressure(bound, trial, rule, direction, caps, plan));
+        account(math, result.reference_work);
+        result.reference_work = math.info();
+        return result;
+    });
 }
 } // namespace uvlas::coupling::detail

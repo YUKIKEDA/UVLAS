@@ -39,7 +39,8 @@ struct CasePgJ1PressureRule {
 class CasePgJ1Mass;
 
 /// Evaluate the supported shell force contributions at one retained bare trial.
-/// The caller supplies a qualified finite pressure rule when pressure applies.
+/// Case pressure requires a matching face rule. Integration accuracy remains
+/// the caller's responsibility, independently of the load and region checks.
 /// The returned structural contribution is added to the circulatory force.
 [[nodiscard]] core::Result<CasePgJ1ShellForce> evaluate_case_pg_j1_shell_force(
     const io::SiCase&, const CasePgMaterialPatch&, const case_clock_detail::Grid&,

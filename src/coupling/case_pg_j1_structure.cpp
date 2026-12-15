@@ -45,9 +45,9 @@ struct GravityAtStart {
 };
 
 GravityAtStart gravity_at(const io::SiCase& source, numerics::PatchId shell,
-                          CaseUniformFlowQuery time, const CasePgJ1ShellForceLimits& limits,
-                          a::UniformFlowWorkspace& curves, core::ResourcePlan& plan,
-                          p::Work& work) {
+                          CaseUniformFlowQuery time, bool pressure_present,
+                          const CasePgJ1ShellForceLimits& limits, a::UniformFlowWorkspace& curves,
+                          core::ResourcePlan& plan, p::Work& work) {
     const auto root = take(take(source.source_case()).get().root());
     const auto model = root.model.record();
     const auto analysis = root.analysis.record();
@@ -66,6 +66,8 @@ GravityAtStart gravity_at(const io::SiCase& source, numerics::PatchId shell,
         for (core::Index i = 0; std::cmp_less(i, list.size()); ++i) {
             work.step();
             const auto entry = take(list.at(i)).record();
+            if (!pressure_present && std::holds_alternative<s::LoadPressure>(entry))
+                reject(Unsupported);
             const auto* gravity = std::get_if<s::LoadGravity>(&entry);
             if (gravity == nullptr)
                 continue;
@@ -154,11 +156,16 @@ core::Result<CasePgJ1ShellForce> evaluate_case_pg_j1_shell_force(
                 if (mass.patch() != info.identity || mass.shell() != bound.shell() ||
                     !io::detail::same_identity(mass.source(), bound.source()))
                     reject(StaleGeneration);
+                std::optional<CasePgPressureForce> pressure;
+                if (pressure_rule)
+                    pressure.emplace(take(evaluate_case_pg_startup_pressure(
+                        source, bound, clock, trial, pressure_rule->points, std::nullopt,
+                        pressure_rule->limits, plan)));
                 auto traction = take(CasePgLateralTraction::evaluate_startup(
                     source, bound, clock, trial, rule, limits.traction, limits.side, plan));
                 const auto gravity =
-                    gravity_at(source, bound.shell(), take(trial.known_flow_time()), limits, curves,
-                               plan, work);
+                    gravity_at(source, bound.shell(), take(trial.known_flow_time()),
+                               pressure_rule.has_value(), limits, curves, plan, work);
                 auto elastic = take(
                     volume.elastic_from_trial(bound, trial, limits.elastic, limits.volume, plan));
                 auto remaining = limits.volume;
@@ -184,15 +191,9 @@ core::Result<CasePgJ1ShellForce> evaluate_case_pg_j1_shell_force(
                     reject(ResourceExceeded);
                 auto force = take(plan.allocate<std::optional<a::ScaledEnclosure>>(
                     static_cast<core::Index>(axes * applied.size()), operation));
-                std::optional<CasePgPressureForce> pressure;
-                if (pressure_rule) {
-                    pressure.emplace(take(evaluate_case_pg_prescribed_pressure(
-                        bound, trial, pressure_rule->points, std::nullopt, pressure_rule->limits,
-                        plan)));
-                    if (pressure->patch != info.identity ||
-                        pressure->newtons.size() != force.size())
-                        reject(InvalidInput);
-                }
+                if (pressure &&
+                    (pressure->patch != info.identity || pressure->newtons.size() != force.size()))
+                    reject(InvalidInput);
                 const auto bits = limits.projection.maximum_rational_bits;
                 core::PlannedBuffer<p::Interval> translation;
                 if (gravity.declared) {
