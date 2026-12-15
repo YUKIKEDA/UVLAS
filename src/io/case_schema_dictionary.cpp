@@ -319,12 +319,14 @@ constexpr std::array<FieldDefinition, 5> fields_45{{
     {"frame", FieldType::T30, false},
     {"offset", FieldType::T52, false},
 }};
-constexpr std::array<FieldDefinition, 5> fields_46{{
+constexpr std::array<FieldDefinition, 7> fields_46{{
     {"kind", FieldType::T139, false},
     {"id", FieldType::T132, false},
     {"first", FieldType::T30, false},
     {"second", FieldType::T30, false},
     {"relative", FieldType::T52, false},
+    {"first_end", FieldType::T456, true},
+    {"second_end", FieldType::T456, true},
 }};
 constexpr std::array<FieldDefinition, 5> fields_47{{
     {"kind", FieldType::T140, false},
@@ -1415,7 +1417,7 @@ const std::array<RecordDefinition, 196> records{{
     {"EdgePairing", "EdgePairing", fields_194, "", ""},
     {"EdgePairingKnot", "EdgePairingKnot", fields_195, "", ""},
 }};
-const std::array<TypeDefinition, 456> type_table{{
+const std::array<TypeDefinition, 457> type_table{{
     {"Tag{uvlas.case/1}", FieldKind::Enumeration, std::nullopt, 0, "",
      SchemaDimension{{0, 0, 0, 0}}, false, 0},
     {"Units", FieldKind::Object, std::nullopt, 0, "Units", SchemaDimension{{0, 0, 0, 0}}, false, 0},
@@ -2293,6 +2295,8 @@ const std::array<TypeDefinition, 456> type_table{{
      SchemaDimension{{0, 0, 0, 0}}, false, 0},
     {"EdgePairingKnot", FieldKind::Object, std::nullopt, 0, "EdgePairingKnot",
      SchemaDimension{{0, 0, 0, 0}}, false, 0},
+    {"Tag{start,end}", FieldKind::Enumeration, std::nullopt, 0, "", SchemaDimension{{0, 0, 0, 0}},
+     false, 0},
 }};
 } // namespace
 std::span<const TypeDefinition> schema_types() noexcept {
@@ -3673,6 +3677,8 @@ void schema_build_records(SchemaContext& context) {
                     SchemaFactory::required_field<FieldType::T30>(context, node, "first"),
                     SchemaFactory::required_field<FieldType::T30>(context, node, "second"),
                     SchemaFactory::required_field<FieldType::T52>(context, node, "relative"),
+                    SchemaFactory::optional_field<FieldType::T456>(context, node, "first_end"),
+                    SchemaFactory::optional_field<FieldType::T456>(context, node, "second_end"),
                 });
             break;
         case 47:
