@@ -26,8 +26,26 @@ struct PolynomialStorage {
 };
 struct ExactFactory {
     static const Rational& value(const ExactRational&);
+    // Keep the charged storage of a private scratch coefficient, releasing all
+    // dynamic limbs. A nonempty ExactRational must remain a canonical nonzero.
+    static void retire(ExactRational&) noexcept;
     static core::Result<ExactRational> rational(Rational, const ExactLimits&, core::ResourcePlan&,
-                                                ExactPreparationInfo);
+                                                ExactPreparationInfo,
+                                                ExactRational* scratch = nullptr);
+    // Reuse only unpublished storage. The target can be consumed even on a
+    // timing failure; published operands must never alias it.
+    static core::Result<ExactRational> sum_or_copy(const ExactRational&, const ExactRational*,
+                                                   const ExactLimits&, core::ResourcePlan&,
+                                                   ExactRational* scratch) noexcept;
+    static core::Result<ExactRational> difference(const ExactRational&, const ExactRational&,
+                                                  const ExactLimits&, core::ResourcePlan&,
+                                                  ExactRational& scratch) noexcept;
+    static core::Result<ExactRational> quotient(const ExactRational&, const ExactRational&,
+                                                const ExactLimits&, core::ResourcePlan&,
+                                                ExactRational& scratch) noexcept;
+    static core::Result<ExactRational> product(const ExactRational&, const ExactRational&,
+                                               const ExactLimits&, core::ResourcePlan&,
+                                               ExactRational& scratch) noexcept;
     static core::Result<PolynomialValue> polynomial(core::PlannedBuffer<ExactTerm>,
                                                     core::ResourcePlan&, ExactPreparationInfo);
     static void timing(ExactRational&, std::optional<core::StageTiming>) noexcept;
