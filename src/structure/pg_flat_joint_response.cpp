@@ -212,27 +212,24 @@ numerics::SparseReal matrix(const Problem& p, const PgFlatSparseTangent& tangent
         if (i != j)
             storage.values()[used++] = {j, i, x};
     };
-    // Use a common power of two above the absolute SI stiffness row sums.
-    // Bound each sum upwards after projection, retaining the original order.
-    auto sums = buffer<double>(p.native, math.plan);
-    std::ranges::fill(sums.values(), 0.);
-    double peak = 1;
-    const auto add = [&](core::Index row, double value) {
+    // Bound |K| summed over both triangles, so the weight controls the
+    // total force for all native coordinates of magnitude at most one.
+    // Each projected entry and its transpose are counted separately.
+    double total = 0;
+    const auto add = [&](double value) {
         math.charge();
-        auto& sum = sums.values()[static_cast<std::size_t>(row)];
-        sum = std::nextafter(sum + std::abs(value), std::numeric_limits<double>::infinity());
-        if (!std::isfinite(sum))
+        total = std::nextafter(total + std::abs(value), std::numeric_limits<double>::infinity());
+        if (!std::isfinite(total))
             partition_fail(FailureCode::PrecisionUnresolved);
-        peak = std::max(peak, sum);
     };
     for (const auto& k : tangent.entries()) {
         const auto value = project(math, k.newtons_per_metre);
-        add(k.row, value);
+        add(value);
         if (k.row != k.column)
-            add(k.column, value);
+            add(value);
         pair(k.row, k.column, value);
     }
-    const int exponent = std::ilogb(peak) + 1;
+    const int exponent = std::ilogb(std::max(1., total)) + 1;
     if (exponent >= std::numeric_limits<double>::max_exponent)
         partition_fail(FailureCode::PrecisionUnresolved);
     const auto weight = reference_binary64(math, std::ldexp(1., exponent));
