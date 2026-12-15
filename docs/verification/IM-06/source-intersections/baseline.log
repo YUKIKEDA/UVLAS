@@ -1,0 +1,229 @@
+Filters: "Gmsh face interiors*"
+Randomness seeded to: 19
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+negative-test is a Catch2 v3.16.1 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+Gmsh face interiors can intersect independently of the intervening fold
+-------------------------------------------------------------------------------
+tests/io/external_planar_pg_test.cpp:989
+...............................................................................
+
+tests/io/external_planar_pg_test.cpp:1076: FAILED:
+  CHECK( detail.reason == *failure )
+with expansion:
+  '\r' == 15
+with message:
+  last := "250 0 0
+  250 1000 0
+  125 0 0
+  125 1000 0
+  "
+
+tests/io/external_planar_pg_test.cpp:1078: FAILED:
+  CHECK( detail.element == 701 )
+with expansion:
+  {?} == 701 (0x2bd)
+with message:
+  last := "250 0 0
+  250 1000 0
+  125 0 0
+  125 1000 0
+  "
+
+tests/io/external_planar_pg_test.cpp:1079: FAILED:
+  CHECK( detail.other == 703 )
+with expansion:
+  {?} == 703 (0x2bf)
+with message:
+  last := "250 0 0
+  250 1000 0
+  125 0 0
+  125 1000 0
+  "
+
+tests/io/external_planar_pg_test.cpp:1089: FAILED:
+  CHECK( take(diagnostic).reason == *failure )
+with expansion:
+  '\r' == 15
+with message:
+  last := "250 0 0
+  250 1000 0
+  125 0 0
+  125 1000 0
+  "
+
+tests/io/external_planar_pg_test.cpp:1090: FAILED:
+  CHECK( take(diagnostic).element == 701 )
+with expansion:
+  {?} == 701 (0x2bd)
+with message:
+  last := "250 0 0
+  250 1000 0
+  125 0 0
+  125 1000 0
+  "
+
+tests/io/external_planar_pg_test.cpp:1091: FAILED:
+  CHECK( take(diagnostic).other == 703 )
+with expansion:
+  {?} == 703 (0x2bf)
+with message:
+  last := "250 0 0
+  250 1000 0
+  125 0 0
+  125 1000 0
+  "
+
+tests/io/external_planar_pg_test.cpp:1076: FAILED:
+  CHECK( detail.reason == *failure )
+with expansion:
+  '\r' == 15
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -1e-24
+  250 1000 -1e-24
+  "
+
+tests/io/external_planar_pg_test.cpp:1078: FAILED:
+  CHECK( detail.element == 701 )
+with expansion:
+  {?} == 701 (0x2bd)
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -1e-24
+  250 1000 -1e-24
+  "
+
+tests/io/external_planar_pg_test.cpp:1079: FAILED:
+  CHECK( detail.other == 703 )
+with expansion:
+  {?} == 703 (0x2bf)
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -1e-24
+  250 1000 -1e-24
+  "
+
+tests/io/external_planar_pg_test.cpp:1089: FAILED:
+  CHECK( take(diagnostic).reason == *failure )
+with expansion:
+  '\r' == 15
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -1e-24
+  250 1000 -1e-24
+  "
+
+tests/io/external_planar_pg_test.cpp:1090: FAILED:
+  CHECK( take(diagnostic).element == 701 )
+with expansion:
+  {?} == 701 (0x2bd)
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -1e-24
+  250 1000 -1e-24
+  "
+
+tests/io/external_planar_pg_test.cpp:1091: FAILED:
+  CHECK( take(diagnostic).other == 703 )
+with expansion:
+  {?} == 703 (0x2bf)
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -1e-24
+  250 1000 -1e-24
+  "
+
+tests/io/external_planar_pg_test.cpp:1076: FAILED:
+  CHECK( detail.reason == *failure )
+with expansion:
+  '\r' == 15
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -125
+  250 1000 -125
+  "
+
+tests/io/external_planar_pg_test.cpp:1078: FAILED:
+  CHECK( detail.element == 701 )
+with expansion:
+  {?} == 701 (0x2bd)
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -125
+  250 1000 -125
+  "
+
+tests/io/external_planar_pg_test.cpp:1079: FAILED:
+  CHECK( detail.other == 703 )
+with expansion:
+  {?} == 703 (0x2bf)
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -125
+  250 1000 -125
+  "
+
+tests/io/external_planar_pg_test.cpp:1089: FAILED:
+  CHECK( take(diagnostic).reason == *failure )
+with expansion:
+  '\r' == 15
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -125
+  250 1000 -125
+  "
+
+tests/io/external_planar_pg_test.cpp:1090: FAILED:
+  CHECK( take(diagnostic).element == 701 )
+with expansion:
+  {?} == 701 (0x2bd)
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -125
+  250 1000 -125
+  "
+
+tests/io/external_planar_pg_test.cpp:1091: FAILED:
+  CHECK( take(diagnostic).other == 703 )
+with expansion:
+  {?} == 703 (0x2bf)
+with message:
+  last := "250 0 250
+  250 1000 250
+  250 0 -125
+  250 1000 -125
+  "
+
+tests/io/external_planar_pg_test.cpp:1130: FAILED:
+  CHECK( take(split_detail).reason == Reason::SourceIntersection )
+with expansion:
+  '\r' == 15
+
+tests/io/external_planar_pg_test.cpp:1131: FAILED:
+  CHECK( take(split_detail).element == 701 )
+with expansion:
+  {?} == 701 (0x2bd)
+
+tests/io/external_planar_pg_test.cpp:1132: FAILED:
+  CHECK( take(split_detail).other == 703 )
+with expansion:
+  {?} == 703 (0x2bf)
+
+===============================================================================
+test cases:   1 |  0 passed |  1 failed
+assertions: 105 | 84 passed | 21 failed
