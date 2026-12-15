@@ -42,15 +42,16 @@ std::uint64_t linear_geometry_work(std::uint64_t f) {
     return times(
         f, plus(times(18, decode_cost), plus(times(24, simple_cost), times(6, multiply_cost))));
 }
-void same_model(const GeometryData& a, const GeometryData& b, Run& r) {
-    auto ca = a.context, cb = b.context;
-    ca.current = cb.current;
-    // Reference compatibility ignores both trial time representations. The
-    // current geometry owner retains its own exact-time identity.
-    ca.time = cb.time;
-    ca.diagnostics = cb.diagnostics;
-    if (ca != cb)
+void check_reference_context(GeometryContext a, const GeometryContext& b) {
+    a.current = b.current;
+    // The current geometry owner retains its own exact-time identity.
+    a.time = b.time;
+    a.diagnostics = b.diagnostics;
+    if (a != b)
         reject(core::FailureCode::StaleGeneration);
+}
+void same_model(const GeometryData& a, const GeometryData& b, Run& r) {
+    check_reference_context(a.context, b.context);
     if (a.points.size() != b.points.size() || a.edges.size() != b.edges.size() ||
         a.facets.size() != b.facets.size() || a.faces.size() != b.faces.size() ||
         a.bands.size() != b.bands.size() || a.quads.size() != b.quads.size() ||
@@ -120,6 +121,197 @@ void same_model(const GeometryData& a, const GeometryData& b, Run& r) {
     if (!same_words(a.radius, b.radius))
         reject(core::FailureCode::InvalidInput);
 }
+struct BoundReferenceWork {
+    const GeometryContext& context;
+    const std::stop_token& stop;
+    std::uint64_t maximum_steps;
+    std::uint64_t used = 0;
+
+    void step() {
+        if (stop.stop_requested())
+            reject(core::FailureCode::Cancelled);
+        if (used == maximum_steps) {
+            core::FailureDetails details;
+            details.resources =
+                core::ResourceUsage{core::ResourceKind::Iterations, plus(used, 1), used};
+            throw failure(core::Failure{core::FailureCode::ResourceExceeded, operation, details},
+                          context);
+        }
+        ++used;
+    }
+};
+
+void require_reference_match(bool same) {
+    if (!same)
+        reject(core::FailureCode::StaleGeneration);
+}
+
+struct BoundReference {
+    const GlobalTopologyData& topology;
+    const GeometryData& geometry;
+
+    [[nodiscard]] bool is_bound(std::size_t face) const noexcept {
+        return topology.roles.values()[face] == GlobalTopologyData::bound_role;
+    }
+
+    [[nodiscard]] std::uint64_t point_id(core::Index point) const noexcept {
+        return geometry.points.values()[static_cast<std::size_t>(point)].id;
+    }
+
+    [[nodiscard]] ScalarWords words(std::size_t point, std::size_t axis) const noexcept {
+        const auto index = 3 * point + axis;
+        const auto high = geometry.reference_high.values()[index];
+        if (geometry.reference_words == 1)
+            return SingleWord{high};
+        return DoubleWord{high, geometry.reference_low.values()[index]};
+    }
+};
+
+template <class IsBound>
+std::size_t next_bound(std::size_t ordinal, std::size_t size, IsBound is_bound,
+                       BoundReferenceWork& work) {
+    while (ordinal < size) {
+        work.step();
+        if (is_bound(ordinal))
+            break;
+        ++ordinal;
+    }
+    return ordinal;
+}
+
+void compare_bound_faces(BoundReference a, BoundReference b, BoundReferenceWork& work) {
+    const auto left = a.geometry.faces.values(), right = b.geometry.faces.values();
+    std::size_t i = 0, j = 0;
+    for (;;) {
+        i = next_bound(i, left.size(), [&](std::size_t index) { return a.is_bound(index); }, work);
+        j = next_bound(j, right.size(), [&](std::size_t index) { return b.is_bound(index); }, work);
+        if (i == left.size() || j == right.size()) {
+            require_reference_match(i == left.size() && j == right.size());
+            return;
+        }
+        require_reference_match(left[i].id == right[j].id && left[i].band == right[j].band);
+        ++i;
+        ++j;
+    }
+}
+
+void compare_point_words(BoundReference a, std::size_t i, BoundReference b, std::size_t j,
+                         BoundReferenceWork& work) {
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        work.step();
+        require_reference_match(same_words(a.words(i, axis), b.words(j, axis)));
+    }
+}
+
+void compare_original_point(BoundReference a, BoundReference b, std::uint64_t id,
+                            BoundReferenceWork& work) {
+    const auto i = lookup(a.geometry.point_lookup.values(), id, work, PointId{id});
+    const auto j = lookup(b.geometry.point_lookup.values(), id, work, PointId{id});
+    const auto& x = a.geometry.points.values()[i];
+    const auto& y = b.geometry.points.values()[j];
+    require_reference_match(x.map == y.map && x.map_generation == y.map_generation &&
+                            a.point_id(x.owner) == b.point_id(y.owner) &&
+                            x.original.index() == y.original.index());
+    compare_point_words(a, i, b, j, work);
+    if (std::holds_alternative<AliasRequestStorage>(x.original))
+        compare_point_words(a, static_cast<std::size_t>(x.owner), b,
+                            static_cast<std::size_t>(y.owner), work);
+}
+
+void compare_edge_record(BoundReference a, std::size_t i, BoundReference b, std::size_t j,
+                         BoundReferenceWork& work) {
+    work.step();
+    const auto& x = a.geometry.edges.values()[i];
+    const auto& y = b.geometry.edges.values()[j];
+    require_reference_match(x.id == y.id && x.original == y.original);
+    for (std::size_t k = 0; k < x.points.size(); ++k) {
+        require_reference_match(a.point_id(x.points[k]) == b.point_id(y.points[k]));
+        compare_original_point(a, b, x.original[k], work);
+    }
+}
+
+void compare_bound_edge(BoundReference a, std::size_t i, BoundReference b, std::size_t j,
+                        BoundReferenceWork& work) {
+    compare_edge_record(a, i, b, j, work);
+    const auto& x = a.topology.edges.values()[i];
+    const auto& y = b.topology.edges.values()[j];
+    require_reference_match(x.canonical == y.canonical && x.raw_basis == y.raw_basis);
+    if (!x.canonical)
+        compare_edge_record(a, static_cast<std::size_t>(x.owner), b,
+                            static_cast<std::size_t>(y.owner), work);
+}
+
+void compare_original_facet(BoundReference a, const FacetStorage& x, BoundReference b,
+                            const FacetStorage& y, BoundReferenceWork& work) {
+    require_reference_match(x.origin.index() == y.origin.index());
+    if (const auto* left = std::get_if<IndependentOrigin>(&x.origin)) {
+        const auto& right = std::get<IndependentOrigin>(y.origin);
+        const auto& p = a.geometry.triangles.values()[static_cast<std::size_t>(left->source)];
+        const auto& q = b.geometry.triangles.values()[static_cast<std::size_t>(right.source)];
+        require_reference_match(p.id == q.id && p.parent == q.parent && p.points == q.points &&
+                                p.edges == q.edges);
+        for (const auto point : p.points)
+            compare_original_point(a, b, point, work);
+        return;
+    }
+
+    const auto& left = std::get<QuadOrigin>(x.origin);
+    const auto& right = std::get<QuadOrigin>(y.origin);
+    require_reference_match(left.half == right.half);
+    // The first child checks the original quad once. Both children separately
+    // check expanded incidences, including the opposite use of the diagonal.
+    if (left.half == 0) {
+        const auto& p = a.geometry.quads.values()[static_cast<std::size_t>(left.source)];
+        const auto& q = b.geometry.quads.values()[static_cast<std::size_t>(right.source)];
+        require_reference_match(p.parent == q.parent && p.points == q.points &&
+                                p.edges == q.edges && p.diagonal == q.diagonal &&
+                                p.facets == q.facets);
+        for (const auto point : p.points)
+            compare_original_point(a, b, point, work);
+    }
+}
+
+void compare_bound_facets(BoundReference a, BoundReference b, BoundReferenceWork& work) {
+    const auto left = a.geometry.facets.values(), right = b.geometry.facets.values();
+    std::size_t i = 0, j = 0;
+    const auto left_bound = [&](std::size_t index) {
+        return a.is_bound(static_cast<std::size_t>(left[index].face));
+    };
+    const auto right_bound = [&](std::size_t index) {
+        return b.is_bound(static_cast<std::size_t>(right[index].face));
+    };
+    for (;;) {
+        i = next_bound(i, left.size(), left_bound, work);
+        j = next_bound(j, right.size(), right_bound, work);
+        if (i == left.size() || j == right.size()) {
+            require_reference_match(i == left.size() && j == right.size());
+            return;
+        }
+        const auto& x = left[i++];
+        const auto& y = right[j++];
+        require_reference_match(x.id == y.id && x.incidence == y.incidence &&
+                                a.geometry.faces.values()[static_cast<std::size_t>(x.face)].id ==
+                                    b.geometry.faces.values()[static_cast<std::size_t>(y.face)].id);
+        compare_original_facet(a, x, b, y, work);
+        for (std::size_t k = 0; k < x.points.size(); ++k) {
+            require_reference_match(a.point_id(x.points[k]) == b.point_id(y.points[k]));
+            compare_bound_edge(a, static_cast<std::size_t>(x.edges[k]), b,
+                               static_cast<std::size_t>(y.edges[k]), work);
+        }
+    }
+}
+
+void compare_trailing_reference(BoundReference a, BoundReference b, BoundReferenceWork& work) {
+    const auto left = a.topology.trailing.values(), right = b.topology.trailing.values();
+    require_reference_match(left.size() == right.size());
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        work.step();
+        require_reference_match(
+            left[i].edge == right[i].edge && left[i].bound_face == right[i].bound_face &&
+            left[i].coefficient == right[i].coefficient && left[i].wake_sign == right[i].wake_sign);
+    }
+}
+
 template <class T, class Compare>
 void sorted(std::span<T> values, Compare less, Run& r) {
     const auto compare = [&](const auto& a, const auto& b) {
@@ -464,6 +656,33 @@ core::Result<bool> PreparedTopologyOwner::is_trailing_point(PointId canonical) c
 
 std::size_t PreparedTopologyOwner::trailing_point_count() const noexcept {
     return topology_ ? static_cast<std::size_t>(topology_->trailing_point_size) : 0;
+}
+
+core::Result<std::uint64_t>
+PreparedTopologyOwner::check_same_bound_reference(const PreparedTopologyOwner& other,
+                                                  std::uint64_t maximum_steps,
+                                                  const std::stop_token& stop) const noexcept {
+    if (!topology_ || !topology_->geometry || !other.topology_ || !other.topology_->geometry)
+        return std::unexpected(core::Failure{core::FailureCode::InvalidInput, operation});
+    const auto& a = *GlobalEngine::source(*topology_->geometry);
+    const auto result = guarded(a.context, [&]() -> GlobalResult<std::uint64_t> {
+        BoundReferenceWork work{a.context, stop, maximum_steps};
+        work.step();
+        if (same_owner(other))
+            return work.used;
+        const auto& b = *GlobalEngine::source(*other.topology_->geometry);
+        check_reference_context(a.context, b.context);
+        require_reference_match(a.reference_words == b.reference_words &&
+                                same_words(a.radius, b.radius));
+        const BoundReference left{*topology_, a}, right{*other.topology_, b};
+        compare_bound_faces(left, right, work);
+        compare_bound_facets(left, right, work);
+        compare_trailing_reference(left, right, work);
+        return work.used;
+    });
+    if (!result)
+        return std::unexpected(result.error().origin.cause);
+    return *result;
 }
 
 GlobalResult<GlobalContactState>

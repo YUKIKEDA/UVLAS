@@ -86,6 +86,91 @@ class CaseFileOperations(unittest.TestCase):
             self.assertEqual(cli("validate", path).returncode, 5)
             self.assert_failure(uvlas.load_case(path), uvlas.FailureCode.ResourceExceeded)
 
+    def test_restart_admission_and_path_limits(self):
+        # FD-08, IO4-01/02/06. The schema fragment need not name a completed checkpoint.
+        case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
+        case["restart"] = copy.deepcopy(EXAMPLES["fragments"]["Restart"])
+        leaf = "checkpoint-17"
+        boundary = "根" * 1360 + "a" * (4096 - 4080 - 1 - len(leaf)) + "/" + leaf
+        self.assertEqual(len(boundary.encode()), 4096)
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            path = root / "case.json"
+            for directory, code in (
+                ("saved/./discard/../" + leaf, 0),
+                (r"saved\checkpoint-0", 0),
+                ("checkpoint-18446744073709551615", 0),
+                ("checkpoint-18446744073709551616", 2),
+                ("saved/checkpoint-017", 2),
+                ("saved/../../" + leaf, 2),
+                ("/" + leaf, 2),
+                ("C:" + leaf, 2),
+                ("saved:stream/" + leaf, 2),
+                (leaf + "/", 2),
+                ("a/" * 127 + leaf, 0),
+                ("a/" * 128 + leaf, 5),
+                (boundary, 0),
+                ("a" + boundary, 5),
+            ):
+                with self.subTest(directory=directory):
+                    case["restart"]["directory"] = directory
+                    wire = json_bytes(case)
+                    path.write_bytes(wire)
+                    result = cli("validate", path)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    if code:
+                        self.assertIn(b"/restart/directory", result.stderr)
+                    for checked in (uvlas.load_case(path), uvlas.case_from_dict(case, root)):
+                        if not code:
+                            self.assertTrue(checked.ok)
+                        else:
+                            expected = (
+                                uvlas.FailureCode.InvalidInput
+                                if code == 2
+                                else uvlas.FailureCode.ResourceExceeded
+                            )
+                            self.assert_failure(checked, expected)
+                            self.assertEqual(
+                                checked.failure.operation, uvlas.Operation.PrepareModel
+                            )
+                    del checked
+                    self.assertEqual(path.read_bytes(), wire)
+                    self.assert_failure(uvlas.case_from_dict(case), uvlas.FailureCode.InvalidInput)
+            self.assertEqual(list(root.iterdir()), [path])
+
+    def check_restart_origin(self, original, root, external):
+        case = copy.deepcopy(original)
+        case["restart"] = copy.deepcopy(EXAMPLES["fragments"]["Restart"])
+        case["restart"]["directory"] = "saved/../checkpoint-17"
+        for observation in case["observations"]:
+            observation["comparison"]["reference"] = {"kind": "none"}
+        wire = expected_dictionary_source(case).encode("utf-8")
+        decoy = root / external["kind"]
+        decoy.mkdir()
+        path = root / "restart.json"
+        path.write_bytes(wire)
+        (decoy / path.name).write_bytes(wire)
+        for role in ("mesh", "deck", "sidecar"):
+            if role in external:
+                name = external[role]["path"]
+                data = (root / name).read_bytes()
+                (decoy / name).write_bytes(data if role == "sidecar" else data + b" ")
+        self.assertEqual(cli("validate", path, directory=decoy).returncode, 0)
+        self.assertFalse((root / "checkpoint-17").exists())
+        for result in (uvlas.load_case(path), uvlas.case_from_dict(case, root)):
+            self.assertTrue(result.ok)
+            self.assertEqual(result.value.source_sha256, hashlib.sha256(wire).digest())
+            self.assertEqual(result.value.source_byte_count, len(wire))
+        del result
+        wrong = decoy / path.name
+        rejected = cli("validate", wrong, directory=root)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn(b"SHA-256 mismatch", rejected.stderr)
+        self.assert_failure(uvlas.load_case(wrong), uvlas.FailureCode.InvalidInput)
+        self.assert_failure(uvlas.case_from_dict(case, decoy), uvlas.FailureCode.InvalidInput)
+        self.assert_failure(uvlas.case_from_dict(case), uvlas.FailureCode.InvalidInput)
+        self.assertTrue(uvlas.case_from_dict(case, root).ok)
+
     def test_weld_endpoints_on_file_and_dictionary_routes(self):
         case = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
         model = case["model"]
@@ -293,6 +378,7 @@ class CaseFileOperations(unittest.TestCase):
                     case = json.loads(case_bytes)
                     if external is not None:
                         case["model"]["geometry"] = [external]
+                        self.check_restart_origin(case, root, external)
                         model = case["model"]
                         shell = model["shells"][0]
                         self.assertEqual(shell["geometry"], external["id"])
@@ -550,9 +636,11 @@ class CaseFileOperations(unittest.TestCase):
             directory.mkdir()
             resolved = directory / "resolved-case.json"
             resolved.write_bytes(b'{"sample":"verified"}\r\n')
+            build = json.loads(cli("--build-info").stdout)
+            build["commit"] = "b" * 40
             provenance = json_bytes(
                 {
-                    "build": json.loads(cli("--build-info").stdout),
+                    "build": build,
                     "original_case": {
                         "source_id": "0",
                         "byte_count": "6",
@@ -561,6 +649,7 @@ class CaseFileOperations(unittest.TestCase):
                     "resolved_case_sha256": hashlib.sha256(resolved.read_bytes()).hexdigest(),
                 }
             )
+            provenance += b" \r\n"
             (directory / "provenance.json").write_bytes(provenance)
             raw = (
                 json_bytes(
@@ -583,6 +672,38 @@ class CaseFileOperations(unittest.TestCase):
             self.assertEqual(verified, raw)
             self.assertEqual(output.stdout, raw)
 
+            selected = uvlas.inspect_result(directory, provenance=True)
+            self.assertTrue(selected.ok)
+            owned = selected.value
+            del selected
+            self.assertEqual(owned, provenance)
+            self.assertEqual(uvlas.inspect_result(directory, provenance=False).value, raw)
+            self.assertEqual(
+                hashlib.sha256(owned).hexdigest(), json.loads(raw)["provenance_sha256"]
+            )
+            self.assertEqual(json.loads(owned)["build"]["commit"], "b" * 40)
+            output = cli("inspect", directory, "--provenance")
+            self.assertEqual(output.returncode, 0, output.stderr)
+            self.assertEqual(output.stdout, owned)
+            with self.assertRaises(TypeError):
+                uvlas.inspect_result(directory, True)
+            with self.assertRaises(TypeError):
+                uvlas.inspect_result(directory, provenance="false")
+
+            for name in ("status.json", "provenance.json", "resolved-case.json"):
+                with self.subTest(file=name):
+                    path = directory / name
+                    original = path.read_bytes()
+                    path.write_bytes(b"{}")
+                    rejected = cli("inspect", directory, "--provenance")
+                    self.assertEqual(rejected.returncode, 6)
+                    self.assertEqual(rejected.stdout, b"")
+                    self.assert_failure(
+                        uvlas.inspect_result(directory, provenance=True),
+                        uvlas.FailureCode.InvalidInput,
+                    )
+                    self.assertEqual(owned, provenance)
+                    path.write_bytes(original)
             resolved.write_bytes(b"{}")
             self.assertEqual(cli("inspect", directory).returncode, 6)
             self.assert_failure(uvlas.inspect_result(directory), uvlas.FailureCode.InvalidInput)
