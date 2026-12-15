@@ -1,22 +1,13 @@
 #pragma once
 
 #include "checkpoint_chunk.hpp"
+#include "checkpoint_fingerprints.hpp"
 
 #include <functional>
 
 namespace uvlas::io::detail {
 
-/// Opaque SHA-256 identifiers derived from the independently prepared receiving context.
-struct CheckpointFingerprints {
-    SourceDigest model;
-    SourceDigest basis;
-    SourceDigest material;
-    SourceDigest constraint;
-    SourceDigest algorithm;
-    SourceDigest precision;
-    SourceDigest version;
-    bool operator==(const CheckpointFingerprints&) const = default;
-};
+inline constexpr std::string_view checkpoint_manifest_schema = "uvlas.checkpoint/1";
 
 struct CheckpointManifestLimits {
     InputLimits json;
@@ -59,6 +50,12 @@ public:
     [[nodiscard]] core::Result<CheckpointManifestEntry> at(core::Index) const&& = delete;
 
 private:
+    friend struct CheckpointDirectoryReader;
+    // The staged reader withholds every physical payload until all groups match.
+    [[nodiscard]] static core::Result<CheckpointManifest>
+    read_checked(std::span<const std::byte>, SourceId, const CheckpointFingerprints&,
+                 const CheckpointManifestLimits&, core::ResourcePlan&, const std::stop_token&,
+                 CheckpointFingerprints* pending) noexcept;
     explicit CheckpointManifest(core::PlannedBuffer<CheckpointManifestStorage>) noexcept;
     core::PlannedBuffer<CheckpointManifestStorage> storage_;
 };

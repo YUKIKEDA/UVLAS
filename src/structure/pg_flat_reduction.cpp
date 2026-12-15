@@ -1,9 +1,12 @@
 #include "pg_flat_reduction.hpp"
 
+#include "pg_flat_column_scratch.hpp"
 #include "pg_reference_projection.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 
 namespace uvlas::structure::detail {
 namespace {
@@ -176,7 +179,9 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
     const auto capacity = std::min(limits.maximum_nonzeros, partition_mul(order, order));
     const auto live_vectors = partition_mul(
         components, partition_add(partition_mul(native_count, 4), partition_mul(free_count, 4)));
-    const auto live = partition_add(live_vectors, capacity);
+    const auto live =
+        partition_add(partition_add(live_vectors, capacity), original_tangent.column_rationals());
+    PgFlatColumnScratch scratch;
     arithmetic.admit(partition_add(reference_live_rationals, live));
 
     auto chart_budget = limits.chart_call;
@@ -267,8 +272,8 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
         high.values()[column] = nearest;
         low.values()[column] = round_word(arithmetic, remainder);
         rhs.values()[column] = std::move(force);
-        const auto native_action = partition_take(original_tangent.apply(
-            {chart_identity, native_direction.values()}, tangent_budget, plan));
+        const auto native_action = partition_take(original_tangent.apply_column(
+            {chart_identity, native_direction.values()}, tangent_budget, plan, &scratch));
         if (native_action.size() != native_count)
             partition_fail(FailureCode::InvalidInput);
         auto dual = partition_take(chart.transpose({chart_identity, native_action.values()},
@@ -309,6 +314,37 @@ PgFlatReducedSystem::prepare(const PgSparseChart& chart, PgFlatOriginalResidual 
                                          error.failure.code, operation, error.failure.details});
                                  }
                              });
+}
+
+core::Result<PgFlatReducedSystem>
+PgFlatReducedSystem::with_restored_rhs(numerics::PrecisionBuffer<double>&& restored,
+                                       const std::stop_token& stop) && noexcept {
+    const auto fail = [](FailureCode code) {
+        return std::unexpected(core::Failure{code, core::Operation::Recover});
+    };
+    if (stop.stop_requested())
+        return fail(FailureCode::Cancelled);
+    if (restored.generation() == projected_rhs_.generation())
+        return fail(FailureCode::StaleGeneration);
+    using Words = numerics::TwoWord<double>;
+    const auto* actual = std::get_if<Words>(&restored.storage());
+    const auto* expected = std::get_if<Words>(&projected_rhs_.storage());
+    const auto count = original_rhs().size();
+    if (!actual || !expected || count == 0 || restored.shape().columns != 1 ||
+        !std::cmp_equal(restored.shape().rows, count) || actual->hi.values().size() < count ||
+        actual->lo.values().size() < count || expected->hi.values().size() < count ||
+        expected->lo.values().size() < count)
+        return fail(FailureCode::CheckpointIncompatible);
+    const auto word = [](double value) { return std::bit_cast<std::uint64_t>(value); };
+    for (std::size_t i = 0; i < count; ++i) {
+        if (stop.stop_requested())
+            return fail(FailureCode::Cancelled);
+        if (word(actual->hi.values()[i]) != word(expected->hi.values()[i]) ||
+            word(actual->lo.values()[i]) != word(expected->lo.values()[i]))
+            return fail(FailureCode::CheckpointIncompatible);
+    }
+    projected_rhs_ = std::move(restored);
+    return std::move(*this);
 }
 
 } // namespace uvlas::structure::detail

@@ -11,6 +11,7 @@ struct LoadedCheckpointDirectory;
 /// Subrecord for the thread calling save/recover. Additional runtime provenance and
 /// execution participants must be checked before admitting a bitwise restart.
 inline constexpr std::string_view checkpoint_thread_controls_name = "environment-thread-fp";
+inline constexpr core::Index checkpoint_thread_controls_words = 5;
 
 /// Version 1 is a rank-one u64 chunk of length five, serialized by CheckpointChunk.
 ///

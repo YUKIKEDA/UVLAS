@@ -5,7 +5,10 @@
 #include "coupling/case_pg_flat_displacement.hpp"
 #include "coupling/case_pg_flat_equilibrium.hpp"
 #include "coupling/case_pg_flat_line_search.hpp"
+#include "coupling/case_pg_flat_momentum.hpp"
 #include "coupling/case_pg_flat_newton_policy.hpp"
+#include "coupling/case_pg_flat_observation_budget.hpp"
+#include "coupling/case_pg_flat_observation_csv.hpp"
 #include "coupling/case_pg_flat_quadrature.hpp"
 #include "coupling/case_pg_flat_reaction.hpp"
 #include "coupling/case_pg_flat_reaction_observation.hpp"
@@ -13,6 +16,27 @@
 #include "structure/exact_polynomial_detail.hpp"
 #include "structure/pg_flat_orientation.hpp"
 #include "structure/pg_flat_reduction.hpp"
+#include "structure/pg_reference_arithmetic.hpp"
+
+#ifdef UVLAS_FLAT_RHS_CHECKPOINT
+#include "../io/reference_file_test_fixture.hpp"
+#include "app/flat_replay_profile.hpp"
+#include "app/recover_flat_rhs.hpp"
+#include "app/si_catalog_preview.hpp"
+#include "app/standalone_resume.hpp"
+#include "coupling/case_pg_flat_replay.hpp"
+#include "coupling/checkpoint_execution_environment.hpp"
+#include "coupling/checkpoint_flat_projected_rhs.hpp"
+#include "flat_checkpoint_groups_test.hpp"
+#include "source_digest.hpp"
+#include "structure/pg_flat_correction.hpp"
+#include "structure/pg_reference_arithmetic.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <bit>
+#include <uvlas/core/build_info.hpp>
+#endif
 
 #include <boost/multiprecision/cpp_int.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -43,8 +67,8 @@ pg::PgReferenceLimits limits() {
     return {exact, 200'000, 256, {}};
 }
 
-fixture::JsonToken case_with_rules() {
-    auto input = fixture::root("structural_static");
+fixture::JsonToken case_with_rules(std::string_view example = "structural_static") {
+    auto input = fixture::root(example);
     input.field("numerics").field("quadrature").set("structure", fixture::json(R"({
             "kind":"active",
             "surface_degree":36,
@@ -58,23 +82,41 @@ fixture::JsonToken case_with_rules() {
     return input;
 }
 
-io::SiCase si(const fixture::JsonToken& input, core::ResourcePlan& memory) {
-    const auto checked = fixture::checked(input);
+io::SiLimits fixture_si_limits(std::stop_token stop = {}) {
     std::array<std::uint64_t, static_cast<std::size_t>(io::SiQuota::Count)> quotas{};
     quotas.fill(fixture::budget);
-    const io::SiLimits caps{quotas, limits().algebra};
+    return io::SiLimits{quotas, limits().algebra, std::move(stop)};
+}
+
+core::Result<io::SiRequest> fixture_si_request(const io::SiCatalog& catalog,
+                                               const io::SiLimits& caps, core::ResourcePlan& memory,
+                                               io::SiDiagnostic* diagnostic,
+                                               bool changed = false) noexcept {
+    return core::guard_entry(
+        core::Operation::PrepareModel, core::FailureCode::InvalidInput, {},
+        [&]() -> core::Result<io::SiRequest> {
+            std::vector<io::SiRequirementRow> requirements;
+            const auto count = fixture::take(catalog.size());
+            for (std::uint64_t i = 0; i < count; ++i) {
+                const auto entry = fixture::take(catalog.entry(i));
+                requirements.push_back({entry.key,
+                                        {io::SiDecimalInput{"1"}, entry.recipe.dimensions},
+                                        io::SiDecimalInput{changed && i == 1 ? "2e-25" : "1e-25"},
+                                        io::SiDecimalInput{"1e-25"}});
+            }
+            return io::make_si_request(catalog, requirements, caps, memory, diagnostic);
+        });
+}
+
+io::SiCase si(const io::SchemaCase& checked, core::ResourcePlan& memory) {
+    const auto caps = fixture_si_limits();
     const auto catalog = fixture::take(io::make_si_catalog(checked, caps, memory, nullptr));
-    std::vector<io::SiRequirementRow> requirements;
-    for (std::uint64_t i = 0; i < fixture::take(catalog.size()); ++i) {
-        const auto entry = fixture::take(catalog.entry(i));
-        requirements.push_back({entry.key,
-                                {io::SiDecimalInput{"1"}, entry.recipe.dimensions},
-                                io::SiDecimalInput{"1e-25"},
-                                io::SiDecimalInput{"1e-25"}});
-    }
-    const auto request =
-        fixture::take(io::make_si_request(catalog, requirements, caps, memory, nullptr));
+    const auto request = fixture::take(fixture_si_request(catalog, caps, memory, nullptr));
     return fixture::take(io::convert_case_to_si(checked, catalog, request, caps, memory, nullptr));
+}
+
+io::SiCase si(const fixture::JsonToken& input, core::ResourcePlan& memory) {
+    return si(fixture::checked(input), memory);
 }
 
 Q exact(const pg::ExactRational& value) {
@@ -151,10 +193,10 @@ pg::ExactRational own(const Q& value, const pg::PgReferenceLimits& work,
         numerator(value).str(), denominator(value).str(), work.algebra, memory));
 }
 
-CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
-                                    core::Workspace& workspace, core::ResourcePlan& memory,
-                                    std::uint64_t maximum_sources = 1,
-                                    std::optional<std::uint64_t> maximum_gram_workers = {}) {
+template <class Prepare>
+auto with_placement_rule(const pg::PgReferenceLimits& work, core::ResourcePlan& memory,
+                         std::uint64_t maximum_sources,
+                         std::optional<std::uint64_t> maximum_gram_workers, Prepare prepare) {
     constexpr auto profile = std::uint64_t{48} << 30U;
     constexpr std::uint64_t steps = 10'000'000'000'000;
     const CasePgReferenceLimits geometry{{work.algebra, 4, {}},
@@ -196,9 +238,29 @@ CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferen
     const std::array depth{pg::PgLineQuadratureNode{quarter, third},
                            pg::PgLineQuadratureNode{half, third},
                            pg::PgLineQuadratureNode{upper, third}};
-    const std::array rule{CasePgRuleBinding{1, pg::PgVolumeProductRule{plane, plane, depth}}};
+    const CasePgRuleBinding rule{1, pg::PgVolumeProductRule{plane, plane, depth}};
+    return prepare(rule, limits);
+}
+
+core::Result<CasePgChart> try_placement_chart(const io::SiCase& input,
+                                              const pg::PgReferenceLimits& work,
+                                              core::Workspace& workspace,
+                                              core::ResourcePlan& memory,
+                                              std::uint64_t maximum_sources,
+                                              std::optional<std::uint64_t> maximum_gram_workers) {
+    return with_placement_rule(work, memory, maximum_sources, maximum_gram_workers,
+                               [&](const CasePgRuleBinding& rule, const CasePgChartLimits& limits) {
+                                   return coupling::detail::prepare_case_pg_chart(
+                                       input, {&rule, 1}, limits, workspace, memory);
+                               });
+}
+
+CasePgChart prepare_placement_chart(const io::SiCase& input, const pg::PgReferenceLimits& work,
+                                    core::Workspace& workspace, core::ResourcePlan& memory,
+                                    std::uint64_t maximum_sources = 1,
+                                    std::optional<std::uint64_t> maximum_gram_workers = {}) {
     return fixture::take(
-        coupling::detail::prepare_case_pg_chart(input, rule, limits, workspace, memory));
+        try_placement_chart(input, work, workspace, memory, maximum_sources, maximum_gram_workers));
 }
 
 fixture::JsonToken placement_case() {
@@ -662,6 +724,37 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
         }
         CHECK(slot == end);
     }
+    // Construct the same operator as one upper triangle, independently of
+    // the rank-one action above. Every column must survive reuse, including
+    // basis directions orthogonal to both selected components.
+    const auto component_a = 3 * pivot;
+    const auto component_b = 3 * first_free + 1;
+    std::vector<pg::detail::PgFlatNativeStiffnessEntry> triangle;
+    for (std::size_t j = 0; j < 3 * native; ++j) {
+        const auto column = static_cast<core::Index>(j);
+        if (j == std::max(component_a, component_b))
+            triangle.push_back({static_cast<core::Index>(std::min(component_a, component_b)),
+                                column, own(Q{2, 3}, work, memory)});
+        const Q diagonal = j == component_a ? Q{4, 3} : (j == component_b ? Q{7, 3} : Q{1});
+        triangle.push_back({column, column, own(diagonal, work, memory)});
+    }
+    const auto triples = static_cast<core::Index>(native);
+    auto sparse = fixture::take(
+        pg::detail::PgFlatSparseTangent::prepare(id, triples, triangle.size(), memory));
+    REQUIRE(sparse.append(0, triples, triangle, work, memory));
+    const auto scaled = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+        chart, {id, residual}, sparse, generation, retain_original, workspace, memory));
+    CHECK(std::ranges::equal(scaled.center().column_offsets(), offsets));
+    CHECK(std::ranges::equal(scaled.center().row_indices(), rows));
+    CHECK(std::ranges::equal(scaled.center().values(), centers));
+    CHECK(std::ranges::equal(scaled.tangent_radii(), radii));
+    const auto canonical = scaled.original_tangent();
+    if (!canonical)
+        FAIL("Missing original sparse column centers");
+    CHECK(std::ranges::equal(canonical->lower_centers, original->lower_centers));
+    const auto& same_rhs = std::get<numerics::TwoWord<double>>(scaled.projected_rhs().storage());
+    CHECK(std::ranges::equal(rhs.hi.values(), same_rhs.hi.values()));
+    CHECK(std::ranges::equal(rhs.lo.values(), same_rhs.lo.values()));
     const NativeRankOneTangent nonsymmetric{pivot, first_free, id, true};
     const auto bad = pg::detail::PgFlatReducedSystem::prepare(chart, {id, residual}, nonsymmetric,
                                                               generation, plan, workspace, memory);
@@ -1095,13 +1188,162 @@ void verify_observation_owners(const coupling::detail::CasePgFlatEquilibriumAcce
     assert_crossed(second, first_id);
 }
 
-void verify_flat_case_trial(FlatCaseTrialCheck check) {
+void verify_momentum_block(const CasePgChart& owner,
+                           std::span<const coupling::detail::CasePgFlatTrialPatch> patches,
+                           const coupling::detail::CasePgFlatTrialLimits& caps,
+                           core::Workspace& workspace, core::ResourcePlan& memory,
+                           const Q& endpoint, const Q& applied_work) {
     using namespace coupling::detail;
+    const auto& work = caps.arithmetic;
+    const auto& chart = owner.chart();
+    const auto id = fixture::take(chart.identity());
+    const auto reference = patches.front().bound.patch().reference_coordinates();
+    const auto free = chart.free_columns();
+    const auto field = [&](const Q& amplitude, bool position) {
+        std::vector<pg::PgCartesianExactPosition> values(free.size());
+        for (std::size_t i = 0; i < free.size(); ++i) {
+            const auto& point = reference[static_cast<std::size_t>(free[i])];
+            values[i][0] = own(amplitude * exact(point[0]), work, memory);
+            if (position)
+                for (std::size_t axis = 1; axis < 3; ++axis)
+                    values[i][axis] = own(exact(point[axis]), work, memory);
+        }
+        return values;
+    };
+    // Stretch 1+2t+3t^2 with endpoint offsets of 1/64 and 1/16.
+    // Deliberately leave a nonzero kinematic residual. The correction
+    // perturbs position and velocity independently, with slopes 1 and 2.
+    const Q lambda{65, 64};
+    const auto q = field(lambda, true), qp = field(Q{3, 4}, true), qo = field(2, true);
+    const auto up = field(-1, false), uo = field(-4, false);
+    auto u = field(Q{33, 16}, false);
+    const auto dq = field(1, false);
+    auto du = field(2, false);
+    for (std::size_t i = 0; i < free.size(); ++i) {
+        const auto x = exact(dq[i][0]);
+        u[i][1] = own(x, work, memory);
+        u[i][2] = own(-x, work, memory);
+        du[i][1] = own(3 * x, work, memory);
+        du[i][2] = own(-3 * x, work, memory);
+    }
+    const auto now = own(endpoint, work, memory), last = own(endpoint - Q{1, 2}, work, memory),
+               older = own(endpoint - 1, work, memory);
+    const PgFlatBdf2Step step{{now, {id, q}, {id, u}},
+                              {last, {id, qp}, {id, up}},
+                              {older, {id, qo}, {id, uo}},
+                              {id, dq},
+                              {id, du}};
+    const PgFlatMomentumLimits limits{work, work, caps, work};
+    const auto result =
+        fixture::take(evaluate_pg_flat_momentum(owner, patches, step, limits, workspace, memory));
+    REQUIRE(result.chart == id);
+    REQUIRE(result.kinematic.size() == free.size());
+    REQUIRE(result.delta_kinematic.size() == free.size());
+    REQUIRE(result.delta_newtons.independent_force.size() == free.size());
+    REQUIRE(result.original_newtons.size() == reference.size());
+    const std::array<Q, 3> kinematic{Q{-1, 64}, -1, 1}, delta{1, -3, 3};
+    std::array<Q, 3> reduced{}, lower{}, upper{};
+    for (std::size_t i = 0; i < free.size(); ++i)
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto probe = exact(dq[i][0]);
+            CHECK(exact(result.kinematic.values()[i][axis]) == probe * kinematic[axis]);
+            CHECK(exact(result.delta_kinematic.values()[i][axis]) == probe * delta[axis]);
+            reduced[axis] +=
+                probe * exact(result.delta_newtons.independent_force.values()[i][axis]);
+        }
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+        const auto x = exact(reference[i][0]);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto& item = result.original_newtons.values()[i][axis];
+            lower[axis] += x * exact(x < 0 ? item.upper : item.lower);
+            upper[axis] += x * exact(x < 0 ? item.lower : item.upper);
+        }
+    }
+    // Integral rho*x^2 dV = 1/30, strain energy = (lambda^2-1)^2/2.
+    // D_h v = (6+3/16,3,-3), delta D_h v = (6,9,-9); traction work is known.
+    const std::array<Q, 3> expected{
+        Q{99, 16} / 30 + 2 * lambda * (lambda * lambda - 1) - applied_work, Q{1, 10}, Q{-1, 10}};
+    const std::array<Q, 3> tangent{Q{6, 30} + 6 * lambda * lambda - 2, Q{3, 10}, Q{-3, 10}};
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        CAPTURE(axis);
+        CHECK(lower[axis] <= expected[axis]);
+        CHECK(expected[axis] <= upper[axis]);
+        CHECK(upper[axis] - lower[axis] < Q{1, 1'000'000'000});
+        CHECK(reduced[axis] == tangent[axis]);
+    }
+
+    const auto recover = [&](const PgFlatBdf2Step& trial, const pg::PgReferenceLimits& budget,
+                             core::ResourcePlan& plan) {
+        return PgFlatBdf2Correction::solve(owner, trial.current, trial.previous, trial.older,
+                                           trial.delta_position, budget, plan);
+    };
+    core::ResourcePlan tiny{0};
+    const auto short_memory = recover(step, work, tiny);
+    REQUIRE_FALSE(short_memory);
+    CHECK(short_memory.error().code == core::FailureCode::ResourceExceeded);
+    const auto correction = fixture::take(recover(step, work, memory));
+    const auto solved = correction.step();
+    const auto dynamic =
+        fixture::take(evaluate_pg_flat_momentum(owner, patches, solved, limits, workspace, memory));
+    std::array<Q, 3> action{};
+    const std::array<Q, 3> increment{Q{191, 64}, -1, 1};
+    for (std::size_t i = 0; i < free.size(); ++i)
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto probe = exact(dq[i][0]);
+            const auto value = exact(solved.delta_velocity.values[i][axis]);
+            CHECK(value == probe * increment[axis]);
+            const Q updated = 3 * (exact(q[i][axis]) + exact(dq[i][axis])) -
+                              4 * exact(qp[i][axis]) + exact(qo[i][axis]);
+            CHECK(exact(u[i][axis]) + value == updated);
+            CHECK(exact(dynamic.kinematic.values()[i][axis]) +
+                      exact(dynamic.delta_kinematic.values()[i][axis]) ==
+                  0);
+            action[axis] +=
+                probe * exact(dynamic.delta_newtons.independent_force.values()[i][axis]);
+        }
+    const std::array<Q, 3> expected_action{Q{191, 640} + 6 * lambda * lambda - 2, Q{-1, 10},
+                                           Q{1, 10}};
+    CHECK(action == expected_action);
+    const auto reject = [&](const PgFlatBdf2Step& candidate, const PgFlatMomentumLimits& budget,
+                            core::FailureCode code) {
+        const auto failure =
+            evaluate_pg_flat_momentum(owner, patches, candidate, budget, workspace, memory);
+        REQUIRE_FALSE(failure);
+        CHECK(failure.error().code == code);
+    };
+    auto foreign = step;
+    foreign.older.velocity_metres_per_second.identity.bytes.front() ^= std::byte{1};
+    reject(foreign, limits, core::FailureCode::StaleGeneration);
+    const auto stale = recover(foreign, work, memory);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    auto short_step = step;
+    short_step.delta_velocity.values = std::span{du}.first(1);
+    reject(short_step, limits, core::FailureCode::InvalidInput);
+    reject({step.current, step.older, step.previous, step.delta_position, step.delta_velocity},
+           limits, core::FailureCode::InvalidInput);
+    reject({step.previous, step.current, step.older, step.delta_position, step.delta_velocity},
+           limits, core::FailureCode::InvalidInput);
+    auto exhausted = limits;
+    exhausted.assembly.maximum_scalar_operations = 0;
+    reject(step, exhausted, core::FailureCode::ResourceExceeded);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC request_stop.
+    std::stop_source stop;
+    REQUIRE(stop.request_stop());
+    auto cancelled = limits;
+    cancelled.assembly.cancellation = stop.get_token();
+    reject(step, cancelled, core::FailureCode::Cancelled);
+    const auto stopped = recover(step, cancelled.assembly, memory);
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code == core::FailureCode::Cancelled);
+}
+
+constexpr std::uint64_t maximum_order = 384;
+fixture::JsonToken flat_trial_document(FlatCaseTrialCheck check) {
     const bool unloaded =
         check != FlatCaseTrialCheck::Loaded && check != FlatCaseTrialCheck::Native;
     auto input = case_with_rules();
     input.field("numerics").field("linear").set("backend", fixture::string("sparse_llt"));
-    constexpr std::uint64_t maximum_order = 384;
     if (unloaded) {
         // Admit the sparse backend's published forecast for any pattern at this order.
         constexpr auto forecast = 1024 * maximum_order * maximum_order + 512 * maximum_order;
@@ -1130,6 +1372,10 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
             }
         }
         input.field("observations").elements.push_back(std::move(reaction));
+        if (check == FlatCaseTrialCheck::ObservationOwners)
+            input.field("output")
+                .field("observations")
+                .set("observations", fixture::json(R"(["2","1"])"));
     }
     auto& model = input.field("model");
     model.field("materials").elements.front().set("young", fixture::json("200"));
@@ -1152,6 +1398,50 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
     else if (unloaded)
         loads.elements.front().field("spatial").set("value", fixture::json("[0,0,0]"));
     model.field("shells").elements.front().set("loads", std::move(loads));
+    return input;
+}
+
+void verify_static_csv(const io::SiCase& source,
+                       const coupling::detail::CasePgFlatEquilibriumAccepted& accepted,
+                       const pg::PgReferenceLimits& work) {
+    using coupling::detail::encode_flat_observations;
+    core::ResourcePlan plan{fixture::budget};
+    auto stopped = work;
+    stopped.cancellation = partition_test::requested_stop_token();
+    const auto cancelled = encode_flat_observations(source, accepted, 19, stopped, plan);
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+    core::ResourcePlan empty{0};
+    const auto no_memory = encode_flat_observations(source, accepted, 19, work, empty);
+    REQUIRE_FALSE(no_memory);
+    CHECK(no_memory.error().code == core::FailureCode::ResourceExceeded);
+    const auto other = flat_trial_document(FlatCaseTrialCheck::Loaded);
+    const auto unrelated = si(other, plan);
+    const auto stale = encode_flat_observations(unrelated, accepted, 19, work, plan);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == core::FailureCode::StaleGeneration);
+    const auto csv = fixture::take(encode_flat_observations(source, accepted, 19, work, plan));
+    std::string_view text(csv.values().data(), csv.values().size());
+    REQUIRE(text.find("\r\n") != text.npos);
+    text.remove_prefix(text.find("\r\n") + 2);
+    for (const std::size_t i : std::array<std::size_t, 9>{3, 4, 5, 6, 7, 8, 0, 1, 2}) {
+        const auto expected = std::string("0,0,19,0,") + (i < 3 ? "1," : "2,") +
+                              std::to_string(i < 3 ? i : i - 3) + "," +
+                              (i < 3   ? "displacement,m,world,/observations/0/point"
+                               : i < 6 ? "reaction_force,N,world,/observations/1/origin"
+                                       : "reaction_moment,N*m,world,/observations/1/origin");
+        const auto line = expected + ",,none,two_word,0,0,0,0\r\n";
+        REQUIRE(text.starts_with(line));
+        text.remove_prefix(line.size());
+    }
+    CHECK(text.empty());
+}
+
+void verify_flat_case_trial(FlatCaseTrialCheck check) {
+    using namespace coupling::detail;
+    const bool unloaded =
+        check != FlatCaseTrialCheck::Loaded && check != FlatCaseTrialCheck::Native;
+    const auto input = flat_trial_document(check);
     core::ResourcePlan memory{fixture::budget};
     const auto source = si(input, memory);
     auto work = limits();
@@ -1212,6 +1502,7 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         CHECK(accepted->iterate().placement().identity == id);
         CHECK(std::ranges::equal(accepted->iterate().placement().values, reference));
         if (check == FlatCaseTrialCheck::ObservationOwners) {
+            verify_static_csv(source, *accepted, work);
             core::ResourcePlan second_memory{fixture::budget};
             core::Workspace second_workspace{core::PlannedBuffer<std::byte>{}};
             const auto second_source = si(input, second_memory);
@@ -1647,6 +1938,8 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
     CHECK(seed.identity == id);
     REQUIRE(seed.values.size() == reference.size());
     CHECK(std::ranges::equal(seed.values, reference));
+    if (check == FlatCaseTrialCheck::Loaded)
+        verify_momentum_block(chart, inputs, caps, workspace, memory, 0, Q{1, 25});
     const auto& trial = result->trial();
     const Q expected_potential{-1, 25};
     CHECK(exact(trial.potential().lower) <= expected_potential);
@@ -1883,8 +2176,317 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
 } // namespace
 
 TEST_CASE("Flat Case trial connects admissibility, dead load and original tangent work",
-          "[flat-loaded-trial][R-05][ST-08][N4-05][FD-10][negative]") {
+          "[flat-loaded-trial][R-05][ST-08][N4-05][FD-10][J1-D01][negative]") {
     verify_flat_case_trial(FlatCaseTrialCheck::Loaded);
+}
+
+namespace {
+enum class TransientCheck : std::uint8_t { Momentum, Effective, Structural, Direct };
+void verify_transient_block(TransientCheck check) {
+    using namespace coupling::detail;
+    auto input = case_with_rules("coupled_transient");
+    auto& model = input.field("model");
+    auto& material = model.field("materials").elements.front();
+    material.set("young", fixture::json("200"));
+    material.set("density", fixture::json("5"));
+    model.field("geometry")
+        .elements.front()
+        .field("thickness")
+        .set("values", fixture::json("[0.02,0.02,0.02,0.02]"));
+    input.field("analysis")
+        .set("intervals", fixture::json(R"([{"start":0,"end":1,"step":0.5,"restart":"initial"}])"));
+    core::ResourcePlan memory{fixture::budget};
+    auto work = limits();
+    work.maximum_scalar_operations = 700'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto source = si(input, memory);
+    const auto chart = prepare_placement_chart(source, work, workspace, memory);
+    REQUIRE_FALSE(chart.static_source());
+    REQUIRE(chart.motion() == nullptr);
+    const auto shell = numerics::PatchId{1};
+    const auto static_binding = chart.static_point_patch(shell, 1);
+    REQUIRE_FALSE(static_binding);
+    CHECK(static_binding.error().code == core::FailureCode::Unsupported);
+    const auto rules = fixture::take(CasePgFlatQuadrature::prepare(source, work, memory));
+    const auto prepared = fixture::take(CasePgFlatPreparedPatch::prepare_unloaded_transient(
+        source, chart, shell, 1, rules, work, memory));
+    const std::array inputs{prepared.trial_input()};
+    const auto& patch = inputs.front();
+    REQUIRE(patch.force.newtons.size() == patch.bound.patch().reference_coordinates().size());
+    for (const auto& row : patch.force.newtons.values())
+        for (const auto& item : row) {
+            CHECK(item.lower.sign() == 0);
+            CHECK(item.upper.sign() == 0);
+        }
+    const CasePgFlatTrialLimits caps{work, work, 32, 10};
+    if (check == TransientCheck::Structural || check == TransientCheck::Direct) {
+        namespace ls = numerics::linear;
+        const auto& constraint = chart.chart();
+        const auto id = fixture::take(constraint.identity());
+        const auto free = constraint.free_columns();
+        const auto reference = patch.bound.patch().reference_coordinates();
+        const auto order = 3 * free.size();
+        const auto native = 3 * reference.size();
+        auto mass = work;
+        mass.maximum_partition_visits = 500'000'000;
+        mass.maximum_scalar_operations = 5'000'000'000ULL;
+        const PgFlatStructuralLimits limits{
+            {work, work, caps, work},
+            {mass, work, native * (native + 1) / 2},
+            {work, work, work, order, order * order,
+             pg::detail::PgFlatTangentRetention::OriginalEnclosure}};
+        std::vector<pg::PgCartesianExactPosition> q(free.size()), u(free.size()), past(free.size()),
+            zero(free.size());
+        for (std::size_t i = 0; i < free.size(); ++i) {
+            const auto& point = reference[static_cast<std::size_t>(free[i])];
+            for (std::size_t k = 0; k < 3; ++k) {
+                q[i][k] = own(exact(point[k]), work, memory);
+                past[i][k] = own(exact(point[0]) * Q{static_cast<int>(k) + 1, 128}, work, memory);
+                u[i][k] = own(-exact(point[0]) / 64, work, memory);
+            }
+        }
+        const auto now = own(1, work, memory), last = own(Q{1, 2}, work, memory),
+                   start = own(0, work, memory);
+        const PgFlatMotionSample current{now, {id, q}, {id, u}},
+            previous{last, {id, q}, {id, past}}, older{start, {id, q}, {id, zero}};
+        auto context = sparse_test::context();
+        context.time = 1.;
+        auto prepare = [&](const PgFlatMotionSample& endpoint) {
+            return prepare_pg_flat_structural_step(chart, inputs, endpoint, previous, older,
+                                                   core::NumericalGeneration{43}, limits, workspace,
+                                                   memory);
+        };
+        auto foreign = current;
+        foreign.velocity_metres_per_second.identity.bytes[0] ^= std::byte{1};
+        const auto rejected = prepare(foreign);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == core::FailureCode::StaleGeneration);
+        auto assembled = prepare(current);
+        INFO("reduction " << (assembled ? -1 : static_cast<int>(assembled.error().code)));
+        const auto reduced = fixture::take(std::move(assembled));
+        sparse_test::Fixture numerics_fixture{static_cast<core::Index>(order)};
+        std::ranges::fill(numerics_fixture.unknown_units, ls::UnitDimensions{1, 0, 0, 0, 0, 0, 0});
+        std::ranges::fill(numerics_fixture.residual_units,
+                          ls::UnitDimensions{1, 1, -2, 0, 0, 0, 0});
+        const ls::SparseOperator matrix{reduced.center(), context};
+        const ls::Rhs<double> rhs{reduced.projected_rhs(), context, core::RhsGeneration{44}};
+        const auto scales = numerics_fixture.scales(context);
+        auto result = pg::detail::solve_pg_flat_correction(
+            {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(), scales},
+            numerics_fixture.precision(), sparse_test::accuracy(),
+            sparse_test::limits(static_cast<core::Index>(order)), work, memory);
+        INFO("solve " << (result ? -1 : static_cast<int>(result.error().code)));
+        const auto corrected = fixture::take(std::move(result));
+        pg::detail::ReferenceArithmetic math{work, memory};
+        std::vector<pg::PgCartesianExactPosition> delta(free.size());
+        bool moved = false;
+        for (std::size_t i = 0; i < free.size(); ++i)
+            for (std::size_t k = 0; k < 3; ++k) {
+                delta[i][k] = pg::detail::pg_flat_correction_entry(corrected.solution.values(),
+                                                                   3 * i + k, math);
+                moved |= delta[i][k].sign() != 0;
+            }
+        REQUIRE(moved);
+        const auto correction = fixture::take(PgFlatBdf2Correction::solve(
+            chart, current, previous, older, {id, delta}, work, memory));
+        if (check == TransientCheck::Structural) {
+            // Re-evaluate the inhomogeneous part in the original chart with u
+            // and its back-substitution kept distinct. The full action below
+            // additionally reintegrates all 216 nonzero-direction components.
+            std::vector<pg::PgCartesianExactPosition> du(free.size());
+            Q magnitude{};
+            for (std::size_t i = 0; i < free.size(); ++i)
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto shift = exact(delta[i][k]);
+                    const auto change = exact(correction.step().delta_velocity.values[i][k]);
+                    CHECK(exact(u[i][k]) + change == 3 * shift);
+                    du[i][k] = own(change - 3 * shift, work, memory);
+                    magnitude += abs(shift);
+                }
+            const PgFlatBdf2Step affine{current, previous, older, {id, zero}, {id, du}};
+            const auto base = fixture::take(
+                evaluate_pg_flat_momentum(chart, inputs, affine, limits.motion, workspace, memory));
+            std::vector<pg::PgCartesianExactPosition> native_rows(reference.size());
+            for (std::size_t i = 0; i < reference.size(); ++i)
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto& row = base.original_newtons.values()[i][k];
+                    REQUIRE(exact(row.lower) == exact(row.upper));
+                    native_rows[i][k] = own(
+                        exact(row.lower) + exact(base.original_delta.values()[i][k]), work, memory);
+                }
+            const auto dual =
+                fixture::take(constraint.transpose({id, native_rows}, work, workspace, memory));
+            std::vector<Q> rows(order);
+            for (std::size_t i = 0; i < order; ++i)
+                rows[i] = exact(dual.independent_force.values()[i / 3][i % 3]);
+            const auto entries = reduced.original_tangent();
+            if (!entries)
+                FAIL("The physical dynamic tangent must be retained");
+            const auto offsets = reduced.center().column_offsets();
+            for (std::size_t col = 0; col < order; ++col)
+                for (auto at = offsets[col]; at < offsets[col + 1]; ++at) {
+                    const auto idx = static_cast<std::size_t>(at);
+                    const auto row = static_cast<std::size_t>(reduced.center().row_indices()[idx]);
+                    if (row < col)
+                        continue;
+                    const auto coefficient = exact(entries->lower_centers[idx]);
+                    rows[row] += coefficient * exact(delta[col / 3][col % 3]);
+                    if (row != col)
+                        rows[col] += coefficient * exact(delta[row / 3][row % 3]);
+                }
+            const Q radius = magnitude * exact(entries->entry_radius);
+            const Q tolerance{1, 1'000'000'000'000LL};
+            for (const auto& row : rows) {
+                const Q upper = abs(row) + radius;
+                CHECK(upper < tolerance);
+            }
+            return;
+        }
+        const auto response = fixture::take(evaluate_pg_flat_momentum(
+            chart, inputs, correction.step(), limits.motion, workspace, memory));
+        std::vector<pg::PgCartesianExactPosition> residual(reference.size());
+        for (std::size_t i = 0; i < reference.size(); ++i)
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto& row = response.original_newtons.values()[i][k];
+                REQUIRE(exact(row.lower) == exact(row.upper));
+                residual[i][k] = own(
+                    exact(row.lower) + exact(response.original_delta.values()[i][k]), work, memory);
+            }
+        const auto recheck =
+            fixture::take(constraint.transpose({id, residual}, work, workspace, memory));
+        const Q tolerance{1, 1'000'000'000'000LL};
+        for (std::size_t i = 0; i < free.size(); ++i)
+            for (std::size_t k = 0; k < 3; ++k) {
+                CHECK(exact(response.kinematic.values()[i][k]) +
+                          exact(response.delta_kinematic.values()[i][k]) ==
+                      0);
+                const Q remaining = abs(exact(recheck.independent_force.values()[i][k]));
+                CHECK(remaining < tolerance);
+            }
+        return;
+    }
+    if (check == TransientCheck::Effective) {
+        const auto id = fixture::take(chart.chart().identity());
+        const auto reference = patch.bound.patch().reference_coordinates();
+        const auto trial = fixture::take(
+            CasePgFlatTrial::prepare(chart, inputs, {id, reference}, caps, workspace, memory));
+        const auto order = 3 * reference.size();
+        auto mass_budget = work;
+        mass_budget.maximum_partition_visits = 500'000'000;
+        mass_budget.maximum_scalar_operations = 5'000'000'000ULL;
+        const PgFlatEffectiveLimits limits{mass_budget, work, order * (order + 1) / 2};
+        const auto h = own(Q{1, 2}, work, memory);
+        const auto zero = assemble_pg_flat_bdf2_tangent(trial, {}, limits, memory);
+        REQUIRE_FALSE(zero);
+        CHECK(zero.error().code == core::FailureCode::InvalidInput);
+        const auto matrix = fixture::take(assemble_pg_flat_bdf2_tangent(trial, h, limits, memory));
+        std::vector<pg::PgCartesianExactPosition> probe(reference.size());
+        const std::array<Q, 3> amplitude{1, 2, -3};
+        Q magnitude{};
+        for (std::size_t i = 0; i < reference.size(); ++i)
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const Q value = amplitude[axis] * exact(reference[i][0]);
+                magnitude += abs(value);
+                probe[i][axis] = own(value, work, memory);
+            }
+        const auto action = fixture::take(matrix.apply({id, probe}, work, memory));
+        const auto elastic = fixture::take(trial.apply({id, probe}, work, memory));
+        const auto inertial = fixture::take(trial.original_mass_action({id, probe}, work, memory));
+        const Q radius = magnitude * exact(*matrix.absolute_entry_radius());
+        std::array<Q, 3> energy{};
+        Q norm{};
+        for (std::size_t i = 0; i < reference.size(); ++i) {
+            const auto x = exact(reference[i][0]);
+            norm += abs(x);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const auto value = exact(action.values()[i][axis]);
+                const Q direct = exact(elastic.values()[i][axis]) +
+                                 9 * exact(inertial.original_kg_metres.values()[i][axis]);
+                CHECK(abs(value - direct) <= radius);
+                energy[axis] += x * value;
+            }
+        }
+        const std::array<Q, 3> expected{Q{43, 10}, Q{46, 10}, Q{-69, 10}};
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            CHECK(abs(energy[axis] - expected[axis]) <= norm * radius);
+            CHECK(abs(energy[axis] - expected[axis]) + norm * radius < Q{1, 1'000'000'000});
+        }
+        return;
+    }
+    verify_momentum_block(chart, inputs, caps, workspace, memory, 1, 0);
+
+    auto moving = input;
+    moving.field("model")
+        .field("supports")
+        .elements.front()
+        .field("motion")
+        .set(
+            "translation",
+            fixture::json(
+                R"({"kind":"polynomial","origin":0,"scale":1,"coefficients":[[0,0,0],[0,0,1]],"domain":[0,1]})"));
+    const auto motion = try_placement_chart(si(moving, memory), work, workspace, memory, 1, {});
+    REQUIRE_FALSE(motion);
+    CHECK(motion.error().code == core::FailureCode::Unsupported);
+    auto changed = input;
+    changed.field("model").field("materials").elements.front().set("density", fixture::json("6"));
+    const auto foreign = si(changed, memory);
+    const auto mismatch = CasePgFlatPreparedPatch::prepare_unloaded_transient(
+        foreign, chart, shell, 1, rules, work, memory);
+    REQUIRE_FALSE(mismatch);
+    CHECK(mismatch.error().code == core::FailureCode::StaleGeneration);
+    const auto reject = [&](const fixture::JsonToken& candidate) {
+        const auto altered = si(candidate, memory);
+        const auto fixed = prepare_placement_chart(altered, work, workspace, memory);
+        const auto quadrature = fixture::take(CasePgFlatQuadrature::prepare(altered, work, memory));
+        const auto invalid = CasePgFlatPreparedPatch::prepare_unloaded_transient(
+            altered, fixed, shell, 1, quadrature, work, memory);
+        REQUIRE_FALSE(invalid);
+        CHECK(invalid.error().code == core::FailureCode::Unsupported);
+    };
+    const auto loads = fixture::json(R"([{
+       "kind":"traction","id":"1","region":{"target":{"kind":"shell","id":"1"},
+       "kind":"edge","geometry":"1","boundary":1,"side":"interior"},
+       "frame":"world","area":"reference","spatial":{"kind":"constant","value":[2,0,0]},
+       "multiplier":{"kind":"constant","value":[1]}}])");
+    auto loaded = input;
+    loaded.field("analysis").set("loads", loads);
+    reject(loaded);
+    loaded = input;
+    loaded.field("model").field("shells").elements.front().set("loads", loads);
+    reject(loaded);
+    auto damped = input;
+    damped.field("model")
+        .field("shells")
+        .elements.front()
+        .field("layers")
+        .elements.front()
+        .field("viscosity")
+        .elements.front()
+        .elements.front() = fixture::json("1");
+    reject(damped);
+}
+
+} // namespace
+
+TEST_CASE("Fixed transient Case keeps the structural inertia separate from aerodynamic loads",
+          "[flat-transient-momentum][J1-D01][ST-08][FD-10][negative][verification]") {
+    verify_transient_block(TransientCheck::Momentum);
+}
+
+TEST_CASE("The fixed structural correction closes the original linearized BDF2 rows",
+          "[.flat-structural-step][J1-D01][ST-08][FD-10][negative][verification]") {
+    verify_transient_block(TransientCheck::Structural);
+}
+
+TEST_CASE("The fixed structural correction survives direct integration of all original forces",
+          "[.flat-structural-direct][J1-D01][ST-08][FD-10][negative][verification]") {
+    verify_transient_block(TransientCheck::Direct);
+}
+
+TEST_CASE("The fixed-step dynamic tangent retains consistent inertia in all three axes",
+          "[.flat-effective-tangent][J1-D01][ST-08][FD-10][negative][verification]") {
+    verify_transient_block(TransientCheck::Effective);
 }
 
 TEST_CASE("Flat Case volumes assemble, merge and reduce the same exact native tangent",
@@ -1900,6 +2502,67 @@ TEST_CASE("Unloaded flat Case qualifies the physical reference equilibrium",
 TEST_CASE("Independent flat Case results cannot authorize one another's observations",
           "[.flat-equilibrium-owner][R-05][FD-09][negative][verification]") {
     verify_flat_case_trial(FlatCaseTrialCheck::ObservationOwners);
+}
+
+TEST_CASE("Flat output cadence selects only the requested observation IDs in order",
+          "[flat-displacement][FD-11][IO4-05][verification][negative]") {
+    const auto check = [](std::string_view ids, std::string_view every) {
+        core::ResourcePlan memory{fixture::budget};
+        const auto work = limits();
+        auto document = flat_trial_document(FlatCaseTrialCheck::ObservationOwners);
+        auto& request = document.field("output").field("observations");
+        request.set("observations", fixture::json(ids));
+        request.set("every_steps", fixture::json(every));
+        const auto source = si(document, memory);
+        const auto owner = fixture::take(source.source_case());
+        const auto root = fixture::take(owner.get().root());
+        pg::detail::ReferenceArithmetic math{work, memory};
+        return coupling::detail::flat_observation_budget::selected_indices(root, math);
+    };
+    CHECK(check("[]", "1").size() == 0);
+    const auto subset = check(R"(["2"])", "1");
+    REQUIRE(subset.size() == 1);
+    CHECK(subset.values().front() == 1);
+    const auto both = check(R"(["2","1"])", "1");
+    CHECK(std::ranges::equal(both.values(), std::array<std::size_t, 2>{1, 0}));
+    bool rejected = false;
+    try {
+        static_cast<void>(check(R"(["1"])", "2"));
+    } catch (const pg::detail::PartitionAbort& error) {
+        rejected = error.failure.code == core::FailureCode::Unsupported;
+    }
+    CHECK(rejected);
+}
+
+TEST_CASE("Retained CSV words enclose both rational endpoints under the output allowance",
+          "[flat-displacement][FD-09][IO4-05][verification][negative]") {
+    using coupling::detail::flat_observation_budget::enclose;
+    core::ResourcePlan memory{fixture::budget};
+    const auto work = limits();
+    pg::detail::ReferenceArithmetic math{work, memory};
+    math.admit();
+    const Q mid{1, 3};
+    for (const auto& half_width : std::array<Q, 3>{Q{0}, Q{1, 10}, Q{1, 6}}) {
+        const Q lower = mid - half_width, upper = mid + half_width;
+        const pg::PgMaterialEnclosure interval{own(lower, work, memory), own(upper, work, memory)};
+        const auto value = enclose(interval, own(Q{1}, work, memory), math);
+        REQUIRE(value.exponent2 == 0);
+        REQUIRE(value.low != 0);
+        const Q center = Q{value.high} + Q{value.low};
+        const Q radius{value.radius};
+        CHECK(center - radius <= lower);
+        CHECK(center + radius >= upper);
+        const Q smaller{std::nextafter(value.radius, 0.0)};
+        const bool insufficient = center - smaller > lower || center + smaller < upper;
+        CHECK(insufficient);
+        bool rejected = false;
+        try {
+            static_cast<void>(enclose(interval, own(smaller, work, memory), math));
+        } catch (const pg::detail::PartitionAbort& error) {
+            rejected = error.failure.code == core::FailureCode::PrecisionUnresolved;
+        }
+        CHECK(rejected);
+    }
 }
 
 TEST_CASE("Typed flat Case observes exact physical world displacement in the accepted chart",
@@ -2192,3 +2855,1108 @@ TEST_CASE("Flat Case convergence requires every physical bound and exact seed co
     REQUIRE_FALSE(replay);
     CHECK(replay.error().code == core::FailureCode::StaleGeneration);
 }
+
+#ifdef UVLAS_FLAT_RHS_CHECKPOINT
+TEST_CASE("The replay profile rebuilds the physical primary-rule system before correction",
+          "[.flat-replay-profile][FD-08][FD-10][IO4-06][negative][verification]") {
+    auto input = flat_trial_document(FlatCaseTrialCheck::Loaded);
+    input.field("resources")
+        .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
+    core::ResourcePlan memory{fixture::budget};
+    const auto source = si(input, memory);
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    coupling::detail::CasePgFlatReplay replay;
+    constexpr core::NumericalGeneration generation{11};
+    const auto start = memory.allocated_bytes();
+    const auto cancelled = app::prepare_flat_replay(replay, source, generation, workspace, memory,
+                                                    partition_test::requested_stop_token());
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+    CHECK(memory.allocated_bytes() == start);
+    core::ResourcePlan excessive{fixture::budget + 1};
+    const auto denied =
+        app::prepare_flat_replay(replay, source, generation, workspace, excessive, {});
+    REQUIRE_FALSE(denied);
+    CHECK(denied.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(excessive.allocated_bytes() == 0);
+    const auto state = app::prepare_flat_replay(replay, source, generation, workspace, memory, {});
+    INFO("bytes " << memory.allocated_bytes());
+    if (!state)
+        FAIL("replay failure " << static_cast<int>(state.error().code));
+    // Work at the reference end = -(2 Pa)(0.02 m²)(1 m).
+    CHECK(exact(state->seed.trial().potential().lower) <= Q{-1, 25});
+    CHECK(exact(state->seed.trial().potential().upper) >= Q{-1, 25});
+    CHECK(state->system().projected_rhs().generation() == generation);
+    CHECK(state->system().original_rhs().size() == 216);
+}
+
+TEST_CASE("Application recovery budgets use SI time and a conservative tick limit",
+          "[.flat-recovery-wall-budget][FD-11][IO4-06][negative][verification]") {
+    auto input = case_with_rules();
+    input.field("units").set("time", fixture::string("ms"));
+    input.field("resources").set("maximum_wall_seconds", fixture::json("1.0000009"));
+    core::ResourcePlan memory{fixture::budget};
+    const auto source = si(input, memory);
+    const auto work = limits();
+    const auto case_cap = fixture::take(app::case_wall_nanoseconds(source, work, {}, memory));
+    CHECK(case_cap == 1'000'000);
+    const auto host_cap = fixture::take(app::case_wall_nanoseconds(source, work, 100, memory));
+    CHECK(host_cap == 100);
+    input.field("resources").set("maximum_wall_seconds", fixture::json("0.0000005"));
+    const auto short_case = si(input, memory);
+    const auto short_cap = fixture::take(app::case_wall_nanoseconds(short_case, work, {}, memory));
+    CHECK(short_cap == 0);
+    auto stopped = work;
+    stopped.cancellation = partition_test::requested_stop_token();
+    const auto cancelled = app::case_wall_nanoseconds(source, stopped, {}, memory);
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+}
+
+namespace {
+
+core::Result<io::SiRequest> recovery_si_request(const app::ValidatedCase&,
+                                                const io::SiCatalog& catalog,
+                                                const io::SiLimits& caps,
+                                                core::ResourcePlan& memory,
+                                                io::SiDiagnostic* diagnostic) noexcept {
+    return fixture_si_request(catalog, caps, memory, diagnostic);
+}
+
+nlohmann::json initial_flat_request(const std::filesystem::path& path) {
+    const auto checked = app::validate_case_file(path);
+    REQUIRE(checked);
+    const auto inventory = fixture::take(app::si_catalog_preview(*checked));
+    auto request = nlohmann::json::parse(inventory.values());
+    request["schema"] = "uvlas.si-requirements/1";
+    for (auto& row : request.at("quantities")) {
+        row["si_scale"] = "1";
+        row["absolute"] = "1e-25";
+        row["relative"] = "1e-25";
+    }
+    return request;
+}
+
+TEST_CASE("Initial flat saves reject missing budget or invalid requirements before assembly",
+          "[.flat-recovery-wall-budget][FD-11][IO4-06][negative][verification]") {
+    namespace files = test::reference_file_fixture;
+    namespace fs = std::filesystem;
+    using Code = core::FailureCode;
+    const files::Tree tree;
+    const auto path = tree.root / "case.json";
+    const auto requirements = tree.root / "requirements.json";
+    const auto checkpoint = tree.root / "checkpoint-9";
+    auto input = flat_trial_document(FlatCaseTrialCheck::Unloaded);
+    input.field("resources")
+        .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
+    input.field("resources").set("maximum_wall_seconds", fixture::json("7200"));
+    for (const auto field : {"maximum_total_iterations", "checkpoint_temporary_bytes"}) {
+        auto denied = input;
+        denied.field("resources")
+            .set(field,
+                 fixture::json(std::string_view{field} == "maximum_total_iterations" ? "0" : "31"));
+        files::write_file(path, denied.wire());
+        auto request = initial_flat_request(path);
+        files::write_file(requirements, request.dump());
+        const auto refusal = app::save_initial_flat_case(checkpoint, path, requirements);
+        REQUIRE_FALSE(refusal);
+        CHECK(refusal.error().failure.code == Code::ResourceExceeded);
+        CHECK(refusal.error().failure.operation == core::Operation::SaveCheckpoint);
+        CHECK_FALSE(fs::exists(checkpoint));
+        request["source_sha256"] = std::string(64, '0');
+        files::write_file(requirements, request.dump());
+        const auto changed = app::save_initial_flat_case(checkpoint, path, requirements);
+        REQUIRE_FALSE(changed);
+        CHECK(changed.error().failure.code == Code::InvalidInput);
+        CHECK(changed.error().stage == "SI requirements");
+        CHECK_FALSE(fs::exists(checkpoint));
+        CHECK(std::distance(fs::directory_iterator(tree.root), fs::directory_iterator{}) == 2);
+    }
+}
+
+// Each process starts in its own directory under the Python driver's temporary tree.
+// Keep the producer and consumer in the same executable for runtime authentication.
+TEST_CASE("The static application saves an in-flight first correction for a fresh process",
+          "[.flat-app-save][FD-11][IO4-06][V-STATE][verification]") {
+    const auto saved = app::save_initial_flat_case("checkpoint-7", "case.json", "requests.json");
+    if (!saved) {
+        INFO(app::resume_diagnostic(saved.error()));
+        FAIL(static_cast<int>(saved.error().failure.code));
+    }
+    CHECK_FALSE(std::filesystem::exists("results"));
+}
+
+TEST_CASE("The static application resumes after the saving process exits",
+          "[.flat-app-resume][FD-11][IO4-06][V-STATE][verification]") {
+    const auto result = app::resume_case("checkpoint-7", "case.json", "requests.json");
+    if (!result) {
+        INFO(app::resume_diagnostic(result.error()));
+        FAIL(static_cast<int>(result.error().failure.code));
+    }
+    REQUIRE(std::filesystem::exists("results/status.json"));
+}
+
+TEST_CASE("Standalone recovery consumes the authenticated first system in the equilibrium loop",
+          "[.flat-resume-equilibrium][FD-08][IO4-06][R-05][negative][verification]") {
+    namespace files = test::reference_file_fixture;
+    namespace cp = io::detail;
+    namespace flat = coupling::detail;
+    const files::Tree tree;
+    auto input = flat_trial_document(FlatCaseTrialCheck::Unloaded);
+    input.field("observations").elements.pop_back();
+    input.field("resources")
+        .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
+    input.field("resources").set("maximum_wall_seconds", fixture::json("7200"));
+    input.field("resources").set("maximum_total_iterations", fixture::json("1"));
+    const auto path = tree.root / "case.json";
+    files::write_file(path, input.wire());
+    const auto acquire = [&] {
+        auto checked = app::validate_case_file(path);
+        REQUIRE(checked);
+        auto memory = std::make_unique<core::ResourcePlan>(fixture::budget);
+        auto source = fixture::take(app::prepare_static_case_recovery_input(
+            *checked, recovery_si_request, fixture_si_limits(), limits(), {}, *memory));
+        return app::StaticCaseRecoveryLaunch{std::move(*checked), std::move(source),
+                                             std::move(memory)};
+    };
+    const cp::CheckpointManifestLimits manifest{
+        {8192, 8, 256, 128, 64, 32, 4096, {io::ParserAllocationMode::EstimateAdmission, 4'000'000}},
+        {4, 2'000'000},
+        8,
+        2'000'000};
+    const app::CaseCheckpointEnvelopeLimits caps{
+        {11, 2'000'000}, manifest, {{256, 128, 8}, {{1'000'000, 1'000'001, 32, 2'000'000}, 16}}};
+    const auto requirements = tree.root / "requirements.json";
+    const auto checkpoint = tree.root / "checkpoint-7";
+    const auto destination = tree.root / "results";
+    auto document = initial_flat_request(path);
+    const auto original_request = document.dump();
+    files::write_file(requirements, original_request);
+    const auto cancelled = app::save_initial_flat_case(checkpoint, path, requirements,
+                                                       partition_test::requested_stop_token());
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().failure.code == core::FailureCode::Cancelled);
+    CHECK_FALSE(std::filesystem::exists(checkpoint));
+    const auto saved = app::save_initial_flat_case(checkpoint, path, requirements);
+    if (!saved) {
+        INFO(app::resume_diagnostic(saved.error()));
+        FAIL(static_cast<int>(saved.error().failure.code));
+    }
+    REQUIRE(std::filesystem::is_directory(checkpoint));
+    CHECK_FALSE(std::filesystem::exists(destination));
+    CHECK(std::filesystem::file_size(checkpoint / "chunk-resume-budget-v1.bin") == 32);
+    CHECK(std::filesystem::file_size(requirements) == original_request.size());
+    const auto run = acquire();
+    auto pending =
+        app::admit_standalone_flat_rhs(run, tree.root / "checkpoint-7", io::SourceId{1}, caps, {});
+    REQUIRE(pending);
+    flat::CasePgFlatReplay owner;
+    const auto solved = app::resume_flat_equilibrium(run, std::move(*pending), caps, owner, {});
+    if (build_info().uncommitted_changes || build_info().commit == "unknown") {
+        REQUIRE_FALSE(solved);
+        CHECK(solved.error().code == core::FailureCode::CheckpointIncompatible);
+        return;
+    }
+    INFO((solved ? -1 : static_cast<int>(solved.error().code)));
+    REQUIRE(solved);
+    CHECK(solved->checkpoint_number == 7);
+    CHECK(solved->consumed.started_iterations == 1);
+    CHECK(solved->consumed.iteration_limit == 1);
+    CHECK(solved->accepted.convergence().converged());
+    CHECK(solved->accepted.convergence().exact_zero_correction);
+    CHECK(solved->accepted.reduced().projected_rhs().generation() == core::NumericalGeneration{2});
+    const auto observations = solved->accepted.observations();
+    REQUIRE(observations.size() == 1);
+    CHECK(observations.front().id == core::ObservationId{1});
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        CHECK(observations.front().values[axis].lower.sign() == 0);
+        CHECK(observations.front().values[axis].upper.sign() == 0);
+    }
+
+    // Match equal SI requirements by value across a different order and spelling.
+    auto& rows = document.at("quantities").get_ref<nlohmann::json::array_t&>();
+    std::ranges::reverse(rows);
+    for (auto& row : rows) {
+        row["si_scale"] = {{"numerator", "3"}, {"denominator", "3"}};
+        row["absolute"] = "1e-25";
+        row["relative"] = "1e-25";
+    }
+    files::write_file(requirements, document.dump());
+    const auto published = app::resume_case(tree.root / "checkpoint-7", path, requirements);
+    if (!published) {
+        INFO(app::resume_diagnostic(published.error()));
+        FAIL(static_cast<int>(published.error().failure.code));
+    }
+    const auto read = [&](const char* name) {
+        std::ifstream file(destination / name, std::ios::binary);
+        REQUIRE(file.good());
+        return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    };
+    CHECK(read("resolved-case.json") == published->resolved_case.text());
+    CHECK(read("status.json") == published->result.status());
+    CHECK(read("provenance.json") == published->result.provenance());
+    const auto csv = read("observations.csv");
+    CHECK(std::ranges::count(csv, '\n') == 4);
+    for (int axis = 0; axis < 3; ++axis) {
+        CHECK(
+            csv.contains("0,0,7,0,1," + std::to_string(axis) +
+                         ",displacement,m,world,/observations/0/point,,none,two_word,0,0,0,0\r\n"));
+    }
+}
+
+} // namespace
+
+TEST_CASE("Static recovery admits the acquired Case before SI preparation",
+          "[.flat-recovery-wall-budget][FD-08][FD-11][IO4-06][negative][verification]") {
+    namespace file = test::reference_file_fixture;
+    auto input = case_with_rules();
+    input.field("resources").set("maximum_memory_bytes", fixture::json("67108864"));
+    const auto wire = input.wire();
+    const auto validated = app::validate_case_memory(file::bytes_of(wire), {});
+    REQUIRE(validated);
+    const auto work = limits();
+    const auto caps = fixture_si_limits();
+
+    core::ResourcePlan oversized{67'108'865};
+    const auto refused = app::prepare_static_case_recovery_input(*validated, recovery_si_request,
+                                                                 caps, work, {}, oversized);
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().code == core::FailureCode::ResourceExceeded);
+    CHECK(refused.error().operation == core::Operation::Recover);
+    const auto& oversized_detail = refused.error().details.resources;
+    if (!oversized_detail)
+        FAIL("Expected Case memory diagnostics");
+    CHECK(oversized_detail->kind == core::ResourceKind::Bytes);
+    CHECK(oversized_detail->observed == 67'108'864);
+    CHECK(oversized.allocated_bytes() == 0);
+
+    core::ResourcePlan memory{67'108'864};
+    const auto time_up = app::prepare_static_case_recovery_input(*validated, recovery_si_request,
+                                                                 caps, work, 0, memory);
+    REQUIRE_FALSE(time_up);
+    CHECK(time_up.error().code == core::FailureCode::ResourceExceeded);
+    const auto& timing = time_up.error().details.resources;
+    if (!timing)
+        FAIL("Expected host wall time diagnostics");
+    CHECK(timing->kind == core::ResourceKind::Nanoseconds);
+    CHECK(memory.allocated_bytes() == 0);
+
+    auto stopped = work;
+    stopped.cancellation = partition_test::requested_stop_token();
+    const auto cancelled = app::prepare_static_case_recovery_input(
+        *validated, recovery_si_request, fixture_si_limits(stopped.cancellation), stopped, 0,
+        memory);
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+    CHECK(memory.allocated_bytes() == 0);
+
+    const auto missing = [](const app::ValidatedCase&, const io::SiCatalog& catalog,
+                            const io::SiLimits& policy_limits, core::ResourcePlan& plan,
+                            io::SiDiagnostic* diagnostic) noexcept {
+        return io::make_si_request(catalog, {}, policy_limits, plan, diagnostic);
+    };
+    io::SiDiagnostic diagnostic;
+    const auto invalid = app::prepare_static_case_recovery_input(*validated, missing, caps, work,
+                                                                 {}, memory, &diagnostic);
+    REQUIRE_FALSE(invalid);
+    CHECK(invalid.error().operation == core::Operation::Recover);
+    const auto si_failure = diagnostic.detail();
+    if (!si_failure)
+        FAIL("Expected SI requirement diagnostics");
+    CHECK(si_failure->reason == io::SiReason::MissingRequirement);
+
+    const auto prepared = app::prepare_static_case_recovery_input(
+        *validated, recovery_si_request, caps, work, {}, memory, &diagnostic);
+    REQUIRE(prepared);
+    CHECK_FALSE(diagnostic.detail());
+    CHECK(prepared->clock.ready_for(validated->identity, work.cancellation));
+    const auto source = fixture::take(prepared->source.source_case());
+    CHECK(fixture::same_identity(fixture::take(source.get().identity()), validated->identity));
+}
+
+TEST_CASE("Static recovery launch binds the Case origin and effective resources",
+          "[.flat-recovery-wall-budget][FD-08][FD-11][IO4-06][negative][verification]") {
+    namespace file = test::reference_file_fixture;
+    namespace cp = io::detail;
+    const file::Tree storage;
+    const auto& root = storage.root;
+    const auto path = root / "receiving.json";
+    auto input = case_with_rules();
+    input.field("resources").set("maximum_memory_bytes", fixture::json("67108864"));
+    const auto work = limits();
+    const auto caps = fixture_si_limits();
+    file::write_file(path, input.wire());
+
+    const auto absent = app::prepare_static_case_recovery_launch(app::validate_case_file(path), {},
+                                                                 recovery_si_request, caps, work);
+    REQUIRE_FALSE(absent);
+    CHECK(absent.error().failure.operation == core::Operation::Recover);
+    CHECK(absent.error().location == "/restart");
+
+    auto restart = fixture::fragment("Restart");
+    restart.set("directory", fixture::string("prior/../checkpoint-1"));
+    restart.set("manifest_sha256", fixture::string(std::string(64, '1')));
+    input.set("restart", restart);
+    const auto wire = input.wire();
+    file::write_file(path, wire);
+    const auto bytes = file::bytes_of(wire);
+
+    const auto missing_root = app::prepare_static_case_recovery_launch(
+        app::validate_case_memory(bytes, {}), {}, recovery_si_request, caps, work);
+    REQUIRE_FALSE(missing_root);
+    CHECK(missing_root.error().failure.code == core::FailureCode::InvalidInput);
+    CHECK(missing_root.error().location == "/restart/directory");
+
+    const auto zero_memory = app::prepare_static_case_recovery_launch(
+        app::validate_case_file(path), {0, {}}, recovery_si_request, caps, work);
+    REQUIRE_FALSE(zero_memory);
+    CHECK(zero_memory.error().failure.code == core::FailureCode::ResourceExceeded);
+
+    const auto from_file = app::prepare_static_case_recovery_launch(
+        app::validate_case_file(path), {67'108'865, {}}, recovery_si_request, caps, work);
+    const auto from_bytes = app::prepare_static_case_recovery_launch(
+        app::validate_case_memory(bytes, root), {32'000'000, {}}, recovery_si_request, caps, work);
+    REQUIRE(from_file);
+    REQUIRE(from_bytes);
+    CHECK(from_file->memory->byte_limit() == 67'108'864);
+    CHECK(from_bytes->memory->byte_limit() == 32'000'000);
+    CHECK(fixture::same_identity(from_file->validated.identity, from_bytes->validated.identity));
+    const auto check_location = [&](const app::StaticCaseRecoveryLaunch& launch) {
+        CHECK(launch.prepared.clock.ready_for(launch.validated.identity, work.cancellation));
+        const auto view = fixture::take(launch.validated.input.view());
+        const auto selected = fixture::take(
+            cp::locate_case_checkpoint(view, {4096, 4096, 16}, *launch.memory, {}, nullptr));
+        CHECK(selected.number == 1);
+        CHECK(selected.directory.text() == "checkpoint-1");
+    };
+    check_location(*from_file);
+    check_location(*from_bytes);
+}
+
+namespace {
+void flat_recovery_process(bool save, bool physical = false) {
+    namespace cp = io::detail;
+    namespace cf = coupling::detail;
+    namespace files = test::reference_file_fixture;
+    using Code = core::FailureCode;
+    // The test driver gives each process the same private working directory.
+    const auto base = std::filesystem::current_path() / "flat-replay";
+    const auto archive = base / "results";
+    const auto changed_archive = base / "changed-results";
+    if (save) {
+        REQUIRE(std::filesystem::create_directory(base));
+        REQUIRE(std::filesystem::create_directory(archive));
+        REQUIRE(std::filesystem::create_directory(changed_archive));
+    }
+    const auto read_file = [](const std::filesystem::path& path) {
+        std::ifstream stream(path, std::ios::binary);
+        REQUIRE(stream.good());
+        return std::string{std::istreambuf_iterator<char>{stream}, {}};
+    };
+    auto memory_owner = std::make_unique<core::ResourcePlan>(fixture::budget);
+    auto& memory = *memory_owner;
+    auto work = limits();
+    work.maximum_scalar_operations = 300'000'000;
+    work.maximum_partition_visits = 20'000'000;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    auto document = physical ? flat_trial_document(FlatCaseTrialCheck::Loaded) : case_with_rules();
+    if (physical) {
+        constexpr auto forecast = 1024 * maximum_order * maximum_order + 512 * maximum_order;
+        document.field("numerics")
+            .field("linear")
+            .field("backend_memory")
+            .set("maximum_bytes", fixture::json(std::to_string(forecast)));
+        work.maximum_scalar_operations = 700'000'000;
+    } else {
+        auto& point = document.field("observations").elements.front();
+        point.set("quantity", fixture::string("displacement"));
+        point.field("point").set("coordinates", fixture::json("[0.75,0.25,0.5]"));
+        document.field("numerics").field("linear").set("backend", fixture::string("sparse_llt"));
+    }
+    document.field("resources")
+        .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
+    document.field("resources").set("maximum_wall_seconds", fixture::json("7200"));
+    const auto reduce = [&](const CasePgChart& prepared, core::ResourcePlan& plan) {
+        const auto& chart = prepared.chart();
+        const auto id = fixture::take(chart.identity());
+        const auto rows = static_cast<std::size_t>(fixture::take(chart.original().info()).columns);
+        const auto free = static_cast<std::size_t>(chart.free_columns().front());
+        const auto count = 3 * chart.free_columns().size();
+        std::vector<pg::PgShellCartesianEnclosure> residual(rows);
+        residual[free][1] = {own(Q{-1, 3}, work, plan), own(Q{-1, 3}, work, plan)};
+        const NativeRankOneTangent tangent{
+            static_cast<std::size_t>(chart.pivots().front().dependent_column), free, id};
+        return fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+            chart, {id, residual}, tangent, core::NumericalGeneration{71},
+            {work, work, work, count, count * count}, workspace, plan));
+    };
+    constexpr cp::CheckpointRuntimeImageLimits images{512, 512ULL * 1024 * 1024};
+    const cp::CheckpointManifestLimits manifest{
+        {8192, 8, 256, 128, 64, 32, 4096, {io::ParserAllocationMode::EstimateAdmission, 4'000'000}},
+        {4, 2'000'000},
+        8,
+        2'000'000};
+    constexpr cp::CheckpointDirectoryLimits directory{{1'000'000, 1'000'001, 32, 2'000'000}, 16};
+    constexpr std::size_t count = cp::checkpoint_fingerprint_members.size();
+    const app::CaseCheckpointEnvelopeLimits caps{
+        {count + 2, 705}, manifest, {{256, 128, 8}, directory}};
+    // Only the Case kind and container schema are production records here.
+    std::array<std::byte, count> values{};
+    std::array<cp::CheckpointFingerprintRecord, count> records{};
+    std::array<cp::CheckpointFingerprintGroup, count> groups{};
+    for (std::size_t i = 0; i < count; ++i) {
+        values[i] = static_cast<std::byte>(i);
+        records[i] = {"test", 1, &values[i],
+                      [](const auto& record, cp::CheckpointFingerprintSink& sink) noexcept {
+                          return sink.write({static_cast<const std::byte*>(record.source), 1});
+                      }};
+        groups[i] = {1, std::span{records}.subspan(i, 1)};
+    }
+    const auto correct = [&](const io::SiCase& current, const CasePgChart& chart,
+                             const pg::detail::PgFlatReducedSystem& reduced,
+                             core::ResourcePlan& plan,
+                             const numerics::PrecisionBuffer<double>& retained,
+                             bool following = false) {
+        namespace ls = numerics::linear;
+        const auto policy =
+            fixture::take(cf::prepare_case_pg_flat_newton_policy(current, chart, work, plan));
+        auto context = sparse_test::context();
+        context.time = 0;
+        const std::uint64_t increment = following ? 1 : 0;
+        context.trial = core::TrialId{context.trial.value() + increment};
+        context.cache.matrix = core::NumericalGeneration{context.cache.matrix.value() + increment};
+        context.cache.sparsity =
+            core::SparsityGeneration{context.cache.sparsity.value() + increment};
+        const ls::SparseOperator matrix{reduced.center(), context};
+        const auto scales = fixture::take(policy.scales(reduced.chart(), context));
+        const sparse_test::Evaluator no_physical_linear_checks;
+        const ls::Precision<double> precision{
+            ls::RetainedPrecision{core::NumericalGeneration{74 + increment}},
+            {},
+            no_physical_linear_checks};
+
+        const ls::Rhs<double> rhs{retained, context, core::RhsGeneration{73 + increment}};
+        return fixture::take(pg::detail::solve_pg_flat_correction(
+            {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(), scales}, precision,
+            policy.linear_accuracy(core::ObservationId{31}, core::ObservationId{32}),
+            policy.linear_limits(), work, plan));
+    };
+    // The comparison files are test output only and are never checkpoint inputs.
+    const auto report = [&](std::string prefix, const io::SiCase& source, const CasePgChart& owner,
+                            const pg::detail::PgFlatNewtonCorrection& step,
+                            core::ResourcePlan& plan) {
+        const auto& stored = step.solution.values();
+        const auto& words = std::get<numerics::TwoWord<double>>(stored.storage());
+        const auto write = [&](const char* suffix, const auto& plane) {
+            const auto bytes = std::as_bytes(plane.values());
+            files::write_file(base / (prefix + suffix),
+                              {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+        };
+        write("-hi.bin", words.hi);
+        write("-lo.bin", words.lo);
+
+        // Compare the full Newton candidate before line search. The synthetic
+        // tangent does not define a physical potential or an acceptance test.
+        const auto& chart = owner.chart();
+        const auto id = fixture::take(chart.identity());
+        const auto bound = fixture::take(owner.shell_reference(numerics::PatchId{1}, 1));
+        const auto reference = bound.patch().reference_coordinates();
+        const auto free = chart.free_columns();
+        pg::detail::ReferenceArithmetic math{work, plan};
+        math.admit(6 * free.size());
+        std::vector<pg::PgCartesianExactPosition> delta(free.size()), trial(free.size());
+        for (std::size_t i = 0; i < free.size(); ++i) {
+            const auto column = static_cast<std::size_t>(free[i]);
+            for (std::size_t a = 0; a < 3; ++a) {
+                const auto index = 3 * i + a;
+                delta[i][a] = pg::detail::pg_flat_correction_entry(stored, index, math);
+                CHECK(exact(delta[i][a]) ==
+                      Q{words.hi.values()[index]} + Q{words.lo.values()[index]});
+                trial[i][a] = math.add(reference[column][a], delta[i][a]);
+            }
+        }
+        const auto direction = fixture::take(chart.tangent({id, delta}, work, workspace, plan));
+        const auto candidate = fixture::take(chart.lift({id, trial}, work, workspace, plan));
+        REQUIRE(candidate.values().size() == reference.size());
+        REQUIRE(direction.values().size() == reference.size());
+        std::string coordinates;
+        for (std::size_t i = 0; i < reference.size(); ++i)
+            for (std::size_t a = 0; a < 3; ++a) {
+                const auto value = exact(candidate.values()[i][a]);
+                CHECK(value == exact(reference[i][a]) + exact(direction.values()[i][a]));
+                coordinates += value.str() + "\n";
+            }
+        files::write_file(base / (prefix + "-candidate.txt"), coordinates);
+        const auto observation = fixture::take(
+            cf::CasePgFlatDisplacement::prepare(source, owner, core::ObservationId{1}, work, plan));
+        const auto sample =
+            fixture::take(observation.recover(owner, {id, candidate.values()}, work, plan));
+        const auto action = fixture::take(
+            observation.recover_direction(owner, {id, direction.values()}, work, plan));
+        std::string displacement;
+        for (std::size_t a = 0; a < 3; ++a) {
+            const auto value = exact(sample.displacement_metres[a].lower);
+            CHECK(value == exact(sample.displacement_metres[a].upper));
+            CHECK(value == exact(action.displacement_metres[a].lower));
+            CHECK(value == exact(action.displacement_metres[a].upper));
+            // The rank-one tangent couples the X pivot with the Y load.
+            CHECK((value != 0) == (a < 2));
+            displacement += value.str() + "\n";
+        }
+        files::write_file(base / (prefix + "-displacement.txt"), displacement);
+    };
+    const auto publish_system = [&](const io::SiCase& original, const CasePgChart& owner,
+                                    const pg::detail::PgFlatReducedSystem& system,
+                                    core::ResourcePlan& plan) {
+        const auto projected = fixture::take(
+            cf::encode_checkpoint_flat_projected_rhs(system, manifest.chunk, plan, {}));
+        const auto execution = fixture::take(owner.patch(0))->fixed_gram_execution();
+        if (!execution)
+            FAIL("Fixed numerical chart has no Gram observations");
+        const auto workers = fixture::take(
+            cp::encode_checkpoint_pg_gram_execution(*execution, manifest.chunk, plan, {}));
+        const auto environment = fixture::take(
+            cf::capture_checkpoint_process_environment(images, manifest.chunk, plan, {}));
+        const auto fingerprints = fixture::take(cp::frame_case_checkpoint_fingerprints(
+            original, groups, caps.fingerprints, core::Operation::SaveCheckpoint, {}));
+        const auto publish = [&](std::uint64_t number, const cp::CheckpointChunk& low,
+                                 const cp::CheckpointChunk& controls) {
+            const std::array chunks{
+                cp::NamedCheckpointChunk{cp::checkpoint_build_record_name, environment.build},
+                cp::NamedCheckpointChunk{cp::checkpoint_runtime_images_name, environment.images},
+                cp::NamedCheckpointChunk{cp::checkpoint_thread_controls_name, environment.caller},
+                cp::NamedCheckpointChunk{cp::checkpoint_pg_gram_execution_name, controls},
+                cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_high_name,
+                                         projected.high},
+                cp::NamedCheckpointChunk{cf::checkpoint_flat_projected_rhs_low_name, low}};
+            REQUIRE(cp::save_checkpoint_directory(base, number, chunks, fingerprints, manifest,
+                                                  {8, 1'000'000, 2'000'000}, plan, {}));
+        };
+        publish(1, projected.low, workers);
+        const auto& expected =
+            std::get<numerics::TwoWord<double>>(system.projected_rhs().storage());
+        const auto lower = expected.lo.values();
+        REQUIRE(lower[1] == 0x1.5555555555555p-56);
+        std::vector<double> altered(lower.begin(), lower.end());
+        altered.at(1) = std::bit_cast<double>(std::bit_cast<std::uint64_t>(lower[1]) ^ 1);
+        const std::array shape{system.projected_rhs().shape().rows};
+        const auto changed = fixture::take(cp::CheckpointChunk::encode(
+            shape, std::span<const double>{altered}, manifest.chunk, plan, {}));
+        publish(2, changed, workers);
+        auto decoded = fixture::take(workers.decode(plan, {}));
+        const auto words = std::get<core::PlannedBuffer<std::uint64_t>>(decoded).values();
+        std::vector<std::uint64_t> fields(words.begin(), words.end());
+        fields.at(8) ^= 1; // Change only the first Gram task's flush-to-zero flag.
+        const std::array worker_shape{static_cast<core::Index>(fields.size())};
+        const auto other_workers = fixture::take(cp::CheckpointChunk::encode(
+            worker_shape, std::span<const std::uint64_t>{fields}, manifest.chunk, plan, {}));
+        publish(3, changed, other_workers);
+    };
+    const auto advance_physical = [&](const app::StaticCaseRecoveryLaunch& run,
+                                      const std::filesystem::path& selected) {
+        using namespace coupling::detail;
+        const auto& source = run.prepared.source;
+        const auto& clock = run.prepared.clock;
+        auto& plan = *run.memory;
+        const auto* launch = save ? nullptr : &run;
+        auto explicit_caps = caps;
+        explicit_caps.fingerprints = {count + 4, 2'000'000};
+        std::optional<app::PendingFlatRhs> pending;
+        if (launch) {
+            const auto preflight = [&] {
+                return app::admit_standalone_flat_rhs(run, selected, io::SourceId{91},
+                                                      explicit_caps, {});
+            };
+            auto snapshot = preflight();
+            INFO((snapshot ? -1 : static_cast<int>(snapshot.error().code)));
+            REQUIRE(snapshot);
+            pending.emplace(std::move(*snapshot));
+        }
+        const auto policy_limits = fixture::take(clock.resume_limits());
+        std::optional<app::ResumeBudget> budget;
+        if (save)
+            budget.emplace(fixture::take(
+                app::ResumeBudget::restore({policy_limits.wall_ns, 0, policy_limits.iterations, 0},
+                                           {0, false}, policy_limits, clock.elapsed_ns(), {})));
+        const auto width = own(Q{1, 1'000'000'000}, work, plan);
+        const CasePgFlatTrialLimits trial_limits{work, work, 32, 10};
+        CasePgFlatReplay replay;
+        struct BeforeTangent {
+            unsigned calls;
+            const app::StaticCaseRecoveryClock& clock;
+            std::optional<app::ResumeBudget>& budget;
+            const std::optional<app::PendingFlatRhs>& pending;
+        };
+        BeforeTangent before_tangent{0, clock, budget, pending};
+        const CasePgFlatReplayBoundary boundary{
+            &before_tangent, [](void* context) noexcept -> core::Result<void> {
+                auto& hook = *static_cast<BeforeTangent*>(context);
+                ++hook.calls;
+                if (!hook.budget)
+                    return hook.clock.admit(hook.pending->execution_limit_ns);
+                return hook.budget->enter_newton(hook.clock.elapsed_ns(), {});
+            }};
+        auto state = with_placement_rule(
+            work, plan, 1, {},
+            [&](const CasePgRuleBinding& rule, const CasePgChartLimits& chart_limits) {
+                CasePgFlatReplayLimits caps_for_trial{
+                    chart_limits,
+                    {128, width, CasePgLateralTractionSumMode::ExactFlatWhenRational},
+                    {work, 4, 64, 64, 64, 4096},
+                    trial_limits,
+                    {work, work, work, maximum_order, maximum_order * maximum_order},
+                    maximum_order * (maximum_order + 1) / 2};
+                const auto prepare = [&] {
+                    return replay.prepare(source, rule, caps_for_trial,
+                                          core::NumericalGeneration{71}, workspace, plan,
+                                          &boundary);
+                };
+                caps_for_trial.trial.arithmetic.cancellation =
+                    partition_test::requested_stop_token();
+                const auto bytes = plan.allocated_bytes();
+                const auto cancelled = prepare();
+                REQUIRE_FALSE(cancelled);
+                CHECK(cancelled.error().code == Code::Cancelled);
+                CHECK(plan.allocated_bytes() == bytes);
+                CHECK(before_tangent.calls == 0);
+                caps_for_trial.trial.arithmetic.cancellation = work.cancellation;
+                auto ready = fixture::take(prepare());
+                const auto duplicate = prepare();
+                REQUIRE_FALSE(duplicate);
+                CHECK(duplicate.error().code == Code::StaleGeneration);
+                CHECK(before_tangent.calls == 1);
+                return ready;
+            });
+        const auto& owner = state.chart;
+        const auto& seed = state.seed;
+        const auto& system = state.system();
+        test::flat_checkpoint::check_groups(source, state);
+        const std::array inputs{state.patch.trial_input()};
+        CHECK(exact(seed.trial().potential().lower) <= Q{-1, 25});
+        CHECK(exact(seed.trial().potential().upper) >= Q{-1, 25});
+        const auto order = 3 * seed.placement().values.size();
+        std::optional<numerics::PrecisionBuffer<double>> projection;
+        const app::StandaloneFlatInput accepted_input{run, state};
+        if (launch) {
+            auto restored = app::recover_standalone_flat_rhs(accepted_input, std::move(*pending),
+                                                             core::NumericalGeneration{72},
+                                                             explicit_caps, images, {});
+            if (build_info().uncommitted_changes || build_info().commit == "unknown") {
+                REQUIRE_FALSE(restored);
+                CHECK(restored.error().code == Code::CheckpointIncompatible);
+                return;
+            }
+            INFO((restored ? -1 : static_cast<int>(restored.error().code)));
+            REQUIRE(restored);
+            CHECK(restored->checkpoint_number == 1);
+            budget.emplace(restored->budget);
+            projection.emplace(std::move(restored->projection));
+        } else {
+            REQUIRE(app::save_standalone_flat_rhs(accepted_input, *budget, base, 1, explicit_caps,
+                                                  images, {8, 1'000'000, 2'000'000}, {}));
+        }
+        CHECK(fixture::take(budget->snapshot(clock.elapsed_ns(), {})).started_iterations == 1);
+        const auto correction =
+            correct(source, owner, system, plan, projection ? *projection : system.projected_rhs());
+        if (projection) {
+            // A correction for the restored generation cannot advance the old system.
+            const auto stale = seed.advance(source, owner, inputs, system, correction, trial_limits,
+                                            workspace, plan);
+            REQUIRE_FALSE(stale);
+            CHECK(stale.error().code == Code::StaleGeneration);
+            REQUIRE(state.restore_rhs(std::move(*projection), {}));
+            const auto repeated = CaseFlatCheckpointGroups::prepare(source, state, plan,
+                                                                    core::Operation::Recover, {});
+            REQUIRE_FALSE(repeated);
+            CHECK(repeated.error().code == Code::StaleGeneration);
+            CHECK(system.projected_rhs().generation() == core::NumericalGeneration{72});
+        }
+        const auto product = fixture::take(solve_flat_replay_correction(source, state, work, plan));
+        const auto& expected_words =
+            std::get<numerics::TwoWord<double>>(correction.solution.values().storage());
+        const auto& actual_words =
+            std::get<numerics::TwoWord<double>>(product.solution.values().storage());
+        const auto bits = [](double value) { return std::bit_cast<std::uint64_t>(value); };
+        REQUIRE(std::ranges::equal(expected_words.hi.values(), actual_words.hi.values(), {}, bits,
+                                   bits));
+        REQUIRE(std::ranges::equal(expected_words.lo.values(), actual_words.lo.values(), {}, bits,
+                                   bits));
+        auto result =
+            seed.advance(source, owner, inputs, system, product, trial_limits, workspace, plan);
+        INFO((result ? -1 : static_cast<int>(result.error().code)));
+        REQUIRE(result);
+        CHECK(exact(result->accepted_step()) > 0);
+        CHECK(exact(result->trial().potential().upper) < exact(seed.trial().potential().lower));
+        const auto observation = fixture::take(
+            CasePgFlatDisplacement::prepare(source, owner, core::ObservationId{1}, work, plan));
+        const auto value =
+            fixture::take(observation.recover(owner, result->placement(), work, plan));
+        CHECK(value.displacement_metres[0].lower.sign() > 0);
+        const std::string prefix = launch ? "received/file" : "continuous";
+        std::string output;
+        const auto append = [&](const auto& interval) {
+            output += exact(interval.lower).str() + "\n" + exact(interval.upper).str() + "\n";
+        };
+        const auto snapshot = [&](const CasePgFlatIterate& iterate, const auto& observed) {
+            output = exact(iterate.accepted_step()).str() + "\n";
+            for (const auto& row : iterate.placement().values)
+                for (const auto& component : row)
+                    output += exact(component).str() + "\n";
+            append(iterate.trial().potential());
+            for (const auto& component : observed.displacement_metres)
+                append(component);
+        };
+        snapshot(*result, value);
+        const auto accepted = output;
+        files::write_file(base / (prefix + "-accepted.txt"), accepted);
+
+        // Advance the physical linearization with the actual parent observation,
+        // as in the second iteration of solve_case_pg_flat_equilibrium.
+        const auto before = fixture::take(observation.recover(owner, seed.placement(), work, plan));
+        const auto& trial = result->trial();
+        REQUIRE(budget->enter_newton(clock.elapsed_ns(), {}));
+        CHECK(fixture::take(budget->snapshot(clock.elapsed_ns(), {})).started_iterations == 2);
+        const auto next_tangent = fixture::take(trial.assemble_native_tangent(
+            order * (order + 1) / 2, work, plan, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
+        const auto next_system = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+            owner.chart(), trial.residual(), next_tangent, core::NumericalGeneration{73},
+            {work, work, work, order, order * order}, workspace, plan));
+        const auto next =
+            correct(source, owner, next_system, plan, next_system.projected_rhs(), true);
+        const auto policy =
+            fixture::take(prepare_case_pg_flat_newton_policy(source, owner, work, plan));
+        const auto check =
+            fixture::take(CasePgFlatConvergence::prepare(source, policy, work, plan));
+        const auto parent_id = correction.solution.certificate().context().trial;
+        const auto current_id = next.solution.certificate().context().trial;
+        CHECK(current_id.value() == parent_id.value() + 1);
+        const std::array prior{
+            CasePgFlatConvergenceObservation{before.id, before.displacement_metres}};
+        const std::array latest{
+            CasePgFlatConvergenceObservation{value.id, value.displacement_metres}};
+        const CasePgFlatConvergenceSamples current_sample{policy.source(), next_system.chart(),
+                                                          current_id, latest};
+        const auto evaluate = [&](core::TrialId previous_id) {
+            const CasePgFlatConvergenceSamples previous_sample{policy.source(), next_system.chart(),
+                                                               previous_id, prior};
+            return check.evaluate(policy, owner.chart(), result->placement(), next_system, {}, next,
+                                  current_sample, &previous_sample, work, work, workspace, plan);
+        };
+        const auto repeated = evaluate(current_id);
+        REQUIRE_FALSE(repeated);
+        CHECK(repeated.error().code == Code::StaleGeneration);
+        const auto status = fixture::take(evaluate(parent_id));
+        CHECK_FALSE(status.converged());
+        CHECK_FALSE(status.force);
+        CHECK_FALSE(status.correction);
+        CHECK_FALSE(status.observations);
+        CHECK(status.constraints);
+        CHECK(status.first_failed_observation == core::ObservationId{1});
+        output.clear();
+        for (const auto& row : inputs.front().force.newtons.values())
+            for (const auto& component : row)
+                append(component);
+        for (const auto& row : trial.residual().values)
+            for (const auto& component : row)
+                append(component);
+        for (const auto& component : next_system.original_rhs())
+            append(component);
+        output += exact(status.scaled_force_upper).str() + "\n";
+        output += exact(status.scaled_correction).str() + "\n";
+        files::write_file(base / (prefix + "-following.txt"), output);
+        std::string planes;
+        for (const auto* buffer : {&next_system.projected_rhs(), &next.solution.values()}) {
+            const auto& words = std::get<numerics::TwoWord<double>>(buffer->storage());
+            for (const auto* plane : {&words.hi, &words.lo}) {
+                const auto bytes = std::as_bytes(plane->values());
+                planes.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            }
+        }
+        files::write_file(base / (prefix + "-following.bin"), planes);
+
+        // Keep the accepted parent and its observation intact on every refusal.
+        REQUIRE(policy.newton().maximum_iterations > 2);
+        const auto charged = plan.allocated_bytes();
+        const auto stale = result->advance(source, owner, inputs, next_system, correction,
+                                           trial_limits, workspace, plan);
+        REQUIRE_FALSE(stale);
+        CHECK(stale.error().code == Code::StaleGeneration);
+        auto cancelled_limits = trial_limits;
+        cancelled_limits.arithmetic.cancellation = partition_test::requested_stop_token();
+        const auto cancelled = result->advance(source, owner, inputs, next_system, next,
+                                               cancelled_limits, workspace, plan);
+        REQUIRE_FALSE(cancelled);
+        CHECK(cancelled.error().code == Code::Cancelled);
+        CHECK(plan.allocated_bytes() == charged);
+        core::ResourcePlan exhausted{0};
+        const auto refused = result->advance(source, owner, inputs, next_system, next, trial_limits,
+                                             workspace, exhausted);
+        REQUIRE_FALSE(refused);
+        CHECK(refused.error().code == Code::ResourceExceeded);
+        CHECK(exhausted.allocated_bytes() == 0);
+        if (launch) {
+            const auto expired = launch->prepared.clock.admit(0);
+            REQUIRE_FALSE(expired);
+            CHECK(expired.error().code == Code::ResourceExceeded);
+            REQUIRE(launch->prepared.clock.admit());
+        }
+        const auto verify_parent = [&] {
+            const auto observed =
+                fixture::take(observation.recover(owner, result->placement(), work, plan));
+            snapshot(*result, observed);
+            CHECK(accepted == output);
+        };
+        verify_parent();
+        const auto advanced = result->advance(source, owner, inputs, next_system, next,
+                                              trial_limits, workspace, plan);
+        INFO((advanced ? -1 : static_cast<int>(advanced.error().code)));
+        REQUIRE(advanced);
+        CHECK(exact(advanced->trial().potential().upper) < exact(trial.potential().lower));
+        const auto observed =
+            fixture::take(observation.recover(owner, advanced->placement(), work, plan));
+        if (launch)
+            REQUIRE(launch->prepared.clock.admit());
+        snapshot(*advanced, observed);
+        const auto consumed = fixture::take(budget->snapshot(clock.elapsed_ns(), {}));
+        REQUIRE(consumed.iteration_limit >= consumed.started_iterations);
+        files::write_file(base / (prefix + "-remaining.txt"),
+                          std::to_string(consumed.iteration_limit - consumed.started_iterations));
+        files::write_file(base / (prefix + "-second.txt"), output);
+        CHECK(plan.allocated_bytes() > charged);
+        verify_parent();
+    };
+    const auto original_path = base / "original.json";
+    if (save)
+        files::write_file(original_path, document.wire());
+    if (physical && !save) {
+        REQUIRE(std::filesystem::create_directory(base / "received"));
+        const auto receiving = app::prepare_standalone_static_case(
+            base / "checkpoint-1", original_path, base / "requirements.json", {}, work);
+        INFO((receiving ? "" : std::string{receiving.error().stage} + receiving.error().location));
+        REQUIRE(receiving);
+        advance_physical(receiving->launch, receiving->checkpoint);
+        return;
+    }
+    auto saved = app::validate_case_file(original_path);
+    REQUIRE(saved);
+    constexpr cp::ResolvedCaseDocumentLimits output{100000, 2000000, 64000000};
+    const app::StaticCaseSiRequirements altered_policy =
+        [](const app::ValidatedCase&, const io::SiCatalog& catalog, const io::SiLimits& bounds,
+           core::ResourcePlan& plan, io::SiDiagnostic* diagnostic) noexcept {
+            return fixture_si_request(catalog, bounds, plan, diagnostic, true);
+        };
+    if (save) {
+        auto saved_input = fixture::take(app::prepare_static_case_recovery_input(
+            *saved, recovery_si_request, fixture_si_limits(), work, {}, memory));
+        const auto& original = saved_input.source;
+        const auto publish_results = [&](const std::filesystem::path& folder,
+                                         const io::SiCase& source) {
+            const auto bundle = fixture::take(cp::write_resolved_result_documents(
+                source, fixture::take(cp::ResultStatus::completed()), output, 2000000, memory, {}));
+            files::write_file(folder / "status.json", bundle.result.status());
+            files::write_file(folder / "provenance.json", bundle.result.provenance());
+            files::write_file(folder / "resolved-case.json", bundle.resolved_case.text());
+        };
+        const auto changed_saved = fixture::take(app::prepare_static_case_recovery_input(
+            *saved, altered_policy, fixture_si_limits(), work, {}, memory));
+        publish_results(archive, original);
+        publish_results(changed_archive, changed_saved.source);
+        if (physical) {
+            const app::StaticCaseRecoveryLaunch run{std::move(*saved), std::move(saved_input),
+                                                    std::move(memory_owner)};
+            advance_physical(run, base / "checkpoint-1");
+            return;
+        }
+        const auto owner = prepare_placement_chart(original, work, workspace, memory);
+        const auto system = reduce(owner, memory);
+        publish_system(original, owner, system, memory);
+        const auto baseline = correct(original, owner, system, memory, system.projected_rhs());
+        report("continuous", original, owner, baseline, memory);
+        return;
+    }
+    REQUIRE(std::filesystem::create_directory(base / "received"));
+    enum class Replay : std::uint8_t { Normal, StaleArchive, ChangedBudget, Foreign };
+    std::size_t corrections = 0;
+    const auto replay = [&](unsigned number, bool file, bool cross,
+                            Replay variant = Replay::Normal) {
+        CAPTURE(number, file, cross);
+        auto restart = fixture::fragment("Restart");
+        const std::string name = "checkpoint-" + std::to_string(number);
+        std::ifstream stream(base / name / "manifest.json", std::ios::binary);
+        REQUIRE(stream.good());
+        const std::string bytes{std::istreambuf_iterator<char>{stream}, {}};
+        std::string hex;
+        constexpr std::string_view digits = "0123456789abcdef";
+        for (const auto byte : cp::source_digest(files::bytes_of(bytes)).bytes) {
+            const auto value = std::to_integer<unsigned>(byte);
+            hex.push_back(digits[value >> 4]);
+            hex.push_back(digits[value & 15]);
+        }
+        restart.set("directory", fixture::string(name));
+        restart.set("manifest_sha256", fixture::string(hex));
+        if (cross) {
+            restart.set("compatibility", fixture::string("qualified_cross_environment"));
+            restart.field("budget").elements.push_back(
+                document.field("observations").elements.at(0).field("budget"));
+        }
+        document.set("restart", std::move(restart));
+        auto candidate = document;
+        if (variant == Replay::Foreign)
+            candidate.field("model")
+                .field("geometry")
+                .elements.front()
+                .set("reference_length", fixture::json("3"));
+        const auto wire = number == 1 && !cross && variant == Replay::Normal
+                              ? read_file(base / "receiving.json")
+                              : candidate.wire();
+        files::write_file(base / "case.json", wire);
+        auto input = file ? app::validate_case_file(base / "case.json")
+                          : app::validate_case_memory(files::bytes_of(wire), base);
+        REQUIRE(input);
+        files::write_file(base / "case.json", "{}");
+        const auto launch =
+            cross ? app::prepare_static_case_recovery_launch(
+                        std::move(input), {}, recovery_si_request, fixture_si_limits(), work)
+                  : app::prepare_verified_static_case_replay(
+                        std::move(input),
+                        {*saved,
+                         variant == Replay::StaleArchive || variant == Replay::ChangedBudget
+                             ? changed_archive
+                             : archive,
+                         variant == Replay::ChangedBudget ? altered_policy : recovery_si_request,
+                         output},
+                        {}, recovery_si_request, fixture_si_limits(), work);
+        if (variant != Replay::Normal) {
+            REQUIRE_FALSE(launch);
+            CHECK(launch.error().failure.operation == core::Operation::Recover);
+            if (variant == Replay::StaleArchive) {
+                CHECK(launch.error().stage == "resolved-case.json");
+                CHECK(launch.error().failure.code == Code::InvalidInput);
+            } else {
+                CHECK(launch.error().stage == "saved SI quantities");
+                CHECK(launch.error().failure.code == Code::CheckpointIncompatible);
+            }
+            return;
+        }
+        REQUIRE(launch);
+        const auto& current = launch->prepared.source;
+        auto& plan = *launch->memory;
+        const auto chart = prepare_placement_chart(current, work, workspace, plan);
+        auto reduced = reduce(chart, plan);
+        cp::CaseCheckpointDirectoryDiagnostic diagnostic;
+        const auto read = [&](core::NumericalGeneration generation) {
+            return app::recover_flat_rhs({*launch, chart, reduced, groups}, io::SourceId{91},
+                                         generation, caps, images, {}, &diagnostic);
+        };
+        const core::NumericalGeneration fresh{72};
+        const auto result = read(fresh);
+        if (cross || number == 3 || build_info().uncommitted_changes ||
+            build_info().commit == "unknown") {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == Code::CheckpointIncompatible);
+            CHECK(diagnostic.pointer() == "/restart/compatibility");
+        } else if (number == 2) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == Code::CheckpointIncompatible);
+            CHECK(diagnostic.pointer() == "/restart/directory");
+        } else {
+            REQUIRE(result);
+            CHECK(diagnostic.pointer().empty());
+            CHECK(result->generation() == fresh);
+            const auto& restored = std::get<numerics::TwoWord<double>>(result->storage());
+            constexpr std::size_t expected_rows = 216;
+            REQUIRE(restored.hi.values().size() == expected_rows);
+            REQUIRE(restored.lo.values().size() == expected_rows);
+            // The exact free-column projection is 1/3 at row one and zero elsewhere.
+            for (std::size_t row = 0; row < expected_rows; ++row) {
+                CHECK(std::bit_cast<std::uint64_t>(restored.hi.values()[row]) ==
+                      std::bit_cast<std::uint64_t>(row == 1 ? 0x1.5555555555555p-2 : 0.0));
+                CHECK(std::bit_cast<std::uint64_t>(restored.lo.values()[row]) ==
+                      std::bit_cast<std::uint64_t>(row == 1 ? 0x1.5555555555555p-56 : 0.0));
+            }
+            const auto reject = [&](bool high, core::NumericalGeneration generation, Code failure,
+                                    const std::stop_token& stop = {}) {
+                const auto plane = [&](const auto& source, bool change) {
+                    std::vector<double> copy(source.values().begin(), source.values().end());
+                    if (change)
+                        copy.at(1) =
+                            std::bit_cast<double>(std::bit_cast<std::uint64_t>(copy.at(1)) ^ 1);
+                    return fixture::take(numerics::DenseMatrix<double>::copy(
+                        result->shape(), copy, plan, core::Operation::Recover));
+                };
+                const bool alter = failure == Code::CheckpointIncompatible;
+                auto wrong = fixture::take(numerics::PrecisionBuffer<double>::two_word(
+                    plane(restored.hi, alter && high), plane(restored.lo, alter && !high),
+                    generation));
+                const auto rejected = std::move(reduced).with_restored_rhs(std::move(wrong), stop);
+                REQUIRE_FALSE(rejected);
+                CHECK(rejected.error().code == failure);
+                // NOLINTNEXTLINE(bugprone-use-after-move): rejection preserves the source system.
+                CHECK(reduced.projected_rhs().generation() == core::NumericalGeneration{71});
+            };
+            reject(true, fresh, Code::CheckpointIncompatible);
+            reject(false, fresh, Code::CheckpointIncompatible);
+            reject(false, reduced.projected_rhs().generation(), Code::StaleGeneration);
+            // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+            std::stop_source stop;
+            stop.request_stop();
+            reject(false, fresh, Code::Cancelled, stop.get_token());
+            const auto solve = [&](const numerics::PrecisionBuffer<double>& retained) {
+                return correct(current, chart, reduced, plan, retained);
+            };
+            ++corrections;
+            const auto resumed = solve(*result);
+            const auto continuous = solve(reduced.projected_rhs());
+            const auto& certificate = resumed.solution.certificate();
+            CHECK(certificate.rhs_generation() == core::RhsGeneration{73});
+            CHECK(certificate.rhs_buffer_generation() == fresh);
+            const auto& lhs =
+                std::get<numerics::TwoWord<double>>(resumed.solution.values().storage());
+            report(file ? "received/file" : "received/memory", current, chart, resumed, plan);
+            const auto& rhs =
+                std::get<numerics::TwoWord<double>>(continuous.solution.values().storage());
+            CHECK(
+                std::ranges::equal(std::as_bytes(lhs.hi.values()), std::as_bytes(rhs.hi.values())));
+            CHECK(
+                std::ranges::equal(std::as_bytes(lhs.lo.values()), std::as_bytes(rhs.lo.values())));
+            const auto stale = read(reduced.projected_rhs().generation());
+            REQUIRE_FALSE(stale);
+            CHECK(stale.error().code == Code::StaleGeneration);
+        }
+    };
+    replay(1, true, false, Replay::StaleArchive);
+    replay(1, false, false, Replay::ChangedBudget);
+    replay(1, true, false, Replay::Foreign);
+    CHECK(corrections == 0);
+    replay(2, true, false);
+    replay(3, false, false);
+    replay(1, true, true);
+    replay(1, true, false);
+    replay(1, false, false);
+    if (!build_info().uncommitted_changes && build_info().commit != "unknown")
+        CHECK(corrections == 2);
+}
+} // namespace
+
+TEST_CASE("Save a loaded flat Case before the first physical Newton correction",
+          "[.flat-physical-save][FD-08][FD-09][IO4-06][R-05][integration][verification]") {
+    flat_recovery_process(true, true);
+}
+
+TEST_CASE(
+    "Accept the first physical Newton trial after process exit and relocation",
+    "[.flat-physical-read][FD-08][FD-09][IO4-06][R-05][integration][verification][negative]") {
+    flat_recovery_process(false, true);
+}
+
+TEST_CASE("Save a flat Case checkpoint and the uninterrupted Newton correction",
+          "[.flat-recovery-save][FD-08][FD-09][IO4-06][R-05][integration][verification]") {
+    flat_recovery_process(true);
+}
+
+TEST_CASE(
+    "A fresh process restores the flat force only after matching Gram execution",
+    "[.flat-recovery-read][FD-08][FD-09][IO4-06][R-05][integration][verification][negative]") {
+    flat_recovery_process(false);
+}
+#endif
