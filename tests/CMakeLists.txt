@@ -179,8 +179,8 @@ target_include_directories(uvlas_test_io_checkpoint_chunk PRIVATE "${PROJECT_SOU
 
 uvlas_add_test(io.checkpoint_manifest
     LABELS unit property negative verification
-    SOURCES io/checkpoint_manifest_test.cpp
-    LIBS uvlas_io)
+    SOURCES io/checkpoint_manifest_test.cpp io/checkpoint_fingerprints_test.cpp
+    LIBS uvlas_io Boost::hash2)
 target_include_directories(uvlas_test_io_checkpoint_manifest PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
 uvlas_add_test(io.observation_csv
@@ -198,15 +198,15 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     uvlas_add_test(io.checkpoint_directory
         LABELS integration negative verification
         SOURCES io/checkpoint_directory_test.cpp
-        LIBS uvlas_io nlohmann_json::nlohmann_json)
+        LIBS uvlas_app_io nlohmann_json::nlohmann_json)
     target_include_directories(uvlas_test_io_checkpoint_directory PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
     add_executable(uvlas_checkpoint_pg_gram_probe io/checkpoint_pg_gram_process.cpp)
     uvlas_configure_target(uvlas_checkpoint_pg_gram_probe)
     target_include_directories(uvlas_checkpoint_pg_gram_probe PRIVATE
-        "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure")
+        "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(uvlas_checkpoint_pg_gram_probe PRIVATE
-        uvlas_io Catch2::Catch2 Boost::headers Boost::hash2 Threads::Threads)
+        uvlas_coupling Catch2::Catch2 Boost::headers Boost::hash2 Threads::Threads)
     add_test(NAME io.checkpoint_pg_gram_process COMMAND "${CMAKE_COMMAND}"
         "-DPROBE=$<TARGET_FILE:uvlas_checkpoint_pg_gram_probe>"
         "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
@@ -241,8 +241,8 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             endif()
         endif()
         uvlas_configure_target(${image})
-        target_include_directories(${image} PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
-        target_link_libraries(${image} PRIVATE uvlas_io uvlas_numerics Boost::hash2 Threads::Threads)
+        target_include_directories(${image} PRIVATE "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(${image} PRIVATE uvlas_coupling uvlas_numerics Boost::hash2 Threads::Threads)
         target_compile_definitions(${image} PRIVATE UVLAS_RUNTIME_PROCESS_MARKER="UVLAS runtime probe ${variant}")
     endforeach()
     add_test(NAME io.checkpoint_runtime_process COMMAND "${CMAKE_COMMAND}"
@@ -997,6 +997,11 @@ elseif(MSVC)
     # Debug evaluates the curved Gram paths and all three worker admission cases.
     set_tests_properties(structure.pg_product_quadrature PROPERTIES
         TIMEOUT "$<IF:$<CONFIG:Debug>,1800,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The same curved Gram and worker checks took 246 s on one Debug runner
+    # and reached the former 300 s limit on another. Keep the full comparison.
+    set_tests_properties(structure.pg_product_quadrature PROPERTIES
+        TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
 endif()
 
 uvlas_add_test(structure.pg_prepared_patch
@@ -1222,6 +1227,21 @@ uvlas_add_test(coupling.case_pg_flat_quadrature
     TIMEOUT ${pg_flat_case_timeout})
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+if(TARGET uvlas_app_recovery)
+    target_link_libraries(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE uvlas_app_recovery Boost::hash2)
+    target_compile_definitions(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE UVLAS_FLAT_RHS_CHECKPOINT)
+    add_test(NAME coupling.case_pg_flat_quadrature.recovery
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-recovery]")
+    # Six independent chart preparations took 104 s in Linux Release under load.
+    # Keep the longer limits for debug, sanitizer and MSVC configurations.
+    set(recovery_timeout "${pg_flat_case_timeout}")
+    if(NOT UVLAS_SANITIZERS AND NOT MSVC)
+        set(recovery_timeout "$<IF:$<CONFIG:Debug>,${pg_flat_case_timeout},360>")
+    endif()
+    set_tests_properties(coupling.case_pg_flat_quadrature.recovery PROPERTIES
+        LABELS "FD-08;IO4-06;R-05;integration;negative;verification"
+        TIMEOUT ${recovery_timeout})
+endif()
 add_test(NAME coupling.case_pg_flat_quadrature.gram-workers
     COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-gram-workers]")
 set_tests_properties(coupling.case_pg_flat_quadrature.gram-workers PROPERTIES
@@ -1458,14 +1478,19 @@ target_include_directories(uvlas_test_coupling_case_structural_pg_support PRIVAT
 # cover the same arithmetic, including a rejected solve before the supported step.
 set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,900,120>")
 set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,2400,480>")
+# The eccentric free beam now advances three loaded steps instead of two.
+# Scale only the complete CTest run, keeping the per-step Case budget.
+set(beam_free_series_timeout "$<IF:$<CONFIG:Debug>,3600,720>")
 set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,2280,0>")
 if(UVLAS_SANITIZERS)
     set(beam_reference_timeout 1800)
     set(beam_endpoint_timeout 3600)
+    set(beam_free_series_timeout 5400)
     set(beam_wall_seconds 3480)
 elseif(WIN32)
     set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,2400,180>")
     set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,7200,480>")
+    set(beam_free_series_timeout "$<IF:$<CONFIG:Debug>,10800,720>")
     set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,7080,0>")
 endif()
 set(beam_bdf2_reference "Physical beam BDF2 uses the committed Case history and its exact clock")
@@ -1481,7 +1506,17 @@ if(MSVC)
     # The fixed-width beam jets and live Case state exceed the default PE stack.
     target_link_options(uvlas_test_coupling_case_beam_reference PRIVATE /STACK:16777216)
 endif()
+set(beam_modal_record "${PROJECT_SOURCE_DIR}/rd/structure/beam/records/beam-se3-physical-v4-result.json")
+file(SHA256 "${beam_modal_record}" beam_modal_sha)
+if(NOT beam_modal_sha STREQUAL "95a8afeeee1f350736efaeedc2167754fb2a44c560fb7a69aca2c4158eed46d7")
+    message(FATAL_ERROR "V-BEAM frozen physical v4 record differs from the adoption audit")
+endif()
+add_test(NAME coupling.case_beam_reference_fixed_free
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-fixed-free]")
+set_tests_properties(coupling.case_beam_reference_fixed_free PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D03;EIG-03;verification" TIMEOUT ${beam_endpoint_timeout})
 target_compile_definitions(uvlas_test_coupling_case_beam_reference PRIVATE
+    UVLAS_BEAM_MODAL_RECORD="${beam_modal_record}"
     UVLAS_BEAM_WALL_SECONDS=${beam_wall_seconds}
     UVLAS_BEAM_SECTION_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-section-v1.json"
     UVLAS_BEAM_LOG_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-reference-log-v1.json"
@@ -1531,7 +1566,7 @@ set_tests_properties(coupling.case_beam_supported_second PROPERTIES
 add_test(NAME coupling.case_beam_loaded_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-second]")
 set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
-    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_free_series_timeout})
 
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
