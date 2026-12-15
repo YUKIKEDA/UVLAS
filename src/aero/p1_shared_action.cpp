@@ -5,9 +5,9 @@
 #include "local_geometry_bounds_private.hpp"
 #include "p1_interval_private.hpp"
 #include "p1_shared_kernel.hpp"
+#include "query_coordinates_private.hpp"
 #include "shared_p1_reuse_private.hpp"
 
-#include <bit>
 #include <tuple>
 
 namespace uvlas::aero::detail {
@@ -154,51 +154,6 @@ struct CoordinateResult {
 finish(const std::array<Complex, 3>& value, core::Precision precision, LocalRootScratch& scratch) {
     return {finish(value[0], precision, scratch), finish(value[1], precision, scratch),
             finish(value[2], precision, scratch)};
-}
-
-[[nodiscard]] bool same_word(double a, double b) noexcept {
-    return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
-}
-[[nodiscard]] bool same_words(const ScalarWords& a, const ScalarWords& b) noexcept {
-    if (const auto* left = std::get_if<SingleWord>(&a)) {
-        const auto* right = std::get_if<SingleWord>(&b);
-        return right != nullptr && same_word(left->value, right->value);
-    }
-    const auto* left = std::get_if<DoubleWord>(&a);
-    const auto* right = std::get_if<DoubleWord>(&b);
-    return left != nullptr && right != nullptr && same_word(left->high, right->high) &&
-           same_word(left->low, right->low);
-}
-[[nodiscard]] bool same_words(const PointWords& a, const PointWords& b) noexcept {
-    if (const auto* left = std::get_if<FreeSingle>(&a)) {
-        const auto* right = std::get_if<FreeSingle>(&b);
-        return right != nullptr && std::ranges::equal(left->words, right->words, same_word);
-    }
-    const auto* left = std::get_if<FreeDouble>(&a);
-    const auto* right = std::get_if<FreeDouble>(&b);
-    return left != nullptr && right != nullptr &&
-           std::ranges::equal(left->high, right->high, same_word) &&
-           std::ranges::equal(left->low, right->low, same_word);
-}
-[[nodiscard]] bool same_query(const QueryRequest& a, const QueryRequest& b) noexcept {
-    if (a.id != b.id)
-        return false;
-    if (const auto* left = std::get_if<FreePoint>(&a.definition)) {
-        const auto* right = std::get_if<FreePoint>(&b.definition);
-        return right != nullptr && same_words(left->words, right->words);
-    }
-    if (const auto* left = std::get_if<SourceVertex>(&a.definition)) {
-        const auto* right = std::get_if<SourceVertex>(&b.definition);
-        return right != nullptr && left->point == right->point;
-    }
-    if (const auto* left = std::get_if<SourceEdgePoint>(&a.definition)) {
-        const auto* right = std::get_if<SourceEdgePoint>(&b.definition);
-        return right != nullptr && left->edge == right->edge && same_words(left->t, right->t);
-    }
-    const auto* left = std::get_if<SourceFacePoint>(&a.definition);
-    const auto* right = std::get_if<SourceFacePoint>(&b.definition);
-    return left != nullptr && right != nullptr && left->facet == right->facet &&
-           same_words(left->u, right->u) && same_words(left->v, right->v);
 }
 
 template <class T, class Id, class Key>
@@ -507,7 +462,7 @@ class SharedP1Engine {
             !same_owner(expected.geometry->data_, action.data_->geometry->data_) ||
             !same_owner(expected.topology, action.data_->topology) ||
             source.stamp != action.data_->stamp ||
-            !same_query(needed(source.query.definition()), action.data_->query))
+            !same_query_request(needed(source.query.definition()), action.data_->query))
             throw ArithmeticFailure{stale};
         return *action.data_;
     }

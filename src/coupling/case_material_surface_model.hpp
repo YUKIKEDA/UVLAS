@@ -51,7 +51,18 @@ public:
              const structure::PgPreparedReferenceProjection&, const structure::PgReferenceLimits&,
              const structure::PgVolumePositionLimits&, core::ResourcePlan&) const noexcept;
 
+    [[nodiscard]] core::Result<CaseMaterialOriginalEnclosedForce>
+    pullback(const DiscreteKnownLoads&, std::size_t, const structure::PgPreparedPatch&,
+             const structure::PgPreparedReferenceProjection&, const structure::PgReferenceLimits&,
+             const structure::PgVolumePositionLimits&, core::ResourcePlan&) const noexcept;
+
 private:
+    [[nodiscard]] core::Result<CaseMaterialOriginalEnclosedForce>
+    pullback_original(const DiscreteLoadSource&, const DiscreteOriginalLoadContribution&,
+                      const structure::PgPreparedPatch&,
+                      const structure::PgPreparedReferenceProjection&,
+                      const structure::PgReferenceLimits&, const structure::PgVolumePositionLimits&,
+                      core::ResourcePlan&) const noexcept;
     struct Surface;
     struct Route;
     CaseMaterialSurfaceModel(core::PlannedBuffer<std::optional<Surface>>,
