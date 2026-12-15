@@ -2044,6 +2044,11 @@ if(UVLAS_VERIFY_MIXED_NEWTON)
     set_tests_properties(coupling.mixed_three_steps PROPERTIES
         LABELS "integration;verification;negative;V-PG;V-AERO;J1-D01;J1-D02;J1-D03"
         TIMEOUT 28800)
+    add_test(NAME coupling.mixed_sliding_retirement
+        COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-sliding-retirement]")
+    set_tests_properties(coupling.mixed_sliding_retirement PROPERTIES
+        LABELS "integration;verification;negative;V-PG;V-AERO;J1-D01;J1-D02;J1-D03"
+        TIMEOUT 28800)
     add_test(NAME coupling.mixed_repeated_retirement
         COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-repeated-retirement]")
     set_tests_properties(coupling.mixed_repeated_retirement PROPERTIES

@@ -337,7 +337,8 @@ enum class MaterialQuadWake : std::uint8_t {
     SecondRow,
     ThirdRow,
     ReplaceRow,
-    ReplaceAgain
+    ReplaceAgain,
+    SlidePair
 };
 
 Q mixed_wake_word(const aero::detail::ScalarWords& words);
@@ -354,10 +355,11 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
     const bool disjoint = disjoint_translation.has_value();
     const bool with_te = wake != MaterialQuadWake::None;
     const bool third = wake == MaterialQuadWake::ThirdRow;
-    const bool terminal = third || wake == MaterialQuadWake::ReplaceAgain;
+    const bool slide = wake == MaterialQuadWake::SlidePair;
+    const bool terminal = third || slide || wake == MaterialQuadWake::ReplaceAgain;
     const bool replace =
         wake == MaterialQuadWake::ReplaceRow || wake == MaterialQuadWake::ReplaceAgain;
-    const bool second = third || replace || wake == MaterialQuadWake::SecondRow;
+    const bool second = terminal || replace || wake == MaterialQuadWake::SecondRow;
     const bool growth = second || wake == MaterialQuadWake::FirstRow;
     std::optional<p::RationalView> exact_time;
     constexpr std::array<std::uint32_t, 1> one{1}, two{2}, four{4}, five{5}, fifteen{15};
@@ -378,6 +380,8 @@ auto with_material_quad(core::ResourcePlan& plan, const std::optional<double>& d
                    ae::PointId{109}, ae::PointId{110}, ae::PointId{111}, ae::PointId{112},
                    ae::PointId{113}, ae::PointId{114}, ae::PointId{115}, ae::PointId{116},
                    ae::PointId{117}, ae::PointId{118}, ae::PointId{119}, ae::PointId{120}};
+    if (slide)
+        std::copy(ids.begin() + 12, ids.end(), ids.begin() + 8);
     if (replace)
         std::copy_n(ids.begin() + (terminal ? 16 : 12), 4, ids.begin() + 8);
     const auto binding = test_geometry::binding();
@@ -5439,7 +5443,17 @@ void verify_aero_momentum(MixedEndpoint&& endpoint, const c::CasePgChart& owner,
     }
 }
 
-enum class MixedSolveCheck : std::uint8_t { Skip, Inputs, Full, First, Two, Three, Window, Repeat };
+enum class MixedSolveCheck : std::uint8_t {
+    Skip,
+    Inputs,
+    Full,
+    First,
+    Two,
+    Three,
+    Window,
+    Repeat,
+    Slide
+};
 void verify_mixed_momentum(const c::PgMixedResult& answer, const c::CasePgChart& owner,
                            const MixedWakeNumerics& resources,
                            const c::CaseMaterialSurfaceModel& destination,
@@ -5555,23 +5569,23 @@ void verify_mixed_momentum(const c::PgMixedResult& answer, const c::CasePgChart&
 }
 
 void verify_window_retirement(const c::PgMixedFollowing& following, const c::PgMixedResult& solved,
-                              const c::PgMixedFollowing& result) {
+                              const c::PgMixedFollowing& result, std::size_t rows = 1) {
     namespace ae = aero::detail;
-    REQUIRE(following.current.points.size() == 4);
-    REQUIRE(following.boundary.history.columns.size() == 2);
-    REQUIRE(result.boundary.history.columns.size() == 2);
+    REQUIRE(following.current.points.size() == 4 * rows);
+    REQUIRE(following.boundary.history.columns.size() == 2 * rows);
+    REQUIRE(result.boundary.history.columns.size() == 2 * rows);
     const auto& material = solved.transport.strength.material();
     const auto& requirements = material.window();
     if (!requirements) {
         FAIL("Retiring a row must preserve the Case window");
         return;
     }
-    CHECK(q(requirements->duration_seconds) == Q{5} / 4);
+    CHECK(q(requirements->duration_seconds) == Q{5} * rows / 4);
     CHECK(q(requirements->distance_metres) == Q{1});
     CHECK(q(requirements->error_budget) == Q{1} / 100);
-    CHECK(requirements->rows == 1);
+    CHECK(requirements->rows == rows);
     REQUIRE(material.retired_count() == 4);
-    REQUIRE_FALSE(solved.transport.bdf2);
+    CHECK(solved.transport.bdf2.has_value() == (rows == 2));
     const auto before = following.boundary.contact.geometry();
     if (!before) {
         FAIL("Retired positions require the previous solved geometry");
@@ -5579,7 +5593,7 @@ void verify_window_retirement(const c::PgMixedFollowing& following, const c::PgM
     }
     for (std::size_t i = 0; i < 4; ++i) {
         const auto saved = take(material.retired_sample(i));
-        const auto& expected = following.current.points[i];
+        const auto& expected = following.current.points[rows * i];
         CHECK(saved.material.release == expected.release);
         CHECK(saved.material.point == expected.point);
         const auto xyz = test_geometry::take(
@@ -5590,7 +5604,10 @@ void verify_window_retirement(const c::PgMixedFollowing& following, const c::PgM
     const auto retired = solved.transport.strength.retired_history();
     REQUIRE(retired.size() == 2);
     for (std::size_t i = 0; i < 2; ++i) {
-        const auto& prior = following.boundary.history.columns[i];
+        const auto& prior = following.boundary.history.columns[2 * (rows - 1) + i];
+        if (rows == 2)
+            CHECK(mixed_wake_word(result.boundary.history.columns[i + 2].strength) ==
+                  mixed_wake_word(following.boundary.history.columns[i].strength));
         CHECK(retired[i].trace.id == prior.id);
         CHECK(mixed_wake_word(retired[i].trace.strength) == mixed_wake_word(prior.strength));
         CHECK(mixed_wake_word(result.boundary.history.columns[i].strength) ==
@@ -5599,7 +5616,7 @@ void verify_window_retirement(const c::PgMixedFollowing& following, const c::PgM
 }
 
 void verify_third_motion(
-    bool window, const c::PgMixedFollowing& first, const c::PgMixedFollowing& following,
+    MixedSolveCheck mode, const c::PgMixedFollowing& first, const c::PgMixedFollowing& following,
     const std::function<c::CaseMaterialSurfaceModel(const c::PgAeroTrial&)>& bind_loads,
     const c::CasePgChart& owner, const MixedWakeNumerics& resources,
     const c::PgMixedStage& air_input, c::PgMixedWorkspace& workspaces,
@@ -5608,6 +5625,8 @@ void verify_third_motion(
     core::ResourcePlan& plan) {
     namespace ae = aero::detail;
     Fixture f;
+    const bool window = mode == MixedSolveCheck::Repeat;
+    const bool slide = mode == MixedSolveCheck::Slide;
     const auto& typed = air_input.source;
     const auto third_seconds = f.r("15", "4");
     auto address = air_input.predictor.address;
@@ -5639,7 +5658,8 @@ void verify_third_motion(
         auto recent = following.current.points[2 * i + 1];
         old.wake_facet = ae::FacetId{facet + 8};
         recent.wake_facet = ae::FacetId{facet + 4};
-        advancing.push_back(old);
+        if (!slide)
+            advancing.push_back(old);
         advancing.push_back(recent);
         advancing.push_back(
             {{recent.release.point, epoch}, ae::PointId{targets[i]}, ae::FacetId{facet}});
@@ -5653,7 +5673,9 @@ void verify_third_motion(
         c::DiscreteWakePanel{ae::FacetId{306}, ae::P1StrengthId{122}, ae::P1StrengthId{132}},
         c::DiscreteWakePanel{ae::FacetId{308}, ae::P1StrengthId{131}, ae::P1StrengthId{141}},
         c::DiscreteWakePanel{ae::FacetId{310}, ae::P1StrengthId{132}, ae::P1StrengthId{142}}};
-    const auto third_history = following.history(std::span{panels3}.first(window ? 2U : 6U));
+    const auto third_history = following.history(std::span{panels3}.first(window  ? 2U
+                                                                          : slide ? 4U
+                                                                                  : 6U));
     with_material_quad(
         plan, 0., nullptr,
         [&](const ae::GeometryInput& input, const ae::GlobalTopology& topology,
@@ -5695,15 +5717,15 @@ void verify_third_motion(
             CHECK(last.transport <= settings.velocity_metres_per_second);
             CHECK(last.normal_velocity <= settings.velocity_metres_per_second);
             CHECK(last.circulation_change <= settings.circulation_metres_squared_per_second);
-            if (window)
+            if (window || slide)
                 check_failure(trial.following(air_input.history, UINT64_C(100000000000), plan),
                               core::FailureCode::StaleGeneration);
             const auto end = take(trial.following(third_history, UINT64_C(100000000000), plan));
             CHECK(q(end.motion.seconds) == Q{15} / 4);
             REQUIRE(end.current.points.size() == advancing.size());
             REQUIRE(end.boundary.history.columns.size() == third_history.panels.size());
-            if (window) {
-                verify_window_retirement(following, trial, end);
+            if (window || slide) {
+                verify_window_retirement(following, trial, end, slide ? 2U : 1U);
                 for (std::size_t i = 0; i < advancing.size(); ++i) {
                     CHECK(end.current.points[i].point == advancing[i].point);
                     CHECK(end.current.points[i].release == advancing[i].release);
@@ -5720,7 +5742,14 @@ void verify_third_motion(
             for (const auto& point : advancing)
                 (point.release.epoch == epoch ? births : retained).push_back(point);
             verify_mixed_wake_trapezoid(trial.transport, following.boundary, end.boundary, births);
-            if (!window)
+            if (slide) {
+                // Only the second release survives. Its first position was the trailing edge at t1.
+                REQUIRE(retained.size() == 4);
+                for (const auto& point : retained)
+                    CHECK(point.release.epoch == ae::ReleaseEpoch{9002});
+                verify_mixed_wake_bdf2(trial.transport, first.boundary, following.boundary,
+                                       end.boundary, retained);
+            } else if (!window)
                 verify_mixed_wake_bdf2(trial.transport, first.boundary, following.boundary,
                                        end.boundary, retained, following.older.points);
 
@@ -5736,8 +5765,10 @@ void verify_third_motion(
                                   first.motion.position_metres.values, nullptr,
                                   workspaces.structure, plan, &following);
         },
-        window ? MaterialQuadWake::ReplaceAgain : MaterialQuadWake::ThirdRow, MixedAdvection::Gust,
-        0., test_geometry::context(), {}, 2000);
+        window  ? MaterialQuadWake::ReplaceAgain
+        : slide ? MaterialQuadWake::SlidePair
+                : MaterialQuadWake::ThirdRow,
+        MixedAdvection::Gust, 0., test_geometry::context(), {}, 2000);
 }
 
 void verify_first_motion(
@@ -5826,14 +5857,14 @@ void verify_first_motion(
             .get();
     if (mode != MixedSolveCheck::First) {
         const bool window = mode == MixedSolveCheck::Window || mode == MixedSolveCheck::Repeat;
-        if (window) {
+        if (window || mode == MixedSolveCheck::Slide) {
             const auto& first = answer.transport.strength.material();
             const auto& requirements = first.window();
             if (!requirements) {
                 FAIL("The first step must retain the Case window");
                 return;
             }
-            CHECK(requirements->rows == 1);
+            CHECK(requirements->rows == (window ? 1U : 2U));
             CHECK(first.retired_count() == 0);
         }
         namespace ae = aero::detail;
@@ -5946,8 +5977,13 @@ void verify_first_motion(
                         CHECK(abs(value) + width < Q{1} / 1000000000);
                     }
                 }
-                if (mode == MixedSolveCheck::Three || mode == MixedSolveCheck::Repeat) {
-                    verify_third_motion(window, following, result, bind_loads, owner, resources,
+                if (mode == MixedSolveCheck::Three || mode == MixedSolveCheck::Repeat ||
+                    mode == MixedSolveCheck::Slide) {
+                    if (mode == MixedSolveCheck::Slide) {
+                        CHECK(solved.transport.strength.material().retired_count() == 0);
+                        CHECK(solved.transport.strength.retired_history().empty());
+                    }
+                    verify_third_motion(mode, following, result, bind_loads, owner, resources,
                                         second_air, second_work, parts, work, caps, settings, plan);
                     return;
                 }
@@ -6283,7 +6319,8 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                              bool inspect_start = false) {
     const bool continuous =
         solve_check == MixedSolveCheck::Two || solve_check == MixedSolveCheck::Three ||
-        solve_check == MixedSolveCheck::Window || solve_check == MixedSolveCheck::Repeat;
+        solve_check == MixedSolveCheck::Window || solve_check == MixedSolveCheck::Repeat ||
+        solve_check == MixedSolveCheck::Slide;
     const bool first_dynamic = continuous || solve_check == MixedSolveCheck::First;
     const bool dynamic = solve_check != MixedSolveCheck::Skip;
     namespace ae = uvlas::aero::detail;
@@ -6520,6 +6557,13 @@ void check_material_assembly(bool iterate, bool coupled = false, bool kinematic 
                 "retention",
                 a::parse(
                     R"({"kind":"closed_window","duration":1.25,"distance":1,"error_budget":0.01})"));
+    if (solve_check == MixedSolveCheck::Slide)
+        wire.field("analysis")
+            .field("wake")
+            .set(
+                "retention",
+                a::parse(
+                    R"({"kind":"closed_window","duration":2.5,"distance":1,"error_budget":0.01})"));
     const auto typed = checked_case(wire);
     core::ResourcePlan plan{profile};
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
@@ -8008,6 +8052,13 @@ TEST_CASE(
     "A mixed shell reaches the terminal third release from startup",
     "[.mixed-three-steps][verification][negative][J1-D01][J1-D02][J1-D03][UW-D03][UW-D04][N4-05]") {
     check_material_assembly(false, false, false, true, MixedSolveCheck::Three, true);
+}
+
+TEST_CASE(
+    "A two-row wake retires, advances and releases distinct material in one mixed step",
+    "[.mixed-sliding-retirement][verification][negative][J1-D01][J1-D02][J1-D03][UW-D03][UW-D04]["
+    "UW-D08][N4-05]") {
+    check_material_assembly(false, false, false, true, MixedSolveCheck::Slide, true);
 }
 
 TEST_CASE(
