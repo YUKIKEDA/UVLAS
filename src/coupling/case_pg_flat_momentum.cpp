@@ -127,8 +127,18 @@ evaluate_pg_flat_momentum(const CasePgChart& owner, std::span<const CasePgFlatTr
                 auto dual = partition_take(
                     chart.transpose({id, elastic.values()}, chart_call, workspace, plan));
                 math.cancel();
-                return PgFlatMomentum{id, std::move(kinematic), std::move(delta_kinematic),
-                                      std::move(residual), std::move(dual)};
+                std::optional<pg::PgPreparedPatchIdentity> single;
+                if (patches.size() == 1)
+                    single = partition_take(patches.front().bound.patch().info()).identity;
+                return PgFlatMomentum{id,
+                                      std::move(kinematic),
+                                      std::move(delta_kinematic),
+                                      std::move(residual),
+                                      std::move(dual),
+                                      std::move(elastic),
+                                      patches.front().bound.source(),
+                                      single,
+                                      math.copy(now.seconds)};
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(
                     core::Failure{error.failure.code, operation, error.failure.details});
