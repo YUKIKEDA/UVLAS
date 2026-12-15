@@ -843,6 +843,39 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     CHECK(refused_scatter.error().code == core::FailureCode::ResourceExceeded);
     CHECK(spent.scalar_operations == 1);
     CHECK(spent.partition_visits > 0);
+    // Compare the transpose application against every forward basis column.
+    // The nine tensor entries use distinct signed weights and denominators.
+    std::vector<core::Index> columns;
+    columns.reserve(q0.size());
+    for (std::size_t j = 0; j < q0.size(); ++j)
+        columns.push_back(static_cast<core::Index>(j));
+    const auto forward = fixture::take(
+        pg::detail::PgFlatOriginalBasisVolume::prepare(patch, gradients, columns, work, memory));
+    const auto weight = [](unsigned u, unsigned v_degree, unsigned z, std::size_t lane) -> Q {
+        const Q magnitude{1 + 2 * u + 5 * v_degree + 11 * z + lane,
+                          3 + u + 7 * v_degree + 13 * z + 2 * lane};
+        return (u + z + lane) % 2 == 0 ? magnitude : -magnitude;
+    };
+    for (std::size_t k = 0; k < unit_dual.size(); ++k) {
+        const auto& term = gradients.terms.values()[k];
+        for (std::size_t lane = 0; lane < 9; ++lane)
+            unit_dual[k][lane] = own(weight(term.u, term.v, term.depth, lane), work, memory);
+    }
+    const auto transpose = fixture::take(
+        pg::detail::scatter_pg_flat_gradient(patch, gradients, unit_dual, work, memory, spent));
+    REQUIRE(transpose.size() == columns.size());
+    for (std::size_t j = 0; j < columns.size(); ++j) {
+        const auto terms = fixture::take(forward.gradient(j));
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            Q reference{};
+            for (const auto& term : terms)
+                for (std::size_t k = 0; k < 3; ++k)
+                    reference +=
+                        exact(term.physical[k]) * weight(term.u, term.v, term.depth, 3 * axis + k);
+            CAPTURE(j, axis);
+            CHECK(exact(transpose.values()[j][axis]) == reference);
+        }
+    }
     pg::detail::PgFlatActionScratch action_scratch{memory};
     const auto exact_candidate = fixture::take(
         elastic.volume_actions(bound, gradients, nullptr, work, memory, &action_scratch));

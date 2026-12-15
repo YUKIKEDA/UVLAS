@@ -2,6 +2,7 @@
 
 #include "pg_composed_basis.hpp"
 #include "pg_flat_elastic_action.hpp"
+#include "pg_flat_scaled_integer.hpp"
 #include "pg_reference_domain.hpp"
 
 #include <algorithm>
@@ -501,9 +502,96 @@ void mass_cell_dual(std::span<const Cartesian> local, const PlanarPowers<placeme
         });
 }
 
+// Each emitted factor is a product of one entry from each of three tables.
+// Their denominator product therefore clears every factor, even after
+// cancellations in local_product. Keep the nine physical components separate.
+bool integer_cell_dual(std::span<const Tensor> canonical, const PlanarPowers<gradient_degree>& uc,
+                       const PlanarPowers<gradient_degree>& vc, const LayerPolynomial& zeta,
+                       std::span<Tensor> local, ReferenceArithmetic& math) {
+    constexpr auto slots = gradient_slots * components;
+    if (slots * sizeof(Integer) > math.plan.remaining_bytes())
+        return false;
+    const auto previous = math.leaf_limits;
+    bool admitted = false;
+    try {
+        math.reserve_nested_rationals(math.leaf_limits, slots);
+        constexpr std::uint64_t limb = IntegerBackend::limb_bits;
+        const auto cap = (math.leaf_limits.maximum_work_bits / limb - 2) * limb;
+        partition_take(exact_rational_admission(math.leaf_limits, cap, 0));
+        admitted = true;
+        const auto divisor = [&](const auto& table) {
+            Integer common{1};
+            for (const auto& row : table)
+                for (const auto& value : row)
+                    include_denominator(common, value, math);
+            return common;
+        };
+        const auto du = divisor(uc);
+        const auto dv = divisor(vc);
+        const auto dz = divisor(zeta);
+        check_native_width(
+            partition_add(rank_bits(du), partition_add(rank_bits(dv), rank_bits(dz))), cap);
+        math.charge(2);
+        const Integer factor_denominator = du * dv * dz;
+        const auto source_denominator = divisor(canonical);
+        check_native_width(
+            partition_add(rank_bits(source_denominator), rank_bits(factor_denominator)), cap);
+        math.charge();
+        const Integer denominator = source_denominator * factor_denominator;
+        using Row = std::array<Integer, components>;
+        auto scaled = allocate<Row>(math, gradient_slots);
+        std::uint64_t bits = 0;
+        for (std::size_t i = 0; i < canonical.size(); ++i) {
+            math.visit(1);
+            for (unsigned j = 0; j < components; ++j) {
+                auto& entry = scaled.values()[i][j];
+                entry = scale_native(source_denominator, canonical[i][j], math);
+                bits = std::max(bits, rank_bits(entry));
+            }
+        }
+        // One expansion visits at most 55 * 55 * 3 triples.
+        constexpr auto terms =
+            triangle_size(gradient_degree) * triangle_size(gradient_degree) * (depth_degree + 1);
+        const auto width = partition_add(bits, partition_log(terms));
+        for (unsigned depth = 0; depth <= depth_degree; ++depth)
+            visit_planar(gradient_degree, [&](unsigned u, unsigned v) {
+                Row sum{};
+                expand_monomial<gradient_degree>(
+                    u, v, depth, uc, vc, zeta, math,
+                    [&](unsigned a, unsigned b, unsigned d, const R& factor) {
+                        const auto units = scale_native(factor_denominator, factor, math);
+                        check_native_width(partition_add(width, rank_bits(units)), cap);
+                        const auto& row = scaled.values()[gradient_key(a, b, d)];
+                        for (unsigned j = 0; j < components; ++j)
+                            if (row[j] != 0) {
+                                math.charge(2);
+                                sum[j] += row[j] * units;
+                            }
+                    });
+                auto& result = local[gradient_key(u, v, depth)];
+                for (unsigned j = 0; j < components; ++j)
+                    if (sum[j] != 0)
+                        result[j] = reduced_integer(std::move(sum[j]), denominator, math);
+            });
+    } catch (const PartitionAbort& error) {
+        math.leaf_limits = previous;
+        const auto& usage = error.failure.details.resources;
+        if (error.failure.code != core::FailureCode::ResourceExceeded ||
+            (admitted && (!usage || usage->kind != core::ResourceKind::Bits)))
+            throw;
+        for (auto& row : local)
+            row = {};
+        return false;
+    }
+    math.leaf_limits = previous;
+    return true;
+}
+
 void pull_cell_dual(std::span<const Tensor> canonical, const PlanarPowers<gradient_degree>& uc,
                     const PlanarPowers<gradient_degree>& vc, const LayerPolynomial& zeta,
                     std::span<Tensor> local, ReferenceArithmetic& math) {
+    if (integer_cell_dual(canonical, uc, vc, zeta, local, math))
+        return;
     for (unsigned depth = 0; depth <= depth_degree; ++depth)
         visit_planar(gradient_degree, [&](unsigned u, unsigned v) {
             auto& dual = local[gradient_key(u, v, depth)];
