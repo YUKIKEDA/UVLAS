@@ -172,6 +172,7 @@ PgFlatSparseTangent assemble(const Problem& p, std::span<const PgConstraintPatch
     auto tw =
         partition_take(PgFlatNativeTangentWorkspace::prepare(largest, with_retained(0), plan));
     auto bw = partition_take(PgFlatOriginalBasisWorkspace::prepare(with_retained(0), plan));
+    PgFlatActionScratch action{plan};
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const auto& patch = patches[i].patch;
         const auto& slot = layout[i];
@@ -202,20 +203,28 @@ PgFlatSparseTangent assemble(const Problem& p, std::span<const PgConstraintPatch
                                   partition_add(1, partition_mul(9, state.terms.size())));
                 const auto available = with_retained(live);
                 {
-                    const auto elastic = partition_take(integrate_pg_flat_original_elastic_action(
-                        patch, moments, law, state, nullptr, available, plan));
-                    for (const auto& row : elastic.original_force.values())
+                    auto elastic = partition_take(integrate_pg_flat_original_elastic_action(
+                        patch, moments, law, state, nullptr, available, plan, &action));
+                    for (auto& row : elastic.original_force.values()) {
                         for (const auto& x : row)
                             if (x.lower.sign() || x.upper.sign())
                                 partition_fail(FailureCode::Unsupported);
+                        row = {};
+                    }
+                    action.retired_force = std::move(elastic.original_force);
                 }
-                const auto basis = partition_take(PgFlatOriginalBasisVolume::prepare(
+                auto basis = partition_take(PgFlatOriginalBasisVolume::prepare(
                     patch, state, columns.values(), available, plan, &bw));
-                const auto kernel = partition_take(PgFlatTangentMoments::prepare(
+                auto kernel = partition_take(PgFlatTangentMoments::prepare(
                     moments, law, state,
-                    with_retained(partition_add(live, basis.retained_rational_slots())), plan));
-                return partition_take(kernel.assemble_native(basis, largest, available, plan,
-                                                             PgFlatTangentAssembly::Exact, &tw));
+                    with_retained(partition_add(live, basis.retained_rational_slots())), plan,
+                    PgFlatTangentAssembly::Exact, &tw));
+                auto result = partition_take(kernel.assemble_native(
+                    basis, largest, available, plan, PgFlatTangentAssembly::Exact, &tw));
+                // The triangle owns its coefficients. No input survives the volume.
+                partition_take(std::move(kernel).recycle_tables(tw));
+                partition_take(std::move(basis).recycle(bw));
+                return result;
             }();
             if (local.entry_radius.sign())
                 partition_fail(FailureCode::PrecisionUnresolved);

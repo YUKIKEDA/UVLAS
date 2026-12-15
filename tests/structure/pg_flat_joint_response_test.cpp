@@ -396,10 +396,14 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
             165000,       1000000,         gap,      balance, work};
         auto local_limits = limits;
         std::get<ExactEstimateAdmission>(local_limits.algebra.external_memory).bytes = 32ULL << 30;
+        // Give the solve its own plan, excluding the support and chart preparation.
+        // This is a regression cap for the unloaded plate, not a Case limit.
+        core::ResourcePlan local_memory{std::uint64_t{64} << 20};
         const auto same = take(anchored_chart.identity());
         const auto unloaded = take(solve_pg_flat_joint_response(
             anchored_chart, single, law, {same, std::span{load}.first(n)}, local, local_limits,
-            workspace, plan));
+            workspace, local_memory));
+        CAPTURE(local_memory.allocated_bytes());
         REQUIRE(unloaded.displacement_metres.size() == n);
         REQUIRE(unloaded.reaction_newtons.size() == n);
         for (std::size_t i = 0; i < n; ++i)
