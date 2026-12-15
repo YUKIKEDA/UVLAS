@@ -4,18 +4,25 @@
 #include "fixed_bdf2_circulation.hpp"
 #include "wake_strength_transition.hpp"
 
+#include <functional>
 #include <uvlas/numerics/dense_solve.hpp>
+#include <variant>
 
 namespace uvlas::coupling::detail {
 
 /// Fixed-history BDF2 step. The parent and older circulation solves must be
 /// those of the same accepted endpoints as the material and structural samples.
-struct PgMixedHistory {
-    FreeWakeTrialEndpoint parent;
-    const DiscreteKnownLoads& parent_loads;
+struct PgMixedEarlier {
     const WakeMaterialTransition& previous_transition;
     const WakeMaterialSnapshot& older;
     const DiscreteKnownCirculation& older_circulation;
+};
+class CasePgBareJ1State;
+
+struct PgMixedHistory {
+    FreeWakeTrialEndpoint parent;
+    const DiscreteKnownLoads& parent_loads;
+    std::variant<PgMixedEarlier, std::reference_wrapper<const CasePgBareJ1State>> earlier;
     std::span<const DiscreteWakePanel> panels;
 };
 
@@ -41,6 +48,14 @@ struct PgMixedWorkspace {
     aero::detail::LocalPacketWorkspace& local;
     aero::detail::P1Workspace& kernel;
     core::Workspace& structure;
+};
+
+/// The initial shell state and acceleration come exclusively from the solved
+/// history. The trial predictor does not supply either history column.
+struct PgMixedFirstStructure {
+    const CasePgChart& owner;
+    const CasePgFlatTrialPatch& patch;
+    structure::PgSparseChartInput predictor;
 };
 
 struct PgMixedStructure {
@@ -89,9 +104,7 @@ struct PgMixedFollowing {
     history(std::span<const DiscreteWakePanel> next_panels) const& noexcept {
         return {{{boundary, current.points}, ambient, {}},
                 loads,
-                transition,
-                older,
-                previous_circulation,
+                PgMixedEarlier{transition, older, previous_circulation},
                 next_panels};
     }
     [[nodiscard]] PgMixedHistory history(std::span<const DiscreteWakePanel>) const&& = delete;
@@ -149,4 +162,9 @@ predict_pg_mixed_step(const PgMixedStructure&, const PgMixedStage&, const PgMixe
 solve_pg_mixed_newton(const PgMixedStructure&, const PgMixedStage&, const PgMixedLimits&,
                       PgMixedWorkspace&, core::ResourcePlan&) noexcept;
 
+/// Use the qualified bare solution to build temporary Taylor values for
+/// structural BDF2. Every free wake particle uses its real birth location.
+[[nodiscard]] core::Result<PgMixedResult>
+solve_pg_mixed_first(const PgMixedFirstStructure&, const PgMixedStage&, const PgMixedLimits&,
+                     PgMixedWorkspace&, core::ResourcePlan&) noexcept;
 } // namespace uvlas::coupling::detail
