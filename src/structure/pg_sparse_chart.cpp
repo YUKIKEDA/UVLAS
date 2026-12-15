@@ -514,11 +514,22 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
         const auto& block = sources[static_cast<std::size_t>(source)];
         if ((block.world_components & components) == 0)
             continue;
+        core::Index next_representative = 0;
         for (core::Index row = block.first_row; row < block.first_row + block.rows; ++row) {
             math.visit(1);
             const auto raw = partition_take(original.row(row));
             if (raw.size() > wc)
                 partition_fail(core::FailureCode::ResourceExceeded);
+            // A trace numbers normalized rows on first occurrence. Earlier
+            // copies span the same row even when their first copy was itself
+            // dependent. Only factorization can skip them: the full solve
+            // still checks every original right-hand side.
+            const auto representative =
+                original.original_rows()[static_cast<std::size_t>(row)].local_representative;
+            if (representative >= 0 && representative < next_representative)
+                continue;
+            if (representative == next_representative)
+                ++next_representative;
             auto active = first.values();
             auto scratch = second.values();
             auto size = raw.size();
