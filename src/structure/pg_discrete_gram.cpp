@@ -1,4 +1,5 @@
 #include "../core/resource_plan_worker.hpp"
+#include "pg_chart_gram.hpp"
 #include "pg_conditioning_factor.hpp"
 #include "pg_gram_worker_plan.hpp"
 #include "pg_reference_arithmetic.hpp"
@@ -256,15 +257,22 @@ void fill_product(ReferenceArithmetic& math, PgVolumeProductRule input, core::In
 constexpr unsigned term_bits = 3 * 768;
 using CompactInteger = RankInteger<term_bits + std::numeric_limits<core::Index>::digits>;
 struct CompactSum {
-    FixedInterval<CompactInteger> current;
+    // The width of a product of three outward-rounded samples usually
+    // needs only two grid widths plus guard bits. This is a storage
+    // preference, not a bound on the samples or on their integer parts.
+    static constexpr unsigned width_bits = 2 * 768 + 64;
+    using Width = RankInteger<width_bits + std::numeric_limits<core::Index>::digits>;
+    CompactInteger lower;
+    Width width;
     core::PlannedBuffer<Sum> promoted;
 
-    [[nodiscard]] Interval read() const {
+    [[nodiscard]] Interval read(IntegerWork& work) const {
         if (promoted.size() != 0) {
             const auto& value = promoted.values().front();
             return {RankWide{value.lower}, RankWide{value.upper}};
         }
-        return {RankWide{current.lower}, RankWide{current.upper}};
+        work.charge(std::max(lower.backend().size(), width.backend().size()));
+        return {RankWide{lower}, RankWide{lower} + RankWide{width}};
     }
 };
 
@@ -281,13 +289,23 @@ void add_term(IntegerWork& work, CompactSum& entry, const Interval& contribution
         constexpr auto limbs = term_bits / std::numeric_limits<RankWord>::digits;
         if (contribution.lower.backend().size() <= limbs &&
             contribution.upper.backend().size() <= limbs) {
-            add_term(work, entry.current, contribution);
-            return;
+            work.charge(
+                std::max(contribution.lower.backend().size(), contribution.upper.backend().size()));
+            const auto difference = contribution.upper - contribution.lower;
+            if (rank_bits(difference) <= CompactSum::width_bits) {
+                work.charge(
+                    std::max(entry.lower.backend().size(), contribution.lower.backend().size()) +
+                    std::max(entry.width.backend().size(), difference.backend().size()));
+                entry.lower += CompactInteger{contribution.lower};
+                entry.width += CompactSum::Width{difference};
+                return;
+            }
         }
+        const auto saved = entry.read(work);
         entry.promoted = partition_take(work.math.plan.allocate<Sum>(1, partition_operation));
         auto& target = entry.promoted.values().front();
-        target.lower = entry.current.lower;
-        target.upper = entry.current.upper;
+        target.lower = RankInteger<sum_bits>{saved.lower};
+        target.upper = RankInteger<sum_bits>{saved.upper};
     }
     add_term(work, entry.promoted.values().front(), contribution);
 }
@@ -312,6 +330,26 @@ void accumulate_sample(IntegerWork& work, std::span<Entry> entries, std::span<co
         }
     }
 }
+
+class RescaledGram final : public PgLatticeGram {
+public:
+    RescaledGram(std::span<const CompactSum> small, std::span<const Sum> large)
+        : small_(small), large_(large) {}
+    [[nodiscard]] std::size_t size() const noexcept override {
+        return small_.empty() ? large_.size() : small_.size();
+    }
+    [[nodiscard]] std::array<RankCell, 2> at(std::size_t index) const override {
+        if (!small_.empty()) {
+            const auto& v = small_[index];
+            return {RankCell{v.lower}, RankCell{v.width}};
+        }
+        return {RankCell{large_[index].lower}, RankCell{large_[index].upper}};
+    }
+
+private:
+    std::span<const CompactSum> small_;
+    std::span<const Sum> large_;
+};
 
 } // namespace
 
@@ -345,17 +383,17 @@ PgDiscreteGram::prepare_product(PgReferenceBasis&& basis, PgVolumeProductRule pr
     return prepare_rule(std::move(basis), product, grid, limits, workspace, plan);
 }
 
-core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& basis, RuleInput input,
-                                                          PgDiscreteGramGrid grid,
-                                                          const PgDiscreteGramLimits& limits,
-                                                          core::Workspace& workspace,
-                                                          core::ResourcePlan& plan) noexcept {
-    return partition_entry([&]() -> core::Result<PgDiscreteGram> {
+template <class Output>
+core::Result<Output>
+PgDiscreteGram::prepare_rule(PgReferenceBasis&& basis, RuleInput input, PgDiscreteGramGrid grid,
+                             const PgDiscreteGramLimits& limits, core::Workspace& workspace,
+                             core::ResourcePlan& plan, const detail::PgChartGram* chart) noexcept {
+    return partition_entry([&]() -> core::Result<Output> {
         try {
             auto math = ReferenceArithmetic{limits.arithmetic, plan};
             math.cancel();
-            const auto lease = partition_take(workspace.acquire());
-            static_cast<void>(lease);
+            std::optional lease{partition_take(workspace.acquire())};
+            constexpr bool direct = std::is_same_v<Output, PgFixedDiscreteGramCertificate>;
             const auto bits = grid.working_fractional_bits;
             if (bits > 1535 || grid.output_fractional_bits > bits || limits.maximum_workers == 0)
                 partition_fail(core::FailureCode::InvalidInput);
@@ -374,9 +412,9 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
             const auto entries = packed(0, static_cast<std::size_t>(rank));
             const bool compact = bits <= 768;
             const auto sum_bytes = compact ? sizeof(CompactSum) : sizeof(Sum);
-            const auto storage =
-                partition_add(partition_mul(entries, sum_bytes + sizeof(PgGramEntry)),
-                              partition_mul(rank, sizeof(Sample)));
+            const auto storage = partition_add(
+                partition_mul(entries, sum_bytes + (direct ? 0 : sizeof(PgGramEntry))),
+                partition_mul(rank, sizeof(Sample)));
             const auto rule_bytes = partition_mul(size, sizeof(PgOwnedDiscreteVolumePoint));
             if (partition_add(storage, rule_bytes) > plan.remaining_bytes())
                 partition_fail(core::FailureCode::ResourceExceeded);
@@ -413,8 +451,11 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
             else
                 sums = partition_take(
                     plan.allocate<Sum>(partition_index(entries), partition_operation));
-            auto result = partition_take(
-                plan.allocate<PgGramEntry>(partition_index(entries), partition_operation));
+            core::PlannedBuffer<PgGramEntry> result;
+            if (!direct)
+                result = partition_take(
+                    plan.allocate<PgGramEntry>(partition_index(entries), partition_operation));
+            PgGramEntry endpoint_scratch;
             using Numerators = std::array<ExactRational, 3>;
             core::PlannedBuffer<Numerators> cached;
             std::size_t depth_group = 1;
@@ -612,6 +653,8 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                         std::optional<core::Failure> failure;
                     };
                     std::array<WorkerResult, count> children;
+                    // MSVC 14.51 request_stop() is non-const.
+                    // NOLINTNEXTLINE(misc-const-correctness)
                     std::stop_source stop_source;
                     const std::stop_callback caller_stop{limits.arithmetic.cancellation,
                                                          [&] { stop_source.request_stop(); }};
@@ -726,30 +769,70 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
             const auto drop = 3 * bits - grid.output_fractional_bits;
             for (std::size_t i = 0; i < entries; ++i) {
                 work.charge();
-                const auto wide = compact ? small.values()[i].read()
+                const auto wide = compact ? small.values()[i].read(work)
                                           : Interval{RankWide{sums.values()[i].lower},
                                                      RankWide{sums.values()[i].upper}};
                 const auto output = rescale(work, wide, drop);
                 check_slot(output);
                 math.charge(2);
-                result.values()[i] = {
-                    rank_materialize_dyadic(output.lower, grid.output_fractional_bits,
-                                            math.leaf_limits, plan),
-                    rank_materialize_dyadic(output.upper, grid.output_fractional_bits,
-                                            math.leaf_limits, plan)};
+                if (direct) {
+                    // Validate the same reduced dyadic widths and external
+                    // storage limits as a materialized enclosure. Keep the
+                    // actual endpoints on the output grid in the spent sums.
+                    if (output.lower != 0)
+                        endpoint_scratch.lower = rank_materialize_dyadic(
+                            output.lower, grid.output_fractional_bits, math.leaf_limits, plan,
+                            &endpoint_scratch.lower);
+                    if (output.upper != 0)
+                        endpoint_scratch.upper = rank_materialize_dyadic(
+                            output.upper, grid.output_fractional_bits, math.leaf_limits, plan,
+                            &endpoint_scratch.upper);
+                    if (compact) {
+                        // At this point both endpoints fit sample_bits. The
+                        // width slot now stores the upper endpoint itself.
+                        small.values()[i].lower = CompactInteger{output.lower};
+                        small.values()[i].width = CompactSum::Width{output.upper};
+                    } else
+                        sums.values()[i] = {RankInteger<sum_bits>{output.lower},
+                                            RankInteger<sum_bits>{output.upper}};
+                } else {
+                    result.values()[i] = {
+                        rank_materialize_dyadic(output.lower, grid.output_fractional_bits,
+                                                math.leaf_limits, plan),
+                        rank_materialize_dyadic(output.upper, grid.output_fractional_bits,
+                                                math.leaf_limits, plan)};
+                }
             }
             math.cancel();
-            return PgDiscreteGram{std::move(basis),
-                                  std::move(result),
-                                  grid.output_fractional_bits,
-                                  std::move(rule),
-                                  execution,
-                                  {math.info(), work.steps, static_cast<std::size_t>(point_count),
-                                   static_cast<std::uint32_t>(execution.lanes())}};
+            lease.reset();
+            if constexpr (direct) {
+                const RescaledGram view{small.values(), sums.values()};
+                auto accepted = partition_take(PgConditioningCertificate::certify_impl(
+                    std::move(basis), {{}, grid.output_fractional_bits}, chart->generation,
+                    chart->limits, workspace, plan, &view));
+                return PgFixedDiscreteGramCertificate{std::move(accepted), std::move(rule),
+                                                      execution};
+            } else
+                return PgDiscreteGram{std::move(basis),
+                                      std::move(result),
+                                      grid.output_fractional_bits,
+                                      std::move(rule),
+                                      execution,
+                                      {math.info(), work.steps,
+                                       static_cast<std::size_t>(point_count),
+                                       static_cast<std::uint32_t>(execution.lanes())}};
         } catch (const std::overflow_error&) {
             partition_fail(core::FailureCode::ResourceExceeded);
         }
     });
+}
+
+core::Result<PgFixedDiscreteGramCertificate>
+detail::PgChartGram::prepare(PgReferenceBasis&& basis, PgDiscreteGram::RuleInput input,
+                             PgDiscreteGramGrid grid, const PgDiscreteGramLimits& gram,
+                             core::Workspace& workspace, core::ResourcePlan& plan) const noexcept {
+    return PgDiscreteGram::prepare_rule<PgFixedDiscreteGramCertificate>(
+        std::move(basis), input, grid, gram, workspace, plan, this);
 }
 
 core::Result<PgDiscreteGramEnclosure> PgDiscreteGram::enclosure() const& noexcept {
