@@ -920,6 +920,53 @@ class CaseFileOperations(unittest.TestCase):
                             self.assert_failure(reply, code)
                             self.assertEqual(reply.diagnostic, expected)
 
+    def test_gmsh_sidecar_geometry_must_match_its_declaring_case(self):
+        # IO4-04. Vary only the sidecar ID and its authenticated hash. Omit
+        # observation files, which would bind a different comparison condition.
+        fixture = Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1/gmsh"
+        case = json.loads((fixture / "case.json").read_bytes())
+        for observation in case["observations"]:
+            observation["comparison"]["reference"] = {"kind": "none"}
+        geometry = case["model"]["geometry"][1]
+        self.assertEqual(geometry["id"], "2")
+        self.assertEqual(case["model"]["geometry"][0]["id"], "1")
+        sidecar = (fixture / "plate-gmsh.json").read_bytes()
+        changed = sidecar.replace(b'"geometry": "2"', b'"geometry": "1"', 1)
+        self.assertNotEqual(sidecar, changed)
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            mesh = (fixture / "plate.msh").read_bytes()
+            (root / "plate.msh").write_bytes(mesh)
+            path = root / "case.json"
+            for data, valid in ((sidecar, True), (changed, False), (sidecar, True)):
+                with self.subTest(geometry=json.loads(data)["geometry"]):
+                    (root / "plate-gmsh.json").write_bytes(data)
+                    geometry["sidecar"]["sha256"] = hashlib.sha256(data).hexdigest()
+                    path.write_bytes(json_bytes(case))
+                    result = cli("validate", path)
+                    expected = "Gmsh sidecar format at /model/geometry/1/sidecar"
+                    if valid:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.strip(), b"Case validation succeeded.")
+                        self.assertEqual(result.stderr, b"")
+                    else:
+                        self.assertEqual(result.returncode, 2)
+                        self.assertEqual(result.stdout, b"")
+                        self.assertEqual(result.stderr.rstrip(), f"validate: {expected}".encode())
+                    for reply in (
+                        uvlas.load_case(path),
+                        uvlas.case_from_dict(case, reference_root=root),
+                    ):
+                        if valid:
+                            self.assertTrue(reply.ok, reply.diagnostic)
+                        else:
+                            self.assert_failure(reply, uvlas.FailureCode.InvalidInput)
+                            self.assertEqual(reply.diagnostic, expected)
+                        del reply
+                    self.assertEqual((root / "plate.msh").read_bytes(), mesh)
+                    self.assertEqual((root / "plate-gmsh.json").read_bytes(), data)
+                    self.assertEqual(path.read_bytes(), json_bytes(case))
+
     def test_sidecar_roles_are_read_at_the_shared_case_entry(self):
         case = copy.deepcopy(EXAMPLES["schema_examples"]["coupled_transient"])
         geometry = copy.deepcopy(EXAMPLES["fragments"]["Geometry.nastran"])

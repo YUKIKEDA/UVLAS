@@ -1,0 +1,9 @@
+2 0 b'Case validation succeeded.\n' b''
+True None
+True None
+1 2 b'' b'validate: Gmsh sidecar format at /model/geometry/1/sidecar\n'
+False Gmsh sidecar format at /model/geometry/1/sidecar FailureCode.InvalidInput
+False Gmsh sidecar format at /model/geometry/1/sidecar FailureCode.InvalidInput
+2 0 b'Case validation succeeded.\n' b''
+True None
+True None
