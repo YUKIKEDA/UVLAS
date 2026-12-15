@@ -1,3 +1,4 @@
+#include "case_checkpoint_envelope.hpp"
 #include "case_schema_test_adapter.hpp"
 #include "checkpoint_directory.hpp"
 #include "checkpoint_directory_name.hpp"
@@ -19,6 +20,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 
@@ -284,6 +286,180 @@ public:
 private:
     fs::path previous_;
 };
+
+[[nodiscard]] uvlas::io::SiCase converted_case(const uvlas::app::ValidatedCase& validated) {
+    namespace io = uvlas::io;
+    constexpr auto budget = std::uint64_t{1} << 40U;
+    core::ResourcePlan memory{budget};
+    std::array<std::uint64_t, static_cast<std::size_t>(io::SiQuota::Count)> quotas{};
+    quotas.fill(budget);
+    const io::SiLimits caps{quotas,
+                            {100000, 100000, 100000, 64, 64, 1000000, 2000000,
+                             uvlas::structure::ExactEstimateAdmission{budget},
+                             uvlas::structure::ExactTimingMode::Disabled}};
+    const auto checked = take(validated.input.view());
+    const auto catalog = take(io::make_si_catalog(checked.schema, caps, memory, nullptr));
+    std::vector<io::SiRequirementRow> requirements;
+    for (std::uint64_t i = 0; i < take(catalog.size()); ++i) {
+        const auto entry = take(catalog.entry(i));
+        requirements.push_back({entry.key,
+                                {io::SiDecimalInput{"1"}, entry.recipe.dimensions},
+                                io::SiDecimalInput{"1e-25"},
+                                io::SiDecimalInput{"1e-25"}});
+    }
+    const auto request = take(io::make_si_request(catalog, requirements, caps, memory, nullptr));
+    return take(io::convert_case_to_si(checked.schema, catalog, request, caps, memory, nullptr));
+}
+
+TEST_CASE("Validated Case checks prepared records and reads its selected checkpoint envelope",
+          "[FD-08][IO4-01][IO4-02][IO4-06][integration][verification][negative]") {
+    namespace app = uvlas::app;
+    namespace schema = uvlas::test::schema_adapter;
+    using Code = core::FailureCode;
+    const bool file = GENERATE(false, true);
+    CAPTURE(file);
+    const TestDirectory dir;
+    const RestoreWorkingDirectory restore;
+    const auto root = dir.path() / "original";
+    const auto decoy = dir.path() / "other";
+    const auto saved = root / "runs" / "checkpoint-12";
+    write_independent_checkpoint(saved);
+    write_independent_checkpoint(decoy / "runs" / "checkpoint-12");
+    // In addition to the Case and container fields, each domain has a one-byte test record. Its
+    // manifest was generated independently with Python struct.pack and hashlib, without the
+    // production writer.
+    constexpr std::string_view manifest = R"FIXTURE({
+  "schema": "uvlas.checkpoint/1",
+  "byte_order": "little",
+  "fingerprints": {
+    "model": "e649656f2d9247f633f7446bec4851309842264ae561cd61632c56f85a9cbe74",
+    "basis": "6f9a20bba2c7ddbaa4ee7814faedb94a362a71d20186643aee8b4592aa37c307",
+    "material": "83ea17aaad7bb1dd51cc6873715bd8e392de745bbd5093e0ea2320933f6f78ea",
+    "constraint": "70500e7b7741d35074c9256649990102773ecafd40b5ec78202ab8d55fcc6cb1",
+    "algorithm": "a48d8ccd1657870966ccf28d9fbaff1e7605762fbf78945c708f66ac66aa0ab9",
+    "precision": "ec2dfe3a55fa8809c95b17a6b1344f51658156ccfaa6099be3997d03ae0b07be",
+    "version": "5218821c1fa9224b5364b5cf7235d3dd65275f7433f60f907de08dc7336712ba"
+  },
+  "chunks": [
+    {"name":"velocity","dtype":"f64","shape":[1],"bytes":8,
+     "sha256":"6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"},
+    {"name":"node_id","dtype":"u64","shape":[],"bytes":8,
+     "sha256":"ed049108bc18f2c64369e8d0ea42850bdd1a7d1dd340cfde716315579702a76c"}
+  ]
+})FIXTURE";
+    constexpr std::string_view digest =
+        "cf80ea6bbc2aca8a6e7c4a084967d528b9cfcbaea6338bed384a378152edf7e1";
+    reference::write_file(saved / "manifest.json", manifest);
+    auto document = schema::root("structural_static");
+    auto restart = schema::fragment("Restart");
+    restart.set("directory", schema::string("runs/ignored/../checkpoint-12"));
+    restart.set("manifest_sha256", schema::string(digest));
+    document.set("restart", std::move(restart));
+    const auto bytes = document.wire();
+    reference::write_file(root / "case.json", bytes);
+    fs::current_path(dir.path());
+    const auto checked = file ? app::validate_case_file("original/case.json")
+                              : app::validate_case_memory(reference::bytes_of(bytes), "original");
+    REQUIRE(checked);
+    const auto prepared = converted_case(*checked);
+    fs::current_path(decoy);
+    constexpr std::size_t count = cp::checkpoint_fingerprint_members.size();
+    std::array<std::byte, count> values{};
+    std::array<cp::CheckpointFingerprintRecord, count> records{};
+    std::array<cp::CheckpointFingerprintGroup, count> groups{};
+    for (std::size_t i = 0; i < count; ++i) {
+        values[i] = static_cast<std::byte>(i);
+        records[i] = {"test", 1, &values[i],
+                      [](const auto& record, cp::CheckpointFingerprintSink& sink) noexcept {
+                          return sink.write({static_cast<const std::byte*>(record.source), 1});
+                      }};
+        groups[i] = {1, std::span{records}.subspan(i, 1)};
+    }
+    const app::CaseCheckpointEnvelopeLimits caps{{count + 2, 705}, limits, case_files};
+    cp::CaseCheckpointDirectoryDiagnostic diagnostic;
+    const auto load = [&](core::ResourcePlan& memory, const auto& current, const auto& bounds,
+                          const std::stop_token& stop = {}) {
+        return app::read_case_checkpoint_envelope(*checked, current, input, groups, bounds, memory,
+                                                  stop, &diagnostic);
+    };
+    const auto expect = [&](const auto& result, Code expected) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == expected);
+        CHECK(result.error().operation == core::Operation::Recover);
+    };
+    constexpr auto capacity = std::uint64_t{1} << 26U;
+    core::ResourcePlan memory{capacity};
+    const auto first = take(load(memory, prepared, caps));
+    CHECK(first.number == 12);
+    CHECK(first.payloads.size() == 2);
+    CHECK(diagnostic.pointer().empty());
+    for (std::size_t i = 0; i < count; ++i) {
+        CAPTURE(i);
+        values[i] ^= std::byte{1};
+        expect(load(memory, prepared, caps), Code::CheckpointIncompatible);
+        values[i] ^= std::byte{1};
+    }
+    for (const auto index : {std::size_t{0}, count - 1}) {
+        records[index].key = index == 0 ? "analysis.kind" : "container.schema";
+        expect(load(memory, prepared, caps), Code::InvalidInput);
+        records[index].key = "test";
+    }
+    auto small = caps;
+    --small.fingerprints.maximum_records;
+    expect(load(memory, prepared, small), Code::ResourceExceeded);
+    small = caps;
+    --small.fingerprints.maximum_framed_bytes;
+    expect(load(memory, prepared, small), Code::ResourceExceeded);
+    core::ResourcePlan excessive{capacity + 1};
+    const auto denied = load(excessive, prepared, caps);
+    expect(denied, Code::ResourceExceeded);
+    CHECK(denied.error().details.resources ==
+          core::ResourceUsage{core::ResourceKind::Bytes, capacity + 1, capacity});
+    CHECK(excessive.allocated_bytes() == 0);
+    const auto before = take(cp::frame_case_checkpoint_fingerprints(
+        prepared, groups, caps.fingerprints, core::Operation::SaveCheckpoint, {}));
+    for (const auto fixture : {"structural_static", "coupled_transient", "coupled_flutter"}) {
+        CAPTURE(fixture);
+        auto variant = schema::root(fixture);
+        std::ranges::reverse(variant.members);
+        const auto other = app::validate_case_memory(reference::bytes_of(variant.wire()), root);
+        REQUIRE(other);
+        const auto candidate = converted_case(*other);
+        auto bounds = caps.fingerprints;
+        bounds.maximum_framed_bytes += 3;
+        const auto calculated = take(cp::frame_case_checkpoint_fingerprints(
+            candidate, groups, bounds, core::Operation::Recover, {}));
+        CHECK((calculated.model == before.model) ==
+              (std::string_view{fixture} == "structural_static"));
+        CHECK(calculated.version == before.version);
+        if (std::string_view{fixture} == "structural_static") {
+            CHECK(calculated == before);
+            continue;
+        }
+        if (variant.contains("initial"))
+            variant.erase("initial");
+        variant.set("restart", document.field("restart"));
+        const auto changed = app::validate_case_memory(reference::bytes_of(variant.wire()), root);
+        REQUIRE(changed);
+        auto wider = caps;
+        wider.fingerprints = bounds;
+        expect(app::read_case_checkpoint_envelope(*changed, converted_case(*changed), input, groups,
+                                                  wider, memory, {}, &diagnostic),
+               Code::CheckpointIncompatible);
+    }
+    const auto foreign = app::validate_case_memory(reference::bytes_of(bytes + " "), root);
+    REQUIRE(foreign);
+    expect(load(memory, converted_case(*foreign), caps), Code::StaleGeneration);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 requires mutable request_stop().
+    std::stop_source cancel;
+    cancel.request_stop();
+    expect(load(excessive, prepared, small, cancel.get_token()), Code::Cancelled);
+    CHECK(diagnostic.pointer().empty());
+    reference::write_file(saved / "chunk-node_id.bin", "12345678");
+    expect(load(memory, prepared, caps), Code::CheckpointCorrupt);
+    const auto retained = take(take(first.payloads.at(0)).get().decode(memory, {}));
+    CHECK(std::get<core::PlannedBuffer<std::uint64_t>>(retained).values().front() == 42);
+}
 
 TEST_CASE("Case restart selects the owned relative directory from file or memory",
           "[FD-08][IO4-06][IO4-07][integration][negative][verification]") {

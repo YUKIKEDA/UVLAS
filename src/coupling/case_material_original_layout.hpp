@@ -46,6 +46,12 @@ public:
              const structure::PgVolumePositionLimits&, core::ResourcePlan&) const noexcept;
 
 private:
+    friend class CaseMaterialSurfaceModel;
+    [[nodiscard]] core::Result<CaseMaterialOriginalEnclosedForce> pullback_original(
+        const DiscreteLoadSource&, const core::Result<DiscreteOriginalLoadContribution>&,
+        const CaseMaterialChart&, const CaseReferenceSurface&, const structure::PgPreparedPatch&,
+        const structure::PgPreparedReferenceProjection&, const structure::PgReferenceLimits&,
+        const structure::PgVolumePositionLimits&, core::ResourcePlan&) const noexcept;
     friend core::Result<void> qualify_case_material_original_alias(
         const CaseMaterialOriginalAliasPoint&, const CaseMaterialOriginalAliasPoint&,
         const CaseStructuralSupport&, const structure::PgReferenceLimits&, core::Workspace&,
