@@ -177,6 +177,12 @@ class PreparedTopologyOwner {
 public:
     [[nodiscard]] core::Result<bool> is_trailing_point(PointId) const noexcept;
     [[nodiscard]] std::size_t trailing_point_count() const noexcept;
+    /// Charge and compare the immutable bound reference across two contact models.
+    /// Wake-only connectivity, current coordinates and time may differ. Establish
+    /// wake lineage separately before consuming either model's history.
+    [[nodiscard]] core::Result<std::uint64_t>
+    check_same_bound_reference(const PreparedTopologyOwner&, std::uint64_t maximum_steps,
+                               const std::stop_token& = {}) const noexcept;
     [[nodiscard]] bool same_owner(const PreparedTopologyOwner& other) const noexcept {
         return topology_ && topology_ == other.topology_;
     }

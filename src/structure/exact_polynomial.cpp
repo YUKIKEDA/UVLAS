@@ -383,18 +383,29 @@ core::Result<ExactPreparationInfo> exact_rational_admission(const ExactLimits& l
         return admit(limits, work_bits, 0, borrowed_bytes, 6);
     });
 }
+void ExactFactory::retire(ExactRational& scratch) noexcept {
+    if (scratch.storage_.size() == 0)
+        return;
+    auto& raw = scratch.storage_.values().front().value.backend();
+    raw.num() = IntegerBackend{boost::multiprecision::limb_type{1}};
+    raw.denom() = IntegerBackend{boost::multiprecision::limb_type{1}};
+    scratch.info_ = {};
+}
 const Rational& ExactFactory::value(const ExactRational& value) {
     static const Rational zero_value;
     return value.storage_.size() == 0 ? zero_value : value.storage_.values()[0].value;
 }
 core::Result<ExactRational> ExactFactory::rational(Rational value, const ExactLimits& limits,
                                                    core::ResourcePlan& plan,
-                                                   ExactPreparationInfo info) {
+                                                   ExactPreparationInfo info,
+                                                   ExactRational* scratch) {
     check_value(value, limits);
     canonical_zero(value);
     if (zero(value))
         return ExactRational{core::PlannedBuffer<RationalStorage>{}, info};
-    auto storage = take(plan.allocate<RationalStorage>(1, operation));
+    auto storage = scratch && scratch->storage_.size() != 0
+                       ? std::move(scratch->storage_)
+                       : take(plan.allocate<RationalStorage>(1, operation));
     storage.values()[0].value = std::move(value);
     return ExactRational{std::move(storage), info};
 }
@@ -583,7 +594,8 @@ core::Result<ExactRational> ExactRational::from_decimal(std::string_view input,
 namespace {
 core::Result<ExactRational> binary_rational(const ExactRational& left, const ExactRational& right,
                                             Arithmetic kind, const ExactLimits& limits,
-                                            core::ResourcePlan& plan) noexcept {
+                                            core::ResourcePlan& plan,
+                                            ExactRational* scratch = nullptr) noexcept {
     return entry(limits, [&]() -> core::Result<ExactRational> {
         const auto& a = ExactFactory::value(left);
         const auto& b = ExactFactory::value(right);
@@ -594,7 +606,7 @@ core::Result<ExactRational> binary_rational(const ExactRational& left, const Exa
         const auto info =
             admit(limits, rational_bound(a, b, kind), 0, plus(retained_bytes(a), retained_bytes(b)),
                   kind == Arithmetic::Add || kind == Arithmetic::Subtract ? 7 : 6);
-        return ExactFactory::rational(calculate(a, b, kind), limits, plan, info);
+        return ExactFactory::rational(calculate(a, b, kind), limits, plan, info, scratch);
     });
 }
 } // namespace
@@ -614,14 +626,44 @@ core::Result<ExactRational> ExactRational::divide(const ExactRational& b, const 
                                                   core::ResourcePlan& p) const noexcept {
     return binary_rational(*this, b, Arithmetic::Divide, l, p);
 }
-core::Result<ExactRational> ExactRational::clone(const ExactLimits& limits,
-                                                 core::ResourcePlan& plan) const noexcept {
+core::Result<ExactRational> detail::ExactFactory::difference(const ExactRational& left,
+                                                             const ExactRational& right,
+                                                             const ExactLimits& limits,
+                                                             core::ResourcePlan& plan,
+                                                             ExactRational& scratch) noexcept {
+    return binary_rational(left, right, Arithmetic::Subtract, limits, plan, &scratch);
+}
+core::Result<ExactRational> detail::ExactFactory::quotient(const ExactRational& left,
+                                                           const ExactRational& right,
+                                                           const ExactLimits& limits,
+                                                           core::ResourcePlan& plan,
+                                                           ExactRational& scratch) noexcept {
+    return binary_rational(left, right, Arithmetic::Divide, limits, plan, &scratch);
+}
+core::Result<ExactRational> detail::ExactFactory::product(const ExactRational& left,
+                                                          const ExactRational& right,
+                                                          const ExactLimits& limits,
+                                                          core::ResourcePlan& plan,
+                                                          ExactRational& scratch) noexcept {
+    return binary_rational(left, right, Arithmetic::Multiply, limits, plan, &scratch);
+}
+core::Result<ExactRational> detail::ExactFactory::sum_or_copy(const ExactRational& left,
+                                                              const ExactRational* right,
+                                                              const ExactLimits& limits,
+                                                              core::ResourcePlan& plan,
+                                                              ExactRational* scratch) noexcept {
+    if (right)
+        return binary_rational(left, *right, Arithmetic::Add, limits, plan, scratch);
     return entry(limits, [&]() -> core::Result<ExactRational> {
-        const auto& a = ExactFactory::value(*this);
+        const auto& a = ExactFactory::value(left);
         check_value(a, limits);
         const auto info = admit(limits, value_bits(a), 0, retained_bytes(a), 2, Scratch::Copy);
-        return ExactFactory::rational(Rational{a}, limits, plan, info);
+        return ExactFactory::rational(Rational{a}, limits, plan, info, scratch);
     });
+}
+core::Result<ExactRational> ExactRational::clone(const ExactLimits& limits,
+                                                 core::ResourcePlan& plan) const noexcept {
+    return ExactFactory::sum_or_copy(*this, nullptr, limits, plan, nullptr);
 }
 core::Result<std::strong_ordering> ExactRational::compare(const ExactRational& other,
                                                           const ExactLimits& limits,
