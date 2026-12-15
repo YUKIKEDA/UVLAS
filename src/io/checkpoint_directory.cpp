@@ -1,6 +1,7 @@
 #include "checkpoint_directory.hpp"
 
 #include "checkpoint_directory_name.hpp"
+#include "checkpoint_resume_budget.hpp"
 
 #if defined(_WIN32)
 #include "windows_checkpoint_query.hpp"
@@ -268,7 +269,8 @@ struct CheckpointDirectoryReader {
          const CheckpointFingerprints& expected, const CheckpointManifestLimits& limits,
          CheckpointDirectoryLimits files, core::ResourcePlan& plan, const std::stop_token& stop,
          const std::optional<SourceDigest>& manifest_digest,
-         CaseCheckpointDirectoryDiagnostic* diagnostic = nullptr) {
+         CaseCheckpointDirectoryDiagnostic* diagnostic = nullptr,
+         CheckpointFingerprints* pending = nullptr) {
         if (stop.stop_requested())
             reject(cancelled);
         if (diagnostic)
@@ -283,8 +285,8 @@ struct CheckpointDirectoryReader {
                 diagnostic->stage = CaseCheckpointDirectoryStage::ManifestDigest;
             reject(corrupt);
         }
-        auto manifest =
-            checked(CheckpointManifest::read(original.bytes, source, expected, limits, plan, stop));
+        auto manifest = checked(CheckpointManifest::read_checked(original.bytes, source, expected,
+                                                                 limits, plan, stop, pending));
         DirectoryEntries entries{manifest, files.maximum_entries, stop};
         inspect_directory(root.directory_.get(), entries);
         entries.finish();
@@ -304,6 +306,42 @@ struct CheckpointDirectoryReader {
                 std::move(snapshot)};
     }
 };
+
+core::Result<PendingCheckpoint> PendingCheckpoint::read(const std::filesystem::path& directory,
+                                                        SourceId source, SourceDigest version,
+                                                        const CheckpointManifestLimits& limits,
+                                                        CheckpointDirectoryLimits files,
+                                                        core::ResourcePlan& plan,
+                                                        const std::stop_token& stop) noexcept {
+    return core::guard_entry(recover, corrupt, {}, [&]() -> core::Result<PendingCheckpoint> {
+        try {
+            if (stop.stop_requested())
+                reject(cancelled);
+            const auto number = checked(checkpoint_number(directory));
+            const auto root = checked(NativeRoot::open(directory, stop));
+            CheckpointFingerprints actual{}, expected{};
+            expected.version = version;
+            auto loaded = CheckpointDirectoryReader::read(root, number, source, expected, limits,
+                                                          files, plan, stop, {}, nullptr, &actual);
+            const auto budget = checked(read_checkpoint_resume_budget(loaded, plan, stop));
+            return PendingCheckpoint{std::move(loaded), actual, budget};
+        } catch (const core::Failure& error) {
+            return std::unexpected(error);
+        }
+    });
+}
+
+core::Result<LoadedCheckpointDirectory>
+PendingCheckpoint::release(const CheckpointFingerprints& expected,
+                           const std::stop_token& stop) && noexcept {
+    if (stop.stop_requested())
+        return std::unexpected(core::Failure{cancelled, recover});
+    if (saved_.manifest.size() == 0)
+        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, recover});
+    if (actual_ != expected)
+        return std::unexpected(core::Failure{core::FailureCode::CheckpointIncompatible, recover});
+    return std::move(saved_);
+}
 
 core::Result<void> save_checkpoint_directory(
     const std::filesystem::path& parent, std::uint64_t number,

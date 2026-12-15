@@ -66,12 +66,16 @@ class FlatRecovery(unittest.TestCase):
     def check_checkpoint(self, folder):
         manifest = (folder / "manifest.json").read_bytes()
         chunks = json.loads(manifest)["chunks"]
-        self.assertEqual(len(chunks), 6)
+        self.assertEqual(len(chunks), 7 if PHYSICAL else 6)
         for chunk in chunks:
             payload = (folder / f"chunk-{chunk['name']}.bin").read_bytes()
             self.assertEqual(len(payload), chunk["bytes"])
             self.assertEqual(digest(payload), chunk["sha256"])
         if PHYSICAL:
+            budget = (folder / "chunk-resume-budget-v1.bin").read_bytes()
+            limit, elapsed, iterations, consumed = struct.unpack("<4Q", budget)
+            self.assertEqual((limit, iterations, consumed), (7_200_000_000_000, 1000, 1))
+            self.assertTrue(0 < elapsed < limit)
             return digest(manifest)
         exact = Fraction(1, 3)
         high = float(exact)
@@ -174,6 +178,11 @@ class FlatRecovery(unittest.TestCase):
             # Keep the uninterrupted result out of the receiving process's input.
             source = root / "flat-replay"
             baseline = self.check_accepted(source) if PHYSICAL else self.check_candidate(source)
+            if PHYSICAL:
+                remaining = source / "continuous-remaining.txt"
+                self.assertEqual(remaining.read_bytes(), b"998")
+                baseline["remaining.txt"] = remaining.read_bytes()
+                remaining.unlink()
             target = root / "relocated"
             target.mkdir()
             base = source.rename(target / "flat-replay")
@@ -181,6 +190,17 @@ class FlatRecovery(unittest.TestCase):
             self.cli("validate", base / "original.json")
             self.check_archive(base / "results", original)
             manifest_sha = self.check_checkpoint(base / "checkpoint-1")
+            if PHYSICAL:
+                requirements = json.loads(self.cli("si-catalog", base / "original.json"))
+                requirements["schema"] = "uvlas.si-requirements/1"
+                requirements["quantities"].reverse()
+                for row in requirements["quantities"]:
+                    row.update(
+                        si_scale={"numerator": "3", "denominator": "3"},
+                        absolute="1e-25",
+                        relative="0.10e-24",
+                    )
+                (base / "requirements.json").write_text(json.dumps(requirements), encoding="utf-8")
             restart = {
                 "directory": "checkpoint-1",
                 "manifest_sha256": manifest_sha,
