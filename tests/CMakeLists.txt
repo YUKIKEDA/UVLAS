@@ -1230,6 +1230,11 @@ target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
 if(TARGET uvlas_app_recovery)
     target_link_libraries(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE uvlas_app_recovery Boost::hash2)
     target_compile_definitions(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE UVLAS_FLAT_RHS_CHECKPOINT)
+    add_test(NAME coupling.case_pg_flat_quadrature.recovery-launch
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-recovery-wall-budget]")
+    set_tests_properties(coupling.case_pg_flat_quadrature.recovery-launch PROPERTIES
+        LABELS "FD-08;FD-11;IO4-06;integration;negative;verification"
+        TIMEOUT ${pg_flat_case_timeout})
     add_test(NAME coupling.case_pg_flat_quadrature.recovery
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-recovery]")
     # Six independent chart preparations took 104 s in Linux Release under load.
