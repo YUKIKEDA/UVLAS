@@ -108,6 +108,7 @@ SiExactInput number(const InputObjectView& object, std::string_view field, std::
 struct Located {
     std::string_view path;
     core::Index index{};
+    bool matched = false;
 };
 } // namespace
 
@@ -169,11 +170,10 @@ core::Result<SiCase> convert_using_si_document(const SchemaCase& schema,
             for (core::Index i = 0; i < quantities.size(); ++i) {
                 poll();
                 diagnostic.row = static_cast<std::uint64_t>(i);
-                diagnostic.field = "path";
+                diagnostic.field = {};
                 const auto node = get(quantities.at(i));
                 const auto row = get(node.object());
-                if (row.size() != 5)
-                    fail();
+                diagnostic.field = "path";
                 const auto key = text(row, "path");
                 if (key.size() > path_cap)
                     fail(Code::ResourceExceeded);
@@ -181,15 +181,10 @@ core::Result<SiCase> convert_using_si_document(const SchemaCase& schema,
             }
             std::ranges::sort(entries, [&](const Located& a, const Located& b) {
                 poll();
-                return a.path < b.path;
+                return a.path == b.path ? a.index < b.index : a.path < b.path;
             });
-            for (std::size_t i = 1; i < entries.size(); ++i) {
-                poll();
-                if (entries[i - 1].path == entries[i].path) {
-                    diagnostic.row = static_cast<std::uint64_t>(entries[i].index);
-                    fail();
-                }
-            }
+            diagnostic.row.reset();
+            diagnostic.field = "quantities";
             const auto capacity = get(
                 core::checked_byte_count(quantities.size(), sizeof(SiRequirementRow), operation));
             constexpr auto padding = alignof(SiRequirementRow) - 1;
@@ -202,19 +197,35 @@ core::Result<SiCase> convert_using_si_document(const SchemaCase& schema,
                                                       std::pmr::null_memory_resource()};
             std::pmr::vector<SiRequirementRow> rows{&arena};
             rows.reserve(entries.size());
+            core::PlannedBuffer<char> missing;
+            std::uint64_t omissions = 0;
             for (std::uint64_t i = 0; i < count; ++i) {
                 poll();
+                diagnostic.pointer = {};
                 diagnostic.row.reset();
-                diagnostic.field = "path";
+                diagnostic.field = "quantities";
                 diagnostic.pointer = get(si_catalog_path(catalog, i, path_cap, plan, stop));
                 const std::string_view key{diagnostic.pointer.values().data(),
                                            diagnostic.pointer.size()};
                 const auto found = std::ranges::lower_bound(entries, key, {}, &Located::path);
-                if (found == entries.end() || found->path != key)
+                if (found == entries.end() || found->path != key) {
+                    if (++omissions == 1)
+                        missing = std::move(diagnostic.pointer);
+                    continue;
+                }
+                found->matched = true;
+                diagnostic.field = "path";
+                if (found + 1 != entries.end() && (found + 1)->path == key) {
+                    diagnostic.row = static_cast<std::uint64_t>((found + 1)->index);
                     fail();
+                }
                 diagnostic.row = static_cast<std::uint64_t>(found->index);
                 const auto node = get(quantities.at(found->index));
                 const auto row = get(node.object());
+                if (row.size() > 5) {
+                    diagnostic.field = {};
+                    fail();
+                }
                 const auto entry = get(catalog.entry(i));
                 diagnostic.field = "dimension";
                 const auto dimensions = dimension(row);
@@ -227,6 +238,21 @@ core::Result<SiCase> convert_using_si_document(const SchemaCase& schema,
                                 {exact("si_scale"), dimensions},
                                 exact("absolute"),
                                 exact("relative")});
+            }
+            if (omissions != 0) {
+                // Report the request row in source order, independent of sorting.
+                // A missing Case field is unambiguous only for a single omission.
+                diagnostic = {};
+                diagnostic.field = "path";
+                for (const auto& entry : entries) {
+                    poll();
+                    const auto index = static_cast<std::uint64_t>(entry.index);
+                    if (!entry.matched && (!diagnostic.row || index < *diagnostic.row))
+                        diagnostic.row = index;
+                }
+                if (omissions == 1)
+                    diagnostic.pointer = std::move(missing);
+                fail();
             }
             diagnostic = {};
             const auto request = make_si_request(catalog, rows, limits, plan, &numeric);
