@@ -1313,6 +1313,10 @@ if(TARGET uvlas_app_recovery)
         set(static_run_test "${Python3_EXECUTABLE}" -I
             "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_run.py"
             "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
+        add_test(NAME python.static_beam_preparation COMMAND ${static_run_test}
+            StaticRun.test_static_chain_preparation)
+        set_tests_properties(python.static_beam_preparation PROPERTIES
+            LABELS "IO4-01;IO4-02;IO4-03;BM-D06;CN-D04;integration;negative;verification" TIMEOUT 240)
         add_test(NAME python.static_run_inputs COMMAND ${static_run_test}
             StaticRun.test_inputs StaticRun.test_exhausted StaticRun.test_prepare_inputs
             StaticRun.test_owned_prepare_inputs StaticRun.test_owned_run_roots

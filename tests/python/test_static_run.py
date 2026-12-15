@@ -1,5 +1,6 @@
 """IO4-01, IO4-02, IO4-05, FD-08, FD-11: exercise both public static file entries."""
 
+import copy
 import csv
 import hashlib
 import importlib
@@ -298,6 +299,93 @@ class StaticRun(unittest.TestCase):
         self.assertEqual(cli.returncode, 6, cli.stderr)
         self.assertEqual(cli.stdout, b"")
         self.assertEqual(cli.stderr.rstrip(), b"resume: checkpoint admission")
+        self.assertFalse(self.output.exists())
+
+    def test_static_chain_preparation(self):
+        # IO4-01/02/03, BM-D06, CN-D04. Keep the dead forces and explicitly
+        # request a structural equilibrium instead of a transient history.
+        fixture = Path(__file__).resolve().parents[1] / "io/fixtures/nastran-weld-v1"
+        deck = self.root / "chain.bdf"
+        mapping = self.root / "chain.json"
+        deck.write_bytes((fixture / deck.name).read_bytes())
+        mapping.write_bytes((fixture / mapping.name).read_bytes())
+        case = json.loads((fixture / "case.json").read_bytes())
+        del case["initial"], case["analysis"]["intervals"]
+        case["analysis"].update(kind="static", speed={"kind": "none"})
+        case["observations"][0]["comparison"].update(window=[0, 0], side="right")
+
+        def check(document, code=None, exit_code=2):
+            self.inputs(document)
+            before = {p: p.read_bytes() for p in self.root.iterdir()}
+            result = self.prepare(self.case, "--si-requirements", self.si)
+            py = uvlas.prepare(self.case, si_requirements=self.si)
+            if code is None:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), b"Case preparation succeeded.")
+                self.assertTrue(py.ok, py.diagnostic)
+                self.assertIsNone(py.value)
+            else:
+                self.assertEqual(result.returncode, exit_code, result.stderr)
+                self.assertFalse(py.ok)
+                self.assertEqual(py.failure.code, code)
+                self.assertEqual(py.failure.operation, uvlas.Operation.PrepareModel)
+                self.assertEqual(py.diagnostic, "beam chain reference")
+                self.assertEqual(result.stderr.rstrip(), b"prepare: beam chain reference")
+            self.assertEqual({p: p.read_bytes() for p in self.root.iterdir()}, before)
+
+        check(case)
+        direct = copy.deepcopy(case)
+        direct["model"]["geometry"].clear()
+        check(direct)
+        invalid = uvlas.FailureCode.InvalidInput
+        unsupported = uvlas.FailureCode.Unsupported
+        limited = copy.deepcopy(case)
+        limited["resources"]["maximum_memory_bytes"] = 24 << 20
+        check(limited, uvlas.FailureCode.ResourceExceeded, 5)
+        wrong = copy.deepcopy(case)
+        wrong["model"]["beams"][0]["section"]["stiffness"][0][0] = 20001
+        check(wrong, invalid)
+        shifted = copy.deepcopy(case)
+        shifted["model"]["joints"][0]["relative"]["origin"][0] = 0.001
+        check(shifted, invalid)
+        unbound = copy.deepcopy(case)
+        unbound["model"]["joints"].pop()
+        check(unbound, unsupported)
+        free = copy.deepcopy(case)
+        free["model"]["supports"][0]["components"].remove(0)
+        check(free, unsupported)
+        wrong_frame = copy.deepcopy(case)
+        wrong_frame["model"]["supports"][0]["motion"]["origin"]["origin"][0] = 1
+        check(wrong_frame, invalid)
+        transverse = copy.deepcopy(case)
+        transverse["analysis"]["loads"][0]["series"]["value"] = [0, 10, 0]
+        check(transverse, unsupported)
+
+        # The inputs and SI requests survive replacement of all three files.
+        self.inputs(case)
+        file_owner = uvlas.load_case(self.case).value
+        dictionary = json.loads(self.case.read_bytes(), parse_float=Decimal)
+        snapshot = uvlas.case_from_dict(dictionary, reference_root=self.root)
+        self.assertTrue(snapshot.ok, snapshot.diagnostic)
+        dictionary.clear()
+        changed = copy.deepcopy(case)
+        data = deck.read_bytes().replace(b"1000000.,400000.", b"2000000.,800000.")
+        deck.write_bytes(data)
+        geometry = changed["model"]["geometry"][0]
+        geometry["deck"]["sha256"] = hashlib.sha256(data).hexdigest()
+        check(changed, invalid)
+        deck.write_bytes((fixture / deck.name).read_bytes())
+        changed = copy.deepcopy(case)
+        data = deck.read_bytes() + b"CBEAM,105,21,11,12,0.,1.,0.\n"
+        deck.write_bytes(data)
+        changed["model"]["geometry"][0]["deck"]["sha256"] = hashlib.sha256(data).hexdigest()
+        check(changed, invalid)
+        for path in (deck, mapping, self.case):
+            path.write_bytes(b"invalid")
+        for owner in (file_owner, snapshot.value):
+            self.si.write_bytes(encode(owned_requests(owner)))
+            again = uvlas.prepare(owner, si_requirements=self.si)
+            self.assertTrue(again.ok, again.diagnostic)
         self.assertFalse(self.output.exists())
 
     def test_prepare_inputs(self):

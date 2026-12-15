@@ -170,9 +170,16 @@ check_preparation(const ValidatedCase& input, const StaticCaseRecoveryInput& pre
         return reject_stage(ready.error(), "preparation deadline");
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     const auto checked =
-        check_flat_reference(prepared.source, input.references, workspace, memory, stop);
-    if (!checked)
+        check_static_reference(prepared.source, input.references, workspace, memory, stop);
+    if (!checked) {
+        const auto source = input.input.view();
+        if (source) {
+            const auto root = source->schema.root();
+            if (root && root->model.record().beams.size())
+                return reject_stage(checked.error(), "beam chain reference");
+        }
         return reject_stage(checked.error(), "flat reference");
+    }
     if (auto ready = clock.admit(); !ready)
         return reject_stage(ready.error(), "preparation deadline");
     return {};

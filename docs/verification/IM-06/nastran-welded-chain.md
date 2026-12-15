@@ -32,3 +32,46 @@ ctest --preset linux-release --output-on-failure -R '^(python\.case_file_operati
 ねじり剛性、線密度、極慣性、梁の位置、断面の向きのいずれかを変えた 5 例は、Case の梁だけを準備するときは有効である。同じ梁をデッキと照合すると `InvalidInput` になった。梁番号とデッキが同じでも出典の文字列が異なる別の Case を渡すと `StaleGeneration` になった。メモリ上限を 0 にした呼び出しと、キャンセルを通知した呼び出しの後も、同じ入力から正常に平衡を求められた。
 
 最初は正例で試験を抜けたため、試験全体を実行しても不一致を見逃す変異を検出できなかった。各条件を独立に実行するように直してから、デッキとの照合を省く変異で上記 6 例がすべて失敗した。
+
+## 静解析の準備を CLI と Python で確認する
+
+4 本の梁と荷重を上の例のまま使い、静解析を指定した。リポジトリのルートから次の Python コードを実行する。空の作業先にデッキと対応表を複製し、静解析用の Case と SI 変換要求を作る。CLI と同じビルドの Python 拡張を使う。
+
+```python
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import _uvlas as uvlas
+
+fixture = Path("tests/io/fixtures/nastran-weld-v1")
+root = Path("out/beam-chain-static")
+root.mkdir(parents=True)
+for name in ("chain.bdf", "chain.json"):
+    shutil.copyfile(fixture / name, root / name)
+case = json.loads((fixture / "case.json").read_bytes())
+del case["initial"], case["analysis"]["intervals"]
+case["analysis"].update(kind="static", speed={"kind": "none"})
+case["observations"][0]["comparison"].update(window=[0, 0], side="right")
+path = root / "case.json"
+path.write_text(json.dumps(case, separators=(",", ":")), encoding="utf-8")
+doc = json.loads(subprocess.check_output(["uvlas", "si-catalog", path]))
+doc["schema"] = "uvlas.si-requirements/1"
+for row in doc["quantities"]:
+    row.update(si_scale="1", absolute="1e-25", relative="1e-25")
+si = root / "requirements.json"
+si.write_text(json.dumps(doc), encoding="utf-8")
+subprocess.run(["uvlas", "prepare", path, "--si-requirements", si], check=True)
+assert uvlas.prepare(path, si_requirements=si).ok
+```
+
+8 端に各 6 成分ある。溶接 3 か所で各 6 成分を共有し、左の固定端で 6 成分を拘束すると、自由な成分は 24 個となる。Case に列挙した順に梁の終端と次の梁の始端が一致し、全梁が同じ向きの直線上にあることを調べた。初期ひずみはゼロで、軸力と他の成分に剛性の連成はない。端点に作用する荷重も共通の軸方向に限った。
+
+`python.static_beam_preparation` では SI 変換要求 653 件を指定し、外部デッキを使う場合と Case だけで断面を与えた場合の両方で準備が通った。ファイルと辞書から取得した Python の所有 Case では、元の辞書を空にし、Case、デッキ、対応表の各ファイルを差し替えても取得時の入力で準備できた。準備では結果ディレクトリを作らない。
+
+- Case の軸剛性、溶接の相対位置、固定端の原点の不一致を拒否した。デッキの材料定数を倍にした場合と対応表にない要素を追加した場合も、SHA-256 と SI 変換要求を更新した上で拒否した。
+- 溶接が 1 か所足りない場合、固定端の拘束が 1 成分足りない場合、横荷重を与えた場合は対応範囲外とした。
+- 梁の参照配置の準備に使う整数の作業領域は、平板のパッチ用の上限ではなく、参照幾何用の上限で見積もった。Case の上限が 64 MiB なら準備が通り、24 MiB なら両入口で資源不足を報告した。
+
+端点の連結順序を確認する処理を省いた CLI に差し替えると、溶接が 1 か所足りない入力に対する終了コードが 2 から 0 に変わり、試験が失敗した。この節で検証した公開機能は準備までで、静解析の結果は出力しない。
