@@ -1644,6 +1644,36 @@ uvlas_add_test(coupling.case_beam_reference
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_beam_reference PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+set(beam_pg_sources
+    structure/pg_beam_mixed_shell.cpp structure/pg_beam_modal_fixture.cpp
+    structure/pg_beam_modal_solve.cpp structure/pg_beam_modal_spectrum.cpp)
+if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
+    # Do not build dense QR and SVD checks in the Windows Debug beam shards.
+    foreach(source IN LISTS beam_pg_sources)
+        target_sources(uvlas_test_coupling_case_beam_reference PRIVATE
+            $<$<CONFIG:Release>:${source}>)
+    endforeach()
+    target_include_directories(uvlas_test_coupling_case_beam_reference PRIVATE
+        "$<$<CONFIG:Release>:${PROJECT_SOURCE_DIR}/src/structure>")
+    target_link_libraries(uvlas_test_coupling_case_beam_reference PRIVATE
+        $<$<CONFIG:Release>:uvlas::eigen>)
+    set(beam_pg_configs)
+    if(CMAKE_CONFIGURATION_TYPES)
+        set(beam_pg_configs CONFIGURATIONS Release)
+    endif()
+    add_test(NAME coupling.case_beam_pg_modes
+        COMMAND uvlas_test_coupling_case_beam_reference "[.beam-pg-modes]" ${beam_pg_configs})
+    set_tests_properties(coupling.case_beam_pg_modes PROPERTIES
+        LABELS "verification;V-JOINT;V-PG;V-BEAM" TIMEOUT 600)
+else()
+    # Supply a complete compilation database for Linux Debug clang-tidy.
+    add_library(uvlas_test_pg_beam_modes OBJECT EXCLUDE_FROM_ALL ${beam_pg_sources})
+    uvlas_configure_target(uvlas_test_pg_beam_modes)
+    target_include_directories(uvlas_test_pg_beam_modes PRIVATE
+        "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/tests")
+    target_link_libraries(uvlas_test_pg_beam_modes PRIVATE
+        Catch2::Catch2WithMain uvlas_structure Boost::headers uvlas::eigen)
+endif()
 if(MSVC)
     # The fixed-width beam jets and live Case state exceed the default PE stack.
     target_link_options(uvlas_test_coupling_case_beam_reference PRIVATE /STACK:16777216)

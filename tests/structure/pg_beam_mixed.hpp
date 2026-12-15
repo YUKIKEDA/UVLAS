@@ -18,7 +18,7 @@ struct Model {
     V translation, face, weights;
 };
 struct Rule {
-    M gradients;
+    M gradients, values;
     V weights;
 };
 struct State {

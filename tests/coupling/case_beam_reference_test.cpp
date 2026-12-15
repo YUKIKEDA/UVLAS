@@ -19,6 +19,7 @@
 #include "coupling/case_pg_interval_private.hpp"
 #include "coupling/enclosed_linear_private.hpp"
 #include "io/case_schema_test_adapter.hpp"
+#include "pg_beam_modal_data.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -4080,7 +4081,7 @@ struct LinearTip {
 };
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
                  WeldCheck check = WeldCheck::Normal, TipError* previous = nullptr,
-                 LinearTip* linear_tip = nullptr) {
+                 LinearTip* linear_tip = nullptr, pg_mixed::Chain* modal_chain = nullptr) {
     namespace m = aero::detail::p1;
     namespace pchip = aero::detail::pchip;
     namespace linear = numerics::linear;
@@ -4403,6 +4404,35 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             const auto& node = result->nodes.values()[i];
             CHECK(node.target == original[i / 2]);
             CHECK(node.representative == ((i && i % 2 == 0) ? i - 1 : i));
+        }
+        if (modal_chain) {
+            const auto extract_blocks = [](auto matrix) {
+                pg_mixed::Chain::Blocks values(matrix.size());
+                const auto word = [](const m::Bound& bound) {
+                    return std::ldexp(bound.mantissa.convert_to<double>(), bound.power);
+                };
+                for (std::size_t i = 0; i < matrix.size(); ++i)
+                    for (std::size_t j = 0; j < 36; ++j) {
+                        const auto& entry = matrix[i][j];
+                        const auto lo = word(entry.lower), hi = word(entry.upper);
+                        REQUIRE(std::isfinite(lo));
+                        REQUIRE(std::isfinite(hi));
+                        // The exact straight, centred section has structural
+                        // zeros. Accept only a tiny enclosure containing zero
+                        // or a unique binary64 projection of both endpoints.
+                        if (lo <= 0 && hi >= 0) {
+                            REQUIRE(hi - lo < 1e-30);
+                            values[i][j] = 0.;
+                        } else {
+                            REQUIRE(hi == lo);
+                            values[i][j] = lo;
+                        }
+                    }
+                return values;
+            };
+            modal_chain->stiffness = extract_blocks(result->stiffness.values());
+            modal_chain->mass = extract_blocks(result->mass.values());
+            return;
         }
         if (linear_tip) {
             linear_tip->relative =
@@ -5305,6 +5335,24 @@ void clamp_chain(a::JsonToken& model) {
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
       "components":[0,1,2,3,4,5],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+}
+
+pg_mixed::Chain pg_mixed::circular_chain(std::size_t count) {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true, count);
+    auto& model = input.field("model");
+    clamp_chain(model);
+    for (auto& member : model.field("beams").elements)
+        member.set("section",
+                   a::parse(R"({"kind":"circle","radius":0.126156626101008002412357476118284197,
+        "young":1000,"poisson":0,"density":2,"effective_shear":[0.041666666666666666666666666666666667,0.041666666666666666666666666666666667],"warping":"free"})"));
+    input.field("resources")
+        .field("input")
+        .set("maximum_typed_bytes", a::parse(std::to_string(1000000 * (count / 4))));
+    configure_beam_wall_budget(input);
+    Chain result;
+    verify_weld(input, section, 0, WeldCheck::RestChain, nullptr, nullptr, &result);
+    return result;
 }
 
 TEST_CASE("Fixed-free linear tip deflections converge across three thicknesses",
