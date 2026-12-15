@@ -961,7 +961,7 @@ SectionVector section_product(const Section& matrix, const SectionVector& strain
 }
 
 struct SectionResponse {
-    SectionVector wrench{}, directional_wrench{};
+    SectionVector wrench{}, directional_wrench{}, elastic{}, viscous{};
     Interval energy{}, power{};
 };
 
@@ -978,11 +978,13 @@ SectionResponse section_response(const ConstitutiveLaw& law, const LogPose& moti
         rate_direction[i] = m.quotient(rate_direction[i], length);
     }
 
-    const auto elastic = section_product(law.stiffness, strain, m);
-    const auto viscous = section_product(law.viscosity, strain_rate, m);
+    SectionResponse response;
+    auto& elastic = response.elastic;
+    auto& viscous = response.viscous;
+    elastic = section_product(law.stiffness, strain, m);
+    viscous = section_product(law.viscosity, strain_rate, m);
     const auto delta_elastic = section_product(law.stiffness, strain_direction, m);
     const auto delta_viscous = section_product(law.viscosity, rate_direction, m);
-    SectionResponse response;
     for (std::size_t i = 0; i < strain.size(); ++i) {
         response.wrench[i] = m.add(elastic[i], viscous[i]);
         response.directional_wrench[i] = m.add(delta_elastic[i], delta_viscous[i]);
@@ -3686,6 +3688,85 @@ CaseBeamInertiaNewton::apply(const core::TrialState& trial, CaseBeamMassGenerati
         return std::unexpected(result.error());
     return CaseBeamInertiaNewtonResult{result->target, std::move(result->direction),
                                        result->used_work};
+}
+
+core::Result<CaseBeamSectionRecovery> CaseBeamInertiaNewton::recover_section(
+    const CaseBeamReference& owner, const CaseBeamConstitutiveReference& constitutive,
+    const CaseBeamStepTrial& step, CaseBeamMassGenerations generations,
+    const CaseBeamSectionCut& cut, const sd::BeamLogPrecision& precision,
+    const structure::PgReferenceLimits& limits, const CaseBeamMassLimits& mass_limits,
+    CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan) noexcept {
+    return guarded([&]() -> core::Result<CaseBeamSectionRecovery> {
+        const auto& reference = take(owner.view()).get();
+        const auto& placement = step.placement();
+        if (!step.trial().active() || step.trial().target() != placement.target ||
+            workspace.data_.size() != 1 || placement.generations != generations ||
+            placement.beam != reference.beam || constitutive.data_.size() != 1 ||
+            !constitutive.data_.values().front().binds(reference.case_source, reference.beam,
+                                                       reference.section_symmetry_policy,
+                                                       generations) ||
+            placement.symmetry != reference.section_symmetry_policy ||
+            !io::detail::same_identity(placement.source, reference.case_source))
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        Counter counter{mass_limits.cancellation, mass_limits.maximum_scalar_work};
+        counter.charge();
+        auto geometry = limits;
+        qualify_current_geometry(reference, placement, precision, geometry, plan);
+        sd::ReferenceArithmetic exact{geometry, plan};
+        exact.admit();
+        if ((cut.normal != CaseBeamCutNormal::Increasing &&
+             cut.normal != CaseBeamCutNormal::Decreasing) ||
+            cut.fraction.sign() < 0 || exact.compare(cut.fraction, exact.constant("1")) > 0)
+            throw ArithmeticStop{FailureCode::InvalidInput};
+        const JetMath m(counter);
+        const auto station = bounded_section_word(cut.fraction, mass_limits, m.s);
+        const auto nodes = current_nodes(placement, step.velocity(), exact, m);
+        const auto motion = beam_motion(apply_direction(nodes, {}, {}, m), m);
+        auto& buffers = workspace.data_.values().front();
+        Polynomials polynomials{m,
+                                {buffers.convolution, buffers.accumulator},
+                                {buffers.work},
+                                from_case(reference.material_length_metres, m.s)};
+        const auto response = section_response(constitutive.data_.values().front().law, motion,
+                                               polynomials.material_length, m.s);
+        const auto curve = pose(motion, polynomials);
+        CaseBeamSectionRecovery result{placement.target, cut.normal, from_grid(station),
+                                       cut.world_origin_metres};
+        Rot frame{};
+        Vector lever{};
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto centre = m.s.add(from_case(placement.ends[0].origin_metres[i], m.s),
+                                        at_point(curve.at(i, 3, 0), station, m.s));
+            result.frame.world_metres[i] = from_grid(centre);
+            lever[i][0] = m.s.subtract(centre, to_grid(cut.world_origin_metres[i], m.s));
+            for (unsigned j = 0; j < 3; ++j) {
+                frame[i][j][0] = at_point(curve.at(i, j, 0), station, m.s);
+                result.frame.rotation[i * 3 + j] = from_grid(frame[i][j][0]);
+            }
+        }
+        const auto sign = m.c(cut.normal == CaseBeamCutNormal::Increasing ? 1 : -1);
+        const auto transfer = [&](const SectionVector& section, CaseBeamCutWrench& out) {
+            Vector force{}, couple{};
+            for (unsigned i = 0; i < 3; ++i) {
+                force[i][0] = section[i];
+                couple[i][0] = section[i + 3];
+                out.material[i] = from_grid(section[i]);
+                out.material[i + 3] = from_grid(section[i + 3]);
+            }
+            const auto world = m.act(sign, m.value(frame, force));
+            const auto moment = m.plus(m.act(sign, m.value(frame, couple)), m.cross(lever, world));
+            for (unsigned i = 0; i < 3; ++i) {
+                out.world_newtons[i] = from_grid(world[i][0]);
+                out.world_newton_metres[i] = from_grid(moment[i][0]);
+            }
+        };
+        transfer(response.elastic, result.elastic);
+        transfer(response.viscous, result.viscous);
+        transfer(response.wrench, result.total);
+        counter.charge();
+        result.used_work = counter.operations;
+        return result;
+    });
 }
 
 core::Result<CaseBeamFrameResult> CaseBeamInertiaNewton::section_frame(

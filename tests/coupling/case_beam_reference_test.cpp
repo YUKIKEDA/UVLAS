@@ -5633,6 +5633,169 @@ TEST_CASE(
     CHECK(nonzero);
 }
 
+TEST_CASE("Recover the physical cut wrench without imposing nodal equilibrium",
+          "[.beam-cut][V-BEAM][BM-D02][BM-D03][BM-D07][SI-D06][verification][negative]") {
+    namespace m = aero::detail::p1;
+    namespace en = c::enclosed_linear;
+    using Normal = c::CaseBeamCutNormal;
+    using I = c::BeamMassInterval;
+    std::ifstream fixture_file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
+    REQUIRE(fixture_file.good());
+    auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
+    set_origin_case(input, false);
+    auto& states = input.field("initial")
+                       .field("state")
+                       .field("beams")
+                       .elements.front()
+                       .field("nodes")
+                       .elements;
+    states.front().set("position", a::parse("[2,-1,3]"));
+    states.back().set("position", a::parse("[3.8,-0.9,2.95]"));
+    states.back().set("linear_velocity", a::parse("[0.5,0.2,-0.1]"));
+    auto& member = input.field("model").field("beams").elements.front();
+    member.field("section").set("stiffness",
+                                a::parse(R"([[50,0,0,0,2,0],[0,40,0,3,0,0],[0,0,30,0,0,4],
+       [0,3,0,20,0,0],[2,0,0,0,15,0],[0,0,4,0,0,10]])"));
+    member.set("viscosity", a::parse(R"([[1,2,-3,4,-5,6],[2,4,-6,8,-10,12],[-3,-6,9,-12,15,-18],
+       [4,8,-12,16,-20,24],[-5,-10,15,-20,25,-30],[6,12,-18,24,-30,36]])"));
+    member.set("residual_energy", a::parse("5"));
+    const auto source = checked_case_root(input);
+    core::ResourcePlan plan{take(take(source.source_case()).get().root())
+                                .resources.record()
+                                .maximum_memory_bytes.unsigned_value()};
+    const auto beam = take(
+        c::prepare_case_beam_reference_input(source, 1, BeamSectionSymmetry::Exact, limits, plan));
+    const core::AcceptancePlan assessments{
+        {{core::ObservationId{101}, core::ScopeId{1}, 1, core::Precision::TwoWord},
+         {core::ObservationId{102}, core::ScopeId{2}, 1, core::Precision::TwoWord},
+         {core::ObservationId{103}, core::ScopeId{3}, 1, core::Precision::TwoWord},
+         {core::ObservationId{104}, core::ScopeId{4}, 1, core::Precision::TwoWord}}};
+    const auto model =
+        take(c::prepare_case_beam_step_model(beam, core::ModelGeneration{1}, assessments, plan));
+    const c::CaseBeamMassGenerations generations{
+        core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
+    namespace pchip = aero::detail::pchip;
+    const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
+    const auto step = take(c::CaseBeamStepTrial::initial(
+        model, core::TrialId{1}, core::NumericalGeneration{1}, beam, generations,
+        {stamp, 0, 0, pchip::RequestedSide::Right},
+        take(c::prepare_case_beam_cold_start_nodes(source, beam, limits, plan)),
+        core::Precision::TwoWord, limits, plan));
+    const auto before = step.trial().target();
+    auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
+    const auto width = exact_decimal("1e-35");
+    const structure::detail::BeamLogPrecision log{width, width};
+    const c::CaseBeamMassLimits mass{768, 70000000, {}};
+    const auto law = take(c::CaseBeamConstitutiveReference::prepare(
+        beam, {generations.reference, generations.precision}, log, limits, mass, plan));
+    const auto stale_law = take(c::CaseBeamConstitutiveReference::prepare(
+        beam, {generations.reference, core::PrecisionGeneration{3}}, log, limits, mass, plan));
+    c::CaseBeamSectionCut cut{q("1", "2"), Normal::Increasing, {}};
+    const auto recover = [&](const c::CaseBeamConstitutiveReference& material,
+                             const c::CaseBeamMassGenerations& ids,
+                             const c::CaseBeamMassLimits& allowance, core::ResourcePlan& resource) {
+        return c::CaseBeamInertiaNewton::recover_section(beam, material, step, ids, cut, log,
+                                                         limits, allowance, workspace, resource);
+    };
+    const auto reject = [&](const auto& outcome, core::FailureCode code) {
+        REQUIRE_FALSE(outcome);
+        CHECK(outcome.error().code == code);
+        CHECK(step.trial().active());
+        CHECK(step.trial().target() == before);
+    };
+    auto stale = generations;
+    stale.chart = core::ChartGeneration{6};
+    reject(recover(law, stale, mass, plan), core::FailureCode::StaleGeneration);
+    reject(recover(stale_law, generations, mass, plan), core::FailureCode::StaleGeneration);
+    auto short_work = mass;
+    short_work.maximum_scalar_work = 1;
+    reject(recover(law, generations, short_work, plan), core::FailureCode::ResourceExceeded);
+    core::ResourcePlan empty{0};
+    reject(recover(law, generations, mass, empty), core::FailureCode::ResourceExceeded);
+    cut.normal = Normal::Unspecified;
+    reject(recover(law, generations, mass, plan), core::FailureCode::InvalidInput);
+    cut.normal = Normal::Increasing;
+    cut.world_origin_metres[2] = {m::integer(1).lower, m::integer(0).upper};
+    reject(recover(law, generations, mass, plan), core::FailureCode::InvalidInput);
+    cut.world_origin_metres[2] = m::integer(0);
+    for (const int index : {-1, 101}) {
+        cut.fraction = q(std::to_string(index), "100");
+        reject(recover(law, generations, mass, plan), core::FailureCode::InvalidInput);
+    }
+    m::Work work{0, 100000, {}};
+    const auto near = [&](const I& actual, double expected) {
+        const auto error = en::outward_word(
+            m::absolute(m::subtract(actual, en::finite_word(expected), work)).upper);
+        CAPTURE(error, expected);
+        CHECK(error < 1.e-10);
+    };
+    const auto angle = std::atan2(3., 4.);
+    constexpr double length = 1.75;
+    const auto axial = .05 / length;
+    const auto shear = angle / (8. * length);
+    const auto twist = angle / length - .02;
+    const auto rate = .5 / length + 10. * shear;
+    using Six = std::array<double, 6>;
+    const Six elastic{50. * axial,  40. * shear + 3. * twist,
+                      -30. * shear, 3. * shear + 20. * twist,
+                      2. * axial,   -4. * shear};
+    const Six viscous{rate, 2. * rate, -3. * rate, 4. * rate, -5. * rate, 6. * rate};
+    Six total{};
+    for (std::size_t i = 0; i < 6; ++i)
+        total[i] = elastic[i] + viscous[i];
+    using Three = std::array<double, 3>;
+    for (const int index : {0, 43, 100}) {
+        const double ratio = index / 100.;
+        const auto cosine = std::cos(ratio * angle);
+        const auto sine = std::sin(ratio * angle);
+        const Three point{2. + 1.8 * ratio, -1. + (sine + 1. - cosine) / 8.,
+                          3. + (1. - cosine - sine) / 8.};
+        const auto rotate = [&](const Six& x, std::size_t j) -> Three {
+            return {x[j], cosine * x[j + 1] - sine * x[j + 2], sine * x[j + 1] + cosine * x[j + 2]};
+        };
+        cut.fraction = q(std::to_string(index), "100");
+        for (const auto normal : {Normal::Increasing, Normal::Decreasing})
+            for (const auto& origin : {Three{}, Three{1., -2., .5}}) {
+                cut.normal = normal;
+                const auto sign = normal == Normal::Increasing ? 1. : -1.;
+                CAPTURE(index, sign, origin);
+                for (std::size_t i = 0; i < 3; ++i)
+                    cut.world_origin_metres[i] = en::finite_word(origin[i]);
+                const auto result = take(recover(law, generations, mass, plan));
+                CHECK(result.target == before);
+                CHECK(result.normal == normal);
+                CHECK_FALSE(result.local_stress_available);
+                CHECK(result.used_work <= mass.maximum_scalar_work);
+                near(result.fraction, ratio);
+                for (std::size_t i = 0; i < 3; ++i) {
+                    near(result.world_origin_metres[i], origin[i]);
+                    near(result.frame.world_metres[i], point[i]);
+                }
+                const std::array<double, 9> rotation{1.,    0., 0.,   0.,    cosine,
+                                                     -sine, 0., sine, cosine};
+                for (std::size_t i = 0; i < 9; ++i)
+                    near(result.frame.rotation[i], rotation[i]);
+                const auto compare = [&](const c::CaseBeamCutWrench& out, const Six& value) {
+                    const auto force = rotate(value, 0);
+                    const auto moment = rotate(value, 3);
+                    for (std::size_t i = 0; i < 6; ++i)
+                        near(out.material[i], value[i]);
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        const auto j = (i + 1) % 3;
+                        const auto k = (i + 2) % 3;
+                        near(out.world_newtons[i], sign * force[i]);
+                        near(out.world_newton_metres[i],
+                             sign * (moment[i] + (point[j] - origin[j]) * force[k] -
+                                     (point[k] - origin[k]) * force[j]));
+                    }
+                };
+                compare(result.elastic, elastic);
+                compare(result.viscous, viscous);
+                compare(result.total, total);
+            }
+    }
+}
+
 TEST_CASE("An eccentric material point transfers the section frame wrench and its tangent",
           "[.beam-frame][V-BEAM][BM-D01][BM-D06][BM-D08][verification][negative]") {
     namespace m = aero::detail::p1;
