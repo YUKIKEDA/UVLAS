@@ -18,6 +18,7 @@ struct CheckpointRuntimeImageLimits {
 /// are UVLAS code, the C runtime, fma, the C++ runtime and exception support.
 /// Statically linked providers can share the same image.
 inline constexpr std::string_view checkpoint_runtime_images_name = "environment-runtime-images";
+inline constexpr core::Index checkpoint_runtime_images_words = 1 + 5 * 5;
 
 /// Version 1 is a rank-one u64 chunk. Word 0 is version 1. The five role digests,
 /// in the order above, each occupy five u64 words: the SHA-256 bytes in
