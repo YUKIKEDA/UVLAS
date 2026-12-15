@@ -120,6 +120,7 @@ TEST_CASE("Resolved UTF-8 and result provenance own the same SI case", "[IO4-01]
         const auto bytes = documents.resolved_case.text();
         const auto resolved = Json::parse(bytes);
         const auto& rows = resolved.at("quantities");
+        CHECK(Json::parse(documents.resolved_case.quantity_records()) == rows);
         const auto& defaults = resolved.at("structural_defaults");
         CHECK(resolved.at("original_units").at("length") == "mm");
         CHECK(defaults.at("provenance_missing") == true);
