@@ -3047,7 +3047,9 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                 const auto held =
                     partition_add(partition_mul(tensor_width, gradients),
                                   partition_add(moments.plane().size(), moments.depth().size()));
-                math.admit(partition_add(held, 3 * strain_width + reference_live_rationals));
+                const auto exact_live =
+                    partition_add(held, 3 * strain_width + reference_live_rationals);
+                math.admit(exact_live);
                 const auto elastic = isotropic(law, math);
                 const auto two = math.constant("2");
                 const auto eight = math.constant("8");
@@ -3055,30 +3057,46 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                 auto& shared_products = reuse ? reuse->products : local_products;
                 std::optional<Quadratics> green, mixed, gram;
                 const auto& measure = placement.jacobian_cubic_metres;
-                try {
+                const auto exact_limits = math.leaf_limits;
+                bool deferred = false;
+                const auto complete_strains = [&] {
+                    deferred = false;
+                    math.leaf_limits = exact_limits;
                     green.emplace(strain(placement, placement, true, two, math,
                                          reuse ? &reuse->green : nullptr, &shared_products));
                     mixed.emplace(strain(placement, direction, false, two, math,
                                          reuse ? &reuse->mixed : nullptr, &shared_products));
+                };
+                try {
                     gram.emplace(strain(direction, direction, false, two, math,
                                         reuse ? &reuse->gram : nullptr, &shared_products));
-                    auto scratch = energy_workspace(
-                        *gram, partition_add(held, 3 * strain_width + reference_live_rationals),
-                        math, shared_products);
+                    const auto point = [&](R value) -> PgMaterialEnclosure {
+                        auto upper = math.copy(value);
+                        return {std::move(value), std::move(upper)};
+                    };
+                    // The quartic term depends only on H^T H. If it exceeds the
+                    // exact width, try gradient projection before forming E and F^T H.
+                    deferred = true;
+                    const auto quartic_term = [&] {
+                        auto scratch = energy_workspace(*gram, exact_live, math, shared_products);
+                        const NativeDualClear clear{shared_products};
+                        return point(
+                            math.mul(measure, math.div(elastic_pair(*gram, *gram, elastic, moments,
+                                                                    two, math, scratch),
+                                                       eight)));
+                    };
+                    auto quartic = quartic_term();
+                    complete_strains();
+                    auto scratch = energy_workspace(*gram, exact_live, math, shared_products);
                     const NativeDualClear clear{shared_products};
                     // E(alpha) = green + alpha * mixed + alpha^2 * gram / 2.
                     const auto pair = [&](const Quadratics& x, const Quadratics& y) {
                         return elastic_pair(x, y, elastic, moments, two, math, scratch);
                     };
-                    const auto point = [&](R value) -> PgMaterialEnclosure {
-                        auto upper = math.copy(value);
-                        return {std::move(value), std::move(upper)};
-                    };
                     auto quadratic = point(math.mul(
                         measure,
                         math.div(math.add(pair(*mixed, *mixed), pair(*green, *gram)), two)));
                     auto cubic = point(math.mul(measure, math.div(pair(*mixed, *gram), two)));
-                    auto quartic = point(math.mul(measure, math.div(pair(*gram, *gram), eight)));
                     math.cancel();
                     return PgFlatElasticEnergyCoefficients{std::move(quadratic), std::move(cubic),
                                                            std::move(quartic), math.info(),
@@ -3149,9 +3167,11 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                         const bool exceeds_optional_admission =
                             !gradient_admitted &&
                             projected.failure.code == core::FailureCode::ResourceExceeded;
-                        if (!green || !mixed || !gram ||
-                            (!exceeds_optional_admission &&
-                             !exact_width_exceeded(projected.failure)))
+                        if (!exceeds_optional_admission && !exact_width_exceeded(projected.failure))
+                            throw;
+                        if (deferred)
+                            complete_strains();
+                        if (!green || !mixed || !gram)
                             throw;
                         // Wider strain products and additional gradient storage are optional.
                         // Retry with strain projection within the same work ledger.

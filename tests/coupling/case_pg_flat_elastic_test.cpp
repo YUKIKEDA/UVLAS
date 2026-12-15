@@ -564,6 +564,46 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         CHECK_FALSE(wide.projection_fractional_bits);
         REQUIRE(fallback.projection_fractional_bits == 256);
         CHECK(wide.quartic.lower.denominator_bits() > narrow.algebra.maximum_value_bits);
+        if (i == 0) {
+            // At 1152 bits the quartic still needs projection, while the
+            // products of four 256-bit projected gradients fit directly.
+            auto intermediate = narrow;
+            intermediate.algebra.maximum_value_bits = 1152;
+            REQUIRE(wide.quartic.lower.denominator_bits() >
+                    intermediate.algebra.maximum_value_bits);
+            pg::detail::PgFlatEnergyScratch lazy{memory};
+            const auto projected_only = fixture::take(
+                elastic.volume_energy_coefficients(bound, f, delta, intermediate, memory, &lazy));
+            REQUIRE(projected_only.projection_fractional_bits == 256);
+            CHECK(lazy.green.values.size() == 0);
+            CHECK(lazy.mixed.values.size() == 0);
+            REQUIRE(lazy.gram.values.size() != 0);
+            // Allow all six strain tables, but not two additional gradient
+            // fields. Recover the deferred exact strains for strain projection.
+            auto tight = intermediate;
+            constexpr std::uint64_t tables = std::uint64_t{3} * (703 + 9);
+            constexpr std::uint64_t strains = std::uint64_t{6} * 7 * (950 + 1);
+            const auto inputs = 9 * (f.terms.size() + delta.terms.size());
+            const auto held = std::uint64_t{2} * 74 + tables + inputs + strains + 256 + 16;
+            const auto limb_bytes = 4 * (tight.algebra.maximum_work_bits / 8);
+            tight.algebra.external_memory = pg::ExactEstimateAdmission{(2 * held + 1) * limb_bytes};
+            pg::detail::PgFlatEnergyScratch limited{memory};
+            const auto recovered = fixture::take(
+                elastic.volume_energy_coefficients(bound, f, delta, tight, memory, &limited));
+            REQUIRE(recovered.projection_fractional_bits.has_value());
+            REQUIRE(limited.green.values.size() != 0);
+            REQUIRE(limited.mixed.values.size() != 0);
+            const std::array ranges{&recovered.quadratic, &recovered.cubic, &recovered.quartic};
+            const std::array direct{&projected_only.quadratic, &projected_only.cubic,
+                                    &projected_only.quartic};
+            const std::array values{&wide.quadratic, &wide.cubic, &wide.quartic};
+            for (std::size_t k = 0; k < ranges.size(); ++k) {
+                CHECK(exact(direct[k]->lower) <= exact(values[k]->lower));
+                CHECK(exact(direct[k]->upper) >= exact(values[k]->upper));
+                CHECK(exact(ranges[k]->lower) <= exact(values[k]->lower));
+                CHECK(exact(ranges[k]->upper) >= exact(values[k]->upper));
+            }
+        }
         CHECK(fallback.work.scalar_operations > 0);
         if (i == 0) {
             const auto* original = reusable.gram.values.values().data();
