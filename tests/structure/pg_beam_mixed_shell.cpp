@@ -45,7 +45,8 @@ Rule prepare(const Model& data) {
         degree = std::max({degree, term.i, term.j});
     const auto plane = gauss(2 * degree + 1), depth = gauss(5);
     const auto count = static_cast<Eigen::Index>(4 * plane.size() * plane.size() * depth.size());
-    Rule rule{M::Zero(3 * count, data.reference.rows()), V(count)};
+    Rule rule{M::Zero(3 * count, data.reference.rows()), M::Zero(count, data.reference.rows()),
+              V(count)};
     Eigen::Index point = 0;
     for (unsigned cell = 0; cell < 4; ++cell)
         for (const auto& x : plane)
@@ -59,6 +60,7 @@ Rule prepare(const Model& data) {
                         const auto [a, b, c] = std::array{term.i, term.j, term.k};
                         const auto u = power(x.x, a), v = power(y.x, b), w = power(.05 * z.x, c);
                         const double scale = c == 2 ? .5 : 1;
+                        rule.values.row(point) += (scale * u * v * w) * term.values.transpose();
                         if (a > 0)
                             g.row(0) += (4 * a * power(x.x, a - 1) * v * w * scale) *
                                         term.values.transpose();
