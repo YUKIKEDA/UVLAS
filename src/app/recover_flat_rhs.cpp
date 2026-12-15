@@ -9,8 +9,7 @@ namespace uvlas::app {
 core::Result<numerics::PrecisionBuffer<double>>
 recover_flat_rhs(const FlatRhsRecoveryInput& input, io::SourceId manifest_source,
                  core::NumericalGeneration generation, const CaseCheckpointEnvelopeLimits& limits,
-                 io::detail::CheckpointRuntimeImageLimits images, core::ResourcePlan& plan,
-                 const std::stop_token& stop,
+                 io::detail::CheckpointRuntimeImageLimits images, const std::stop_token& stop,
                  io::detail::CaseCheckpointDirectoryDiagnostic* diagnostic) noexcept {
     using Code = core::FailureCode;
     using Stage = io::detail::CaseCheckpointDirectoryStage;
@@ -21,9 +20,16 @@ recover_flat_rhs(const FlatRhsRecoveryInput& input, io::SourceId manifest_source
         *diagnostic = {};
     if (stop.stop_requested())
         return fail(Code::Cancelled);
+    const auto& launch = input.launch;
+    const auto& clock = launch.prepared.clock;
+    if (!launch.memory || !clock.ready_for(launch.validated.identity, stop))
+        return fail(Code::StaleGeneration);
+    if (const auto admitted = clock.admit(); !admitted)
+        return std::unexpected(admitted.error());
+    auto& plan = *launch.memory;
     const auto source = input.chart.static_source();
     const auto chart = input.chart.chart().identity();
-    if (!source || !io::detail::same_identity(*source, input.validated.identity) || !chart ||
+    if (!source || !io::detail::same_identity(*source, launch.validated.identity) || !chart ||
         *chart != input.system.chart())
         return fail(Code::StaleGeneration);
     if (input.chart.patch_count() != 1)
@@ -35,12 +41,14 @@ recover_flat_rhs(const FlatRhsRecoveryInput& input, io::SourceId manifest_source
     if (!gram)
         return fail(Code::InvalidInput);
     const auto loaded =
-        read_case_checkpoint_envelope(input.validated, input.prepared, manifest_source,
+        read_case_checkpoint_envelope(launch.validated, launch.prepared.source, manifest_source,
                                       input.groups, limits, plan, stop, diagnostic);
+    if (const auto admitted = clock.admit(); !admitted)
+        return std::unexpected(admitted.error());
     if (!loaded)
         return std::unexpected(loaded.error());
 
-    const auto acquired = input.validated.input.view();
+    const auto acquired = launch.validated.input.view();
     if (!acquired)
         return fail(Code::StaleGeneration);
     const auto root = acquired->schema.root();
@@ -54,6 +62,8 @@ recover_flat_rhs(const FlatRhsRecoveryInput& input, io::SourceId manifest_source
         return fail(Code::CheckpointIncompatible);
     const auto verified = coupling::detail::verify_checkpoint_execution_environment(
         *loaded, {.gram = &*gram}, images, limits.manifest.chunk, plan, stop);
+    if (const auto admitted = clock.admit(); !admitted)
+        return std::unexpected(admitted.error());
     if (!verified)
         return std::unexpected(verified.error());
 
@@ -61,6 +71,8 @@ recover_flat_rhs(const FlatRhsRecoveryInput& input, io::SourceId manifest_source
         diagnostic->stage = Stage::Envelope;
     auto result = coupling::detail::read_checkpoint_flat_projected_rhs(
         *loaded, input.system, generation, limits.manifest.chunk, plan, stop);
+    if (const auto admitted = clock.admit(); !admitted)
+        return std::unexpected(admitted.error());
     if (result && diagnostic)
         *diagnostic = {};
     return result;

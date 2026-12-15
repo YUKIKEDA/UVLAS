@@ -59,6 +59,17 @@ struct WakeTransportRow {
     std::optional<DiscreteLoadVector> prescribed_position_direction;
 };
 
+/// The linear Newton defect and its negative inverse time-stencil action.
+/// The latter alone is not a solution when fluid velocity varies.
+struct WakeTransportCorrection {
+    WakeTransportCorrection(aero::detail::MaterialReleaseKey key, DiscreteLoadVector residual,
+                            DiscreteLoadVector correction) noexcept
+        : release(key), defect(residual), displacement(correction) {}
+    aero::detail::MaterialReleaseKey release;
+    DiscreteLoadVector defect;       ///< R + J delta, m/s. Without a direction delta is zero.
+    DiscreteLoadVector displacement; ///< -h defect (trapezoid) or -2h defect/3 (BDF2), m.
+};
+
 struct WakeTransportHistoryDirection {
     std::span<const NonpenetrationVector> previous, older; ///< XYZ, in release key order.
 };
@@ -88,6 +99,10 @@ public:
 
     [[nodiscard]] std::size_t size() const noexcept;
     [[nodiscard]] core::Result<WakeTransportRow> row(std::size_t) const noexcept;
+    /// Only for free transport. Reuse the checked time interval and retained precision.
+    [[nodiscard]] core::Result<WakeTransportCorrection>
+    free_correction(std::size_t, std::uint64_t maximum_steps,
+                    const std::stop_token& = {}) const noexcept;
     [[nodiscard]] WakeBirthMatch match_birth(aero::detail::MaterialReleaseKey,
                                              const WakeTransportClock&,
                                              const aero::detail::OwnedGeometry& origin,
