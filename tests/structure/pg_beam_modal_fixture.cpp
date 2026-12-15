@@ -5,6 +5,172 @@
 
 namespace {
 using namespace pg_mixed_input;
+void check_recovery(const coupling::detail::PgBeamRestShell& owner, Fixture& f,
+                    const structure::detail::PgBeamAxialInput& x, const pg_mixed::Rule& rule,
+                    const PgReferenceLimits& limits, core::Workspace& workspace,
+                    core::ResourcePlan& plan) {
+    using namespace coupling::detail;
+    using pg_mixed::M;
+    const auto& chart = x.attachment.chart();
+    const auto id = take(chart.identity());
+    const auto n = x.patch.reference_coordinates().size(), m = chart.free_columns().size();
+    std::vector<Vector> u(m), v(m), a(m), load(n);
+    PgBeamRestState state{id, core::NumericalGeneration{1}, {{}, u}, {{}, v}, {{}, a}, load};
+    const auto compute = [&](const auto& budget, core::ResourcePlan& memory) {
+        return owner.recover(x.patch, x.attachment, state, budget, workspace, memory);
+    };
+    auto stopped = limits;
+    stopped.cancellation = requested_stop_token();
+    core::ResourcePlan empty{0};
+    const auto reject = [&](auto result, core::FailureCode code) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == code);
+    };
+    reject(compute(stopped, empty), core::FailureCode::Cancelled);
+    reject(compute(limits, empty), core::FailureCode::ResourceExceeded);
+    state.generation = core::NumericalGeneration{2};
+    reject(compute(limits, plan), core::FailureCode::StaleGeneration);
+    state.generation = core::NumericalGeneration{1};
+    state.chart.bytes[0] ^= std::byte{1};
+    reject(compute(limits, plan), core::FailureCode::StaleGeneration);
+    state.chart = id;
+    state.velocity.free = state.velocity.free.first(m - 1);
+    reject(compute(limits, plan), core::FailureCode::InvalidInput);
+    state.velocity.free = v;
+    // Load an original trace row, offset from the joint. Its transpose
+    // on the plate is balanced without any deformation.
+    const auto rows = x.attachment.rows();
+    std::size_t row = 0;
+    while (row < rows.size() &&
+           (rows[row].translation.sign() == 0 || rows[row].reference_position[1].sign() == 0))
+        ++row;
+    REQUIRE(row < rows.size());
+    for (const auto& t : take(chart.original().row(static_cast<core::Index>(row))))
+        load[static_cast<std::size_t>(t.column)][2] =
+            take(t.coefficient.clone(limits.algebra, plan));
+    state.velocity.endpoint[2] = f.r("2");
+    state.velocity.endpoint[3] = f.r("1");
+    const auto balanced = take(compute(limits, plan));
+    const auto b = q(rows[row].translation), y = q(rows[row].reference_position[1]);
+    CHECK(q(balanced.world_force[2]) == b);
+    CHECK(q(balanced.local_moment[0]) == y);
+    CHECK(q(balanced.endpoint_power) == 2 * b + y);
+    CHECK(q(balanced.endpoint_power) != 0);
+    CHECK(q(balanced.endpoint_power) == -q(balanced.shell_power));
+    for (const auto& t : balanced.free_residual.values())
+        for (const auto& e : t)
+            CHECK(e.sign() == 0);
+    for (std::size_t j = 0; j < 6; ++j)
+        CHECK(q(balanced.endpoint_residual[j]) ==
+              -q((j < 3 ? balanced.world_force : balanced.local_moment)[j % 3]));
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < 3; ++j)
+            CHECK(q(balanced.shell_force.values()[i][j]) == -q(load[i][j]));
+    // General motion away from balance, with all three operators active.
+    const auto fill = [&](auto& variation, auto& free, unsigned seed) {
+        const auto sample = [&](std::size_t k) {
+            return f.r(std::to_string(static_cast<int>((seed * (k + 1)) % 17) - 8), "1024");
+        };
+        for (std::size_t k = 0; k < 6; ++k)
+            variation.endpoint[k] = sample(k);
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t k = 0; k < 3; ++k)
+                free[i][k] = sample(6 + 3 * i + k);
+    };
+    fill(state.displacement, u, 3);
+    fill(state.velocity, v, 7);
+    fill(state.acceleration, a, 11);
+    const auto before = plan.allocated_bytes();
+    const auto result = take(compute(limits, plan));
+    CAPTURE(plan.allocated_bytes() - before);
+    const auto check = [&](const auto& field, const auto& variation) {
+        REQUIRE(field.size() == n);
+        const auto& e = variation.endpoint;
+        for (std::size_t i = 0; i < m; ++i) {
+            const auto k = static_cast<std::size_t>(chart.free_columns()[i]);
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto p = (j + 1) % 3, r = (j + 2) % 3;
+                const auto arm = [&](std::size_t d) -> Q {
+                    return q(x.patch.reference_coordinates()[k][d]) -
+                           q(x.patch.translation()[k]) * q(x.endpoint.origin_metres[d]);
+                };
+                CHECK(q(field.values()[k][j]) == q(variation.free[i][j]) +
+                                                     q(x.patch.translation()[k]) * q(e[j]) +
+                                                     q(e[3 + p]) * arm(r) - q(e[3 + r]) * arm(p));
+            }
+        }
+        for (std::size_t k = 0; k < rows.size(); ++k) {
+            const auto terms = take(chart.original().row(static_cast<core::Index>(k)));
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto p = (j + 1) % 3, r = (j + 2) % 3;
+                const auto arm = [&](std::size_t d) -> Q {
+                    return q(rows[k].reference_position[d]) -
+                           q(rows[k].translation) * q(x.endpoint.origin_metres[d]);
+                };
+                Q sum{};
+                for (const auto& term : terms)
+                    sum += q(term.coefficient) *
+                           q(field.values()[static_cast<std::size_t>(term.column)][j]);
+                CHECK(sum == q(rows[k].translation) * q(e[j]) + q(e[3 + p]) * arm(r) -
+                                 q(e[3 + r]) * arm(p));
+            }
+        }
+    };
+    check(result.displacement, state.displacement);
+    check(result.velocity, state.velocity);
+    check(result.acceleration, state.acceleration);
+    const auto matrix = [&](std::span<const Vector> field) {
+        M data(static_cast<Eigen::Index>(n), 3);
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < 3; ++j)
+                data(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) =
+                    value(field[i][j]);
+        return data;
+    };
+    const M du = rule.gradients * matrix(result.displacement.values()),
+            dv = rule.gradients * matrix(result.velocity.values());
+    M stress(du.rows(), 3);
+    for (Eigen::Index k = 0; k < rule.weights.size(); ++k) {
+        const pg_mixed::Rotation d = du.middleRows<3>(3 * k), rate = dv.middleRows<3>(3 * k);
+        stress.middleRows<3>(3 * k) =
+            rule.weights[k] * (500 * (d + d.transpose()) + 1.5 * (rate + rate.transpose()) -
+                               rate.trace() * pg_mixed::Rotation::Identity());
+    }
+    const M inertia = rule.values.transpose() * (2 * rule.weights).asDiagonal() *
+                      (rule.values * matrix(result.acceleration.values()));
+    const M target = rule.gradients.transpose() * stress + inertia - matrix(load);
+    const double difference = (matrix(result.residual.values()) - target).norm() / target.norm();
+    CAPTURE(difference);
+    CHECK(difference < 1e-12);
+    std::vector<std::array<Q, 3>> expected(n);
+    for (std::size_t k = 0; k < m; ++k)
+        for (std::size_t j = 0; j < 3; ++j)
+            expected[static_cast<std::size_t>(chart.free_columns()[k])][j] =
+                q(result.free_residual.values()[k][j]);
+    std::array<Q, 6> action{};
+    Q power{};
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < 3; ++j) {
+            const auto p = (j + 1) % 3, r = (j + 2) % 3;
+            const auto arm = [&](std::size_t d) -> Q {
+                return q(x.patch.reference_coordinates()[i][d]) -
+                       q(x.patch.translation()[i]) * q(x.endpoint.origin_metres[d]);
+            };
+            const auto force = q(result.shell_force.values()[i][j]);
+            const auto residual = q(result.residual.values()[i][j]);
+            CHECK(residual == expected[i][j] + force);
+            power += force * q(result.velocity.values()[i][j]);
+            action[j] += q(x.patch.translation()[i]) * residual;
+            action[p + 3] += arm(r) * residual;
+            action[r + 3] -= arm(p) * residual;
+        }
+    CHECK(power == q(result.shell_power));
+    CHECK(power == -q(result.endpoint_power));
+    for (std::size_t j = 0; j < 6; ++j)
+        CHECK(q(result.endpoint_residual[j]) == action[j]);
+    CHECK(action[0] != -q(result.world_force[0]));
+}
+
 void check_shell(const PgPreparedPatch& patch, const pg_mixed::Model& data,
                  const pg_mixed::Rule& rule, const PgReferenceLimits& limits,
                  core::ResourcePlan& plan, Fixture& f) {
@@ -190,6 +356,7 @@ TEST_CASE("A prepared rigid trace and flat patch supply the joined beam spectrum
         CHECK(error < 1e-12);
         const pg_mixed::PreparedChart prepared{{*result, id}, std::move(columns)};
         const auto rule = pg_mixed::prepare(data);
+        check_recovery(*result, f, x, rule, limits, workspace, plan);
         pg_mixed::check_series(data, rule, &prepared);
         CHECK(id == take(chart.identity()));
     });
