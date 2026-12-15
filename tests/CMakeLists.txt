@@ -1007,6 +1007,15 @@ uvlas_add_test(structure.pg_prepared_patch
 target_include_directories(uvlas_test_structure_pg_prepared_patch
     PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
 
+uvlas_add_test(structure.pg_beam_mixed
+    LABELS verification V-PG V-JOINT
+    CONFIGURATIONS Release
+    TIMEOUT 600
+    SOURCES structure/pg_beam_mixed_fixture.cpp structure/pg_beam_mixed_newton.cpp
+            structure/pg_beam_mixed_beam.cpp structure/pg_beam_mixed_shell.cpp
+    LIBS uvlas_structure Boost::headers uvlas::eigen)
+target_include_directories(uvlas_test_structure_pg_beam_mixed PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
+
 uvlas_add_test(structure.pg_full_trace
     LABELS property negative verification V-PG V-JOINT
     TIMEOUT 240
