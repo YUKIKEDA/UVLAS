@@ -4076,7 +4076,8 @@ struct LinearTip {
 };
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
                  WeldCheck check = WeldCheck::Normal, TipError* previous = nullptr,
-                 LinearTip* linear_tip = nullptr, pg_mixed::Chain* modal_chain = nullptr) {
+                 LinearTip* linear_tip = nullptr, pg_mixed::Chain* modal_chain = nullptr,
+                 pg_mixed::Shell* shell = nullptr) {
     namespace m = aero::detail::p1;
     namespace pchip = aero::detail::pchip;
     namespace linear = numerics::linear;
@@ -4226,12 +4227,14 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             core::ScopeId{12},
             core::ScopeId{13},
             0.};
-        const auto order = static_cast<core::Index>(6 * count);
-        components.resize(6 * count);
-        modal_units.resize(6 * count);
+        const auto size = 6 * count + (shell ? shell->interior : 0);
+        const auto order = static_cast<core::Index>(size);
+        components.resize(size);
+        modal_units.resize(size);
         for (std::size_t i = 0; i < components.size(); ++i) {
-            modal_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
-            components[i] = i % 6 < 3 ? 1. : 2.;
+            modal_units[i] = {
+                static_cast<std::int8_t>(i >= 6 * count || i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
+            components[i] = i >= 6 * count || i % 6 < 3 ? 1. : 2.;
         }
         return eig::GeneralizedRequest{
             {{components, 4.},
@@ -4248,10 +4251,121 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
              linear::RetainedPrecision{core::NumericalGeneration{52}},
              {},
              nullptr},
-            {order, order, {6 * count, 0, 0, 1}, linear::EstimateAdmission{1U << 28U}},
+            {order, order, {size, 0, 0, 1}, linear::EstimateAdmission{1U << 28U}},
             {},
             false};
     };
+    if (shell) {
+        const auto request = modes_request(original.front());
+        const auto intervals = [](const auto& entries) {
+            std::vector<m::Interval> result;
+            result.reserve(entries.size());
+            for (const double x : entries)
+                result.push_back(c::enclosed_linear::finite_word(x));
+            return result;
+        };
+        auto stiffness = intervals(shell->stiffness);
+        const auto inertia = intervals(shell->mass);
+        // The independently placed plate is centred at (1,0,0) on its
+        // attachment face; orientation is the identity in world axes.
+        structure::detail::BeamMatrix3 axes{};
+        for (auto i : {0U, 4U, 8U})
+            axes[i] = q("1");
+        const structure::detail::BeamVector point{q("1"), {}, {}};
+
+        const c::PgBeamRestAttachment attached{
+            request.scales.context, original.back(), {axes, point},
+            shell->interior,        stiffness,       inertia};
+        const auto extract = [&](const auto& policy, const auto& plate) {
+            return c::solve_pg_beam_rest_modes(source, members, original, generations, plate,
+                                               policy, log, chain_limits, mass, 5000000, workspace,
+                                               plan);
+        };
+        const auto reject = [&](const auto& policy, const auto& plate, core::FailureCode expected) {
+            const auto rejected = extract(policy, plate);
+            REQUIRE_FALSE(rejected);
+            CHECK(rejected.error().code == expected);
+            unchanged();
+        };
+        auto stale = attached;
+        ++stale.endpoint.revision;
+        reject(request, stale, core::FailureCode::StaleGeneration);
+        const auto& other = members.back().trial.placement().ends[0];
+        reject(request,
+               c::PgBeamRestAttachment{request.scales.context,
+                                       original.back(),
+                                       {other.rotation, other.origin_metres},
+                                       shell->interior,
+                                       stiffness,
+                                       inertia},
+               core::FailureCode::StaleGeneration);
+        auto other_context = attached;
+        other_context.context.cache.chart = core::ChartGeneration{9};
+        reject(request, other_context, core::FailureCode::StaleGeneration);
+        axes[0] = q("-1");
+        axes[4] = q("-1");
+        reject(request, attached, core::FailureCode::StaleGeneration);
+        axes[0] = q("1");
+        axes[4] = q("1");
+        const auto saved = stiffness.back();
+        stiffness.back() = {m::integer(1).lower, {}};
+        reject(request, attached, core::FailureCode::InvalidInput);
+        stiffness.back() = saved;
+        auto short_input = attached;
+        short_input.mass = short_input.mass.subspan(1);
+        reject(request, short_input, core::FailureCode::InvalidInput);
+        auto limited = request;
+        --limited.limits.maximum_order;
+        reject(limited, attached, core::FailureCode::ResourceExceeded);
+        auto loose = request;
+        loose.accuracy.residual.budget = std::nextafter(1e-10, 1.);
+        reject(loose, attached, core::FailureCode::InvalidInput);
+        const auto result = extract(request, attached);
+        unchanged();
+        if (!result) {
+            FAIL("Joined beam modes failure " << static_cast<int>(result.error().code) << " at "
+                                              << plan.allocated_bytes());
+            return;
+        }
+        CAPTURE(plan.allocated_bytes(), result->residual_upper, result->normalization_upper,
+                result->orthogonality_upper);
+        INFO("Upper bounds " << std::scientific << result->residual_upper << " "
+                             << result->normalization_upper << " " << result->orthogonality_upper);
+        CHECK(result->endpoint == original.back());
+        CHECK(result->basis.generation() == core::NumericalGeneration{52});
+        CHECK(result->eigenvalues.generation() == core::NumericalGeneration{52});
+        CHECK(result->mass.generation() == attached.context.cache.matrix);
+        CHECK(result->stiffness.generation() == attached.context.cache.matrix);
+        CHECK(result->context == request.scales.context);
+        CHECK(result->residual_upper <= 1e-10);
+        CHECK(result->normalization_upper <= 1e-8);
+        CHECK(result->orthogonality_upper <= 1e-8);
+        const auto n = 6 * count + shell->interior;
+        REQUIRE(result->mass_error.size() == n);
+        REQUIRE(result->stiffness_error.size() == n);
+        REQUIRE(result->free_coordinates.size() == n);
+        for (std::size_t i = 0; i < n; ++i)
+            CHECK(result->free_coordinates.values()[i] == i + 6);
+        const auto unpack = [](const auto& data) {
+            const auto& pair = std::get<numerics::TwoWord<double>>(data.storage());
+            std::vector<double> words(pair.hi.values().size());
+            for (std::size_t i = 0; i < words.size(); ++i)
+                words[i] = pair.hi.values()[i] + pair.lo.values()[i];
+            return words;
+        };
+        shell->eigenvalues = unpack(result->eigenvalues);
+        shell->basis = unpack(result->basis);
+        shell->physical_k = unpack(result->stiffness);
+        shell->physical_m = unpack(result->mass);
+        REQUIRE(result->clamp_reactions.size() == n);
+        for (const auto& row : result->clamp_reactions.values()) {
+            for (const auto& part : {row.force_newtons, row.moment_newton_metres})
+                for (const auto& value : part)
+                    shell->reactions.push_back(
+                        std::ldexp(value.lower.mantissa.convert_to<double>(), value.lower.power));
+        }
+        return;
+    }
     if (check == WeldCheck::Spectrum || particles || rigid_tip) {
         const auto request = modes_request(original.front());
         const auto extract = [&](const auto& policy, const auto& ids) {
@@ -5332,7 +5446,8 @@ void clamp_chain(a::JsonToken& model) {
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
 }
 
-pg_mixed::Chain pg_mixed::circular_chain(std::size_t count) {
+namespace {
+a::JsonToken circular_input(std::size_t count) {
     const auto& section = bend_sections.front();
     auto input = weld_input(section, true, count);
     auto& model = input.field("model");
@@ -5345,8 +5460,17 @@ pg_mixed::Chain pg_mixed::circular_chain(std::size_t count) {
         .field("input")
         .set("maximum_typed_bytes", a::parse(std::to_string(1000000 * (count / 4))));
     configure_beam_wall_budget(input);
+    return input;
+}
+} // namespace
+void pg_mixed::joined_spectrum(std::size_t count, Shell& input) {
+    verify_weld(circular_input(count), bend_sections.front(), 0, WeldCheck::RestChain, nullptr,
+                nullptr, nullptr, &input);
+}
+pg_mixed::Chain pg_mixed::circular_chain(std::size_t count) {
     Chain result;
-    verify_weld(input, section, 0, WeldCheck::RestChain, nullptr, nullptr, &result);
+    verify_weld(circular_input(count), bend_sections.front(), 0, WeldCheck::RestChain, nullptr,
+                nullptr, &result);
     return result;
 }
 
