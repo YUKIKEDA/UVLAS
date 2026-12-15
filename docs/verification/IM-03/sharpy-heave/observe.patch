@@ -1,0 +1,16 @@
+--- a/tests/coupling/finite_wing_steady_test.cpp
++++ b/tests/coupling/finite_wing_steady_test.cpp
+@@ -1680,6 +1680,13 @@
+             const auto check = [&](std::size_t output, const a::ScaledEnclosure& real,
+                                    const a::ScaledEnclosure& imag) {
+                 const auto expected = sample.at("loads").at(output).get<std::array<double, 2>>();
++                if (heave && sample.at("k").get<double>() == .2 && !condensed) {
++                    std::cout << "A14 " << output << ' ' << std::setprecision(17)
++                              << unpack(real).center.convert_to<double>() << ' '
++                              << unpack(imag).center.convert_to<double>() << ' '
++                              << unpack(real).radius.convert_to<double>() << ' '
++                              << unpack(imag).radius.convert_to<double>() << '\n';
++                }
+                 const auto tolerance = rational_word(5e-10 * std::hypot(expected[0], expected[1]));
+                 check_within(unpack(real), rational_word(expected[0]), tolerance);
+                 check_within(unpack(imag), rational_word(expected[1]), tolerance);

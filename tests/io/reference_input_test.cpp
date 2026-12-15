@@ -1510,6 +1510,7 @@ $EndElements
         VariableThickness
     };
     Axes axes = Axes::None;
+    bool orthotropic_axes = false;
     bool shell_set = false;
     bool late_axis_mismatch = false;
     bool native_cards = false;
@@ -1682,6 +1683,16 @@ $EndElements
     SECTION("Element orientation and ply angle produce the same Case quarter turn") {
         physical = true;
         axes = Axes::Quarter;
+    }
+    SECTION("Orthotropic plies recover positive quarter-turn and identity frames") {
+        physical = true;
+        axes = Axes::Quarter;
+        orthotropic_axes = true;
+    }
+    SECTION("An orthotropic upper ply rejects a swapped Case material direction") {
+        physical = true;
+        axes = Axes::Difference;
+        orthotropic_axes = true;
     }
     SECTION("General source and Case rotations with the same exact angle cancel symbolically") {
         physical = true;
@@ -2111,6 +2122,12 @@ $EndElements
                                                    : "CQUAD4,701,90,10,20,40,99,30.0,0.0\n";
         source_text.replace(position, triangles.size(), face);
     }
+    if (orthotropic_axes) {
+        constexpr std::string_view isotropic = "MAT1,6,1.0,,0.0,1.0";
+        const auto index = source_text.find(isotropic);
+        REQUIRE(index != std::string::npos);
+        source_text.replace(index, isotropic.size(), "MAT8,6,130.0,9.0,.28");
+    }
     if (corner_claim) {
         constexpr std::string_view original = "PSHELL,90,6,0.25\n";
         const auto position = source_text.find(original);
@@ -2203,6 +2220,12 @@ $EndElements
             "coefficients",
             fixture::json(
                 R"([{"powers":[0,1],"coefficient":{"numerator":"-1","denominator":"1"}},{"powers":[1,0],"coefficient":{"numerator":"1","denominator":"1"}}])"));
+    }
+    if (orthotropic_axes) {
+        auto material = fixture::fragment("Material.orthotropic3d");
+        material.set("young", fixture::json("[130,9,1]"));
+        material.set("poisson", fixture::json("[0.28,0,0]"));
+        config.field("model").field("materials").elements.front() = std::move(material);
     }
     if (axes != Axes::None) {
         config.field("units").set("angle", fixture::json(R"("deg")"));
@@ -3103,6 +3126,18 @@ $EndElements
                     CHECK(upper.layer == core::LayerId{2});
                     CHECK(upper.degrees.sign() == 0);
                     CHECK(upper.ply_field != row.ply_field);
+                    if (orthotropic_axes) {
+                        // Rz(+90) maps +x to +y; Rz(0) leaves +x fixed.
+                        // Tangents refer to the frame before applying the ply angle.
+                        for (const auto& frame : records) {
+                            CHECK(frame.tangent[0].sign() > 0);
+                            CHECK(frame.tangent[1].sign() == 0);
+                            CHECK(frame.tangent[2].sign() == 0);
+                            CHECK(frame.normal[0].sign() == 0);
+                            CHECK(frame.normal[1].sign() == 0);
+                            CHECK(frame.normal[2].sign() > 0);
+                        }
+                    }
                     const auto shortage = prepare_case_nastran_planar_pg(
                         si, *result, rd::MeshShellId{1}, *native_quantities, preparation,
                         qualification, 1, workspace, plan);

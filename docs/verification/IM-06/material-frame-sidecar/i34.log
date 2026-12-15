@@ -1,0 +1,26 @@
+test_decimal_number_category_limits_and_context (__main__.CaseFileOperations.test_decimal_number_category_limits_and_context) ... ok
+test_dictionary_checks_schema_and_owns_the_copied_input (__main__.CaseFileOperations.test_dictionary_checks_schema_and_owns_the_copied_input) ... ok
+test_dictionary_preserves_binary64_and_ignores_the_python_digit_setting (__main__.CaseFileOperations.test_dictionary_preserves_binary64_and_ignores_the_python_digit_setting) ... ok
+test_dictionary_rejects_non_json_values_and_over_budget_input (__main__.CaseFileOperations.test_dictionary_rejects_non_json_values_and_over_budget_input) ... ok
+test_gmsh_sidecar_geometry_must_match_its_declaring_case (__main__.CaseFileOperations.test_gmsh_sidecar_geometry_must_match_its_declaring_case) ... ok
+test_inspection_returns_owned_original_bytes_and_rejects_disagreement (__main__.CaseFileOperations.test_inspection_returns_owned_original_bytes_and_rejects_disagreement) ... ok
+test_nastran_chain_section_dimensions_and_sources (__main__.CaseFileOperations.test_nastran_chain_section_dimensions_and_sources) ... ok
+test_original_case_and_exact_requirements_are_bound_before_recovery (__main__.CaseFileOperations.test_original_case_and_exact_requirements_are_bound_before_recovery) ... ok
+test_reference_digest_precedes_role_validation (__main__.CaseFileOperations.test_reference_digest_precedes_role_validation) ... ok
+test_restart_admission_and_path_limits (__main__.CaseFileOperations.test_restart_admission_and_path_limits) ... ok
+test_si_catalog_agrees_with_independent_r05_declarations (__main__.CaseFileOperations.test_si_catalog_agrees_with_independent_r05_declarations) ... ok
+test_si_catalog_follows_reaction_column_names_and_preserves_source (__main__.CaseFileOperations.test_si_catalog_follows_reaction_column_names_and_preserves_source) ... ok
+test_si_requirement_diagnostics_follow_source_rows (__main__.CaseFileOperations.test_si_requirement_diagnostics_follow_source_rows) ... ok
+test_sidecar_roles_are_read_at_the_shared_case_entry (__main__.CaseFileOperations.test_sidecar_roles_are_read_at_the_shared_case_entry) ... ok
+test_static_observation_references_across_input_routes (__main__.CaseFileOperations.test_static_observation_references_across_input_routes) ... ok
+test_unrecognized_reference_formats_require_matching_digest_first (__main__.CaseFileOperations.test_unrecognized_reference_formats_require_matching_digest_first) ... ok
+test_validation_and_owned_identity_agree_at_the_file_entry (__main__.CaseFileOperations.test_validation_and_owned_identity_agree_at_the_file_entry) ... ok
+test_weld_endpoints_on_file_and_dictionary_routes (__main__.CaseFileOperations.test_weld_endpoints_on_file_and_dictionary_routes) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 4.811s
+
+OK
+parametric 273 11052 Counter({1: 268, 2: 5})
+gmsh 275 11491 Counter({1: 270, 2: 5})
+nastran 273 11453 Counter({1: 268, 2: 5})
