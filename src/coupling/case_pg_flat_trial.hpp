@@ -84,6 +84,14 @@ private:
     std::optional<structure::detail::PgFlatNativeTangentWorkspace> tangent_;
 };
 
+/// One Newton solve owns both workspaces. Trial data never borrows their buffers.
+struct CasePgFlatStepScratch {
+    explicit CasePgFlatStepScratch(core::ResourcePlan& plan) noexcept
+        : action(plan), energy(plan) {}
+    structure::detail::PgFlatActionScratch action;
+    structure::detail::PgFlatEnergyScratch energy;
+};
+
 /// Own the gradients and original residual of one admissible fixed-chart trial.
 /// The chart's patches and prepared material/rule owners remain borrowed and
 /// immutable for the life of this object. The trial owns the dead load bounds.
@@ -93,11 +101,12 @@ public:
     CasePgFlatTrial(CasePgFlatTrial&&) noexcept = default;
     CasePgFlatTrial& operator=(CasePgFlatTrial&&) noexcept = default;
 
-    [[nodiscard]] static core::Result<CasePgFlatTrial> prepare(
-        const CasePgChart&, std::span<const CasePgFlatTrialPatch>,
-        structure::PgSparseChartInput placement_metres, const CasePgFlatTrialLimits&,
-        core::Workspace&, core::ResourcePlan&,
-        structure::detail::PgFlatForceGrid = structure::detail::PgFlatForceGrid::Standard) noexcept;
+    [[nodiscard]] static core::Result<CasePgFlatTrial>
+    prepare(const CasePgChart&, std::span<const CasePgFlatTrialPatch>,
+            structure::PgSparseChartInput placement_metres, const CasePgFlatTrialLimits&,
+            core::Workspace&, core::ResourcePlan&,
+            structure::detail::PgFlatForceGrid = structure::detail::PgFlatForceGrid::Standard,
+            structure::detail::PgFlatActionScratch* = nullptr) noexcept;
 
     [[nodiscard]] structure::detail::PgFlatOriginalResidual residual() const& noexcept {
         return {chart_, residual_.values(), reflection_invariant_ ? this : nullptr};
@@ -127,7 +136,8 @@ public:
     /// The linear coefficient preserves the full original residual interval.
     [[nodiscard]] core::Result<CasePgFlatDirectionalPotential>
     directional_potential(structure::PgSparseChartInput direction,
-                          const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+                          const structure::PgReferenceLimits&, core::ResourcePlan&,
+                          structure::detail::PgFlatEnergyScratch* = nullptr) const noexcept;
 
     /// Assemble one original upper triangle for every native scalar column.
     /// The result can be reused by the chart reducer without reintegrating elasticity.
@@ -198,8 +208,8 @@ public:
             const structure::detail::PgFlatReducedSystem&,
             const structure::detail::PgFlatNewtonCorrection&, const CasePgFlatTrialLimits&,
             core::Workspace&, core::ResourcePlan&,
-            structure::detail::PgFlatForceGrid =
-                structure::detail::PgFlatForceGrid::Standard) const noexcept;
+            structure::detail::PgFlatForceGrid = structure::detail::PgFlatForceGrid::Standard,
+            CasePgFlatStepScratch* = nullptr) const noexcept;
 
     [[nodiscard]] structure::PgSparseChartInput placement() const& noexcept {
         return {trial_.residual().chart, position_.values()};

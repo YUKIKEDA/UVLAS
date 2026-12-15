@@ -919,6 +919,7 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                 std::optional<CasePgFlatConvergenceReport> report;
                 using Stage = CasePgFlatEquilibriumStage;
                 CasePgFlatTangentScratch scratch{plan};
+                CasePgFlatStepScratch step_scratch{plan};
                 auto stage = Stage::AssembleTangent;
                 try {
                     for (std::uint64_t i = 0; i < policy.newton().maximum_iterations; ++i) {
@@ -1019,9 +1020,9 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                         using ForceGrid = pg::detail::PgFlatForceGrid;
                         const auto force_grid =
                             attempt_id == i ? ForceGrid::Standard : ForceGrid::Refined;
-                        auto next = partition_take(current.advance(source, owner, inputs, reduced,
-                                                                   correction, limits.trial,
-                                                                   workspace, plan, force_grid));
+                        auto next = partition_take(current.advance(
+                            source, owner, inputs, reduced, correction, limits.trial, workspace,
+                            plan, force_grid, &step_scratch));
                         previous = std::move(physical);
                         previous_id = trial_id;
                         current = std::move(next);

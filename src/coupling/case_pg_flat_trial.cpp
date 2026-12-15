@@ -300,7 +300,8 @@ core::Result<CasePgFlatTrial>
 CasePgFlatTrial::prepare(const CasePgChart& owner, std::span<const CasePgFlatTrialPatch> inputs,
                          pg::PgSparseChartInput placement_metres,
                          const CasePgFlatTrialLimits& limits, core::Workspace& workspace,
-                         core::ResourcePlan& plan, pg::detail::PgFlatForceGrid grid) noexcept {
+                         core::ResourcePlan& plan, pg::detail::PgFlatForceGrid grid,
+                         pg::detail::PgFlatActionScratch* scratch) noexcept {
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<CasePgFlatTrial> {
             try {
@@ -308,6 +309,8 @@ CasePgFlatTrial::prepare(const CasePgChart& owner, std::span<const CasePgFlatTri
                 math.cancel();
                 const auto& chart = owner.chart();
                 const auto id = partition_take(chart.identity());
+                if (scratch && &scratch->memory != &plan)
+                    partition_fail(FailureCode::InvalidInput);
                 if (placement_metres.identity != id)
                     partition_fail(FailureCode::StaleGeneration);
                 const auto layouts = chart.original().layout();
@@ -320,7 +323,8 @@ CasePgFlatTrial::prepare(const CasePgChart& owner, std::span<const CasePgFlatTri
                 constraint_cap.cancellation = limits.arithmetic.cancellation;
                 check_constraints(chart, placement_metres, constraint_cap, workspace, plan);
 
-                pg::detail::PgFlatActionScratch action_scratch{plan};
+                pg::detail::PgFlatActionScratch temporary{plan};
+                auto& action_scratch = scratch ? *scratch : temporary;
                 auto retained = allocate<Patch>(plan, inputs.size());
                 auto residual =
                     allocate<pg::PgShellCartesianEnclosure>(plan, placement_metres.values.size());
@@ -588,16 +592,17 @@ CasePgFlatTrial::apply(pg::PgSparseChartInput direction, const pg::PgReferenceLi
         });
 }
 
-core::Result<CasePgFlatDirectionalPotential>
-CasePgFlatTrial::directional_potential(pg::PgSparseChartInput direction,
-                                       const pg::PgReferenceLimits& limits,
-                                       core::ResourcePlan& plan) const noexcept {
+core::Result<CasePgFlatDirectionalPotential> CasePgFlatTrial::directional_potential(
+    pg::PgSparseChartInput direction, const pg::PgReferenceLimits& limits, core::ResourcePlan& plan,
+    pg::detail::PgFlatEnergyScratch* scratch) const noexcept {
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<CasePgFlatDirectionalPotential> {
             try {
                 ReferenceArithmetic math{limits, plan};
                 math.cancel();
+                if (scratch && &scratch->memory != &plan)
+                    partition_fail(FailureCode::InvalidInput);
                 if (patches_.size() == 0 || direction.identity != chart_)
                     partition_fail(FailureCode::StaleGeneration);
                 if (direction.values.size() != residual_.size())
@@ -605,7 +610,8 @@ CasePgFlatTrial::directional_potential(pg::PgSparseChartInput direction,
                 const auto live = partition_add(retained_rationals_,
                                                 partition_mul(components, direction.values.size()));
                 admit(math, live);
-                pg::detail::PgFlatEnergyScratch energy_scratch{plan};
+                pg::detail::PgFlatEnergyScratch temporary{plan};
+                auto& energy_scratch = scratch ? *scratch : temporary;
                 std::array<pg::PgMaterialEnclosure, 5> coefficients;
                 coefficients[0] = {math.copy(potential_.lower), math.copy(potential_.upper)};
                 for (std::size_t i = 0; i < direction.values.size(); ++i) {
@@ -888,8 +894,8 @@ core::Result<CasePgFlatIterate> CasePgFlatIterate::advance(
     const io::SiCase& source, const CasePgChart& owner,
     std::span<const CasePgFlatTrialPatch> inputs, const pg::detail::PgFlatReducedSystem& reduced,
     const pg::detail::PgFlatNewtonCorrection& correction, const CasePgFlatTrialLimits& limits,
-    core::Workspace& workspace, core::ResourcePlan& plan,
-    pg::detail::PgFlatForceGrid grid) const noexcept {
+    core::Workspace& workspace, core::ResourcePlan& plan, pg::detail::PgFlatForceGrid grid,
+    CasePgFlatStepScratch* scratch) const noexcept {
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<CasePgFlatIterate> {
             try {
@@ -938,7 +944,8 @@ core::Result<CasePgFlatIterate> CasePgFlatIterate::advance(
                 const auto direction = partition_take(
                     chart.tangent({parent.identity, values.values()}, cap, workspace, plan));
                 const auto potential = partition_take(trial_.directional_potential(
-                    {parent.identity, direction.values()}, remaining(math, live), plan));
+                    {parent.identity, direction.values()}, remaining(math, live), plan,
+                    scratch ? &scratch->energy : nullptr));
                 account(math, potential.work);
                 pg::PgReferenceCallInfo search_work{};
                 auto search = partition_take(
@@ -962,9 +969,9 @@ core::Result<CasePgFlatIterate> CasePgFlatIterate::advance(
                                                   limits.maximum_subdivisions, live, math);
                         continue;
                     }
-                    auto evaluated = CasePgFlatTrial::prepare(owner, inputs,
-                                                              {parent.identity, candidate.values()},
-                                                              limits, workspace, plan, grid);
+                    auto evaluated = CasePgFlatTrial::prepare(
+                        owner, inputs, {parent.identity, candidate.values()}, limits, workspace,
+                        plan, grid, scratch ? &scratch->action : nullptr);
                     if (!evaluated) {
                         switch (evaluated.error().code) {
                         case FailureCode::GeometryInvalid:

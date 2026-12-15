@@ -2249,8 +2249,23 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
     // On the unit-span rectangle, the mean square of the affine extension is 1/3.
     CHECK(inertial_work == Q{1, 30});
 
+    coupling::detail::CasePgFlatStepScratch step{memory};
+    core::ResourcePlan foreign{0};
+    const auto rejected = trial.directional_potential({id, direction}, work, foreign, &step.energy);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == core::FailureCode::InvalidInput);
+    const auto first_energy = memory.allocated_bytes();
     const auto directional =
-        fixture::take(trial.directional_potential({id, direction}, work, memory));
+        fixture::take(trial.directional_potential({id, direction}, work, memory, &step.energy));
+    const auto energy_bytes = memory.allocated_bytes() - first_energy;
+    const auto next_energy = memory.allocated_bytes();
+    const auto repeated =
+        fixture::take(trial.directional_potential({id, direction}, work, memory, &step.energy));
+    CHECK(memory.allocated_bytes() - next_energy < energy_bytes);
+    for (std::size_t i = 0; i < directional.coefficients.size(); ++i) {
+        CHECK(repeated.coefficients[i].lower == directional.coefficients[i].lower);
+        CHECK(repeated.coefficients[i].upper == directional.coefficients[i].upper);
+    }
     const auto& coefficients = directional.coefficients;
     CHECK(exact(coefficients[1].lower) <= Q{-1, 25});
     CHECK(exact(coefficients[1].upper) >= Q{-1, 25});
@@ -2282,8 +2297,32 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
                     candidate_coordinates[i][axis] =
                         own(exact(reference[i][axis]) + alpha * exact(direction[i][axis]), work,
                             memory);
-            const auto actual = fixture::take(CasePgFlatTrial::prepare(
-                chart, inputs, {id, candidate_coordinates}, caps, workspace, memory));
+            const auto evaluate = [&](core::ResourcePlan& plan) {
+                return CasePgFlatTrial::prepare(
+                    chart, inputs, {id, candidate_coordinates}, caps, workspace, plan,
+                    pg::detail::PgFlatForceGrid::Standard, &step.action);
+            };
+            const auto invalid = evaluate(foreign);
+            REQUIRE_FALSE(invalid);
+            CHECK(invalid.error().code == core::FailureCode::InvalidInput);
+            CHECK(foreign.allocated_bytes() == 0);
+            const auto first = memory.allocated_bytes();
+            const auto actual = fixture::take(evaluate(memory));
+            const auto bytes = memory.allocated_bytes() - first;
+            const auto next = memory.allocated_bytes();
+            const auto replay = fixture::take(evaluate(memory));
+            CHECK(memory.allocated_bytes() - next < bytes);
+            CHECK(replay.potential().lower == actual.potential().lower);
+            CHECK(replay.potential().upper == actual.potential().upper);
+            const auto a = actual.residual().values;
+            const auto b = replay.residual().values;
+            REQUIRE(a.size() == b.size());
+            REQUIRE(a.data() != b.data());
+            for (std::size_t i = 0; i < a.size(); ++i)
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    CHECK(a[i][axis].lower == b[i][axis].lower);
+                    CHECK(a[i][axis].upper == b[i][axis].upper);
+                }
             CHECK(exact(actual.potential().lower) <= expected);
             CHECK(exact(actual.potential().upper) >= expected);
         }
