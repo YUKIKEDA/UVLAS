@@ -106,6 +106,14 @@ struct CaseBeamFirstTaylorEnd {
     const CaseBeamFirstProjectionLimits&, const structure::PgReferenceLimits&,
     const CaseBeamMassLimits&, core::ResourcePlan&) noexcept;
 
+/// The state already owns the qualified cold parent. Acceleration is used in
+/// the momentum stage, never to eliminate the first velocity.
+[[nodiscard]] core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_first_candidate(
+    const CaseBeamStepState&, const structure::ExactRational& step_seconds,
+    const std::array<CaseBeamFirstChartCoordinates, 2>&, core::Precision,
+    const CaseBeamFirstProjectionLimits&, const structure::PgReferenceLimits&,
+    const CaseBeamMassLimits&, core::ResourcePlan&) noexcept;
+
 /// Resolve a BDF2 candidate using the actual two-state ancestry. The current
 /// chart is anchored on the immediately preceding physical orientation.
 [[nodiscard]] core::Result<std::array<CaseBeamPhysicalNode, 2>>

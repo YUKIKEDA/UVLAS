@@ -4,6 +4,7 @@
 #include "pg_reference_polynomials.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace uvlas::structure::detail {
 namespace {
@@ -18,9 +19,10 @@ struct Interval {
 };
 using Vector = std::array<Interval, 3>;
 
-Integer rounded_down(const Integer& numerator, const Integer& denominator) {
-    const Integer quotient = numerator / denominator;
-    return numerator < 0 && numerator % denominator != 0 ? Integer{quotient - 1} : quotient;
+template <class Word>
+Word rounded_down(const Word& numerator, const Word& denominator) {
+    const Word quotient = numerator / denominator;
+    return numerator < 0 && numerator % denominator != 0 ? Word{quotient - 1} : quotient;
 }
 
 Interval endpoints(Integer lower, Integer upper) {
@@ -40,10 +42,23 @@ struct Intervals {
         return endpoints(rounded_down(scaled, d), -rounded_down(-scaled, d));
     }
     Interval exact_interval(const R& x) {
-        if (x.numerator_bits() > 768U - grid_bits || x.denominator_bits() > 768U)
+        if (x.numerator_bits() <= 768U - grid_bits && x.denominator_bits() <= 768U) {
+            const auto p = rank_fraction<Integer>(x);
+            return ratio(p.numerator, p.denominator);
+        }
+        // Composing exact rotations across a restart can grow the fraction
+        // without growing its value. Only the conversion needs wider words.
+        constexpr unsigned bits = std::numeric_limits<RankCell>::digits;
+        if (x.numerator_bits() > bits - grid_bits || x.denominator_bits() > bits)
             partition_fail(FailureCode::ResourceExceeded);
-        const auto p = rank_fraction<Integer>(x);
-        return ratio(p.numerator, p.denominator);
+        exact.charge();
+        const auto p = rank_fraction<RankCell>(x);
+        const RankCell scaled = p.numerator * RankCell{grid};
+        const auto lo = rounded_down(scaled, p.denominator);
+        const auto hi = -rounded_down(-scaled, p.denominator);
+        if (rank_bits(lo) > endpoint_bits || rank_bits(hi) > endpoint_bits)
+            partition_fail(FailureCode::ResourceExceeded);
+        return {Integer{lo}, Integer{hi}};
     }
     Interval add(const Interval& a, const Interval& b) {
         exact.charge();

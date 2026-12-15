@@ -1149,35 +1149,123 @@ struct NativeMomentTables {
     std::span<const unsigned> indices;
 };
 
+void add_native_product(Integer&, const Integer&, const Integer&, ReferenceArithmetic&);
+
+// Clear the denominators of the two gradient rows and the Lamé moduli.
+// Borrow the moment workspace only until the polynomial is complete.
+bool integer_material(unsigned first, unsigned second,
+                      std::span<const PgFlatGradientTerm* const> gradient, const R& lambda,
+                      const R& mu, std::span<R> coefficient, ReferenceArithmetic& math,
+                      std::span<Integer> workspace) {
+    const auto lanes = partition_mul(gradient.size(), dim);
+    if (partition_mul(gradient.size(), gradient.size()) <= strain_slots ||
+        workspace.size() < partition_add(strain_slots, lanes))
+        return false;
+    const unsigned i = first / dim, j = first % dim, k = second / dim, l = second % dim;
+    const auto sums = workspace.first(strain_slots);
+    const auto right = workspace.last(static_cast<std::size_t>(lanes));
+    try {
+        Integer unit = 1, material = 1;
+        include_denominator(material, lambda, math);
+        include_denominator(material, mu, math);
+        const auto a = scale_native(material, lambda, math);
+        const auto b = scale_native(material, mu, math);
+        std::uint64_t width = 0;
+        for (const auto* x : gradient) {
+            math.visit(1);
+            for (unsigned axis = 0; axis < dim; ++axis) {
+                for (const auto row : {i, k}) {
+                    const auto& value = x->tensor[row * dim + axis];
+                    include_denominator(unit, value, math);
+                    width = std::max(width, value.numerator_bits());
+                }
+            }
+        }
+        const auto cap = math.limits.algebra.maximum_work_bits;
+        const auto pairs = partition_mul(gradient.size(), gradient.size());
+        const auto extra = partition_log(partition_mul(2 + dim, pairs));
+        const auto product_bits = partition_mul(2, partition_add(rank_bits(unit), width));
+        check_native_width(
+            partition_add(product_bits, partition_add(extra, std::max(rank_bits(a), rank_bits(b)))),
+            cap);
+        check_native_width(partition_add(partition_mul(2, rank_bits(unit)), rank_bits(material)),
+                           cap);
+        math.charge(2);
+        const Integer denominator = unit * unit * material;
+        for (auto& sum : sums)
+            sum = 0;
+        for (std::size_t y = 0; y < gradient.size(); ++y) {
+            math.visit(1);
+            for (unsigned axis = 0; axis < dim; ++axis)
+                right[y * dim + axis] =
+                    scale_native(unit, gradient[y]->tensor[k * dim + axis], math);
+        }
+        for (const auto* x : gradient) {
+            std::array<Integer, dim> left;
+            math.charge(1 + dim);
+            for (unsigned axis = 0; axis < dim; ++axis)
+                left[axis] = scale_native(unit, x->tensor[i * dim + axis], math);
+            const Integer normal = a * left[j];
+            for (auto& v : left)
+                v *= b;
+            for (std::size_t y = 0; y < gradient.size(); ++y) {
+                math.visit(1);
+                const auto& t = *gradient[y];
+                auto& q = sums[strain_key({x->u + t.u, x->v + t.v, x->depth + t.depth})];
+                const auto row = right.subspan(y * dim, dim);
+                add_native_product(q, normal, row[l], math);
+                add_native_product(q, left[l], row[j], math);
+                if (j == l)
+                    for (unsigned axis = 0; axis < dim; ++axis)
+                        add_native_product(q, left[axis], row[axis], math);
+            }
+        }
+        for (std::size_t n = 0; n < sums.size(); ++n) {
+            math.visit(1);
+            if (sums[n] != 0)
+                coefficient[n] = reduced_integer(std::move(sums[n]), denominator, math);
+        }
+        return true;
+    } catch (const PartitionAbort& error) {
+        if (!exact_width_exceeded(error.failure))
+            throw;
+        for (auto& value : coefficient)
+            value = {};
+        return false;
+    }
+}
+
 void tangent_polynomial(unsigned first, unsigned second,
                         std::span<const PgFlatGradientTerm* const> gradient, const Stress& s,
                         const IsotropicLaw& law, const R& mu, std::span<R> coefficient,
-                        ReferenceArithmetic& math) {
+                        ReferenceArithmetic& math, std::span<Integer> workspace) {
     const unsigned i = first / dim, j = first % dim;
     const unsigned k = second / dim, l = second % dim;
-    R product;
-    const auto add = [&](R& q, const R& x, const R& y) {
-        if (x.sign() == 0 || y.sign() == 0)
-            return;
-        multiply_exact(product, x, y, math);
-        accumulate_exact(q, product, math);
-    };
-    R f_ij, f_il;
-    std::array<R, dim> gram_left;
-    for (const auto* x : gradient) {
-        multiply_exact(f_ij, x->tensor[first], law.lambda, math);
-        multiply_exact(f_il, x->tensor[i * dim + l], mu, math);
-        if (j == l)
-            for (unsigned a = 0; a < dim; ++a)
-                multiply_exact(gram_left[a], x->tensor[i * dim + a], mu, math);
-        for (const auto* y : gradient) {
-            math.visit(1);
-            auto& q = coefficient[strain_key({x->u + y->u, x->v + y->v, x->depth + y->depth})];
-            add(q, f_ij, y->tensor[second]);
-            add(q, f_il, y->tensor[k * dim + j]);
+    if (!integer_material(first, second, gradient, law.lambda, mu, coefficient, math, workspace)) {
+        R product;
+        const auto add = [&](R& q, const R& x, const R& y) {
+            if (x.sign() == 0 || y.sign() == 0)
+                return;
+            multiply_exact(product, x, y, math);
+            accumulate_exact(q, product, math);
+        };
+        R f_ij, f_il;
+        std::array<R, dim> gram_left;
+        for (const auto* x : gradient) {
+            multiply_exact(f_ij, x->tensor[first], law.lambda, math);
+            multiply_exact(f_il, x->tensor[i * dim + l], mu, math);
             if (j == l)
                 for (unsigned a = 0; a < dim; ++a)
-                    add(q, gram_left[a], y->tensor[k * dim + a]);
+                    multiply_exact(gram_left[a], x->tensor[i * dim + a], mu, math);
+            for (const auto* y : gradient) {
+                math.visit(1);
+                auto& q = coefficient[strain_key({x->u + y->u, x->v + y->v, x->depth + y->depth})];
+                add(q, f_ij, y->tensor[second]);
+                add(q, f_il, y->tensor[k * dim + j]);
+                if (j == l)
+                    for (unsigned a = 0; a < dim; ++a)
+                        add(q, gram_left[a], y->tensor[k * dim + a]);
+            }
         }
     }
     if (i == k) {
@@ -1896,6 +1984,16 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
     auto odd = outward_grid ? Integer{1} : Integer{denominator >> twos};
     const NativeDenominator scale{std::move(denominator), std::move(odd), twos};
 
+    // Both contractions have the same product-width bound. Retain the
+    // temporary limbs until this volume is complete, never across calls.
+    Integer product;
+    const auto accumulate = [&](Integer& sum, const Integer& x, const Integer& y) {
+        if (x == 0 || y == 0)
+            return;
+        math.charge(2);
+        boost::multiprecision::multiply(product, x, y);
+        sum += product;
+    };
     NativeProbePowers probes;
     std::size_t used = 0;
     for (std::size_t right = 0; right < columns.size(); ++right) {
@@ -1927,9 +2025,8 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
                                     moments.indices[packed_key(a * dim + j, b * dim + l)];
                                 const auto& table = scaled_moments[table_index];
                                 if (table.size() != 0)
-                                    add_native_product(response[a * dim + b][j],
-                                                       right_coefficients[index][l], table[key],
-                                                       math);
+                                    accumulate(response[a * dim + b][j],
+                                               right_coefficients[index][l], table[key]);
                             }
                     }
                 }
@@ -1947,8 +2044,8 @@ std::optional<std::size_t> assemble_scaled_native(std::span<PgFlatNativeStiffnes
                 for (unsigned b = 0; b < dim; ++b)
                     for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a)
                         for (unsigned j = 0; j < dim; ++j)
-                            add_native_product(block[a * dim + b], left_coefficients[index][j],
-                                               response[a * dim + b][j], math);
+                            accumulate(block[a * dim + b], left_coefficients[index][j],
+                                       response[a * dim + b][j]);
             }
             for (unsigned b = 0; b < dim; ++b)
                 for (unsigned a = 0; a < (left == right ? b + 1 : dim); ++a) {
@@ -2295,6 +2392,45 @@ PgFlatTangentMoments::PgFlatTangentMoments(const PgFlatVolumeGradient& f, R&& me
       entries_(std::move(entries)),
       entry_indices_(entry_indices) {}
 
+core::Result<PgFlatTangentMoments> PgFlatTangentMoments::prepare_viscosity(
+    const PgFlatMoments& moments, PgFlatRestViscosity viscosity, const PgFlatVolumeGradient& f,
+    const PgReferenceLimits& limits, core::ResourcePlan& memory) noexcept {
+    return core::guard_entry(
+        operation, core::FailureCode::InvalidInput, {},
+        [&]() -> core::Result<PgFlatTangentMoments> {
+            try {
+                ReferenceArithmetic math{limits, memory};
+                math.cancel();
+                if (f.kind != PgFlatGradientKind::Placement ||
+                    moments.plane().size() != planar_count(moment_plane) ||
+                    moments.depth().size() != moment_depth + 1)
+                    partition_fail(core::FailureCode::InvalidInput);
+                check_terms(f, math);
+                constexpr auto shared_live =
+                    planar_count(moment_plane) + moment_depth + 1 + reference_live_rationals;
+                const auto gradient_slots = partition_mul(gradient_lanes, f.terms.size());
+                if (!has_identity_gradient(f, math))
+                    partition_fail(core::FailureCode::Unsupported);
+                math.admit(
+                    partition_add(shared_live + std::uint64_t{3} * strain_slots, gradient_slots));
+                const IsotropicLaw material{viscosity.lambda, viscosity.twice_mu};
+                const auto bulk =
+                    math.add(material.twice_mu, math.mul(math.constant("3"), material.lambda));
+                if (material.twice_mu.sign() < 0 || bulk.sign() < 0)
+                    partition_fail(core::FailureCode::InvalidInput);
+                auto tables =
+                    integrate_reference_tangent(moments, f.jacobian_cubic_metres, material, math);
+                auto measure = math.copy(f.jacobian_cubic_metres);
+                math.cancel();
+                return PgFlatTangentMoments{
+                    f,  std::move(measure), std::move(tables), reference_tangent_indices,
+                    {}, math.info()};
+            } catch (const PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            }
+        });
+}
+
 core::Result<PgFlatTangentMoments>
 PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElasticLaw& law,
                               const PgFlatVolumeGradient& f, const PgReferenceLimits& limits,
@@ -2360,11 +2496,14 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                 second_piola(green, material, math, stress);
                 const auto [active, count] = active_terms(center, math);
                 auto scratch = allocate<R>(math, strain_slots);
+                if (partition_mul(count, count) > strain_slots)
+                    workspace = polynomial_workspace(retained, math);
                 Entries entries;
                 for (unsigned second = 0; second < gradient_lanes; ++second) {
                     for (unsigned first = 0; first <= second; ++first) {
                         tangent_polynomial(first, second, active.values().first(count), stress,
-                                           material, mu, scratch.values(), math);
+                                           material, mu, scratch.values(), math,
+                                           workspace.values());
                         const auto index = packed_key(first, second);
                         entries[index] = integrate_tangent_polynomial(
                             scratch.values(), moments, f.jacobian_cubic_metres, math, retained,
