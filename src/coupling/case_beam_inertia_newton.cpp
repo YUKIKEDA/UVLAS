@@ -2214,16 +2214,16 @@ core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_first_candid
                                          projection, limits, mass, plan);
 }
 
-core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_second_candidate(
-    const CaseBeamStepState& first, const CaseBeamStepState& initial,
+core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_bdf2_candidate(
+    const CaseBeamStepState& parent, const CaseBeamStepState& older,
     const structure::ExactRational& step_seconds,
     const std::array<CaseBeamFirstChartCoordinates, 2>& increment, core::Precision representation,
     const CaseBeamFirstProjectionLimits& projection, const structure::PgReferenceLimits& limits,
     const CaseBeamMassLimits& mass, core::ResourcePlan& plan) noexcept {
-    if (!first.accepted().active() ||
-        first.history().velocity.predecessor != initial.history().velocity.accepted)
+    if (!parent.accepted().active() || !older.accepted().active() ||
+        parent.history().velocity.predecessor != older.history().velocity.accepted)
         return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
-    return resolve_loaded_beam_candidate(first.placement(), first.velocity(), &initial,
+    return resolve_loaded_beam_candidate(parent.placement(), parent.velocity(), &older,
                                          step_seconds, &increment, nullptr, representation,
                                          projection, limits, mass, plan);
 }
@@ -2954,7 +2954,8 @@ core::Result<CaseBeamInertiaNewton> CaseBeamInertiaNewton::prepare_first_with_hi
     return guarded([&]() -> core::Result<CaseBeamInertiaNewton> {
         const auto target = trial.target();
         const auto& reference = take(owner.view()).get();
-        if (!trial.active() || target.parent != stamp || start.target.parent.has_value() ||
+        if (!trial.active() || target.parent != stamp ||
+            start.target.parent.has_value() != (v0.time.interval != 0) ||
             placement.target != target || placement.generations != generations ||
             start.generations != generations || placement.chart_anchors != start.chart_anchors ||
             placement.beam != reference.beam ||
@@ -3247,7 +3248,7 @@ core::Result<CaseBeamInitialAccelerationBalance> CaseBeamInertiaNewton::recover_
     const CaseBeamEndpointBalanceRequest& request, CaseBeamInertiaWorkspace& workspace,
     core::ResourcePlan& plan, const CaseBeamInitialStateAccuracy* state_accuracy) noexcept {
     return guarded([&]() -> core::Result<CaseBeamInitialAccelerationBalance> {
-        if (trial.target().parent.has_value())
+        if (trial.target().parent.has_value() != (current.time.interval != 0))
             throw ArithmeticStop{FailureCode::StaleGeneration};
         require_right_start(current.time);
         auto geometry = exact_limits;

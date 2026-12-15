@@ -59,9 +59,9 @@ struct CheckpointFingerprintRecord {
     using Emit = core::Result<void> (*)(const CheckpointFingerprintRecord&,
                                         CheckpointFingerprintSink&) noexcept;
     std::string_view key;
-    std::uint64_t encoded_size;
-    const void* source;
-    Emit emit;
+    std::uint64_t encoded_size{};
+    const void* source{};
+    Emit emit{};
 };
 
 struct CheckpointFingerprintGroup {

@@ -1,8 +1,11 @@
 #pragma once
 
 #include "reference_file_snapshot.hpp"
+#include "result_documents.hpp"
 
+#include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <stop_token>
 #include <string_view>
 
@@ -13,10 +16,26 @@ struct ResultInspectionFailure {
     std::string_view subject;
 };
 
-/// Return the original status bytes of a result whose metadata and optional resolved case agree.
-[[nodiscard]] std::expected<io::detail::ReferenceFileSnapshot, ResultInspectionFailure>
-inspect_result_file(const std::filesystem::path&, const std::stop_token& = {}) noexcept;
+struct VerifiedResultFiles {
+    io::detail::ReferenceFileSnapshot status;
+    io::detail::ReferenceFileSnapshot provenance;
+    io::detail::ResultProvenance identities;
+    std::optional<io::detail::ReferenceFileSnapshot> resolved_case;
+};
 
-int inspect_result(const std::filesystem::path&);
+/// Read the metadata and any declared resolved Case from one open directory.
+/// The identities describe only the bytes authenticated by this call.
+[[nodiscard]] std::expected<VerifiedResultFiles, ResultInspectionFailure>
+read_verified_result_files(const std::filesystem::path&, core::ResourcePlan&,
+                           const std::stop_token&) noexcept;
+
+enum class InspectionOutput : std::uint8_t { Status, Provenance, ResolvedCase };
+
+/// Return the selected original bytes of a result whose metadata and optional resolved case agree.
+[[nodiscard]] std::expected<io::detail::ReferenceFileSnapshot, ResultInspectionFailure>
+inspect_result_file(const std::filesystem::path&, InspectionOutput,
+                    const std::stop_token& = {}) noexcept;
+
+int inspect_result(const std::filesystem::path&, InspectionOutput);
 
 } // namespace uvlas::app

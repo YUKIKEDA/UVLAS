@@ -1,6 +1,10 @@
 #include "case_schema_test_adapter.hpp"
 #include "resolved_case_document.hpp"
 #include "source_digest.hpp"
+#if defined(_WIN32) || defined(__linux__)
+#include "reference_file_test_fixture.hpp"
+#include "result_publication.hpp"
+#endif
 
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
@@ -120,6 +124,7 @@ TEST_CASE("Resolved UTF-8 and result provenance own the same SI case", "[IO4-01]
         const auto bytes = documents.resolved_case.text();
         const auto resolved = Json::parse(bytes);
         const auto& rows = resolved.at("quantities");
+        CHECK(Json::parse(documents.resolved_case.quantity_records()) == rows);
         const auto& defaults = resolved.at("structural_defaults");
         CHECK(resolved.at("original_units").at("length") == "mm");
         CHECK(defaults.at("provenance_missing") == true);
@@ -205,3 +210,73 @@ TEST_CASE("Resolved UTF-8 and result provenance own the same SI case", "[IO4-01]
     CHECK(provenance.at("resolved_case_sha256") == sha256(bundle.resolved_case.text()));
 }
 } // namespace
+
+#if defined(_WIN32) || defined(__linux__)
+TEST_CASE("Result publication never replaces an existing directory",
+          "[IO4-01][IO4-05][FD-11][negative][verification]") {
+    namespace fs = std::filesystem;
+    const test::reference_file_fixture::Tree tree;
+    const auto path = tree.root / u8"結果";
+    const auto input = prepare(test::schema_adapter::root().wire());
+    core::ResourcePlan plan{build_budget};
+    const auto bundle = take(write_resolved_result_documents(
+        input.value, take(ResultStatus::completed()), limits, output_budget, plan, {}));
+    constexpr std::string_view csv = "a,b\r\n1,2\r\n";
+    const auto read = [&](std::string_view name) {
+        std::ifstream file(path / name, std::ios::binary);
+        REQUIRE(file.good());
+        return std::string{std::istreambuf_iterator<char>{file}, {}};
+    };
+    SECTION("all four files become visible together and a retry cannot overwrite them") {
+        REQUIRE(publish_result_directory(path, bundle, plan, {}, csv));
+        CHECK_FALSE(publish_result_directory(path, bundle, plan, {}, "replacement"));
+        CHECK(read("observations.csv") == csv);
+        CHECK(read("resolved-case.json") == bundle.resolved_case.text());
+        CHECK(read("provenance.json") == bundle.result.provenance());
+        CHECK(read("status.json") == bundle.result.status());
+        CHECK(std::distance(fs::directory_iterator(tree.root), fs::directory_iterator{}) == 1);
+    }
+    SECTION("a deadline reached after staging prevents publication and permits retry") {
+        const std::uint64_t elapsed = 42;
+        const ResultPublicationDeadline deadline{
+            &elapsed, 42,
+            [](const void* clock, std::uint64_t limit) noexcept -> core::Result<void> {
+                if (*static_cast<const std::uint64_t*>(clock) >= limit)
+                    return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded,
+                                                         core::Operation::WriteResults});
+                return {};
+            }};
+        const auto refused = publish_result_directory(path, bundle, plan, {}, csv, &deadline);
+        REQUIRE_FALSE(refused);
+        CHECK(refused.error().code == core::FailureCode::ResourceExceeded);
+        CHECK(fs::is_empty(tree.root));
+        auto later = deadline;
+        ++later.limit_ns;
+        REQUIRE(publish_result_directory(path, bundle, plan, {}, csv, &later));
+        CHECK(read("observations.csv") == csv);
+    }
+    SECTION("an empty directory is still an existing destination") {
+        REQUIRE(fs::create_directory(path));
+        CHECK_FALSE(publish_result_directory(path, bundle, plan, {}));
+        CHECK(fs::is_empty(path));
+    }
+    SECTION("no partial publication on cancellation or scratch exhaustion") {
+        core::ResourcePlan empty{0};
+        const auto denied = publish_result_directory(path, bundle, empty, {});
+        REQUIRE_FALSE(denied);
+        CHECK(denied.error().operation == core::Operation::WriteResults);
+        CHECK(denied.error().code == core::FailureCode::ResourceExceeded);
+        // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+        std::stop_source cancel;
+        REQUIRE(cancel.request_stop());
+        const auto stopped = publish_result_directory(path, bundle, plan, cancel.get_token());
+        REQUIRE_FALSE(stopped);
+        CHECK(stopped.error().code == core::FailureCode::Cancelled);
+        CHECK_FALSE(publish_result_directory(path, bundle, plan, {}, ""));
+        CHECK(fs::is_empty(tree.root));
+        REQUIRE(publish_result_directory(path, bundle, plan, {}));
+        CHECK_FALSE(fs::exists(path / "observations.csv"));
+        CHECK(read("status.json") == bundle.result.status());
+    }
+}
+#endif
