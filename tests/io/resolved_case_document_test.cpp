@@ -255,6 +255,29 @@ TEST_CASE("Result publication never replaces an existing directory",
         REQUIRE(publish_result_directory(path, bundle, plan, {}, csv, &later));
         CHECK(read("observations.csv") == csv);
     }
+    SECTION("an interrupt at the final deadline check beats publication, but not a prior commit") {
+        struct LateInterrupt {
+            mutable std::atomic_flag flag{};
+        };
+        const LateInterrupt signal;
+        const PublicationDeadline deadline{
+            &signal, 42, [](const void* clock, std::uint64_t) noexcept -> core::Result<void> {
+                static_cast<const LateInterrupt*>(clock)->flag.test_and_set();
+                return {};
+            }};
+        const auto cancelled =
+            publish_result_directory(path, bundle, plan, {}, csv, &deadline, nullptr, &signal.flag);
+        REQUIRE_FALSE(cancelled);
+        CHECK(cancelled.error().code == core::FailureCode::Cancelled);
+        CHECK(signal.flag.test());
+        CHECK(fs::is_empty(tree.root));
+        signal.flag.clear();
+        REQUIRE(
+            publish_result_directory(path, bundle, plan, {}, csv, nullptr, nullptr, &signal.flag));
+        signal.flag.test_and_set();
+        CHECK(read("status.json") == bundle.result.status());
+        CHECK(read("observations.csv") == csv);
+    }
     SECTION("an empty directory is still an existing destination") {
         REQUIRE(fs::create_directory(path));
         CHECK_FALSE(publish_result_directory(path, bundle, plan, {}));

@@ -4,11 +4,79 @@
 #include "uvlas/core/build_info.hpp"
 #include "validate_case.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <stop_token>
 #include <string_view>
+#include <thread>
+
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__linux__)
+#include <signal.h>
+#endif
 
 namespace {
+
+// A CLI process runs exactly one command. Never enter the stop machinery
+// (locks and consumer callbacks) from an asynchronous signal handler.
+constinit std::atomic_flag interrupted{};
+
+#if defined(_WIN32)
+BOOL WINAPI handle_interrupt(DWORD event) noexcept {
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT)
+        return FALSE;
+    interrupted.test_and_set(std::memory_order_relaxed);
+    return TRUE;
+}
+#elif defined(__linux__)
+extern "C" void handle_interrupt(int) noexcept {
+    interrupted.test_and_set(std::memory_order_relaxed);
+}
+#endif
+
+bool install_interrupt_handler() noexcept {
+#if defined(_WIN32)
+    // A GUI host can start the CLI with redirected streams and no console.
+    return GetConsoleCP() == 0 || SetConsoleCtrlHandler(handle_interrupt, TRUE) != FALSE;
+#elif defined(__linux__)
+    struct sigaction previous{};
+    if (sigaction(SIGINT, nullptr, &previous) != 0)
+        return false;
+    if (previous.sa_handler == SIG_IGN)
+        return true; // Preserve a launching shell's background-job policy.
+    struct sigaction action{};
+    action.sa_handler = handle_interrupt;
+    action.sa_flags = SA_RESTART;
+    return sigemptyset(&action.sa_mask) == 0 && sigaction(SIGINT, &action, nullptr) == 0;
+#else
+    return true;
+#endif
+}
+
+template <class Command>
+int interruptible(Command command) {
+    if (!install_interrupt_handler()) {
+        std::cerr << "Could not install the interrupt handler.\n";
+        return 1;
+    }
+    // The handler stays installed until process exit. It can never touch
+    // the monitor or the stop source, even after this command returns.
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC request_stop() is non-const.
+    std::stop_source cancellation;
+    const std::jthread monitor([&cancellation](const std::stop_token& done) {
+        while (!done.stop_requested()) {
+            if (interrupted.test(std::memory_order_relaxed)) {
+                cancellation.request_stop();
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
+        }
+    });
+    return command(cancellation.get_token());
+}
 
 constexpr std::string_view usage =
     "Usage: uvlas --help | --version | --build-info\n"
@@ -46,8 +114,11 @@ int run(int argc, std::filesystem::path::value_type* argv[]) {
                 std::cerr << "Expected one Case path and --si-requirements.\n" << usage;
                 return 2;
             }
-            return option == "prepare" ? uvlas::app::prepare_static(argv[2], argv[4])
-                                       : uvlas::app::run_static(argv[2], argv[4]);
+            return interruptible([&](const std::stop_token& stop) {
+                return option == "prepare"
+                           ? uvlas::app::prepare_static(argv[2], argv[4], stop, interrupted)
+                           : uvlas::app::run_static(argv[2], argv[4], stop, &interrupted);
+            });
         }
         if (argc != 7 || std::filesystem::path{argv[3]} != "--case" ||
             std::filesystem::path{argv[5]} != "--si-requirements" || !value(argv[2]) ||
@@ -56,7 +127,9 @@ int run(int argc, std::filesystem::path::value_type* argv[]) {
                       << usage;
             return 2;
         }
-        return uvlas::app::resume(argv[2], argv[4], argv[6]);
+        return interruptible([&](const std::stop_token& stop) {
+            return uvlas::app::resume(argv[2], argv[4], argv[6], stop, &interrupted);
+        });
     }
     if (option == "inspect") {
         using uvlas::app::InspectionOutput;

@@ -299,6 +299,17 @@ class LoadedCheckpoint(unittest.TestCase):
             self.assertEqual(read_files(checkpoint), saved)
             path.write_bytes(data)
             (folder / name).write_bytes(b"{}")
+        if role == "cli" and sys.platform.startswith("linux"):
+            interrupt = runpy.run_path(str(SCRIPT.with_name("interrupt_cli.py")))["interrupt"]
+            interrupt(
+                self,
+                CLI,
+                folder,
+                "resume",
+                case=case,
+                requirements=requirements,
+                checkpoint=checkpoint,
+            )
         fixture.invoke_recovery(role, "resume", folder, timeout=7300)
         self.assertEqual(saved, read_files(checkpoint))
         self.assertEqual(requirements.read_bytes(), encode(request))

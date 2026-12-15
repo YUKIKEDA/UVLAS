@@ -294,6 +294,38 @@ class CaseFileOperations(unittest.TestCase):
             (checkpoint / "chunk-flat-rhs-lo-v1.bin").unlink()
             install(vectors)
             before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
+            if sys.platform.startswith("linux"):
+                interrupt = runpy.run_path(str(Path(__file__).with_name("interrupt_cli.py")))[
+                    "interrupt"
+                ]
+                plate = root / "plate"
+                plate.mkdir()
+                ready = plate / "case.json"
+                # Exercise the preparation rather than the R-05 resource ceiling.
+                adjusted = original.replace(
+                    b'"maximum_memory_bytes":67108864', b'"maximum_memory_bytes":1073741824', 1
+                )
+                self.assertNotEqual(adjusted, original)
+                ready.write_bytes(adjusted)
+                (plate / "observations.json").write_bytes(
+                    (case.parent / "observations.json").read_bytes()
+                )
+                configuration = document | {
+                    "source_sha256": hashlib.sha256(adjusted).hexdigest(),
+                    "source_byte_count": len(adjusted),
+                }
+                requirements.write_bytes(json_bytes(configuration))
+                for command in ("prepare", "run", "resume"):
+                    with self.subTest(command=command):
+                        interrupt(
+                            self,
+                            CLI,
+                            root,
+                            command,
+                            case=ready,
+                            requirements=requirements,
+                            checkpoint=checkpoint if command == "resume" else None,
+                        )
             check(other, request, unsupported, b"checkpoint recovery")
             self.assertEqual(list(copied.iterdir()), [other])
             self.assertEqual(other.read_bytes(), json_bytes(incompatible))

@@ -477,6 +477,7 @@ struct Publication {
     std::optional<CheckpointPublicationDiagnostic>* diagnostic = nullptr;
     std::optional<std::size_t> chunk;
     core::Operation operation = save;
+    const std::atomic_flag* interrupt = nullptr;
 
     [[nodiscard]] auto fail(Stage stage, Code code,
                             std::optional<std::uint32_t> error = {}) const noexcept {
@@ -668,6 +669,11 @@ struct Staging {
                 !admitted)
                 return std::unexpected(admitted.error());
         }
+        // A console interrupt can arrive while the deadline is being checked,
+        // before a monitor thread has had time to notify the stop source.
+        if (state.stop.stop_requested() ||
+            (state.interrupt && state.interrupt->test(std::memory_order_relaxed)))
+            return state.fail(Stage::Publish, Code::Cancelled);
         const auto published = publish(stage.parent, stage.directory.get(), stage.name, leaf);
         if (published) {
             stage.published = true;
@@ -793,10 +799,11 @@ core::Result<void> publish_result_directory(const std::filesystem::path& destina
                                             core::ResourcePlan& plan, const std::stop_token& stop,
                                             std::optional<std::string_view> observations_csv,
                                             const PublicationDeadline* deadline,
-                                            const ReadRoot* root) noexcept {
+                                            const ReadRoot* root,
+                                            const std::atomic_flag* interrupt) noexcept {
     constexpr auto operation = core::Operation::WriteResults;
     return core::guard_entry(operation, Code::InvalidInput, {}, [&]() -> core::Result<void> {
-        const Publication state{stop, nullptr, {}, operation};
+        const Publication state{stop, nullptr, {}, operation, interrupt};
         if (stop.stop_requested())
             return state.fail(Stage::Preflight, Code::Cancelled);
         const auto leaf = destination.filename();
