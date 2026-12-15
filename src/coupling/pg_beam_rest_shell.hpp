@@ -78,6 +78,7 @@ private:
     core::NumericalGeneration generation_;
     structure::PgSparseChartIdentity chart_;
     CaseBeamReferenceEndpoint frame_;
+    PgBeamShellIdentity identity_;
     std::size_t order_{};
     std::optional<structure::detail::PgFlatSparseTangent> native_k_, native_c_;
     core::PlannedBuffer<structure::ExactRational> native_mass_;

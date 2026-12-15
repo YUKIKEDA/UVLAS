@@ -4,7 +4,7 @@
 #include "case_beam_weld.hpp"
 
 #include <uvlas/numerics/eigen_generalized.hpp>
-#include <uvlas/structure/pg_sparse_chart.hpp>
+#include <uvlas/structure/pg_reference_geometry.hpp>
 
 namespace uvlas::coupling::detail {
 
@@ -22,7 +22,13 @@ struct BeamRestSpectrum {
 using CaseBeamRestSpectrum = BeamRestSpectrum<CaseBeamRestOperators>;
 using CaseBeamWeldSpectrum = BeamRestSpectrum<CaseBeamWeldRest>;
 
-/// Only a prepared shell can issue a chart and an optional viscous
+/// The fixed chart, reference frame, elasticity, density and viscosity.
+struct PgBeamShellIdentity {
+    std::array<std::byte, 32> bytes{};
+    bool operator==(const PgBeamShellIdentity&) const = default;
+};
+
+/// Only a prepared shell can issue an identity and an optional viscous
 /// operator for a particular mass, stiffness and attachment frame.
 class PgBeamRestBinding {
 public:
@@ -30,17 +36,17 @@ public:
     [[nodiscard]] std::span<const BeamMassInterval> entries() const noexcept {
         return entries_;
     }
-    [[nodiscard]] std::optional<structure::PgSparseChartIdentity> chart() const noexcept {
-        return chart_;
+    [[nodiscard]] std::optional<PgBeamShellIdentity> identity() const noexcept {
+        return identity_;
     }
     [[nodiscard]] bool matches(std::span<const BeamMassInterval> stiffness,
                                std::span<const BeamMassInterval> mass,
                                structure::detail::BeamReferenceFrame frame,
                                core::NumericalGeneration generation) const noexcept {
-        return !chart_ || (stiffness_ == stiffness.data() && mass_ == mass.data() &&
-                           rotation_ == frame.rotation.data() &&
-                           origin_ == frame.origin_metres.data() && generation_ == generation &&
-                           (entries_.empty() || entries_.size() == stiffness.size()));
+        return !identity_ || (stiffness_ == stiffness.data() && mass_ == mass.data() &&
+                              rotation_ == frame.rotation.data() &&
+                              origin_ == frame.origin_metres.data() && generation_ == generation &&
+                              (entries_.empty() || entries_.size() == stiffness.size()));
     }
 
 private:
@@ -49,19 +55,18 @@ private:
                       std::span<const BeamMassInterval> mass,
                       std::span<const BeamMassInterval> entries,
                       structure::detail::BeamReferenceFrame frame,
-                      core::NumericalGeneration generation,
-                      structure::PgSparseChartIdentity chart) noexcept
+                      core::NumericalGeneration generation, PgBeamShellIdentity identity) noexcept
         : stiffness_(stiffness.data()),
           mass_(mass.data()),
           rotation_(frame.rotation.data()),
           origin_(frame.origin_metres.data()),
           generation_(generation),
-          chart_(chart),
+          identity_(identity),
           entries_(entries) {}
     const BeamMassInterval *stiffness_{}, *mass_{};
     const structure::ExactRational *rotation_{}, *origin_{};
     std::optional<core::NumericalGeneration> generation_;
-    std::optional<structure::PgSparseChartIdentity> chart_;
+    std::optional<PgBeamShellIdentity> identity_;
     std::span<const BeamMassInterval> entries_;
 };
 
@@ -90,7 +95,7 @@ struct PgBeamRestSpectrum : CaseBeamWeldSpectrum {
     numerics::PrecisionBuffer<double> stiffness, mass, damping;
     core::PlannedBuffer<double> stiffness_error, mass_error, damping_error;
     core::PlannedBuffer<CaseBeamWeldTangent> clamp_reactions;
-    std::optional<structure::PgSparseChartIdentity> shell_chart;
+    std::optional<PgBeamShellIdentity> shell_identity;
 };
 
 [[nodiscard]] core::Result<PgBeamRestSpectrum> solve_pg_beam_rest_modes(

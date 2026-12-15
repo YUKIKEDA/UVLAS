@@ -2,7 +2,7 @@
 
 #include "case_pg_interval_private.hpp"
 #include "structure/pg_flat_sparse_tangent.hpp"
-#include "structure/pg_reference_arithmetic.hpp"
+#include "structure/pg_reference_hash.hpp"
 
 namespace uvlas::coupling::detail {
 namespace {
@@ -24,6 +24,30 @@ std::size_t triangle(std::size_t n) {
 template <class T>
 auto buffer(std::size_t n, core::ResourcePlan& plan) {
     return partition_take(plan.allocate<T>(partition_index(n), operation));
+}
+
+PgBeamShellIdentity shell_identity(sd::ReferenceArithmetic& math, pg::PgSparseChartIdentity chart,
+                                   sd::BeamReferenceFrame frame, const pg::PgShellElasticLaw& law,
+                                   const sd::PgFlatRestViscosity* viscosity) {
+    sd::ReferenceHash digest{math};
+    constexpr std::string_view tag = "uvlas.pg.beam.rest-shell.v1";
+    digest.bytes(tag.data(), tag.size());
+    digest.bytes(chart.bytes.data(), chart.bytes.size());
+    for (const auto& x : frame.rotation)
+        digest.rational(x);
+    for (const auto& x : frame.origin_metres)
+        digest.rational(x);
+    digest.rational(law.density_kg_m3());
+    for (const auto& x : law.stiffness()) {
+        digest.rational(x.rational);
+        digest.rational(x.radical);
+    }
+    digest.word(viscosity ? 1 : 0);
+    if (viscosity) {
+        digest.rational(viscosity->lambda);
+        digest.rational(viscosity->twice_mu);
+    }
+    return {digest.result().bytes};
 }
 
 struct Shell {
@@ -295,6 +319,7 @@ PgBeamRestShell::prepare(const pg::PgPreparedPatch& patch, const pg::PgRigidSupp
                 partition_fail(FailureCode::ResourceExceeded);
             PgBeamRestShell result{generation};
             result.chart_ = partition_take(chart.identity());
+            result.identity_ = shell_identity(math, result.chart_, frame, law, viscosity);
             result.order_ = order;
             const auto moments = partition_take(sd::PgFlatMoments::prepare(limits, plan));
             const auto source =
@@ -347,7 +372,7 @@ PgBeamRestShell::bind(pg::PgSparseChartIdentity chart, numerics::linear::Context
                                                   damping_.values(),
                                                   {frame_.rotation, frame_.origin_metres},
                                                   generation_,
-                                                  chart_}};
+                                                  identity_}};
 }
 core::Result<PgBeamRestRecovery>
 PgBeamRestShell::recover(const pg::PgPreparedPatch& patch, const pg::PgRigidSupportRows& support,
@@ -474,7 +499,7 @@ PgBeamRestShell::recover_mode(const pg::PgPreparedPatch& patch,
         sd::ReferenceArithmetic math{limits, plan};
         math.cancel();
         const auto nodes = modes.original.nodes.values();
-        if (!native_mass_.size() || modes.shell_chart != chart_ ||
+        if (!native_mass_.size() || modes.shell_identity != identity_ ||
             partition_take(support.chart().identity()) != chart_ ||
             modes.context.cache.matrix != generation_ || modes.endpoint != endpoint ||
             nodes.empty() || nodes.back().target != endpoint || nodes.size() % 2 ||

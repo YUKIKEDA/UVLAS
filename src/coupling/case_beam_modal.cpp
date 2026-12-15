@@ -420,7 +420,7 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                                     std::move(mr),
                                     std::move(cr),
                                     std::move(reactions),
-                                    shell->binding.chart()};
+                                    shell->binding.identity()};
                 } else if constexpr (std::same_as<Spectrum, CaseBeamPreloadSpectrum>) {
                     auto reactions = recover_clamp(original, candidate, order, work, plan);
                     check_budget();

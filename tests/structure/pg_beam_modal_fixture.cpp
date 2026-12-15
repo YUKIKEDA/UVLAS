@@ -36,7 +36,7 @@ std::array<double, 6> tip_rows(const std::array<double, 12>& y, double lambda, d
 }
 void check_columns(const coupling::detail::PgBeamRestShell& owner,
                    const structure::detail::PgBeamAxialInput& x,
-                   const coupling::detail::PgBeamRestSpectrum& modes, std::size_t count,
+                   coupling::detail::PgBeamRestSpectrum& modes, std::size_t count,
                    const PgReferenceLimits& limits, core::Workspace& workspace,
                    core::ResourcePlan& plan) {
     const auto& basis = std::get<numerics::TwoWord<double>>(modes.basis.storage());
@@ -50,6 +50,20 @@ void check_columns(const coupling::detail::PgBeamRestShell& owner,
         return owner.recover_mode(x.patch, x.attachment, modes, endpoint, version, index, limits,
                                   workspace, plan);
     };
+    // Keep the same matrix generation and chart. A different prepared
+    // attachment must not supply the native shell operators.
+    const auto saved = modes.shell_identity;
+    if (!saved) {
+        FAIL("Missing shell identity");
+        return;
+    }
+    auto altered = *saved;
+    altered.bytes[0] ^= std::byte{1};
+    modes.shell_identity = altered;
+    const auto mixed = run(0, modes.endpoint, generation);
+    modes.shell_identity = saved;
+    REQUIRE_FALSE(mixed);
+    CHECK(mixed.error().code == core::FailureCode::StaleGeneration);
     auto old = modes.endpoint;
     ++old.revision;
     const auto stale = run(0, old, generation);
@@ -464,7 +478,7 @@ TEST_CASE("A prepared rigid trace and flat patch supply the joined beam spectrum
         CAPTURE(error);
         CHECK(error < 1e-12);
         const pg_mixed::PreparedChart prepared{{*result, id,
-                                                [&](const auto& modes, std::size_t count) {
+                                                [&](auto& modes, std::size_t count) {
                                                     check_columns(*result, x, modes, count, limits,
                                                                   workspace, plan);
                                                 }},

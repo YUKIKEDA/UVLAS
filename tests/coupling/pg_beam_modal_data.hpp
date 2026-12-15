@@ -16,7 +16,7 @@ namespace pg_mixed {
 struct Prepared {
     const uvlas::coupling::detail::PgBeamRestShell& owner;
     const uvlas::structure::PgSparseChartIdentity& chart;
-    std::function<void(const uvlas::coupling::detail::PgBeamRestSpectrum&, std::size_t)> recover;
+    std::function<void(uvlas::coupling::detail::PgBeamRestSpectrum&, std::size_t)> recover;
 };
 struct Chain {
     using Blocks = std::vector<std::array<double, 36>>;
