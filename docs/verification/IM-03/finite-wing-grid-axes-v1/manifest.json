@@ -1,0 +1,155 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "finite-wing-grid-axes-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "A5-02",
+    "V-AERO",
+    "PHY-01"
+  ],
+  "package": "IM-03",
+  "base_commit": "dba9583082f553a9599a793af39c4b438b055239",
+  "scope": "Cross chord and span refinement in twenty strips for two wings. Finite grid comparisons only.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "scipy": "1.16.3",
+    "platform": "Ubuntu 24.04 x86-64",
+    "openblas_threads": 1,
+    "independent_check": "all original rows and decimal checks on both axes"
+  },
+  "verification": {
+    "grids": 18,
+    "prior_grids": 10,
+    "added_grids": 8,
+    "observations": 44,
+    "fine_rows_per_shape": 12288,
+    "independent_checks": 1366,
+    "spatial_limit_certified": false
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "acceptance-criteria",
+      "hint": "docs/requirements/acceptance-criteria.md",
+      "sha256": "82acc12b597e53f2d7cba4af51ab1c76e239e27d6ff8833957c02e69057e8610"
+    },
+    {
+      "id": "source-horseshoes.py",
+      "hint": "docs/verification/IM-03/finite-wing-steady-bands-v1/horseshoes.py",
+      "sha256": "53a51b10be2c6fb326011a3bbd330cf4604a797fbe70a16048dc3398b92fa5ca"
+    },
+    {
+      "id": "source-rings.py",
+      "hint": "docs/verification/IM-03/finite-wing-steady-bands-v1/rings.py",
+      "sha256": "b9d5c7c6969beec6cd3c09b857623af657febda2108906b3a28012e0c8931ea1"
+    },
+    {
+      "id": "source-horseshoes.json",
+      "hint": "docs/verification/IM-03/finite-wing-steady-bands-v1/horseshoes.json",
+      "sha256": "e84881f28bb78bb35c52e8af02b7dce0284b77ad7b95a9aa541aee6f6a27986d"
+    },
+    {
+      "id": "source-finite-wing-steady-bands-v1",
+      "hint": "docs/verification/IM-03/finite-wing-steady-bands-v1/verification.md",
+      "sha256": "5dd094a952c5a123dab1d1191a614b27b662e152ac4b0a5ee90fd2a6841eaae3"
+    },
+    {
+      "id": "source-finite-wing-span-lines-v1",
+      "hint": "docs/verification/IM-03/finite-wing-span-lines-v1/verification.md",
+      "sha256": "0ba562eb2718e8e1f97917e14ea56593c4738129244677595d19880a12e5b475"
+    },
+    {
+      "id": "earlier-ring-data",
+      "hint": "docs/verification/IM-03/finite-wing-steady-bands-v1/rings.json",
+      "sha256": "0b4b9dfab079fb2eca72aaba083ab10679ec67b3cb181d7f702df3467db7c70d"
+    },
+    {
+      "id": "earlier-band-differences",
+      "hint": "docs/verification/IM-03/finite-wing-steady-bands-v1/comparison.json",
+      "sha256": "7ccd1c8f251894197c587f89d921732550ce00163c95cd90d61f50b2dbb99ab6"
+    },
+    {
+      "id": "solver-solve_bands.py",
+      "hint": "docs/verification/IM-03/finite-wing-band-trend-v1/solve_bands.py",
+      "sha256": "02402d085008e2159033668a1a097fd19dcb4cdc7c90b8c1b9758a1ccbe6defa"
+    },
+    {
+      "id": "solver-verification.md",
+      "hint": "docs/verification/IM-03/finite-wing-band-trend-v1/verification.md",
+      "sha256": "c5456f113335ccd20ed0455ba1a5c3b1ce6571aad4036aa693a6985c2127de83"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "finite-wing-grid-axes-axes.json",
+      "file": "axes.json",
+      "sha256": "bdcf771c6064026f356ae08187874e9023926e3b1b5a9d36936a25dfb9853bfb"
+    },
+    {
+      "id": "finite-wing-grid-axes-check_axes.py",
+      "file": "check_axes.py",
+      "sha256": "4133360d85be1e38aef07cfcfe4c528864d129fe6fae6f0719ad04e7ebb7e671"
+    },
+    {
+      "id": "finite-wing-grid-axes-compare_axes.py",
+      "file": "compare_axes.py",
+      "sha256": "7ad3beef926b466cef0790cdd39481084c287c633ed5d4a7ddfe777ab9452917"
+    },
+    {
+      "id": "finite-wing-grid-axes-complete_grid.py",
+      "file": "complete_grid.py",
+      "sha256": "c96e303b783b375c5789b49e73b8a301bbd6ffaa89df2d5e2eaaaff7f506b49c"
+    },
+    {
+      "id": "finite-wing-grid-axes-saved-d0-m32-n384.json",
+      "file": "saved/d0-m32-n384.json",
+      "sha256": "4902b4ed2ef271dc63529fa97706d6607aae4a461bb7fc18d97b8102a44dc71b"
+    },
+    {
+      "id": "finite-wing-grid-axes-saved-d0-m8-n192.json",
+      "file": "saved/d0-m8-n192.json",
+      "sha256": "e57b03f3fa24f76319e686bd3dccfbe3e633bc3115a5f26209f67c0a9af193f7"
+    },
+    {
+      "id": "finite-wing-grid-axes-saved-d0-m8-n384.json",
+      "file": "saved/d0-m8-n384.json",
+      "sha256": "8952a03368fbee7bc6532d121a28d9aa8d1c81eff422b4d56d5c7108b2f8b72b"
+    },
+    {
+      "id": "finite-wing-grid-axes-saved-d0-m8-n96.json",
+      "file": "saved/d0-m8-n96.json",
+      "sha256": "6fbba64d94705db07aa37cb49acebcd9ad4361413a30fc0901233f18c3a01b3d"
+    },
+    {
+      "id": "finite-wing-grid-axes-saved-d5-m32-n384.json",
+      "file": "saved/d5-m32-n384.json",
+      "sha256": "5c9c49337169d727097d209b3b122136e7137922f69c3d57b70e2144e0ee373a"
+    },
+    {
+      "id": "finite-wing-grid-axes-saved-d5-m8-n192.json",
+      "file": "saved/d5-m8-n192.json",
+      "sha256": "71acb90cc7a94f05a1cce84e6c7aeec63f11a0f87173dd1f57a2ea94f80597f3"
+    },
+    {
+      "id": "finite-wing-grid-axes-saved-d5-m8-n384.json",
+      "file": "saved/d5-m8-n384.json",
+      "sha256": "d97058665a016bd9282291643857044e7a66705e6cb4bfe1f5af121564873cb2"
+    },
+    {
+      "id": "finite-wing-grid-axes-saved-d5-m8-n96.json",
+      "file": "saved/d5-m8-n96.json",
+      "sha256": "517953ef438c1267ff4d42e7233c27c801b3d598839b5ccc75da40cf67c0e251"
+    },
+    {
+      "id": "finite-wing-grid-axes-verification.md",
+      "file": "verification.md",
+      "sha256": "94710077176834dd2d97def813fded89b0a2c931ec818d3dd88a3b44d45e9b1c"
+    }
+  ]
+}
