@@ -109,7 +109,7 @@ void check_modes(const Modes& modes, const M& basis, const M& stiffness, const M
     REQUIRE(values.minCoeff() > 0);
 }
 } // namespace
-void check_series(const Model& data, const Rule& rule) {
+void check_series(const Model& data, const Rule& rule, const PreparedChart* prepared) {
     const auto n = data.reference.rows(), m = data.trace.rows();
     const M shell_root = shell_factor(rule);
     M tangent = M::Zero(6 + 3 * n, 6 + 3 * n);
@@ -179,6 +179,11 @@ void check_series(const Model& data, const Rule& rule) {
         assembly.stiffness = lower_rows(homogeneous.transpose() * reference_k * homogeneous);
         const auto lift = g.bottomRightCorner(3 * n, 6 + homogeneous.cols());
         assembly.mass = lower_rows(lift.transpose() * shell_mass * lift);
+        M physical = g;
+        if (prepared) {
+            assembly.prepared = &prepared->shell;
+            physical.bottomRightCorner(3 * n, homogeneous.cols()) = triples(prepared->homogeneous);
+        }
         joined_spectrum(static_cast<std::size_t>(count), assembly);
         const auto unpack = [](const auto& entries, Index rows, Index cols) -> M {
             REQUIRE(entries.size() == static_cast<std::size_t>(rows * cols));
@@ -189,8 +194,8 @@ void check_series(const Model& data, const Rule& rule) {
         const M stored_k = unpack(assembly.physical_k, p, p);
         const M stored_m = unpack(assembly.physical_m, p, p);
         const M reactions = unpack(assembly.reactions, 6, p);
-        CHECK(stored_k.isApprox(g.transpose() * stiffness * g, 1e-12));
-        CHECK(stored_m.isApprox(g.transpose() * mass * g, 1e-12));
+        CHECK(stored_k.isApprox(physical.transpose() * stiffness * physical, 1e-12));
+        CHECK(stored_m.isApprox(physical.transpose() * mass * physical, 1e-12));
         const M root_force = root_coupling(chain.stiffness) * basis.topRows(6) -
                              root_coupling(chain.mass) * basis.topRows(6) * solved.asDiagonal();
         CHECK(reactions.isApprox(root_force, 1e-12));
@@ -199,7 +204,7 @@ void check_series(const Model& data, const Rule& rule) {
                 .maxCoeff();
         CAPTURE(product_difference);
         CHECK(product_difference < 1e-8);
-        const Modes product{solved, g * basis};
+        const Modes product{solved, physical * basis};
         check_modes(product, z, stiffness, mass, j);
         std::array<Index, 3> indices{};
         for (std::size_t k = 0; k < waves.size(); ++k) {

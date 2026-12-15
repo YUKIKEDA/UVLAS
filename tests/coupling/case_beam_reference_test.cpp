@@ -18,6 +18,7 @@
 #include "coupling/case_beam_weld_interval.hpp"
 #include "coupling/case_pg_interval_private.hpp"
 #include "coupling/enclosed_linear_private.hpp"
+#include "coupling/pg_beam_rest_shell.hpp"
 #include "io/case_schema_test_adapter.hpp"
 #include "pg_beam_modal_data.hpp"
 
@@ -4325,7 +4326,26 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         auto loose = request;
         loose.accuracy.residual.budget = std::nextafter(1e-10, 1.);
         reject(loose, attached, core::FailureCode::InvalidInput);
-        const auto result = extract(request, attached);
+        const auto result = [&] {
+            if (!shell->prepared)
+                return extract(request, attached);
+            const auto& parent = *shell->prepared;
+            auto changed = parent.chart;
+            changed.bytes[0] ^= std::byte{1};
+            const auto stale_chart =
+                parent.owner.bind(changed, request.scales.context, original.back());
+            REQUIRE_FALSE(stale_chart);
+            CHECK(stale_chart.error().code == core::FailureCode::StaleGeneration);
+            auto old = request.scales.context;
+            old.cache.matrix = core::NumericalGeneration{2};
+            const auto stale_matrix = parent.owner.bind(parent.chart, old, original.back());
+            REQUIRE_FALSE(stale_matrix);
+            CHECK(stale_matrix.error().code == core::FailureCode::StaleGeneration);
+            const auto actual =
+                take(parent.owner.bind(parent.chart, request.scales.context, original.back()));
+            REQUIRE(actual.interior_order == shell->interior);
+            return extract(request, actual);
+        }();
         unchanged();
         if (!result) {
             FAIL("Joined beam modes failure " << static_cast<int>(result.error().code) << " at "
