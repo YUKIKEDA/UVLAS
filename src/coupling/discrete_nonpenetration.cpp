@@ -3,13 +3,16 @@
 #include "aero/closed_contour.hpp"
 #include "aero/local_geometry_bounds_private.hpp"
 #include "aero/p1_interval_private.hpp"
+#include "aero/p1_quadrature_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
 #include "aero/query_coordinates_private.hpp"
 #include "case_component_precision_private.hpp"
 #include "case_dyadic_words_private.hpp"
+#include "case_known_flow_spatial_private.hpp"
 #include "case_wing_geometry.hpp"
 #include "fixed_bdf2_circulation.hpp"
 #include "io/si_case_detail.hpp"
+#include "material_wake_birth_private.hpp"
 #include "wake_position_gmres.hpp"
 
 #include <algorithm>
@@ -29,6 +32,7 @@ namespace linear = numerics::linear;
 
 struct NativeCirculationRows {
     struct BoundaryFrame {
+        a::FacetId facet;
         decltype(DiscreteCollocation::tangents) tangents;
         NonpenetrationVector velocity;
     };
@@ -122,6 +126,9 @@ p::Interval enclose(const p::Interval& center, double radius, int scale, p::Work
 }
 p::Interval import(const a::ScaledEnclosure& value, p::Work& work) {
     return enclose(import(value.center(), work), value.radius(), value.exponent(), work);
+}
+Vector import(const DiscreteLoadVector& value, p::Work& work) {
+    return {import(value[0], work), import(value[1], work), import(value[2], work)};
 }
 p::Interval import(const io::SiEnclosure& value, p::Work& work) {
     return std::visit(
@@ -628,7 +635,7 @@ struct KnownBoundary {
 
 KnownRowData evaluate_known_row(const a::OwnedGeometry& geometry, const a::ResolvedQuery& query,
                                 const DiscreteKnownFlowInput& input, core::ResourcePlan& memory,
-                                p::Work& work) {
+                                p::Work& work, bool charge_field = false) {
     auto coordinate_limits = input.coordinate_limits;
     coordinate_limits.max_steps = std::min(coordinate_limits.max_steps, remaining(work));
     const auto position = require(a::exact_query_coordinates(geometry, query, coordinate_limits,
@@ -638,10 +645,18 @@ KnownRowData evaluate_known_row(const a::OwnedGeometry& geometry, const a::Resol
         DyadicWords{position.numerator[0], a::ExactQueryCoordinates::denominator_shift, work},
         DyadicWords{position.numerator[1], a::ExactQueryCoordinates::denominator_shift, work},
         DyadicWords{position.numerator[2], a::ExactQueryCoordinates::denominator_shift, work}};
-    auto sampled = require(evaluate_case_known_flow(
-        input.source, input.current, {input.time, {xyz[0].view(), xyz[1].view(), xyz[2].view()}},
-        input.projection, input.workspace, input.flow_limits, memory, work.stop,
-        geometry.context().diagnostics));
+    const CaseKnownFlowQuery address{input.time, {xyz[0].view(), xyz[1].view(), xyz[2].view()}};
+    auto sampled = [&] {
+        if (!charge_field)
+            return require(evaluate_case_known_flow(
+                input.source, input.current, address, input.projection, input.workspace,
+                input.flow_limits, memory, work.stop, geometry.context().diagnostics));
+        auto receipt = require(known_flow_detail::evaluate_metered(
+            input.source, input.current, address, input.projection, input.workspace,
+            input.flow_limits, remaining(work), memory, work.stop, geometry.context().diagnostics));
+        account(work, receipt.used_steps);
+        return std::move(receipt.value);
+    }();
     KnownRowData result{};
     for (std::size_t i = 0; i < result.velocity.size(); ++i) {
         result.velocity[i] = import(require(sampled.velocity(i)), work);
@@ -908,6 +923,28 @@ bool same_double(double first, double second) noexcept {
     return std::bit_cast<std::uint64_t>(first) == std::bit_cast<std::uint64_t>(second);
 }
 
+bool same_initial_boundary(const NativeCirculationRows::BoundaryFrame& original,
+                           const DiscreteCollocation& row) {
+    const auto same_vector = [](const NonpenetrationVector& first,
+                                const NonpenetrationVector& second) {
+        return std::ranges::equal(first, second, a::same_retained_scalar);
+    };
+    if (original.facet != row.facet || !same_vector(original.velocity, row.velocity))
+        return false;
+    return std::visit(
+        [&](const auto& frame) {
+            using Frame = std::decay_t<decltype(frame)>;
+            const auto* other = std::get_if<Frame>(&row.tangents);
+            if (!other)
+                return false;
+            if constexpr (std::is_same_v<Frame, ExplicitCollocationTangents>)
+                return std::ranges::equal(frame, *other, same_vector);
+            else
+                return std::ranges::equal(frame.points, other->points, same_vector);
+        },
+        original.tangents);
+}
+
 class NativeResidualCheck {
 public:
     explicit NativeResidualCheck(const DiscreteCirculationRequest& request) noexcept
@@ -947,6 +984,159 @@ private:
     }
     const DiscreteCirculationRequest& request_;
     p::Interval sum_squared_{};
+};
+
+struct BirthQuadratureNode {
+    a::ScalarWords fraction{a::SingleWord{0}};
+    p::Interval parameter, weight, displacement;
+};
+
+struct BirthQuadrature {
+    core::PlannedBuffer<BirthQuadratureNode> rule;
+    p::Interval width;
+};
+
+BirthQuadrature prepare_birth_quadrature(std::uint64_t panels, std::uint64_t count,
+                                         core::ResourcePlan& memory, p::Work& work) {
+    constexpr auto order = p::gauss_16.size();
+    auto rule = allocate<BirthQuadratureNode>(memory, count);
+    const auto width =
+        p::divide(p::integer(1), p::integer(static_cast<std::int64_t>(panels)), work);
+    std::array<p::Interval, order> nodes{}, weights{};
+    p::build_rule(p::gauss_16, std::span{nodes}, std::span{weights}, work);
+    p::Bound previous{};
+    a::LocalRootScratch rounding;
+    for (std::size_t i = 0; i < rule.size(); ++i) {
+        const auto panel = static_cast<std::int64_t>(i / order);
+        const auto start = p::multiply(p::integer(panel), width, work);
+        const auto end = p::multiply(p::integer(panel + 1), width, work);
+        const auto ideal = p::add(start, p::multiply(width, nodes[i % order], work), work);
+        const auto enclosed = a::enclose_p1_value(ideal, core::Precision::TwoWord, rounding);
+        const auto words = std::get<a::DoubleWord>(enclosed.center());
+        const a::DoubleWord fraction{std::scalbn(words.high, enclosed.exponent()),
+                                     std::scalbn(words.low, enclosed.exponent())};
+        const auto exact = import(a::ScalarWords{fraction}, work);
+        if (p::compare(exact.lower, exact.upper) != 0 || p::compare(exact.lower, previous) <= 0 ||
+            p::compare(exact.lower, start.upper) <= 0 || p::compare(exact.upper, end.lower) >= 0)
+            reject(core::FailureCode::PrecisionUnresolved);
+        previous = exact.upper;
+        rule.values()[i] = {fraction, exact, p::multiply(weights[i % order], width, work),
+                            p::absolute(p::subtract(ideal, exact, work))};
+    }
+    return {std::move(rule), width};
+}
+
+p::Interval birth_norm(Vector value, p::Work& work) {
+    for (auto& component : value)
+        component = p::absolute(component);
+    return p::square_root(dot(value, value, work), work);
+}
+
+struct BirthProjection {
+    Vector position, unit_normal;
+};
+
+struct BirthContour {
+    Vector start, direction, velocity, velocity_delta;
+    p::Interval length, strength;
+};
+
+Vector birth_position(const Vector& start, const Vector& delta, const p::Interval& t,
+                      p::Work& work) {
+    return add_vectors(start, scale_vector(delta, t, work), work);
+}
+
+struct BirthPanelError {
+    p::Interval node_lipschitz, continuum;
+};
+
+BirthPanelError bound_birth_panel(const BirthProjection& query, const BirthContour& edge,
+                                  const p::Interval& parameter, const p::Interval& width,
+                                  const p::Interval& epsilon, const p::Interval& core2,
+                                  const p::Interval& p0_contour_weight,
+                                  const known_flow_detail::SpatialEnvelope& field, p::Work& work) {
+    const auto one = p::integer(1);
+    const auto half = p::scale(width, -1);
+    const auto phase = p::absolute(dot(edge.direction, field.wavevector_radians_per_metre, work));
+    const auto pole_disk = p::scale(p::divide(epsilon, edge.length, work), -1);
+    auto radius = pole_disk.lower;
+    if (p::compare(phase.upper, {}) > 0) {
+        const auto gust_disk = p::scale(p::divide(one, {phase.upper, phase.upper}, work), -1);
+        if (p::compare(gust_disk.lower, radius) < 0)
+            radius = gust_disk.lower;
+    }
+    const p::Interval disk{radius, radius};
+    const auto gap = p::subtract(disk, half, work);
+    if (p::compare(gap.lower, {}) <= 0)
+        reject(core::FailureCode::PrecisionUnresolved);
+    const auto ratio = p::divide(half, disk, work);
+    // On this disk |H| >= H(0)/4. P0 contour velocity is at most
+    // sum(|Gamma| * filament length) / epsilon^2, using pi > 3.
+    const auto gust = p::divide(field.sine_amplitude,
+                                p::subtract(one, p::multiply(disk, phase, work), work), work);
+    const auto support = p::add(
+        birth_norm(birth_position(edge.velocity, edge.velocity_delta, parameter, work), work),
+        p::multiply(disk, birth_norm(edge.velocity_delta, work), work), work);
+    const auto slip =
+        p::add(p::add(p::divide(p0_contour_weight, core2, work), field.ambient_magnitude, work),
+               p::add(gust, support, work), work);
+    const auto center = birth_position(edge.start, edge.direction, parameter, work);
+    const auto offset = difference(query.position, center, work);
+    const auto h0 = p::add(dot(offset, offset, work), core2, work);
+    const auto k = p::divide(p::divide(p::integer(88), p::integer(3), work),
+                             p::multiply(h0, p::square_root(h0, work), work), work);
+    const auto maximum = p::multiply(p::multiply(p::absolute(edge.strength), edge.length, work),
+                                     p::multiply(k, slip, work), work);
+    // Exact Gauss16 is degree-31 exact and has positive weights. Both
+    // its functional and integration applied to the Cauchy tail cost h*M*q^32/(1-q).
+    auto q32 = ratio;
+    for (unsigned i = 0; i < 5; ++i)
+        q32 = p::multiply(q32, q32, work);
+    return {p::divide(maximum, gap, work),
+            p::divide(p::multiply(p::scale(width, 1), p::multiply(maximum, q32, work), work),
+                      p::subtract(one, ratio, work), work)};
+}
+
+p::Interval project_birth_node(const BirthProjection& query, const BirthContour& edge,
+                               const p::Interval& parameter, const Vector& velocity,
+                               const p::Interval& core2, const p::Interval& four_pi,
+                               p::Work& work) {
+    const auto x = birth_position(edge.start, edge.direction, parameter, work);
+    const auto support = birth_position(edge.velocity, edge.velocity_delta, parameter, work);
+    const auto slip_area = cross(difference(velocity, support, work), edge.direction, work);
+    const auto r = difference(query.position, x, work);
+    const auto r2 = dot(r, r, work);
+    const auto h = p::add(r2, core2, work);
+    const auto kernel = difference(
+        scale_vector(slip_area, p::subtract(r2, p::scale(core2, 1), work), work),
+        scale_vector(r, p::multiply(p::integer(3), dot(r, slip_area, work), work), work), work);
+    return p::divide(
+        p::multiply(edge.strength, dot(query.unit_normal, kernel, work), work),
+        p::multiply(four_pi, p::multiply(p::multiply(h, h, work), p::square_root(h, work), work),
+                    work),
+        work);
+}
+
+struct BirthAccumulator {
+    p::Interval finite, node, remainder;
+
+    void add_term(const BirthAccumulator& term, p::Work& work) {
+        finite = p::add(finite, term.finite, work);
+        node = p::add(node, term.node, work);
+        remainder = p::add(remainder, term.remainder, work);
+    }
+
+    MaterialWakeBirthValue finish(core::Precision representation, a::LocalRootScratch& scratch,
+                                  p::Work& work) const {
+        const auto bound = p::add(node, remainder, work).upper;
+        const auto surround = p::add(finite, {p::negated(bound), bound}, work);
+        const auto project = [&](const p::Interval& value) {
+            work.step();
+            return a::enclose_p1_value(value, representation, scratch);
+        };
+        return {project(finite), project({node.upper, node.upper}),
+                project({remainder.upper, remainder.upper}), project(surround)};
+    }
 };
 
 } // namespace
@@ -1052,6 +1242,7 @@ struct KnownWakeDirection {
 struct KnownLoadRun {
     core::PlannedBuffer<KnownWakeDirection> tangent;
     std::optional<DiscreteLoadSource> source;
+    std::optional<a::ScalarWords> bare_density;
     core::AcceptedStateId history_parent{0};
     DiscreteWakeExtent wake_extent{DiscreteWakeExtent::Complete};
     core::PlannedBuffer<FrozenWakeTrace> history;
@@ -1706,7 +1897,7 @@ struct NonpenetrationBuilder {
         }
 
         owned.rows = allocate<NativeCirculationRows::Row>(memory, bound.size());
-        if (retain_frame)
+        if (retain_frame || input.wake_extent == DiscreteWakeExtent::InitialUnreleased)
             owned.boundary_frames =
                 allocate<std::optional<NativeCirculationRows::BoundaryFrame>>(memory, bound.size());
         const auto& geometry = require(input.contact.geometry()).get();
@@ -1720,10 +1911,10 @@ struct NonpenetrationBuilder {
                                                   *coordinates, memory, work.stop));
             account(work, query.used_steps());
             owned.rows.values()[i].query.emplace(std::move(query));
-            if (retain_frame) {
+            if (!owned.boundary_frames.values().empty()) {
                 work.step();
-                owned.boundary_frames.values()[i].emplace(
-                    NativeCirculationRows::BoundaryFrame{original.tangents, original.velocity});
+                owned.boundary_frames.values()[i].emplace(NativeCirculationRows::BoundaryFrame{
+                    original.facet, original.tangents, original.velocity});
             }
         }
         return operator_rows;
@@ -4442,6 +4633,578 @@ struct NonpenetrationBuilder {
         bool reuse_actions{};
     };
 
+    static BareBoundCirculationOperator
+    bare_bound_operator(const DiscreteKnownLoads& loads, std::uint64_t maximum_steps,
+                        a::SharedP1Workspace& shared, a::LocalPacketWorkspace& local,
+                        a::P1Workspace& kernel, core::ResourcePlan& memory,
+                        const std::stop_token& stop) {
+        p::Work work{0, maximum_steps, stop};
+        work.step();
+        const auto source = require(loads.source());
+        const auto& input = loads.data_.values().front();
+        if (input.wake_extent != DiscreteWakeExtent::InitialUnreleased ||
+            input.bindings.size() != 0 || input.history.size() != 0)
+            reject(core::FailureCode::Unsupported);
+        if (!a::p1_environment_supported())
+            reject(core::FailureCode::PrecisionUnsupported);
+        const auto& retained = require(loads.circulation()).get();
+        const auto identity = require(retained.case_identity());
+        const auto retained_values = retained.data_.values();
+        const auto& original = retained_values.front().primal;
+        if (!original || original->operator_rows.size() != 1)
+            reject(core::FailureCode::InvalidInput);
+        const auto& native = original->operator_rows.values().front();
+        const auto order = native.rows.size();
+        const auto& limits = native.limits;
+        if (!limits || native.contour || order == 0 || native.maps.size() != order ||
+            original->rows.size() != order)
+            reject(core::FailureCode::InvalidInput);
+        const auto strengths = native.directions.size();
+        auto row = allocate<p::Interval>(memory, order);
+        auto strength_work = allocate<p::Interval>(memory, multiply_budget(3, strengths));
+        auto faces = allocate<std::optional<a::PhysicalFaceId>>(memory, order);
+        auto coefficients =
+            allocate<std::optional<a::ScaledEnclosure>>(memory, multiply_budget(order, order));
+        a::BoundWakeFacetStorage storage{memory};
+        const auto reuse_actions = admit_serial_induction(
+            order, [&](std::size_t i) { return owned_source(native, i); }, native.maps.values(),
+            native.ids.values(), *limits, false, 3, memory, work);
+        a::LocalRootScratch rounding;
+        for (std::size_t i = 0; i < order; ++i) {
+            faces.values()[i].emplace(require(retained.row(i)).face);
+            replay_row(native, i, shared, local, kernel, memory, row.values(), work,
+                       reuse_actions ? &storage : nullptr, strength_work.values());
+            for (std::size_t j = 0; j < order; ++j) {
+                work.step();
+                coefficients.values()[i * order + j].emplace(a::enclose_p1_value(
+                    row.values()[j], limits->induction_accuracy.representation, rounding));
+            }
+        }
+        work.step();
+        return {identity, source, std::move(faces), std::move(coefficients), work.used};
+    }
+
+    static BareKnownTimeDerivative
+    bare_known_time_derivative(const DiscreteKnownLoads& loads, const PgAeroTrial& stage,
+                               std::uint64_t maximum_steps, a::SharedP1Workspace& shared,
+                               a::LocalPacketWorkspace& local, a::P1Workspace& kernel,
+                               core::ResourcePlan& memory, const std::stop_token& stop) {
+        using enum core::FailureCode;
+        p::Work work{0, maximum_steps, stop};
+        work.step();
+        const auto source = require(loads.source());
+        const auto& input = loads.data_.values().front();
+        if (input.wake_extent != DiscreteWakeExtent::InitialUnreleased ||
+            !input.bindings.values().empty() || !input.history.values().empty())
+            reject(Unsupported);
+        const auto& density = input.bare_density;
+        if (!density)
+            reject(StaleGeneration);
+        const auto half_density = p::scale(import(*density, work), -1);
+        const auto corner_scale = p::divide(half_density, p::integer(3), work);
+        const auto& retained = require(loads.circulation()).get();
+        const auto identity = require(retained.case_identity());
+        const auto motion = require(stage.kinematics());
+        const auto& contact = require(stage.contact()).get();
+        const auto& geometry = require(contact.geometry()).get();
+        if (!io::detail::same_identity(identity, motion.source) ||
+            !require(retained.source()).same_owner(require(contact.reference_topology())) ||
+            motion.geometry.context != source.context ||
+            motion.geometry.geometry != source.geometry || motion.geometry.stamp != source.stamp ||
+            motion.address.step != 0 || motion.time.side != a::pchip::RequestedSide::Right ||
+            !same_time(geometry, motion.time.time, work))
+            reject(StaleGeneration);
+
+        const auto& stored = retained.data_.values().front();
+        if (!stored.primal || stored.primal->operator_rows.size() != 1)
+            reject(InvalidInput);
+        const auto& primal = *stored.primal;
+        const auto& native = primal.operator_rows.values().front();
+        const auto order = native.rows.size();
+        if (!native.limits || !native.contact || native.contour || order == 0 ||
+            native.maps.size() != order || native.ids.size() != order ||
+            native.transfer.size() != order || native.boundary_frames.size() != order ||
+            stored.known.size() != order || motion.rows.size() != order ||
+            stage.collocation_count() != order)
+            reject(StaleGeneration);
+        if (!geometry.same_snapshot(require(native.contact->geometry()).get()))
+            reject(StaleGeneration);
+        const auto& caps = *native.limits;
+        auto strengths = allocate<a::P1ComplexWords>(memory, order);
+        for (std::size_t i = 0; i < order; ++i) {
+            work.step();
+            const auto& transfer = native.transfer.values()[i];
+            if (!transfer || transfer->reverse || transfer->column >= order ||
+                native.ids.values()[i] !=
+                    a::P1StrengthId::bound(require(retained.row(transfer->column)).face))
+                reject(StaleGeneration);
+            strengths.values()[i].real = retained_word(primal.solution.values(), transfer->column);
+        }
+        auto vertex_rates = allocate<Vector>(memory, motion.vertices.size());
+        for (std::size_t i = 0; i < motion.vertices.size(); ++i) {
+            work.step();
+            const auto& vertex = motion.vertices[i];
+            if (!vertex)
+                reject(StaleGeneration);
+            vertex_rates.values()[i] = import(vertex->velocity, work);
+        }
+        auto rows = allocate<std::optional<BareKnownTimeDerivativeRow>>(memory, order);
+        a::BoundWakeFacetStorage storage{memory};
+        const auto replay_source = [&](std::size_t i) { return owned_source(native, i); };
+        const auto reuse =
+            admit_serial_induction(order, replay_source, native.maps.values(), native.ids.values(),
+                                   caps, false, 4, memory, work);
+        a::LocalRootScratch rounding;
+        for (std::size_t row = 0; row < order; ++row) {
+            work.step();
+            const auto& row_motion = motion.rows[row];
+            const auto& reference = native.rows.values()[row];
+            const auto& frame = native.boundary_frames.values()[row];
+            const auto& known = stored.known.values()[row];
+            const auto face = require(retained.row(row)).face;
+            if (!row_motion || !frame || !reference.query || !known.jet ||
+                row_motion->face != face || row_motion->collocation >= order ||
+                require(known.jet->stamp()) != motion.time.stamp ||
+                known.jet->requested_side() != motion.time.side ||
+                !same_time(geometry, require(known.jet->time()), work))
+                reject(StaleGeneration);
+            const auto discrete_row = require(stage.collocation(row_motion->collocation));
+            const auto panel =
+                require(contact.uvlm_quad(discrete_row.facet, remaining(work), stop));
+            account(work, panel.used_steps);
+            if (panel.face != face || panel.role != a::AeroFaceRole::Bound ||
+                !same_initial_boundary(*frame, discrete_row) ||
+                !reference.query->same_binding(discrete_row.query))
+                reject(StaleGeneration);
+
+            const bool free = known.point_count == 0;
+            Vector known_acceleration{}, position_rate{};
+            if (row_motion->attachment == CaseAeroKinematicsAttachment::StructuralPg) {
+                // The physical Cartesian PG map is time-independent and linear.
+                // Its acceleration stays in B*a (and prescribed support remains in G*a=b_c).
+                if (!free || row_motion->prescribed_acceleration)
+                    reject(StaleGeneration);
+                position_rate = import(row_motion->position_rate, work);
+            } else {
+                if (free)
+                    reject(StaleGeneration);
+                const auto& acceleration = row_motion->prescribed_acceleration;
+                if (!acceleration)
+                    reject(InvalidInput);
+                known_acceleration = import(*acceleration, work);
+                for (std::size_t i = 0; i < known.point_count; ++i) {
+                    const auto point = a::PointId{known.points[i]};
+                    const auto found = std::ranges::lower_bound(
+                        motion.vertices, point,
+                        [&](auto candidate, auto target) {
+                            work.step();
+                            return candidate < target;
+                        },
+                        [](const auto& vertex) {
+                            if (!vertex)
+                                reject(StaleGeneration);
+                            return vertex->point;
+                        });
+                    if (found == motion.vertices.end() || !*found || (*found)->point != point)
+                        reject(StaleGeneration);
+                    const auto index = static_cast<std::size_t>(found - motion.vertices.begin());
+                    position_rate = add_vectors(
+                        position_rate,
+                        scale_vector(vertex_rates.values()[index], known.weights[i], work), work);
+                }
+            }
+            const auto action_source = replay_source(row);
+            auto limits = caps.induction;
+            limits.steps = std::min(limits.steps, remaining(work));
+            const auto action =
+                require(reuse ? a::prepare_bound_wake_induction_reusing_facets(
+                                    action_source, native.maps.values(), native.ids.values(),
+                                    caps.geometry_accuracy, caps.induction_accuracy, limits, shared,
+                                    local, kernel, storage, stop)
+                              : a::prepare_bound_wake_induction(
+                                    action_source, native.maps.values(), native.ids.values(),
+                                    caps.geometry_accuracy, caps.induction_accuracy, limits, shared,
+                                    local, kernel, memory, stop));
+            const auto report = require(action.report());
+            account(work, report.used_steps);
+            if (report.far_facets != 0)
+                reject(Unsupported);
+            if (action.point_count() != motion.vertices.size())
+                reject(StaleGeneration);
+            for (std::size_t i = 0; i < action.point_count(); ++i) {
+                work.step();
+                const auto& vertex = motion.vertices[i];
+                if (!vertex || require(action.point(i)) != vertex->point)
+                    reject(StaleGeneration);
+            }
+            const auto action_steps = [&] { return std::min(caps.action_steps, remaining(work)); };
+            const auto induced = require(a::apply_shared_p1(
+                action, action_source, strengths.values(), {}, action_steps(), shared, stop));
+            account(work, induced.used_steps());
+            Vector induction_rate{};
+            for (std::size_t axis = 0; axis < induction_rate.size(); ++axis) {
+                std::array<a::P1ComplexWords, 3> seed{};
+                seed[axis].real = a::SingleWord{1};
+                const auto gradient =
+                    require(a::adjoint_shared_p1(action, action_source, strengths.values(), seed,
+                                                 action_steps(), shared, memory, stop));
+                account(work, gradient.used_steps());
+                const auto append = [&](const p::Interval& weight,
+                                        const a::ScaledEnclosure& component) {
+                    induction_rate[axis] =
+                        p::add(induction_rate[axis],
+                               p::multiply(weight, import(component, work), work), work);
+                };
+                for (std::size_t k = 0; k < 3; ++k) {
+                    for (std::size_t i = 0; i < vertex_rates.size(); ++i)
+                        append(vertex_rates.values()[i][k], require(gradient.point(i, k)));
+                    if (free) {
+                        const auto probe = require(gradient.free_query(k));
+                        if (!probe)
+                            reject(StaleGeneration);
+                        append(position_rate[k], *probe);
+                    }
+                }
+            }
+
+            const auto& normal = reference.normal;
+            const auto [tangent1, tangent2] = import_collocation_tangents(discrete_row, work);
+            const auto area_rate = add_vectors(
+                cross(import(row_motion->tangent_rates[0], work), tangent2, work),
+                cross(tangent1, import(row_motion->tangent_rates[1], work), work), work);
+            const auto normal_rate = normal_projection(
+                normal, area_rate, tangent_length(tangent1, tangent2, work), work);
+            const auto relative =
+                difference(known.velocity, import(discrete_row.velocity, work), work);
+            const auto normal_term =
+                dot(normal_rate, native_velocity(relative, induced, work), work);
+            const auto geometry_term = dot(normal, induction_rate, work);
+            const auto time_term = dot(normal, known.time, work);
+            const auto advection =
+                dot(normal, known_direction(known, position_rate, {}, {}, work), work);
+            const auto acceleration_term = p::negate(dot(normal, known_acceleration, work), work);
+            const auto value =
+                p::add(p::add(normal_term, geometry_term, work),
+                       p::add(p::add(time_term, advection, work), acceleration_term, work), work);
+            const auto seal = [&](const p::Interval& v) {
+                work.step();
+                return a::enclose_p1_value(v, caps.induction_accuracy.representation, rounding);
+            };
+            const auto rate_load = [&](a::FacetId facet) {
+                const auto points = require(geometry.facet_points(facet));
+                const auto x = point_position(geometry, points[0], work);
+                const auto y = point_position(geometry, points[1], work);
+                const auto z = point_position(geometry, points[2], work);
+                // Same triangle-force and corner share as compute_loads for unit rate.
+                const auto force =
+                    scale_vector(cross(difference(y, x, work), difference(z, x, work), work),
+                                 corner_scale, work);
+                return BareFacetRateLoad{{require(geometry.owner(points[0])),
+                                          require(geometry.owner(points[1])),
+                                          require(geometry.owner(points[2]))},
+                                         {seal(force[0]), seal(force[1]), seal(force[2])}};
+            };
+            rows.values()[row].emplace(BareKnownTimeDerivativeRow{
+                face,
+                seal(value),
+                seal(normal_term),
+                seal(geometry_term),
+                seal(time_term),
+                seal(advection),
+                seal(acceleration_term),
+                {seal(normal[0]), seal(normal[1]), seal(normal[2])},
+                {rate_load(panel.facets[0]), rate_load(panel.facets[1])}});
+        }
+        work.step();
+        return {identity, source, std::move(rows), work.used};
+    }
+
+    static BareMaterialWakeBirth
+    material_wake_birth(const DiscreteNonpenetrationInput& input,
+                        const DiscreteKnownFlowInput& flow, const DiscreteKnownLoads& loads,
+                        std::span<const std::optional<CaseTrailingEdgeMotion>> motions,
+                        const MaterialWakeBirthLimits& limits, a::SharedP1Workspace& shared,
+                        a::LocalPacketWorkspace& local, a::P1Workspace& kernel,
+                        core::ResourcePlan& memory, const std::stop_token& stop) {
+        using enum core::FailureCode;
+        p::Work work{0, limits.maximum_steps, stop};
+        work.step();
+        if (input.wake_extent != DiscreteWakeExtent::InitialUnreleased || !input.wake.empty() ||
+            !input.history.columns.empty())
+            reject(Unsupported);
+        if (!a::p1_environment_supported() || (limits.representation != core::Precision::Binary64 &&
+                                               limits.representation != core::Precision::TwoWord))
+            reject(PrecisionUnsupported);
+        const auto tolerance = checked_word(limits.maximum_absolute_error_mps2);
+        if (p::compare(tolerance.lower, {}) <= 0 || limits.panels_per_edge == 0)
+            reject(InvalidInput);
+        const auto count = multiply_budget(limits.panels_per_edge, p::gauss_16.size());
+        const auto total_samples = multiply_budget(count, motions.size());
+        if (total_samples > limits.maximum_samples ||
+            count > static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max()))
+            reject(ResourceExceeded);
+
+        const auto topology = require(input.contact.reference_topology());
+        const auto reference = require(input.contact.retain_reference_topology());
+        const auto transfer = reference.trailing_edges();
+        const auto& geometry = require(input.contact.geometry()).get();
+        const auto shapes = require(geometry.counts());
+        if (input.collocations.empty() || motions.size() != transfer.size() ||
+            shapes.triangles != 0 || shapes.quads != shapes.faces ||
+            shapes.faces != input.collocations.size())
+            reject(InvalidInput);
+        require_positive(import(require(geometry.core_radius()), work));
+        match_flow(input, flow.time.stamp, flow.time.side, flow.time.time, work);
+        const auto& retained = require(loads.circulation()).get();
+        const auto identity = require(retained.case_identity());
+        if (!topology.same_owner(require(retained.source())) ||
+            !io::detail::same_identity(identity, require(flow.source.free_wake_case_identity())) ||
+            !io::detail::same_identity(identity, require(flow.current.free_wake_case_identity())))
+            reject(StaleGeneration);
+        const auto& original = retained.data_.values().front();
+        if (!original.primal || original.primal->operator_rows.size() != 1)
+            reject(StaleGeneration);
+        const auto original_rows = original.primal->operator_rows.values().front().rows.values();
+        if (original_rows.size() != input.collocations.size())
+            reject(StaleGeneration);
+
+        const auto point = [&](a::PointId id) {
+            return import(require(geometry.point_words(id, a::Configuration::Current)), work);
+        };
+        struct BoundStrength {
+            a::PhysicalFaceId face{0};
+            p::Interval circulation;
+        };
+        auto bound = allocate<BoundStrength>(memory, original_rows.size());
+        p::Interval p0_contour_weight;
+        for (std::size_t i = 0; i < input.collocations.size(); ++i) {
+            const auto& supplied = input.collocations[i];
+            const auto panel =
+                require(input.contact.uvlm_quad(supplied.facet, remaining(work), stop));
+            account(work, panel.used_steps);
+            if (panel.role != a::AeroFaceRole::Bound)
+                reject(Unsupported);
+            const auto gamma = import(supplied.circulation, work);
+            bound.values()[i] = {panel.face, gamma};
+            for (std::size_t j = 0; j < panel.corners.size(); ++j) {
+                const auto length =
+                    birth_norm(difference(point(panel.corners[(j + 1) % panel.corners.size()]),
+                                          point(panel.corners[j]), work),
+                               work);
+                p0_contour_weight =
+                    p::add(p0_contour_weight, p::multiply(p::absolute(gamma), length, work), work);
+            }
+        }
+        std::ranges::sort(bound.values(),
+                          [&work](const BoundStrength& left, const BoundStrength& right) {
+                              work.step();
+                              return left.face < right.face;
+                          });
+
+        auto projection = allocate<BirthProjection>(memory, original_rows.size());
+        for (std::size_t i = 0; i < original_rows.size(); ++i) {
+            const auto& row = original_rows[i];
+            if (!row.query)
+                reject(StaleGeneration);
+            auto caps = flow.coordinate_limits;
+            caps.max_steps = std::min(caps.max_steps, remaining(work));
+            const auto xyz = require(
+                a::exact_query_coordinates(geometry, *row.query, caps, flow.coordinates, stop));
+            account(work, xyz.used_steps);
+            const auto axis = [&](std::size_t k) {
+                work.step();
+                return p::exact(xyz.numerator[k],
+                                -static_cast<int>(a::ExactQueryCoordinates::denominator_shift));
+            };
+            projection.values()[i] = {{axis(0), axis(1), axis(2)}, row.normal};
+        }
+
+        const auto epsilon = import(require(geometry.core_radius()), work);
+        const auto core2 = p::multiply(epsilon, epsilon, work);
+        const auto four_pi = p::scale(p::pi_constant(work), 2);
+        const auto field = known_flow_detail::spatial_envelope(
+            flow.source, flow.current, flow.time, flow.workspace, flow.flow_limits, memory, work,
+            geometry.context().diagnostics);
+        const auto rule = prepare_birth_quadrature(limits.panels_per_edge, count, memory, work);
+        auto terms = allocate<std::optional<MaterialWakeBirthTerm>>(
+            memory, multiply_budget(motions.size(), original_rows.size()));
+        auto rows = allocate<std::optional<MaterialWakeBirthRow>>(memory, original_rows.size());
+        auto totals = allocate<BirthAccumulator>(memory, original_rows.size());
+        a::LocalRootScratch rounding;
+        for (std::size_t e = 0; e < motions.size(); ++e) {
+            if (!motions[e])
+                reject(StaleGeneration);
+            const auto& motion = *motions[e];
+            const auto& topology_edge = transfer[e];
+            if (motion.transfer.edge != topology_edge.edge ||
+                motion.transfer.coefficient != topology_edge.coefficient ||
+                motion.transfer.wake_sign != topology_edge.wake_sign ||
+                motion.transfer.bound_face != topology_edge.bound_face)
+                reject(StaleGeneration);
+            const auto qualified =
+                require(input.contact.uvlm_load_edge(motion.transfer.edge, remaining(work), stop));
+            account(work, qualified.used_steps);
+            const bool positive = topology_edge.wake_sign == 1;
+            const std::size_t begin = positive ? 0U : 1U;
+            if (!qualified.trailing || qualified.edge != motion.transfer.edge ||
+                qualified.endpoints[begin] != motion.points[0] ||
+                qualified.endpoints[1U - begin] != motion.points[1])
+                reject(StaleGeneration);
+            const auto start = point(motion.points[0]);
+            const auto delta = difference(point(motion.points[1]), start, work);
+            const auto velocity_start = import(motion.velocities[0], work);
+            const auto velocity_delta =
+                difference(import(motion.velocities[1], work), velocity_start, work);
+            const auto& source = find(std::span<const BoundStrength>{bound.values()},
+                                      topology_edge.bound_face, &BoundStrength::face, work);
+            const BirthContour edge{
+                start,
+                delta,
+                velocity_start,
+                velocity_delta,
+                birth_norm(delta, work),
+                p::multiply(source.circulation, p::integer(topology_edge.coefficient), work)};
+            require_positive(edge.length);
+            auto velocity_caps = limits.velocity;
+            velocity_caps.steps = std::min(velocity_caps.steps, remaining(work));
+            const auto velocity = evaluate_trailing_edge_velocity(
+                input, flow, motion.transfer.edge,
+                std::span<const BirthQuadratureNode>{rule.rule.values()}, count, velocity_caps,
+                shared, local, kernel, memory, stop);
+            account(work, velocity.used_steps);
+            for (std::size_t row = 0; row < original_rows.size(); ++row) {
+                constexpr auto order = p::gauss_16.size();
+                const auto& query = projection.values()[row];
+                const auto parameter = [&](const p::Interval& canonical) {
+                    return positive ? canonical : p::subtract(p::integer(1), canonical, work);
+                };
+                BirthAccumulator term{};
+                for (std::size_t first = 0; first < count; first += order) {
+                    const auto panel = static_cast<std::int64_t>(first / order);
+                    const auto middle =
+                        p::multiply(p::add(p::integer(panel), p::scale(p::integer(1), -1), work),
+                                    rule.width, work);
+                    const auto error =
+                        bound_birth_panel(query, edge, parameter(middle), rule.width, epsilon,
+                                          core2, p0_contour_weight, field, work);
+                    term.remainder = p::add(term.remainder, error.continuum, work);
+                    for (std::size_t i = first; i < first + order; ++i) {
+                        const auto& node = rule.rule.values()[i];
+                        const auto& sample = velocity.fluid.values()[i];
+                        if (!sample)
+                            reject(StaleGeneration);
+                        term.node = p::add(
+                            term.node,
+                            p::multiply(node.weight,
+                                        p::multiply(node.displacement, error.node_lipschitz, work),
+                                        work),
+                            work);
+                        const auto sample_value =
+                            project_birth_node(query, edge, parameter(node.parameter),
+                                               import(*sample, work), core2, four_pi, work);
+                        term.finite =
+                            p::add(term.finite, p::multiply(node.weight, sample_value, work), work);
+                    }
+                }
+                totals.values()[row].add_term(term, work);
+                terms.values()[e * original_rows.size() + row].emplace(
+                    MaterialWakeBirthTerm{motion.transfer.edge, require(retained.row(row)).face,
+                                          term.finish(limits.representation, rounding, work)});
+            }
+        }
+        for (std::size_t row = 0; row < rows.size(); ++row) {
+            auto value = totals.values()[row].finish(limits.representation, rounding, work);
+            const auto radius =
+                p::scale(a::decode_p1_word(value.continuum.radius()), value.continuum.exponent());
+            if (p::compare(radius.upper, tolerance.lower) > 0)
+                reject(PrecisionUnresolved);
+            rows.values()[row].emplace(
+                MaterialWakeBirthRow{require(retained.row(row)).face, value});
+        }
+        work.step();
+        return {identity,         require(loads.source()), std::move(rows),
+                std::move(terms), total_samples,           work.used};
+    }
+
+    template <class Fraction>
+    static DiscreteTrailingEdgeVelocity evaluate_trailing_edge_velocity(
+        const DiscreteNonpenetrationInput& input, const DiscreteKnownFlowInput& flow,
+        a::EdgeId edge, std::span<const Fraction> fractions, std::uint64_t maximum_samples,
+        const DiscreteNonpenetrationLimits& limits, a::SharedP1Workspace& shared,
+        a::LocalPacketWorkspace& local, a::P1Workspace& kernel, core::ResourcePlan& memory,
+        const std::stop_token& stop) {
+        p::Work work{0, limits.steps, stop};
+        work.step();
+        if (fractions.empty() ||
+            (input.wake.empty() && input.wake_extent != DiscreteWakeExtent::InitialUnreleased))
+            reject(core::FailureCode::InvalidInput);
+        if (fractions.size() > maximum_samples)
+            reject(core::FailureCode::ResourceExceeded);
+        match_flow(input, flow.time.stamp, flow.time.side, flow.time.time, work);
+        const auto& geometry = require(input.contact.geometry()).get();
+        if (p::compare(import(require(geometry.core_radius()), work).lower, {}) <= 0)
+            reject(core::FailureCode::GeometryInvalid);
+        const auto qualified = require(input.contact.uvlm_load_edge(edge, remaining(work), stop));
+        account(work, qualified.used_steps);
+        if (!qualified.trailing || qualified.edge != edge)
+            reject(core::FailureCode::InvalidInput);
+        const auto words = [](const Fraction& fraction) -> a::ScalarWords {
+            if constexpr (std::is_same_v<Fraction, a::ScalarWords>)
+                return fraction;
+            else
+                return fraction.fraction;
+        };
+        p::Bound previous{};
+        const auto one = p::integer(1).upper;
+        for (const auto& fraction : fractions) {
+            const auto value = import(words(fraction), work);
+            if (p::compare(value.lower, previous) <= 0 || p::compare(value.upper, one) >= 0)
+                reject(core::FailureCode::InvalidInput);
+            previous = value.upper;
+        }
+
+        const auto assembly = assemble(input, limits, memory, work, false, {});
+        auto queries = allocate<std::optional<a::ResolvedQuery>>(memory, fractions.size());
+        for (std::size_t i = 0; i < fractions.size(); ++i) {
+            work.step();
+            auto coordinate_limits = flow.coordinate_limits;
+            coordinate_limits.max_steps = std::min(coordinate_limits.max_steps, remaining(work));
+            auto query = require(a::resolve_query(
+                geometry, {a::QueryId{i}, a::SourceEdgePoint{edge, words(fractions[i])}},
+                geometry.context(), coordinate_limits, flow.coordinates, memory, stop));
+            account(work, query.used_steps());
+            queries.values()[i].emplace(std::move(query));
+        }
+        const auto source_at = [&](std::size_t i) {
+            const auto& query = queries.values()[i];
+            if (!query)
+                reject(core::FailureCode::InvalidInput);
+            return a::P1ActionSource{input.contact, *query, input.trial_stamp};
+        };
+        const auto reuse =
+            admit_serial_induction(fractions.size(), source_at, assembly.maps.values(),
+                                   assembly.ids.values(), limits, false, 1, memory, work);
+        auto output = allocate<std::optional<DiscreteLoadVector>>(memory, fractions.size());
+        a::BoundWakeFacetStorage storage{memory};
+        a::LocalRootScratch rounding;
+        for (std::size_t i = 0; i < output.size(); ++i) {
+            work.step();
+            const auto source = source_at(i);
+            const auto action = prepare_action(assembly, source, limits, shared, local, kernel,
+                                               memory, work, reuse ? &storage : nullptr);
+            const auto known = evaluate_known_row(geometry, source.query, flow, memory, work, true);
+            const auto induction = require(
+                a::apply_shared_p1(action, source, assembly.values.values(), {},
+                                   std::min(limits.action_steps, remaining(work)), shared, stop));
+            account(work, induction.used_steps());
+            output.values()[i].emplace(
+                enclose_vector(native_velocity(known.velocity, induction, work),
+                               limits.induction_accuracy.representation, rounding, work));
+        }
+        work.step();
+        return {std::move(output), work.used};
+    }
+
     static WakeQueries
     prepare_wake_queries(const DiscreteNonpenetrationInput& input, const a::OwnedGeometry& geometry,
                          const DiscreteKnownFlowInput& flow, const Assembly& assembly,
@@ -4829,6 +5592,8 @@ struct NonpenetrationBuilder {
         admission.step();
         result.history_parent = input.history.parent;
         result.wake_extent = input.wake_extent;
+        if (input.wake_extent == DiscreteWakeExtent::InitialUnreleased)
+            result.bare_density.emplace(loads.density);
         result.history = allocate<FrozenWakeTrace>(memory, input.history.columns.size());
         for (std::size_t i = 0; i < result.history.size(); ++i) {
             admission.step();
@@ -5865,6 +6630,42 @@ DiscreteKnownLoads::bound_tangent(std::size_t index) const noexcept {
         });
 }
 
+core::Result<BareBoundCirculationOperator>
+DiscreteKnownLoads::bare_bound_operator(std::uint64_t maximum_steps, a::SharedP1Workspace& shared,
+                                        a::LocalPacketWorkspace& local, a::P1Workspace& kernel,
+                                        core::ResourcePlan& memory,
+                                        const std::stop_token& stop) const noexcept {
+    return core::guard_entry(evaluate, core::FailureCode::PrecisionUnresolved, {},
+                             [&]() -> core::Result<BareBoundCirculationOperator> {
+                                 try {
+                                     return NonpenetrationBuilder::bare_bound_operator(
+                                         *this, maximum_steps, shared, local, kernel, memory, stop);
+                                 } catch (const p::ArithmeticFailure& error) {
+                                     return std::unexpected(core::Failure{error.code, evaluate});
+                                 } catch (const core::Failure& error) {
+                                     return std::unexpected(error);
+                                 }
+                             });
+}
+
+core::Result<BareKnownTimeDerivative> DiscreteKnownLoads::bare_known_time_derivative(
+    const PgAeroTrial& stage, std::uint64_t maximum_steps, a::SharedP1Workspace& shared,
+    a::LocalPacketWorkspace& local, a::P1Workspace& kernel, core::ResourcePlan& memory,
+    const std::stop_token& stop) const noexcept {
+    return core::guard_entry(evaluate, core::FailureCode::PrecisionUnresolved, {},
+                             [&]() -> core::Result<BareKnownTimeDerivative> {
+                                 try {
+                                     return NonpenetrationBuilder::bare_known_time_derivative(
+                                         *this, stage, maximum_steps, shared, local, kernel, memory,
+                                         stop);
+                                 } catch (const p::ArithmeticFailure& error) {
+                                     return std::unexpected(core::Failure{error.code, evaluate});
+                                 } catch (const core::Failure& error) {
+                                     return std::unexpected(error);
+                                 }
+                             });
+}
+
 core::Result<std::uint64_t>
 DiscreteKnownLoads::verify_wake_endpoint(const DiscreteNonpenetrationInput& input,
                                          std::uint64_t maximum_steps, core::ResourcePlan& memory,
@@ -6745,4 +7546,44 @@ core::Result<void> WakePositionAction::action(std::span<const double> input, std
             }
         });
 }
+core::Result<DiscreteTrailingEdgeVelocity> evaluate_discrete_trailing_edge_velocity(
+    const DiscreteNonpenetrationInput& input, const DiscreteKnownFlowInput& flow, a::EdgeId edge,
+    std::span<const a::ScalarWords> fractions, std::uint64_t maximum_samples,
+    const DiscreteNonpenetrationLimits& limits, a::SharedP1Workspace& shared,
+    a::LocalPacketWorkspace& local, a::P1Workspace& kernel, core::ResourcePlan& memory,
+    const std::stop_token& stop) noexcept {
+    return core::guard_entry(evaluate, core::FailureCode::PrecisionUnresolved, {},
+                             [&]() -> core::Result<DiscreteTrailingEdgeVelocity> {
+                                 try {
+                                     return NonpenetrationBuilder::evaluate_trailing_edge_velocity(
+                                         input, flow, edge, fractions, maximum_samples, limits,
+                                         shared, local, kernel, memory, stop);
+                                 } catch (const p::ArithmeticFailure& error) {
+                                     return std::unexpected(core::Failure{error.code, evaluate});
+                                 } catch (const core::Failure& error) {
+                                     return std::unexpected(error);
+                                 }
+                             });
+}
+
+core::Result<BareMaterialWakeBirth> material_birth_detail::evaluate_bare_p0(
+    const DiscreteNonpenetrationInput& input, const DiscreteKnownFlowInput& flow,
+    const DiscreteKnownLoads& loads, std::span<const std::optional<CaseTrailingEdgeMotion>> motions,
+    const MaterialWakeBirthLimits& limits, a::SharedP1Workspace& shared,
+    a::LocalPacketWorkspace& local, a::P1Workspace& kernel, core::ResourcePlan& memory,
+    const std::stop_token& stop) noexcept {
+    return core::guard_entry(evaluate, core::FailureCode::PrecisionUnresolved, {},
+                             [&]() -> core::Result<BareMaterialWakeBirth> {
+                                 try {
+                                     return NonpenetrationBuilder::material_wake_birth(
+                                         input, flow, loads, motions, limits, shared, local, kernel,
+                                         memory, stop);
+                                 } catch (const p::ArithmeticFailure& failure) {
+                                     return std::unexpected(core::Failure{failure.code, evaluate});
+                                 } catch (const core::Failure& failure) {
+                                     return std::unexpected(failure);
+                                 }
+                             });
+}
+
 } // namespace uvlas::coupling::detail

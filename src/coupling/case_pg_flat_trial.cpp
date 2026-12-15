@@ -240,12 +240,12 @@ core::Result<CasePgFlatPreparedPatch> CasePgFlatPreparedPatch::prepare_unloaded_
                 const auto root = partition_take(typed.root());
                 const auto analysis = root.analysis.record();
                 const auto* transient = std::get_if<io::schema::AnalysisTransient>(&analysis);
-                if (!chart.transient_source_ || !transient ||
+                if (!chart.fixed_transient_ || !transient ||
                     transient->physics.selected() ==
                         decltype(transient->physics.selected())::ItemAerodynamic)
                     partition_fail(FailureCode::Unsupported);
                 const auto identity = partition_take(typed.identity());
-                if (!io::detail::same_identity(identity, *chart.transient_source_) ||
+                if (!io::detail::same_identity(identity, chart.source()) ||
                     !io::detail::same_identity(identity, rules.source()))
                     partition_fail(FailureCode::StaleGeneration);
                 const auto model = root.model.record();

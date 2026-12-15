@@ -364,6 +364,7 @@ core::Result<pg::detail::PgFlatOriginalMassAction> CasePgFlatElastic::mass_actio
                 auto action = partition_take(memory.allocate<pg::PgCartesianExactPosition>(
                     partition_index(count), evaluation));
                 pg::ExactRational mass;
+                pg::detail::PgFlatMassScratch scratch{memory};
                 for (std::size_t i = 0; i < volumes.size(); ++i) {
                     math.visit(1);
                     const auto ordinal = volumes[i].layer;
@@ -371,7 +372,7 @@ core::Result<pg::detail::PgFlatOriginalMassAction> CasePgFlatElastic::mass_actio
                     const auto& law = partition_take(materials_.law_for(ordinal)).get();
                     const auto volume = partition_take(
                         field.mass_volume(patch, partition_index(i), layer.id, law.density_kg_m3(),
-                                          primary_, remaining(math, volume_held), memory));
+                                          primary_, remaining(math, volume_held), scratch));
                     account(math, volume.work);
                     mass = math.add(mass, volume.mass_kg);
                     for (std::size_t j = 0; j < count; ++j) {
