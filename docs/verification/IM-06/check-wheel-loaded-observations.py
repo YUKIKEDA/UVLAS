@@ -18,7 +18,7 @@ HASHES = {
 }
 
 
-def read_result(cli, role, folder, build):
+def read_result(cli, role, folder, build, source_sha256):
     result = folder / "results"
     files = {f.name: f.read_bytes() for f in result.iterdir()}
     # Cross-read each report through the other installed entry.
@@ -38,7 +38,7 @@ def read_result(cli, role, folder, build):
     assert provenance["build"] == build
     assert status["provenance_sha256"] == PUBLIC["digest"](files["provenance.json"])
     assert provenance["resolved_case_sha256"] == PUBLIC["digest"](files["resolved-case.json"])
-    assert provenance["original_case"]["sha256"] == HASHES["case.json"]
+    assert provenance["original_case"]["sha256"] == source_sha256
     return files
 
 
@@ -78,7 +78,7 @@ def main():
     for role, folder in folders.items():
         for name, content in data.items():
             assert (folder / name).read_bytes() == content
-        outputs[role, "run"] = read_result(cli, role, folder, build)
+        outputs[role, "run"] = read_result(cli, role, folder, build, HASHES["case.json"])
     checked = check.check_loaded_run(outputs, exact, source)
     assert set(checked) == {
         "status.json",
