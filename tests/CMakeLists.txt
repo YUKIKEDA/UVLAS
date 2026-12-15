@@ -1507,6 +1507,13 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
             set_tests_properties(python.static_imported_surfaces PROPERTIES
                 LABELS "IO4-01;IO4-02;IO4-03;IO4-04;IO4-05;FD-11;V-USE;integration;verification"
                 PROCESSORS 4 TIMEOUT 7500)
+            add_test(NAME python.static_laminate_surfaces COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_visualization.py"
+                "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>"
+                StaticVisualization.test_laminate_surfaces)
+            set_tests_properties(python.static_laminate_surfaces PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;FD-11;V-USE;integration;verification"
+                PROCESSORS 3 TIMEOUT 7500)
             add_test(NAME python.static_import_recovery COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_import.py"
                 "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>"

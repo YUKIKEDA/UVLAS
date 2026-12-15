@@ -1,5 +1,6 @@
 """IO4-05, FD-11, V-STATE. Check accepted layer surfaces against uniform extension."""
 
+import copy
 import hashlib
 import json
 import runpy
@@ -21,15 +22,46 @@ def read_files(directory):
     return {p.name: p.read_bytes() for p in directory.iterdir()}
 
 
+def laminate(case):
+    # An odd perturbation orthogonal to the three PG thickness modes.
+    layers = case["model"]["shells"][0]["layers"]
+    materials = case["model"]["materials"]
+    template = layers.pop()
+    material = materials.pop()
+    for j, (lower, upper, young) in enumerate(
+        [(-4, -1, 204), (-1, 0, 140), (0, 1, 260), (1, 4, 196)], 1
+    ):
+        item = copy.deepcopy(template)
+        item.update(
+            id=str(j),
+            material=str(j),
+            interval=[{"numerator": str(side), "denominator": "4"} for side in (lower, upper)],
+        )
+        layers.append(item)
+        m = copy.deepcopy(material)
+        m.update(id=str(j), young=young)
+        materials.append(m)
+    enable_visualization(case)
+    case["output"]["visualization"]["layers"] = ["4", "3", "2", "1"]
+
+
 def prepare_inputs(folder, kind):
     folder.mkdir()
-    here = Path(__file__).resolve().parent
-    load = runpy.run_path(str(here / f"{kind}_input.py"))[kind + "_input"]
-    declare = load(folder, here.parent / "io/fixtures/r05-dead-traction-v1" / kind)
+    if kind in ("laminate", "interior"):
 
-    def change(case):
-        declare(case)
-        enable_visualization(case)
+        def change(case):
+            laminate(case)
+            if kind == "interior":
+                case["output"]["visualization"]["layers"] = ["3", "2"]
+
+    else:
+        here = Path(__file__).resolve().parent
+        load = runpy.run_path(str(here / f"{kind}_input.py"))[kind + "_input"]
+        declare = load(folder, here.parent / "io/fixtures/r05-dead-traction-v1" / kind)
+
+        def change(case):
+            declare(case)
+            enable_visualization(case)
 
     source, pressure, docs = FIXTURE["uniaxial_plate"](imported=change, separate=True)
     for name, data in (docs | {"case.json": source}).items():
@@ -45,20 +77,34 @@ def expected_observations(pressure):
 
 
 class StaticVisualization(unittest.TestCase):
-    def check_plate(self, files):
+    def check_plate(self, files, *, kind="single"):
         # The analytic reference is independent of the retained solution. The
         # absolute checks allocate 1e-12 to lengths and dimensionless fields;
-        # multiply by E for the stress check. Even the PK1/PK2 split must resolve.
+        # multiply by each layer modulus for the stress check. Even the PK1/PK2 split must resolve.
         stretch = 1 + Fraction(1, 2**28)
         green = (stretch**2 - 1) / 2
-        second = 200 * green
-        first = stretch * second
-        self.assertNotEqual(float(first), float(second))
+        laminated = kind in ("laminate", "interior")
+        moduli = [204, 140, 260, 196] if laminated else [200]
+        heights = [-100, -25, 0, 25, 100] if laminated else [-100, 100]
+        for power in (1, 2, 3):
+            integral = sum(
+                (young - 200) * (hi**power - lo**power)
+                for young, lo, hi in zip(moduli, heights[:-1], heights[1:], strict=True)
+            )
+            self.assertEqual(integral, 0)
         pvd = ET.fromstring(files["segment-0.pvd"])
         self.assertEqual(pvd.get("type"), "Collection")
         datasets = pvd.findall("./Collection/DataSet")
-        self.assertEqual(len(datasets), 2)
+        selected = (1, 2) if kind == "interior" else range(len(moduli))
+        self.assertEqual(len(datasets), 2 * len(selected))
+        previous_upper = None
         for part, dataset in enumerate(datasets):
+            ordinal, side = divmod(part, 2)
+            layer = selected[ordinal]
+            young = moduli[layer]
+            second = young * green
+            first = stretch * second
+            self.assertNotEqual(float(first), float(second))
             name = f"accepted-0-part-{part}.vtu"
             self.assertEqual(
                 dataset.attrib, {"timestep": "0", "group": "", "part": str(part), "file": name}
@@ -76,8 +122,8 @@ class StaticVisualization(unittest.TestCase):
                     "accepted_state_id": 0,
                     "segment": 0,
                     "component_id": 1,
-                    "layer_id": 1,
-                    "layer_side": part + 1,
+                    "layer_id": layer + 1,
+                    "layer_side": side + 1,
                 },
             )
             piece = mesh.find("./UnstructuredGrid/Piece")
@@ -104,7 +150,11 @@ class StaticVisualization(unittest.TestCase):
             self.assertEqual(list(map(int, arrays["types"].text.split())), [5] * cells)
             reference = values("reference_position_m", 3)
             current = values("current_position_m", 3)
-            self.assertEqual(values("layer_fraction"), [part] * count)
+            self.assertEqual(values("layer_fraction"), [side] * count)
+            if side:
+                previous_upper = reference, current
+            elif ordinal:
+                self.assertEqual(previous_upper, (reference, current))
             tol = Fraction(1, 10**12)
             area = Fraction(0)
             for index in range(0, count * 3, 9):
@@ -116,7 +166,7 @@ class StaticVisualization(unittest.TestCase):
             for i in range(count):
                 x, y, z = reference[3 * i : 3 * i + 3]
                 self.assertTrue(0 <= x <= 1 and 0 <= y <= 1)
-                self.assertEqual(z, Fraction(float(Fraction(2 * part - 1, 100))))
+                self.assertEqual(z, Fraction(float(Fraction(heights[layer + side], 10000))))
                 for j, want in enumerate([x * stretch, y, z]):
                     self.assertLessEqual(abs(current[3 * i + j] - want), tol)
             for state in ("reference", "current"):
@@ -140,44 +190,21 @@ class StaticVisualization(unittest.TestCase):
                 for k, entry in enumerate(data):
                     self.assertLessEqual(
                         abs(entry - (axial if k % 9 == 0 else 0)),
-                        tol * (200 if field.startswith("stress") else 1),
+                        tol * (young if field.startswith("stress") else 1),
                     )
 
-    def check_run(self, source, pressure, output):
+    def check_run(self, source, pressure, output, kind):
         data = read_files(output)
-        self.assertEqual(len(data), 7)
+        self.assertEqual(len(data), {"laminate": 13, "interior": 9}.get(kind, 7))
         self.assertEqual(uvlas.inspect_result(output).value, data["status.json"])
         FIXTURE["StaticRun"]().check_loaded_result(
             data, expected_observations(pressure), source, checkpoint="0"
         )
-        self.check_plate(data)
+        self.check_plate(data, kind=kind)
         return data
 
     def test_imported_surfaces(self):
-        kinds = ("gmsh", "nastran")
-
-        def run(folder, kind, role):
-            pressure = prepare_inputs(folder, kind)
-            original = read_files(folder)
-            source = original["case.json"]
-            request = json.loads(original["requests.json"])
-            self.assertEqual(request["source_sha256"], hashlib.sha256(source).hexdigest())
-            self.assertEqual(len(request["quantities"]), {"gmsh": 275, "nastran": 273}[kind])
-            FIXTURE["StaticRun"]().invoke_recovery(role, "run", folder, timeout=7300)
-            for name, data in original.items():
-                self.assertEqual((folder / name).read_bytes(), data)
-            return self.check_run(source, pressure, folder / "results")
-
-        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=4) as pool:
-            root = Path(directory)
-            jobs = {
-                (k, r): pool.submit(run, root / f"{k}-{r}", k, r)
-                for k in kinds
-                for r in ("cli", "python")
-            }
-            results = {key: t.result() for key, t in jobs.items()}
-        for kind in kinds:
-            self.assertEqual(results[kind, "cli"], results[kind, "python"])
+        results = self.check_inputs({"gmsh": ("cli", "python"), "nastran": ("cli", "python")})
         for name in (
             "observations.csv",
             "segment-0.pvd",
@@ -185,6 +212,48 @@ class StaticVisualization(unittest.TestCase):
             "accepted-0-part-1.vtu",
         ):
             self.assertEqual(results["gmsh", "cli"][name], results["nastran", "cli"][name])
+
+    def test_laminate_surfaces(self):
+        results = self.check_inputs({"laminate": ("cli", "python"), "interior": ("cli",)})
+        self.check_selection(results["laminate", "cli"], results["interior", "cli"])
+
+    def check_selection(self, full, subset):
+        self.assertEqual(full["observations.csv"], subset["observations.csv"])
+        # The part number changes in PVD. Each VTU must preserve the layer,
+        # side, full physical thickness and all of the recovered values.
+        for index in range(4):
+            self.assertEqual(
+                full[f"accepted-0-part-{index + 2}.vtu"], subset[f"accepted-0-part-{index}.vtu"]
+            )
+
+    def check_inputs(self, kinds):
+        def run(folder, kind, role):
+            pressure = prepare_inputs(folder, kind)
+            original = read_files(folder)
+            source = original["case.json"]
+            request = json.loads(original["requests.json"])
+            self.assertEqual(request["source_sha256"], hashlib.sha256(source).hexdigest())
+            self.assertEqual(
+                len(request["quantities"]),
+                {"gmsh": 275, "nastran": 273, "laminate": 426, "interior": 426}[kind],
+            )
+            FIXTURE["StaticRun"]().invoke_recovery(role, "run", folder, timeout=7300)
+            for name, data in original.items():
+                self.assertEqual((folder / name).read_bytes(), data)
+            return self.check_run(source, pressure, folder / "results", kind)
+
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=4) as pool:
+            root = Path(directory)
+            jobs = {
+                (k, r): pool.submit(run, root / f"{k}-{r}", k, r)
+                for k, roles in kinds.items()
+                for r in roles
+            }
+            results = {key: t.result() for key, t in jobs.items()}
+        for kind, roles in kinds.items():
+            if "python" in roles:
+                self.assertEqual(results[kind, "cli"], results[kind, "python"])
+        return results
 
     def test_static_layer_series(self):
         source, pressure, references = FIXTURE["uniaxial_plate"](
