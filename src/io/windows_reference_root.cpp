@@ -90,10 +90,11 @@ WindowsReferenceRoot::open(const std::filesystem::path& directory,
     return WindowsReferenceRoot{std::move(held)};
 }
 
-core::Result<WindowsReferenceRoot::RelativeEntry> WindowsReferenceRoot::open_relative(
-    const NormalizedReferencePath& path, bool directory, core::ResourcePlan& plan,
-    const std::stop_token& stop,
-    std::optional<WindowsReferenceOpenDiagnostic>* diagnostic) const noexcept {
+core::Result<WindowsReferenceRoot::RelativeEntry>
+WindowsReferenceRoot::open_relative(const NormalizedReferencePath& path, bool directory,
+                                    core::ResourcePlan& plan, const std::stop_token& stop,
+                                    std::optional<WindowsReferenceOpenDiagnostic>* diagnostic,
+                                    bool output_parent) const noexcept {
     if (diagnostic != nullptr) {
         diagnostic->reset();
     }
@@ -185,10 +186,12 @@ core::Result<WindowsReferenceRoot::RelativeEntry> WindowsReferenceRoot::open_rel
                                      nullptr};
         IO_STATUS_BLOCK status_block{};
         HANDLE raw = nullptr;
-        const auto status =
-            NtCreateFile(&raw, expects_directory ? directory_access : file_access, &attributes,
-                         &status_block, nullptr, 0, read_share, FILE_OPEN,
-                         FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT, nullptr, 0);
+        ACCESS_MASK access = expects_directory ? directory_access : file_access;
+        if (!is_parent && directory && output_parent)
+            access |= FILE_ADD_SUBDIRECTORY;
+        const auto status = NtCreateFile(
+            &raw, access, &attributes, &status_block, nullptr, 0, read_share, FILE_OPEN,
+            FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT, nullptr, 0);
         WindowsHandle entry{status >= 0 ? raw : nullptr};
         if (stop.stop_requested()) {
             return fail(core::FailureCode::Cancelled);

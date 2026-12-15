@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir
 from fractions import Fraction
 from pathlib import Path
 
@@ -182,7 +183,11 @@ def encode(case):
 
 
 def requests(path):
-    catalog = json.loads(uvlas.si_catalog(uvlas.load_case(path).value).value)
+    return owned_requests(uvlas.load_case(path).value)
+
+
+def owned_requests(owner):
+    catalog = json.loads(uvlas.si_catalog(owner).value)
     catalog["schema"] = "uvlas.si-requirements/1"
     for row in catalog["quantities"]:
         row.update(si_scale="1", absolute="1e-25", relative="1e-25")
@@ -347,6 +352,116 @@ class StaticRun(unittest.TestCase):
             0,
         )
         rejects(3, uvlas.FailureCode.GeometryInvalid, b"flat reference")
+
+    def test_owned_prepare_inputs(self):
+        case = flat_input(0)
+        case["resources"]["maximum_memory_bytes"] = 8 << 20
+        self.inputs(case)
+        file = uvlas.load_case(self.case).value
+        document = dict(reversed(case.items()))
+        owned = uvlas.case_from_dict(document).value
+        document.clear()
+        self.assertNotEqual(owned.source_sha256, file.source_sha256)
+        # No path conversion of an owned Case or traversal of a mutable caller dictionary.
+        for args in ((owned,), (owned, self.si)):
+            with self.assertRaises(TypeError):
+                uvlas.prepare(*args)
+        with self.assertRaises(TypeError):
+            uvlas.prepare(case, si_requirements=self.si)
+        self.case.write_bytes(b"invalid")
+        for owner, other in ((file, owned), (owned, file)):
+            before = uvlas.si_catalog(owner).value
+            self.si.write_bytes(encode(owned_requests(other)))
+            refused = uvlas.prepare(owner, si_requirements=self.si)
+            self.assertFalse(refused.ok)
+            self.assertEqual(refused.failure.code, uvlas.FailureCode.InvalidInput)
+            self.assertEqual(refused.failure.operation, uvlas.Operation.PrepareModel)
+            self.assertIn("SI requirements", refused.diagnostic)
+            request = owned_requests(owner)
+            request["quantities"].reverse()
+            self.si.write_bytes(encode(request))
+            # Conversion succeeded. The retained Case's own memory limit still applies.
+            limited = uvlas.prepare(case=owner, si_requirements=self.si)
+            self.assertFalse(limited.ok)
+            self.assertEqual(limited.failure.code, uvlas.FailureCode.ResourceExceeded)
+            self.assertEqual(limited.diagnostic, "flat reference")
+            self.assertEqual(uvlas.si_catalog(owner).value, before)
+        self.assertEqual(set(self.root.iterdir()), {self.case, self.si})
+
+    def test_owned_run_roots(self):
+
+        document = flat_input(0)
+        document["output"]["directory"] = "nested/report"
+        unrooted = uvlas.case_from_dict(document).value
+        self.si.write_bytes(encode(owned_requests(unrooted)))
+        decoy = self.root / "nested"
+        decoy.mkdir()
+        with chdir(self.root):
+            denied = uvlas.run(unrooted, si_requirements=self.si.name)
+        self.assertFalse(denied.ok)
+        self.assertEqual(denied.failure.code, uvlas.FailureCode.InvalidInput)
+        self.assertEqual(denied.diagnostic, "output root")
+        self.assertFalse(any(decoy.iterdir()))
+        with self.assertRaises(TypeError):
+            uvlas.run(unrooted, self.si)
+        with self.assertRaises(TypeError):
+            uvlas.resume(self.root, case=unrooted, si_requirements=self.si)
+        for kind in ("file", "dict"):
+            folder = self.root / kind
+            folder.mkdir()
+            (folder / "nested").mkdir()
+            if kind == "file":
+                case = folder / "input.json"
+                case.write_bytes(encode(document))
+                owner = uvlas.load_case(case).value
+            else:
+                owner = uvlas.case_from_dict(document, reference_root=folder).value
+            self.si.write_bytes(encode(owned_requests(owner)))
+            if sys.platform == "linux":
+                moved = folder.rename(self.root / f"{kind}-moved")
+                (folder / "nested").mkdir(parents=True)
+            else:
+                moved = folder
+            result = moved / "nested/report"
+            with chdir(self.root):
+                exhausted = uvlas.run(owner, si_requirements=self.si.name)
+                self.assertFalse(exhausted.ok)
+                self.assertEqual(exhausted.failure.code, uvlas.FailureCode.ResourceExceeded)
+                self.assertEqual(exhausted.failure.operation, uvlas.Operation.LinearizeEquilibrium)
+                inspected = uvlas.inspect_result(result)
+                self.assertTrue(inspected.ok, inspected.diagnostic)
+                status = inspected.value
+                self.assertEqual(json.loads(status)["failure"]["code"], "ResourceExceeded")
+                repeated = uvlas.run(owner, si_requirements=self.si.name)
+                self.assertFalse(repeated.ok)
+                self.assertEqual(repeated.diagnostic, "result publication")
+                self.assertEqual(uvlas.inspect_result(result).value, status)
+            self.assertFalse(any(decoy.iterdir()))
+            if moved != folder:
+                self.assertFalse(any((folder / "nested").iterdir()))
+            if sys.platform == "linux":
+                (moved / "nested").rename(moved / "saved")
+                (moved / "nested").symlink_to(decoy, target_is_directory=True)
+                escaped = uvlas.run(owner, si_requirements=self.si)
+                self.assertFalse(escaped.ok)
+                self.assertEqual(escaped.diagnostic, "result publication")
+                self.assertFalse(any(decoy.iterdir()))
+            del owner
+
+    def test_owned_prepare_without_root(self):
+        source = flat_input(0)
+        owner = uvlas.case_from_dict(source).value
+        request = owned_requests(owner)
+        self.si.write_bytes(encode(request))
+        source.clear()
+        prepared = uvlas.prepare(owner, si_requirements=self.si)
+        self.assertTrue(prepared.ok, prepared.diagnostic)
+        self.assertIsNone(prepared.value)
+        refused = uvlas.run(owner, si_requirements=self.si)
+        self.assertFalse(refused.ok)
+        self.assertEqual(refused.failure.code, uvlas.FailureCode.InvalidInput)
+        self.assertEqual(refused.diagnostic, "output root")
+        self.assertEqual(set(self.root.iterdir()), {self.si})
 
     def test_prepare_reference(self):
         # Neither preparation nor input validation enters the Newton iteration.

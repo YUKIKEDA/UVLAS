@@ -2547,7 +2547,8 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
         app::admit_standalone_flat_rhs(run, tree.root / "checkpoint-7", io::SourceId{1}, caps, {});
     REQUIRE(pending);
     flat::CasePgFlatReplay owner;
-    const auto solved = app::resume_flat_equilibrium(run, std::move(*pending), caps, owner, {});
+    const auto solved =
+        app::resume_flat_equilibrium(run.view(), std::move(*pending), caps, owner, {});
     if (build_info().uncommitted_changes || build_info().commit == "unknown") {
         REQUIRE_FALSE(solved);
         CHECK(solved.error().code == core::FailureCode::CheckpointIncompatible);
@@ -3032,7 +3033,7 @@ void flat_recovery_process(bool save, bool physical = false) {
         CHECK(exact(seed.trial().potential().upper) >= Q{-1, 25});
         const auto order = 3 * seed.placement().values.size();
         std::optional<numerics::PrecisionBuffer<double>> projection;
-        const app::StandaloneFlatInput accepted_input{run, state};
+        const app::StandaloneFlatInput accepted_input{run.view(), state};
         if (launch) {
             auto restored = app::recover_standalone_flat_rhs(accepted_input, std::move(*pending),
                                                              core::NumericalGeneration{72},

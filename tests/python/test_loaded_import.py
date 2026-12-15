@@ -4,9 +4,11 @@ import hashlib
 import json
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
@@ -114,6 +116,68 @@ class LoadedImport(unittest.TestCase):
             self.assertIsNone(status["last_accepted"])
             failures.append(result)
         self.assertEqual(*failures)
+
+    def check_snapshot(self, kind, *, solve):
+        api = STATIC["uvlas"]
+        folder = self.root / kind
+        source, load, reference, request = inputs(folder, kind)
+        if kind == "gmsh":
+            owner = api.load_case(folder / "case.json").value
+        else:
+            document = json.loads(source, parse_float=Decimal)
+            owner = api.case_from_dict(document, reference_root=folder).value
+            # The owned source preserves Decimal spelling, not the original JSON bytes.
+            self.assertNotEqual(owner.source_sha256.hex(), request["source_sha256"])
+            document.clear()
+        catalog = api.si_catalog(owner).value
+        request = STATIC["owned_requests"](owner)
+        request["quantities"].reverse()
+        si = self.root / f"{kind}-si.json"
+        si.write_bytes(STATIC["encode"](request))
+        # Change the manifest and each external input after ownership transfer.
+        for path in folder.iterdir():
+            path.write_bytes(b"invalid")
+        original = folder
+        if solve and sys.platform == "linux":
+            folder = original.rename(self.root / f"moved-{kind}")
+            original.mkdir()
+        call = api.run if solve else api.prepare
+        checked = call(owner, si_requirements=si)
+        self.assertTrue(checked.ok, checked.diagnostic)
+        self.assertEqual(api.si_catalog(owner).value, catalog)
+        self.assertEqual(si.read_bytes(), STATIC["encode"](request))
+        self.assertFalse(api.load_case(folder / "case.json").ok)
+        if not solve:
+            self.assertIsNone(checked.value)
+            self.assertFalse((folder / "results").exists())
+            return None
+        if original != folder:
+            self.assertFalse(any(original.iterdir()))
+        report = files(folder / "results")
+        saved = json.loads(report["resolved-case.json"])["original_case_utf8"].encode()
+        self.assertEqual(hashlib.sha256(saved).digest(), owner.source_sha256)
+        self.assertEqual(
+            json.loads(saved, parse_float=Decimal), json.loads(source, parse_float=Decimal)
+        )
+        exact = self.static.check_loaded_reference(
+            source, load, reference, request, expected_count=275 if kind == "gmsh" else 273
+        )
+        self.static.check_loaded_result(report, exact, saved, checkpoint="0")
+        status = checked.value
+        del owner, checked
+        self.assertEqual(status, report["status.json"])
+        return report["observations.csv"]
+
+    def test_prepare_snapshot(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(self.check_snapshot, kind, solve=False) for kind in IMPORTS]
+            for job in jobs:
+                self.assertIsNone(job.result())
+
+    def test_run_snapshot(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(self.check_snapshot, kind, solve=True) for kind in IMPORTS]
+            self.assertEqual(jobs[0].result(), jobs[1].result())
 
     def test_loaded_imports(self):
         parametric, pressure, reference = STATIC["uniaxial_plate"]()

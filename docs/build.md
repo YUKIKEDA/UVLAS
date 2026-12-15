@@ -201,6 +201,29 @@ else:
 
 計算結果の `status.json`、`provenance.json`、`resolved-case.json` をまとめて保存する。収束し、出力対象の観測がある場合は `observations.csv` も保存する。静解析で最初に確定した状態の番号は0となる。Pythonの成功値は、保存した `status.json` と同じ内容の `bytes` である。Case の読込みや SI 変換要求の照合に失敗したときは、結果を作らずに診断を返す。[実行例の検証](verification/IM-06/standalone-flat-resume.md#cliとpythonによる通常実行)では、総反復上限に達して計算を進められなかったときの失敗記録も確認した。
 
+### Python で取得済みの Case を使う
+
+ファイルから取得した Case に対しては、次のように準備と求解を続けて実行できる。いずれも [Case の取得時に確定した入力](specs/foundation/owned-case-static-contract.md)を使う。SI 変換要求のファイルは呼出しごとに読み取る。相対パスの基点は呼出し時の作業ディレクトリとなる。
+
+```python
+import _uvlas as uvlas
+
+loaded = uvlas.load_case("input/case.json")
+if loaded.ok:
+    checked = uvlas.prepare(loaded.value, si_requirements="requirements.json")
+    if checked.ok:
+        result = uvlas.run(loaded.value, si_requirements="requirements.json")
+        print(result.value if result.ok else result.diagnostic)
+    else:
+        print(checked.diagnostic)
+else:
+    print(loaded.diagnostic)
+```
+
+辞書から取得する場合は、上の例の `uvlas.load_case("input/case.json")` を `uvlas.case_from_dict(document, reference_root="input")` に置き換える。`reference_root` は外部参照と出力先の両方の基点となる。外部参照のない辞書で基点を省いた場合、`prepare` は使えるが、`run` は `InvalidInput` を返す。
+
+辞書の数値の表記やキーの順序によっては、ファイルと数量が同じでも入力の SHA-256 が変わる。`uvlas.si_catalog(loaded.value)` を使い、取得した Case に対応する SI 変換要求を用意する。単独再開の `case` には引き続きファイルパスを指定する。
+
 ## 確認の記録
 
 | 日付 | 環境 | 確認したこと |

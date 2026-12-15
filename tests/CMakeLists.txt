@@ -1262,6 +1262,7 @@ if(TARGET uvlas_app_recovery)
             "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
         add_test(NAME python.static_run_inputs COMMAND ${static_run_test}
             StaticRun.test_inputs StaticRun.test_exhausted StaticRun.test_prepare_inputs
+            StaticRun.test_owned_prepare_inputs StaticRun.test_owned_run_roots
             StaticRun.test_inspection StaticRun.test_external_reference_admission
             StaticRun.test_loaded_reference)
         set(import_test "${Python3_EXECUTABLE}" -I
@@ -1324,6 +1325,20 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
             set_tests_properties(python.static_loaded_imports PROPERTIES
                 LABELS "IO4-01;IO4-02;IO4-04;FD-09;V-USE;integration;verification"
                 PROCESSORS 4 TIMEOUT 7500)
+            add_test(NAME python.static_prepare_snapshot COMMAND ${import_test}
+                LoadedImport.test_prepare_snapshot)
+            set_tests_properties(python.static_prepare_snapshot PROPERTIES
+                LABELS "IO4-02;IO4-04;FD-08;FD-11;integration;verification"
+                PROCESSORS 2 TIMEOUT 7200)
+            add_test(NAME python.static_run_snapshot COMMAND ${import_test}
+                LoadedImport.test_run_snapshot)
+            set_tests_properties(python.static_run_snapshot PROPERTIES
+                LABELS "IO4-02;IO4-04;FD-09;V-USE;integration;verification"
+                PROCESSORS 2 TIMEOUT 7500)
+            add_test(NAME python.static_prepare_without_root COMMAND ${static_run_test}
+                StaticRun.test_owned_prepare_without_root)
+            set_tests_properties(python.static_prepare_without_root PROPERTIES
+                LABELS "IO4-02;FD-08;FD-11;integration;negative;verification" TIMEOUT 7200)
             add_test(NAME python.static_prepare_reference COMMAND ${static_run_test}
                 StaticRun.test_prepare_reference)
             set_tests_properties(python.static_prepare_reference PROPERTIES
