@@ -397,6 +397,17 @@ set_tests_properties(cli.inspect PROPERTIES TIMEOUT 30 LABELS "integration")
 
 # QA-04: results must equal the baseline of this platform bit for bit.
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+add_executable(uvlas_test_io_curved_visualization io/curved_visualization_test.cpp)
+uvlas_configure_target(uvlas_test_io_curved_visualization)
+target_include_directories(uvlas_test_io_curved_visualization PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure")
+target_link_libraries(uvlas_test_io_curved_visualization PRIVATE
+    Catch2::Catch2WithMain uvlas_io uvlas_structure Boost::multiprecision)
+add_test(NAME io.curved_visualization COMMAND "${Python3_EXECUTABLE}" -I
+    "${CMAKE_CURRENT_SOURCE_DIR}/io/check_curved_visualization.py" "$<TARGET_FILE:uvlas_test_io_curved_visualization>")
+set_tests_properties(io.curved_visualization PROPERTIES TIMEOUT 60
+    LABELS "integration;verification;IO4-05;V-MAT;V-USE")
+
 add_test(NAME tools.trace
     COMMAND "${Python3_EXECUTABLE}" -m unittest tools.qa.trace_test)
 set_tests_properties(tools.trace PROPERTIES TIMEOUT 30 LABELS "unit;verification"
