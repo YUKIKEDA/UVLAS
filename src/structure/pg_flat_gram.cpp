@@ -360,8 +360,10 @@ core::Result<PgConditioningCertificate> PgFlatGram::certify(PgConditioningCandid
         const auto input = partition_take(enclosure());
         auto accepted = PgConditioningCertificate::certify(std::move(basis_), input, candidate,
                                                            limits, ws, plan);
-        if (accepted)
+        if (accepted) {
+            accepted->continuous_flat_ = true;
             entries_ = {};
+        }
         return accepted;
     });
 }
@@ -374,8 +376,10 @@ PgFlatGram::generate_and_certify(PgConditioningGeneration generation,
         const auto input = partition_take(enclosure());
         auto accepted = PgConditioningCertificate::generate_and_certify(
             std::move(basis_), input, generation, limits, workspace, plan);
-        if (accepted)
+        if (accepted) {
+            accepted->continuous_flat_ = true;
             entries_ = {};
+        }
         return accepted;
     });
 }

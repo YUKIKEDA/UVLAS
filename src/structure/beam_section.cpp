@@ -70,7 +70,13 @@ R symmetry(std::array<R, N * N>& input, const std::array<const R*, 3>& squared_s
     return m.div(square_skew, m.mul(m.constant("4"), square_norm));
 }
 
-void check_mass(const BeamMatrix3& inertia, ReferenceArithmetic& m) {
+} // namespace
+
+void check_beam_central_inertia(const BeamMatrix3& inertia, ReferenceArithmetic& m) {
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < i; ++j)
+            if (inertia[3 * i + j] != inertia[3 * j + i])
+                partition_fail(invalid);
     const auto one = m.constant("1");
     if (!positive<3>(inertia, false, one, m))
         partition_fail(invalid);
@@ -87,6 +93,7 @@ void check_mass(const BeamMatrix3& inertia, ReferenceArithmetic& m) {
         partition_fail(invalid);
 }
 
+namespace {
 void spatial(BeamSectionData& data, ReferenceArithmetic& m) {
     const auto xi = data.line_density.times_pi;
     const auto& mass = data.line_density.rational;
@@ -161,7 +168,7 @@ BeamSectionData beam_matrix_section(BeamMatrix k, R mass, BeamVector center, Bea
     // including when the same positive arc scale is introduced in K.
     if (!positive<6>(k, false, bound, m))
         partition_fail(core::FailureCode::PrecisionUnresolved);
-    check_mass(inertia, m);
+    check_beam_central_inertia(inertia, m);
     result.line_density = {std::move(mass), false};
     result.center = std::move(center);
     result.envelope = std::move(envelope);

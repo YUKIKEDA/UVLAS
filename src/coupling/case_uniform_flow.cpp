@@ -164,12 +164,13 @@ public:
     }
 
     template <class Array>
-    std::array<RationalView, xyz> row(Array array, std::size_t columns) {
+    std::array<RationalView, xyz> row(Array array, std::size_t columns,
+                                      const io::SchemaDimension& dimension) {
         if (array.size() != columns)
             fail(InvalidInput, preparation, details_);
         std::array<RationalView, xyz> result{};
         for (std::size_t i = 0; i < columns; ++i)
-            result[i] = read(take(array.at(static_cast<core::Index>(i))), velocity);
+            result[i] = read(take(array.at(static_cast<core::Index>(i))), dimension);
         for (std::size_t i = columns; i < xyz; ++i) {
             if (cursor_ == records_.values().size())
                 fail(ResourceExceeded, preparation, details_);
@@ -180,10 +181,11 @@ public:
     }
 
     template <class Array>
-    std::span<const RationalView> grid(Array array, std::size_t columns) {
+    std::span<const RationalView> grid(Array array, std::size_t columns,
+                                       const io::SchemaDimension& dimension) {
         const auto start = cursor_;
         for (std::uint64_t i = 0; i < array.size(); ++i)
-            (void)row(take(array.at(static_cast<core::Index>(i))), columns);
+            (void)row(take(array.at(static_cast<core::Index>(i))), columns, dimension);
         return records_.values().subspan(start, cursor_ - start);
     }
 
@@ -233,6 +235,7 @@ struct ImportContext {
     const std::stop_token& stop;
     core::FailureDetails details;
     std::size_t columns = xyz;
+    io::SchemaDimension dimension = velocity;
 
     [[nodiscard]] a::UniformFlowReady prepare(const a::UniformFlowInput& request) const {
         return take(
@@ -264,8 +267,8 @@ struct ImportContext {
         if constexpr (std::is_same_v<Series, s::TimeSeriesConstant>) {
             SiSeries values{source, series_size(event_count(), 1), limits, memory, stop, details};
             const auto declared = read_events(values);
-            return prepare(
-                {stamp, declared, a::ConstantUniformFlow{values.row(series.value, columns)}});
+            return prepare({stamp, declared,
+                            a::ConstantUniformFlow{values.row(series.value, columns, dimension)}});
         } else if constexpr (std::is_same_v<Series, s::TimeSeriesPolynomial>) {
             const auto required = transient_window(root, details);
             const auto size = series_size(add_count(event_count(), 4, details),
@@ -280,10 +283,10 @@ struct ImportContext {
             }();
             const auto declared = read_events(values);
             return prepare({stamp, declared,
-                            a::PolynomialUniformFlow{values.read(series.origin, seconds),
-                                                     values.read(series.scale, seconds),
-                                                     domain.first, domain.second,
-                                                     values.grid(series.coefficients, columns)}});
+                            a::PolynomialUniformFlow{
+                                values.read(series.origin, seconds),
+                                values.read(series.scale, seconds), domain.first, domain.second,
+                                values.grid(series.coefficients, columns, dimension)}});
         } else if constexpr (std::is_same_v<Series, s::TimeSeriesPchip>) {
             const auto requested = window_for(root, window, details);
             const auto outside = series.outside.record();
@@ -296,7 +299,7 @@ struct ImportContext {
                             details};
             const auto declared = read_events(values);
             const auto times = values.sequence(series.times, seconds);
-            const auto samples = values.grid(series.values, columns);
+            const auto samples = values.grid(series.values, columns, dimension);
             const auto interval = canonical_window(requested, values);
             const auto policy = outside_policy(outside, values);
             return prepare({stamp, declared,
@@ -404,6 +407,19 @@ struct Builder {
             CaseUniformFlowReady{std::visit(session, prescribed->velocity.record())}};
     }
 
+    static CaseUniformFlowReady
+    prepare_acceleration(const io::SiCase& source, decltype(s::LoadGravity::acceleration) series,
+                         p::PchipInputStamp stamp, a::UniformFlowWorkspace& workspace,
+                         const CaseUniformFlowLimits& limits, core::ResourcePlan& memory,
+                         const std::stop_token& stop) {
+        const auto schema = take(source.source_case());
+        const auto root = take(schema.get().root());
+        constexpr io::SchemaDimension acceleration{{1, 0, -2, 0}};
+        const ImportContext session{source, root,   nullptr, stamp, std::nullopt, workspace,
+                                    limits, memory, stop,    {},    xyz,          acceleration};
+        return CaseUniformFlowReady{std::visit(session, series.record())};
+    }
+
     [[nodiscard]] static const CaseUniformFlowReady&
     provider(const CasePrescribedWakeReady& field) noexcept {
         return field.provider_;
@@ -443,6 +459,17 @@ core::Result<case_flow_detail::KnownSeries> case_flow_detail::prepare_known_seri
     return guarded<KnownSeries>(preparation, details, [&] {
         return Builder::prepare_known(source, stamp, window, workspace, limits, memory, stop,
                                       details);
+    });
+}
+
+core::Result<CaseUniformFlowReady> case_flow_detail::prepare_acceleration_series(
+    const io::SiCase& source, decltype(s::LoadGravity::acceleration) series,
+    p::PchipInputStamp stamp, a::UniformFlowWorkspace& workspace,
+    const CaseUniformFlowLimits& limits, core::ResourcePlan& memory,
+    const std::stop_token& stop) noexcept {
+    return guarded<CaseUniformFlowReady>(preparation, {}, [&] {
+        return Builder::prepare_acceleration(source, series, stamp, workspace, limits, memory,
+                                             stop);
     });
 }
 

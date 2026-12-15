@@ -2,6 +2,7 @@
 
 #include "aero/p1_interval_private.hpp"
 #include "case_component_precision_private.hpp"
+#include "case_pg_bare_j1.hpp"
 #include "fixed_wake_transport.hpp"
 
 #include <algorithm>
@@ -132,9 +133,14 @@ m::Interval lift(a::ScalarWords value, m::Work& work) {
 } // namespace
 
 struct FixedBdf2Circulation::Data {
+    struct StartupRate {
+        a::ScalarWords value;
+    };
+
     struct Row {
         a::PhysicalFaceId face{0};
-        a::ScalarWords previous{a::SingleWord{0}}, older{a::SingleWord{0}};
+        a::ScalarWords previous{a::SingleWord{0}};
+        std::variant<a::ScalarWords, StartupRate> older{a::ScalarWords{a::SingleWord{0}}};
     };
 
     struct FreeWakeDestination {
@@ -149,8 +155,7 @@ struct FixedBdf2Circulation::Data {
     std::optional<Destination> destination;
     std::optional<core::AcceptedStateId> parent;
     std::optional<a::PreparedTopologyOwner> source;
-    std::array<core::NumericalGeneration, 2> history{core::NumericalGeneration{0},
-                                                     core::NumericalGeneration{0}};
+    std::array<std::optional<core::NumericalGeneration>, 2> history{};
     core::PlannedBuffer<Row> rows;
     m::Interval twice_step{};
 
@@ -336,6 +341,83 @@ core::Result<FixedBdf2Circulation> FixedBdf2Circulation::prepare_free_wake(
         });
 }
 
+core::Result<FixedBdf2Circulation> FixedBdf2Circulation::prepare_bare_start(
+    const WakeTransportClock& clock, const WakeMaterialTransition& transition,
+    const CasePgBareJ1State& state, const WakeTransportLimits& limits, core::ResourcePlan& memory,
+    const std::stop_token& stop) noexcept {
+    return core::guard_entry(
+        operation, PrecisionUnresolved, {}, [&]() -> core::Result<FixedBdf2Circulation> {
+            try {
+                m::Work work{0, limits.maximum_steps, stop};
+                work.step();
+                const auto& start = state.initial();
+                const auto& destination = transition.binding();
+                auto initial_address = clock.destination;
+                initial_address.step = 0;
+                initial_address.side = p::RequestedSide::Right;
+                if (clock.destination.step != 1 || !same_address(start.clock(), initial_address) ||
+                    !same_address(destination.destination, clock.destination) ||
+                    !same_identity(destination.source, clock.clock.source) ||
+                    !same_identity(destination.source, start.case_identity()) ||
+                    !destination.parent_topology.same_owner(start.topology()) ||
+                    destination.parent_geometry != start.origin().geometry ||
+                    transition.retired_count() != 0)
+                    reject(StaleGeneration);
+                work.used += read(destination.parent_topology.check_same_bound_reference(
+                    destination.current_topology, work.limit - work.used, work.stop));
+                for (std::size_t i = 0; i < transition.size(); ++i) {
+                    work.step();
+                    if (read(transition.row(i)).parent)
+                        reject(StaleGeneration);
+                }
+
+                const auto instant = read(evaluate_case_reference_clock(
+                    clock.clock, clock.current, clock.destination, limits.clock, memory, stop));
+                auto time = read(io::detail::copy_rational_words(instant.seconds, memory, stop));
+                const auto& interval =
+                    clock.clock.intervals
+                        .values()[static_cast<std::size_t>(clock.destination.interval)];
+                const auto step =
+                    read(io::detail::copy_rational_words(interval.step, memory, stop));
+                const auto twice_step =
+                    m::scale(case_components::rational(rational_view(step),
+                                                       limits.maximum_integer_bits, work),
+                             1);
+                if (m::compare(twice_step.lower, {}) <= 0)
+                    reject(InvalidInput);
+
+                const auto rates = start.circulation();
+                const auto& derivative = state.derivatives();
+                if (rates.empty() || rates.size() != derivative.layout.circulation)
+                    reject(StaleGeneration);
+                auto data = read(memory.allocate<Data>(1, operation));
+                auto& owner = data.values().front();
+                owner.rows = read(
+                    memory.allocate<Data::Row>(static_cast<core::Index>(rates.size()), operation));
+                const auto& words = derivative.solved.values();
+                for (std::size_t i = 0; i < rates.size(); ++i) {
+                    work.step();
+                    owner.rows.values()[i] = {
+                        rates[i].face, rates[i].words,
+                        Data::StartupRate{coefficient(words, derivative.layout.acceleration + i)}};
+                }
+                owner.source = destination.current_topology;
+                owner.parent = start.start_id();
+                owner.history[0] = start.circulation_generation();
+                owner.twice_step = twice_step;
+                owner.destination.emplace(std::in_place_type<Data::FreeWakeDestination>,
+                                          destination.source, clock.destination, std::move(time),
+                                          destination.current_geometry);
+                work.step();
+                return FixedBdf2Circulation{std::move(data)};
+            } catch (const core::Failure& error) {
+                return std::unexpected(error);
+            } catch (const m::ArithmeticFailure& error) {
+                return std::unexpected(core::Failure{error.code, operation});
+            }
+        });
+}
+
 const FixedBdf2Circulation::Data&
 FixedBdf2Circulation::validate_source(const a::PreparedTopologyOwner& current,
                                       core::NumericalGeneration generation, std::size_t size,
@@ -407,7 +489,10 @@ m::Interval FixedBdf2Circulation::value(std::size_t i, a::PhysicalFaceId face,
     // Difference form cancels equal imported values before multiplication.
     const auto previous = lift(history.previous, work);
     const auto first = m::subtract(current, previous, work);
-    const auto second = m::subtract(previous, lift(history.older, work), work);
+    const auto* startup = std::get_if<Data::StartupRate>(&history.older);
+    const auto second =
+        startup ? m::multiply(m::scale(owner.twice_step, -1), lift(startup->value, work), work)
+                : m::subtract(previous, lift(std::get<a::ScalarWords>(history.older), work), work);
     return m::divide(m::subtract(m::multiply(m::integer(3), first, work), second, work),
                      owner.twice_step, work);
 }

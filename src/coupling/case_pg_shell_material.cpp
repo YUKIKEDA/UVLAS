@@ -4,8 +4,10 @@
 #include "case_pg_chart.hpp"
 #include "checkpoint_prepared_hash.hpp"
 #include "io/si_case_detail.hpp"
+#include "pg_aero_attachment.hpp"
 #include "structure/pg_rank_storage.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
+#include "structure/pg_reference_projection.hpp"
 
 #include <tuple>
 
@@ -948,7 +950,7 @@ CasePgShellVolume::CasePgShellVolume(io::SchemaIdentity source, pg::PgPreparedPa
       samples_(std::move(samples)) {}
 
 core::Result<CasePgShellVolume>
-CasePgShellVolume::prepare(const io::SiCase& source, const CaseStaticPgPointPatch& bound,
+CasePgShellVolume::prepare(const io::SiCase& source, const CasePgMaterialPatch& bound,
                            std::span<const pg::PgOwnedDiscreteVolumePoint> rule,
                            const pg::PgReferenceLimits& limits,
                            core::ResourcePlan& memory) noexcept {
@@ -1047,7 +1049,7 @@ CasePgShellVolume::prepare(const io::SiCase& source, const CaseStaticPgPointPatc
 }
 
 const pg::PgPreparedPatch&
-CasePgShellVolume::checked_patch(const CaseStaticPgPointPatch& bound) const {
+CasePgShellVolume::checked_patch(const CasePgMaterialPatch& bound) const {
     const auto& patch = bound.patch();
     if (bound.shell().value() != shell_ || !io::detail::same_identity(bound.source(), source_) ||
         partition_take(patch.info()).identity != patch_)
@@ -1064,7 +1066,7 @@ std::uint64_t CasePgShellVolume::retained_slots() const {
 }
 
 core::Result<pg::PgShellElasticVolumeAction>
-CasePgShellVolume::elastic(const CaseStaticPgPointPatch& bound, const pg::PgShellPatchState& state,
+CasePgShellVolume::elastic(const CasePgMaterialPatch& bound, const pg::PgShellPatchState& state,
                            const std::optional<pg::PgShellPatchDirection>& direction,
                            const pg::PgShellVolumeResolution& resolution,
                            const pg::PgReferenceLimits& limits,
@@ -1100,8 +1102,158 @@ CasePgShellVolume::elastic(const CaseStaticPgPointPatch& bound, const pg::PgShel
         out.error().operation = core::Operation::EvaluateStructure;
     return out;
 }
+namespace {
+core::PlannedBuffer<pg::PgCartesianExactPosition>
+decode_trial_words(pg::PgCartesianWords words, std::uint64_t order, ReferenceArithmetic& math) {
+    constexpr std::size_t axes = 3;
+    const auto count = pg::detail::partition_mul(order, axes);
+    if (words.high.size() != count || (!words.low.empty() && words.low.size() != count))
+        partition_fail(FailureCode::InvalidInput);
+    auto result = partition_take(math.plan.allocate<pg::PgCartesianExactPosition>(
+        partition_index(order), core::Operation::EvaluateStructure));
+    for (std::size_t column = 0; column < result.size(); ++column) {
+        for (std::size_t axis = 0; axis < axes; ++axis) {
+            const auto index = axes * column + axis;
+            auto value = pg::detail::reference_binary64(math, words.high[index]);
+            if (!words.low.empty())
+                value = math.add(value, pg::detail::reference_binary64(math, words.low[index]));
+            result.values()[column][axis] = std::move(value);
+        }
+    }
+    return result;
+}
+} // namespace
+
+core::Result<pg::PgShellElasticVolumeAction>
+CasePgShellVolume::elastic_from_trial(const CasePgMaterialPatch& bound, const PgAeroTrial& trial,
+                                      const pg::PgShellVolumeResolution& resolution,
+                                      const pg::PgReferenceLimits& limits,
+                                      core::ResourcePlan& memory) const noexcept {
+    auto result = partition_entry([&]() -> core::Result<pg::PgShellElasticVolumeAction> {
+        ReferenceArithmetic math{limits, memory};
+        math.cancel();
+        const auto& patch = checked_patch(bound);
+        const auto retained = partition_take(trial.startup_state());
+        const auto motion = partition_take(trial.kinematics());
+        if (retained.patch != patch_ || !io::detail::same_identity(motion.source, source_))
+            partition_fail(FailureCode::StaleGeneration);
+
+        constexpr auto axes = 3U;
+        const auto order = partition_take(patch.info()).basis.rank;
+        const auto count = pg::detail::partition_mul(order, axes);
+        math.admit(pg::detail::partition_add(pg::detail::reference_live_rationals, count));
+        const auto positions = decode_trial_words(retained.position, order, math);
+        auto action = partition_take(elastic(bound, {patch_, positions.values()}, std::nullopt,
+                                             resolution, remaining(math, count), memory));
+        record_work(math, action.work);
+        action.work = math.info();
+        return action;
+    });
+    if (!result)
+        result.error().operation = core::Operation::EvaluateStructure;
+    return result;
+}
+
+core::Result<pg::PgShellViscousVolumeAction> CasePgShellVolume::viscous_from_trial(
+    const io::SiCase& source, const CasePgMaterialPatch& bound, const PgAeroTrial& trial,
+    const pg::PgShellViscousVolumeResolution& resolution, const pg::PgReferenceLimits& limits,
+    core::ResourcePlan& memory) const noexcept {
+    auto result = partition_entry([&]() -> core::Result<pg::PgShellViscousVolumeAction> {
+        ReferenceArithmetic math{limits, memory};
+        math.cancel();
+        const auto& patch = checked_patch(bound);
+        const auto& typed = partition_take(source.source_case()).get();
+        const auto retained = partition_take(trial.startup_state());
+        const auto motion = partition_take(trial.kinematics());
+        if (retained.patch != patch_ || !io::detail::same_identity(motion.source, source_) ||
+            !io::detail::same_identity(partition_take(typed.identity()), source_))
+            partition_fail(FailureCode::StaleGeneration);
+        const auto model = partition_take(typed.root()).model.record();
+        const auto shell = partition_take(model.shells.at(materials_.shell_)).record();
+        const auto tag = shell.damping_components.selected();
+        const auto convention = tag == decltype(tag)::ItemEngineering
+                                    ? pg::PgMaterialComponents::Engineering
+                                    : pg::PgMaterialComponents::Mandel;
+        const auto order = partition_take(patch.info()).basis.rank;
+        const auto state_slots = pg::detail::partition_mul(order, 6);
+        const auto layers = materials_.layers();
+        constexpr auto law_slots = 72U;
+        const auto live = pg::detail::partition_add(
+            retained_slots(),
+            pg::detail::partition_add(state_slots,
+                                      pg::detail::partition_mul(layers.size(), law_slots)));
+        math.admit(pg::detail::partition_add(pg::detail::reference_live_rationals, live));
+        const auto positions = decode_trial_words(retained.position, order, math);
+        const auto velocities = decode_trial_words(retained.velocity, order, math);
+
+        auto laws = partition_take(memory.allocate<std::optional<pg::PgShellViscousLaw>>(
+            partition_index(layers.size()), core::Operation::EvaluateStructure));
+        constexpr io::SchemaDimension viscosity{{-1, 1, -1, 0}};
+        for (std::size_t i = 0; i < laws.size(); ++i) {
+            math.visit(1);
+            const auto layer = partition_take(shell.layers.at(partition_index(i))).record();
+            if (layer.id.unsigned_value() != layers[i].id.value() || layer.viscosity.size() != 6)
+                partition_fail(FailureCode::StaleGeneration);
+            std::array<pg::ExactRational, 36> coefficients;
+            for (core::Index row = 0; row < 6; ++row) {
+                const auto values = partition_take(layer.viscosity.at(row));
+                if (values.size() != 6)
+                    partition_fail(FailureCode::InvalidInput);
+                for (core::Index col = 0; col < 6; ++col)
+                    coefficients[static_cast<std::size_t>(6 * row + col)] =
+                        quantity(source, partition_take(values.at(col)), viscosity, math);
+            }
+            auto law = partition_take(pg::PgShellViscousLaw::prepare(
+                std::move(coefficients), convention, remaining(math, live), memory));
+            record_work(math, law.work());
+            laws.values()[i].emplace(std::move(law));
+        }
+
+        auto rows = partition_take(memory.allocate<std::optional<pg::PgShellViscousVolumeSample>>(
+            partition_index(samples_.size()), core::Operation::EvaluateStructure));
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            math.visit(1);
+            const auto& sample = samples_.values()[i];
+            const auto& point = sample.quadrature;
+            if (sample.layer < 0 || !std::cmp_less(sample.layer, laws.size()))
+                partition_fail(FailureCode::StaleGeneration);
+            const auto layer = static_cast<std::size_t>(sample.layer);
+            const auto& law = laws.values()[layer];
+            if (!law || !sample.axes)
+                partition_fail(FailureCode::StaleGeneration);
+            rows.values()[i].emplace(pg::PgShellViscousVolumeSample{
+                {{point.volume, point.u, point.v, point.depth}, point.weight},
+                layers[layer].id,
+                *law,
+                sample.axes->axes()});
+        }
+        auto action = partition_take(pg::assemble_pg_shell_viscous_volume(
+            patch, {patch_, positions.values()}, velocities.values(), rows.values(), resolution,
+            remaining(math, live), memory));
+        record_work(math, action.work);
+        action.work = math.info();
+        return action;
+    });
+    if (!result)
+        result.error().operation = core::Operation::EvaluateStructure;
+    return result;
+}
+
+static core::PlannedBuffer<std::optional<pg::PgShellLayerDensity>>
+case_layer_densities(const CasePgShellMaterials& materials, ReferenceArithmetic& math) {
+    const auto layers = materials.layers();
+    auto densities = partition_take(math.plan.allocate<std::optional<pg::PgShellLayerDensity>>(
+        partition_index(layers.size()), core::Operation::EvaluateStructure));
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        math.visit(1);
+        const auto& law = partition_take(materials.law_for(partition_index(i))).get();
+        densities.values()[i].emplace(pg::PgShellLayerDensity{layers[i].id, law.density_kg_m3()});
+    }
+    return densities;
+}
+
 core::Result<pg::PgShellMassVolumeAction> CasePgShellVolume::mass(
-    const CaseStaticPgPointPatch& bound, std::span<const pg::PgOwnedDiscreteVolumePoint> rule,
+    const CasePgMaterialPatch& bound, std::span<const pg::PgOwnedDiscreteVolumePoint> rule,
     const pg::PgShellPatchDirection& direction, const pg::PgShellMassResolution& resolution,
     const pg::PgReferenceLimits& limits, core::ResourcePlan& memory) const noexcept {
     auto out = partition_entry([&]() -> core::Result<pg::PgShellMassVolumeAction> {
@@ -1112,17 +1264,9 @@ core::Result<pg::PgShellMassVolumeAction> CasePgShellVolume::mass(
             partition_fail(FailureCode::StaleGeneration);
         if (direction.coefficients_metres.size() != partition_take(patch.info()).basis.rank)
             partition_fail(FailureCode::InvalidInput);
-        const auto layers = materials_.layers();
         const auto retained =
             pg::detail::partition_add(retained_slots(), pg::detail::partition_mul(rule.size(), 4));
-        auto densities = partition_take(memory.allocate<std::optional<pg::PgShellLayerDensity>>(
-            partition_index(layers.size()), core::Operation::EvaluateStructure));
-        for (std::size_t i = 0; i < layers.size(); ++i) {
-            math.visit(1);
-            const auto& law = partition_take(materials_.law_for(partition_index(i))).get();
-            densities.values()[i].emplace(
-                pg::PgShellLayerDensity{layers[i].id, law.density_kg_m3()});
-        }
+        const auto densities = case_layer_densities(materials_, math);
         auto action = partition_take(
             pg::apply_pg_shell_consistent_mass(patch, rule, densities.values(), direction,
                                                resolution, remaining(math, retained), memory));
@@ -1134,6 +1278,53 @@ core::Result<pg::PgShellMassVolumeAction> CasePgShellVolume::mass(
         out.error().operation = core::Operation::EvaluateStructure;
     return out;
 }
+core::Result<pg::ExactRational>
+CasePgShellVolume::common_density(const CasePgMaterialPatch& bound,
+                                  const pg::PgReferenceLimits& limits,
+                                  core::ResourcePlan& memory) const noexcept {
+    return partition_entry([&]() -> core::Result<pg::ExactRational> {
+        ReferenceArithmetic math{limits, memory};
+        math.cancel();
+        static_cast<void>(checked_patch(bound));
+        const auto layers = materials_.layers();
+        if (layers.empty())
+            partition_fail(FailureCode::InvalidInput);
+        const auto& first = partition_take(materials_.law_for(0)).get().density_kg_m3();
+        if (first.sign() <= 0)
+            partition_fail(FailureCode::InvalidInput);
+        for (std::size_t i = 1; i < layers.size(); ++i) {
+            math.visit(1);
+            const auto& next =
+                partition_take(materials_.law_for(partition_index(i))).get().density_kg_m3();
+            if (math.compare(first, next) != 0)
+                partition_fail(FailureCode::Unsupported);
+        }
+        return math.copy(first);
+    });
+}
+
+core::Result<CasePgShellMassMatrix> CasePgShellVolume::mass_matrix(
+    const CasePgMaterialPatch& bound, std::span<const pg::PgOwnedDiscreteVolumePoint> rule,
+    const pg::PgShellMassMatrixResolution& resolution, const pg::PgReferenceLimits& limits,
+    core::ResourcePlan& memory) const noexcept {
+    auto out = partition_entry([&]() -> core::Result<CasePgShellMassMatrix> {
+        ReferenceArithmetic math{limits, memory};
+        math.cancel();
+        const auto& patch = checked_patch(bound);
+        const auto retained =
+            pg::detail::partition_add(retained_slots(), pg::detail::partition_mul(rule.size(), 4));
+        const auto densities = case_layer_densities(materials_, math);
+        auto matrix = partition_take(pg::assemble_pg_shell_consistent_mass(
+            patch, rule, densities.values(), resolution, remaining(math, retained), memory));
+        record_work(math, matrix.work);
+        matrix.work = math.info();
+        return CasePgShellMassMatrix{bound.source(), bound.shell(), std::move(matrix)};
+    });
+    if (!out)
+        out.error().operation = core::Operation::EvaluateStructure;
+    return out;
+}
+
 core::Result<CasePgVolumeStress> CasePgShellVolume::recover_volume_point(
     const io::SiCase& source, const CaseStaticPgPointPatch& bound,
     const pg::PgShellPatchState& state, core::LayerId expected_layer,
