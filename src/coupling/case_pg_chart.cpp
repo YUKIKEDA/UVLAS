@@ -912,7 +912,10 @@ Builder::prepare(const io::SiCase& source, std::span<const CasePgRuleBinding> ru
                     if (std::holds_alternative<s::AnalysisStatic>(analysis))
                         static_source = partition_take(typed_case.identity());
                     input.step(0);
-                    return CasePgChart{std::move(patches), std::move(chart), static_source};
+                    CasePgChart result{std::move(patches), std::move(chart), static_source};
+                    if (std::holds_alternative<s::AnalysisTransient>(analysis))
+                        result.transient_source_ = partition_take(typed_case.identity());
+                    return result;
                 }
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(error.failure);

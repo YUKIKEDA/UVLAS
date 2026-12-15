@@ -42,6 +42,12 @@ const structure::ExactLimits exact_limits{10000,
                                           structure::ExactTimingMode::Disabled};
 const structure::PgReferenceLimits limits{exact_limits, 1'000'000, 100, {}};
 
+void configure_beam_wall_budget(a::JsonToken& input) {
+    if constexpr (UVLAS_BEAM_WALL_SECONDS > 0)
+        input.field("resources")
+            .set("maximum_wall_seconds", a::parse(std::to_string(UVLAS_BEAM_WALL_SECONDS)));
+}
+
 class BeamAlgebraicConsumer final : public numerics::linear::ConsumerEvaluator<double> {
 public:
     [[nodiscard]] numerics::SupportedPrecision supported_precision() const noexcept override {
@@ -2082,6 +2088,8 @@ TEST_CASE("A free beam Case retains its real two-state BDF2 ancestry and termina
     std::ifstream fixture_file(UVLAS_BEAM_UNIFORM_TRANSIENT_FIXTURE);
     REQUIRE(fixture_file.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
+    // Apply the build budget before the sections so the expiry control can override it.
+    configure_beam_wall_budget(input);
     auto expected_failure = std::optional<core::FailureCode>{};
     SECTION("A common translation leaves a stress-free beam at zero strain") {}
     SECTION("A different initial velocity at one end needs another startup") {
@@ -2165,7 +2173,9 @@ TEST_CASE("A free beam Case retains its real two-state BDF2 ancestry and termina
         CHECK(run.error().code == *expected_failure);
         return;
     }
-    const auto solution = take(std::move(run));
+    if (!run)
+        FAIL("Uniform translation failed with " << static_cast<int>(run.error().code));
+    const auto solution = std::move(*run);
     const auto first = solution.first.history(), second = solution.second.history();
     CHECK(solution.initial.accepted().id().value() == 1);
     CHECK(first.velocity.accepted.id.value() == 2);
@@ -2194,11 +2204,6 @@ TEST_CASE("A free beam Case retains its real two-state BDF2 ancestry and termina
 }
 
 namespace {
-void configure_beam_wall_budget(a::JsonToken& input) {
-    if constexpr (UVLAS_BEAM_WALL_SECONDS > 0)
-        input.field("resources")
-            .set("maximum_wall_seconds", a::parse(std::to_string(UVLAS_BEAM_WALL_SECONDS)));
-}
 
 template <std::size_t N>
 void extend_beam_observations(a::JsonToken& input, const char* const (&times)[N]) {
