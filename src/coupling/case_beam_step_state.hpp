@@ -13,6 +13,12 @@ prepare_case_beam_cold_start_nodes(const io::SiCase&, const CaseBeamReference&,
                                    const structure::PgReferenceLimits&,
                                    core::ResourcePlan&) noexcept;
 
+/// Read a single member of a structural cold start. The chain solver checks
+/// the joint topology before solving the coupled initial acceleration.
+[[nodiscard]] core::Result<std::array<CaseBeamPhysicalNode, 2>>
+prepare_case_weld_member_nodes(const io::SiCase&, const CaseBeamReference&,
+                               const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
 [[nodiscard]] core::Result<core::Model> prepare_case_beam_step_model(const CaseBeamReference&,
                                                                      core::ModelGeneration,
                                                                      core::AcceptancePlan,
@@ -70,7 +76,8 @@ public:
     begin(const CaseBeamStepState&, core::TrialId, core::NumericalGeneration,
           const CaseBeamReference&, CaseBeamMassGenerations, CaseFlowClockQuery,
           std::array<CaseBeamPhysicalNode, 2>&&, core::Precision,
-          const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+          const structure::PgReferenceLimits&, core::ResourcePlan&,
+          const case_clock_detail::Grid* = nullptr) noexcept;
 
     CaseBeamStepTrial(CaseBeamStepTrial&&) noexcept = default;
     CaseBeamStepTrial& operator=(CaseBeamStepTrial&&) noexcept = default;
@@ -93,6 +100,7 @@ public:
 private:
     friend struct CaseBeamUniformTranslationCommit;
     friend class CaseBeamLoadedInitial;
+    friend struct CaseBeamWeldIntegrator;
     friend struct CaseBeamFirstNewtonCommit;
 
     /// The full Case assessor must measure all conditions of this exact target.
@@ -108,7 +116,8 @@ private:
     make(const core::Model&, const CaseBeamStepState*, core::TrialId, core::NumericalGeneration,
          const CaseBeamReference&, CaseBeamMassGenerations, CaseFlowClockQuery,
          std::array<CaseBeamPhysicalNode, 2>&&, core::Precision,
-         const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+         const structure::PgReferenceLimits&, core::ResourcePlan&, bool restart = false,
+         const case_clock_detail::Grid* = nullptr) noexcept;
     CaseBeamStepTrial(core::TrialState&& trial, CaseBeamCurrentPlacement&& placement,
                       CaseBeamProjectedWorldVelocity&& velocity) noexcept
         : trial_(std::move(trial)),

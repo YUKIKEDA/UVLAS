@@ -1290,7 +1290,7 @@ add_test(NAME coupling.case_pg_flat_quadrature.gram-workers
 set_tests_properties(coupling.case_pg_flat_quadrature.gram-workers PROPERTIES
     LABELS "FD-09;N4-08;integration;verification"
     TIMEOUT ${pg_flat_case_timeout})
-foreach(check gradient line-search reduction newton-scales reaction loaded-trial displacement convergence)
+foreach(check gradient line-search reduction newton-scales reaction loaded-trial transient-momentum displacement convergence)
     add_test(NAME coupling.case_pg_flat_quadrature.${check}
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-${check}]")
     set_tests_properties(coupling.case_pg_flat_quadrature.${check} PROPERTIES
@@ -1303,12 +1303,31 @@ set(pg_flat_owner_timeout "$<IF:$<CONFIG:Release>,300,${pg_flat_case_timeout}>")
 if(WIN32 AND NOT UVLAS_SANITIZERS)
     # The owner check includes two complete, independently prepared solves.
     set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,5400,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+    # Two independent solves exceeded one 900 s Debug slot on the Linux runner.
+    set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,1800,${pg_flat_owner_timeout}>")
 endif()
 set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
     LABELS "FD-09;R-05;integration;negative;verification"
     TIMEOUT ${pg_flat_owner_timeout})
+add_test(NAME coupling.case_pg_flat_effective_tangent
+    COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-effective-tangent]")
+set_tests_properties(coupling.case_pg_flat_effective_tangent PROPERTIES
+    LABELS "FD-10;J1-D01;ST-08;integration;negative;verification"
+    TIMEOUT ${pg_flat_owner_timeout})
+add_test(NAME coupling.case_pg_flat_structural_step
+    COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-structural-step]")
+set_tests_properties(coupling.case_pg_flat_structural_step PROPERTIES
+    LABELS "FD-10;J1-D01;ST-08;integration;negative;verification"
+    TIMEOUT ${pg_flat_owner_timeout})
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
+    # Reintegrating the complete correction in exact arithmetic took 216 s on Linux Release.
+    add_test(NAME coupling.case_pg_flat_structural_direct
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-structural-direct]")
+    set_tests_properties(coupling.case_pg_flat_structural_direct PROPERTIES
+        LABELS "FD-10;J1-D01;ST-08;integration;negative;verification"
+        TIMEOUT "$<IF:$<CONFIG:Release>,1200,5400>")
     if(TARGET uvlas_app_recovery)
         if(TARGET uvlas_python)
             add_test(NAME python.static_prepare_reference COMMAND ${static_run_test}
@@ -1600,14 +1619,19 @@ target_include_directories(uvlas_test_coupling_case_structural_pg_support PRIVAT
 # cover the same arithmetic, including a rejected solve before the supported step.
 set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,900,120>")
 set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,2400,480>")
+# The eccentric free beam now advances three loaded steps instead of two.
+# Scale only the complete CTest run, keeping the per-step Case budget.
+set(beam_free_series_timeout "$<IF:$<CONFIG:Debug>,3600,720>")
 set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,2280,0>")
 if(UVLAS_SANITIZERS)
     set(beam_reference_timeout 1800)
     set(beam_endpoint_timeout 3600)
+    set(beam_free_series_timeout 5400)
     set(beam_wall_seconds 3480)
 elseif(WIN32)
     set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,2400,180>")
     set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,7200,480>")
+    set(beam_free_series_timeout "$<IF:$<CONFIG:Debug>,10800,720>")
     set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,7080,0>")
 endif()
 set(beam_bdf2_reference "Physical beam BDF2 uses the committed Case history and its exact clock")
@@ -1623,7 +1647,131 @@ if(MSVC)
     # The fixed-width beam jets and live Case state exceed the default PE stack.
     target_link_options(uvlas_test_coupling_case_beam_reference PRIVATE /STACK:16777216)
 endif()
+set(beam_modal_record "${PROJECT_SOURCE_DIR}/rd/structure/beam/records/beam-se3-physical-v4-result.json")
+file(SHA256 "${beam_modal_record}" beam_modal_sha)
+if(NOT beam_modal_sha STREQUAL "95a8afeeee1f350736efaeedc2167754fb2a44c560fb7a69aca2c4158eed46d7")
+    message(FATAL_ERROR "V-BEAM frozen physical v4 record differs from the adoption audit")
+endif()
+set(beam_cut_record "${PROJECT_SOURCE_DIR}/rd/structure/integration/records/structural-recovery-result.json")
+file(SHA256 "${beam_cut_record}" beam_cut_sha)
+if(NOT beam_cut_sha STREQUAL "d6a85738a4db03bb26562d48dc7b96efe9d5e928ec90aca72b5928eb4a34e234")
+    message(FATAL_ERROR "SI-D06 beam cut recovery record differs from the adoption audit")
+endif()
+foreach(weld_schedule IN ITEMS step event chart)
+    add_test(NAME coupling.case_beam_weld_${weld_schedule}
+        COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-${weld_schedule}]")
+    set_tests_properties(coupling.case_beam_weld_${weld_schedule} PROPERTIES
+        LABELS "V-BEAM;BM-D05;BM-D06;N4-05;CN-D04;FD-05;J1-D01;verification;negative"
+        RESOURCE_LOCK beam_newton TIMEOUT ${beam_free_series_timeout})
+endforeach()
+add_test(NAME coupling.case_beam_weld_bend_time
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-bend-time]")
+set_tests_properties(coupling.case_beam_weld_bend_time PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D05;BM-D06;N4-05;CN-D04;FD-05;J1-D01;verification;negative"
+    TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_particle_bend
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-particle-bend]")
+set_tests_properties(coupling.case_beam_particle_bend PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D05;BM-D06;N4-05;CN-D04;CN-D05;CN-D06;FD-05;J1-D01;verification;negative"
+    TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_particle_time
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-particle-time]")
+set_tests_properties(coupling.case_beam_particle_time PROPERTIES
+    LABELS "V-BEAM;BM-D05;BM-D06;N4-05;CN-D04;CN-D05;CN-D06;FD-05;J1-D01;verification;negative"
+    TIMEOUT ${beam_free_series_timeout})
+add_test(NAME coupling.case_beam_weld_time
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-time]")
+set_tests_properties(coupling.case_beam_weld_time PROPERTIES
+    LABELS "V-BEAM;BM-D05;BM-D06;N4-05;CN-D04;FD-05;J1-D01;verification;negative"
+    TIMEOUT ${beam_free_series_timeout})
+add_test(NAME coupling.case_beam_initial_weld
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-initial-weld]")
+set_tests_properties(coupling.case_beam_initial_weld PROPERTIES
+    LABELS "V-BEAM;BM-D05;BM-D06;N4-05;CN-D04;FD-05;verification;negative"
+    TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_transverse
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-transverse]")
+set_tests_properties(coupling.case_beam_transverse PROPERTIES
+    LABELS "V-BEAM;V-RECOVER;BM-D01;BM-D06;BM-D08;SI-D06;CN-D04;FD-05;verification;negative" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_weld
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld]")
+set_tests_properties(coupling.case_beam_reference_weld PROPERTIES
+    LABELS "V-BEAM;BM-D06;CN-D04;FD-05;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_particles
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-particles]")
+set_tests_properties(coupling.case_beam_reference_particles PROPERTIES
+    LABELS "V-BEAM;V-JOINT;CN-D05;CN-D06;BM-D06;EIG-03;FD-05;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_cut
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-cut]")
+set_tests_properties(coupling.case_beam_reference_cut PROPERTIES
+    LABELS "V-BEAM;V-RECOVER;BM-D02;BM-D03;BM-D07;SI-D06;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_frame
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-frame]")
+set_tests_properties(coupling.case_beam_reference_frame PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D06;BM-D08;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_origin
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-origin]")
+set_tests_properties(coupling.case_beam_reference_origin PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D02;BM-D03;BM-D05;BM-D06;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_patch
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-patch]")
+set_tests_properties(coupling.case_beam_reference_patch PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D02;BM-D07;BM-D08;verification;negative" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_bending
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-bending]")
+set_tests_properties(coupling.case_beam_reference_bending PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D06;BM-D08;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_weld_linear_tip
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-linear-tip]")
+set_tests_properties(coupling.case_beam_weld_linear_tip PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D02;BM-D06;CN-D04;FD-05;verification"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_weld_spectrum
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-spectrum]")
+set_tests_properties(coupling.case_beam_weld_spectrum PROPERTIES
+    LABELS "V-BEAM;N4-07;BM-D01;BM-D03;CN-D04;FD-05;EIG-03;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_free_series_timeout})
+add_test(NAME coupling.case_beam_weld_curved
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-curved]")
+set_tests_properties(coupling.case_beam_weld_curved PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D06;SI-D04;SI-D05;SI-D09;CN-D04;FD-05;EIG-06;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_weld_follower
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-follower]")
+set_tests_properties(coupling.case_beam_weld_follower PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D06;SI-D04;SI-D09;CN-D04;FD-05;EIG-06;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_weld_compression
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-compression]")
+set_tests_properties(coupling.case_beam_weld_compression PROPERTIES
+    LABELS "V-BEAM;N4-07;BM-D06;SI-D09;CN-D04;FD-05;EIG-03;EIG-06;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_weld_preload
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-preload]")
+set_tests_properties(coupling.case_beam_weld_preload PROPERTIES
+    LABELS "V-BEAM;N4-07;BM-D01;BM-D06;SI-D05;SI-D09;CN-D04;FD-05;EIG-03;EIG-06;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_weld_damping
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-damping]")
+set_tests_properties(coupling.case_beam_weld_damping PROPERTIES
+    LABELS "V-BEAM;BM-D01;SI-D05;SI-D09;CN-D04;FD-05;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_weld_rest
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld-rest]")
+set_tests_properties(coupling.case_beam_weld_rest PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D03;CN-D04;FD-05;EIG-03;verification;negative"
+    RESOURCE_LOCK beam_newton TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_reference_fixed_free
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-fixed-free]")
+set_tests_properties(coupling.case_beam_reference_fixed_free PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D03;EIG-03;verification" TIMEOUT ${beam_endpoint_timeout})
 target_compile_definitions(uvlas_test_coupling_case_beam_reference PRIVATE
+    UVLAS_BEAM_CUT_RECORD="${beam_cut_record}"
+    UVLAS_BEAM_MODAL_RECORD="${beam_modal_record}"
     UVLAS_BEAM_WALL_SECONDS=${beam_wall_seconds}
     UVLAS_BEAM_SECTION_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-section-v1.json"
     UVLAS_BEAM_LOG_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-reference-log-v1.json"
@@ -1670,19 +1818,64 @@ add_test(NAME coupling.case_beam_supported_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-second]")
 set_tests_properties(coupling.case_beam_supported_second PROPERTIES
     LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
+add_test(NAME coupling.case_beam_supported_restart
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-restart]")
+set_tests_properties(coupling.case_beam_supported_restart PROPERTIES
+    LABELS "V-BEAM;N4-05;verification;negative" TIMEOUT ${beam_free_series_timeout})
+add_test(NAME coupling.case_beam_supported_event
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-supported-event]")
+set_tests_properties(coupling.case_beam_supported_event PROPERTIES
+    LABELS "V-BEAM;N4-05;verification;negative" TIMEOUT ${beam_free_series_timeout})
+add_test(NAME coupling.case_beam_material
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-material]")
+set_tests_properties(coupling.case_beam_material PROPERTIES
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_free_series_timeout})
+add_test(NAME coupling.case_beam_loaded_chart
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-chart]")
+set_tests_properties(coupling.case_beam_loaded_chart PROPERTIES
+    LABELS "V-BEAM;N4-05;verification;negative" TIMEOUT ${beam_free_series_timeout})
 add_test(NAME coupling.case_beam_loaded_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-second]")
 set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
-    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_free_series_timeout})
+
+# A parallel CTest run should not place several loaded Newton series under
+# their independent Case wall limits at once. Other tests may still overlap.
+set_tests_properties(
+    coupling.case_beam_loaded_first coupling.case_beam_supported_first
+    coupling.case_beam_loaded_second coupling.case_beam_supported_second
+    coupling.case_beam_supported_restart coupling.case_beam_supported_event
+    coupling.case_beam_loaded_chart coupling.case_beam_material
+    coupling.case_beam_transverse coupling.case_beam_initial_weld coupling.case_beam_weld_time
+    coupling.case_beam_particle_time coupling.case_beam_particle_bend
+    coupling.case_beam_weld_bend_time
+    PROPERTIES RESOURCE_LOCK beam_newton)
 
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
     TIMEOUT 180
-    TEST_SPEC "~[case-pg-chart-entry]"
+    TEST_SPEC "~[case-pg-chart-entry]~[mixed-gust-newton]~[mixed-jvp-newton]~[mixed-kinematic]~[mixed-displacement]"
     SOURCES coupling/case_pg_support_motion_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_pg_support_motion PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/tests")
+# The Schur test re-solves circulation for 24 directions. The joint tests probe
+# their 26 or 27 actions only after the solve, as an independent LU comparison.
+# Keep their independent time allowances separate from the short assembly checks.
+add_test(NAME coupling.mixed_displacement
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-displacement]")
+add_test(NAME coupling.mixed_kinematic
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-kinematic]")
+add_test(NAME coupling.mixed_jvp_newton
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-jvp-newton]")
+add_test(NAME coupling.mixed_gust_newton
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-gust-newton]")
+set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic coupling.mixed_displacement PROPERTIES
+    LABELS "integration;negative;verification;V-PG;V-AERO"
+    TIMEOUT "$<IF:$<CONFIG:Debug>,3600,900>")
+if(UVLAS_SANITIZERS AND NOT MSVC)
+    set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic coupling.mixed_displacement PROPERTIES TIMEOUT 5400)
+endif()
 add_test(NAME coupling.case_pg_chart_entry
     COMMAND uvlas_test_coupling_case_pg_support_motion "[case-pg-chart-entry]")
 set_tests_properties(coupling.case_pg_chart_entry PROPERTIES

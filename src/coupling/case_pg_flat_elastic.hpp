@@ -25,23 +25,23 @@ public:
     volume_actions(const CaseStaticPgPointPatch&, const structure::detail::PgFlatVolumeGradient&,
                    const structure::detail::PgFlatVolumeGradient* tangent_direction,
                    const structure::PgReferenceLimits&, core::ResourcePlan&,
+                   structure::detail::PgFlatActionScratch* = nullptr,
                    structure::detail::PgFlatForceGrid =
                        structure::detail::PgFlatForceGrid::Standard) const noexcept;
 
     /// Prepare one exact native constitutive triangle reusable across selected directions.
-    [[nodiscard]] core::Result<structure::detail::PgFlatTangentMoments>
-    volume_tangent_moments(const CaseStaticPgPointPatch&,
-                           const structure::detail::PgFlatVolumeGradient&,
-                           const structure::PgReferenceLimits&, core::ResourcePlan&,
-                           structure::detail::PgFlatTangentAssembly =
-                               structure::detail::PgFlatTangentAssembly::Exact) const noexcept;
+    [[nodiscard]] core::Result<structure::detail::PgFlatTangentMoments> volume_tangent_moments(
+        const CaseStaticPgPointPatch&, const structure::detail::PgFlatVolumeGradient&,
+        const structure::PgReferenceLimits&, core::ResourcePlan&,
+        structure::detail::PgFlatTangentAssembly = structure::detail::PgFlatTangentAssembly::Exact,
+        structure::detail::PgFlatNativeTangentWorkspace* = nullptr) const noexcept;
 
     [[nodiscard]] core::Result<structure::detail::PgFlatElasticEnergyCoefficients>
     volume_energy_coefficients(const CaseStaticPgPointPatch&,
                                const structure::detail::PgFlatVolumeGradient& placement,
                                const structure::detail::PgFlatVolumeGradient& direction,
-                               const structure::PgReferenceLimits&,
-                               core::ResourcePlan&) const noexcept;
+                               const structure::PgReferenceLimits&, core::ResourcePlan&,
+                               structure::detail::PgFlatEnergyScratch* = nullptr) const noexcept;
 
     /// Apply the Case's consistent reference mass in the original selected Cartesian basis.
     [[nodiscard]] core::Result<structure::detail::PgFlatOriginalMassAction>

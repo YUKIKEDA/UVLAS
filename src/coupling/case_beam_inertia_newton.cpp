@@ -4,6 +4,7 @@
 #include "aero/p1_shared_kernel.hpp"
 #include "case_beam_j1_rows.hpp"
 #include "case_beam_loaded_startup.hpp"
+#include "case_beam_weld.hpp"
 #include "enclosed_linear_private.hpp"
 #include "io/si_case_detail.hpp"
 #include "structure/pg_rank_storage.hpp"
@@ -46,8 +47,9 @@ constexpr std::size_t virtual_work_columns = 6 * degree + 1;
 constexpr std::size_t material_pose_intervals = std::size_t{12} * 8 * pose_columns;
 constexpr std::size_t material_twist_intervals = 12 * twist_columns;
 constexpr std::size_t material_wrench_intervals = 12 * wrench_columns;
-constexpr std::size_t working_intervals =
-    material_wrench_intervals + material_pose_intervals + 3 * material_twist_intervals;
+// Centreline acceleration and its variation persist across virtual columns.
+constexpr std::size_t working_intervals = 6 * pose_columns + material_wrench_intervals +
+                                          material_pose_intervals + 3 * material_twist_intervals;
 static_assert(working_intervals >= material_wrench_intervals + material_pose_intervals +
                                        material_twist_intervals + virtual_work_columns);
 
@@ -693,16 +695,17 @@ struct PosePolynomial {
     }
 };
 
-void norm_check(const Mat& a, unsigned limit) {
+Wide weighted_norm_upper(const Mat& a, int shift) {
+    Wide maximum = 0;
     for (const auto& row : a) {
         Wide sum = 0;
         for (const auto& item : row)
             for (unsigned mask = 0; mask < grades; ++mask)
                 sum += std::max(magnitude(item[mask].low), magnitude(item[mask].high)) *
-                       (Wide{1} << (4 * (3 - std::popcount(mask))));
-        if (sum > Wide{limit} * Math::grid() * 4'096)
-            throw ArithmeticStop{FailureCode::PrecisionUnresolved};
+                       (Wide{1} << (shift * (3 - std::popcount(mask))));
+        maximum = std::max(maximum, sum);
     }
+    return ceil_div(maximum, Math::grid() << (3 * shift));
 }
 
 PosePolynomial pose(const LogPose& log, Polynomials& ops) {
@@ -719,18 +722,29 @@ PosePolynomial pose(const LogPose& log, Polynomials& ops) {
         generator[i][3] = m.times(log.translation[i], normalized);
         power_coeff[i][3] = m.times(log.first_position[i], normalized);
     }
-    norm_check(generator, 6);
-    norm_check(power_coeff, 4);
+    // Each jet grade is weighted by rho^grade. A smaller dyadic rho
+    // bounds large time derivatives without changing the physical data.
+    // Undo that same weight on each tail. Through grade three the largest
+    // shift is 36 bits, within the checked 768-bit intermediates even for
+    // 384-bit input endpoints and the grid conversion of exp_tail below.
+    int shift = 4;
+    while (weighted_norm_upper(generator, shift) > 6) {
+        if (shift == 12)
+            throw ArithmeticStop{FailureCode::PrecisionUnresolved};
+        ++shift;
+        m.s.work.charge();
+    }
 
-    // ||G1||_rho <=4. The N=64 omitted series bound applies uniformly
-    // on [0,1]. Component translations additionally undo the material-length scale.
-    const Wide exp_tail = power(6, 65) * 66;
+    // Bound G1 exp(x G) on [0,1] in the weighted row norm (rho = 2^-shift).
+    // The first position and its virtual translation both scale as 1/L.
+    // Only G determines the series ratio. G1 multiplies the entire remainder.
+    const Wide exp_tail = weighted_norm_upper(power_coeff, shift) * power(6, 65) * 66;
     const Wide exp_den = factorial(65) * 60;
     for (unsigned a = 0; a < value.cell.size(); ++a) {
         for (unsigned mask = 0; mask < grades; ++mask) {
             auto& cell = value.cell[a][mask];
             cell = ops.pool.take(pose_columns);
-            const Wide factor = (Wide{1} << (4 * std::popcount(mask))) * 4;
+            const Wide factor = Wide{1} << (shift * std::popcount(mask));
             const auto tail = m.s.scalar(exp_tail * factor, exp_den);
             cell.tail = a % 4 == 3 ? m.s.product(tail, ops.material_length).high : tail.high;
         }
@@ -803,7 +817,7 @@ struct FiniteStage {
     std::array<Vector, 2> theta, r, body_w, body_alpha, world_v, world_a;
 };
 
-LogPose motion(const FiniteStage& step, const JetMath& m) {
+LogPose beam_motion(const FiniteStage& step, const JetMath& m) {
     std::array<Quat, 2> q;
     auto position = step.r;
     for (unsigned node = 0; node < 2; ++node) {
@@ -850,7 +864,16 @@ struct PointLoad {
     bool couple{}, body{};
 };
 
+struct Particle {
+    Interval coordinate, mass;
+};
+
 struct PrescribedLoads {
+    core::PlannedBuffer<Particle> particles;
+    std::size_t particle_count{};
+    [[nodiscard]] std::span<const Particle> attached() const noexcept {
+        return particles.values().first(particle_count);
+    }
     core::PlannedBuffer<PointLoad> points;
     std::size_t point_count{};
     LoadVector gravity{}, centre{};
@@ -949,7 +972,7 @@ SectionVector section_product(const Section& matrix, const SectionVector& strain
 }
 
 struct SectionResponse {
-    SectionVector wrench{}, directional_wrench{};
+    SectionVector wrench{}, directional_wrench{}, elastic{}, viscous{};
     Interval energy{}, power{};
 };
 
@@ -966,11 +989,13 @@ SectionResponse section_response(const ConstitutiveLaw& law, const LogPose& moti
         rate_direction[i] = m.quotient(rate_direction[i], length);
     }
 
-    const auto elastic = section_product(law.stiffness, strain, m);
-    const auto viscous = section_product(law.viscosity, strain_rate, m);
+    SectionResponse response;
+    auto& elastic = response.elastic;
+    auto& viscous = response.viscous;
+    elastic = section_product(law.stiffness, strain, m);
+    viscous = section_product(law.viscosity, strain_rate, m);
     const auto delta_elastic = section_product(law.stiffness, strain_direction, m);
     const auto delta_viscous = section_product(law.viscosity, rate_direction, m);
-    SectionResponse response;
     for (std::size_t i = 0; i < strain.size(); ++i) {
         response.wrench[i] = m.add(elastic[i], viscous[i]);
         response.directional_wrench[i] = m.add(delta_elastic[i], delta_viscous[i]);
@@ -982,6 +1007,23 @@ SectionResponse section_response(const ConstitutiveLaw& law, const LogPose& moti
     return response;
 }
 
+struct ConstitutiveRow {
+    Interval force, tangent;
+};
+
+ConstitutiveRow constitutive_row(const LogPose& virtual_pose, const SectionResponse& response,
+                                 const Math& math, bool differentiate) {
+    // The factor 1/L in B(q) cancels the integration measure.
+    const auto virtual_twist = relative_strain_component(virtual_pose, time_a);
+    ConstitutiveRow row{section_product(virtual_twist, response.wrench, math), {}};
+    if (differentiate) {
+        const auto virtual_direction = relative_strain_component(virtual_pose, time_a | direction);
+        row.tangent = math.add(section_product(virtual_twist, response.directional_wrench, math),
+                               section_product(virtual_direction, response.wrench, math));
+    }
+    return row;
+}
+
 enum class ElementDirection : std::uint8_t { Trial, Acceleration };
 
 ElementAction solve(const FiniteStage& step, const Section& mass, Polynomials& ops,
@@ -990,14 +1032,24 @@ ElementAction solve(const FiniteStage& step, const Section& mass, Polynomials& o
     const auto& m = ops.math;
     const bool trial_direction = differentiated == ElementDirection::Trial;
     auto force = ops.two(wrench_columns);
+    const auto particles = loads ? loads->attached() : std::span<const Particle>{};
+    B6 acceleration{};
+    if (!particles.empty())
+        acceleration = ops.vector(pose_columns);
     std::optional<SectionResponse> material_response;
     {
         const Rewind lifetime{ops.pool};
-        const auto material = motion(step, m);
+        const auto material = beam_motion(step, m);
         if (constitutive != nullptr)
             material_response.emplace(
                 section_response(*constitutive, material, ops.material_length, m.s));
         const auto poly = pose(material, ops);
+        if (!particles.empty())
+            for (unsigned i = 0; i < 6; ++i) {
+                const auto a = poly.at(i % 3, 3, time_a | time_b | (i < 3 ? 0U : direction));
+                std::ranges::copy(a.coefficients, acceleration[i].coefficients.begin());
+                acceleration[i].tail = a.tail;
+            }
         auto speed = ops.two(twist_columns), rate = ops.two(twist_columns);
         auto momentum = ops.two(twist_columns);
         for (unsigned k = 0; k < 2; ++k) {
@@ -1036,23 +1088,39 @@ ElementAction solve(const FiniteStage& step, const Section& mass, Polynomials& o
                 add_work(derivative, column[1], force[0], ops);
             answer.derivative[row] = ops.integrated(derivative.view());
         }
+        Interval particle_force{};
+        // Work of centreline point inertia in world coordinates. A physical
+        // acceleration direction holds the configuration (and hence J) fixed.
+        if (loads)
+            for (const auto& point : particles)
+                for (unsigned i = 0; i < 3; ++i) {
+                    const auto at = [&](const Polynomial& p) {
+                        return at_point(p, point.coordinate, m.s);
+                    };
+                    const auto J = at(poly.at(i, 3, time_a));
+                    const auto da = at(acceleration[i + 3].view());
+                    auto variation = m.s.product(J, da);
+                    const auto a = at(acceleration[i].view());
+                    const auto relative =
+                        material_response ? m.s.subtract(a, loads->gravity[i]) : a;
+                    if (material_response)
+                        particle_force = m.s.add(particle_force,
+                                                 m.s.product(point.mass, m.s.product(J, relative)));
+                    if (trial_direction)
+                        variation =
+                            m.s.add(variation,
+                                    m.s.product(at(poly.at(i, 3, time_a | direction)), relative));
+                    answer.derivative[row] =
+                        m.s.add(answer.derivative[row], m.s.product(point.mass, variation));
+                }
         if (material_response) {
             auto residual = ops.pool.take(virtual_work_columns);
             add_work(residual, column[0], force[0], ops);
-            // B = d'(q)/L is constant along s. Its L cancels the
-            // integration measure in both the residual and its action.
-            const auto virtual_twist = relative_strain_component(virtual_pose, time_a);
-            const auto virtual_direction =
-                relative_strain_component(virtual_pose, time_a | direction);
-            answer.force[row] =
-                m.s.add(ops.integrated(residual.view()),
-                        section_product(virtual_twist, material_response->wrench, m.s));
+            const auto material =
+                constitutive_row(virtual_pose, *material_response, m.s, trial_direction);
+            answer.force[row] = m.s.add(ops.integrated(residual.view()), material.force);
             if (trial_direction)
-                answer.derivative[row] = m.s.add(
-                    answer.derivative[row],
-                    m.s.add(
-                        section_product(virtual_twist, material_response->directional_wrench, m.s),
-                        section_product(virtual_direction, material_response->wrench, m.s)));
+                answer.derivative[row] = m.s.add(answer.derivative[row], material.tangent);
             if (loads != nullptr) {
                 auto value = gravity_work(poly, *loads, mass[0][0], time_a, ops);
                 Interval derivative{};
@@ -1064,7 +1132,7 @@ ElementAction solve(const FiniteStage& step, const Section& mass, Polynomials& o
                     if (trial_direction)
                         derivative = m.s.add(derivative, work[time_a | direction]);
                 }
-                answer.force[row] = m.s.subtract(answer.force[row], value);
+                answer.force[row] = m.s.add(m.s.subtract(answer.force[row], value), particle_force);
                 if (trial_direction)
                     answer.derivative[row] = m.s.subtract(answer.derivative[row], derivative);
             }
@@ -1077,7 +1145,7 @@ constexpr std::size_t original_beam_columns = 12;
 
 std::array<Interval, original_beam_columns * original_beam_columns>
 assemble_mass_columns(const FiniteStage& step, const Section& mass, Polynomials& ops,
-                      core::ResourcePlan& plan) {
+                      core::ResourcePlan& plan, std::span<const Particle> particles = {}) {
     auto storage =
         take(plan.allocate<Interval>(original_beam_columns * 6 * twist_columns, operation));
     std::array<B6, original_beam_columns> columns;
@@ -1103,6 +1171,22 @@ assemble_mass_columns(const FiniteStage& step, const Section& mass, Polynomials&
             add_work(work, columns[i], momentum, ops);
             result[i * original_beam_columns + j] = ops.integrated(work.view());
         }
+    }
+    // The first three body-twist entries are R^T J. Orthogonality
+    // removes R in the translational point mass product.
+    for (const auto& point : particles) {
+        std::array<LoadVector, original_beam_columns> J{};
+        for (std::size_t i = 0; i < columns.size(); ++i)
+            for (std::size_t k = 0; k < 3; ++k)
+                J[i][k] = at_point(columns[i][k].view(), point.coordinate, m.s);
+        for (std::size_t i = 0; i < columns.size(); ++i)
+            for (std::size_t j = 0; j < columns.size(); ++j) {
+                Interval dot{};
+                for (std::size_t k = 0; k < 3; ++k)
+                    dot = m.s.add(dot, m.s.product(J[i][k], J[j][k]));
+                auto& entry = result[i * original_beam_columns + j];
+                entry = m.s.add(entry, m.s.product(point.mass, dot));
+            }
     }
     // Both contractions enclose the same bilinear form because the prepared
     // section mass is symmetric. Intersect their independent roundoff bounds.
@@ -1388,22 +1472,17 @@ PrescribedLoads qualify_loads(const io::SiCase& source, const CaseBeamReferenceD
         // The checked Case owns one LoadId namespace across both declarations.
         add_list(beam.loads, false);
         add_list(case_beam_analysis_loads(root), true);
+        if (ref.has_case_masses) {
+            const auto ledger = take(case_beam_member_particles(source, model, ref, a));
+            result.particles =
+                take(a.plan.allocate<Particle>(sd::partition_index(ledger.size()), operation));
+            for (const auto& row : ledger.values())
+                if (row.beam == ref.beam)
+                    result.particles.values()[result.particle_count++] = {
+                        from_case(a.div(row.station_metres, ref.material_length_metres), m),
+                        from_case(row.mass_kg, m)};
+        }
         if (has_gravity) {
-            for (std::size_t k = 0; k < model.masses.size(); ++k) {
-                a.visit(1);
-                const auto mass = take(model.masses.at(sd::partition_index(k))).record();
-                if (std::visit(
-                        [&](const auto& entry) {
-                            const auto owns = [&](const auto& ledger) {
-                                return case_beam_matches_target(ledger.owner.record(), ref.beam);
-                            };
-                            return case_beam_matches_target(entry.target.record().target.record(),
-                                                            ref.beam) ||
-                                   std::visit(owns, entry.ledger.record());
-                        },
-                        mass))
-                    throw ArithmeticStop{FailureCode::Unsupported};
-            }
             for (std::size_t j = 0; j < result.centre.size(); ++j)
                 result.centre[j] = from_case(ref.section.center[j], m);
         }
@@ -1708,8 +1787,12 @@ EndpointSupportRows fixed_endpoint_rows(const io::SiCase& source, const schema::
     for (std::size_t k = 0; k < 3; ++k)
         trajectory[k][time_a] = trajectory[k][time_b] = chart_spin[k][0];
     const auto value = evaluate(trajectory);
+    // An exact identity relative rotation has a zero logarithm. Independent
+    // quaternion enclosures can otherwise widen it even at a fixed clamp.
+    // Retain the chart derivatives, including the effect of a different anchor.
+    const bool aligned = pose.rotation == axes;
     for (std::size_t k = 0; k < 3; ++k) {
-        result.position[k + 3] = value[k][0];
+        result.position[k + 3] = aligned ? Interval{} : value[k][0];
         result.velocity[k + 3] = value[k][time_a];
         result.acceleration_rhs[k + 3] = m.s.negate(value[k][time_a | time_b]);
     }
@@ -2197,23 +2280,32 @@ core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_first_candid
     const std::array<CaseBeamFirstChartCoordinates, 2>& increment, core::Precision representation,
     const CaseBeamFirstProjectionLimits& projection, const structure::PgReferenceLimits& limits,
     const CaseBeamMassLimits& mass, core::ResourcePlan& plan) noexcept {
-    if (!initial.state().accepted().active())
+    return resolve_case_beam_first_candidate(initial.state(), step_seconds, increment,
+                                             representation, projection, limits, mass, plan);
+}
+
+core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_first_candidate(
+    const CaseBeamStepState& initial, const structure::ExactRational& step_seconds,
+    const std::array<CaseBeamFirstChartCoordinates, 2>& increment, core::Precision representation,
+    const CaseBeamFirstProjectionLimits& projection, const structure::PgReferenceLimits& limits,
+    const CaseBeamMassLimits& mass, core::ResourcePlan& plan) noexcept {
+    if (!initial.accepted().active())
         return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
-    return resolve_loaded_beam_candidate(initial.state().placement(), initial.state().velocity(),
-                                         nullptr, step_seconds, &increment, nullptr, representation,
+    return resolve_loaded_beam_candidate(initial.placement(), initial.velocity(), nullptr,
+                                         step_seconds, &increment, nullptr, representation,
                                          projection, limits, mass, plan);
 }
 
-core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_second_candidate(
-    const CaseBeamStepState& first, const CaseBeamStepState& initial,
+core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_bdf2_candidate(
+    const CaseBeamStepState& parent, const CaseBeamStepState& older,
     const structure::ExactRational& step_seconds,
     const std::array<CaseBeamFirstChartCoordinates, 2>& increment, core::Precision representation,
     const CaseBeamFirstProjectionLimits& projection, const structure::PgReferenceLimits& limits,
     const CaseBeamMassLimits& mass, core::ResourcePlan& plan) noexcept {
-    if (!first.accepted().active() ||
-        first.history().velocity.predecessor != initial.history().velocity.accepted)
+    if (!parent.accepted().active() || !older.accepted().active() ||
+        parent.history().velocity.predecessor != older.history().velocity.accepted)
         return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
-    return resolve_loaded_beam_candidate(first.placement(), first.velocity(), &initial,
+    return resolve_loaded_beam_candidate(parent.placement(), parent.velocity(), &older,
                                          step_seconds, &increment, nullptr, representation,
                                          projection, limits, mass, plan);
 }
@@ -2820,6 +2912,137 @@ core::Result<CaseBeamInertiaNewton> CaseBeamInertiaNewton::prepare(
     });
 }
 
+core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::linearize_rest(
+    const io::SiCase& source, const CaseBeamLoadedInitial& initial, const CaseBeamReference& owner,
+    const CaseBeamConstitutiveReference& constitutive, CaseBeamMassGenerations generations,
+    const sd::BeamLogPrecision& precision, const structure::PgReferenceLimits& exact_limits,
+    const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace,
+    core::ResourcePlan& plan) noexcept {
+    const auto& state = initial.state();
+    if (!state.accepted().active() ||
+        initial.physical().supports.target != state.placement().target)
+        return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
+    std::uint64_t used{};
+    return stationary_member(source, state.placement(), state.velocity(), owner, constitutive,
+                             generations, precision, exact_limits, limits, workspace, plan, used,
+                             nullptr);
+}
+
+core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::stationary_member(
+    const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
+    const CaseBeamProjectedWorldVelocity& velocity, const CaseBeamReference& owner,
+    const CaseBeamConstitutiveReference& constitutive, CaseBeamMassGenerations generations,
+    const sd::BeamLogPrecision& precision, const structure::PgReferenceLimits& exact_limits,
+    const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan,
+    std::uint64_t& used, const CaseBeamRestOperators* repeated,
+    const core::EvaluationTarget* balanced) noexcept {
+    return guarded([&]() -> core::Result<CaseBeamRestOperators> {
+        const auto& reference = take(owner.view()).get();
+        const auto& schema = take(source.source_case()).get();
+        const auto root = take(schema.root());
+        if (placement.generations != generations ||
+            !io::detail::same_identity(placement.source, reference.case_source) ||
+            !io::detail::same_identity(placement.source, take(schema.identity())) ||
+            placement.beam != reference.beam || constitutive.data_.size() != 1 ||
+            workspace.data_.size() != 1)
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        const auto& law = constitutive.data_.values().front();
+        if (!law.binds(reference.case_source, reference.beam, reference.section_symmetry_policy,
+                       generations))
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        // A cut of a loaded chain need not be in balance separately. The
+        // caller has checked the assembled residual on these exact trials.
+        if (balanced && (*balanced != placement.target || repeated))
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        if (!balanced && reference.applicable_load_count != 0)
+            throw ArithmeticStop{FailureCode::Unsupported};
+        for (std::size_t n = 0; n < velocity.ends.size(); ++n)
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const auto& end = velocity.ends[n];
+                const auto& v = end.translation_metres_per_second[axis];
+                const auto& w = end.spatial_rotation_radians_per_second[axis];
+                if (v.lower.sign() != 0 || v.upper.sign() != 0 || w.lower.sign() != 0 ||
+                    w.upper.sign() != 0)
+                    throw ArithmeticStop{FailureCode::Unsupported};
+            }
+        auto geometry = exact_limits;
+        qualify_current_geometry(reference, placement, precision, geometry, plan);
+        sd::ReferenceArithmetic exact{geometry, plan};
+        exact.admit();
+        Counter counter{limits.cancellation, limits.maximum_scalar_work};
+        const JetMath m(counter);
+        const auto nodes = current_nodes(placement, velocity, exact, m);
+        const auto section = projected_section(reference.section.spatial_inertia, limits, m.s);
+        auto& buffers = workspace.data_.values().front();
+        Polynomials polynomials{m,
+                                {buffers.convolution, buffers.accumulator},
+                                {buffers.work},
+                                from_case(reference.material_length_metres, m.s)};
+        constexpr auto n = original_beam_columns;
+        auto stiffness = take(plan.allocate<BeamMassInterval>(n * n, operation));
+        auto mass = take(plan.allocate<BeamMassInterval>(n * n, operation));
+        auto damping = take(plan.allocate<BeamMassInterval>(n * n, operation));
+        const auto base = apply_direction(nodes, {}, {}, m);
+        if (!repeated) {
+            const auto physical_mass = assemble_mass_columns(base, section, polynomials, plan);
+            std::ranges::transform(physical_mass, mass.values().begin(), from_grid);
+        }
+        const auto equilibrium =
+            section_response(law.law, beam_motion(base, m), polynomials.material_length, m.s);
+        const auto scales = initial_scales(source, root, placement.beam, exact, m.s,
+                                           InitialScaleScope::ForceBalance);
+        const auto case_tolerance =
+            positive_scale(source, root.numerics.record().newton.record().absolute,
+                           io::SchemaDimension{}, exact, m.s);
+        const auto tolerance =
+            std::min(case_tolerance.low, m.s.scalar(1, Wide{10'000'000'000ULL}).low);
+        std::array<SectionVector, n> integrated_strain{};
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto pose = virtual_column(base, static_cast<unsigned>(i), m);
+            const auto force = constitutive_row(pose, equilibrium, m.s, false).force;
+            integrated_strain[i] = relative_strain_component(pose, time_a);
+            const auto permitted = m.s.product(scales.force[i % 6], {tolerance, tolerance});
+            if (permitted.low <= 0)
+                throw ArithmeticStop{FailureCode::InvalidInput};
+            if (!balanced && (force.high > permitted.low || -force.low > permitted.low))
+                throw ArithmeticStop{FailureCode::LinearUnconverged};
+        }
+        if (repeated) {
+            counter.charge(3 * n * n);
+            std::ranges::copy(repeated->mass.values(), mass.values().begin());
+            std::ranges::copy(repeated->damping.values(), damping.values().begin());
+            std::ranges::copy(repeated->stiffness.values(), stiffness.values().begin());
+            used = counter.operations;
+            return CaseBeamRestOperators{placement.target, std::move(stiffness), std::move(mass),
+                                         std::move(damping)};
+        }
+        for (std::size_t column = 0; column < n; ++column) {
+            // SI-D05: the relative Log variation is L B. Thus the velocity
+            // derivative is (L B)^T D (L B) / L, on the original rows.
+            auto rate = integrated_strain[column];
+            for (auto& value : rate)
+                value = m.s.quotient(value, polynomials.material_length);
+            const auto force_rate = section_product(law.law.viscosity, rate, m.s);
+            CaseBeamInertiaDirection seed{};
+            seed.placement[column] = p1::integer(1);
+            const auto stage = apply_direction(nodes, seed, {}, m);
+            const auto response =
+                section_response(law.law, beam_motion(stage, m), polynomials.material_length, m.s);
+            for (std::size_t row = 0; row < n; ++row) {
+                damping.values()[row * n + column] =
+                    from_grid(section_product(integrated_strain[row], force_rate, m.s));
+                const auto virtual_pose = virtual_column(stage, static_cast<unsigned>(row), m);
+                stiffness.values()[row * n + column] =
+                    from_grid(constitutive_row(virtual_pose, response, m.s, true).tangent);
+            }
+        }
+        counter.charge();
+        used = counter.operations;
+        return CaseBeamRestOperators{placement.target, std::move(stiffness), std::move(mass),
+                                     std::move(damping)};
+    });
+}
+
 core::Result<CaseBeamInertiaNewton> CaseBeamInertiaNewton::prepare_first(
     const CaseBeamReference& owner, const CaseBeamCurrentPlacement& placement,
     CaseBeamMassGenerations generations, const case_clock_detail::Grid& clock,
@@ -2854,7 +3077,8 @@ core::Result<CaseBeamInertiaNewton> CaseBeamInertiaNewton::prepare_first_with_hi
     return guarded([&]() -> core::Result<CaseBeamInertiaNewton> {
         const auto target = trial.target();
         const auto& reference = take(owner.view()).get();
-        if (!trial.active() || target.parent != stamp || start.target.parent.has_value() ||
+        if (!trial.active() || target.parent != stamp ||
+            start.target.parent.has_value() != (v0.time.interval != 0) ||
             placement.target != target || placement.generations != generations ||
             start.generations != generations || placement.chart_anchors != start.chart_anchors ||
             placement.beam != reference.beam ||
@@ -2977,7 +3201,9 @@ core::Result<CaseBeamInertiaNewton> CaseBeamInertiaNewton::prepare_at_accelerati
         data.bdf_slope = m.s.quotient(m.s.scalar(3, 2), dt);
 
         data.section = projected_section(reference.section.spatial_inertia, limits, m.s);
-        data.has_loads = reference.applicable_load_count != 0;
+        data.has_loads = reference.applicable_load_count != 0 || reference.has_case_masses;
+        if (reference.has_case_masses && !load_source)
+            throw ArithmeticStop{FailureCode::Unsupported};
         if (data.has_loads && load_source != nullptr) {
             const auto time = take(evaluate_case_reference_clock(
                 clock, clock, current.time, clock_limits, plan, limits.cancellation));
@@ -3014,12 +3240,13 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_ini
     const structure::PgReferenceLimits& exact_limits, const CaseBeamMassLimits& limits,
     CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan,
     const CaseBeamInitialDenseScales* dense_scales,
-    const CaseBeamInitialStateAccuracy* state_accuracy) noexcept {
+    const CaseBeamInitialStateAccuracy* state_accuracy,
+    const std::array<BeamMassInterval, 12>* stationary_seed) noexcept {
     auto geometry = exact_limits;
     return evaluate_acceleration_balance(source, owner, constitutive, placement, generations, clock,
                                          trial, current, acceleration_direction, clock_limits,
                                          precision, geometry, limits, workspace, plan, dense_scales,
-                                         state_accuracy, false);
+                                         state_accuracy, false, stationary_seed);
 }
 
 core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acceleration_balance(
@@ -3032,7 +3259,8 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acc
     structure::PgReferenceLimits& geometry, const CaseBeamMassLimits& limits,
     CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan,
     const CaseBeamInitialDenseScales* dense_scales,
-    const CaseBeamInitialStateAccuracy* state_accuracy, bool require_free_beam) noexcept {
+    const CaseBeamInitialStateAccuracy* state_accuracy, bool require_free_beam,
+    const std::array<BeamMassInterval, 12>* stationary_seed) noexcept {
     return guarded([&]() -> core::Result<CaseBeamInitialStructureResult> {
         const auto& reference = take(owner.view()).get();
         if (constitutive.data_.size() != 1 || workspace.data_.size() != 1)
@@ -3077,7 +3305,8 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acc
                                                      {},
                                                      0,
                                                      std::nullopt,
-                                                     state_residual};
+                                                     state_residual,
+                                                     std::nullopt};
         if (dense_scales != nullptr) {
             const auto rows = result.constraints.rows.size();
             if (dense_scales->constraint_acceleration.size() != rows)
@@ -3094,11 +3323,33 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acc
             result.dense_mass.emplace(CaseBeamInitialMassMatrix{
                 {}, dense_scales->acceleration, std::move(constraint_scales)});
         }
-        const auto stage =
-            initial_direction(nodes, acceleration_direction, result.angular_acceleration, m);
+        const auto stage = [&]() {
+            if (!stationary_seed)
+                return initial_direction(nodes, acceleration_direction, result.angular_acceleration,
+                                         m);
+            if (dense_scales)
+                throw ArithmeticStop{FailureCode::InvalidInput};
+            for (std::size_t i = 0; i < nodes.size(); ++i) {
+                const auto& rate = current.ends[i];
+                const auto& acceleration = acceleration_direction[i];
+                const auto moving = [](const auto& x) {
+                    return x.lower.sign() != 0 || x.upper.sign() != 0;
+                };
+                const auto driven = [](const auto& x) {
+                    return x.lower.mantissa != 0 || x.upper.mantissa != 0;
+                };
+                if (std::ranges::any_of(rate.translation_metres_per_second, moving) ||
+                    std::ranges::any_of(rate.spatial_rotation_radians_per_second, moving) ||
+                    std::ranges::any_of(acceleration.world_metres_per_second_squared, driven) ||
+                    std::ranges::any_of(acceleration.right_chart_radians_per_second_squared,
+                                        driven))
+                    throw ArithmeticStop{FailureCode::InvalidInput};
+            }
+            return apply_direction(nodes, {*stationary_seed, {}}, {}, m);
+        }();
         const auto mass = projected_section(reference.section.spatial_inertia, limits, m.s);
         std::optional<PrescribedLoads> loads;
-        if (reference.applicable_load_count != 0)
+        if (reference.applicable_load_count != 0 || reference.has_case_masses)
             loads.emplace(qualify_loads(source, reference, result.constraints.time,
                                         clock.intervals.values()[current.time.interval],
                                         clock_limits.fields, exact, m.s));
@@ -3107,12 +3358,18 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acc
                                 {buffers.convolution, buffers.accumulator},
                                 {buffers.work},
                                 from_case(reference.material_length_metres, m.s)};
-        const auto original = solve(stage, mass, polynomials, &prepared.law,
-                                    loads ? &*loads : nullptr, ElementDirection::Acceleration);
-        result.mass_action = original_rows(original.derivative);
+        const auto original =
+            solve(stage, mass, polynomials, &prepared.law, loads ? &*loads : nullptr,
+                  stationary_seed ? ElementDirection::Trial : ElementDirection::Acceleration);
+        if (stationary_seed)
+            result.stationary_tangent = original_rows(original.derivative);
+        else
+            result.mass_action = original_rows(original.derivative);
         result.residual_at_zero_acceleration = original_rows(original.force);
         if (result.dense_mass) {
-            const auto matrix = assemble_mass_columns(stage, mass, polynomials, plan);
+            const auto matrix =
+                assemble_mass_columns(stage, mass, polynomials, plan,
+                                      loads ? loads->attached() : std::span<const Particle>{});
             auto coefficients = take(
                 plan.allocate<BeamMassInterval>(sd::partition_index(matrix.size()), operation));
             std::ranges::transform(matrix, coefficients.values().begin(), from_grid);
@@ -3147,7 +3404,7 @@ core::Result<CaseBeamInitialAccelerationBalance> CaseBeamInertiaNewton::recover_
     const CaseBeamEndpointBalanceRequest& request, CaseBeamInertiaWorkspace& workspace,
     core::ResourcePlan& plan, const CaseBeamInitialStateAccuracy* state_accuracy) noexcept {
     return guarded([&]() -> core::Result<CaseBeamInitialAccelerationBalance> {
-        if (trial.target().parent.has_value())
+        if (trial.target().parent.has_value() != (current.time.interval != 0))
             throw ArithmeticStop{FailureCode::StaleGeneration};
         require_right_start(current.time);
         auto geometry = exact_limits;
@@ -3492,6 +3749,238 @@ CaseBeamInertiaNewton::apply(const core::TrialState& trial, CaseBeamMassGenerati
         return std::unexpected(result.error());
     return CaseBeamInertiaNewtonResult{result->target, std::move(result->direction),
                                        result->used_work};
+}
+
+core::Result<CaseBeamSectionRecovery> CaseBeamInertiaNewton::recover_section(
+    const CaseBeamReference& owner, const CaseBeamConstitutiveReference& constitutive,
+    const CaseBeamStepTrial& step, CaseBeamMassGenerations generations,
+    const CaseBeamSectionCut& cut, const sd::BeamLogPrecision& precision,
+    const structure::PgReferenceLimits& limits, const CaseBeamMassLimits& mass_limits,
+    CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan) noexcept {
+    return guarded([&]() -> core::Result<CaseBeamSectionRecovery> {
+        const auto& reference = take(owner.view()).get();
+        const auto& placement = step.placement();
+        if (!step.trial().active() || step.trial().target() != placement.target ||
+            workspace.data_.size() != 1 || placement.generations != generations ||
+            placement.beam != reference.beam || constitutive.data_.size() != 1 ||
+            !constitutive.data_.values().front().binds(reference.case_source, reference.beam,
+                                                       reference.section_symmetry_policy,
+                                                       generations) ||
+            placement.symmetry != reference.section_symmetry_policy ||
+            !io::detail::same_identity(placement.source, reference.case_source))
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        Counter counter{mass_limits.cancellation, mass_limits.maximum_scalar_work};
+        counter.charge();
+        auto geometry = limits;
+        qualify_current_geometry(reference, placement, precision, geometry, plan);
+        sd::ReferenceArithmetic exact{geometry, plan};
+        exact.admit();
+        if ((cut.normal != CaseBeamCutNormal::Increasing &&
+             cut.normal != CaseBeamCutNormal::Decreasing) ||
+            cut.fraction.sign() < 0 || exact.compare(cut.fraction, exact.constant("1")) > 0)
+            throw ArithmeticStop{FailureCode::InvalidInput};
+        const JetMath m(counter);
+        const auto station = bounded_section_word(cut.fraction, mass_limits, m.s);
+        const auto nodes = current_nodes(placement, step.velocity(), exact, m);
+        const auto motion = beam_motion(apply_direction(nodes, {}, {}, m), m);
+        auto& buffers = workspace.data_.values().front();
+        Polynomials polynomials{m,
+                                {buffers.convolution, buffers.accumulator},
+                                {buffers.work},
+                                from_case(reference.material_length_metres, m.s)};
+        const auto response = section_response(constitutive.data_.values().front().law, motion,
+                                               polynomials.material_length, m.s);
+        const auto curve = pose(motion, polynomials);
+        CaseBeamSectionRecovery result{placement.target, cut.normal, from_grid(station),
+                                       cut.world_origin_metres};
+        Rot frame{};
+        Vector lever{};
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto centre = m.s.add(from_case(placement.ends[0].origin_metres[i], m.s),
+                                        at_point(curve.at(i, 3, 0), station, m.s));
+            result.frame.world_metres[i] = from_grid(centre);
+            lever[i][0] = m.s.subtract(centre, to_grid(cut.world_origin_metres[i], m.s));
+            for (unsigned j = 0; j < 3; ++j) {
+                frame[i][j][0] = at_point(curve.at(i, j, 0), station, m.s);
+                result.frame.rotation[i * 3 + j] = from_grid(frame[i][j][0]);
+            }
+        }
+        const auto sign = m.c(cut.normal == CaseBeamCutNormal::Increasing ? 1 : -1);
+        const auto transfer = [&](const SectionVector& section, CaseBeamCutWrench& out) {
+            Vector force{}, couple{};
+            for (unsigned i = 0; i < 3; ++i) {
+                force[i][0] = section[i];
+                couple[i][0] = section[i + 3];
+                out.material[i] = from_grid(section[i]);
+                out.material[i + 3] = from_grid(section[i + 3]);
+            }
+            const auto world = m.act(sign, m.value(frame, force));
+            const auto moment = m.plus(m.act(sign, m.value(frame, couple)), m.cross(lever, world));
+            for (unsigned i = 0; i < 3; ++i) {
+                out.world_newtons[i] = from_grid(world[i][0]);
+                out.world_newton_metres[i] = from_grid(moment[i][0]);
+            }
+        };
+        transfer(response.elastic, result.elastic);
+        transfer(response.viscous, result.viscous);
+        transfer(response.wrench, result.total);
+        counter.charge();
+        result.used_work = counter.operations;
+        return result;
+    });
+}
+
+core::Result<CaseBeamFrameResult> CaseBeamInertiaNewton::section_frame(
+    const CaseBeamReference& owner, const CaseBeamStepTrial& step,
+    CaseBeamMassGenerations generations, const CaseBeamFrameInput& input,
+    const sd::BeamLogPrecision& precision, const structure::PgReferenceLimits& limits,
+    const CaseBeamMassLimits& mass_limits, CaseBeamInertiaWorkspace& workspace,
+    core::ResourcePlan& plan) noexcept {
+    return guarded([&]() -> core::Result<CaseBeamFrameResult> {
+        const auto& reference = take(owner.view()).get();
+        const auto& placement = step.placement();
+        if (!step.trial().active() || step.trial().target() != placement.target ||
+            workspace.data_.size() != 1 || placement.generations != generations ||
+            placement.beam != reference.beam ||
+            placement.symmetry != reference.section_symmetry_policy ||
+            !io::detail::same_identity(placement.source, reference.case_source))
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        Counter counter{mass_limits.cancellation, mass_limits.maximum_scalar_work};
+        counter.charge();
+        auto geometry = limits;
+        qualify_current_geometry(reference, placement, precision, geometry, plan);
+        sd::ReferenceArithmetic exact{geometry, plan};
+        exact.admit();
+        const auto& yz = input.section_yz_metres;
+        const auto& envelope = reference.section.envelope;
+        if (input.fraction.sign() < 0 || exact.compare(input.fraction, exact.constant("1")) > 0 ||
+            exact.compare(exact.abs(yz[0]), envelope[0]) > 0 ||
+            exact.compare(exact.abs(yz[1]), envelope[1]) > 0 ||
+            (reference.section_kind == CaseBeamSectionKind::Circle &&
+             exact.compare(exact.add(exact.square(yz[0]), exact.square(yz[1])),
+                           exact.square(envelope[0])) > 0))
+            throw ArithmeticStop{FailureCode::InvalidInput};
+
+        const JetMath m(counter);
+        const auto station = bounded_section_word(input.fraction, mass_limits, m.s);
+        const auto nodes = current_nodes(placement, step.velocity(), exact, m);
+        const auto stage = apply_direction(nodes, {input.placement_direction, {}}, {}, m);
+        auto& buffers = workspace.data_.values().front();
+        Polynomials polynomials{m,
+                                {buffers.convolution, buffers.accumulator},
+                                {buffers.work},
+                                from_case(reference.material_length_metres, m.s)};
+        Vector eta{}, force{}, moment{}, shift{};
+        for (unsigned i = 0; i < 3; ++i) {
+            if (i != 0)
+                eta[i] = constant(bounded_section_word(yz[i - 1], mass_limits, m.s));
+            force[i] = constant(to_grid(input.world_newtons[i], m.s));
+            moment[i] = constant(to_grid(input.body_newton_metres[i], m.s));
+            shift[i] = constant(from_case(placement.ends[0].origin_metres[i], m.s));
+        }
+        CaseBeamFrameResult result{
+            placement.target, {}, take(plan.allocate<CaseBeamFrameColumn>(12, operation))};
+        constexpr std::array masks{0U, time_a, direction, time_a | direction};
+        for (unsigned column = 0; column < 12; ++column) {
+            const Rewind lifetime{polynomials.pool};
+            const auto curve = pose(virtual_column(stage, column, m), polynomials);
+            Rot frame{}, virtual_frame{};
+            Vector point{}, virtual_point{};
+            for (unsigned i = 0; i < 3; ++i)
+                for (const auto mask : masks) {
+                    point[i][mask] = at_point(curve.at(i, 3, mask), station, m.s);
+                    for (unsigned j = 0; j < 3; ++j)
+                        frame[i][j][mask] = at_point(curve.at(i, j, mask), station, m.s);
+                }
+            const auto offset = m.value(frame, eta);
+            auto& out = result.columns.values()[column];
+            for (unsigned i = 0; i < 3; ++i) {
+                point[i] = m.add(shift[i], m.add(point[i], offset[i]));
+                if (column == 0)
+                    result.value.world_metres[i] = from_grid(point[i][0]);
+                out.gradient.world_metres[i] = from_grid(point[i][time_a]);
+                out.directional_gradient.world_metres[i] = from_grid(point[i][time_a | direction]);
+                virtual_point[i][0] = point[i][time_a];
+                virtual_point[i][direction] = point[i][time_a | direction];
+                for (unsigned j = 0; j < 3; ++j) {
+                    const auto& axis = frame[i][j];
+                    const auto k = 3 * i + j;
+                    if (column == 0)
+                        result.value.rotation[k] = from_grid(axis[0]);
+                    out.gradient.rotation[k] = from_grid(axis[time_a]);
+                    out.directional_gradient.rotation[k] = from_grid(axis[time_a | direction]);
+                    virtual_frame[i][j][0] = axis[time_a];
+                    virtual_frame[i][j][direction] = axis[time_a | direction];
+                }
+            }
+            const auto skew = m.product(transpose(frame), virtual_frame);
+            Vector spin{};
+            for (unsigned i = 0; i < 3; ++i) {
+                const auto j = (i + 1) % 3, k = (i + 2) % 3;
+                spin[i] = m.scale(m.sub(skew[k][j], skew[j][k]), 1, 2);
+            }
+            const auto load = m.add(m.dot(virtual_point, force), m.dot(spin, moment));
+            out.generalized_load = from_grid(load[0]);
+            out.directional_load = from_grid(load[direction]);
+        }
+        counter.charge();
+        result.used_work = counter.operations;
+        return result;
+    });
+}
+
+core::Result<CaseBeamCenterlineMotion> CaseBeamInertiaNewton::centerline_motion(
+    const core::TrialState& trial, CaseBeamMassGenerations generations,
+    const structure::ExactRational& fraction, const CaseBeamMassLimits& limits,
+    CaseBeamInertiaWorkspace& workspace, const CaseBeamPhysicalSample* physical) const noexcept {
+    return guarded([&]() -> core::Result<CaseBeamCenterlineMotion> {
+        Counter counter{limits.cancellation, limits.maximum_scalar_work};
+        counter.charge();
+        if (!trial.active() || data_.size() != 1 || workspace.data_.size() != 1)
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        const auto& data = data_.values().front();
+        if (data.target != trial.target() || data.generations != generations || !data.clock)
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        const JetMath m(counter);
+        const auto station = from_case(fraction, m.s);
+        if (station.low < 0 || station.high > Math::grid())
+            throw ArithmeticStop{FailureCode::InvalidInput};
+        auto& buffers = workspace.data_.values().front();
+        Polynomials polynomials{
+            m, {buffers.convolution, buffers.accumulator}, {buffers.work}, data.material_length};
+        // Evaluate the same bounded SE(3) exponential used for prescribed loads.
+        auto stage = apply_direction(data.nodes, {}, data.bdf_slope, m);
+        if (physical) {
+            if (physical->target != data.target)
+                throw ArithmeticStop{FailureCode::StaleGeneration};
+            for (std::size_t n = 0; n < physical->world.size(); ++n) {
+                const auto& a = physical->world[n];
+                Vector alpha{};
+                for (std::size_t k = 0; k < 3; ++k) {
+                    stage.world_a[n][k][0] =
+                        to_grid(a.translation_metres_per_second_squared[k], m.s);
+                    alpha[k][0] = to_grid(a.spatial_rotation_radians_per_second_squared[k], m.s);
+                }
+                stage.body_alpha[n] = m.value(transpose(rotation(stage.orientation[n], m)), alpha);
+            }
+        }
+        const auto curve = pose(beam_motion(stage, m), polynomials);
+        // current_nodes removes a constant shift. The time jet retains
+        // both absolute world velocities, including the first node's.
+        CaseBeamCenterlineMotion point;
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            point.offset_metres[axis] = from_grid(at_point(curve.at(axis, 3, 0), station, m.s));
+            point.world_metres_per_second[axis] =
+                from_grid(at_point(curve.at(axis, 3, time_a), station, m.s));
+        }
+        if (physical) {
+            auto& acceleration = point.physical_metres_per_second_squared.emplace();
+            for (unsigned axis = 0; axis < 3; ++axis)
+                acceleration[axis] =
+                    from_grid(at_point(curve.at(axis, 3, time_a | time_b), station, m.s));
+        }
+        return point;
+    });
 }
 
 core::Result<CaseBeamStructuralAction> CaseBeamInertiaNewton::apply_structure(

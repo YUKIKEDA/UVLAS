@@ -29,6 +29,13 @@ public:
             const CasePgLateralTractionAccuracy&, const CasePgLateralTractionLimits&,
             core::ResourcePlan&) noexcept;
 
+    /// Fixed support and no prescribed structural loads, damping or attached mass.
+    /// The aerodynamic contribution belongs to the coupled residual, never to this dead load.
+    [[nodiscard]] static core::Result<CasePgFlatPreparedPatch>
+    prepare_unloaded_transient(const io::SiCase&, const CasePgChart&, numerics::PatchId,
+                               std::uint64_t maximum_patch_visits, const CasePgFlatQuadrature&,
+                               const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+
     [[nodiscard]] CasePgFlatTrialPatch trial_input() const& noexcept {
         return {bound_, elasticity_, force_};
     }
@@ -96,6 +103,10 @@ public:
 
     [[nodiscard]] structure::PgReferenceCallInfo work() const noexcept {
         return work_;
+    }
+
+    [[nodiscard]] std::uint64_t retained_rationals() const noexcept {
+        return retained_rationals_;
     }
 
     /// Total potential along original coordinates q + alpha * direction.

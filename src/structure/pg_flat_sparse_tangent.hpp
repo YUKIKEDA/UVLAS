@@ -70,6 +70,14 @@ public:
           core::ResourcePlan&) const noexcept override;
 
 private:
+    [[nodiscard]] std::uint64_t column_rationals() const noexcept override {
+        // One denominator and one integer pair per native Cartesian component.
+        return triples_ > 0 ? static_cast<std::uint64_t>(triples_) * 3 + 1 : 0;
+    }
+    [[nodiscard]] core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
+    apply_column(PgSparseChartInput, const PgReferenceLimits&, core::ResourcePlan&,
+                 PgFlatColumnScratch*) const noexcept override;
+
     using Entries = core::PlannedBuffer<PgFlatNativeStiffnessEntry>;
     PgFlatSparseTangent(PgSparseChartIdentity chart, core::Index triples,
                         std::uint64_t maximum_entries) noexcept

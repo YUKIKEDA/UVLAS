@@ -265,6 +265,7 @@ core::Result<pg::detail::PgFlatOriginalElasticVolumeAction>
 CasePgFlatElastic::volume_actions(const CaseStaticPgPointPatch& bound, const Gradient& placement,
                                   const Gradient* tangent_direction,
                                   const pg::PgReferenceLimits& limits, core::ResourcePlan& memory,
+                                  pg::detail::PgFlatActionScratch* action_scratch,
                                   pg::detail::PgFlatForceGrid grid) const noexcept {
     if (limits.cancellation.stop_requested())
         return std::unexpected(core::Failure{FailureCode::Cancelled, evaluation});
@@ -275,13 +276,14 @@ CasePgFlatElastic::volume_actions(const CaseStaticPgPointPatch& bound, const Gra
         [&](const pg::PgShellElasticLaw& material, const pg::PgReferenceLimits& left) {
             return pg::detail::integrate_pg_flat_original_elastic_action(
                 bound.patch(), primary_, material, placement, tangent_direction, left, memory,
-                grid);
+                action_scratch, grid);
         });
 }
 core::Result<pg::detail::PgFlatTangentMoments> CasePgFlatElastic::volume_tangent_moments(
     const CaseStaticPgPointPatch& bound, const Gradient& placement,
     const pg::PgReferenceLimits& limits, core::ResourcePlan& memory,
-    pg::detail::PgFlatTangentAssembly mode) const noexcept {
+    pg::detail::PgFlatTangentAssembly mode,
+    pg::detail::PgFlatNativeTangentWorkspace* workspace) const noexcept {
     if (limits.cancellation.stop_requested())
         return std::unexpected(core::Failure{FailureCode::Cancelled, evaluation});
     if (!io::detail::same_identity(source_, bound.source()))
@@ -291,7 +293,7 @@ core::Result<pg::detail::PgFlatTangentMoments> CasePgFlatElastic::volume_tangent
         [&](const pg::PgShellElasticLaw& material, const pg::PgReferenceLimits& left) {
             const auto checked = check_tangent_domain(bound.patch(), placement, left, memory);
             auto table = partition_take(pg::detail::PgFlatTangentMoments::prepare(
-                primary_, material, placement, checked, memory, mode));
+                primary_, material, placement, checked, memory, mode, workspace));
             table.work.scalar_operations +=
                 left.maximum_scalar_operations - checked.maximum_scalar_operations;
             table.work.partition_visits +=
@@ -300,10 +302,10 @@ core::Result<pg::detail::PgFlatTangentMoments> CasePgFlatElastic::volume_tangent
         });
 }
 core::Result<pg::detail::PgFlatElasticEnergyCoefficients>
-CasePgFlatElastic::volume_energy_coefficients(const CaseStaticPgPointPatch& bound,
-                                              const Gradient& placement, const Gradient& direction,
-                                              const pg::PgReferenceLimits& limits,
-                                              core::ResourcePlan& memory) const noexcept {
+CasePgFlatElastic::volume_energy_coefficients(
+    const CaseStaticPgPointPatch& bound, const Gradient& placement, const Gradient& direction,
+    const pg::PgReferenceLimits& limits, core::ResourcePlan& memory,
+    pg::detail::PgFlatEnergyScratch* reuse) const noexcept {
     if (limits.cancellation.stop_requested())
         return std::unexpected(core::Failure{FailureCode::Cancelled, evaluation});
     if (!io::detail::same_identity(source_, bound.source()))
@@ -317,7 +319,7 @@ CasePgFlatElastic::volume_energy_coefficients(const CaseStaticPgPointPatch& boun
         patch_, materials_, independent_, continuous_, placement, limits, memory,
         [&](const pg::PgShellElasticLaw& material, const pg::PgReferenceLimits& left) {
             return pg::detail::integrate_pg_flat_elastic_energy_coefficients(
-                primary_, material, placement, direction, left, memory);
+                primary_, material, placement, direction, left, memory, reuse);
         });
 }
 

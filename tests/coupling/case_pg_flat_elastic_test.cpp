@@ -436,6 +436,16 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     CHECK(f_owner.work().allocated_owned_payload_bytes ==
           memory.allocated_bytes() - before_placement);
     CHECK(f_owner.work().scalar_operations > 0);
+    {
+        auto borrowed = fixture::take(pg::detail::PgFlatPlacement::prepare_direction(
+            patch, pg::PgShellPatchDirection{identity, h.values()}, work, memory));
+        core::ResourcePlan other{0};
+        pg::detail::PgFlatDirectionScratch wrong_owner{other};
+        const auto rejected = std::move(borrowed).recycle_direction(wrong_owner);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == core::FailureCode::InvalidInput);
+        CHECK(other.allocated_bytes() == 0);
+    }
     const auto h_owner = fixture::take(pg::detail::PgFlatPlacement::prepare_direction(
         patch, pg::PgShellPatchDirection{identity, h.values()}, work, memory));
     const auto v_owner = fixture::take(pg::detail::PgFlatPlacement::prepare_direction(
@@ -457,23 +467,60 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     auto narrow = work;
     narrow.algebra.maximum_value_bits = 1024;
     std::array<Q, 5> lower{}, upper{};
+    pg::detail::PgFlatEnergyScratch reusable{memory}, bounded_scratch{memory};
     for (core::Index i = 0; std::cmp_less(i, volumes.size()); ++i) {
         const auto f = fixture::take(f_owner.gradient(patch, i, work, memory));
         const auto delta = fixture::take(scaled_owner.gradient(patch, i, work, memory));
         const auto wide =
             fixture::take(elastic.volume_energy_coefficients(bound, f, delta, work, memory));
+        if (i > 0) {
+            REQUIRE(reusable.green.values.size() > 0);
+            reusable.green.values.values().front() = own(Q{1}, work, memory);
+        }
+        const auto reused = fixture::take(
+            elastic.volume_energy_coefficients(bound, f, delta, work, memory, &reusable));
+        if (i == 0) {
+            core::ResourcePlan other{fixture::budget};
+            const auto wrong_plan =
+                elastic.volume_energy_coefficients(bound, f, delta, work, other, &reusable);
+            REQUIRE_FALSE(wrong_plan);
+            CHECK(wrong_plan.error().code == core::FailureCode::InvalidInput);
+        }
+        CHECK_FALSE(reused.projection_fractional_bits);
+        CHECK(reused.quadratic.lower == wide.quadratic.lower);
+        CHECK(reused.quadratic.upper == wide.quadratic.upper);
+        CHECK(reused.cubic.lower == wide.cubic.lower);
+        CHECK(reused.cubic.upper == wide.cubic.upper);
+        CHECK(reused.quartic.lower == wide.quartic.lower);
+        CHECK(reused.quartic.upper == wide.quartic.upper);
+        if (i > 0)
+            CHECK(reused.work.allocated_owned_payload_bytes <
+                  wide.work.allocated_owned_payload_bytes);
         const auto fallback =
             fixture::take(elastic.volume_energy_coefficients(bound, f, delta, narrow, memory));
+        const auto bounded = fixture::take(
+            elastic.volume_energy_coefficients(bound, f, delta, narrow, memory, &bounded_scratch));
+        CHECK(bounded.projection_fractional_bits == fallback.projection_fractional_bits);
+        CHECK(bounded.quadratic.lower == fallback.quadratic.lower);
+        CHECK(bounded.quadratic.upper == fallback.quadratic.upper);
+        CHECK(bounded.cubic.lower == fallback.cubic.lower);
+        CHECK(bounded.cubic.upper == fallback.cubic.upper);
+        CHECK(bounded.quartic.lower == fallback.quartic.lower);
+        CHECK(bounded.quartic.upper == fallback.quartic.upper);
+        if (i > 0)
+            CHECK(bounded.work.allocated_owned_payload_bytes <
+                  fallback.work.allocated_owned_payload_bytes);
         CHECK_FALSE(wide.projection_fractional_bits);
         REQUIRE(fallback.projection_fractional_bits == 256);
         CHECK(wide.quartic.lower.denominator_bits() > narrow.algebra.maximum_value_bits);
         CHECK(fallback.work.scalar_operations > 0);
         if (i == 0) {
+            const auto* original = reusable.gram.values.values().data();
             auto low = work;
             REQUIRE(wide.work.scalar_operations > 0);
             low.maximum_scalar_operations = wide.work.scalar_operations - 1;
             const auto operations =
-                elastic.volume_energy_coefficients(bound, f, delta, low, memory);
+                elastic.volume_energy_coefficients(bound, f, delta, low, memory, &reusable);
             REQUIRE_FALSE(operations);
             CHECK(operations.error().code == core::FailureCode::ResourceExceeded);
             CHECK_FALSE(operations.error().details.resources);
@@ -481,7 +528,8 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             low = work;
             REQUIRE(wide.work.partition_visits > 0);
             low.maximum_partition_visits = wide.work.partition_visits - 1;
-            const auto visits = elastic.volume_energy_coefficients(bound, f, delta, low, memory);
+            const auto visits =
+                elastic.volume_energy_coefficients(bound, f, delta, low, memory, &reusable);
             REQUIRE_FALSE(visits);
             CHECK(visits.error().code == core::FailureCode::ResourceExceeded);
             CHECK_FALSE(visits.error().details.resources);
@@ -491,9 +539,21 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             std::stop_source cancelled;
             cancelled.request_stop();
             low.cancellation = cancelled.get_token();
-            const auto stopped = elastic.volume_energy_coefficients(bound, f, delta, low, memory);
+            const auto stopped =
+                elastic.volume_energy_coefficients(bound, f, delta, low, memory, &reusable);
             REQUIRE_FALSE(stopped);
             CHECK(stopped.error().code == core::FailureCode::Cancelled);
+
+            const auto retried = fixture::take(
+                elastic.volume_energy_coefficients(bound, f, delta, work, memory, &reusable));
+            CHECK(reusable.gram.values.values().data() == original);
+            CHECK_FALSE(retried.projection_fractional_bits);
+            CHECK(retried.quadratic.lower == wide.quadratic.lower);
+            CHECK(retried.quadratic.upper == wide.quadratic.upper);
+            CHECK(retried.cubic.lower == wide.cubic.lower);
+            CHECK(retried.cubic.upper == wide.cubic.upper);
+            CHECK(retried.quartic.lower == wide.quartic.lower);
+            CHECK(retried.quartic.upper == wide.quartic.upper);
         }
         const std::array projected{&fallback.quadratic, &fallback.cubic, &fallback.quartic};
         const std::array expected{&wide.quadratic, &wide.cubic, &wide.quartic};
@@ -539,6 +599,197 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(expected[k] <= exact(actual[k]->upper));
             CHECK(exact(actual[k]->upper) - exact(actual[k]->lower) < Q{1, Z{1} << 110});
         }
+
+        // For t=1-u-v use F=diag(1+t^8/3,1,1) and H_xy=t^9/5.
+        // The 45 and 55 active terms have distinct denominators. Only
+        // E_xy=E_yx=alpha F_xx H_xy/2 and E_yy=alpha^2 H_xy^2/2 vary.
+        {
+            auto stretch = fixture::take(f_owner.gradient(patch, 0, work, memory));
+            auto shear_step = fixture::take(scaled_owner.gradient(patch, 0, work, memory));
+            constexpr std::array fact{1U, 1U, 2U, 6U, 24U, 120U, 720U, 5040U, 40320U, 362880U};
+            const auto expand = [&](auto& gradient, unsigned power, unsigned slot,
+                                    unsigned divisor) {
+                for (auto& term : gradient.terms.values()) {
+                    term.tensor = {};
+                    const auto n = term.u + term.v;
+                    if (n > power || term.depth != 0)
+                        continue;
+                    const auto count =
+                        fact[power] / (fact[term.u] * fact[term.v] * fact[power - n]);
+                    const Q coefficient{count, divisor};
+                    term.tensor[slot] = own(n % 2 == 0 ? coefficient : -coefficient, work, memory);
+                }
+            };
+            expand(stretch, 8, 0, 3);
+            expand(shear_step, 9, 1, 5);
+            const auto stretch_terms = stretch.terms.values();
+            for (const auto diagonal : {0U, 4U, 8U}) {
+                auto& entry = stretch_terms.front().tensor[diagonal];
+                entry = own(exact(entry) + 1, work, memory);
+            }
+            const auto response = fixture::take(
+                elastic.volume_energy_coefficients(bound, stretch, shear_step, work, memory));
+            REQUIRE_FALSE(response.projection_fractional_bits);
+            const auto moment = [](unsigned n) { return Q{1, (n + 1) * (n + 2)}; };
+            const Q shear_square = (moment(18) + 2 * moment(26) / 3 + moment(34) / 9) / 25;
+            const Q jacobian = exact(stretch.jacobian_cubic_metres);
+            const Q quadratic =
+                jacobian * (two_mu * shear_square + lambda * (shear_square - moment(18) / 25)) / 4;
+            const Q quartic = jacobian * (two_mu + lambda) * moment(36) / (8 * 625);
+            CHECK(exact(response.quadratic.lower) == quadratic);
+            CHECK(exact(response.quadratic.upper) == quadratic);
+            CHECK(response.cubic.lower.sign() == 0);
+            CHECK(response.cubic.upper.sign() == 0);
+            CHECK(exact(response.quartic.lower) == quartic);
+            CHECK(exact(response.quartic.upper) == quartic);
+        }
+
+        // H_xx = (1-u-v)^5 (1-c*z)/3 has 42 terms. Integrate powers
+        // independently in barycentric coordinates and on the unit interval.
+        constexpr std::array factorial{1U, 1U, 2U, 6U, 24U, 120U};
+        for (const unsigned c : {1U, 2U}) {
+            for (auto& term : direction.terms.values()) {
+                const auto degree = term.u + term.v;
+                if (degree > 5 || term.depth > 1)
+                    continue;
+                const auto count =
+                    factorial[5] / (factorial[term.u] * factorial[term.v] * factorial[5 - degree]);
+                Q value{count, 3};
+                if (degree % 2 != 0)
+                    value = -value;
+                if (term.depth != 0)
+                    value = -value * c;
+                term.tensor[0] = own(value, work, memory);
+            }
+            pg::detail::PgFlatEnergyScratch compact{memory};
+            const auto dense = fixture::take(
+                elastic.volume_energy_coefficients(bound, f, direction, work, memory, &compact));
+            // I, I^T H and H^T H need 1, 2*21 and 3*66 planar coefficients per lane.
+            CHECK(compact.green.values.size() == 7);
+            CHECK(compact.mixed.values.size() == 7 * 2 * 21);
+            CHECK(compact.gram.values.size() == 7 * 3 * 66);
+            REQUIRE_FALSE(dense.projection_fractional_bits);
+            const std::array dense_terms{&dense.quadratic, &dense.cubic, &dense.quartic};
+            Q divisor{9};
+            for (unsigned power = 2; power <= 4; ++power) {
+                const Q depth = c == 2 && power % 2 != 0 ? Q{} : Q{1, power + 1};
+                const Q integral = depth / ((5 * power + 1) * (5 * power + 2)) / divisor;
+                const Q reference = 2 * factor * integral / (power == 4 ? 4 : 1);
+                CHECK(exact(dense_terms[power - 2]->lower) == reference);
+                CHECK(exact(dense_terms[power - 2]->upper) == reference);
+                divisor *= 3;
+            }
+
+            // Reuse the larger buffers with holes in the depth support.
+            // H_xx = z^2 contributes only z^4, z^6 and z^8 to the energy.
+            if (c == 1) {
+                auto axial = fixture::take(scaled_owner.gradient(patch, 0, work, memory));
+                for (auto& term : axial.terms.values()) {
+                    term.tensor = {};
+                    if (term.u == 0 && term.v == 0 && term.depth == 2)
+                        term.tensor[0] = own(Q{1}, work, memory);
+                }
+                const auto* storage = compact.gram.values.values().data();
+                const auto depth_only = fixture::take(
+                    elastic.volume_energy_coefficients(bound, f, axial, work, memory, &compact));
+                CHECK(compact.gram.values.values().data() == storage);
+                REQUIRE_FALSE(depth_only.projection_fractional_bits);
+                CHECK(exact(depth_only.quadratic.lower) == factor / 5);
+                CHECK(exact(depth_only.cubic.lower) == factor / 7);
+                CHECK(exact(depth_only.quartic.lower) == factor / 36);
+                CHECK(depth_only.quadratic.upper == depth_only.quadratic.lower);
+                CHECK(depth_only.cubic.upper == depth_only.cubic.lower);
+                CHECK(depth_only.quartic.upper == depth_only.quartic.lower);
+            }
+
+            // Two laws and three moment tables, the input tensors, three
+            // strain polynomials and the 42-term Gram workspace just fit.
+            // No external limbs remain for reducing a scaled coefficient.
+            if (c == 1) {
+                auto tight = work;
+                constexpr std::uint64_t tables = std::uint64_t{3} * (703 + 9);
+                constexpr std::uint64_t strains = std::uint64_t{3} * 7 * 950;
+                constexpr std::uint64_t scratch = 950 + 9 * 42;
+                const auto inputs = 9 * (f.terms.size() + direction.terms.size());
+                const auto held = std::uint64_t{2} * 74 + tables + inputs + strains + 256 + scratch;
+                const auto limb_bytes = 4 * (work.algebra.maximum_work_bits / 8);
+                tight.algebra.external_memory =
+                    pg::ExactEstimateAdmission{(2 * held + 1) * limb_bytes};
+                const auto fallback = fixture::take(
+                    elastic.volume_energy_coefficients(bound, f, direction, tight, memory));
+                REQUIRE_FALSE(fallback.projection_fractional_bits);
+                CHECK(exact(fallback.quadratic.lower) == exact(dense.quadratic.lower));
+                CHECK(exact(fallback.cubic.lower) == exact(dense.cubic.lower));
+                CHECK(exact(fallback.quartic.lower) == exact(dense.quartic.lower));
+            }
+
+            // H_xx = H_xy = h. With t = alpha h, tr(E) = t+t^2 and
+            // E:E = 3t^2/2 + 2t^3 + t^4. This also tests the off-diagonal
+            // coefficient of H^T H, which is already symmetric.
+            for (auto& term : direction.terms.values())
+                term.tensor[1] = own(exact(term.tensor[0]), work, memory);
+            const auto shear = fixture::take(
+                elastic.volume_energy_coefficients(bound, f, direction, work, memory));
+            REQUIRE_FALSE(shear.projection_fractional_bits);
+            const std::array shear_terms{&shear.quadratic, &shear.cubic, &shear.quartic};
+            const std::array<Q, 3> density{3 * two_mu / 4 + lambda / 2, two_mu + lambda,
+                                           (two_mu + lambda) / 2};
+            divisor = 9;
+            for (unsigned power = 2; power <= 4; ++power) {
+                const Q depth = c == 2 && power % 2 != 0 ? Q{} : Q{1, power + 1};
+                const Q integral = depth / ((5 * power + 1) * (5 * power + 2)) / divisor;
+                const Q reference = exact(f.jacobian_cubic_metres) * density[power - 2] * integral;
+                CHECK(exact(shear_terms[power - 2]->lower) == reference);
+                CHECK(exact(shear_terms[power - 2]->upper) == reference);
+                divisor *= 3;
+            }
+            for (auto& term : direction.terms.values())
+                term.tensor[1] = {};
+        }
+        // At c=2 the odd depth powers vanish. For F_xx=1+r, the
+        // affine x test retains only 3 r^2/2 in (F_xx^3 - F_xx)/2.
+        direction.kind = pg::detail::PgFlatGradientKind::Placement;
+        for (const auto axis : {0U, 4U, 8U}) {
+            auto& x = direction.terms.values()[0].tensor[axis];
+            x = own(exact(x) + 1, work, memory);
+        }
+        const auto dense_force =
+            fixture::take(elastic.volume_actions(bound, direction, nullptr, work, memory));
+        REQUIRE_FALSE(dense_force.force_projection_fractional_bits);
+        const auto affine_work = enclosed_pairing(dense_force.original_force.values(), v.values());
+        const Q analytic = 6 * factor / (9 * 3 * 11 * 12);
+        CHECK(affine_work[0] == analytic);
+        CHECK(affine_work[1] == analytic);
+        const auto probe = fixture::take(h_owner.gradient(patch, 0, work, memory));
+        const auto observed =
+            fixture::take(elastic.volume_work(direction, probe, nullptr, work, memory));
+        const auto tested = enclosed_pairing(dense_force.original_force.values(), h.values());
+        CHECK(tested[0] == exact(observed.original_force_work_joules));
+        CHECK(tested[1] == tested[0]);
+
+        // P'_xx = (lambda + 2 mu)(1 + 3r + 3r^2/2). Use the Dirichlet
+        // integral of u^i v^j (1-u-v)^k and integrate the depth separately.
+        const auto dense_tangent =
+            fixture::take(elastic.volume_tangent_moments(bound, direction, work, memory));
+        std::array<Z, 31> facts;
+        facts[0] = 1;
+        for (std::size_t i = 1; i < facts.size(); ++i)
+            facts[i] = facts[i - 1] * i;
+        for (unsigned degree = 0; degree <= 18; ++degree)
+            for (unsigned u = 0; u <= degree; ++u) {
+                const unsigned w = degree - u;
+                const auto surface = [&](unsigned k) {
+                    return Q{facts[u] * facts[w] * facts[k], facts[degree + k + 2]};
+                };
+                for (unsigned d = 0; d <= 4; ++d) {
+                    const Q m0{1, d + 1}, m1{1, d + 2}, m2{1, d + 3};
+                    const Q reference = 4 * factor *
+                                        (surface(0) * m0 + surface(5) * (m0 - 2 * m1) +
+                                         surface(10) * (m0 - 4 * m1 + 4 * m2) / 6);
+                    CHECK(exact(fixture::take(dense_tangent.moment({0, 0, u, w, d})).get()) ==
+                          reference);
+                }
+            }
     }
     const auto polynomial = [&](const Q& step) -> Q {
         const Q a = amplitude + direction_scale * step;
@@ -577,14 +828,37 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     CHECK(refused_scatter.error().code == core::FailureCode::ResourceExceeded);
     CHECK(spent.scalar_operations == 1);
     CHECK(spent.partition_visits > 0);
-    const auto exact_candidate =
-        fixture::take(elastic.volume_actions(bound, gradients, nullptr, work, memory));
+    pg::detail::PgFlatActionScratch action_scratch{memory};
+    const auto exact_candidate = fixture::take(
+        elastic.volume_actions(bound, gradients, nullptr, work, memory, &action_scratch));
+    core::ResourcePlan other_plan{fixture::budget};
+    const auto wrong_action_plan =
+        elastic.volume_actions(bound, gradients, nullptr, work, other_plan, &action_scratch);
+    REQUIRE_FALSE(wrong_action_plan);
+    CHECK(wrong_action_plan.error().code == core::FailureCode::InvalidInput);
+    auto& dual = action_scratch.dual;
+    REQUIRE(dual.size() > 0);
+    const auto* dual_storage = dual.values().data();
+    dual.values().front()[0] = own(Q{1}, work, memory);
+    REQUIRE(action_scratch.active_stress.size() > 0);
+    const auto* stress_storage = action_scratch.active_stress.values().data();
+    auto& piola = action_scratch.piola;
+    auto& green = action_scratch.green.values;
+    REQUIRE(green.size() > 0);
+    const auto* green_storage = green.values().data();
+    green.values().front() = own(Q{1}, work, memory);
+    REQUIRE(piola.size() > 0);
+    const auto* original_storage = piola.values().data();
+    piola.values().front()[0] = own(Q{1}, work, memory);
     auto candidate_limits = narrow;
     candidate_limits.algebra.maximum_value_bits = 2304;
     REQUIRE(exact_candidate.energy_joules.lower.denominator_bits() >
             candidate_limits.algebra.maximum_value_bits);
-    const auto bounded_candidate =
-        fixture::take(elastic.volume_actions(bound, gradients, nullptr, candidate_limits, memory));
+    const auto bounded_candidate = fixture::take(elastic.volume_actions(
+        bound, gradients, nullptr, candidate_limits, memory, &action_scratch));
+    CHECK(green.values().data() == green_storage);
+    CHECK(std::ranges::all_of(green.values(), [](const auto& value) { return value.sign() == 0; }));
+    CHECK(piola.values().data() == original_storage);
     CHECK(exact(bounded_candidate.energy_joules.lower) <=
           exact(exact_candidate.energy_joules.lower));
     CHECK(exact(bounded_candidate.energy_joules.upper) >=
@@ -596,8 +870,19 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     REQUIRE(bounded_candidate.original_force.size() == exact_candidate.original_force.size());
     auto force_limits = candidate_limits;
     force_limits.algebra.maximum_value_bits = 1536;
-    const auto force_enclosure =
-        fixture::take(elastic.volume_actions(bound, gradients, nullptr, force_limits, memory));
+    const auto force_enclosure = fixture::take(
+        elastic.volume_actions(bound, gradients, nullptr, force_limits, memory, &action_scratch));
+    CHECK(green.values().data() == green_storage);
+    CHECK(std::ranges::all_of(green.values(), [](const auto& value) { return value.sign() == 0; }));
+    CHECK(piola.values().data() == original_storage);
+    CHECK(std::ranges::all_of(piola.values(), [](const auto& term) {
+        return std::ranges::all_of(term, [](const auto& value) { return value.sign() == 0; });
+    }));
+    CHECK(dual.values().data() == dual_storage);
+    CHECK(action_scratch.active_stress.values().data() == stress_storage);
+    CHECK(std::ranges::all_of(dual.values(), [](const auto& term) {
+        return std::ranges::all_of(term, [](const auto& value) { return value.sign() == 0; });
+    }));
     REQUIRE(force_enclosure.force_projection_fractional_bits == 256);
     REQUIRE(force_enclosure.original_force.size() == exact_candidate.original_force.size());
     bool exceeds_force_cap = false;
@@ -619,6 +904,30 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             nonzero_force_width |= width > 0;
         }
     }
+    REQUIRE(action_scratch.basis.has_value());
+    auto& second = action_scratch.second.values;
+    REQUIRE(second.size() > 0);
+    const auto* second_storage = second.values().data();
+    second.values().front()[0] = own(Q{1}, work, memory);
+    const auto repeated = fixture::take(
+        elastic.volume_actions(bound, gradients, nullptr, force_limits, memory, &action_scratch));
+    CHECK(second.values().data() == second_storage);
+    CHECK(repeated.work.allocated_owned_payload_bytes <
+          force_enclosure.work.allocated_owned_payload_bytes);
+    CHECK(repeated.energy_joules.lower == force_enclosure.energy_joules.lower);
+    CHECK(repeated.energy_joules.upper == force_enclosure.energy_joules.upper);
+    REQUIRE(repeated.original_force.size() == force_enclosure.original_force.size());
+    for (std::size_t row = 0; row < repeated.original_force.size(); ++row)
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            const auto& expected = force_enclosure.original_force.values()[row][axis];
+            const auto& actual = repeated.original_force.values()[row][axis];
+            CHECK(actual.lower == expected.lower);
+            CHECK(actual.upper == expected.upper);
+        }
+    for (const auto* stress : {&action_scratch.second, &action_scratch.projected})
+        CHECK(std::ranges::all_of(stress->values.values(), [](const auto& term) {
+            return std::ranges::all_of(term, [](const auto& value) { return value.sign() == 0; });
+        }));
     CHECK(exceeds_force_cap);
     CHECK(nonzero_force_width);
     // A second odd denominator forces projection at both grid widths. Keep the
@@ -644,7 +953,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             fixture::take(elastic.volume_actions(bound, gradient, nullptr, caps, memory));
         REQUIRE(ordinary.force_projection_fractional_bits == 384);
         const auto tighter = fixture::take(elastic.volume_actions(
-            bound, gradient, nullptr, caps, memory, pg::detail::PgFlatForceGrid::Refined));
+            bound, gradient, nullptr, caps, memory, nullptr, pg::detail::PgFlatForceGrid::Refined));
         REQUIRE(tighter.force_projection_fractional_bits == 512);
         REQUIRE(tighter.original_force.size() == reference.original_force.size());
         REQUIRE(ordinary.original_force.size() == reference.original_force.size());
@@ -836,6 +1145,40 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             const auto other_volume = fixture::take(f_owner.gradient(patch, 1, work, memory));
             const auto other_basis = fixture::take(pg::detail::PgFlatOriginalBasisVolume::prepare(
                 patch, other_volume, scalar_columns, work, memory));
+            auto sweep =
+                fixture::take(pg::detail::PgFlatOriginalBasisWorkspace::prepare(work, memory));
+            auto foreign_sweep =
+                fixture::take(pg::detail::PgFlatOriginalBasisWorkspace::prepare(work, memory));
+            const auto sweep_volume = [&](const auto& volume, const auto& reference_basis) {
+                const auto before = memory.allocated_bytes();
+                auto reused = fixture::take(pg::detail::PgFlatOriginalBasisVolume::prepare(
+                    patch, volume, scalar_columns, work, memory, &sweep));
+                const auto bytes = memory.allocated_bytes() - before;
+                REQUIRE(reused.retained_rational_slots() ==
+                        reference_basis.retained_rational_slots());
+                for (std::size_t col = 0; col < scalar_columns.size(); ++col) {
+                    const auto row = fixture::take(reused.gradient(col));
+                    const auto expected = fixture::take(reference_basis.gradient(col));
+                    REQUIRE(row.size() == expected.size());
+                    for (std::size_t k = 0; k < row.size(); ++k) {
+                        const auto& a = row[k];
+                        const auto& b = expected[k];
+                        CHECK(std::tie(a.u, a.v, a.depth) == std::tie(b.u, b.v, b.depth));
+                        CHECK(a.physical == b.physical);
+                    }
+                }
+                const auto recycled = std::move(reused).recycle(sweep);
+                REQUIRE(recycled);
+                return bytes;
+            };
+            auto separate = fixture::take(pg::detail::PgFlatOriginalBasisVolume::prepare(
+                patch, f, scalar_columns, work, memory, &foreign_sweep));
+            const auto wrong_sweep = std::move(separate).recycle(sweep);
+            REQUIRE_FALSE(wrong_sweep);
+            CHECK(wrong_sweep.error().code == core::FailureCode::InvalidInput);
+            const auto initial_bytes = sweep_volume(f, native_basis);
+            sweep_volume(other_volume, other_basis);
+            CHECK(sweep_volume(f, native_basis) < initial_bytes);
             const auto wrong_volume_matrix =
                 triangle.assemble_native(other_basis, 45, work, memory);
             REQUIRE_FALSE(wrong_volume_matrix);
@@ -856,6 +1199,51 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(empty_native.allocated_bytes() == 0);
             const auto bounded = fixture::take(triangle.assemble_native(
                 native_basis, 45, work, memory, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
+            auto tangent_sweep =
+                fixture::take(pg::detail::PgFlatNativeTangentWorkspace::prepare(45, work, memory));
+            using Mode = pg::detail::PgFlatTangentAssembly;
+            const auto evaluate_tables = [&] {
+                const auto before = memory.allocated_bytes();
+                auto loaded = fixture::take(elastic.volume_tangent_moments(
+                    bound, f, work, memory, Mode::Exact, &tangent_sweep));
+                const auto bytes = memory.allocated_bytes() - before;
+                for (unsigned a = 0; a < 9; ++a)
+                    for (unsigned b = a; b < 9; ++b) {
+                        const pg::detail::PgFlatTangentMomentKey key{a, b, 1, 2, 1};
+                        CHECK(fixture::take(loaded.moment(key)).get() ==
+                              fixture::take(triangle.moment(key)).get());
+                    }
+                const auto returned = std::move(loaded).recycle_tables(tangent_sweep);
+                REQUIRE(returned);
+                return bytes;
+            };
+            const auto cold_tables = evaluate_tables();
+            CHECK(evaluate_tables() < cold_tables);
+            const auto repeat = [&](Mode mode, const auto& expected) {
+                const auto before = memory.allocated_bytes();
+                auto assembled = fixture::take(
+                    triangle.assemble_native(native_basis, 45, work, memory, mode, &tangent_sweep));
+                const auto bytes = memory.allocated_bytes() - before;
+                REQUIRE(assembled.entries().size() == expected.entries().size());
+                CHECK(assembled.entry_radius == expected.entry_radius);
+                for (std::size_t k = 0; k < assembled.used; ++k) {
+                    const auto& a = assembled.entries()[k];
+                    const auto& b = expected.entries()[k];
+                    CHECK(a.row == b.row);
+                    CHECK(a.column == b.column);
+                    CHECK(a.newtons_per_metre == b.newtons_per_metre);
+                }
+                for (const auto& spare : assembled.storage.values().subspan(assembled.used))
+                    CHECK(spare.newtons_per_metre.sign() == 0);
+                const auto returned = tangent_sweep.recycle(std::move(assembled));
+                REQUIRE(returned);
+                return bytes;
+            };
+            CHECK(repeat(Mode::Exact, sparse) > 0);
+            CHECK(repeat(Mode::Exact, sparse) == 0);
+            repeat(Mode::BoundedDyadic, bounded);
+            CHECK(repeat(Mode::BoundedDyadic, bounded) == sizeof(pg::detail::RationalStorage));
+            repeat(Mode::Exact, sparse);
             CHECK(sparse.entry_radius.sign() == 0);
             const auto radius = exact(bounded.entry_radius);
             const Z grid = Z{1} << 128;
@@ -982,10 +1370,10 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(zero_force.energy_joules.upper.sign() == 0);
             CHECK_FALSE(zero_force.original_tangent_action);
             core::ResourcePlan reference_moment_budget{std::uint64_t{1} << 20};
-            const auto first_material = fixture::take(
+            auto first_material = fixture::take(
                 elastic.volume_tangent_moments(bound, zero_strain, work, reference_moment_budget));
             core::ResourcePlan reference_grid_budget{std::uint64_t{1} << 20};
-            const auto reference_grid = fixture::take(
+            auto reference_grid = fixture::take(
                 elastic.volume_tangent_moments(bound, zero_strain, work, reference_grid_budget,
                                                pg::detail::PgFlatTangentAssembly::BoundedDyadic));
             std::array<Z, 21> factorial;
@@ -1041,8 +1429,20 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             REQUIRE(second_side != volumes.end());
             const auto upper_reference = fixture::take(reference.gradient(
                 patch, static_cast<core::Index>(second_side - volumes.begin()), work, memory));
-            const auto upper_moments =
-                fixture::take(elastic.volume_tangent_moments(bound, upper_reference, work, memory));
+            // Reuse the first layer's allocation, never its constitutive values.
+            auto reference_sweep = fixture::take(pg::detail::PgFlatNativeTangentWorkspace::prepare(
+                45, work, reference_moment_budget));
+            const auto foreign_plan = std::move(reference_grid).recycle_tables(tangent_sweep);
+            REQUIRE_FALSE(foreign_plan);
+            CHECK(foreign_plan.error().code == core::FailureCode::InvalidInput);
+            const auto returned_tables = std::move(first_material).recycle_tables(reference_sweep);
+            REQUIRE(returned_tables);
+            const auto before_upper = reference_moment_budget.allocated_bytes();
+            const auto upper_moments = fixture::take(elastic.volume_tangent_moments(
+                bound, upper_reference, work, reference_moment_budget, Mode::Exact,
+                &reference_sweep));
+            CHECK(reference_moment_budget.allocated_bytes() - before_upper <
+                  950 * sizeof(pg::detail::RationalStorage));
             const auto& upper_layer = layers[1];
             const Q twice_mu = upper_layer.young / (1 + upper_layer.poisson);
             const Q lambda = twice_mu * upper_layer.poisson / (1 - 2 * upper_layer.poisson);
@@ -1110,4 +1510,50 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         REQUIRE(measured_geom[i] != 0);
         CHECK(measured_material[i] + measured_geom[i] == derivative(mixed, amplitude));
     }
+}
+
+TEST_CASE("Exact Duffy moments match direct sums on an asymmetric product rule",
+          "[FD-10][ST-08][verification][negative]") {
+    core::ResourcePlan data{fixture::budget};
+    const auto work = limits();
+    const auto quarter = own(Q{1, 4}, work, data), third = own(Q{1, 3}, work, data);
+    const auto two_thirds = own(Q{2, 3}, work, data), three_quarters = own(Q{3, 4}, work, data);
+    const std::array radial{pg::PgLineQuadratureNode{quarter, third},
+                            pg::PgLineQuadratureNode{two_thirds, two_thirds}};
+    const std::array transverse{pg::PgLineQuadratureNode{third, three_quarters},
+                                pg::PgLineQuadratureNode{three_quarters, quarter}};
+    const pg::PgVolumeProductRule rule{radial, transverse, radial};
+    const auto compute = [&](core::ResourcePlan& plan) {
+        return pg::detail::PgFlatMoments::from_product(rule, work, plan);
+    };
+    core::ResourcePlan measured{fixture::budget};
+    const auto moments = fixture::take(compute(measured));
+    REQUIRE(moments.plane().size() == 703);
+    std::size_t index = 0;
+    for (unsigned degree = 0; degree <= 36; ++degree) {
+        for (unsigned a = 0; a <= degree; ++a) {
+            Q expected = 0;
+            for (const auto& r : radial)
+                for (const auto& t : transverse) {
+                    const Q u = exact(r.coordinate);
+                    const Q v = (1 - u) * exact(t.coordinate);
+                    expected += exact(r.weight) * exact(t.weight) * (1 - u) * power(u, a) *
+                                power(v, degree - a);
+                }
+            CHECK(exact(moments.plane()[index++]) == expected);
+        }
+    }
+    REQUIRE(moments.depth().size() == 9);
+    for (unsigned d = 0; d <= 8; ++d)
+        CHECK(exact(moments.depth()[d]) == power(Q{1, 4}, d) / 3 + 2 * power(Q{2, 3}, d) / 3);
+    // Two arithmetic operations per triangle entry and at most two per
+    // node and line power, plus nine comparisons and the unit weight.
+    CHECK(moments.work().scalar_operations <= 2 * 703 + 4 * (38 + 37 + 9) + 10);
+    REQUIRE(measured.allocated_bytes() > 0);
+    core::ResourcePlan tight{measured.allocated_bytes()},
+        short_plan{measured.allocated_bytes() - 1};
+    REQUIRE(compute(tight));
+    const auto refused = compute(short_plan);
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().code == core::FailureCode::ResourceExceeded);
 }

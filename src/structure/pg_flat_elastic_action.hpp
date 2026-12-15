@@ -43,6 +43,38 @@ private:
 qualify_pg_flat_isotropic(const PgShellElasticLaw&, const PgReferenceLimits&,
                           core::ResourcePlan&) noexcept;
 
+/// Working arrays for the exact and projected strains along one line search direction.
+/// Only cleared arrays survive a volume. No coefficients from a parent are borrowed.
+struct PgFlatEnergyScratch {
+    explicit PgFlatEnergyScratch(core::ResourcePlan& plan) noexcept : memory(plan) {}
+    core::ResourcePlan& memory;
+    struct Terms {
+        core::PlannedBuffer<ExactRational> values;
+        core::PlannedBuffer<unsigned> indices;
+    };
+    Terms green, mixed, gram;
+    Terms projected_green, projected_mixed, projected_gram;
+};
+
+/// Reuse storage only. Exact and projected evaluations never share values.
+struct PgFlatActionScratch {
+    explicit PgFlatActionScratch(core::ResourcePlan& plan) noexcept : memory(plan) {}
+    core::ResourcePlan& memory;
+    PgFlatEnergyScratch::Terms green;
+    struct Powers {
+        unsigned u, v, depth;
+    };
+    core::PlannedBuffer<Powers> active_stress;
+    core::PlannedBuffer<PgFlatGradientDual> piola, dual;
+    std::optional<PgFlatOriginalBasisWorkspace> basis;
+    struct Stress {
+        core::PlannedBuffer<std::array<ExactRational, 6>> values;
+        core::PlannedBuffer<unsigned> keys;
+        std::size_t count{};
+    };
+    Stress second, projected;
+};
+
 struct PgFlatElasticEnergyCoefficients {
     PgMaterialEnclosure quadratic, cubic, quartic; ///< Coefficients of alpha^2..4 in joules.
     PgReferenceCallInfo work;
@@ -56,8 +88,8 @@ struct PgFlatElasticEnergyCoefficients {
 integrate_pg_flat_elastic_energy_coefficients(const PgFlatMoments&, const PgShellElasticLaw&,
                                               const PgFlatVolumeGradient& placement,
                                               const PgFlatVolumeGradient& direction,
-                                              const PgReferenceLimits&,
-                                              core::ResourcePlan&) noexcept;
+                                              const PgReferenceLimits&, core::ResourcePlan&,
+                                              PgFlatEnergyScratch* = nullptr) noexcept;
 
 struct PgFlatElasticTangentWork {
     ExactRational material_joules, geometric_joules;
@@ -142,7 +174,11 @@ public:
     [[nodiscard]] static core::Result<PgFlatTangentMoments>
     prepare(const PgFlatMoments&, const PgShellElasticLaw&, const PgFlatVolumeGradient&,
             const PgReferenceLimits&, core::ResourcePlan&,
-            PgFlatTangentAssembly = PgFlatTangentAssembly::Exact) noexcept;
+            PgFlatTangentAssembly = PgFlatTangentAssembly::Exact,
+            PgFlatNativeTangentWorkspace* = nullptr) noexcept;
+
+    /// Return the table storage after this volume has been consumed.
+    [[nodiscard]] core::Result<void> recycle_tables(PgFlatNativeTangentWorkspace&) && noexcept;
 
     [[nodiscard]] core::Result<std::reference_wrapper<const ExactRational>>
         moment(PgFlatTangentMomentKey) const& noexcept;
@@ -181,6 +217,7 @@ private:
     ExactRational measure_, zero_, projected_volume_error_;
     Entries entries_;
     EntryIndices entry_indices_;
+    const core::ResourcePlan* table_plan_ = nullptr;
 };
 
 enum class PgFlatForceGrid : std::uint8_t { Standard, Refined };
@@ -207,6 +244,7 @@ integrate_pg_flat_original_elastic_action(const PgPreparedPatch&, const PgFlatMo
                                           const PgFlatVolumeGradient& placement,
                                           const PgFlatVolumeGradient* tangent_direction,
                                           const PgReferenceLimits&, core::ResourcePlan&,
+                                          PgFlatActionScratch* = nullptr,
                                           PgFlatForceGrid = PgFlatForceGrid::Standard) noexcept;
 
 /// Exact isotropic StVK with zero initial Green strain. The three gradients
