@@ -254,13 +254,18 @@ TEST_CASE("All 144 frozen fragments use the common typed lowering with explicit 
     for (const auto& example : uvlas::test::case_schema_corpus::fragments) {
         INFO(example.name);
         auto input = input_for(example.name, parse(example.json));
-        const bool original_valid = !example.superseded && example.name != "Geometry.gmsh";
+        const bool original_valid =
+            !example.superseded && example.name != "Geometry.gmsh" && example.name != "Joint.weld";
         expect_fragment(input, original_valid);
         ++visited;
         if (original_valid)
             ++accepted;
         else
             ++refused;
+        if (example.name == "Joint.weld") {
+            input.payload.set("first_end", string("start"));
+            expect_fragment(input, true);
+        }
         if (example.name == "Geometry.gmsh") {
             // The published raw example deliberately remains unchanged and rejected.
             input.payload.field("reference").field("file").set("source_id", string("3"));
@@ -268,8 +273,8 @@ TEST_CASE("All 144 frozen fragments use the common typed lowering with explicit 
         }
     }
     CHECK(visited == 144);
-    CHECK(accepted == 142);
-    CHECK(refused == 2);
+    CHECK(accepted == 141);
+    CHECK(refused == 3);
 }
 
 namespace {
@@ -480,10 +485,20 @@ TEST_CASE("Frozen controls exercise recursive dictionary key kind and fixed shap
         if (example.superseded)
             continue;
         auto control = input_for(example.name, parse(example.json));
+        if (example.name == "Joint.weld")
+            control.payload.set("first_end", string("start"));
         if (example.name == "Geometry.gmsh")
             control.payload.field("reference").field("file").set("source_id", string("3"));
         dictionary_series(control, type_named(control.type), control.payload, {},
                           control.components, counts);
+    }
+    {
+        auto weld = input_for("Joint.weld", fragment("Joint.weld"));
+        std::swap(weld.payload.field("first"), weld.payload.field("second"));
+        weld.payload.erase("first_end");
+        weld.payload.set("second_end", string("start"));
+        expect_fragment(weld, true);
+        dictionary_series(weld, type_named("Joint"), weld.payload, {}, 1, counts);
     }
     for (const auto& example : uvlas::test::case_schema_corpus::physical) {
         INFO(example.name);
@@ -571,7 +586,7 @@ TEST_CASE("Frozen controls exercise recursive dictionary key kind and fixed shap
         CHECK(counts.records.contains(std::string{record.name}));
     }
     CHECK(counts.records.size() == 196);
-    CHECK(counts.fields.size() == 820);
+    CHECK(counts.fields.size() == 822);
     CHECK(counts.fields.size() > 600);
     CHECK(counts.shapes.size() > 20);
 }
