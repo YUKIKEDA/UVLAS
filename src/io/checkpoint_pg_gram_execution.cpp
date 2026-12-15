@@ -20,6 +20,7 @@ constexpr std::size_t slot_count = 4;
 constexpr std::size_t slot_width = 7;
 constexpr core::Index field_count = header + slot_width * slot_count;
 static_assert(PgDiscreteGramExecution::capacity == slot_count);
+static_assert(field_count == checkpoint_pg_gram_execution_words);
 constexpr std::array shape{field_count};
 using Fields = std::array<std::uint64_t, field_count>;
 

@@ -2,6 +2,7 @@
 
 #include "case_pg_flat_displacement.hpp"
 #include "case_pg_flat_reaction_observation.hpp"
+#include "case_pg_flat_replay.hpp"
 #include "io/si_case_detail.hpp"
 #include "structure/pg_reference_projection.hpp"
 
@@ -832,31 +833,68 @@ CasePgFlatEquilibriumAccepted::compare_observation(
         });
 }
 
-core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
+namespace {
+struct InitialReplay {
+    CasePgFlatIterate& seed;
+    pg::detail::PgFlatSparseTangent& tangent;
+    pg::detail::PgFlatReducedSystem& reduced;
+    CasePgFlatReplayAdmission admission;
+};
+
+struct EquilibriumChecks {
+    CasePgFlatNewtonPolicy policy;
+    CasePgFlatConvergence convergence;
+    core::PlannedBuffer<Observation> observations;
+};
+
+EquilibriumChecks prepare_checks(const io::SiCase& source, const CasePgChart& owner,
+                                 const CasePgFlatEquilibriumLimits& limits,
+                                 bool force_reference_available, core::Workspace& workspace,
+                                 core::ResourcePlan& plan) {
+    const auto& arithmetic = limits.trial.arithmetic;
+    auto policy =
+        partition_take(prepare_case_pg_flat_newton_policy(source, owner, arithmetic, plan));
+    // A relative stopping rule also requires a verified force reference.
+    if (!force_reference_available && policy.newton().relative.sign() != 0)
+        partition_fail(FailureCode::Unsupported);
+    auto convergence =
+        partition_take(CasePgFlatConvergence::prepare(source, policy, arithmetic, plan));
+    auto prepared = prepare_observations(source, owner, convergence.observation_limits(), limits,
+                                         workspace, plan);
+
+    return {std::move(policy), std::move(convergence), std::move(prepared)};
+}
+
+core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
     const io::SiCase& source, const CasePgChart& owner,
     std::span<const CasePgFlatTrialPatch> inputs, const pg::ExactRational& force_reference,
     const CasePgFlatEquilibriumLinear& linear, const CasePgFlatEquilibriumLimits& limits,
-    core::Workspace& workspace, core::ResourcePlan& plan) noexcept {
+    core::Workspace& workspace, core::ResourcePlan& plan, InitialReplay* restart) noexcept {
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<CasePgFlatEquilibriumOutcome> {
             try {
                 if (linear.seed.time != 0 || force_reference.sign() < 0)
                     partition_fail(FailureCode::InvalidInput);
+                const auto admit = [&](bool next = false) {
+                    if (!restart)
+                        return;
+                    const auto allowed = restart->admission.check(restart->admission.state, next);
+                    if (!allowed)
+                        throw pg::detail::PartitionAbort{allowed.error()};
+                };
+                admit();
                 const auto& arithmetic = limits.trial.arithmetic;
-                const auto policy = partition_take(
-                    prepare_case_pg_flat_newton_policy(source, owner, arithmetic, plan));
-                auto convergence = partition_take(
-                    CasePgFlatConvergence::prepare(source, policy, arithmetic, plan));
-                const auto prepared = prepare_observations(
-                    source, owner, convergence.observation_limits(), limits, workspace, plan);
+                auto [policy, convergence, prepared] =
+                    prepare_checks(source, owner, limits, restart == nullptr, workspace, plan);
                 const auto& chart = owner.chart();
                 auto reduction_limits = limits.reduction;
                 reduction_limits.assembly.cancellation = arithmetic.cancellation;
                 reduction_limits.chart_call.cancellation = arithmetic.cancellation;
                 reduction_limits.tangent_call.cancellation = arithmetic.cancellation;
-                auto current = partition_take(CasePgFlatIterate::reference(
-                    source, owner, inputs, limits.trial, workspace, plan));
+                auto current = restart ? std::move(restart->seed)
+                                       : partition_take(CasePgFlatIterate::reference(
+                                             source, owner, inputs, limits.trial, workspace, plan));
                 auto trial_id = linear.seed.trial;
                 std::optional<Observations> previous;
                 std::optional<core::TrialId> previous_id;
@@ -868,17 +906,26 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                         stage = Stage::AssembleTangent;
                         if (arithmetic.cancellation.stop_requested())
                             partition_fail(FailureCode::Cancelled);
+                        admit(i != 0);
+                        const bool restored = restart && i == 0;
                         const auto context = linear_context(linear, i);
-                        auto pattern = partition_take(current.trial().assemble_native_tangent(
-                            limits.maximum_original_stiffness_entries, arithmetic, plan,
-                            i == 0 ? pg::detail::PgFlatTangentAssembly::Exact
-                                   : pg::detail::PgFlatTangentAssembly::BoundedDyadic));
+                        auto pattern =
+                            restored
+                                ? std::move(restart->tangent)
+                                : partition_take(current.trial().assemble_native_tangent(
+                                      limits.maximum_original_stiffness_entries, arithmetic, plan,
+                                      i == 0 ? pg::detail::PgFlatTangentAssembly::Exact
+                                             : pg::detail::PgFlatTangentAssembly::BoundedDyadic));
                         stage = Stage::ReduceSystem;
-                        auto reduced = partition_take(pg::detail::PgFlatReducedSystem::prepare(
-                            chart, current.trial().residual(), pattern,
-                            core::NumericalGeneration{
-                                partition_add(linear.first_rhs_buffer.value(), i)},
-                            reduction_limits, workspace, plan));
+                        admit();
+                        auto reduced =
+                            restored ? std::move(restart->reduced)
+                                     : partition_take(pg::detail::PgFlatReducedSystem::prepare(
+                                           chart, current.trial().residual(), pattern,
+                                           core::NumericalGeneration{
+                                               partition_add(linear.first_rhs_buffer.value(), i)},
+                                           reduction_limits, workspace, plan));
+                        admit();
                         stage = Stage::SolveCorrection;
                         const ls::SparseOperator matrix{reduced.center(), context};
                         const ls::Rhs<double> rhs{
@@ -896,6 +943,7 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                             precision,
                             policy.linear_accuracy(linear.residual, linear.backward_error),
                             policy.linear_limits(), arithmetic, plan));
+                        admit();
                         stage = Stage::RecoverObservations;
                         auto physical = recover_observations(owner, current, prepared.values(),
                                                              arithmetic, workspace, plan);
@@ -907,12 +955,14 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                             previous_sample.emplace(policy.source(), policy.chart_identity(),
                                                     *previous_id, previous->views.values());
                         }
+                        admit();
                         stage = Stage::EvaluateConvergence;
                         report = partition_take(convergence.evaluate(
                             policy, chart, current.placement(), reduced, force_reference,
                             correction, current_sample,
                             previous_sample ? &*previous_sample : nullptr, arithmetic,
                             limits.trial.constraint_call, workspace, plan));
+                        admit();
                         if (report->converged()) {
                             return CasePgFlatEquilibriumPublisher::publish(
                                 policy.source(), policy.chart_identity(), context,
@@ -922,6 +972,7 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                         }
                         if (i + 1 == policy.newton().maximum_iterations)
                             break;
+                        admit();
                         stage = Stage::AdvanceCandidate;
                         const auto next_id = core::TrialId{partition_add(trial_id.value(), 1)};
                         auto next = partition_take(current.advance(source, owner, inputs, reduced,
@@ -945,4 +996,56 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
         });
 }
 
+} // namespace
+
+core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
+    const io::SiCase& source, const CasePgChart& owner,
+    std::span<const CasePgFlatTrialPatch> inputs, const pg::ExactRational& force_reference,
+    const CasePgFlatEquilibriumLinear& linear, const CasePgFlatEquilibriumLimits& limits,
+    core::Workspace& workspace, core::ResourcePlan& plan) noexcept {
+    return iterate_equilibrium(source, owner, inputs, force_reference, linear, limits, workspace,
+                               plan, nullptr);
+}
+
+core::Result<void> CasePgFlatReplay::check_reference(const io::SiCase& source,
+                                                     const CasePgRuleBinding& gram,
+                                                     const CasePgFlatReplayLimits& limits,
+                                                     const CasePgFlatEquilibriumLimits& equilibrium,
+                                                     core::Workspace& workspace,
+                                                     core::ResourcePlan& plan) noexcept {
+    CasePgFlatReplay owner;
+    if (auto ready = owner.prepare_reference(source, gram, limits, workspace, plan); !ready)
+        return ready;
+    constexpr auto check = core::Operation::PrepareModel;
+    return core::guard_entry(
+        check, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<void> {
+            try {
+                (void)prepare_checks(source, *owner.chart_, equilibrium, false, workspace, plan);
+                return {};
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(
+                    core::Failure{error.failure.code, check, error.failure.details});
+            }
+        });
+}
+
+core::Result<CasePgFlatEquilibriumOutcome>
+CasePgFlatReplay::solve(const io::SiCase& source, CasePgFlatReplayState&& state,
+                        const CasePgFlatEquilibriumLimits& limits, CasePgFlatSystemOrigin origin,
+                        CasePgFlatReplayAdmission admission, core::Workspace& workspace,
+                        core::ResourcePlan& plan) & noexcept {
+    if (!admission.check)
+        return std::unexpected(core::Failure{FailureCode::InvalidInput, operation});
+    if (state.restored_ != (origin == CasePgFlatSystemOrigin::Restored) || !chart_ || !patch_ ||
+        !seed_ || &*chart_ != &state.chart || &*patch_ != &state.patch || &*seed_ != &state.seed ||
+        state.system().center().rows() == 0)
+        return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
+    const auto linear = flat_replay_linear(source, state);
+    if (!linear)
+        return std::unexpected(linear.error());
+    const std::array inputs{patch_->trial_input()};
+    InitialReplay restart{*seed_, state.tangent_, state.system_, admission};
+    return iterate_equilibrium(source, *chart_, inputs, {}, *linear, limits, workspace, plan,
+                               &restart);
+}
 } // namespace uvlas::coupling::detail
