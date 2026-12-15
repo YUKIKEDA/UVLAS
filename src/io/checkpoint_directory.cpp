@@ -1,7 +1,6 @@
 #include "checkpoint_directory.hpp"
 
 #include "checkpoint_directory_name.hpp"
-#include "source_digest.hpp"
 
 #if defined(_WIN32)
 #include "windows_checkpoint_query.hpp"
@@ -356,22 +355,6 @@ read_checkpoint_directory(const std::filesystem::path& directory, SourceId sourc
         });
 }
 
-std::string_view CaseCheckpointDirectoryDiagnostic::pointer() const noexcept {
-    if (!stage)
-        return {};
-    switch (*stage) {
-    case CaseCheckpointDirectoryStage::Restart:
-        return "/restart";
-    case CaseCheckpointDirectoryStage::ManifestDigest:
-        return "/restart/manifest_sha256";
-    case CaseCheckpointDirectoryStage::Path:
-    case CaseCheckpointDirectoryStage::Open:
-    case CaseCheckpointDirectoryStage::Envelope:
-        return "/restart/directory";
-    }
-    return {};
-}
-
 core::Result<LoadedCheckpointDirectory> read_case_checkpoint_directory(
     const ReferenceInput& input, SourceId manifest_source, const CheckpointFingerprints& expected,
     const CheckpointManifestLimits& limits, CaseCheckpointDirectoryLimits files,
@@ -397,42 +380,16 @@ core::Result<LoadedCheckpointDirectory> read_case_checkpoint_directory(
                 const auto acquired = input.view();
                 if (!acquired)
                     reject(invalid);
-                const auto model = acquired->schema.root();
-                if (!model || !model->restart)
-                    reject(invalid);
-                const auto restart = model->restart->record();
-                mark(Stage::ManifestDigest);
-                const auto digest = decode_source_digest(restart.manifest_sha256.text());
-                if (!digest)
-                    reject(invalid);
-
-                mark(Stage::Path);
-                if (!acquired->root)
-                    reject(invalid);
-                const auto path =
-                    normalize_reference_path(restart.directory.text(), files.path, plan, stop,
-                                             diagnostic ? &diagnostic->path : nullptr);
-                if (!path) {
-                    auto failure = path.error();
-                    failure.operation = recover;
-                    throw failure;
-                }
-                const auto normalized = path->text();
-                const auto slash = normalized.rfind('/');
-                const auto leaf =
-                    slash == normalized.npos ? normalized : normalized.substr(slash + 1);
-                const auto number = parse_checkpoint_directory_name(leaf);
-                if (!number) {
-                    if (diagnostic)
-                        diagnostic->path.emplace(ReferencePathReason::InvalidPath, std::nullopt);
-                    reject(invalid);
-                }
+                const auto location =
+                    locate_case_checkpoint(*acquired, files.path, plan, stop, diagnostic);
+                if (!location)
+                    throw location.error();
                 mark(Stage::Open);
                 const auto directory = checked(acquired->root->open_directory(
-                    *path, plan, stop, diagnostic ? &diagnostic->open : nullptr));
-                return CheckpointDirectoryReader::read(directory, *number, manifest_source,
+                    location->directory, plan, stop, diagnostic ? &diagnostic->open : nullptr));
+                return CheckpointDirectoryReader::read(directory, location->number, manifest_source,
                                                        expected, limits, files.container, plan,
-                                                       stop, digest, diagnostic);
+                                                       stop, location->manifest, diagnostic);
             } catch (const core::Failure& failure) {
                 return std::unexpected(failure);
             }
