@@ -1038,6 +1038,53 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         CHECK(interval[0] <= expected_shift);
         CHECK(interval[1] >= expected_shift);
         CHECK(interval[1] - interval[0] < Q{1, Z{1} << 100});
+
+        // The first stretch reaches the last depth-six term of the flat
+        // basis. A general gradient then needs the full degree 27 at depth
+        // six. Revisit the first stretch without shrinking the array.
+        constexpr std::size_t compact = 406 + 378 + 351 + 325 + 171 + 66 + 10;
+        constexpr std::size_t full = std::size_t{7} * 406;
+        REQUIRE(repeated.piola.size() == compact);
+        for (const unsigned degree : {1U, 9U, 1U}) {
+            for (auto& term : direction.terms.values()) {
+                term.tensor = {};
+                if (term.u == degree && term.v == 0 && term.depth == 2)
+                    term.tensor[0] = own(Q{1}, work, memory);
+            }
+            for (const auto axis : {0U, 4U, 8U})
+                direction.terms.values().front().tensor[axis] = own(Q{1}, work, memory);
+            const auto prior = repeated.piola.size();
+            const auto action = fixture::take(
+                elastic.volume_actions(bound, direction, nullptr, work, memory, &repeated));
+            REQUIRE_FALSE(action.force_projection_fractional_bits);
+            CHECK(repeated.piola.size() == (degree == 9 ? full : prior));
+            // r = u^degree z^2. Integrate 2r + 3r^2 + r^3 on the prism.
+            const auto moment = [degree](unsigned n) -> Q {
+                const auto k = n * degree;
+                return Q{1, (k + 1) * (k + 2) * (2 * n + 1)};
+            };
+            const Q reference = 2 * factor * (2 * moment(1) + 3 * moment(2) + moment(3));
+            const auto axial_work = enclosed_pairing(action.original_force.values(), v.values());
+            CHECK(axial_work[0] == reference);
+            CHECK(axial_work[1] == reference);
+        }
+
+        // A general direction alone can also require the full product.
+        // Differentiate the preceding integrand for h = u^9 z^2 at r = u z^2.
+        auto high = fixture::take(scaled_owner.gradient(patch, 0, work, memory));
+        for (auto& term : high.terms.values()) {
+            term.tensor = {};
+            if (term.u == 9 && term.v == 0 && term.depth == 2)
+                term.tensor[0] = own(Q{1}, work, memory);
+        }
+        pg::detail::PgFlatActionScratch tangent_storage{memory};
+        const auto high_action = fixture::take(
+            elastic.volume_actions(bound, direction, &high, work, memory, &tangent_storage));
+        REQUIRE(high_action.original_tangent_action);
+        CHECK(tangent_storage.piola.size() == full);
+        const Q differentiated =
+            2 * factor * (Q{2, 10 * 11 * 3} + Q{6, 11 * 12 * 5} + Q{3, 12 * 13 * 7});
+        CHECK(pairing(high_action.original_tangent_action->values(), v.values()) == differentiated);
     }
     const auto polynomial = [&](const Q& step) -> Q {
         const Q a = amplitude + direction_scale * step;
