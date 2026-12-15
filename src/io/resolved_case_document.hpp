@@ -20,6 +20,9 @@ public:
 
     [[nodiscard]] std::string_view text() const& noexcept;
     [[nodiscard]] std::string_view text() const&& = delete;
+    /// Exact generated SI records, excluding source metadata and the enclosing Case.
+    [[nodiscard]] std::string_view quantity_records() const& noexcept;
+    [[nodiscard]] std::string_view quantity_records() const&& = delete;
     [[nodiscard]] std::optional<ResultProvenance> provenance() const noexcept;
 
 private:
@@ -27,12 +30,13 @@ private:
     write_resolved_case_document(const SiCase&, ResolvedCaseDocumentLimits, core::ResourcePlan&,
                                  const std::stop_token&) noexcept;
 
-    ResolvedCaseDocument(core::PlannedBuffer<char> text, SourceIdentity source,
-                         SourceDigest digest) noexcept;
+    ResolvedCaseDocument(core::PlannedBuffer<char> text, SourceIdentity source, SourceDigest digest,
+                         std::size_t quantities_begin) noexcept;
 
     core::PlannedBuffer<char> text_;
     SourceIdentity source_;
     SourceDigest digest_;
+    std::size_t quantities_begin_;
 };
 
 struct ResolvedResultDocuments {
