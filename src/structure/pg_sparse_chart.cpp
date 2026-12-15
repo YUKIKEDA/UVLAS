@@ -510,14 +510,14 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
     auto first = allocate<Term>(math, wc);
     auto second = allocate<Term>(math, wc);
     auto lower_row = allocate<Term>(math, pc);
-    const bool layered =
+    const bool surface =
         pc != 0 && std::ranges::any_of(original.overlaps(), [&](const auto& overlap) {
             math.visit(1);
-            return overlap.left_edge == -1 && overlap.right_edge == -1;
+            return overlap.left_edge == -1;
         });
     const auto ordinary_limits = math.leaf_limits;
     PgScaledElimination scaled;
-    const bool use_integers = layered && scaled.prepare(math, wc, pc, fc);
+    const bool use_integers = surface && scaled.prepare(math, wc, pc, fc);
     std::size_t retained = 0, retained_lower = 0;
     for (const auto source : order.values()) {
         math.visit(1);
