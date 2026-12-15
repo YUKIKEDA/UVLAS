@@ -238,8 +238,15 @@ struct Solver {
                 partition_fail(FailureCode::InvalidInput);
         }
         Items<NonpenetrationVector> zeros;
-        if (delta)
-            zeros.prepare(h.parent.wake.material.size(), vector(), plan);
+        if (delta && clock.destination.step != 1) {
+            // BDF2 acts only on material that survives this transition.
+            // Births use trapezoidal transport and retired points have no row.
+            const auto previous = h.parent.wake.material.size();
+            const auto retired = transition.material().retired_count();
+            if (retired > previous)
+                partition_fail(FailureCode::StaleGeneration);
+            zeros.prepare(previous - retired, vector(), plan);
+        }
         auto transport = partition_take(evaluate_free_wake_trial(
             input.source, clock, h.parent,
             {{data, wake.points}, ambient, tangent ? &*tangent : nullptr},
