@@ -489,13 +489,16 @@ core::Result<core::PlannedBuffer<FrozenWakeTrace>> apply_wake_strength_transfer(
         });
 }
 
-core::Result<WakeTransportRow> FreeWakeTrial::material_row(std::size_t i) const noexcept {
-    const auto& links = strength.material();
+namespace {
+template <class Result, class Read>
+core::Result<Result> material_entry(const FreeWakeTrial& trial, std::size_t i,
+                                    Read fetch) noexcept {
+    const auto& links = trial.strength.material();
     const auto point = links.row(i);
     if (!point)
         return std::unexpected(point.error());
     const bool first = links.binding().destination.step == 1 || !point->parent;
-    const auto& part = first ? trapezoid : bdf2;
+    const auto& part = first ? trial.trapezoid : trial.bdf2;
     if (!part)
         return std::unexpected(core::Failure{StaleGeneration, operation});
 
@@ -513,9 +516,22 @@ core::Result<WakeTransportRow> FreeWakeTrial::material_row(std::size_t i) const 
         else if (row->release > key)
             upper = mid;
         else
-            return row;
+            return fetch(*part, mid, *row);
     }
     return std::unexpected(core::Failure{StaleGeneration, operation});
+}
+} // namespace
+
+core::Result<WakeTransportRow> FreeWakeTrial::material_row(std::size_t i) const noexcept {
+    return material_entry<WakeTransportRow>(
+        *this, i, [](const auto&, std::size_t, const WakeTransportRow& row) { return row; });
+}
+
+core::Result<WakeTransportPositionDual>
+FreeWakeTrial::material_position_dual(std::size_t i) const noexcept {
+    return material_entry<WakeTransportPositionDual>(
+        *this, i,
+        [](const auto& part, std::size_t index, const auto&) { return part.position_dual(index); });
 }
 
 core::Result<FreeWakeStrengthCovector> WakeStrengthPullback::row(std::size_t i) const noexcept {

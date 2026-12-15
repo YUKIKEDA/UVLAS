@@ -148,6 +148,10 @@ struct FreeWakeTrial {
     /// Transport residual and optional tangent in the material order used by the seeds.
     /// This reads the trial, without deciding convergence or accepting the step.
     [[nodiscard]] core::Result<WakeTransportRow> material_row(std::size_t) const noexcept;
+    /// Seeded position terms in that same order, for current, previous and older
+    /// positions. Velocity pullbacks remain on their respective transport endpoints.
+    [[nodiscard]] core::Result<WakeTransportPositionDual>
+    material_position_dual(std::size_t) const noexcept;
 };
 
 /// New releases use the trapezoid; retained points do so only at an interval
