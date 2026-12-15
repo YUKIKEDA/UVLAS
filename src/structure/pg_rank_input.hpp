@@ -2,7 +2,35 @@
 
 #include "pg_rank_storage.hpp"
 
+#include <bit>
+
 namespace uvlas::structure::detail {
+
+// Several powers of the first coordinate collapse onto one boundary monomial.
+// Keep its slot even if their signed sum vanishes or the cell is trimmed.
+struct RankTraceSupport {
+    std::array<std::uint64_t, (rank_trace_count + 63) / 64> words{};
+    std::uint32_t offset = 0;
+
+    void include(std::uint32_t row) noexcept {
+        words[row / 64] |= std::uint64_t{1} << (row % 64);
+    }
+
+    [[nodiscard]] std::uint32_t before(std::uint32_t row) const noexcept {
+        std::uint32_t count = offset;
+        for (std::uint32_t i = 0; i < row / 64; ++i)
+            count += static_cast<std::uint32_t>(std::popcount(words[i]));
+        if (row % 64 == 0)
+            return count;
+        const auto mask = (std::uint64_t{1} << (row % 64)) - 1;
+        return count + static_cast<std::uint32_t>(std::popcount(words[row / 64] & mask));
+    }
+
+    [[nodiscard]] bool contains(std::uint32_t row) const noexcept {
+        return (words[row / 64] & (std::uint64_t{1} << (row % 64))) != 0;
+    }
+};
+static_assert(rank_max_columns <= UINT32_MAX / rank_trace_count);
 
 struct RankShape {
     std::uint32_t cells_axis = 0;
@@ -12,6 +40,8 @@ struct RankShape {
     std::uint32_t candidates = 0;
     std::uint32_t rows = 0;
     std::uint32_t trace_rows = 0;
+    std::array<RankTraceSupport, rank_max_columns> traces{};
+    std::uint32_t trace_terms = 0;
     std::uint32_t rank_ceiling = 0;
     std::uint64_t activity_terms = 0;
     std::uint64_t candidate_terms = 0;
@@ -117,12 +147,18 @@ struct RankKey {
         for (const auto& term : record.polynomial.terms()) {
             budget.charge();
             const auto key = rank_key(result, record, term.powers);
+            if (key.anchor)
+                result.traces[raw].include(key.trace);
             if (result.active[key.cell]) {
                 result.row_ids[key.activity] = 0;
                 ++result.raw_counts[raw];
                 ++result.activity_terms;
             }
         }
+    }
+    for (std::uint32_t j = 0; j < result.columns; ++j) {
+        result.traces[j].offset = result.trace_terms;
+        result.trace_terms = result.traces[j].before(result.trace_rows);
     }
     for (auto& id : result.row_ids)
         if (id != rank_missing)
@@ -180,7 +216,7 @@ inline void count_rank_columns(RankSizer& s, const RankShape& shape) {
     s.add<RankCellEntry>(shape.activity_terms);
     s.add<RankCellEntry>(shape.candidate_terms);
     s.add<RankCell>(shape.rows * 2 + shape.candidates + shape.trace_rows);
-    s.add<RankCell>(partition_mul(shape.columns, shape.trace_rows));
+    s.add<RankCell>(shape.trace_terms);
     s.add<RankInputMap>(shape.map_terms);
 }
 
@@ -195,7 +231,7 @@ inline void count_rank_columns(RankSizer& s, const RankShape& shape) {
     const auto records = partition_take(dictionary.records());
     auto raw = rank_csc(plan, shape.columns, shape.activity_terms);
     auto anchor_scale = rank_allocate<RankCell>(plan, shape.trace_rows);
-    auto trace = rank_allocate<RankCell>(plan, partition_mul(shape.columns, shape.trace_rows));
+    auto trace = rank_allocate<RankCell>(plan, shape.trace_terms);
     auto work = rank_allocate<RankCell>(plan, shape.rows);
     std::fill(columns.row_scale.values().begin(), columns.row_scale.values().end(), RankCell{1});
     std::fill(anchor_scale.values().begin(), anchor_scale.values().end(), RankCell{1});
@@ -242,8 +278,7 @@ inline void count_rank_columns(RankSizer& s, const RankShape& shape) {
                 auto contribution = rank_product(budget, multiple, value.numerator);
                 if (term.powers.first % 2 != 0)
                     contribution = -contribution;
-                trace.values()[static_cast<std::size_t>(j) * shape.trace_rows + key.trace] +=
-                    contribution;
+                trace.values()[shape.traces[j].before(key.trace)] += contribution;
             }
         }
 
@@ -281,10 +316,13 @@ inline void count_rank_columns(RankSizer& s, const RankShape& shape) {
             for (const auto& term : raw.column(entry.source))
                 work.values()[term.row] += rank_product(budget, term.value, weight);
             if (anchor) {
-                const auto terms = trace.values().subspan(
-                    static_cast<std::size_t>(entry.source) * shape.trace_rows, shape.trace_rows);
-                for (std::uint32_t i = 0; i < shape.trace_rows; ++i)
-                    anchor_residual[i] += rank_product(budget, terms[i], weight);
+                const auto& support = shape.traces[entry.source];
+                auto slot = support.offset;
+                const RankCell zero{0};
+                for (std::uint32_t i = 0; i < shape.trace_rows; ++i) {
+                    const auto& value = support.contains(i) ? trace.values()[slot++] : zero;
+                    anchor_residual[i] += rank_product(budget, value, weight);
+                }
             }
         }
         if (anchor) {

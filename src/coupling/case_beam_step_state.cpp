@@ -115,7 +115,8 @@ read_cold_beam(bool welded, const io::SiCase& source, const CaseBeamReference& o
             transient->physics.selected() !=
                 decltype(transient->physics.selected())::ItemStructural ||
             (!welded && (model.beams.size() != 1 || model.joints.size() != 0)) ||
-            model.shells.size() != 0 || model.aero_surfaces.size() != 0 || model.masses.size() != 0)
+            model.shells.size() != 0 || model.aero_surfaces.size() != 0 ||
+            (!welded && model.masses.size() != 0))
             partition_fail(FailureCode::Unsupported);
         const auto initial = root.initial->record();
         const auto* cold = std::get_if<io::schema::InitialCold>(&initial);
@@ -123,7 +124,10 @@ read_cold_beam(bool welded, const io::SiCase& source, const CaseBeamReference& o
             partition_fail(FailureCode::Unsupported);
         const auto state = cold->state.record();
         if (state.beams.size() != model.beams.size() || state.shells.size() != 0 ||
-            state.rigids.size() != 0)
+            (state.rigids.size() != 0 &&
+             (!welded || state.rigids.size() != 1 || model.masses.size() != 1 ||
+              !std::holds_alternative<io::schema::MassRigid>(
+                  partition_take(model.masses.at(0)).record()))))
             partition_fail(FailureCode::Unsupported);
         std::optional<core::Index> selected;
         for (std::size_t i = 0; i < state.beams.size(); ++i) {
