@@ -10,7 +10,7 @@ namespace {
 
 constexpr std::string_view usage = "Usage: uvlas --help | --version | --build-info\n"
                                    "       uvlas validate case.json\n"
-                                   "       uvlas inspect result-dir\n";
+                                   "       uvlas inspect result-dir [--provenance]\n";
 
 int run(int argc, std::filesystem::path::value_type* argv[]) {
     if (argc < 2) {
@@ -28,11 +28,15 @@ int run(int argc, std::filesystem::path::value_type* argv[]) {
         return uvlas::app::validate_case(std::filesystem::path{argv[2]});
     }
     if (option == "inspect") {
-        if (argc != 3) {
+        using uvlas::app::InspectionOutput;
+        const bool provenance = argc == 4 && std::filesystem::path{argv[3]} == "--provenance";
+        if ((!provenance && argc != 3) || std::filesystem::path{argv[2]} == "--provenance") {
             std::cerr << "Expected one result directory.\n" << usage;
             return 2;
         }
-        return uvlas::app::inspect_result(std::filesystem::path{argv[2]});
+        return uvlas::app::inspect_result(std::filesystem::path{argv[2]},
+                                          provenance ? InspectionOutput::Provenance
+                                                     : InspectionOutput::Status);
     }
     if (argc != 2) {
         std::cerr << "Expected exactly one option.\n" << usage;

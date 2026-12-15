@@ -3,6 +3,7 @@
 #include "aero/local_geometry_bounds_private.hpp"
 #include "aero/p1_interval_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
+#include "io/si_case_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -66,6 +67,13 @@ std::array<double, 2> words(const a::ScalarWords& value, double sign = 1.) {
     return {sign * two.high, sign * two.low};
 }
 
+a::ScalarWords signed_words(const a::ScalarWords& value, bool reverse) {
+    const auto parts = words(value, reverse ? -1. : 1.);
+    if (std::holds_alternative<a::SingleWord>(value))
+        return a::SingleWord{parts[0]};
+    return a::DoubleWord{parts[0], parts[1]};
+}
+
 struct WakeSpanBand {
     a::PointId from{0}, to{0};
     auto operator<=>(const WakeSpanBand&) const = default;
@@ -94,7 +102,7 @@ struct Column {
 struct AttachedColumn {
     a::EdgeId edge{0};
     WakeSpanBand band;
-    std::array<double, 2> value{};
+    a::ScalarWords value{a::SingleWord{0}};
     WakeStrengthParent parent;
 };
 
@@ -125,16 +133,27 @@ a::UvlmQuad panel(const a::GlobalContactState& contact, a::FacetId facet, Work& 
     return result;
 }
 
-Section describe(const WakeStrengthEndpoint& endpoint, core::ResourcePlan& memory, Work& work) {
+enum class Endpoint : std::uint8_t { Parent, SuppliedTrial, DraftTrial };
+
+Section describe(const WakeStrengthEndpoint& endpoint, core::ResourcePlan& memory, Work& work,
+                 Endpoint role) {
     const auto& source = endpoint.source;
     const auto& geometry = read(source.contact.geometry()).get();
     if (geometry.context().diagnostics.parent != source.history.parent)
         reject(StaleGeneration);
     const auto counts = read(geometry.counts());
+    const bool draft = role == Endpoint::DraftTrial;
+    if (source.wake_extent != DiscreteWakeExtent::Complete &&
+        (source.wake_extent != DiscreteWakeExtent::InitialUnreleased || role != Endpoint::Parent ||
+         !source.wake.empty() || !endpoint.material.empty() ||
+         source.contact.trailing_edge_count() == 0 ||
+         source.flow_side != a::pchip::RequestedSide::Right))
+        reject(InvalidInput);
+    const auto required_history = draft ? std::size_t{0} : source.wake.size();
     if (counts.faces != counts.quads || counts.triangles != 0 ||
         source.collocations.size() > counts.faces ||
         source.wake.size() != counts.faces - source.collocations.size() ||
-        source.wake.size() != source.history.columns.size())
+        required_history != source.history.columns.size())
         reject(InvalidInput);
 
     auto points = allocate<IndexedPoint>(memory, endpoint.material.size());
@@ -185,22 +204,54 @@ Section describe(const WakeStrengthEndpoint& endpoint, core::ResourcePlan& memor
     auto attached = allocate<AttachedColumn>(memory, source.contact.trailing_edge_count());
     auto identifiers = allocate<a::P1StrengthId>(memory, source.wake.size());
     std::size_t front = 0;
+    const auto bind_attached = [&](const a::TrailingEdgeRow& transfer, WakeSpanBand band) {
+        const auto gamma = find(bound.values(), transfer.bound_face, &Bound::face, work);
+        if (gamma == bound.values().end() || gamma->face != transfer.bound_face)
+            reject(InvalidInput);
+        const bool reverse = transfer.coefficient < 0;
+        attached.values()[front++] = {transfer.edge,
+                                      band,
+                                      draft ? a::ScalarWords{a::SingleWord{0}}
+                                            : signed_words(gamma->gamma, reverse),
+                                      {a::P1StrengthId::bound(transfer.bound_face), reverse}};
+    };
+    // A declared trailing edge already has a bound strength at the initial
+    // state, even when no material has been released into a wake quad yet.
+    if (source.wake_extent == DiscreteWakeExtent::InitialUnreleased) {
+        const auto topology = read(source.contact.retain_reference_topology());
+        for (const auto& transfer : topology.trailing_edges()) {
+            work.step();
+            const auto edge = read(
+                source.contact.uvlm_load_edge(transfer.edge, work.limit - work.used, work.stop));
+            work.used += edge.used_steps;
+            if (!edge.trailing || edge.edge != transfer.edge || front >= attached.size())
+                reject(StaleGeneration);
+            const auto& endpoints = edge.endpoints;
+            bind_attached(transfer, transfer.wake_sign == 1
+                                        ? WakeSpanBand{endpoints[0], endpoints[1]}
+                                        : WakeSpanBand{endpoints[1], endpoints[0]});
+        }
+    }
     for (std::size_t i = 0; i < source.wake.size(); ++i) {
         const auto& row = source.wake[i];
         const auto quad = panel(source.contact, row.facet, work);
         if (quad.role != a::AeroFaceRole::Wake)
             reject(InvalidInput);
         const auto* trailing = std::get_if<a::P1StrengthId>(&row.trailing);
-        if (trailing == nullptr)
+        if (trailing == nullptr || !trailing->wake_value())
             reject(InvalidInput);
         unique_faces.values()[bound.size() + i] = quad.face.value();
         const auto back = key(quad.corners[3], quad.corners[2]);
-        const auto at = find(history, *trailing, &FrozenWakeTrace::id, work);
-        if (at == history.end() || at->id != *trailing)
-            reject(InvalidInput);
+        a::ScalarWords value{a::SingleWord{0}};
+        if (!draft) {
+            const auto at = find(history, *trailing, &FrozenWakeTrace::id, work);
+            if (at == history.end() || at->id != *trailing)
+                reject(InvalidInput);
+            (void)words(at->strength);
+            value = at->strength;
+        }
         auto& trace = traces.values()[i];
-        (void)words(at->strength);
-        trace = {back, *trailing, at->strength, {}, {}, {}};
+        trace = {back, *trailing, value, {}, {}, {}};
         identifiers.values()[i] = *trailing;
         if (quad.attachment) {
             if (!std::holds_alternative<AttachedWakeFront>(row.leading) || front >= attached.size())
@@ -209,15 +260,7 @@ Section describe(const WakeStrengthEndpoint& endpoint, core::ResourcePlan& memor
                                     read(geometry.owner(quad.corners[1]))};
             if (band != back.band)
                 reject(StaleGeneration);
-            const auto& transfer = *quad.attachment;
-            const auto gamma = find(bound.values(), transfer.bound_face, &Bound::face, work);
-            if (gamma == bound.values().end() || gamma->face != transfer.bound_face)
-                reject(InvalidInput);
-            attached.values()[front++] = {
-                transfer.edge,
-                band,
-                words(gamma->gamma, transfer.coefficient),
-                {a::P1StrengthId::bound(transfer.bound_face), transfer.coefficient < 0}};
+            bind_attached(*quad.attachment, band);
         } else {
             const auto* leading = std::get_if<a::P1StrengthId>(&row.leading);
             if (!leading)
@@ -254,20 +297,58 @@ Section describe(const WakeStrengthEndpoint& endpoint, core::ResourcePlan& memor
 
 } // namespace
 
-core::Result<WakeStrengthTransition> prepare_wake_strength_transition(
-    const io::SiCase& si, const WakeTransportClock& clock, const WakeStrengthEndpoint& parent,
-    const WakeStrengthEndpoint& trial, a::ReleaseEpoch epoch, const WakeTransportLimits& limits,
-    core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+struct WakeStrengthBuilder {
+    static core::Result<WakeStrengthTransition>
+    run(const io::SiCase& si, const WakeTransportClock& clock, const WakeStrengthEndpoint& parent,
+        const WakeStrengthEndpoint& trial, a::ReleaseEpoch epoch, const WakeTransportLimits& limits,
+        core::ResourcePlan& memory, const std::stop_token& stop,
+        const DiscreteKnownLoads* parent_loads) noexcept;
+};
+
+core::Result<WakeStrengthTransition>
+WakeStrengthBuilder::run(const io::SiCase& si, const WakeTransportClock& clock,
+                         const WakeStrengthEndpoint& parent, const WakeStrengthEndpoint& trial,
+                         a::ReleaseEpoch epoch, const WakeTransportLimits& limits,
+                         core::ResourcePlan& memory, const std::stop_token& stop,
+                         const DiscreteKnownLoads* parent_loads) noexcept {
     constexpr auto fallback = PrecisionUnresolved;
     return core::guard_entry(
         operation, fallback, {}, [&]() -> core::Result<WakeStrengthTransition> {
             try {
+                Work work{0, limits.maximum_steps, stop};
+                const bool draft = parent_loads != nullptr;
+                if (parent_loads != nullptr) {
+                    work.step();
+                    const auto parent_side = clock.destination.step == 1
+                                                 ? a::pchip::RequestedSide::Right
+                                                 : a::pchip::RequestedSide::Automatic;
+                    if (parent.source.flow_stamp != clock.destination.stamp ||
+                        parent.source.flow_side != parent_side ||
+                        trial.source.flow_stamp != clock.destination.stamp ||
+                        trial.source.flow_side != clock.destination.side)
+                        reject(StaleGeneration);
+                    const auto& circulation = read(parent_loads->circulation()).get();
+                    if (!io::detail::same_identity(read(circulation.case_identity()),
+                                                   clock.clock.source))
+                        reject(StaleGeneration);
+                    work.used += read(parent_loads->verify_wake_endpoint(
+                        parent.source, work.limit - work.used, memory, stop));
+                }
+                auto material_limits = limits;
+                material_limits.maximum_steps = work.limit - work.used;
                 auto material = read(prepare_wake_material_transition(
                     si, clock, {parent.source.contact, parent.material},
-                    {trial.source.contact, trial.material}, epoch, limits, memory, stop));
-                Work work{material.used_steps(), limits.maximum_steps, stop};
-                const auto before = describe(parent, memory, work);
-                auto after = describe(trial, memory, work);
+                    {trial.source.contact, trial.material}, epoch, material_limits, memory, stop));
+                work.used += material.used_steps();
+                const auto before = describe(parent, memory, work, Endpoint::Parent);
+                auto after = describe(trial, memory, work,
+                                      draft ? Endpoint::DraftTrial : Endpoint::SuppliedTrial);
+                const auto transfer = [&](Column& row, const a::ScalarWords& strength) {
+                    if (draft)
+                        row.strength = strength;
+                    else if (words(row.strength) != words(strength))
+                        reject(StaleGeneration);
+                };
                 if (before.attached.size() != after.attached.size())
                     reject(StaleGeneration);
                 for (std::size_t i = 0; i < before.attached.size(); ++i) {
@@ -278,9 +359,9 @@ core::Result<WakeStrengthTransition> prepare_wake_strength_transition(
                         reject(StaleGeneration);
                     const MaterialTraceKey newborn{old.band, epoch};
                     const auto row = find(after.frozen.values(), newborn, &Column::key, work);
-                    if (row == after.frozen.values().end() || row->key != newborn ||
-                        words(row->strength) != old.value)
+                    if (row == after.frozen.values().end() || row->key != newborn)
                         reject(StaleGeneration);
+                    transfer(*row, old.value);
                     row->parent = old.parent;
                 }
 
@@ -305,11 +386,9 @@ core::Result<WakeStrengthTransition> prepare_wake_strength_transition(
                     if (retired_column(old))
                         continue;
                     const auto row = find(after.frozen.values(), old.key, &Column::key, work);
-                    if (row == after.frozen.values().end() || row->key != old.key ||
-                        words(row->strength) != words(old.strength))
+                    if (row == after.frozen.values().end() || row->key != old.key || row->parent)
                         reject(StaleGeneration);
-                    if (row->parent)
-                        reject(StaleGeneration);
+                    transfer(*row, old.strength);
                     row->parent.emplace(old.id, false);
                     ++retained;
                 }
@@ -356,6 +435,22 @@ core::Result<WakeStrengthTransition> prepare_wake_strength_transition(
         });
 }
 
+core::Result<WakeStrengthTransition> prepare_wake_strength_transition(
+    const io::SiCase& si, const WakeTransportClock& clock, const WakeStrengthEndpoint& parent,
+    const WakeStrengthEndpoint& trial, a::ReleaseEpoch epoch, const WakeTransportLimits& limits,
+    core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    return WakeStrengthBuilder::run(si, clock, parent, trial, epoch, limits, memory, stop, nullptr);
+}
+
+core::Result<WakeStrengthTransition> derive_wake_strength_transition(
+    const io::SiCase& si, const WakeTransportClock& clock, const WakeStrengthEndpoint& parent,
+    const DiscreteKnownLoads& parent_loads, const WakeStrengthEndpoint& draft,
+    a::ReleaseEpoch epoch, const WakeTransportLimits& limits, core::ResourcePlan& memory,
+    const std::stop_token& stop) noexcept {
+    return WakeStrengthBuilder::run(si, clock, parent, draft, epoch, limits, memory, stop,
+                                    &parent_loads);
+}
+
 core::Result<core::PlannedBuffer<FrozenWakeTrace>> apply_wake_strength_transfer(
     const WakeStrengthTransition& transition, std::span<const FrozenWakeTrace> parent_direction,
     std::uint64_t maximum_steps, core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
@@ -380,12 +475,8 @@ core::Result<core::PlannedBuffer<FrozenWakeTrace>> apply_wake_strength_transfer(
                     const auto found =
                         find(parent_direction, parent.id, &FrozenWakeTrace::id, work);
                     a::ScalarWords variation{a::SingleWord{0.}};
-                    if (found != parent_direction.end() && found->id == parent.id) {
-                        const auto value = words(found->strength, parent.reversed ? -1. : 1.);
-                        variation = std::holds_alternative<a::DoubleWord>(found->strength)
-                                        ? a::ScalarWords{a::DoubleWord{value[0], value[1]}}
-                                        : a::ScalarWords{a::SingleWord{value[0]}};
-                    }
+                    if (found != parent_direction.end() && found->id == parent.id)
+                        variation = signed_words(found->strength, parent.reversed);
                     output.values()[i] = {columns[i].id, variation};
                 }
                 work.step();
@@ -479,20 +570,35 @@ pullback_wake_strength_transfer(const WakeStrengthTransition& transition,
         });
 }
 
-core::Result<FreeWakeTrial> evaluate_free_wake_trial(
+namespace {
+core::Result<FreeWakeTrial> evaluate_free_wake_trial_impl(
     const io::SiCase& si, const WakeTransportClock& clock, const FreeWakeTrialEndpoint& parent,
     const FreeWakeTrialEndpoint& trial, const FreeWakeTrialHistory& history, a::ReleaseEpoch epoch,
     std::span<const NonpenetrationVector> seeds, const FreeWakeTrialLimits& limits,
     a::SharedP1Workspace& shared, a::LocalPacketWorkspace& local, a::P1Workspace& kernel,
-    core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    core::ResourcePlan& memory, const std::stop_token& stop,
+    const CheckedFreeWakeLoads* checked_loads) noexcept {
     return core::guard_entry(
         operation, PrecisionUnresolved, {}, [&]() -> core::Result<FreeWakeTrial> {
             try {
+                Work dispatch{0, limits.transport.maximum_steps, stop};
+                const auto match_endpoint = [&](const DiscreteKnownLoads& loads,
+                                                const DiscreteNonpenetrationInput& input,
+                                                const DiscreteKnownFlowInput& flow) {
+                    const auto& circulation = read(loads.circulation()).get();
+                    const auto identity = read(circulation.case_identity());
+                    if (!io::detail::same_identity(identity, read(flow.source.case_identity())) ||
+                        !io::detail::same_identity(identity, read(flow.current.case_identity())))
+                        reject(StaleGeneration);
+                    dispatch.used += read(loads.verify_wake_endpoint(
+                        input, dispatch.limit - dispatch.used, memory, stop));
+                };
+                if (checked_loads)
+                    match_endpoint(checked_loads->parent, parent.wake.source, parent.flow);
                 auto strength = read(prepare_wake_strength_transition(
                     si, clock, parent.wake, trial.wake, epoch, limits.material, memory, stop));
                 const auto& links = strength.material();
                 const auto count = links.size();
-                Work dispatch{0, limits.transport.maximum_steps, stop};
                 dispatch.step();
                 if (count > limits.transport.maximum_particles)
                     reject(ResourceExceeded);
@@ -625,7 +731,6 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial(
                     current_direction->history = trial_history_direction.values();
                 }
                 auto evaluation = limits.transport;
-                evaluation.maximum_steps -= dispatch.used;
                 const DiscreteNonpenetrationInput source{
                     trial.wake.source.contact,
                     trial.wake.source.collocations,
@@ -634,6 +739,9 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial(
                     trial.wake.source.trial_stamp,
                     trial.wake.source.flow_stamp,
                     trial.wake.source.flow_side};
+                if (checked_loads)
+                    match_endpoint(checked_loads->trial, source, trial.flow);
+                evaluation.maximum_steps = dispatch.limit - dispatch.used;
                 std::optional<WakeTransportResult> trapezoid, bdf2;
                 if (first_count != 0) {
                     trapezoid.emplace(read(evaluate_first_free_wake_transport(
@@ -662,6 +770,28 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial(
                 return std::unexpected(core::Failure{failure.code, operation});
             }
         });
+}
+
+} // namespace
+
+core::Result<FreeWakeTrial> evaluate_free_wake_trial(
+    const io::SiCase& si, const WakeTransportClock& clock, const FreeWakeTrialEndpoint& parent,
+    const FreeWakeTrialEndpoint& trial, const FreeWakeTrialHistory& history, a::ReleaseEpoch epoch,
+    std::span<const NonpenetrationVector> seeds, const FreeWakeTrialLimits& limits,
+    a::SharedP1Workspace& shared, a::LocalPacketWorkspace& local, a::P1Workspace& kernel,
+    core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    return evaluate_free_wake_trial_impl(si, clock, parent, trial, history, epoch, seeds, limits,
+                                         shared, local, kernel, memory, stop, nullptr);
+}
+
+core::Result<FreeWakeTrial> evaluate_free_wake_trial(
+    const io::SiCase& si, const WakeTransportClock& clock, const FreeWakeTrialEndpoint& parent,
+    const FreeWakeTrialEndpoint& trial, const FreeWakeTrialHistory& history, a::ReleaseEpoch epoch,
+    std::span<const NonpenetrationVector> seeds, const CheckedFreeWakeLoads& loads,
+    const FreeWakeTrialLimits& limits, a::SharedP1Workspace& shared, a::LocalPacketWorkspace& local,
+    a::P1Workspace& kernel, core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    return evaluate_free_wake_trial_impl(si, clock, parent, trial, history, epoch, seeds, limits,
+                                         shared, local, kernel, memory, stop, &loads);
 }
 
 } // namespace uvlas::coupling::detail
