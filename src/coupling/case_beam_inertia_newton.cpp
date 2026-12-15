@@ -2954,7 +2954,8 @@ core::Result<CaseBeamInertiaNewton> CaseBeamInertiaNewton::prepare_first_with_hi
     return guarded([&]() -> core::Result<CaseBeamInertiaNewton> {
         const auto target = trial.target();
         const auto& reference = take(owner.view()).get();
-        if (!trial.active() || target.parent != stamp || start.target.parent.has_value() ||
+        if (!trial.active() || target.parent != stamp ||
+            start.target.parent.has_value() != (v0.time.interval != 0) ||
             placement.target != target || placement.generations != generations ||
             start.generations != generations || placement.chart_anchors != start.chart_anchors ||
             placement.beam != reference.beam ||
@@ -3247,7 +3248,7 @@ core::Result<CaseBeamInitialAccelerationBalance> CaseBeamInertiaNewton::recover_
     const CaseBeamEndpointBalanceRequest& request, CaseBeamInertiaWorkspace& workspace,
     core::ResourcePlan& plan, const CaseBeamInitialStateAccuracy* state_accuracy) noexcept {
     return guarded([&]() -> core::Result<CaseBeamInitialAccelerationBalance> {
-        if (trial.target().parent.has_value())
+        if (trial.target().parent.has_value() != (current.time.interval != 0))
             throw ArithmeticStop{FailureCode::StaleGeneration};
         require_right_start(current.time);
         auto geometry = exact_limits;
@@ -3592,6 +3593,60 @@ CaseBeamInertiaNewton::apply(const core::TrialState& trial, CaseBeamMassGenerati
         return std::unexpected(result.error());
     return CaseBeamInertiaNewtonResult{result->target, std::move(result->direction),
                                        result->used_work};
+}
+
+core::Result<CaseBeamCenterlineMotion> CaseBeamInertiaNewton::centerline_motion(
+    const core::TrialState& trial, CaseBeamMassGenerations generations,
+    const structure::ExactRational& fraction, const CaseBeamMassLimits& limits,
+    CaseBeamInertiaWorkspace& workspace, const CaseBeamPhysicalSample* physical) const noexcept {
+    return guarded([&]() -> core::Result<CaseBeamCenterlineMotion> {
+        Counter counter{limits.cancellation, limits.maximum_scalar_work};
+        counter.charge();
+        if (!trial.active() || data_.size() != 1 || workspace.data_.size() != 1)
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        const auto& data = data_.values().front();
+        if (data.target != trial.target() || data.generations != generations || !data.clock)
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        const JetMath m(counter);
+        const auto station = from_case(fraction, m.s);
+        if (station.low < 0 || station.high > Math::grid())
+            throw ArithmeticStop{FailureCode::InvalidInput};
+        auto& buffers = workspace.data_.values().front();
+        Polynomials polynomials{
+            m, {buffers.convolution, buffers.accumulator}, {buffers.work}, data.material_length};
+        // Evaluate the same bounded SE(3) exponential used for prescribed loads.
+        auto stage = apply_direction(data.nodes, {}, data.bdf_slope, m);
+        if (physical) {
+            if (physical->target != data.target)
+                throw ArithmeticStop{FailureCode::StaleGeneration};
+            for (std::size_t n = 0; n < physical->world.size(); ++n) {
+                const auto& a = physical->world[n];
+                Vector alpha{};
+                for (std::size_t k = 0; k < 3; ++k) {
+                    stage.world_a[n][k][0] =
+                        to_grid(a.translation_metres_per_second_squared[k], m.s);
+                    alpha[k][0] = to_grid(a.spatial_rotation_radians_per_second_squared[k], m.s);
+                }
+                stage.body_alpha[n] = m.value(transpose(rotation(stage.orientation[n], m)), alpha);
+            }
+        }
+        const auto curve = pose(beam_motion(stage, m), polynomials);
+        // current_nodes removes a constant shift. The time jet retains
+        // both absolute world velocities, including the first node's.
+        CaseBeamCenterlineMotion point;
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            point.offset_metres[axis] = from_grid(at_point(curve.at(axis, 3, 0), station, m.s));
+            point.world_metres_per_second[axis] =
+                from_grid(at_point(curve.at(axis, 3, time_a), station, m.s));
+        }
+        if (physical) {
+            auto& acceleration = point.physical_metres_per_second_squared.emplace();
+            for (unsigned axis = 0; axis < 3; ++axis)
+                acceleration[axis] =
+                    from_grid(at_point(curve.at(axis, 3, time_a | time_b), station, m.s));
+        }
+        return point;
+    });
 }
 
 core::Result<CaseBeamStructuralAction> CaseBeamInertiaNewton::apply_structure(

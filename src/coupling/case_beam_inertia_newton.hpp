@@ -9,6 +9,12 @@ namespace uvlas::coupling::detail {
 
 struct CaseBeamFirstProjectionLimits;
 
+struct CaseBeamCenterlineMotion {
+    std::array<BeamMassInterval, 3> offset_metres;
+    std::array<BeamMassInterval, 3> world_metres_per_second;
+    std::optional<std::array<BeamMassInterval, 3>> physical_metres_per_second_squared;
+};
+
 struct CaseBeamPhysicalNode {
     CaseBeamReferenceEndpoint pose;
     structure::detail::BeamMatrix3 anchor;
@@ -189,6 +195,11 @@ struct CaseBeamEndpointBalanceRequest {
 struct CaseBeamWorldAccelerationBounds {
     std::array<BeamMassInterval, 3> translation_metres_per_second_squared;
     std::array<BeamMassInterval, 3> spatial_rotation_radians_per_second_squared;
+};
+
+struct CaseBeamPhysicalSample {
+    core::EvaluationTarget target;
+    std::array<CaseBeamWorldAccelerationBounds, 2> world;
 };
 
 /// The actual retained physical state on the Case clock. The acceleration
@@ -406,6 +417,15 @@ public:
     [[nodiscard]] core::Result<CaseBeamInertiaNewtonResult>
     apply(const core::TrialState&, CaseBeamMassGenerations, const CaseBeamInertiaDirection&,
           const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&) const noexcept;
+
+    /// World displacement from the first node and absolute world velocity at s/L.
+    /// Acceleration requires a same-target physical balance, never the BDF stencil.
+    /// The trial and the frame generations must still match the prepared stage.
+    [[nodiscard]] core::Result<CaseBeamCenterlineMotion>
+    centerline_motion(const core::TrialState&, CaseBeamMassGenerations,
+                      const structure::ExactRational&, const CaseBeamMassLimits&,
+                      CaseBeamInertiaWorkspace&,
+                      const CaseBeamPhysicalSample* physical = nullptr) const noexcept;
 
     /// Structural original rows M a + b + f_e + f_v - f_L,
     /// in the trial's fixed chart.

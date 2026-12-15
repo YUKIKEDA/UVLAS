@@ -38,13 +38,38 @@ public:
                CaseBeamInertiaWorkspace&, core::ResourcePlan&,
                const CaseBeamInitialStateAccuracy* = nullptr) noexcept;
 
+    [[nodiscard]] std::uint64_t prior_iterations() const noexcept {
+        return iterations_;
+    }
+    [[nodiscard]] std::uint64_t prior_steps() const noexcept {
+        return steps_;
+    }
+
 private:
-    CaseBeamLoadedInitial(CaseBeamStepState&& state,
-                          CaseBeamInitialAccelerationBalance&& physical) noexcept
-        : state_(std::move(state)), physical_(std::move(physical)) {}
+    friend struct CaseBeamIntervalRestart;
+    [[nodiscard]] static core::Result<CaseBeamLoadedInitial>
+    prepare(const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,
+            const case_clock_detail::Grid&, CaseBeamMassGenerations, const core::Model&,
+            CaseBeamStartupIdentity, const CaseFlowClockLimits&,
+            const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
+            const CaseBeamMassLimits&, const CaseBeamEndpointBalanceRequest&,
+            CaseBeamInertiaWorkspace&, core::ResourcePlan&, const CaseBeamInitialStateAccuracy*,
+            const CaseBeamStepState*, std::uint64_t prior_steps,
+            std::uint64_t prior_iterations) noexcept;
+
+    CaseBeamLoadedInitial(CaseBeamStepState&& state, CaseBeamInitialAccelerationBalance&& physical,
+                          const CaseBeamInitialStateAccuracy* accuracy, std::uint64_t steps,
+                          std::uint64_t iterations) noexcept
+        : state_(std::move(state)),
+          physical_(std::move(physical)),
+          accuracy_(accuracy ? std::optional{*accuracy} : std::nullopt),
+          steps_(steps),
+          iterations_(iterations) {}
 
     CaseBeamStepState state_;
     CaseBeamInitialAccelerationBalance physical_;
+    std::optional<CaseBeamInitialStateAccuracy> accuracy_;
+    std::uint64_t steps_, iterations_;
 };
 
 struct CaseBeamFirstChartCoordinates {
