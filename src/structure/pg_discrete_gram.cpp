@@ -250,7 +250,50 @@ void fill_product(ReferenceArithmetic& math, PgVolumeProductRule input, core::In
     }
 }
 
-void accumulate_sample(IntegerWork& work, std::span<Sum> entries, std::span<const Sample> values,
+// For the 768-bit chart grid, reserve three grid widths plus one limb
+// for the term count. The grid does not bound the integer part. Promote
+// before adding any term exceeding the compact bound, retaining both sums.
+constexpr unsigned term_bits = 3 * 768;
+using CompactInteger = RankInteger<term_bits + std::numeric_limits<core::Index>::digits>;
+struct CompactSum {
+    FixedInterval<CompactInteger> current;
+    core::PlannedBuffer<Sum> promoted;
+
+    [[nodiscard]] Interval read() const {
+        if (promoted.size() != 0) {
+            const auto& value = promoted.values().front();
+            return {RankWide{value.lower}, RankWide{value.upper}};
+        }
+        return {RankWide{current.lower}, RankWide{current.upper}};
+    }
+};
+
+template <class Integer>
+void add_term(IntegerWork& work, FixedInterval<Integer>& entry, const Interval& contribution) {
+    work.charge(std::max(entry.lower.backend().size(), contribution.lower.backend().size()) +
+                std::max(entry.upper.backend().size(), contribution.upper.backend().size()));
+    entry.lower += Integer{contribution.lower};
+    entry.upper += Integer{contribution.upper};
+}
+
+void add_term(IntegerWork& work, CompactSum& entry, const Interval& contribution) {
+    if (entry.promoted.size() == 0) {
+        constexpr auto limbs = term_bits / std::numeric_limits<RankWord>::digits;
+        if (contribution.lower.backend().size() <= limbs &&
+            contribution.upper.backend().size() <= limbs) {
+            add_term(work, entry.current, contribution);
+            return;
+        }
+        entry.promoted = partition_take(work.math.plan.allocate<Sum>(1, partition_operation));
+        auto& target = entry.promoted.values().front();
+        target.lower = entry.current.lower;
+        target.upper = entry.current.upper;
+    }
+    add_term(work, entry.promoted.values().front(), contribution);
+}
+
+template <class Entry>
+void accumulate_sample(IntegerWork& work, std::span<Entry> entries, std::span<const Sample> values,
                        const Interval& weight) {
     for (std::size_t j = 0; j < values.size(); ++j) {
         const auto& right = values[j];
@@ -265,12 +308,7 @@ void accumulate_sample(IntegerWork& work, std::span<Sum> entries, std::span<cons
                 (weighted.lower == 0 && weighted.upper == 0))
                 continue;
             const auto contribution = interval_product(work, left, weighted);
-            auto& entry = entries[packed(i, j)];
-            work.charge(
-                std::max(entry.lower.backend().size(), contribution.lower.backend().size()) +
-                std::max(entry.upper.backend().size(), contribution.upper.backend().size()));
-            entry.lower += RankInteger<sum_bits>{contribution.lower};
-            entry.upper += RankInteger<sum_bits>{contribution.upper};
+            add_term(work, entries[packed(i, j)], contribution);
         }
     }
 }
@@ -334,8 +372,10 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
             if (points != nullptr)
                 validate_rule(math, *points, volumes.size());
             const auto entries = packed(0, static_cast<std::size_t>(rank));
+            const bool compact = bits <= 768;
+            const auto sum_bytes = compact ? sizeof(CompactSum) : sizeof(Sum);
             const auto storage =
-                partition_add(partition_mul(entries, sizeof(Sum) + sizeof(PgGramEntry)),
+                partition_add(partition_mul(entries, sum_bytes + sizeof(PgGramEntry)),
                               partition_mul(rank, sizeof(Sample)));
             const auto rule_bytes = partition_mul(size, sizeof(PgOwnedDiscreteVolumePoint));
             if (partition_add(storage, rule_bytes) > plan.remaining_bytes())
@@ -365,8 +405,14 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
             }
             auto samples =
                 partition_take(plan.allocate<Sample>(partition_index(rank), partition_operation));
-            auto sums =
-                partition_take(plan.allocate<Sum>(partition_index(entries), partition_operation));
+            core::PlannedBuffer<Sum> sums;
+            core::PlannedBuffer<CompactSum> small;
+            if (compact)
+                small = partition_take(
+                    plan.allocate<CompactSum>(partition_index(entries), partition_operation));
+            else
+                sums = partition_take(
+                    plan.allocate<Sum>(partition_index(entries), partition_operation));
             auto result = partition_take(
                 plan.allocate<PgGramEntry>(partition_index(entries), partition_operation));
             using Numerators = std::array<ExactRational, 3>;
@@ -421,10 +467,21 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                                             ReferenceArithmetic& point_math,
                                             IntegerWork& point_work,
                                             std::span<Sample> point_samples,
-                                            std::span<Numerators> point_cache,
-                                            std::span<Sum> output) {
+                                            std::span<Numerators> point_cache, auto output) {
                 std::size_t depth_slot = 0;
                 ExactRational squared_g;
+                // Each worker owns its product buffers. Retire the limbs after
+                // each sample so that no old numerator enters the next depth.
+                ExactRational curvature, director, sum;
+                const auto multiply = [&](const ExactRational& a, const ExactRational& b,
+                                          ExactRational& target) {
+                    if (a.sign() == 0 || b.sign() == 0)
+                        return false;
+                    point_math.charge();
+                    target = partition_take(ExactFactory::product(a, b, point_math.leaf_limits,
+                                                                  point_math.plan, target));
+                    return true;
+                };
                 // One full point plus the two depth-dependent tangents fits
                 // in the admitted basis reference work set.
                 std::optional<BasisReferencePoint> surface;
@@ -468,24 +525,26 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                         squared_g = point_math.square(geometry.g);
                     const auto director_radical = point_math.div(z, squared_g);
                     const auto evaluate = [&](const Numerators& terms) {
-                        const auto curvature = terms[2].sign() != 0 && half_z_squared.sign() != 0
-                                                   ? point_math.mul(half_z_squared, terms[2])
-                                                   : ExactRational{};
-                        const auto director = terms[1].sign() != 0 && director_radical.sign() != 0
-                                                  ? point_math.mul(director_radical, terms[1])
-                                                  : ExactRational{};
+                        const ExactRational zero;
                         const auto* rational = &terms[0];
-                        ExactRational sum;
-                        if (curvature.sign() != 0) {
+                        if (multiply(half_z_squared, terms[2], curvature)) {
                             if (rational->sign() == 0) {
                                 rational = &curvature;
                             } else {
-                                sum = point_math.add(*rational, curvature);
+                                point_math.charge();
+                                sum = partition_take(ExactFactory::sum_or_copy(
+                                    *rational, &curvature, point_math.leaf_limits, point_math.plan,
+                                    &sum));
                                 rational = &sum;
                             }
                         }
+                        const auto& radical =
+                            multiply(director_radical, terms[1], director) ? director : zero;
                         const auto bounded =
-                            radical_bounds(point_work, *rational, director, root, bits);
+                            radical_bounds(point_work, *rational, radical, root, bits);
+                        ExactFactory::retire(curvature);
+                        ExactFactory::retire(director);
+                        ExactFactory::retire(sum);
                         return Sample{RankCell{bounded.lower}, RankCell{bounded.upper}};
                     };
                     std::optional<PgRankMonomialPowers> monomials;
@@ -495,20 +554,22 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                     auto values = point_samples;
                     for (std::size_t i = 0; i < values.size(); ++i) {
                         point_math.visit(1);
-                        const auto numerator_values = [&]() -> Numerators {
+                        const auto numerator_values = [&](Numerators* scratch) -> Numerators {
                             auto jet = basis.numerator_jet(
                                 point_math, {partition_index(i)}, located,
-                                /*derivatives=*/false, monomials ? &*monomials : nullptr);
+                                /*derivatives=*/false, monomials ? &*monomials : nullptr, scratch);
                             return {std::move(jet[0][0]), std::move(jet[1][0]),
                                     std::move(jet[2][0])};
                         };
                         if (point_cache.size() == 0) {
-                            values[i] = evaluate(numerator_values());
+                            values[i] = evaluate(numerator_values(nullptr));
                             continue;
                         }
                         auto& terms = point_cache[i];
                         if (depth_slot == 0)
-                            terms = numerator_values();
+                            // The preceding surface point has consumed its last depth.
+                            // Reuse only this worker's unpublished coefficient storage.
+                            terms = numerator_values(&terms);
                         values[i] = evaluate(terms);
                     }
                     accumulate_sample(point_work, output, values, measure);
@@ -533,7 +594,7 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                     try {
                         return forecast<count, Sum, Sample, Numerators>(
                             basis, source.partition, rule.values(), depth_group, entries, rank,
-                            held_rationals, math, limits, work);
+                            held_rationals, math, limits, work, compact);
                     } catch (const PartitionAbort& failure) {
                         if (failure.failure.code != core::FailureCode::ResourceExceeded)
                             throw;
@@ -632,8 +693,13 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                             throw PartitionAbort{*child.failure};
                     for (const auto& child : children)
                         for (std::size_t i = 0; i < entries; ++i) {
-                            auto& dst = sums.values()[i];
                             const auto& src = child.sums.values()[i];
+                            if (compact) {
+                                add_term(work, small.values()[i],
+                                         Interval{RankWide{src.lower}, RankWide{src.upper}});
+                                continue;
+                            }
+                            auto& dst = sums.values()[i];
                             work.charge(
                                 std::max(dst.lower.backend().size(), src.lower.backend().size()) +
                                 std::max(dst.upper.backend().size(), src.upper.backend().size()));
@@ -650,14 +716,19 @@ core::Result<PgDiscreteGram> PgDiscreteGram::prepare_rule(PgReferenceBasis&& bas
                                             core::current_floating_point_environment()};
                 execution.count_ = 1;
                 execution.lanes_ = 1;
-                evaluate_range(rule.values(), math, work, samples.values(), cached.values(),
-                               sums.values());
+                if (compact)
+                    evaluate_range(rule.values(), math, work, samples.values(), cached.values(),
+                                   small.values());
+                else
+                    evaluate_range(rule.values(), math, work, samples.values(), cached.values(),
+                                   sums.values());
             }
             const auto drop = 3 * bits - grid.output_fractional_bits;
             for (std::size_t i = 0; i < entries; ++i) {
                 work.charge();
-                const auto& sum = sums.values()[i];
-                const Interval wide{RankWide{sum.lower}, RankWide{sum.upper}};
+                const auto wide = compact ? small.values()[i].read()
+                                          : Interval{RankWide{sums.values()[i].lower},
+                                                     RankWide{sums.values()[i].upper}};
                 const auto output = rescale(work, wide, drop);
                 check_slot(output);
                 math.charge(2);

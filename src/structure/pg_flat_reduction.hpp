@@ -73,7 +73,7 @@ struct PgFlatOriginalResidual {
 
 /// Read-only original tangent enclosure on the reduced system's symmetric CSC pattern.
 struct PgFlatReducedTangentView {
-    /// Only slots at or below the diagonal hold centers. Read every pair from its lower slot.
+    /// CSC traversal order with all strictly upper slots omitted.
     std::span<const ExactRational> lower_centers;
     const ExactRational& entry_radius; ///< Unprojected radius at every stored slot.
 };
@@ -117,9 +117,9 @@ public:
     }
     [[nodiscard]] std::span<const double> tangent_radii() const&& = delete;
     [[nodiscard]] std::optional<PgFlatReducedTangentView> original_tangent() const& noexcept {
-        if (!original_radius_)
+        if (!original_radius_ || lower_count_ > original_lower_.size())
             return std::nullopt;
-        return PgFlatReducedTangentView{original_lower_.values().first(center_.values().size()),
+        return PgFlatReducedTangentView{original_lower_.values().first(lower_count_),
                                         *original_radius_};
     }
     [[nodiscard]] std::optional<PgFlatReducedTangentView> original_tangent() const&& = delete;
@@ -133,7 +133,7 @@ private:
                         numerics::PrecisionBuffer<double>&& rhs,
                         core::PlannedBuffer<PgMaterialEnclosure>&& exact_rhs,
                         PgReferenceCallInfo accounting, core::PlannedBuffer<ExactRational>&& lower,
-                        std::optional<ExactRational>&& radius) noexcept
+                        std::size_t lower_count, std::optional<ExactRational>&& radius) noexcept
         : chart_(id),
           center_(std::move(matrix)),
           projected_rhs_(std::move(rhs)),
@@ -141,6 +141,7 @@ private:
           work_(accounting),
           radii_(std::move(radii)),
           original_lower_(std::move(lower)),
+          lower_count_(lower_count),
           original_radius_(std::move(radius)) {}
 
     [[nodiscard]] static PgFlatReducedSystem reduce(const PgSparseChart&, PgFlatOriginalResidual,
@@ -156,6 +157,7 @@ private:
     PgReferenceCallInfo work_;
     core::PlannedBuffer<double> radii_;
     core::PlannedBuffer<ExactRational> original_lower_;
+    std::size_t lower_count_;
     std::optional<ExactRational> original_radius_;
 };
 

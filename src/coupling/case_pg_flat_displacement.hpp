@@ -34,6 +34,11 @@ public:
                       const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
 
 private:
+    friend class CasePgFlatPosition;
+    [[nodiscard]] static core::Result<CasePgFlatDisplacement>
+    prepare_row_for(const io::SiCase&, const CasePgChart&, core::ObservationId,
+                    const structure::PgReferenceLimits&, core::ResourcePlan&,
+                    bool position) noexcept;
     [[nodiscard]] core::Result<CasePgFlatDisplacementSample>
     evaluate(const CasePgChart&, structure::PgSparseChartInput, bool subtract_reference,
              const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
@@ -58,6 +63,25 @@ private:
     core::Index original_columns_;
     core::PlannedBuffer<structure::ExactRational> row_;
     structure::PgCartesianExactPosition reference_;
+};
+
+/// A position uses the same material row, but retains the reference offset.
+/// Keep it distinct from the displacement observer used for mode recovery.
+class CasePgFlatPosition {
+public:
+    [[nodiscard]] static core::Result<CasePgFlatPosition>
+    prepare(const io::SiCase&, const CasePgChart&, core::ObservationId,
+            const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+    [[nodiscard]] core::ObservationId id() const noexcept {
+        return row_.id_;
+    }
+    [[nodiscard]] core::Result<structure::PgShellCartesianEnclosure>
+    recover(const CasePgChart&, structure::PgSparseChartInput accepted,
+            const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
+private:
+    explicit CasePgFlatPosition(CasePgFlatDisplacement&& row) noexcept : row_(std::move(row)) {}
+    CasePgFlatDisplacement row_;
 };
 
 } // namespace uvlas::coupling::detail

@@ -1,7 +1,12 @@
+#include "pg_flat_column_scratch.hpp"
+#include "pg_flat_projection.hpp"
 #include "pg_flat_sparse_tangent.hpp"
+#include "pg_partition_test_support.hpp"
+#include "pg_reference_arithmetic.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <limits>
 #include <stop_token>
 
 namespace {
@@ -13,6 +18,77 @@ template <class T>
 T take(core::Result<T> result) {
     REQUIRE(result);
     return std::move(result).value();
+}
+
+TEST_CASE("Reduced flat tangent rounds signed coefficients at both sides of a binary midpoint",
+          "[R-05][N4-05][verification][negative]") {
+    using Z = boost::multiprecision::cpp_int;
+    core::ResourcePlan memory{partition_test::cap};
+    auto algebra = partition_test::exact_limits();
+    algebra.maximum_work_bits = 65536;
+    algebra.maximum_value_bits = 16384;
+    const PgReferenceLimits limits{algebra, 1000000, 10000, {}};
+    ReferenceArithmetic math{limits, memory};
+    math.admit();
+    const auto check = [&](const Z& numerator, const Z& denominator, double expected) {
+        const auto exact = take(ExactRational::from_integer_pair(numerator.str(), denominator.str(),
+                                                                 limits.algebra, memory));
+        const auto result = pg_flat_round_word(math, exact);
+        CHECK(std::bit_cast<std::uint64_t>(result) == std::bit_cast<std::uint64_t>(expected));
+        const PgProjectionComparator reference{math, {}, 0};
+        const auto full = pg_round_word(reference, exact);
+        CHECK(std::bit_cast<std::uint64_t>(result) == std::bit_cast<std::uint64_t>(full));
+    };
+    const Z scale = Z{1} << 53;
+    for (const int sign : {-1, 1}) {
+        check(sign * (scale + 1), scale, sign * 1.0);
+        check(sign * (scale + 3), scale, sign * 0x1.0000000000002p0);
+        check(sign * (2 * scale - 1), scale, sign * 2.0);
+        check(sign, Z{1} << 1075, sign * 0.0);
+        check(sign * 3, Z{1} << 1075, sign * 0x1p-1073);
+        check(sign, Z{1} << 1021, sign * 0x1p-1021);
+        check(sign * (Z{1} << 1022), 1, sign * 0x1p1022);
+        for (const unsigned shift : {64U, 1024U, 7200U, 8084U, 8085U}) {
+            CAPTURE(sign, shift);
+            const Z denominator = scale << shift;
+            const Z middle = (scale + 1) << shift;
+            check(sign * (middle - 1), denominator, sign * 1.0);
+            check(sign * (middle + 1), denominator, sign * 0x1.0000000000001p0);
+        }
+    }
+    check(0, 1, 0.);
+}
+
+TEST_CASE("Private binary64 projection storage survives exponent and sign changes",
+          "[R-05][N4-05][verification][negative]") {
+    constexpr auto bytes = std::uint64_t{64} << 20;
+    const PgReferenceLimits limits{{256, 256, 256, 8, 8, 16384, 65536,
+                                    ExactEstimateAdmission{bytes}, ExactTimingMode::Disabled},
+                                   1000,
+                                   1000,
+                                   {}};
+    core::ResourcePlan memory{sizeof(RationalStorage)};
+    ReferenceArithmetic math{limits, memory};
+    math.admit();
+    ExactRational scratch;
+    using Z = boost::multiprecision::cpp_int;
+    const auto check = [&](double word, const Z& n, const Z& d) {
+        scratch = reference_binary64(math, word, &scratch);
+        const auto& value = ExactFactory::value(scratch);
+        CHECK(boost::multiprecision::numerator(value) == n);
+        CHECK(boost::multiprecision::denominator(value) == d);
+        ExactFactory::retire(scratch);
+    };
+    check(-0.75, -3, 4);
+    check(0x1p-1074, 1, Z{1} << 1074);
+    check(-0x1p1023, -(Z{1} << 1023), 1);
+    check(0.125, 1, 8);
+    const auto rejected = ExactFactory::binary64(std::numeric_limits<double>::infinity(),
+                                                 math.leaf_limits, memory, &scratch);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == core::FailureCode::Nonfinite);
+    check(-0.0, 0, 1);
+    CHECK(memory.allocated_bytes() == sizeof(RationalStorage));
 }
 
 TEST_CASE("Flat sparse original tangent combines overlapping triangles without losing entries",
@@ -221,3 +297,46 @@ TEST_CASE("Whole patch assembly stages overlaps before publishing every sparsity
     }
 }
 } // namespace
+
+TEST_CASE("Flat transpose reuses a lower fraction only after an exact signed comparison",
+          "[R-05][N4-05][negative]") {
+    constexpr auto bytes = std::uint64_t{64} << 20;
+    core::ResourcePlan memory{bytes};
+    const PgReferenceLimits limits{{256, 256, 256, 8, 8, 8192, 32768, ExactEstimateAdmission{bytes},
+                                    ExactTimingMode::Disabled},
+                                   10000,
+                                   1000,
+                                   {}};
+    ReferenceArithmetic math{limits, memory};
+    // Columns 0..3 are complete. Column 1 lacks row 4, column 2 stores
+    // an explicit zero there, and column 3 has a negative coefficient.
+    const std::array<core::Index, 5> offsets{0, 2, 3, 5, 8};
+    const std::array<core::Index, 8> rows{0, 4, 2, 1, 4, 0, 3, 4};
+    const auto fraction = [&](std::string_view numerator) {
+        return take(ExactRational::from_integer_pair(numerator, "7", limits.algebra, memory));
+    };
+    const std::array values{fraction("1"),   fraction("3"), fraction("3"),
+                            ExactRational{}, fraction("1"), fraction("-3")};
+    const std::array<core::Index, 4> ends{2, 3, 4, 6};
+    const PgFlatLowerView lower{offsets, rows, values, ends};
+    const auto before = memory.allocated_bytes();
+    const Integer factor = Integer{1} << 511;
+    const Integer denominator = 7 * factor;
+    const Integer numerator = 3 * factor;
+    const auto lookup = [&](std::size_t row, const Integer& sum, std::uint64_t cap = 8192) {
+        return lower.match(row, sum, denominator, cap, math);
+    };
+    CHECK(lookup(0, numerator) == &values[1]);
+    CHECK(lookup(3, -numerator) == &values[5]);
+    CHECK(lookup(3, numerator) == nullptr);
+    CHECK(lookup(0, numerator + 1) == nullptr);
+    CHECK(lookup(0, numerator - 1) == nullptr);
+    CHECK(lookup(0, 0) == nullptr);
+    CHECK(lookup(1, numerator) == nullptr);
+    CHECK(lookup(2, numerator) == nullptr);
+    CHECK(lookup(4, numerator) == nullptr);
+    CHECK(lookup(5, numerator) == nullptr);
+    CHECK(lookup(0, numerator, 515) == nullptr);
+    CHECK(lookup(0, numerator, 516) == &values[1]);
+    CHECK(memory.allocated_bytes() == before);
+}

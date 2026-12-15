@@ -73,6 +73,8 @@ struct PgFlatActionScratch {
         std::size_t count{};
     };
     Stress second, projected;
+    // Only a consumed volume may return its rows. Each live result owns its output.
+    core::PlannedBuffer<PgShellCartesianEnclosure> retired_force;
 };
 
 struct PgFlatElasticEnergyCoefficients {
@@ -123,7 +125,8 @@ struct PgFlatNativeStiffnessEntry {
     ExactRational newtons_per_metre;
 };
 
-enum class PgFlatTangentAssembly : std::uint8_t { Exact, BoundedDyadic };
+enum class PgFlatTangentAssembly : std::uint8_t { Exact, BoundedDyadic, RefinedDyadic };
+inline constexpr std::uint32_t refined_tangent_bits = 384;
 
 struct PgFlatNativeStiffnessTriangle {
     PgPreparedPatchIdentity patch;
@@ -164,10 +167,22 @@ private:
     core::PlannedBuffer<State> state_;
 };
 
+/// Fixed-reference viscosity in Pa s, not a stiffness or Rayleigh coefficient.
+struct PgFlatRestViscosity {
+    const ExactRational& lambda;
+    const ExactRational& twice_mu;
+};
+
 class PgFlatTangentMoments {
 public:
     PgFlatTangentMoments(PgFlatTangentMoments&&) noexcept = default;
     PgFlatTangentMoments& operator=(PgFlatTangentMoments&&) noexcept = default;
+
+    /// Exact velocity derivative only at F=I. Both volumetric and
+    /// deviatoric dissipation may vanish separately.
+    [[nodiscard]] static core::Result<PgFlatTangentMoments>
+    prepare_viscosity(const PgFlatMoments&, PgFlatRestViscosity, const PgFlatVolumeGradient&,
+                      const PgReferenceLimits&, core::ResourcePlan&) noexcept;
 
     /// Exact isotropic StVK with zero initial Green strain.
     [[nodiscard]] static core::Result<PgFlatTangentMoments>
@@ -219,6 +234,8 @@ private:
     const core::ResourcePlan* table_plan_ = nullptr;
 };
 
+enum class PgFlatForceGrid : std::uint8_t { Standard, Refined };
+
 struct PgFlatOriginalElasticVolumeAction {
     PgPreparedPatchIdentity patch;
     core::Index volume;
@@ -241,7 +258,8 @@ integrate_pg_flat_original_elastic_action(const PgPreparedPatch&, const PgFlatMo
                                           const PgFlatVolumeGradient& placement,
                                           const PgFlatVolumeGradient* tangent_direction,
                                           const PgReferenceLimits&, core::ResourcePlan&,
-                                          PgFlatActionScratch* = nullptr) noexcept;
+                                          PgFlatActionScratch* = nullptr,
+                                          PgFlatForceGrid = PgFlatForceGrid::Standard) noexcept;
 
 /// Exact isotropic StVK with zero initial Green strain. The three gradients
 /// must use the same original patch, volume and material side. Both direction

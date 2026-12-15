@@ -1,7 +1,7 @@
 #include "pg_flat_reduction.hpp"
 
 #include "pg_flat_column_scratch.hpp"
-#include "pg_reference_projection.hpp"
+#include "pg_flat_projection.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -25,16 +25,11 @@ const R& scalar(std::span<const Cartesian> vector, std::size_t index) {
     return vector[index / components][index % components];
 }
 
-double round_word(ReferenceArithmetic& arithmetic, const R& value) {
-    const PgProjectionComparator exact{arithmetic, {}, 0};
-    return pg_round_word(exact, value);
-}
-
-double round_radius(ReferenceArithmetic& arithmetic, const R& value) {
+double round_radius(ReferenceArithmetic& arithmetic, const R& value, R& rounded) {
     if (value.sign() == 0)
         return 0;
-    const double nearest = round_word(arithmetic, value);
-    const auto rounded = reference_binary64(arithmetic, nearest);
+    const double nearest = pg_flat_round_word(arithmetic, value);
+    rounded = reference_binary64(arithmetic, nearest, &rounded);
     const double upper = arithmetic.compare(rounded, value) < 0
                              ? std::nextafter(nearest, std::numeric_limits<double>::infinity())
                              : nearest;
@@ -43,14 +38,43 @@ double round_radius(ReferenceArithmetic& arithmetic, const R& value) {
     return upper;
 }
 
+// The projected center is temporary. Reuse its rational storage through
+// |value - center| + uniform_radius, never the retained exact coefficient.
+double projected_radius(ReferenceArithmetic& math, const R& value, double center,
+                        const R& uniform_radius, R& scratch, R& rounded) {
+    scratch = reference_binary64(math, center, &scratch);
+    math.charge();
+    scratch = partition_take(
+        ExactFactory::difference(value, scratch, math.leaf_limits, math.plan, scratch));
+    if (scratch.sign() < 0) {
+        math.charge();
+        scratch = partition_take(
+            ExactFactory::difference({}, scratch, math.leaf_limits, math.plan, scratch));
+    }
+    math.charge();
+    scratch = partition_take(
+        ExactFactory::sum_or_copy(scratch, &uniform_radius, math.leaf_limits, math.plan, &scratch));
+    const auto upper = round_radius(math, scratch, rounded);
+    ExactFactory::retire(scratch);
+    ExactFactory::retire(rounded);
+    return upper;
+}
+
 class SparseColumns {
 public:
-    SparseColumns(core::ResourcePlan& plan, std::uint64_t order, std::uint64_t capacity)
+    SparseColumns(core::ResourcePlan& plan, std::uint64_t order, std::uint64_t capacity,
+                  std::uint64_t lower_capacity)
         : offsets_(allocate<core::Index>(plan, partition_add(order, 1))),
           rows_(allocate<core::Index>(plan, capacity)),
           values_(allocate<double>(plan, capacity)),
           radii_(allocate<double>(plan, capacity)),
-          lower_(allocate<R>(plan, capacity)) {}
+          lower_ends_(allocate<core::Index>(plan, order)),
+          lower_(allocate<R>(plan, lower_capacity)) {}
+
+    [[nodiscard]] PgFlatLowerView completed(std::size_t column) const {
+        return {offsets_.values().first(column + 1), rows_.values().first(count_),
+                lower_.values().first(lower_count_), lower_ends_.values().first(column)};
+    }
 
     void append(std::size_t column, std::span<const Cartesian> reduced, const R& uniform_radius,
                 std::span<const PgFlatResidualZeroProof> proofs, ReferenceArithmetic& arithmetic) {
@@ -84,7 +108,12 @@ public:
                                                 });
                 if (i != prior.end() && *i == partition_index(column)) {
                     transpose_slot = start + static_cast<std::size_t>(i - prior.begin());
-                    if (arithmetic.compare(lower[transpose_slot], value) != 0)
+                    // The lower entries form a suffix of each sorted CSC column.
+                    const auto distance =
+                        static_cast<std::size_t>(offsets[row + 1]) - transpose_slot;
+                    const auto packed =
+                        static_cast<std::size_t>(lower_ends_.values()[row]) - distance;
+                    if (arithmetic.compare(lower[packed], value) != 0)
                         partition_fail(FailureCode::InvalidInput);
                 } else if (value.sign() != 0 || uniform_radius.sign() != 0) {
                     partition_fail(FailureCode::InvalidInput);
@@ -99,16 +128,18 @@ public:
                 values[count_] = values[transpose_slot];
                 radii[count_] = radii[transpose_slot];
             } else {
-                lower[count_] = arithmetic.copy(value);
-                const auto center = round_word(arithmetic, value);
-                const auto error =
-                    arithmetic.abs(arithmetic.sub(value, reference_binary64(arithmetic, center)));
+                if (lower_count_ == lower.size())
+                    partition_fail(FailureCode::ResourceExceeded);
+                const auto center = pg_flat_round_word(arithmetic, value);
                 values[count_] = center;
-                radii[count_] = round_radius(arithmetic, arithmetic.add(error, uniform_radius));
+                radii[count_] =
+                    projected_radius(arithmetic, value, center, uniform_radius, error_, rounded_);
+                lower[lower_count_++] = arithmetic.copy(value);
             }
             ++count_;
         }
         offsets[column + 1] = partition_index(count_);
+        lower_ends_.values()[column] = partition_index(lower_count_);
     }
 
     numerics::SparseReal center(core::ResourcePlan& plan) const {
@@ -122,6 +153,10 @@ public:
         return std::move(radii_);
     }
 
+    [[nodiscard]] std::size_t lower_count() const noexcept {
+        return lower_count_;
+    }
+
     core::PlannedBuffer<R> release_original_lower() {
         return std::move(lower_);
     }
@@ -129,7 +164,10 @@ public:
 private:
     core::PlannedBuffer<core::Index> offsets_, rows_;
     core::PlannedBuffer<double> values_, radii_;
+    core::PlannedBuffer<core::Index> lower_ends_;
     core::PlannedBuffer<R> lower_;
+    R error_, rounded_;
+    std::size_t lower_count_ = 0;
     std::size_t count_ = 0;
 };
 
@@ -177,10 +215,12 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
     if (order > limits.maximum_columns)
         partition_fail(FailureCode::ResourceExceeded);
     const auto capacity = std::min(limits.maximum_nonzeros, partition_mul(order, order));
+    const auto lower_capacity =
+        std::min(capacity, partition_mul(order, partition_add(order, 1)) / 2);
     const auto live_vectors = partition_mul(
         components, partition_add(partition_mul(native_count, 4), partition_mul(free_count, 4)));
-    const auto live =
-        partition_add(partition_add(live_vectors, capacity), original_tangent.column_rationals());
+    const auto live = partition_add(partition_add(live_vectors, lower_capacity),
+                                    original_tangent.column_rationals());
     PgFlatColumnScratch scratch;
     arithmetic.admit(partition_add(reference_live_rationals, live));
 
@@ -202,15 +242,16 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
             if (arithmetic.compare(force.lower, force.upper) > 0)
                 partition_fail(FailureCode::InvalidInput);
 
-    SparseColumns columns{plan, order, capacity};
+    SparseColumns columns{plan, order, capacity, lower_capacity};
     auto direction = allocate<Cartesian>(plan, free_count);
     const auto one = arithmetic.constant("1");
     const auto two = arithmetic.constant("2");
     const auto lift_unit = [&](std::size_t column) {
         auto& unit = direction.values()[column / components][column % components];
         unit = arithmetic.copy(one);
-        auto native = partition_take(
-            chart.tangent({chart_identity, direction.values()}, chart_budget, workspace, plan));
+        auto native = partition_take(chart.lift_impl({chart_identity, direction.values()}, {},
+                                                     PgSparseChart::RhsKind::Zero, chart_budget,
+                                                     workspace, plan, &scratch));
         unit = {};
         if (native.size() != native_count)
             partition_fail(FailureCode::InvalidInput);
@@ -239,7 +280,7 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
         R maximum_norm;
         for (std::size_t column = 0; column < rhs.size(); ++column) {
             arithmetic.visit(1);
-            const auto native = lift_unit(column);
+            auto native = lift_unit(column);
             R norm;
             for (const auto& triple : native.values())
                 for (const auto& word : triple) {
@@ -252,12 +293,13 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
                 maximum_norm = std::move(norm);
             if (proofs.size() != 0)
                 proofs.values()[column] = prove(native.values(), true);
+            PgFlatColumnScratch::recycle(scratch.native, std::move(native));
         }
         uniform_radius = arithmetic.mul(*native_radius, arithmetic.square(maximum_norm));
     }
     for (std::size_t column = 0; column < rhs.size(); ++column) {
         arithmetic.visit(1);
-        const auto native_direction = lift_unit(column);
+        auto native_direction = lift_unit(column);
         auto force = reduced_rhs(native_direction.values(), original_residual.values, arithmetic);
         if (original_residual.zero_check && force.lower.sign() <= 0 && force.upper.sign() >= 0 &&
             (force.lower.sign() != 0 || force.upper.sign() != 0)) {
@@ -267,22 +309,27 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
                 force = {};
         }
         const auto midpoint = arithmetic.div(arithmetic.add(force.lower, force.upper), two);
-        const auto nearest = round_word(arithmetic, midpoint);
+        const auto nearest = pg_flat_round_word(arithmetic, midpoint);
         const auto remainder = arithmetic.sub(midpoint, reference_binary64(arithmetic, nearest));
         high.values()[column] = nearest;
-        low.values()[column] = round_word(arithmetic, remainder);
+        low.values()[column] = pg_flat_round_word(arithmetic, remainder);
         rhs.values()[column] = std::move(force);
-        const auto native_action = partition_take(original_tangent.apply_column(
+        auto native_action = partition_take(original_tangent.apply_column(
             {chart_identity, native_direction.values()}, tangent_budget, plan, &scratch));
         if (native_action.size() != native_count)
             partition_fail(FailureCode::InvalidInput);
-        auto dual = partition_take(chart.transpose({chart_identity, native_action.values()},
-                                                   chart_budget, workspace, plan));
+        scratch.lower = columns.completed(column);
+        auto dual = partition_take(chart.transpose_impl({chart_identity, native_action.values()},
+                                                        chart_budget, workspace, plan, &scratch));
         if (dual.independent_force.size() != free_count)
             partition_fail(FailureCode::InvalidInput);
-        dual.original_multipliers = {};
         columns.append(column, dual.independent_force.values(), uniform_radius, proofs.values(),
                        arithmetic);
+        PgFlatColumnScratch::recycle(scratch.native, std::move(native_direction));
+        // Only the sparse action participates in this reduction's scratch protocol.
+        if (scratch.inspected)
+            PgFlatColumnScratch::recycle(scratch.action, std::move(native_action));
+        PgFlatColumnScratch::recycle(scratch.reduced, std::move(dual.independent_force));
     }
     auto center = columns.center(plan);
     auto projected = partition_take(numerics::PrecisionBuffer<double>::two_word(
@@ -294,9 +341,15 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
         original_radius.emplace(std::move(uniform_radius));
     }
     arithmetic.cancel();
-    return {
-        chart_identity, std::move(center), columns.release_radii(),   std::move(projected),
-        std::move(rhs), arithmetic.info(), std::move(original_lower), std::move(original_radius)};
+    return {chart_identity,
+            std::move(center),
+            columns.release_radii(),
+            std::move(projected),
+            std::move(rhs),
+            arithmetic.info(),
+            std::move(original_lower),
+            columns.lower_count(),
+            std::move(original_radius)};
 }
 core::Result<PgFlatReducedSystem>
 PgFlatReducedSystem::prepare(const PgSparseChart& chart, PgFlatOriginalResidual original_residual,

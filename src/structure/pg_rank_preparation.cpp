@@ -670,11 +670,10 @@ PgRankPreparation::translation_axis(PgRankRequiredColumn target) const noexcept 
     });
 }
 
-std::array<std::array<ExactRational, 3>, 3>
-PgRankPreparation::basis_cell_jet(ReferenceArithmetic& math, PgRankBasisColumn column,
-                                  PgCellIndex cell, const ExactRational& u, const ExactRational& v,
-                                  const ExactRational& axis_scale, bool derivatives,
-                                  PgRankMonomialPowers* powers) const {
+std::array<std::array<ExactRational, 3>, 3> PgRankPreparation::basis_cell_jet(
+    ReferenceArithmetic& math, PgRankBasisColumn column, PgCellIndex cell, const ExactRational& u,
+    const ExactRational& v, const ExactRational& axis_scale, bool derivatives,
+    PgRankMonomialPowers* powers, std::array<ExactRational, 3>* scratch) const {
     const auto& state = rank_state(state_);
     math.visit(1);
     const auto k = rank_index(column.value, state.info.rank);
@@ -701,7 +700,8 @@ PgRankPreparation::basis_cell_jet(ReferenceArithmetic& math, PgRankBasisColumn c
             const auto count = static_cast<std::size_t>(last - first);
             const auto offset = begin + static_cast<std::size_t>(first - indices.begin());
             auto exact = powers->common_sum(math, state.rows.values(), {first, last},
-                                            state.basis_values.values().subspan(offset, count));
+                                            state.basis_values.values().subspan(offset, count),
+                                            scratch ? &(*scratch)[field] : nullptr);
             if (exact) {
                 jet[field][0] = std::move(*exact);
                 continue;
@@ -790,7 +790,8 @@ const Integer& PgRankMonomialPowers::IntegerPowers::power(const IntegerBackend& 
 std::optional<ExactRational>
 PgRankMonomialPowers::common_sum(ReferenceArithmetic& math, std::span<const PgRankRow> rows,
                                  std::span<const std::uint32_t> indices,
-                                 std::span<const RankFraction<RankCell>> coefficients) {
+                                 std::span<const RankFraction<RankCell>> coefficients,
+                                 ExactRational* scratch) {
     if (reuse_ != Reuse::CommonDenominator || coefficients.size() <= 1)
         return std::nullopt;
     // Charge the same scalar work as the mixed-power path: load, scale and
@@ -894,7 +895,7 @@ PgRankMonomialPowers::common_sum(ReferenceArithmetic& math, std::span<const PgRa
     sum /= divisor;
     den /= divisor;
     return rank_exact(RankFraction<Integer>{std::move(sum), std::move(den)}, math.leaf_limits,
-                      math.plan);
+                      math.plan, scratch);
 }
 
 core::Result<std::span<const std::uint32_t>>

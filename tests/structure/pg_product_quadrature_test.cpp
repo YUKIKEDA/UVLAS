@@ -45,6 +45,46 @@ TEST_CASE("PG common denominators admit guarded work before evaluating any term"
     CHECK(result.transform([](const ExactRational& sum) { return q(sum); }) == expected);
 }
 
+TEST_CASE("PG flat volume depths preserve the explicit point measures and Gram intervals",
+          "[SH-D03][SH-D07][N4-02][N4-08][verification]") {
+    Fixture f;
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    core::ResourcePlan setup{profile}, product_plan{profile}, explicit_plan{profile};
+    const auto length = f.r("2");
+    auto product_basis = make_basis(f, length, workspace, setup);
+    Fixture points_fixture;
+    auto point_basis = make_basis(points_fixture, length, workspace, setup);
+    const auto half = f.r("1", "2"), one = f.r("1"), quarter = f.r("1", "4");
+    const auto other = f.r("5", "6"), left = f.r("4", "7"), right = f.r("3", "7");
+    const std::array line{PgLineQuadratureNode{half, one}};
+    const std::array depths{PgLineQuadratureNode{quarter, left},
+                            PgLineQuadratureNode{other, right}};
+    const PgDiscreteGramGrid grid{260, 192};
+    const PgDiscreteGramLimits limits{query_limits(), steps};
+    const auto product = take(PgDiscreteGram::prepare_product(
+        std::move(product_basis), {line, line, depths}, grid, limits, workspace, product_plan));
+    const auto volumes = take(take(point_basis.source()).partition.volumes()).size();
+    REQUIRE(product.rule().size() == 2 * volumes);
+    // Duffy weights at u=1/2 with the two separate depth weights.
+    const auto w0 = f.r("2", "7"), w1 = f.r("3", "14");
+    std::vector<PgDiscreteVolumePoint> points;
+    for (std::size_t i = 0; i < volumes; ++i) {
+        const auto volume = static_cast<core::Index>(i);
+        points.push_back({{volume, half, quarter, quarter}, w0});
+        points.push_back({{volume, half, quarter, other}, w1});
+    }
+    const auto independent = take(PgDiscreteGram::prepare(std::move(point_basis), points, grid,
+                                                          limits, workspace, explicit_plan));
+    const auto a = take(product.enclosure()).upper_triangle;
+    const auto b = take(independent.enclosure()).upper_triangle;
+    REQUIRE(a.size() == b.size());
+    REQUIRE_FALSE(a.empty());
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        CHECK(a[i].lower == b[i].lower);
+        CHECK(a[i].upper == b[i].upper);
+    }
+}
+
 TEST_CASE("PG product rules preserve the triangle Jacobian on cut curved volumes",
           "[SH-D03][SH-D07][N4-02][N4-08][verification][negative]") {
     Fixture fixture;
@@ -405,8 +445,17 @@ TEST_CASE("PG common denominator Horner preserves sparse signed polynomial value
     core::ResourcePlan plan{profile};
     detail::ReferenceArithmetic math{limits, plan};
     detail::PgRankMonomialPowers powers{u, v, Reuse::CommonDenominator};
-    const auto value = powers.common_sum(math, rows, indices, coefficients);
+    auto value = powers.common_sum(math, rows, indices, coefficients);
     CHECK(value.transform([](const auto& exact) { return q(exact); }) == expected);
+
+    if (!value)
+        FAIL("The nonzero polynomial must have an exact common-denominator value");
+    const auto allocated = plan.allocated_bytes();
+    auto reused = powers.common_sum(math, rows, indices, coefficients, &*value);
+    if (!reused)
+        FAIL("Reusing the previous numerator must preserve the exact result");
+    CHECK(q(*reused) == expected);
+    CHECK(plan.allocated_bytes() == allocated);
 
     const ExactRational zero;
     detail::PgRankMonomialPowers zero_coordinate{u, zero, Reuse::CommonDenominator};

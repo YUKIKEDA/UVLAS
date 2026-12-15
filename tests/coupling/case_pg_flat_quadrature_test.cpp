@@ -663,13 +663,16 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     const auto generation = core::NumericalGeneration{71};
     auto retain_original = plan;
     retain_original.tangent_retention = pg::detail::PgFlatTangentRetention::OriginalEnclosure;
-    const auto reduced = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+    auto prepared = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
         chart, {id, residual}, tangent, generation, retain_original, workspace, memory));
+    const auto reduced = std::move(prepared);
+    // The source no longer owns the packed entries.
+    CHECK_FALSE(prepared.original_tangent()); // NOLINT(bugprone-use-after-move)
     const auto original = reduced.original_tangent();
     if (!original)
         FAIL("The requested original tangent must be retained");
     CHECK(original->entry_radius.sign() == 0);
-    REQUIRE(original->lower_centers.size() == reduced.center().values().size());
+    std::size_t lower_slot = 0;
     REQUIRE(reduced.chart() == id);
     REQUIRE(reduced.center().columns() == static_cast<core::Index>(size));
     REQUIRE(reduced.projected_rhs().precision() == core::Precision::TwoWord);
@@ -718,12 +721,16 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
             const auto center = from_word(centers[slot]);
             const auto radius = from_word(radii[slot]);
             CHECK(abs(expected - center) <= radius);
-            if (row >= column)
-                CHECK(exact(original->lower_centers[slot]) == expected);
+            if (row >= column) {
+                REQUIRE(lower_slot < original->lower_centers.size());
+                CHECK(exact(original->lower_centers[lower_slot]) == expected);
+                ++lower_slot;
+            }
             ++slot;
         }
         CHECK(slot == end);
     }
+    CHECK(lower_slot == original->lower_centers.size());
     // Construct the same operator as one upper triangle, independently of
     // the rank-one action above. Every column must survive reuse, including
     // basis directions orthogonal to both selected components.
@@ -744,6 +751,10 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     REQUIRE(sparse.append(0, triples, triangle, work, memory));
     const auto scaled = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
         chart, {id, residual}, sparse, generation, retain_original, workspace, memory));
+    // Even two fresh native columns per direction would exceed this budget.
+    // It covers both the recycled vectors and exact pivot arithmetic.
+    const auto repeated_columns = 2 * size * native * sizeof(pg::PgCartesianExactPosition);
+    CHECK(scaled.work().allocated_owned_payload_bytes < repeated_columns);
     CHECK(std::ranges::equal(scaled.center().column_offsets(), offsets));
     CHECK(std::ranges::equal(scaled.center().row_indices(), rows));
     CHECK(std::ranges::equal(scaled.center().values(), centers));
@@ -755,6 +766,45 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     const auto& same_rhs = std::get<numerics::TwoWord<double>>(scaled.projected_rhs().storage());
     CHECK(std::ranges::equal(rhs.hi.values(), same_rhs.hi.values()));
     CHECK(std::ranges::equal(rhs.lo.values(), same_rhs.lo.values()));
+    // Distinct prime exponents give pairwise coprime Mersenne denominators.
+    // They fit separately under the chart limit but their product needs over
+    // 9,000 bits. The first free row touches all three Cartesian components.
+    constexpr std::array<unsigned, 16> powers{521, 523, 541, 547, 557, 563, 569, 571,
+                                              577, 587, 593, 599, 601, 607, 613, 617};
+    REQUIRE(size > powers.size());
+    std::vector<pg::detail::PgFlatNativeStiffnessEntry> star;
+    const auto native_index = [&](std::size_t i) {
+        return static_cast<core::Index>(3 * free[i / 3] + static_cast<core::Index>(i % 3));
+    };
+    std::array<Q, powers.size()> weights;
+    for (std::size_t i = 0; i < powers.size(); ++i) {
+        weights[i] = Q{1, (Z{1} << powers[i]) - 1};
+        const auto a = native_index(0);
+        const auto b = native_index(i + 1);
+        star.push_back({std::min(a, b), std::max(a, b), own(weights[i], work, memory)});
+    }
+    std::ranges::sort(star, [](const auto& a, const auto& b) {
+        return a.column == b.column ? a.row < b.row : a.column < b.column;
+    });
+    auto wide =
+        fixture::take(pg::detail::PgFlatSparseTangent::prepare(id, triples, star.size(), memory));
+    REQUIRE(wide.append(0, triples, star, work, memory));
+    for (const auto bits : {8192U, 65536U}) {
+        auto bounded = retain_original;
+        bounded.chart_call.algebra.maximum_value_bits = 4096;
+        bounded.chart_call.algebra.maximum_work_bits = bits;
+        const auto result = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
+            chart, {id, residual}, wide, generation, bounded, workspace, memory));
+        const auto retained = result.original_tangent();
+        if (!retained)
+            FAIL("Missing star matrix in original precision");
+        REQUIRE(result.center().values().size() == 2 * powers.size());
+        REQUIRE(result.center().column_offsets()[1] == static_cast<core::Index>(powers.size()));
+        for (std::size_t i = 0; i < powers.size(); ++i) {
+            REQUIRE(result.center().row_indices()[i] == static_cast<core::Index>(i + 1));
+            CHECK(exact(retained->lower_centers[i]) == weights[i]);
+        }
+    }
     const NativeRankOneTangent nonsymmetric{pivot, first_free, id, true};
     const auto bad = pg::detail::PgFlatReducedSystem::prepare(chart, {id, residual}, nonsymmetric,
                                                               generation, plan, workspace, memory);
@@ -2076,6 +2126,7 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
         CHECK(centers->entry_radius.sign() == 0);
         REQUIRE(reduced.center().rows() == static_cast<core::Index>(reduced_order));
         Q quadratic = 0;
+        std::size_t lower_slot = 0;
         const auto chart_columns = exact_chart.free_columns();
         const auto& values = reduced.center();
         const auto offsets = values.column_offsets();
@@ -2085,7 +2136,8 @@ void verify_flat_case_trial(FlatCaseTrialCheck check) {
                 const auto row = static_cast<std::size_t>(values.row_indices()[ordinal]);
                 if (row < column)
                     continue;
-                const auto k = exact(centers->lower_centers[ordinal]);
+                REQUIRE(lower_slot < centers->lower_centers.size());
+                const auto k = exact(centers->lower_centers[lower_slot++]);
                 quadratic +=
                     (row == column ? 1 : 2) * k *
                     exact(direction[static_cast<std::size_t>(chart_columns[row / 3])][row % 3]) *
@@ -2323,6 +2375,7 @@ void verify_transient_block(TransientCheck check) {
             const auto entries = reduced.original_tangent();
             if (!entries)
                 FAIL("The physical dynamic tangent must be retained");
+            std::size_t lower_slot = 0;
             const auto offsets = reduced.center().column_offsets();
             for (std::size_t col = 0; col < order; ++col)
                 for (auto at = offsets[col]; at < offsets[col + 1]; ++at) {
@@ -2330,11 +2383,13 @@ void verify_transient_block(TransientCheck check) {
                     const auto row = static_cast<std::size_t>(reduced.center().row_indices()[idx]);
                     if (row < col)
                         continue;
-                    const auto coefficient = exact(entries->lower_centers[idx]);
+                    REQUIRE(lower_slot < entries->lower_centers.size());
+                    const auto coefficient = exact(entries->lower_centers[lower_slot++]);
                     rows[row] += coefficient * exact(delta[col / 3][col % 3]);
                     if (row != col)
                         rows[col] += coefficient * exact(delta[row / 3][row % 3]);
                 }
+            CHECK(lower_slot == entries->lower_centers.size());
             const Q radius = magnitude * exact(entries->entry_radius);
             const Q tolerance{1, 1'000'000'000'000LL};
             for (const auto& row : rows) {
@@ -2584,6 +2639,8 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
     add_observation("2", "[1.125,0.25,0.5]", "interior");
     add_observation("3", "[0.75,0.25,1]", "upper");
     add_observation("4", "[0.75,0.25,0.5]", "upper");
+    add_observation("6", "[0.75,0.25,0.5]", "interior");
+    observations.back().set("quantity", fixture::string("position"));
     add_observation("5", "[0.75,0.25,0.5]", "interior");
     observations.back().set("basis", fixture::json(R"({
         "kind":"explicit", "rotation":[[0,0,1],[1,0,0],[0,1,0]]
@@ -2633,6 +2690,18 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
     };
     check_sample(displacement, 1);
     check_sample(top, 3);
+    // Six live rationals per column and a fixed allowance for the point,
+    // chart arithmetic and width guards. No spatial gradient is requested.
+    auto shape_only = work;
+    const auto integer_bytes = 4 * (work.algebra.maximum_work_bits / 8);
+    const auto slots = 512 + 6 * reference.size();
+    shape_only.algebra.external_memory =
+        pg::ExactEstimateAdmission{(2 * slots + 1) * integer_bytes};
+    for (const auto number : {1U, 3U}) {
+        const auto bounded = fixture::take(CasePgFlatDisplacement::prepare(
+            source, chart, core::ObservationId{number}, shape_only, memory));
+        check_sample(bounded, number);
+    }
     const auto seed = fixture::take(displacement.recover(chart, {id, reference}, work, memory));
     for (const auto& value : seed.displacement_metres) {
         CHECK(value.lower.sign() == 0);
@@ -2646,10 +2715,26 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
     reject(prepare(2), core::FailureCode::GeometryInvalid);
     reject(prepare(4), core::FailureCode::GeometryInvalid);
     reject(prepare(5), core::FailureCode::Unsupported);
+    using coupling::detail::CasePgFlatPosition;
+    reject(prepare(6), core::FailureCode::Unsupported);
+    reject(CasePgFlatPosition::prepare(source, chart, core::ObservationId{1}, work, memory),
+           core::FailureCode::Unsupported);
+    const auto position = fixture::take(
+        CasePgFlatPosition::prepare(source, chart, core::ObservationId{6}, work, memory));
+    const auto point = fixture::take(position.recover(chart, {id, q.values()}, work, memory));
+    // X=1+h*zeta/2, Y=2+3*s+t/4, Z=3+2*t in this rotated skew plate.
+    const std::array<Q, 3> world{1 + Q{127, 200'000}, 2 + Q{9, 4} + Q{1, 16}, Q{7, 2}};
+    for (std::size_t a = 0; a < 3; ++a) {
+        const Q expected = world[a] + direction[a] * Q{9, 4};
+        CHECK(exact(point[a].lower) == expected);
+        CHECK(exact(point[a].upper) == expected);
+    }
     reject(prepare(80), core::FailureCode::InvalidInput);
 
     auto wrong_chart_id = id;
     wrong_chart_id.bytes.back() ^= std::byte{1};
+    reject(position.recover(chart, {wrong_chart_id, q.values()}, work, memory),
+           core::FailureCode::StaleGeneration);
     reject(displacement.recover(chart, {wrong_chart_id, q.values()}, work, memory),
            core::FailureCode::StaleGeneration);
     reject(displacement.recover(chart, {id, q.values().first(1)}, work, memory),
@@ -3051,7 +3136,8 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
         app::admit_standalone_flat_rhs(run, tree.root / "checkpoint-7", io::SourceId{1}, caps, {});
     REQUIRE(pending);
     flat::CasePgFlatReplay owner;
-    const auto solved = app::resume_flat_equilibrium(run, std::move(*pending), caps, owner, {});
+    const auto solved =
+        app::resume_flat_equilibrium(run.view(), std::move(*pending), caps, owner, {});
     if (build_info().uncommitted_changes || build_info().commit == "unknown") {
         REQUIRE_FALSE(solved);
         CHECK(solved.error().code == core::FailureCode::CheckpointIncompatible);
@@ -3536,7 +3622,7 @@ void flat_recovery_process(bool save, bool physical = false) {
         CHECK(exact(seed.trial().potential().upper) >= Q{-1, 25});
         const auto order = 3 * seed.placement().values.size();
         std::optional<numerics::PrecisionBuffer<double>> projection;
-        const app::StandaloneFlatInput accepted_input{run, state};
+        const app::StandaloneFlatInput accepted_input{run.view(), state};
         if (launch) {
             auto restored = app::recover_standalone_flat_rhs(accepted_input, std::move(*pending),
                                                              core::NumericalGeneration{72},
