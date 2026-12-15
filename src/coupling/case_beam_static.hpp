@@ -126,6 +126,20 @@ inline void sample_support(const io::SiCase& source, const io::schema::Case& roo
     }
 }
 
+// The Case basis columns are world vectors. Resolve the wrench only after
+// shifting its moment to the Case origin; the two triples transform separately.
+inline void express(const FlatObservationAxes& axes, Row& row, ReferenceArithmetic& math) {
+    const std::size_t count = row.kind == Kind::Reaction ? 6 : 3;
+    for (std::size_t offset = 0; offset < count; offset += 3) {
+        structure::PgShellCartesianEnclosure vector;
+        for (std::size_t i = 0; i < 3; ++i)
+            vector[i] = std::move(row.values[offset + i]);
+        express_flat_observation(axes, vector, math);
+        for (std::size_t i = 0; i < 3; ++i)
+            row.values[offset + i] = std::move(vector[i]);
+    }
+}
+
 inline core::Result<core::PlannedBuffer<Row>> solve(const io::SiCase& source,
                                                     const io::detail::ReferencedCase& references,
                                                     const CasePgReferenceLimits& limits,
@@ -144,6 +158,14 @@ inline core::Result<core::PlannedBuffer<Row>> solve(const io::SiCase& source,
             partition_fail(FailureCode::StaleGeneration);
         math.admit(partition_add(reference_live_rationals,
                                  partition_add(partition_mul(12, n), partition_mul(2, ends))));
+        const auto axes = chain->observation_axes.values();
+        if (!axes.empty() && axes.size() != n)
+            partition_fail(FailureCode::StaleGeneration);
+        for (const auto& frame : axes) {
+            math.visit(1);
+            if (frame.size())
+                math.reserve_nested_rationals(math.leaf_limits, 9);
+        }
         auto u = partition_take(plan.allocate<R>(partition_index(ends), operation));
         const auto reaction = equilibrate(*chain, u.values(), math);
         auto rows = partition_take(plan.allocate<Row>(partition_index(n), operation));
@@ -152,23 +174,26 @@ inline core::Result<core::PlannedBuffer<Row>> solve(const io::SiCase& source,
             auto& row = rows.values()[i];
             const auto definition =
                 partition_take(root.observations.at(partition_index(i))).record();
-            const auto require_world = [&](const auto& observation) {
+            const auto qualify = [&](const auto& observation) {
                 const auto basis = observation.basis.record();
-                if (!std::holds_alternative<io::schema::BasisWorldMaterial>(basis))
-                    partition_fail(FailureCode::Unsupported);
+                const bool prepared = !axes.empty() && axes[i].size() == 1;
+                if (std::holds_alternative<io::schema::BasisExplicit>(basis) != prepared)
+                    partition_fail(FailureCode::StaleGeneration);
                 require_case_pg_flat_observation_condition(source, basis,
                                                            observation.comparison.record(), math);
                 row.id = core::ObservationId{observation.id.unsigned_value()};
             };
             if (const auto* point = std::get_if<io::schema::ObservationPoint>(&definition)) {
-                require_world(*point);
+                qualify(*point);
                 sample_point(source, *chain, u.values(), *point, row, math);
             } else if (const auto* support =
                            std::get_if<io::schema::ObservationReaction>(&definition)) {
-                require_world(*support);
+                qualify(*support);
                 sample_support(source, root, *chain, reaction, *support, row, math);
             } else
                 partition_fail(FailureCode::Unsupported);
+            if (!axes.empty() && axes[i].size())
+                express(axes[i].values().front(), row, math);
         }
         math.cancel();
         return rows;

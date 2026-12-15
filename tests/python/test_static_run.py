@@ -316,6 +316,124 @@ class StaticRun(unittest.TestCase):
 
         return case
 
+    @staticmethod
+    def chain_reaction():
+        fixture = (
+            Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1/parametric"
+        )
+        reaction = json.loads((fixture / "case.json").read_bytes())["observations"][1]
+        reaction["comparison"]["reference"] = {"kind": "none"}
+        reaction.update(id="7", origin=[0, 1, 2])
+        return reaction
+
+    def test_static_chain_frames(self):
+        # FD-09, IO4-03, IO4-05. A GRID position passes through a translated
+        # rectangular frame, separately from the requested output basis.
+        case = self.chain_input()
+        deck = self.root / "chain.bdf"
+        source = deck.read_bytes()
+        geometry = case["model"]["geometry"][0]
+
+        def replace_deck(data):
+            deck.write_bytes(data)
+            geometry["deck"]["sha256"] = hashlib.sha256(data).hexdigest()
+            self.inputs(case)
+
+        world = case["observations"][0]
+        world["id"] = "18446744073709551615"
+        position = copy.deepcopy(world)
+        position.update(
+            id="3",
+            basis={"kind": "explicit", "rotation": [[0.6, 0, -0.8], [0.8, 0, 0.6], [0, -1, 0]]},
+        )
+        delta = copy.deepcopy(world)
+        delta.update(
+            id="4",
+            quantity="displacement",
+            basis={"kind": "explicit", "rotation": [[0, -1, 0], [1, 0, 0], [0, 0, 1]]},
+        )
+        reaction = self.chain_reaction()
+        reaction["basis"] = copy.deepcopy(position["basis"])
+        case["observations"].extend([position, delta, reaction])
+        case["output"]["observations"]["observations"] = ["7", "4", "3", world["id"]]
+        self.inputs(case)
+        baseline = uvlas.run(self.case, si_requirements=self.si)
+        self.assertTrue(baseline.ok, baseline.diagnostic)
+        original = self.output.rename(self.root / "basic")
+        # O=(1,2,3); e1=Y, e2=-X, e3=Z. The world coordinates of
+        # (-2,1-s,-3) in this frame are (s,0,0) for every GRID.
+        header = b"CORD2R,50,0,1.,2.,3.,1.,2.,4.\n,1.,3.,3.\n"
+        grids = b"".join(f"GRID,{11 + i},50,-2.,{1 - 0.25 * i},-3.\n".encode() for i in range(5))
+        local = header + grids + source[source.index(b"MAT1") :]
+        replace_deck(local)
+        prepare = self.prepare(self.case, "--si-requirements", self.si)
+        self.assertEqual(prepare.returncode, 0, prepare.stderr)
+        owner = uvlas.load_case(self.case).value
+        self.assertTrue(uvlas.prepare(owner, si_requirements=self.si).ok)
+        req = json.loads(self.si.read_bytes())
+        frames = [q for q in req["quantities"] if "/basis/rotation/" in q["path"]]
+        self.assertEqual(len(frames), 27)
+        self.assertEqual({tuple(q["dimension"]) for q in frames}, {(0, 0, 0, 0)})
+        cli = self.invoke(self.case, "--si-requirements", self.si)
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        files = {p.name: p.read_bytes() for p in self.output.iterdir()}
+        self.assertEqual(files["observations.csv"], (original / "observations.csv").read_bytes())
+        self.output.rename(self.root / "cli")
+        py = uvlas.run(owner, si_requirements=self.si)
+        self.assertTrue(py.ok, py.diagnostic)
+        self.assertEqual({p.name: p.read_bytes() for p in self.output.iterdir()}, files)
+        self.output.rename(self.root / "owned")
+        shift = Fraction(9, 8000)
+        tip = 1 + shift
+        # The arm from (0,1,2) to the clamp is (0,-1,-2), the force
+        # is (-30,0,0) and the world moment is (0,60,-30).
+        expected = [
+            ("7", 3, (-18, 0, 24, 48, 30, 36)),
+            ("4", 2, (0, -shift, 0)),
+            ("3", 1, (3 * tip / 5, 0, -4 * tip / 5)),
+            (world["id"], 0, (tip, 0, 0)),
+        ]
+        rows = list(csv.DictReader(files["observations.csv"].decode().splitlines()))
+        self.assertEqual(len(rows), 15)
+        for identifier, index, components in expected:
+            for j, value in enumerate(components):
+                row = rows.pop(0)
+                self.assertEqual(row["observation"], identifier)
+                self.assertEqual(row["component"], str(j))
+                self.assertEqual(row["basis"], f"/observations/{index}/basis" if index else "world")
+                hi, lo, r = (Fraction(float(row[k])) for k in ("value_hi", "value_lo", "radius"))
+                factor = Fraction(2) ** int(row["exponent2"])
+                self.assertLessEqual(abs((hi + lo) * factor - value), r * factor)
+                self.assertLessEqual(r * factor, Fraction(1, 10**14))
+        # Keep the selected world row unchanged; preparation must still
+        # check all declared frames before any result can be consumed.
+        case["output"]["observations"]["observations"] = [world["id"]]
+        for number, rotation in enumerate(
+            (
+                [[-1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                [[1, 0, 0], [0, 1, 0], [0, 0, 1.000000000000001]],
+                [[1, 0.6, 0], [0, 0.8, 0], [0, 0, 1]],
+            )
+        ):
+            delta["basis"]["rotation"] = rotation
+            self.inputs(case)
+            for action in ("prepare", "run"):
+                cli = getattr(self, "prepare" if action == "prepare" else "invoke")(
+                    self.case, "--si-requirements", self.si
+                )
+                self.assertEqual(cli.returncode, 3, cli.stderr)
+                if action == "run":
+                    self.assertFalse((self.output / "observations.csv").exists())
+                    self.output.rename(self.root / f"bad-cli{number}")
+                py = getattr(uvlas, action)(self.case, si_requirements=self.si)
+                self.assertFalse(py.ok)
+                self.assertEqual(py.failure.code, uvlas.FailureCode.GeometryInvalid)
+                self.assertEqual(py.failure.operation, uvlas.Operation.PrepareModel)
+                if action == "run":
+                    self.assertFalse((self.output / "observations.csv").exists())
+                    self.output.rename(self.root / f"bad-py{number}")
+                self.assertFalse(self.output.exists())
+
     def test_static_chain_run(self):
         # IO4-01/02/05, FD-09/11, BM-D06, CN-D04. The declared joint graph
         # carries 30, 30, 20, 20 N. K11 is 20000 N except for the last bar.
@@ -342,12 +460,7 @@ class StaticRun(unittest.TestCase):
         mid["point"]["coordinates"][0] = 0.125
         case["observations"].append(mid)
         expected.append(("displacement", (x - Fraction(20, 8 * 40000), 0, 0)))
-        fixture = (
-            Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1/parametric"
-        )
-        reaction = json.loads((fixture / "case.json").read_bytes())["observations"][1]
-        reaction["comparison"]["reference"] = {"kind": "none"}
-        reaction.update(id="7", origin=[0, 1, 2])
+        reaction = self.chain_reaction()
         case["observations"].append(reaction)
         expected.append(("reaction", (-30, 0, 0, 0, 60, -30)))
         case["output"]["observations"]["observations"] = [str(i) for i in range(7, 0, -1)]

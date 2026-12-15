@@ -157,6 +157,12 @@ Pythonでは `checked = _uvlas.load_case(path)` または `checked = _uvlas.case
 
 非公開ランタイムの配置検査に `--case-validation-suite tests/python/test_case_file_operations.py docs/specs/foundation/case-schema-examples.json` を加えると、移設した CLI と新規仮想環境に導入した Python 拡張で、この入口を再検証する。
 
+## 連結梁の静解析
+
+同じ向きの直線梁を左から順に並べ、隣り合う終端と始端を溶接する。左端を固定し、端点に軸方向の一定荷重を加えた場合、`prepare` で接続と観測軸を検査し、`run` で点の位置、変位、固定端反力とモーメントを求められる。初期ひずみがなく、軸方向の伸びがほかの変形成分と連成しない場合に限る。
+
+[4 本の連結梁の実行例](verification/IM-06/nastran-welded-chain.md)では、Nastran のデッキと対応表を取り込む。GRID に指定した座標系は節点位置の解決に使う。結果の表示には、世界座標または観測ごとに `basis` で指定した軸を使う。各列を世界座標で表した単位ベクトルとする右手系を指定する。出力する観測を絞っても、`prepare` は Case に書いたすべての観測軸を検査する。
+
 ## 静的平板の準備
 
 [通常実行](#静的平板の通常実行)の前に、Caseと数量別のSI変換要求を使って参照配置を検査できる。

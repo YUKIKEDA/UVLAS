@@ -8,6 +8,8 @@ namespace uvlas::coupling::detail {
 struct CaseBeamChainReference {
     core::PlannedBuffer<std::optional<CaseBeamReference>> members;
     core::PlannedBuffer<structure::ExactRational> axial_loads;
+    // Empty for an all-world Case; otherwise index by declaration, not output slot.
+    core::PlannedBuffer<core::PlannedBuffer<structure::detail::BeamMatrix3>> observation_axes;
 };
 
 [[nodiscard]] core::Result<CaseBeamChainReference>

@@ -5,6 +5,7 @@
 #include "case_beam_chain_reference.hpp"
 #include "case_beam_newton_private.hpp"
 #include "case_beam_planar.hpp"
+#include "case_pg_flat_observation_fields.hpp"
 #include "case_pg_interval_private.hpp"
 #include "enclosed_linear_private.hpp"
 #include "io/si_case_detail.hpp"
@@ -701,7 +702,8 @@ core::Result<CaseBeamChainReference> prepare_case_beam_chain_reference(
         CaseBeamChainReference result{
             partition_take(
                 plan.allocate<std::optional<CaseBeamReference>>(partition_index(count), prepare)),
-            partition_take(plan.allocate<R>(partition_index(q::partition_add(count, 1)), prepare))};
+            partition_take(plan.allocate<R>(partition_index(q::partition_add(count, 1)), prepare)),
+            {}};
         auto nodes = partition_take(
             plan.allocate<CaseBeamWeldNode>(partition_index(q::partition_mul(2, count)), prepare));
         auto edges = partition_take(
@@ -774,6 +776,23 @@ core::Result<CaseBeamChainReference> prepare_case_beam_chain_reference(
         }
         if (mode.value_or(0) != 0)
             partition_fail(FailureCode::Unsupported);
+        // FD-09: qualify every declared frame at preparation, including
+        // observations omitted from this output selection. Keep the same
+        // exact axes for the equilibrium sample.
+        const auto observations = root.observations;
+        for (std::size_t i = 0; i < observations.size(); ++i) {
+            math.visit(1);
+            const auto item = partition_take(observations.at(partition_index(i))).record();
+            const auto basis = std::visit([](const auto& row) { return row.basis.record(); }, item);
+            if (!std::holds_alternative<io::schema::BasisExplicit>(basis))
+                continue;
+            if (result.observation_axes.size() == 0)
+                result.observation_axes =
+                    partition_take(plan.allocate<core::PlannedBuffer<FlatObservationAxes>>(
+                        partition_index(observations.size()), prepare));
+            math.reserve_nested_rationals(math.leaf_limits, 9);
+            result.observation_axes.values()[i] = read_flat_observation_axes(source, basis, math);
+        }
         math.cancel();
         return result;
     });

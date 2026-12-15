@@ -979,7 +979,8 @@ PYBIND11_MODULE(_uvlas, module) {
                                  [&] { return uvlas::app::run_case(original, requirements); });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements").none(false),
-        "Run a static flat Case file and return its published status as owned UTF-8 bytes.");
+        "Run a static flat-shell or axial beam Case file and return its published status as owned "
+        "UTF-8 bytes.");
     module.def(
         "run",
         [](const uvlas::app::ValidatedCase& input, const std::filesystem::path& requirements) {
