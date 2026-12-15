@@ -317,12 +317,11 @@ PointAssessment assess_first_points(
                 previous_physical = recover(preceding->trial, preceding->stage, context_time);
             now_physical = recover(candidate, stage, context_time);
         }
-        auto& output = observations.values()[i].emplace(
-            CaseBeamFirstPoint{core::ObservationId{point->id.unsigned_value()},
-                               acceleration ? CaseBeamPointQuantity::Acceleration
-                               : velocity   ? CaseBeamPointQuantity::Velocity
-                                            : CaseBeamPointQuantity::Position,
-                               {}});
+        auto& output =
+            observations.values()[i].emplace(core::ObservationId{point->id.unsigned_value()},
+                                             acceleration ? CaseBeamPointQuantity::Acceleration
+                                             : velocity   ? CaseBeamPointQuantity::Velocity
+                                                          : CaseBeamPointQuantity::Position);
         const bool interior = station.sign() != 0 && station != reference.material_length_metres;
         const auto n =
             station == reference.material_length_metres ? std::size_t{1} : std::size_t{0};
@@ -825,6 +824,19 @@ core::Result<CaseBeamFirstNewtonResult> solve_loaded_beam_step(
 }
 
 } // namespace
+
+std::array<BeamMassInterval, 12>
+case_beam_force_scales(const io::SiCase& source, const io::schema::Case& root, std::uint64_t beam,
+                       structure::detail::ReferenceArithmetic& math, aero::detail::p1::Work& work) {
+    return case_scales(source, root, beam, math, work).force;
+}
+
+std::array<BeamMassInterval, 12>
+case_beam_placement_scales(const io::SiCase& source, const io::schema::Case& root,
+                           std::uint64_t beam, structure::detail::ReferenceArithmetic& math,
+                           aero::detail::p1::Work& work) {
+    return case_scales(source, root, beam, math, work).placement;
+}
 
 core::Result<CaseBeamFirstNewtonResult> solve_case_beam_first_newton(
     const io::SiCase& source, const CaseBeamReference& reference,
