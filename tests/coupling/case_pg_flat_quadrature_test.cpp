@@ -2524,6 +2524,18 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
     };
     check_sample(displacement, 1);
     check_sample(top, 3);
+    // Six live rationals per column and a fixed allowance for the point,
+    // chart arithmetic and width guards. No spatial gradient is requested.
+    auto shape_only = work;
+    const auto integer_bytes = 4 * (work.algebra.maximum_work_bits / 8);
+    const auto slots = 512 + 6 * reference.size();
+    shape_only.algebra.external_memory =
+        pg::ExactEstimateAdmission{(2 * slots + 1) * integer_bytes};
+    for (const auto number : {1U, 3U}) {
+        const auto bounded = fixture::take(CasePgFlatDisplacement::prepare(
+            source, chart, core::ObservationId{number}, shape_only, memory));
+        check_sample(bounded, number);
+    }
     const auto seed = fixture::take(displacement.recover(chart, {id, reference}, work, memory));
     for (const auto& value : seed.displacement_metres) {
         CHECK(value.lower.sign() == 0);
