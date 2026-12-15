@@ -12,6 +12,12 @@ def vector(row):
     values = [row["Fz"], row["My"], *row["bands"]]
     if len(values) != 22 or not all(isfinite(x) and x != 0 for x in values):
         raise ValueError("Wrong response vector")
+    if not (
+        0 <= row["residual"] < 1e-11
+        and min(row["bands"]) > 0
+        and abs(sum(row["bands"]) - row["Fz"]) <= 1e-11 * abs(row["Fz"])
+    ):
+        raise ValueError("Invalid residual or incomplete band sum")
     return values
 
 

@@ -84,7 +84,11 @@ def weights(records, d, kind):
 
 
 def audit(finite, infinite, report):
+    maximum = Q(0)
+
     def check(x, y):
+        nonlocal maximum
+        maximum = max(maximum, abs(x - y))
         if abs(x - y) > Q("2e-13"):
             raise ValueError("Output differs from rational calculation")
 
@@ -96,12 +100,19 @@ def audit(finite, infinite, report):
         ideal = weights(infinite, d, "ideal")
         core = weights(infinite, d, "finite_core")
         ref = ideal(16, 384)
+        growing = set()
         for label, end in ref.items():
             start = ideal(16, 96)[label]
             mid = ideal(16, 192)[label]
             ratio = entry["ideal_span_ratio"][label]
             check((mid - start) * ratio / abs(end), (end - mid) / abs(end))
+            if ratio > 1:
+                growing.add(label)
+            elif not 0 < ratio < 1:
+                raise ValueError("Nonmonotone or stationary strip")
             count += 1
+        if growing != {"band_4", "band_17"}:
+            raise ValueError("Different span trend")
         for name in ("extension", "core", "span", "chord", "sum"):
             row = next(q for q in entry["changes"] if q["source"] == name)
             values = []
@@ -125,7 +136,7 @@ def audit(finite, infinite, report):
             count += 2
     if count != 284:
         raise ValueError("Missing rows")
-    return count
+    return count, float(maximum)
 
 
 if __name__ == "__main__":
@@ -136,6 +147,6 @@ if __name__ == "__main__":
         json.loads((rings.HERE / p).read_bytes(), parse_float=Q)
         for p in ("rings.json", "horseshoes.json", "comparison.json")
     ]
-    print("Rational checks", audit(finite, ideal, report))
+    print("Rational checks, maximum difference", audit(finite, ideal, report))
     report["comparisons"][0]["changes"][0]["relative"]["band_1"] += Q("1e-6")
     rejected(audit, finite, ideal, report)
