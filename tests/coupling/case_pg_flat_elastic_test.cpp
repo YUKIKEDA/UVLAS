@@ -1430,7 +1430,7 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             auto tangent_sweep =
                 fixture::take(pg::detail::PgFlatNativeTangentWorkspace::prepare(45, work, memory));
             using Mode = pg::detail::PgFlatTangentAssembly;
-            const auto evaluate_tables = [&] {
+            const auto evaluate_tables = [&](bool recycle) {
                 const auto before = memory.allocated_bytes();
                 auto loaded = fixture::take(elastic.volume_tangent_moments(
                     bound, f, work, memory, Mode::Exact, &tangent_sweep));
@@ -1441,12 +1441,27 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                         CHECK(fixture::take(loaded.moment(key)).get() ==
                               fixture::take(triangle.moment(key)).get());
                     }
-                const auto returned = std::move(loaded).recycle_tables(tangent_sweep);
-                REQUIRE(returned);
+                if (recycle) {
+                    const auto returned = std::move(loaded).recycle_tables(tangent_sweep);
+                    REQUIRE(returned);
+                }
                 return bytes;
             };
-            const auto cold_tables = evaluate_tables();
-            CHECK(evaluate_tables() < cold_tables);
+            // Withhold the first set of output tables. Only the polynomial
+            // workspace can account for savings on the second assembly.
+            const auto cold_tables = evaluate_tables(false);
+            const auto warm_polynomial = evaluate_tables(true);
+            CHECK(warm_polynomial < cold_tables);
+            CHECK(evaluate_tables(true) < warm_polynomial);
+            // Stop during assembly, then re-evaluate all 45 material pairs.
+            auto interrupted = work;
+            interrupted.maximum_partition_visits = triangle.work.partition_visits / 2;
+            const auto incomplete = elastic.volume_tangent_moments(bound, f, interrupted, memory,
+                                                                   Mode::Exact, &tangent_sweep);
+            REQUIRE_FALSE(incomplete);
+            CHECK(incomplete.error().code == core::FailureCode::ResourceExceeded);
+            CHECK_FALSE(incomplete.error().details.resources);
+            evaluate_tables(true);
             const auto repeat = [&](Mode mode, const auto& expected) {
                 const auto before = memory.allocated_bytes();
                 auto assembled = fixture::take(

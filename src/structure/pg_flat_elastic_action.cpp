@@ -2453,6 +2453,28 @@ core::Result<PgReferenceCallInfo> qualify_pg_flat_isotropic(const PgShellElastic
                              });
 }
 
+namespace {
+struct TangentPolynomialStorage {
+    PgFlatEnergyScratch::Terms strain_terms;
+    GramBuffer gram;
+    Stress stress;
+    core::PlannedBuffer<R> coefficients;
+};
+
+// Discard values even when the sweep stops partway through a component.
+// Only empty slots may survive into another volume's arithmetic admission.
+struct ClearTangentPolynomial {
+    TangentPolynomialStorage& storage;
+    ~ClearTangentPolynomial() {
+        for (auto& cell : storage.stress.values.values())
+            cell = {};
+        storage.stress.count = 0;
+        for (auto& value : storage.coefficients.values())
+            value = R{};
+    }
+};
+} // namespace
+
 struct PgFlatNativeTangentWorkspace::State {
     core::ResourcePlan* memory = nullptr;
     std::uint64_t maximum_triangle_entries = 0;
@@ -2460,6 +2482,7 @@ struct PgFlatNativeTangentWorkspace::State {
     const PgFlatNativeStiffnessEntry* checked_out = nullptr;
     core::PlannedBuffer<NativeDual> rational;
     ScaledWorkspace scaled;
+    TangentPolynomialStorage polynomial;
     std::array<core::PlannedBuffer<R>, tangent_table_count> tables;
 };
 
@@ -2594,11 +2617,17 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                     projected.emplace(project_tangent_gradient(f, material, moments,
                                                                projected_error, grid, math));
                 const auto& center = projected ? *projected : f;
-                const auto green = strain(center, center, true, two, math);
-                Stress stress;
+                std::optional<TangentPolynomialStorage> local;
+                auto& storage = reuse ? reuse->state_.values().front().polynomial : local.emplace();
+                const ClearTangentPolynomial clear{storage};
+                const auto green =
+                    strain(center, center, true, two, math, &storage.strain_terms, &storage.gram);
+                auto& stress = storage.stress;
                 second_piola(green, material, math, stress);
                 const auto [active, count] = active_terms(center, math);
-                auto scratch = allocate<R>(math, strain_slots);
+                auto& scratch = storage.coefficients;
+                if (scratch.size() != strain_slots)
+                    scratch = allocate<R>(math, strain_slots);
                 if (partition_mul(count, count) > strain_slots)
                     (void)polynomial_workspace(retained, math, workspace);
                 Entries entries;
