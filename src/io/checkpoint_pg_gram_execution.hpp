@@ -8,6 +8,7 @@ namespace uvlas::io::detail {
 
 struct LoadedCheckpointDirectory;
 inline constexpr std::string_view checkpoint_pg_gram_execution_name = "environment-pg-gram";
+inline constexpr core::Index checkpoint_pg_gram_execution_words = 3 + 4 * 7;
 
 /// Version 1 records point order within each task and merge in task order.
 /// The rank-one u64 payload contains version, task and lane counts, then four
