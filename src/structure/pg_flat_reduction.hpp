@@ -8,6 +8,8 @@
 
 namespace uvlas::structure::detail {
 
+struct PgFlatColumnScratch;
+
 /// Apply the original elastic tangent of one immutable flat-shell trial.
 /// Input and output use the full chart's exact coefficient triples, in XYZ order.
 class PgFlatOriginalTangent {
@@ -21,6 +23,18 @@ public:
     [[nodiscard]] virtual core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
     apply(PgSparseChartInput original_direction, const PgReferenceLimits&,
           core::ResourcePlan&) const = 0;
+
+private:
+    friend class PgFlatReducedSystem;
+    // Scratch belongs to this reduction of one immutable tangent only.
+    [[nodiscard]] virtual std::uint64_t column_rationals() const noexcept {
+        return 0;
+    }
+    [[nodiscard]] virtual core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
+    apply_column(PgSparseChartInput input, const PgReferenceLimits& limits,
+                 core::ResourcePlan& plan, PgFlatColumnScratch*) const {
+        return apply(input, limits, plan);
+    }
 };
 
 enum class PgFlatTangentRetention : std::uint8_t { Projected, OriginalEnclosure };

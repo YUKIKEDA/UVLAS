@@ -91,4 +91,67 @@ struct CaseBeamWeldAcceleration {
     const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
     const CaseBeamMassLimits&, const CaseBeamInitialStateAccuracy&, CaseBeamInertiaWorkspace&,
     core::ResourcePlan&) noexcept;
+
+/// One additive particle on one beam centreline. Concentrated masses have
+/// no independent rotation, velocity, or nonzero rotary inertia at the point.
+struct CaseBeamWeldParticle {
+    std::uint64_t mass_id{}, beam{};
+    std::size_t member{};
+    core::PlannedBuffer<char> source;
+    structure::ExactRational mass_kg, station_metres;
+};
+
+/// Validate a member's mass ledger with the same rules as the complete chain.
+/// Rows for other members carry only their beam ID.
+[[nodiscard]] core::Result<core::PlannedBuffer<CaseBeamWeldParticle>>
+case_beam_member_particles(const io::SiCase&, const io::schema::Model&,
+                           const CaseBeamReferenceData&,
+                           structure::detail::ReferenceArithmetic&) noexcept;
+
+/// Row-major 6x6 endpoint blocks in node order, with the fixed start retained.
+/// Block 3*i is the diagonal at node i, 3*i+1 and 3*i+2 are the upper and
+/// lower neighbors (i,i+1) and (i+1,i). The first six coordinates are fixed.
+/// Endpoint 2*i maps to node i, endpoint 2*i+1 to node i+1. Restrictions:
+/// no loads, no offset at welds, original rest poses and zero velocities.
+struct CaseBeamWeldRest {
+    using Block = std::array<BeamMassInterval, 36>;
+    core::PlannedBuffer<Block> stiffness, mass, damping;
+    core::PlannedBuffer<CaseBeamWeldParticle> added_particles;
+    core::PlannedBuffer<CaseBeamWeldNode> nodes;
+    core::PlannedBuffer<CaseBeamWeldEdge> edges;
+    std::uint64_t scalar_work{}, evaluations{};
+    [[nodiscard]] static core::Result<CaseBeamWeldRest>
+    assemble(const io::SiCase&, std::span<const CaseBeamWeldMember>, CaseBeamMassGenerations,
+             const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
+             const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&) noexcept;
+};
+
+/// A fresh axial or pure bending equilibrium and its original blocks in
+/// CaseBeamWeldRest order. Rotations use the right chart anchored at each
+/// solved node. Fixed rows and nonconservative load tangents are retained.
+/// No self-adjoint modal reduction or stability assumption is made.
+struct CaseBeamWeldPreload {
+    struct Data {
+        CaseBeamChainEquilibrium state;
+        core::PlannedBuffer<CaseBeamWeldRest::Block> stiffness, mass, damping;
+        std::uint64_t scalar_work{};
+        bool conservative{}, time_zero{};
+    };
+    [[nodiscard]] const Data& view() const& noexcept {
+        return data_;
+    }
+    [[nodiscard]] const Data& view() const&& = delete;
+    [[nodiscard]] CaseBeamChainEquilibrium release_state() && noexcept {
+        return std::move(data_.state);
+    }
+    [[nodiscard]] static core::Result<CaseBeamWeldPreload>
+    solve(const io::SiCase&, std::span<const CaseBeamWeldMember>, CaseBeamMassGenerations,
+          const case_clock_detail::Grid&, const CaseFlowClockLimits&,
+          const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
+          const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&) noexcept;
+
+private:
+    CaseBeamWeldPreload() = default;
+    Data data_;
+};
 } // namespace uvlas::coupling::detail
