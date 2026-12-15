@@ -935,12 +935,23 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial_impl(
                         }
                         sort_unique(values, &FrozenWakeTrace::id, dispatch);
                     }
+                    if (checked_loads) {
+                        const auto rows = parent_direction.values();
+                        const auto old_count =
+                            parent.direction ? parent.direction->history.size() : 0;
+                        dispatch.used += read(checked_loads->trial.verify_previous_circulation(
+                            checked_loads->parent, rows.subspan(old_count), true,
+                            dispatch.limit - dispatch.used, stop));
+                    }
                     trial_history_direction = read(
                         apply_wake_strength_transfer(strength, parent_direction.values(),
                                                      limits.material.maximum_steps, memory, stop));
                     current_direction = *trial.direction;
                     current_direction->history = trial_history_direction.values();
                 }
+                if (checked_loads && !trial.direction)
+                    dispatch.used += read(checked_loads->trial.verify_previous_circulation(
+                        checked_loads->parent, {}, false, dispatch.limit - dispatch.used, stop));
                 auto evaluation = limits.transport;
                 const DiscreteNonpenetrationInput source{
                     trial.wake.source.contact,

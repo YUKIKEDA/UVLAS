@@ -1239,6 +1239,7 @@ struct KnownWakePointDirection {
 
 struct KnownWakeDirection {
     core::PlannedBuffer<KnownWakePointDirection> points;
+    core::PlannedBuffer<FrozenWakeTrace> previous;
     core::PlannedBuffer<FrozenWakeTrace> wake;
     NonpenetrationVector flow{a::SingleWord{0}, a::SingleWord{0}, a::SingleWord{0}};
     a::ScalarWords time{a::SingleWord{0}};
@@ -5598,6 +5599,14 @@ struct NonpenetrationBuilder {
             auto& saved = result.tangent.values().front();
             saved.flow = state.uniform_flow;
             saved.time = tangent->flow_time;
+            if (!tangent->history.empty()) {
+                saved.previous = allocate<FrozenWakeTrace>(memory, tangent->history.size());
+                for (std::size_t i = 0; i < tangent->history.size(); ++i) {
+                    admission.step();
+                    saved.previous.values()[i] = {a::P1StrengthId::bound(tangent->history[i].face),
+                                                  tangent->history[i].previous};
+                }
+            }
             if (!tangent->wake.empty()) {
                 saved.wake = allocate<FrozenWakeTrace>(memory, tangent->wake.size());
                 for (std::size_t i = 0; i < tangent->wake.size(); ++i) {
@@ -6729,6 +6738,71 @@ core::Result<BareKnownTimeDerivative> DiscreteKnownLoads::bare_known_time_deriva
                                      return std::unexpected(error);
                                  }
                              });
+}
+
+core::Result<std::uint64_t> DiscreteKnownLoads::verify_previous_circulation(
+    const DiscreteKnownLoads& parent, std::span<const FrozenWakeTrace> previous_direction,
+    bool differentiated, std::uint64_t maximum_steps, const std::stop_token& stop) const noexcept {
+    return core::guard_entry(
+        evaluate, core::FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<std::uint64_t> {
+            try {
+                p::Work work{0, maximum_steps, stop};
+                work.step();
+                if (!differentiated && !previous_direction.empty())
+                    reject(core::FailureCode::InvalidInput);
+                const auto records = data_.values();
+                if (records.empty() || !records.front().values)
+                    reject(core::FailureCode::StaleGeneration);
+                const auto& retained = records.front();
+                const auto count = bdf2_rate_count();
+                if (!count)
+                    return work.used;
+                const auto& old = require(parent.circulation()).get();
+                const auto& values = require(old.solution()).get().values();
+                const auto check = differentiated && retained.tangent.size() != 0;
+                if (!std::cmp_equal(values.shape().rows, count) || values.shape().columns != 1 ||
+                    (check && !previous_direction.empty() && previous_direction.size() != count))
+                    reject(core::FailureCode::StaleGeneration);
+                const auto saved = check ? retained.tangent.values().front().previous.values()
+                                         : std::span<const FrozenWakeTrace>{};
+                if (!saved.empty() && saved.size() != count)
+                    reject(core::FailureCode::StaleGeneration);
+                for (std::size_t i = 0; i < count; ++i) {
+                    work.step();
+                    const auto row = require(bdf2_rate(i));
+                    if (require(old.row(i)).face != row.face ||
+                        !a::same_retained_scalar(row.previous, retained_word(values, i)))
+                        reject(core::FailureCode::StaleGeneration);
+                    if (!check)
+                        continue;
+                    if ((!previous_direction.empty() &&
+                         previous_direction[i].id != a::P1StrengthId::bound(row.face)) ||
+                        (!saved.empty() && saved[i].id != a::P1StrengthId::bound(row.face)))
+                        reject(core::FailureCode::StaleGeneration);
+                    // An omitted direction fixes the previous circulation. An explicitly
+                    // supplied pair must match both words, not just its projected sum.
+                    if (saved.empty() && previous_direction.empty())
+                        continue;
+                    if (!saved.empty() && !previous_direction.empty()) {
+                        if (!a::same_retained_scalar(saved[i].strength,
+                                                     previous_direction[i].strength))
+                            reject(core::FailureCode::StaleGeneration);
+                    } else {
+                        const auto zero = import(saved.empty() ? previous_direction[i].strength
+                                                               : saved[i].strength,
+                                                 work);
+                        if (p::compare(zero.lower, {}) != 0 || p::compare(zero.upper, {}) != 0)
+                            reject(core::FailureCode::StaleGeneration);
+                    }
+                }
+                work.step();
+                return work.used;
+            } catch (const core::Failure& failure) {
+                return std::unexpected(failure);
+            } catch (const p::ArithmeticFailure& failure) {
+                return std::unexpected(core::Failure{failure.code, evaluate});
+            }
+        });
 }
 
 core::Result<std::uint64_t>

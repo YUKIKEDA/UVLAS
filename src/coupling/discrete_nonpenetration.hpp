@@ -1426,6 +1426,14 @@ public:
     verify_wake_endpoint(const DiscreteNonpenetrationInput&, const DiscreteFreeWakeDirection*,
                          std::uint64_t maximum_steps, core::ResourcePlan&,
                          const std::stop_token& = {}) const noexcept;
+    /// Match the previous sample used for D_h Gamma to the checked parent.
+    /// For a tangent, supply just the parent's bound directions in face order;
+    /// an empty span fixes the previous circulation.
+    [[nodiscard]] core::Result<std::uint64_t>
+    verify_previous_circulation(const DiscreteKnownLoads& parent,
+                                std::span<const FrozenWakeTrace> previous_direction,
+                                bool differentiated, std::uint64_t maximum_steps,
+                                const std::stop_token& = {}) const noexcept;
     [[nodiscard]] std::size_t original_count() const noexcept;
     [[nodiscard]] core::Result<DiscreteOriginalLoadContribution>
     original(std::size_t) const noexcept;

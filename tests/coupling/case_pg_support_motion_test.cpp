@@ -2370,6 +2370,88 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
                 mixed_wake_envelope(take(joint.force_direction())[2]);
             CHECK(abs(actual_force - expected_force) + actual_width + release_radius < tolerance);
             CHECK(abs(actual_force - dual_product) + actual_width + dual_width < tolerance);
+            // Hold all induced-strength directions fixed while changing only
+            // the earlier sample consumed by the trial's time derivative.
+            const c::DiscreteFreeWakeDirection parent_variation{std::span{ids}.first(8),
+                                                                std::span{displacements}.first(8),
+                                                                {},
+                                                                zero,
+                                                                ae::SingleWord{0.},
+                                                                ae::SingleWord{0.}};
+            const c::FreeWakeTrialLimits transport_caps{
+                proof.birth.limits,
+                proof.birth.limits,
+                {resources.action, proof.birth.points.size()}};
+            auto past_rows = initial_rows;
+            auto past = initial;
+            past.collocations = past_rows;
+            auto end_rows = current_rows;
+            auto end = current;
+            end.collocations = end_rows;
+            auto direction = history_seed;
+            direction[0].previous = ae::DoubleWord{.5, 0.};
+            direction[1].previous = ae::DoubleWord{-.25, 0.};
+            for (std::size_t i = 0; i < faces.size(); ++i) {
+                const auto k = direction[i].face == faces[0] ? 0U : 1U;
+                past_rows[k].circulation_direction = direction[i].previous;
+            }
+            const auto traces = take(c::released_load_direction(supplied, direction, steps, plan));
+            auto at_release = fixed;
+            at_release.history = traces.values();
+            const auto solve_history = [&] {
+                return take(solve_at(proof.current, current, current_flow, 1, &*first_stencil,
+                                     &at_release, nullptr, direction));
+            };
+            const auto matching = solve_history();
+            for (std::size_t i = 0; i < faces.size(); ++i) {
+                const auto bound = take(matching.bound_tangent(i));
+                const auto k = bound.face == faces[0] ? 0U : 1U;
+                end_rows[k].circulation_direction = bound.direction;
+            }
+            const auto transport = [&](const c::DiscreteKnownLoads& loads) {
+                return c::evaluate_free_wake_trial(
+                    typed, proof.clock,
+                    {{past, proof.birth.parent.points}, resources.parent_flow, &parent_variation},
+                    {{end, proof.birth.points}, current_flow, &fixed}, {}, proof.birth.epoch, {},
+                    {initial_loads, loads}, transport_caps, resources.shared, resources.local,
+                    resources.kernel, plan);
+            };
+            const std::array bound_input{
+                c::FrozenWakeTrace{ae::P1StrengthId::bound(direction[0].face),
+                                   direction[0].previous},
+                c::FrozenWakeTrace{ae::P1StrengthId::bound(direction[1].face),
+                                   direction[1].previous}};
+            const auto checked_steps =
+                take(matching.verify_previous_circulation(initial_loads, bound_input, true, steps));
+            REQUIRE(checked_steps > 0);
+            check_failure(matching.verify_previous_circulation(initial_loads, bound_input, true,
+                                                               checked_steps - 1),
+                          core::FailureCode::ResourceExceeded);
+            check_failure(matching.verify_previous_circulation(initial_loads, bound_input, true,
+                                                               steps, cancel.get_token()),
+                          core::FailureCode::Cancelled);
+            check_failure(
+                matching.verify_previous_circulation(initial_loads, bound_input, false, steps),
+                core::FailureCode::InvalidInput);
+            check_failure(matching.verify_previous_circulation(initial_loads, {}, true, steps),
+                          core::FailureCode::StaleGeneration);
+            check_failure(matching.verify_previous_circulation(
+                              initial_loads, std::span{bound_input}.first(1), true, steps),
+                          core::FailureCode::StaleGeneration);
+            auto shuffled = bound_input;
+            std::swap(shuffled[0], shuffled[1]);
+            check_failure(
+                matching.verify_previous_circulation(initial_loads, shuffled, true, steps),
+                core::FailureCode::StaleGeneration);
+            check_failure(
+                matching.verify_previous_circulation(current_loads, bound_input, true, steps),
+                core::FailureCode::StaleGeneration);
+            REQUIRE(transport(matching));
+            direction[0].previous = ae::DoubleWord{.5, 0x1p-60};
+            const auto changed = solve_history();
+            REQUIRE(changed.verify_wake_endpoint(end, &at_release, steps, plan));
+            check_failure(transport(changed), core::FailureCode::StaleGeneration);
+            REQUIRE(transport(matching));
         }
         for (std::size_t i = 0; i < initial_gamma.size(); ++i) {
             const auto measured = take(current_loads.bdf2_rate(i));
