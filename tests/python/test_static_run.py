@@ -196,6 +196,59 @@ def owned_requests(owner):
     return catalog
 
 
+def split_displacement_references():
+    # FD-09: two source files, three observation IDs and five selected
+    # displacement components. The other four components are not compared.
+    case = flat_input(1)
+    source = encode(case)
+    point = case["observations"].pop()
+    documents = {}
+    groups = [
+        (
+            "additional.json",
+            "41",
+            [
+                ("31", [0.75, 0.25, 0.5], [("z", 0.075, 0.025), ("x", 6e-11, 4e-11)]),
+                ("17", [0.25, 0.75, 0.5], [("y", 0.0625, 0.0625)]),
+            ],
+        ),
+        (
+            "primary.json",
+            "14",
+            [
+                ("2", [0.5, 0.5, 0.5], [("y", -1e-10, 1e-11), ("x", 0, 0)]),
+            ],
+        ),
+    ]
+    for path, source_id, rows in groups:
+        records = []
+        declarations = []
+        for identifier, coordinates, columns in rows:
+            observation = copy.deepcopy(point)
+            observation["id"] = identifier
+            observation["point"]["coordinates"] = coordinates
+            case["observations"].append(observation)
+            record = {
+                "id": identifier,
+                "observation": {k: observation[k] for k in ("kind", "basis", "point", "quantity")},
+                "comparison": {"statistic": "instantaneous", "time_s": 0, "time_side": "right"},
+                "components": [
+                    {"name": name, "unit": "m", "value": value, "uncertainty": error}
+                    for name, value, error in columns
+                ],
+            }
+            records.append(record)
+            declarations.append((observation, columns))
+        documents[path] = reference_document(source, records)
+        for observation, columns in declarations:
+            bind_reference(observation, documents[path], [c[0] for c in reversed(columns)])
+            declaration = observation["comparison"]["reference"]
+            declaration["source"].update(path=path, source_id=source_id)
+            declaration["uncertainty"] = [c[2] for c in reversed(columns)]
+    case["output"]["observations"]["observations"] = ["17", "2", "31"]
+    return case, documents
+
+
 class StaticRun(unittest.TestCase):
     def setUp(self):
         workspace = tempfile.TemporaryDirectory()
@@ -218,6 +271,174 @@ class StaticRun(unittest.TestCase):
         return subprocess.run(
             [str(CLI), "prepare", *map(str, args)], capture_output=True, timeout=3600, check=False
         )
+
+    @unittest.skipUnless(PROBE, "requires the accepted-state comparison probe")
+    def test_split_reference_comparison(self):
+        # V-USE, FD-09: authenticated records and a published CSV have
+        # independent comparison paths. No new public report is implied.
+        case, documents = split_displacement_references()
+        paths = {}
+        for role in ("cli", "python", "internal"):
+            folder = self.root / role
+            folder.mkdir()
+            for name, data in documents.items():
+                (folder / name).write_bytes(data)
+            path = folder / "case.json"
+            path.write_bytes(encode(case))
+            requirement = folder / "requests.json"
+            requirement.write_bytes(encode(requests(path)))
+            paths[role] = (path, requirement)
+        owner = uvlas.load_case(paths["python"][0]).value
+        for name in documents:
+            (self.root / "python" / name).write_bytes(b"replaced after loading")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            internal = pool.submit(
+                subprocess.check_output,
+                [PROBE, "--split"],
+                cwd=self.root / "internal",
+                timeout=7300,
+            )
+            cli = pool.submit(self.invoke, paths["cli"][0], "--si-requirements", paths["cli"][1])
+            reply = uvlas.run(owner, si_requirements=paths["python"][1])
+            self.assertTrue(reply.ok, reply.diagnostic)
+            output = cli.result()
+            self.assertEqual(output.returncode, 0, output.stderr)
+            comparison = internal.result()
+
+        def results(role):
+            return {p.name: p.read_bytes() for p in (self.root / role / "results").iterdir()}
+
+        files = results("cli")
+        self.assertEqual(files, results("python"))
+        self.assertEqual(
+            set(files), {"status.json", "provenance.json", "resolved-case.json", "observations.csv"}
+        )
+        self.assertEqual(files["status.json"], reply.value)
+        self.assertEqual(uvlas.inspect_result(self.root / "cli/results").value, reply.value)
+        self.assertTrue(json.loads(reply.value)["completed"])
+        self.check_split_comparison(files, documents, comparison)
+
+    def check_split_comparison(self, files, documents, comparison):
+        case = json.loads(
+            json.loads(files["resolved-case.json"])["original_case_utf8"], parse_float=Fraction
+        )
+        self.assertEqual(case["model"]["geometry"][0]["reference_length"], 1)
+        self.assertEqual(case["units"]["length"], "m")
+        # Static zero quantities on a one-metre plate, A5-01.
+        fixed = Fraction(1, 10**10)
+        expected = {}
+        rows = list(csv.DictReader(files["observations.csv"].decode().splitlines()))
+        self.assertEqual(len(rows), 9)
+        for index in (1, 2, 0):
+            declaration = case["observations"][index]
+            identifier = declaration["id"]
+            binding = declaration["comparison"]["reference"]
+            source = binding["source"]
+            data = documents[source["path"]]
+            self.assertEqual(hashlib.sha256(data).hexdigest(), source["sha256"])
+            doc = json.loads(data, parse_float=Fraction)
+            (record,) = [r for r in doc["observations"] if r["id"] == identifier]
+            selected = {v["name"]: v for v in record["components"]}
+            self.assertEqual(binding["columns"], list(reversed(selected)))
+            budget = declaration["budget"]
+            for i, axis in enumerate("xyz"):
+                row = rows.pop(0)
+                self.assertEqual((row["observation"], int(row["component"])), (identifier, i))
+                self.assertEqual(row["reference_point"], f"/observations/{index}/point")
+                self.assertEqual(
+                    (row["quantity"], row["unit"], row["basis"]), ("displacement", "m", "world")
+                )
+                # Zero load and no prescribed support motion. Both the
+                # displacement and the enclosure width are exactly zero.
+                self.assertEqual(
+                    tuple(Fraction(row[k]) for k in ("value_hi", "value_lo", "radius")), (0, 0, 0)
+                )
+                if axis not in selected:
+                    continue
+                component = selected[axis]
+                self.assertEqual(component["unit"], "m")
+                self.assertEqual(
+                    binding["uncertainty"][binding["columns"].index(axis)], component["uncertainty"]
+                )
+                error = abs(component["value"]) + component["uncertainty"]
+                limit = budget["absolute"][i] + budget["relative"][i] * budget["scale"][i]
+                expected[identifier, i] = (error, limit, error <= limit, error <= fixed)
+        actual = {}
+        for line in comparison.decode().splitlines():
+            identifier, axis, error, limit, policy, cap = line.split()
+            key = (identifier, int(axis))
+            self.assertNotIn(key, actual)
+            actual[key] = (Fraction(error), Fraction(limit), int(policy), int(cap))
+        self.assertEqual(len(expected), 5)
+        self.assertEqual(actual, expected)
+        self.assertEqual(
+            [v[2:] for v in expected.values()],
+            [(True, False), (True, True), (True, False), (True, True), (False, False)],
+        )
+
+    def test_split_reference_diagnostics(self):
+        # Invalid input must fail before opening the absent SI or checkpoint.
+        case, documents = split_displacement_references()
+
+        def check(changes, index, position):
+            for name, data in (documents | changes).items():
+                (self.root / name).write_bytes(data)
+                for observation in case["observations"]:
+                    source = observation["comparison"]["reference"]["source"]
+                    if source["path"] == name:
+                        source["sha256"] = hashlib.sha256(data).hexdigest()
+            self.case.write_bytes(encode(case))
+            before = {p: p.read_bytes() for p in self.root.iterdir()}
+            expected = (
+                f"observation reference format at {position} at "
+                f"/observations/{index}/comparison/reference/source"
+            )
+            checkpoint = self.root / "checkpoint-1"
+            for action in ("validate", "si-catalog", "prepare", "run", "resume"):
+                args = [self.case]
+                if action == "resume":
+                    args = [checkpoint, "--case", self.case]
+                if action not in ("validate", "si-catalog"):
+                    args += ["--si-requirements", self.si]
+                output = subprocess.run(
+                    [CLI, action, *args], capture_output=True, check=False, timeout=15
+                )
+                self.assertEqual(output.returncode, 2, output.stderr)
+                self.assertEqual(output.stdout, b"")
+                self.assertEqual(output.stderr.rstrip(), f"{action}: {expected}".encode())
+            for result in (
+                uvlas.load_case(self.case),
+                uvlas.case_from_dict(
+                    json.loads(self.case.read_bytes(), parse_float=Decimal),
+                    reference_root=self.root,
+                ),
+                uvlas.prepare(self.case, si_requirements=self.si),
+                uvlas.run(self.case, si_requirements=self.si),
+                uvlas.resume(checkpoint, case=self.case, si_requirements=self.si),
+            ):
+                self.assertFalse(result.ok)
+                self.assertEqual(result.failure.code, uvlas.FailureCode.InvalidInput)
+                self.assertEqual(result.diagnostic, expected)
+            self.assertEqual(before, {p: p.read_bytes() for p in self.root.iterdir()})
+
+        first, second = documents.values()
+        check({"additional.json": second, "primary.json": first}, 0, "reference node 3")
+        changed = json.loads(first)
+        changed["observations"][1]["components"][0]["uncertainty"] = 1e-10
+        check({"additional.json": encode(changed)}, 1, "reference node 35")
+        changed["observations"].pop()
+        check({"additional.json": encode(changed)}, 0, "reference node 3")
+        changed["observations"] *= 2
+        check({"additional.json": encode(changed)}, 0, "reference node 4")
+        changed = json.loads(second)
+        changed["observations"][0]["components"].append(
+            {"name": "z", "unit": "m", "value": 0, "uncertainty": 0}
+        )
+        check({"primary.json": encode(changed)}, 2, "reference node 4")
+        changed = json.loads(first)
+        changed["observations"][0]["components"].pop()
+        check({"additional.json": encode(changed)}, 0, "reference node 4")
+        check({"primary.json": b"{"}, 2, "byte 1")
 
     def test_external_reference_admission(self):
         # Reject bad references before the preparation memory limit, the zero
@@ -282,7 +503,7 @@ class StaticRun(unittest.TestCase):
             source_sha256=hashlib.sha256(original).hexdigest(), source_byte_count=len(original)
         )
         self.si.write_bytes(encode(requirements))
-        rejects("observation reference format")
+        rejects("observation reference format at reference node 2")
         comparison.write_bytes(reference)
         declaration["sha256"] = hashlib.sha256(reference).hexdigest()
         self.inputs(case)
@@ -1412,7 +1633,11 @@ class StaticRun(unittest.TestCase):
         for path, data in inputs.items():
             path.write_bytes(data)
         self.invoke_recovery(
-            role, "resume", folder, invalid=b"observation reference format", observation=1
+            role,
+            "resume",
+            folder,
+            invalid=b"observation reference format at reference node 40",
+            observation=1,
         )
         self.assertEqual(inputs, {path: path.read_bytes() for path in inputs})
 
@@ -1608,7 +1833,7 @@ class StaticRun(unittest.TestCase):
                 rebound["source_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
                 rebound["source_byte_count"] = source.stat().st_size
                 request.write_bytes(encode(rebound))
-                reject_reference(b"observation reference format")
+                reject_reference(b"observation reference format at reference node 2")
                 observations.write_bytes(reference)
                 decoy.write_bytes(forged)
 

@@ -21,6 +21,9 @@ struct CaseValidationFailure {
     std::optional<io::InputNodeOrdinal> reference_node{};
 };
 
+/// Preserve the reference-internal location alongside the declaring Case pointer.
+[[nodiscard]] std::string case_diagnostic(const CaseValidationFailure&);
+
 struct ValidatedCase {
     io::detail::ReferenceInput input;
     io::detail::ReferencedCase references;

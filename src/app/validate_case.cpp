@@ -85,29 +85,6 @@ MeshSidecarLimits sidecar_limits() noexcept {
     };
 }
 
-int report(FailedResultExit exit, std::string_view message, std::string_view stage = {},
-           std::string_view location = {}) {
-    std::cerr << "validate: " << message;
-    if (!stage.empty()) {
-        std::cerr << " at " << stage;
-    }
-    if (!location.empty()) {
-        std::cerr << " at " << location;
-    }
-    std::cerr << '\n';
-    return static_cast<int>(exit);
-}
-
-int reject(const core::Failure& failure, std::string_view stage, std::string_view location = {}) {
-    if (failure.code == core::FailureCode::ResourceExceeded) {
-        return report(FailedResultExit::Resources, "resource limit exceeded", stage, location);
-    }
-    if (failure.code == core::FailureCode::Cancelled) {
-        return report(FailedResultExit::Interrupted, "validation interrupted");
-    }
-    return report(FailedResultExit::Input, stage, location);
-}
-
 std::unexpected<CaseValidationFailure>
 validation_failure(core::Failure failure, std::string_view stage, std::string_view location = {},
                    std::optional<std::size_t> byte = {},
@@ -319,20 +296,30 @@ validate_case_memory(std::span<const std::byte> bytes,
         stop);
 }
 
+std::string case_diagnostic(const CaseValidationFailure& error) {
+    std::string message{error.stage};
+    if (error.byte)
+        message += " at byte " + std::to_string(*error.byte);
+    else if (error.reference_node)
+        message += " at reference node " + std::to_string(error.reference_node->value());
+    if (!error.location.empty())
+        message += " at " + error.location;
+    return message;
+}
+
 int validate_case(const std::filesystem::path& path) {
+    using io::detail::FailedResultExit;
     const auto result = validate_case_file(path);
     if (!result) {
         const auto& error = result.error();
-        if (error.reference_node && !error.byte) {
-            auto stage = std::string{error.stage} + " at reference node " +
-                         std::to_string(error.reference_node->value());
-            return reject(error.failure, stage, error.location);
+        if (error.failure.code == core::FailureCode::Cancelled) {
+            std::cerr << "validate: validation interrupted\n";
+            return static_cast<int>(FailedResultExit::Interrupted);
         }
-        if (error.byte) {
-            auto stage = std::string{error.stage} + " at byte " + std::to_string(*error.byte);
-            return reject(error.failure, stage, error.location);
-        }
-        return reject(error.failure, error.stage, error.location);
+        const bool limited = error.failure.code == core::FailureCode::ResourceExceeded;
+        std::cerr << "validate: " << (limited ? "resource limit exceeded at " : "")
+                  << case_diagnostic(error) << '\n';
+        return static_cast<int>(limited ? FailedResultExit::Resources : FailedResultExit::Input);
     }
     std::cout << "Case validation succeeded.\n";
     return 0;

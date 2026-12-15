@@ -18,7 +18,7 @@ int main(int argc, char* argv[]) {
     const auto saved =
         uvlas::app::save_initial_flat_case("checkpoint-7", "case.json", "requests.json");
     if (!saved) {
-        std::cerr << uvlas::app::resume_diagnostic(saved.error()) << '\n';
+        std::cerr << uvlas::app::case_diagnostic(saved.error()) << '\n';
         return 1;
     }
     return 0;

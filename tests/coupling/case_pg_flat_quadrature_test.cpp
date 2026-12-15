@@ -3119,7 +3119,7 @@ TEST_CASE("The static application saves an in-flight first correction for a fres
           "[.flat-app-save][FD-11][IO4-06][V-STATE][verification]") {
     const auto saved = app::save_initial_flat_case("checkpoint-7", "case.json", "requests.json");
     if (!saved) {
-        INFO(app::resume_diagnostic(saved.error()));
+        INFO(app::case_diagnostic(saved.error()));
         FAIL(static_cast<int>(saved.error().failure.code));
     }
     CHECK_FALSE(std::filesystem::exists("results"));
@@ -3129,7 +3129,7 @@ TEST_CASE("The static application resumes after the saving process exits",
           "[.flat-app-resume][FD-11][IO4-06][V-STATE][verification]") {
     const auto result = app::resume_case("checkpoint-7", "case.json", "requests.json");
     if (!result) {
-        INFO(app::resume_diagnostic(result.error()));
+        INFO(app::case_diagnostic(result.error()));
         FAIL(static_cast<int>(result.error().failure.code));
     }
     REQUIRE(std::filesystem::exists("results/status.json"));
@@ -3178,7 +3178,7 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
     CHECK_FALSE(std::filesystem::exists(checkpoint));
     const auto saved = app::save_initial_flat_case(checkpoint, path, requirements);
     if (!saved) {
-        INFO(app::resume_diagnostic(saved.error()));
+        INFO(app::case_diagnostic(saved.error()));
         FAIL(static_cast<int>(saved.error().failure.code));
     }
     REQUIRE(std::filesystem::is_directory(checkpoint));
@@ -3224,7 +3224,7 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
     files::write_file(requirements, document.dump());
     const auto published = app::resume_case(tree.root / "checkpoint-7", path, requirements);
     if (!published) {
-        INFO(app::resume_diagnostic(published.error()));
+        INFO(app::case_diagnostic(published.error()));
         FAIL(static_cast<int>(published.error().failure.code));
     }
     const auto read = [&](const char* name) {

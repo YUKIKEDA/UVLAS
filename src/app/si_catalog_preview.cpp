@@ -40,13 +40,9 @@ core::Result<core::PlannedBuffer<char>> si_catalog_preview(const ValidatedCase& 
 }
 
 int print_si_catalog(const std::filesystem::path& path, std::uint64_t maximum_bytes) {
-    const auto reject = [](const core::Failure& failure, std::string_view stage,
-                           std::string_view location = {}) {
+    const auto reject = [](const core::Failure& failure, std::string_view stage) {
         using io::detail::FailedResultExit;
-        std::cerr << "si-catalog: " << stage;
-        if (!location.empty())
-            std::cerr << " at " << location;
-        std::cerr << '\n';
+        std::cerr << "si-catalog: " << stage << '\n';
         if (failure.code == core::FailureCode::ResourceExceeded)
             return static_cast<int>(FailedResultExit::Resources);
         if (failure.code == core::FailureCode::Cancelled)
@@ -55,7 +51,7 @@ int print_si_catalog(const std::filesystem::path& path, std::uint64_t maximum_by
     };
     const auto input = validate_case_file(path);
     if (!input)
-        return reject(input.error().failure, input.error().stage, input.error().location);
+        return reject(input.error().failure, case_diagnostic(input.error()));
     const auto result = si_catalog_preview(*input, maximum_bytes);
     if (!result)
         return reject(result.error(), "cannot build SI inventory");

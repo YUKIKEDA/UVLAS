@@ -11,6 +11,6 @@ PYBIND11_MODULE(_uvlas_fixture, module) {
         const auto saved =
             uvlas::app::save_initial_flat_case("checkpoint-7", "case.json", "requests.json");
         if (!saved)
-            throw std::runtime_error(uvlas::app::resume_diagnostic(saved.error()));
+            throw std::runtime_error(uvlas::app::case_diagnostic(saved.error()));
     });
 }

@@ -524,15 +524,6 @@ resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path
 #endif
 }
 
-std::string resume_diagnostic(const CaseValidationFailure& error) {
-    std::string message{error.stage};
-    if (!error.location.empty())
-        message += " at " + error.location;
-    if (error.byte)
-        message += " (byte " + std::to_string(*error.byte) + ")";
-    return message;
-}
-
 namespace {
 template <class T>
 int finish_command(std::string_view command,
@@ -540,7 +531,7 @@ int finish_command(std::string_view command,
     if (result)
         return 0;
     const auto& error = result.error();
-    std::cerr << command << ": " << resume_diagnostic(error) << '\n';
+    std::cerr << command << ": " << case_diagnostic(error) << '\n';
     if (error.stage == "result publication" &&
         error.failure.code != FailureCode::ResourceExceeded &&
         error.failure.code != FailureCode::Cancelled)

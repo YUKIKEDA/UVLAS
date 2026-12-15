@@ -717,6 +717,12 @@ void bind_state(py::module_& module) {
         "Commit a current qualified child while preserving its immutable parent; consumes "
         "trial/packet only on success.");
 }
+Reply case_failure(const uvlas::app::CaseValidationFailure& error) {
+    Reply failure{error.failure};
+    failure.diagnostic = uvlas::app::case_diagnostic(error);
+    return failure;
+}
+
 template <typename Case>
 Reply static_prepare(const Case& original, const std::filesystem::path& requirements) {
     return boundary(core::Operation::PrepareModel, [&] {
@@ -724,11 +730,8 @@ Reply static_prepare(const Case& original, const std::filesystem::path& requirem
             const py::gil_scoped_release release;
             return uvlas::app::check_static_case(original, requirements);
         }();
-        if (!result) {
-            Reply failure{result.error().failure};
-            failure.diagnostic = uvlas::app::resume_diagnostic(result.error());
-            return failure;
-        }
+        if (!result)
+            return case_failure(result.error());
         return Reply{py::none()};
     });
 }
@@ -740,11 +743,8 @@ Reply static_result(core::Operation operation, Call call) {
             const py::gil_scoped_release release;
             return call();
         }();
-        if (!result) {
-            Reply failure{result.error().failure};
-            failure.diagnostic = uvlas::app::resume_diagnostic(result.error());
-            return failure;
-        }
+        if (!result)
+            return case_failure(result.error());
         const auto status = result->result.status();
         return Reply{py::bytes(status.data(), status.size())};
     });
@@ -935,9 +935,8 @@ PYBIND11_MODULE(_uvlas, module) {
                     const py::gil_scoped_release release;
                     return uvlas::app::validate_case_file(path);
                 }();
-                if (!result) {
-                    return Reply{result.error().failure};
-                }
+                if (!result)
+                    return case_failure(result.error());
                 return Reply{py::cast(std::move(*result))};
             });
         },
@@ -956,9 +955,8 @@ PYBIND11_MODULE(_uvlas, module) {
                     const py::gil_scoped_release release;
                     return uvlas::app::validate_case_memory(bytes, reference_root);
                 }();
-                if (!result) {
-                    return Reply{result.error().failure};
-                }
+                if (!result)
+                    return case_failure(result.error());
                 return Reply{py::cast(std::move(*result))};
             });
         },

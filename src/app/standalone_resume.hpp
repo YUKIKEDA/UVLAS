@@ -56,8 +56,6 @@ int run_static(const std::filesystem::path& original, const std::filesystem::pat
 resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
             const std::filesystem::path& requirements, const std::stop_token& = {}) noexcept;
 
-[[nodiscard]] std::string resume_diagnostic(const CaseValidationFailure&);
-
 int resume(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
            const std::filesystem::path& requirements);
 } // namespace uvlas::app

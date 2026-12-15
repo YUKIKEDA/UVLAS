@@ -1327,7 +1327,7 @@ if(TARGET uvlas_app_recovery)
             StaticRun.test_owned_prepare_inputs StaticRun.test_owned_run_roots
             StaticRun.test_si_file_precision
             StaticRun.test_inspection StaticRun.test_external_reference_admission
-            StaticRun.test_loaded_reference)
+            StaticRun.test_loaded_reference StaticRun.test_split_reference_diagnostics)
         set(import_test "${Python3_EXECUTABLE}" -I
             "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_import.py"
             "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
@@ -1437,12 +1437,18 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
                 LABELS "IO4-01;IO4-02;FD-08;FD-11;integration;verification"
                 PROCESSORS 2 TIMEOUT 7200)
             # Link the accepted-state comparator separately from the wheel and CSV oracle.
-            add_executable(uvlas_test_static_observation_probe EXCLUDE_FROM_ALL
+            add_executable(uvlas_test_static_observation_probe
                 app/static_observation_probe.cpp ../src/app/compare_static_observation.cpp)
             uvlas_configure_target(uvlas_test_static_observation_probe)
             target_include_directories(uvlas_test_static_observation_probe PRIVATE
                 "${PROJECT_SOURCE_DIR}/src")
             target_link_libraries(uvlas_test_static_observation_probe PRIVATE uvlas_app_recovery)
+            add_test(NAME python.static_split_references COMMAND ${static_run_test}
+                --probe "$<TARGET_FILE:uvlas_test_static_observation_probe>"
+                StaticRun.test_split_reference_comparison)
+            set_tests_properties(python.static_split_references PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;FD-09;V-USE;integration;negative;verification"
+                PROCESSORS 3 TIMEOUT 7500)
             # The producer must live in the same executable image as the receiver.
             # Keep both fixture writers out of the normal CLI, extension and packages.
             add_library(uvlas_test_resume_main OBJECT "${PROJECT_SOURCE_DIR}/src/app/main.cpp")
