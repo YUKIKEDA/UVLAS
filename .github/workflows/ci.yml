@@ -53,7 +53,7 @@ jobs:
       matrix:
         # Keep targeted toolchain runs intact. Only a full selection contains the
         # beam tests, whose Debug endpoints would share a runner with the flat shell.
-        suite: ${{ fromJSON(needs.changes.outputs.test_regex == '.*' && '["windows-debug","windows-release","beam-reference","beam-first","beam-second"]' || '["windows-debug","windows-release"]') }}
+        suite: ${{ fromJSON(needs.changes.outputs.test_regex == '.*' && '["windows-debug","windows-release","beam-reference","beam-transverse","beam-first","beam-second","beam-restart","beam-event","beam-chart","beam-material"]' || '["windows-debug","windows-release"]') }}
     env:
       CI_TEST_REGEX: ${{ needs.changes.outputs.test_regex }}
       CI_BUILD_TARGETS: ${{ needs.changes.outputs.build_targets }}
@@ -102,7 +102,12 @@ jobs:
           switch ($env:CI_SUITE) {
             'windows-debug' { $filters += @('-E', '^coupling[.]case_beam_') }
             'beam-reference' { $filters = @('-R', '^coupling[.]case_beam_reference') }
+            'beam-transverse' { $filters = @('-R', '^coupling[.]case_beam_(transverse|initial_weld)$') }
             'beam-first' { $filters = @('-R', '^coupling[.]case_beam_(loaded|supported)_first$') }
+            'beam-material' { $filters = @('-R', '^coupling[.]case_beam_material$') }
+            'beam-chart' { $filters = @('-R', '^coupling[.]case_beam_loaded_chart$') }
+            'beam-event' { $filters = @('-R', '^coupling[.]case_beam_supported_event$') }
+            'beam-restart' { $filters = @('-R', '^coupling[.]case_beam_supported_restart$') }
             'beam-second' { $filters = @('-R', '^coupling[.]case_beam_(loaded|supported)_second$') }
           }
           pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --preset $env:CI_PRESET @filters
@@ -269,7 +274,7 @@ jobs:
           pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build out/build/python --config Release --target uvlas_python uvlas_cli
       - name: Test (Windows)
         if: runner.os == 'Windows'
-        run: pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --test-dir out/build/python -C Release -R '^python\.(ownership|case_file_operations)$' --output-on-failure
+        run: pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --test-dir out/build/python -C Release -R '^python\.(ownership|case_file_operations|static_run_inputs|static_inspection_capacity)$' --output-on-failure
       - name: Configure, build and test (Linux)
         if: runner.os == 'Linux'
         env:
@@ -283,7 +288,7 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/out/vcpkg/scripts/buildsystems/vcpkg.cmake" \
             -DVCPKG_INSTALLED_DIR="$GITHUB_WORKSPACE/out/vcpkg_python_installed"
           cmake --build out/build/python --target uvlas_python uvlas_cli
-          ctest --test-dir out/build/python -R '^python\.(ownership|case_file_operations)$' --output-on-failure
+          ctest --test-dir out/build/python -R '^python\.(ownership|case_file_operations|static_run_inputs|static_inspection_capacity)$' --output-on-failure
       - name: clang-tidy configured Python module (Linux)
         if: runner.os == 'Linux'
         run: |

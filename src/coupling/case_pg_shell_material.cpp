@@ -2,6 +2,7 @@
 
 #include "aero/certified_trigonometry_private.hpp"
 #include "case_pg_chart.hpp"
+#include "checkpoint_prepared_hash.hpp"
 #include "io/si_case_detail.hpp"
 #include "pg_aero_attachment.hpp"
 #include "structure/pg_rank_storage.hpp"
@@ -648,6 +649,94 @@ CasePgShellMaterials::source_layer(const io::SiCase& source, core::Index layer) 
         const auto shell = partition_take(model.shells.at(shell_)).record();
         return partition_take(shell.layers.at(layer)).record();
     });
+}
+
+core::Result<io::SourceDigest> CasePgShellMaterials::checkpoint_flat_static_material_digest(
+    const io::SiCase& source, CheckpointPreparedHashLimits hash_limits,
+    const pg::PgReferenceLimits& numbers, core::ResourcePlan& memory,
+    core::Operation requested) const noexcept {
+    auto result = core::guard_entry(
+        requested, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<io::SourceDigest> {
+            try {
+                ReferenceArithmetic math{numbers, memory};
+                math.cancel();
+                const auto& typed = partition_take(source.source_case()).get();
+                if (layers_.size() == 0 ||
+                    !io::detail::same_identity(partition_take(typed.identity()), source_))
+                    partition_fail(FailureCode::StaleGeneration);
+                const auto root = partition_take(typed.root());
+                const auto model = root.model.record();
+                const auto analysis = root.analysis.record();
+                const auto* statics = std::get_if<io::schema::AnalysisStatic>(&analysis);
+                if (statics == nullptr ||
+                    statics->physics.selected() !=
+                        decltype(statics->physics.selected())::ItemStructural ||
+                    model.shells.size() != 1 || model.beams.size() != 0 ||
+                    model.masses.size() != 0 || model.joints.size() != 0 ||
+                    model.aero_surfaces.size() != 0)
+                    partition_fail(FailureCode::Unsupported);
+                const auto shell = partition_take(model.shells.at(shell_)).record();
+                math.admit();
+                // This domain includes only the actual static constitutive law. It has no
+                // velocity-dependent viscosity and accepts exact zero initial Green strain.
+                CheckpointPreparedHash hash{"uvlas/case/flat-static-elastic-material/v1", memory,
+                                            requested, numbers.cancellation, hash_limits};
+                const auto constant = [&](const auto& field, io::SchemaDimension dimensions,
+                                          std::uint64_t width, bool degrees = false) {
+                    const auto entry = field.record();
+                    const auto* data = std::get_if<io::schema::ReferenceFieldConstant>(&entry);
+                    if (data == nullptr || data->value.size() != width)
+                        partition_fail(FailureCode::Unsupported);
+                    for (core::Index i = 0; std::cmp_less(i, width); ++i) {
+                        const auto value = quantity(source, partition_take(data->value.at(i)),
+                                                    dimensions, math, degrees);
+                        hash.rational(value);
+                        if (dimensions == angle)
+                            hash.word(static_cast<std::uint64_t>(degrees && value.sign() != 0));
+                    }
+                };
+
+                hash.word(shell.id.unsigned_value());
+                hash.word(0); // Viscous action is inactive in this static route.
+                hash.word(layers_.size());
+                for (std::size_t i = 0; i < layers_.size(); ++i) {
+                    const auto& owner = layers_.values()[i];
+                    const auto& law = partition_take(law_for(partition_index(i))).get();
+                    const auto layer = partition_take(shell.layers.at(partition_index(i))).record();
+                    hash.word(owner.id.value());
+                    hash.word(owner.material_id);
+                    hash.rational(owner.lower);
+                    hash.rational(owner.upper);
+                    hash.rational(law.density_kg_m3());
+                    for (const auto& value : law.stiffness()) {
+                        hash.rational(value.rational);
+                        hash.rational(value.radical);
+                    }
+                    constant(layer.initial_green, dimensionless, 6);
+                    const auto axis = layer.axis.record();
+                    if (const auto* projected = std::get_if<io::schema::AxisProjected>(&axis)) {
+                        hash.word(1);
+                        constant(projected->direction, dimensionless, 3);
+                        const auto unit = root.units.record().angle.selected();
+                        constant(projected->angle, angle, 1, unit == decltype(unit)::ItemDeg);
+                    } else {
+                        hash.word(2);
+                        constant(std::get<io::schema::AxisExplicit>(axis).columns, dimensionless,
+                                 9);
+                    }
+                }
+                return hash.finish();
+            } catch (const pg::detail::PartitionAbort& error) {
+                return std::unexpected(error.failure);
+            } catch (const core::Failure& failure) {
+                return std::unexpected(failure);
+            } catch (const phase::ArithmeticFailure& failure) {
+                return std::unexpected(core::Failure{failure.code, requested});
+            }
+        });
+    if (!result)
+        result.error().operation = requested;
+    return result;
 }
 
 core::Result<CasePgInitialGreenValue> CasePgShellMaterials::sample_initial_green(

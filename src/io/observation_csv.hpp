@@ -13,14 +13,14 @@ enum class ObservationSide : std::uint8_t { None, Interior, Lower, Upper };
 
 /// An already-qualified component, in the order supplied to the observation evaluator.
 struct ObservationCsvColumn {
-    core::ObservationId observation;
-    std::uint64_t component;
+    core::ObservationId observation{0};
+    std::uint64_t component{};
     std::string_view quantity;
     std::string_view unit;
     std::string_view basis;
     std::string_view reference_point;
     std::optional<core::LayerId> layer;
-    ObservationSide side;
+    ObservationSide side{ObservationSide::None};
 };
 
 /// An accepted sample, with one qualified enclosure per column in the same order.
