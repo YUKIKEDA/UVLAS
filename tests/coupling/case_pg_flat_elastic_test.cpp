@@ -734,6 +734,13 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             CHECK(compact.green.values.size() == 7);
             CHECK(compact.mixed.values.size() == 7 * 2 * 21);
             CHECK(compact.gram.values.size() == 7 * 3 * 66);
+            REQUIRE(compact.products.size() > 0);
+            const auto* product_slots = compact.products.values().data();
+            const auto cleared = [&] {
+                return std::ranges::all_of(compact.products.values(),
+                                           [](const auto& x) { return x == 0; });
+            };
+            CHECK(cleared());
             REQUIRE_FALSE(dense.projection_fractional_bits);
             const std::array dense_terms{&dense.quadratic, &dense.cubic, &dense.quartic};
             Q divisor{9};
@@ -795,7 +802,9 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             for (auto& term : direction.terms.values())
                 term.tensor[1] = own(exact(term.tensor[0]), work, memory);
             const auto shear = fixture::take(
-                elastic.volume_energy_coefficients(bound, f, direction, work, memory));
+                elastic.volume_energy_coefficients(bound, f, direction, work, memory, &compact));
+            CHECK(compact.products.values().data() == product_slots);
+            CHECK(cleared());
             REQUIRE_FALSE(shear.projection_fractional_bits);
             const std::array shear_terms{&shear.quadratic, &shear.cubic, &shear.quartic};
             const std::array<Q, 3> density{3 * two_mu / 4 + lambda / 2, two_mu + lambda,

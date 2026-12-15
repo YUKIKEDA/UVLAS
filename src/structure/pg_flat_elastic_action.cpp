@@ -351,14 +351,18 @@ Quadratics strain(const PgFlatVolumeGradient& a, const PgFlatVolumeGradient& b, 
 }
 
 constexpr auto energy_slots = strain_slots + planar_count(moment_plane) + moment_depth + 1;
-core::PlannedBuffer<Integer> polynomial_workspace(std::uint64_t live, ReferenceArithmetic& math) {
-    if (energy_slots * sizeof(Integer) > math.plan.remaining_bytes())
+std::span<Integer> polynomial_workspace(std::uint64_t live, ReferenceArithmetic& math,
+                                        GramBuffer& buffer) {
+    if (buffer.size() < energy_slots &&
+        energy_slots * sizeof(Integer) > math.plan.remaining_bytes())
         return {};
     const auto previous = math.leaf_limits;
     math.leaf_limits = math.limits.algebra;
     try {
         math.admit(partition_add(live, energy_slots));
-        return allocate<Integer>(math, energy_slots);
+        if (buffer.size() < energy_slots)
+            buffer = allocate<Integer>(math, energy_slots);
+        return buffer.values().first(energy_slots);
     } catch (const PartitionAbort& failure) {
         if (failure.failure.code != core::FailureCode::ResourceExceeded)
             throw;
@@ -367,14 +371,14 @@ core::PlannedBuffer<Integer> polynomial_workspace(std::uint64_t live, ReferenceA
     }
 }
 
-core::PlannedBuffer<Integer> energy_workspace(const Quadratics& gram, std::uint64_t live,
-                                              ReferenceArithmetic& math) {
-    bool dense = false;
+std::span<Integer> energy_workspace(const Quadratics& gram, std::uint64_t live,
+                                    ReferenceArithmetic& math, GramBuffer& buffer) {
     for (unsigned k = 0; k < mandel_components; ++k) {
         const auto n = gram.nonzero(k).size();
-        dense = dense || n * n > energy_slots;
+        if (n * n > energy_slots)
+            return polynomial_workspace(live, math, buffer);
     }
-    return dense ? polynomial_workspace(live, math) : core::PlannedBuffer<Integer>{};
+    return {};
 }
 
 R integer_pair(const Quadratics&, const Quadratics&, unsigned, const PgFlatMoments&,
@@ -613,25 +617,35 @@ std::uint32_t projection_bits(const PgReferenceLimits& limits, std::uint64_t def
     return bits;
 }
 
+template <class T>
+struct NativeDualClear {
+    core::PlannedBuffer<T>& storage;
+    ~NativeDualClear() {
+        for (auto& cell : storage.values())
+            cell = {};
+    }
+};
+
 PgMaterialEnclosure projected_strain_energy(const ProjectedStrain& strain, const IsotropicLaw& law,
                                             const PgFlatMoments& moments, const R& measure,
                                             const R& two, std::uint32_t bits, std::uint64_t live,
-                                            ReferenceArithmetic& math) {
-    auto scratch = energy_workspace(strain.value, live, math);
-    const auto estimate = pair_estimate(strain, strain, law, moments, two, math, scratch.values());
+                                            ReferenceArithmetic& math, GramBuffer& products) {
+    auto scratch = energy_workspace(strain.value, live, math, products);
+    const NativeDualClear clear{products};
+    const auto estimate = pair_estimate(strain, strain, law, moments, two, math, scratch);
     return energy_enclosure(estimate, measure, two, bits, math);
 }
 
 PgMaterialEnclosure strain_energy(const Quadratics& green, const PgFlatVolumeGradient& placement,
                                   const IsotropicLaw& law, const PgFlatMoments& moments,
                                   const R& measure, const R& two, std::uint64_t input_live,
-                                  ReferenceArithmetic& math) {
+                                  ReferenceArithmetic& math, GramBuffer& products) {
     try {
         const auto live = partition_add(input_live, strain_width + reference_live_rationals);
-        auto scratch = energy_workspace(green, live, math);
+        auto scratch = energy_workspace(green, live, math, products);
+        const NativeDualClear clear{products};
         auto energy = math.mul(
-            measure,
-            math.div(elastic_pair(green, green, law, moments, two, math, scratch.values()), two));
+            measure, math.div(elastic_pair(green, green, law, moments, two, math, scratch), two));
         auto upper = math.copy(energy);
         return {std::move(energy), std::move(upper)};
     } catch (const PartitionAbort& exact) {
@@ -658,10 +672,11 @@ PgMaterialEnclosure strain_energy(const Quadratics& green, const PgFlatVolumeGra
         math.admit(partition_add(base_live, partition_add(slots, 1)));
         gradient_admitted = true;
         const auto projected_gradient = project_energy_gradient(placement, bits, spacing, math);
-        const auto strain =
-            bounded_gradient_strain(projected_gradient, projected_gradient, true, two, math);
+        const auto strain = bounded_gradient_strain(projected_gradient, projected_gradient, true,
+                                                    two, math, nullptr, &products);
         return projected_strain_energy(strain, law, moments, measure, two, bits,
-                                       partition_add(base_live, partition_add(slots, 1)), math);
+                                       partition_add(base_live, partition_add(slots, 1)), math,
+                                       products);
     } catch (const PartitionAbort& projected) {
         const bool exceeds_optional_admission =
             !gradient_admitted && projected.failure.code == core::FailureCode::ResourceExceeded;
@@ -671,7 +686,8 @@ PgMaterialEnclosure strain_energy(const Quadratics& green, const PgFlatVolumeGra
     math.leaf_limits = math.limits.algebra;
     math.admit(base_live);
     const auto projected = project_strain(green, bits, spacing, math);
-    return projected_strain_energy(projected, law, moments, measure, two, bits, base_live, math);
+    return projected_strain_energy(projected, law, moments, measure, two, bits, base_live, math,
+                                   products);
 }
 
 using Symmetric = std::array<R, mandel_components>;
@@ -687,15 +703,6 @@ constexpr std::uint64_t native_tensor_slots = tensor_width * native_slots;
 unsigned cubic_key(Powers p) noexcept {
     return p.depth * planar_count(cubic_plane) + planar_key(p.u, p.v);
 }
-
-template <class T>
-struct NativeDualClear {
-    core::PlannedBuffer<T>& storage;
-    ~NativeDualClear() {
-        for (auto& cell : storage.values())
-            cell = {};
-    }
-};
 
 // Both the exact and projected force paths accumulate into the same
 // polynomial layout. Clear it on every exit, including interrupted trials.
@@ -1099,9 +1106,9 @@ projected_original_action(const PgPreparedPatch& patch, const PgFlatVolumeGradie
     const auto gradient = project_energy_gradient(f, bits, spacing, math);
     const auto green = bounded_gradient_strain(gradient, gradient, true, two, math, &storage.green,
                                                &storage.products);
-    auto energy =
-        projected_strain_energy(green, material, moments, f.jacobian_cubic_metres, two, bits,
-                                partition_add(projected_live, native_tensor_slots), math);
+    auto energy = projected_strain_energy(green, material, moments, f.jacobian_cubic_metres, two,
+                                          bits, partition_add(projected_live, native_tensor_slots),
+                                          math, storage.products);
 
     auto& stress = storage.second;
     second_piola(green.value, material, math, stress);
@@ -2235,7 +2242,7 @@ core::PlannedBuffer<R> integrate_tangent_polynomial(std::span<const R> coefficie
     // number of terms spans at least one full thickness polynomial.
     if (count >= strain_depth + 1) {
         if (workspace.size() == 0)
-            workspace = polynomial_workspace(live, math);
+            (void)polynomial_workspace(live, math, workspace);
         if (workspace.size() != 0) {
             try {
                 integer_tangent_moments(coefficient, std::span{keys}.first(count), moments, measure,
@@ -2593,7 +2600,7 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                 const auto [active, count] = active_terms(center, math);
                 auto scratch = allocate<R>(math, strain_slots);
                 if (partition_mul(count, count) > strain_slots)
-                    workspace = polynomial_workspace(retained, math);
+                    (void)polynomial_workspace(retained, math, workspace);
                 Entries entries;
                 for (unsigned second = 0; second < gradient_lanes; ++second) {
                     for (unsigned first = 0; first <= second; ++first) {
@@ -2922,8 +2929,9 @@ core::Result<PgFlatOriginalElasticVolumeAction> integrate_pg_flat_original_elast
                                                              active_live, math, storage);
                         });
                 }
-                auto energy = strain_energy(*green, f, material, moments, f.jacobian_cubic_metres,
-                                            two, partition_add(input_live, stress_width), math);
+                auto energy =
+                    strain_energy(*green, f, material, moments, f.jacobian_cubic_metres, two,
+                                  partition_add(input_live, stress_width), math, storage.products);
                 math.leaf_limits = limits.algebra;
                 math.admit(partition_add(active_live, native_tensor_slots));
                 auto& first_piola = piola_storage(storage.piola, math);
@@ -3043,7 +3051,8 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                 const auto elastic = isotropic(law, math);
                 const auto two = math.constant("2");
                 const auto eight = math.constant("8");
-                GramBuffer shared_products;
+                GramBuffer local_products;
+                auto& shared_products = reuse ? reuse->products : local_products;
                 std::optional<Quadratics> green, mixed, gram;
                 const auto& measure = placement.jacobian_cubic_metres;
                 try {
@@ -3055,10 +3064,11 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                                         reuse ? &reuse->gram : nullptr, &shared_products));
                     auto scratch = energy_workspace(
                         *gram, partition_add(held, 3 * strain_width + reference_live_rationals),
-                        math);
+                        math, shared_products);
+                    const NativeDualClear clear{shared_products};
                     // E(alpha) = green + alpha * mixed + alpha^2 * gram / 2.
                     const auto pair = [&](const Quadratics& x, const Quadratics& y) {
-                        return elastic_pair(x, y, elastic, moments, two, math, scratch.values());
+                        return elastic_pair(x, y, elastic, moments, two, math, scratch);
                     };
                     const auto point = [&](R value) -> PgMaterialEnclosure {
                         auto upper = math.copy(value);
@@ -3089,11 +3099,12 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                                              const ProjectedStrain& projected_mixed,
                                              const ProjectedStrain& projected_gram,
                                              std::uint64_t live) {
-                        auto scratch = energy_workspace(projected_gram.value, live, math);
+                        auto scratch =
+                            energy_workspace(projected_gram.value, live, math, shared_products);
+                        const NativeDualClear clear{shared_products};
                         const auto pair_range = [&](const ProjectedStrain& x,
                                                     const ProjectedStrain& y) {
-                            return pair_estimate(x, y, elastic, moments, two, math,
-                                                 scratch.values());
+                            return pair_estimate(x, y, elastic, moments, two, math, scratch);
                         };
                         auto square = pair_range(projected_mixed, projected_mixed);
                         const auto mixed_green = pair_range(projected_green, projected_gram);

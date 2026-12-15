@@ -55,6 +55,8 @@ struct PgFlatEnergyScratch {
     };
     Terms green, mixed, gram;
     Terms projected_green, projected_mixed, projected_gram;
+    // Gram products finish before integration of the energy coefficients.
+    core::PlannedBuffer<Integer> products;
 };
 
 /// Reuse storage only. Exact and projected evaluations never share values.
