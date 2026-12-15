@@ -9,6 +9,7 @@ namespace uvlas::io::detail {
 struct LoadedCheckpointDirectory;
 
 inline constexpr std::string_view checkpoint_build_record_name = "environment-build";
+inline constexpr core::Index checkpoint_build_record_header_words = 2;
 
 /// Version 1, rank-one u64. Word 0 is 1, word 1 is the UTF-8 byte count. The
 /// remaining words pack the exact uvlas.build-info/1 producer bytes in order,

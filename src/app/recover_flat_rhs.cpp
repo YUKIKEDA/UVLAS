@@ -124,6 +124,24 @@ core::Result<PendingFlatRhs> admit_standalone_flat_rhs(const StaticCaseRecoveryL
         ResumeBudget::restore(snapshot->budget(), {0, true}, *current, clock.elapsed_ns(), stop);
     if (!budget)
         return std::unexpected(budget.error());
+    // Input-independent invariants of pg-flat-rhs-v2 are available before
+    // constructing a basis or tangent. Never expose physical bytes here.
+    using Type = cp::CheckpointDtype;
+    const auto length = [&](std::string_view name, Type type = Type::U64) {
+        return snapshot->required_vector_length(name, type, stop);
+    };
+    const auto high = length(coupling::detail::checkpoint_flat_projected_rhs_high_name, Type::F64);
+    const auto low = length(coupling::detail::checkpoint_flat_projected_rhs_low_name, Type::F64);
+    const auto build = length(cp::checkpoint_build_record_name);
+    if (!high || !low || *high != *low || !build ||
+        *build <= cp::checkpoint_build_record_header_words ||
+        length(cp::checkpoint_pg_gram_execution_name) != cp::checkpoint_pg_gram_execution_words ||
+        length(cp::checkpoint_thread_controls_name) != cp::checkpoint_thread_controls_words ||
+        length(cp::checkpoint_runtime_images_name) != cp::checkpoint_runtime_images_words)
+        return std::unexpected(core::Failure{stop.stop_requested()
+                                                 ? core::FailureCode::Cancelled
+                                                 : core::FailureCode::CheckpointCorrupt,
+                                             operation});
     return PendingFlatRhs{std::move(*snapshot), budget->execution_limit_ns()};
 }
 

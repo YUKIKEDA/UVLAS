@@ -331,6 +331,29 @@ core::Result<PendingCheckpoint> PendingCheckpoint::read(const std::filesystem::p
     });
 }
 
+core::Result<core::Index>
+PendingCheckpoint::required_vector_length(std::string_view name, CheckpointDtype type,
+                                          const std::stop_token& stop) const noexcept {
+    if (stop.stop_requested())
+        return std::unexpected(core::Failure{cancelled, recover});
+    if (saved_.manifest.size() == 0)
+        return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, recover});
+    for (core::Index i = 0; i < saved_.manifest.size(); ++i) {
+        if (stop.stop_requested())
+            return std::unexpected(core::Failure{cancelled, recover});
+        const auto entry = saved_.manifest.at(i);
+        if (!entry)
+            return std::unexpected(entry.error());
+        if (entry->name != name)
+            continue;
+        const auto& header = entry->header;
+        if (header.dtype == type && header.shape.size() == 1 && header.shape.front() > 0)
+            return header.shape.front();
+        break;
+    }
+    return std::unexpected(core::Failure{corrupt, recover});
+}
+
 core::Result<LoadedCheckpointDirectory>
 PendingCheckpoint::release(const CheckpointFingerprints& expected,
                            const std::stop_token& stop) && noexcept {

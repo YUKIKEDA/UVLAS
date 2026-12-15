@@ -27,7 +27,7 @@ read_checkpoint_resume_budget(const LoadedCheckpointDirectory&, core::ResourcePl
                               const std::stop_token&) noexcept;
 
 /// Check syntax, hashes and physical codec once. Only the budget can be
-/// consulted before preparation supplies all seven expected fingerprints.
+/// decoded before preparation supplies all seven expected fingerprints.
 class PendingCheckpoint {
 public:
     [[nodiscard]] static core::Result<PendingCheckpoint>
@@ -37,6 +37,10 @@ public:
     [[nodiscard]] CheckpointResumeBudget budget() const noexcept {
         return budget_;
     }
+    /// Inspect manifest metadata without releasing the authenticated payloads.
+    [[nodiscard]] core::Result<core::Index>
+    required_vector_length(std::string_view, CheckpointDtype,
+                           const std::stop_token&) const noexcept;
     [[nodiscard]] core::Result<LoadedCheckpointDirectory>
     release(const CheckpointFingerprints&, const std::stop_token&) && noexcept;
 
