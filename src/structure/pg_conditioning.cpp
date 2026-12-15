@@ -1,6 +1,7 @@
 #include "pg_composed_basis.hpp"
 #include "pg_conditioned_volume_row.hpp"
 #include "pg_conditioning_factor.hpp"
+#include "pg_reference_accumulate.hpp"
 #include "pg_reference_arithmetic.hpp"
 #include "pg_reference_hash.hpp"
 
@@ -410,7 +411,7 @@ PgConditioningCertificate::evaluate(const PgReferencePoint& query, PgRankBasisCo
 }
 
 core::Result<detail::PgConditionedVolumeRow> detail::PgConditionedVolumeRow::evaluate(
-    const PgConditioningCertificate& certificate, const PgReferenceVolumePoint& query,
+    const PgConditioningCertificate& certificate, const PgReferencePoint& query,
     const PgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
     return partition_entry([&]() -> core::Result<PgConditionedVolumeRow> {
         ReferenceArithmetic math{limits, plan};
@@ -436,16 +437,22 @@ core::Result<detail::PgConditionedVolumeRow> detail::PgConditionedVolumeRow::eva
             row[i] = {math.add(r[0], math.mul(half_z_squared, c[0])),
                       math.mul(z, math.div(p[0], g_squared))};
         }
-        ReferenceRadicals field{math, point.reference.g};
+        // The upper triangular transform is applied backwards. Each coefficient
+        // of 1 and sqrt(g) is accumulated in its own exact rational.
+        ExactRational weight, product;
         for (std::size_t end = row.size(); end != 0; --end) {
             const auto j = end - 1;
             PgReferenceScalar combined{};
             for (std::size_t i = 0; i <= j; ++i) {
                 math.visit(1);
-                if (accepted.transform.values()[packed(i, j)] == 0)
+                const auto& units = accepted.transform.values()[packed(i, j)];
+                if (units == 0)
                     continue;
-                const auto weight = entry(math, accepted, i, j);
-                combined = field.add(combined, field.scale(row[i], weight));
+                math.charge();
+                weight = rank_materialize_dyadic(units, accepted.transform_scale, math.leaf_limits,
+                                                 math.plan, &weight);
+                accumulate_exact_product(math, combined.rational, row[i].rational, weight, product);
+                accumulate_exact_product(math, combined.radical, row[i].radical, weight, product);
             }
             row[j] = std::move(combined);
         }

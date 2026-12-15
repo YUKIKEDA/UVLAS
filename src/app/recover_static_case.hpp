@@ -88,10 +88,33 @@ struct StaticCaseRecoveryHostLimits {
     std::optional<std::uint64_t> maximum_wall_nanoseconds;
 };
 
+struct StaticCasePreparation {
+    StaticCaseRecoveryInput prepared;
+    std::unique_ptr<core::ResourcePlan> memory;
+};
+
+/// Convert the already acquired Case. The caller keeps the validated input and
+/// its external references alive throughout the synchronous preparation.
+[[nodiscard]] std::expected<StaticCasePreparation, CaseValidationFailure>
+prepare_static_input(const ValidatedCase&, const std::filesystem::path& requirements,
+                     StaticCaseRecoveryHostLimits, const structure::PgReferenceLimits&) noexcept;
+
+/// A synchronous solve borrows the original snapshot and a per-call preparation.
+struct StaticCaseView {
+    const ValidatedCase& validated;
+    const StaticCaseRecoveryInput& prepared;
+    core::ResourcePlan* memory;
+};
+
 struct StaticCaseRecoveryLaunch {
     ValidatedCase validated;
     StaticCaseRecoveryInput prepared;
     std::unique_ptr<core::ResourcePlan> memory;
+
+    [[nodiscard]] StaticCaseView view() const& noexcept {
+        return {validated, prepared, memory.get()};
+    }
+    [[nodiscard]] StaticCaseView view() const&& = delete;
 };
 
 [[nodiscard]] std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure>

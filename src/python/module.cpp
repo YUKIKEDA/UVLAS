@@ -717,14 +717,28 @@ void bind_state(py::module_& module) {
         "Commit a current qualified child while preserving its immutable parent; consumes "
         "trial/packet only on success.");
 }
-Reply static_result(const std::filesystem::path& original,
-                    const std::filesystem::path& requirements,
-                    const std::filesystem::path* checkpoint) {
-    return boundary(checkpoint ? core::Operation::Recover : core::Operation::PrepareModel, [&] {
+template <typename Case>
+Reply static_prepare(const Case& original, const std::filesystem::path& requirements) {
+    return boundary(core::Operation::PrepareModel, [&] {
         const auto result = [&] {
             const py::gil_scoped_release release;
-            return checkpoint ? uvlas::app::resume_case(*checkpoint, original, requirements)
-                              : uvlas::app::run_case(original, requirements);
+            return uvlas::app::check_static_case(original, requirements);
+        }();
+        if (!result) {
+            Reply failure{result.error().failure};
+            failure.diagnostic = uvlas::app::resume_diagnostic(result.error());
+            return failure;
+        }
+        return Reply{py::none()};
+    });
+}
+
+template <typename Call>
+Reply static_result(core::Operation operation, Call call) {
+    return boundary(operation, [&] {
+        const auto result = [&] {
+            const py::gil_scoped_release release;
+            return call();
         }();
         if (!result) {
             Reply failure{result.error().failure};
@@ -951,36 +965,36 @@ PYBIND11_MODULE(_uvlas, module) {
         py::arg("document"), py::arg("reference_root") = py::none(),
         "Copy a schema dictionary and validate it with an optional external-reference root.");
     module.def(
-        "prepare",
-        [](const std::filesystem::path& original, const std::filesystem::path& requirements) {
-            return boundary(core::Operation::PrepareModel, [&] {
-                const auto result = [&] {
-                    const py::gil_scoped_release release;
-                    return uvlas::app::check_static_case(original, requirements);
-                }();
-                if (!result) {
-                    Reply failure{result.error().failure};
-                    failure.diagnostic = uvlas::app::resume_diagnostic(result.error());
-                    return failure;
-                }
-                return Reply{py::none()};
-            });
-        },
-        py::arg("case").none(false), py::kw_only(), py::arg("si_requirements").none(false),
+        "prepare", &static_prepare<std::filesystem::path>, py::arg("case").none(false),
+        py::kw_only(), py::arg("si_requirements").none(false),
         "Verify the static reference configuration without solving or writing files. Success holds "
         "None.");
+    module.def("prepare", &static_prepare<uvlas::app::ValidatedCase>, py::arg("case").none(false),
+               py::kw_only(), py::arg("si_requirements").none(false),
+               "Prepare an owned Case from its original snapshot and verified references.");
     module.def(
         "run",
         [](const std::filesystem::path& original, const std::filesystem::path& requirements) {
-            return static_result(original, requirements, nullptr);
+            return static_result(core::Operation::PrepareModel,
+                                 [&] { return uvlas::app::run_case(original, requirements); });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements").none(false),
         "Run a static flat Case file and return its published status as owned UTF-8 bytes.");
     module.def(
+        "run",
+        [](const uvlas::app::ValidatedCase& input, const std::filesystem::path& requirements) {
+            return static_result(core::Operation::PrepareModel,
+                                 [&] { return uvlas::app::run_case(input, requirements); });
+        },
+        py::arg("case").none(false), py::kw_only(), py::arg("si_requirements").none(false),
+        "Run an owned static Case and publish under its acquired directory.");
+    module.def(
         "resume",
         [](const std::filesystem::path& checkpoint_dir, const std::filesystem::path& original,
            const std::filesystem::path& requirements) {
-            return static_result(original, requirements, &checkpoint_dir);
+            return static_result(core::Operation::Recover, [&] {
+                return uvlas::app::resume_case(checkpoint_dir, original, requirements);
+            });
         },
         py::arg("checkpoint_dir").none(false), py::kw_only(), py::arg("case").none(false),
         py::arg("si_requirements").none(false),

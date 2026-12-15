@@ -29,6 +29,26 @@ extern "C" NTSYSAPI NTSTATUS NTAPI NtSetInformationFile(HANDLE, PIO_STATUS_BLOCK
 #endif
 
 namespace uvlas::io::detail {
+struct ResultDirectoryAccess {
+    static auto native(const ReadRoot& root) noexcept {
+        return root.directory_.get();
+    }
+#ifdef _WIN32
+    // Obtain the required access when looking up the anchored parent. A nested
+    // directory is opened by NtCreateFile, not by CreateFileW for ReOpenFile.
+    static core::Result<ReadRoot> child(const ReadRoot& root, const NormalizedReferencePath& path,
+                                        core::ResourcePlan& plan,
+                                        const std::stop_token& stop) noexcept {
+        auto entry = root.open_relative(path, true, plan, stop, nullptr, true);
+        if (!entry)
+            return std::unexpected(entry.error());
+        return ReadRoot{std::move(entry->handle), std::move(entry->parents)};
+    }
+    static HANDLE take(ReadRoot& root) noexcept {
+        return root.directory_.release();
+    }
+#endif
+};
 namespace {
 
 constexpr auto save = core::Operation::SaveCheckpoint;
@@ -118,12 +138,15 @@ const RawHandle invalid_handle = nullptr;
            (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
 }
 
-[[nodiscard]] NativeResult<RawHandle> open_parent(const std::filesystem::path& parent) noexcept {
+[[nodiscard]] NativeResult<RawHandle> open_parent(const std::filesystem::path& parent,
+                                                  const ReadRoot* root = nullptr) noexcept {
     constexpr DWORD access = FILE_LIST_DIRECTORY | FILE_ADD_SUBDIRECTORY | FILE_TRAVERSE |
                              FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-    const auto handle = CreateFileW(
-        parent.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    constexpr DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    constexpr DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+    const auto handle =
+        root ? ReOpenFile(ResultDirectoryAccess::native(*root), access, share, flags)
+             : CreateFileW(parent.c_str(), access, share, nullptr, OPEN_EXISTING, flags, nullptr);
     if (handle == INVALID_HANDLE_VALUE) {
         return std::unexpected(native_error());
     }
@@ -317,10 +340,12 @@ constexpr RawHandle invalid_handle = -1;
     return handle;
 }
 
-[[nodiscard]] auto open_parent(const std::filesystem::path& parent) noexcept {
+[[nodiscard]] auto open_parent(const std::filesystem::path& parent,
+                               const ReadRoot* root = nullptr) noexcept {
     constexpr open_how how{O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, RESOLVE_NO_SYMLINKS};
-    return own_fd(
-        static_cast<int>(::syscall(SYS_openat2, AT_FDCWD, parent.c_str(), &how, sizeof(how))));
+    const int base = root ? ResultDirectoryAccess::native(*root) : AT_FDCWD;
+    return own_fd(static_cast<int>(
+        ::syscall(SYS_openat2, base, root ? "." : parent.c_str(), &how, sizeof(how))));
 }
 
 [[nodiscard]] NativeResult<RawHandle> create_stage(RawHandle parent, const Name& name) noexcept {
@@ -767,14 +792,15 @@ core::Result<void> publish_result_directory(const std::filesystem::path& destina
                                             const ResolvedResultDocuments& bundle,
                                             core::ResourcePlan& plan, const std::stop_token& stop,
                                             std::optional<std::string_view> observations_csv,
-                                            const PublicationDeadline* deadline) noexcept {
+                                            const PublicationDeadline* deadline,
+                                            const ReadRoot* root) noexcept {
     constexpr auto operation = core::Operation::WriteResults;
     return core::guard_entry(operation, Code::InvalidInput, {}, [&]() -> core::Result<void> {
         const Publication state{stop, nullptr, {}, operation};
         if (stop.stop_requested())
             return state.fail(Stage::Preflight, Code::Cancelled);
         const auto leaf = destination.filename();
-        if (leaf.empty() || leaf == "." || leaf == ".." ||
+        if ((root && destination.has_root_path()) || leaf.empty() || leaf == "." || leaf == ".." ||
             destination.native().find(std::filesystem::path::value_type{}) !=
                 std::filesystem::path::string_type::npos)
             return state.fail(Stage::Preflight, Code::InvalidInput);
@@ -800,8 +826,31 @@ core::Result<void> publish_result_directory(const std::filesystem::path& destina
             static_cast<core::Index>(std::min(largest, block_size)), operation);
         if (!scratch)
             return std::unexpected(scratch.error());
-        const auto raw_parent = open_parent(
-            destination.has_parent_path() ? destination.parent_path() : std::filesystem::path{"."});
+        // Keep any intermediate directory handles alive until the stage is committed.
+        const auto parent_path = destination.parent_path();
+        std::optional<ReadRoot> nested;
+        if (root && !parent_path.empty()) {
+            const auto text = parent_path.generic_u8string();
+            const auto path =
+                normalize_reference_path({reinterpret_cast<const char*>(text.data()), text.size()},
+                                         {4096, 4096, 128}, plan, stop, nullptr);
+            if (!path)
+                return state.fail(Stage::OpenParent, path.error().code);
+#ifdef _WIN32
+            auto held = ResultDirectoryAccess::child(*root, *path, plan, stop);
+#else
+            auto held = root->open_directory(*path, plan, stop);
+#endif
+            if (!held)
+                return state.fail(Stage::OpenParent, held.error().code);
+            nested.emplace(std::move(*held));
+        }
+        const auto raw_parent =
+#ifdef _WIN32
+            nested ? NativeResult<RawHandle>{ResultDirectoryAccess::take(*nested)} :
+#endif
+                   open_parent(parent_path.empty() ? std::filesystem::path{"."} : parent_path,
+                               nested ? &*nested : root);
         if (!raw_parent)
             return state.fail_io(Stage::OpenParent, raw_parent.error());
         const Handle parent{*raw_parent};

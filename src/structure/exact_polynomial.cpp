@@ -486,6 +486,11 @@ core::Result<ExactRational> ExactRational::from_integer_pair(std::string_view nu
 }
 core::Result<ExactRational> ExactRational::from_binary64(double input, const ExactLimits& limits,
                                                          core::ResourcePlan& plan) noexcept {
+    return ExactFactory::binary64(input, limits, plan, nullptr);
+}
+core::Result<ExactRational> detail::ExactFactory::binary64(double input, const ExactLimits& limits,
+                                                           core::ResourcePlan& plan,
+                                                           ExactRational* scratch) noexcept {
     return entry(limits, [&]() -> core::Result<ExactRational> {
         const auto word = std::bit_cast<std::uint64_t>(input);
         const auto exponent = (word >> 52) & 0x7ff;
@@ -510,7 +515,8 @@ core::Result<ExactRational> ExactRational::from_binary64(double input, const Exa
             if ((word >> 63) != 0)
                 n.backend().negate();
         }
-        return ExactFactory::rational(fraction(std::move(n), std::move(d)), limits, plan, info);
+        return ExactFactory::rational(fraction(std::move(n), std::move(d)), limits, plan, info,
+                                      scratch);
     });
 }
 core::Result<ExactRational> ExactRational::from_decimal(std::string_view input,

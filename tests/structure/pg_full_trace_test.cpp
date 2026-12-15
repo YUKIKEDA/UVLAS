@@ -1,4 +1,8 @@
+#include "pg_beam_axial.hpp"
 #include "pg_conditioning_test_support.hpp"
+#include "pg_flat_elastic_action.hpp"
+#include "pg_rigid_trace_action.hpp"
+#include "pg_trace_test_support.hpp"
 
 #include <algorithm>
 #include <string>
@@ -13,59 +17,7 @@ using namespace uvlas::structure;
 using namespace partition_test;
 using namespace pg_conditioning_test;
 
-PgPreparedPatch patch(Fixture& f, const PgReferenceFrame& frame, core::Workspace& ws,
-                      core::ResourcePlan& plan) {
-    const auto limits = query_limits();
-    auto basis = make_basis(f, frame, ws, plan);
-    auto gram = take(PgFlatGram::prepare(std::move(basis), 256, {limits, steps}, ws, plan));
-    auto accepted =
-        take(std::move(gram).generate_and_certify({320, 246}, {profile, steps, {}}, ws, plan));
-    return take(PgPreparedPatch::prepare(std::move(accepted), limits, ws, plan));
-}
-
-const PgIntegrationPartition& partition(const PgPreparedPatch& patch) {
-    return take(take(patch.conditioning().reference_basis())->source()).partition;
-}
-
-struct EdgeRange {
-    core::Index edge{};
-    ExactRational first, last;
-    bool increasing = true;
-};
-
-std::vector<EdgeRange> vertical_edges(Fixture& fixture, const PgPreparedPatch& patch, const Q& s,
-                                      const Q& scale) {
-    const auto& part = partition(patch);
-    const auto vertices = take(part.vertices());
-    const auto edges = take(part.edges());
-    std::vector<EdgeRange> result;
-    for (std::size_t i = 0; i < edges.size(); ++i) {
-        const auto& edge = edges[i];
-        if (!edge.external)
-            continue;
-        const auto& a = vertices[static_cast<std::size_t>(edge.vertices[0])];
-        const auto& b = vertices[static_cast<std::size_t>(edge.vertices[1])];
-        if (q(a.s) != s || q(b.s) != s)
-            continue;
-        const Q x = q(a.t) * scale, y = q(b.t) * scale;
-        const auto lo = std::min(x, y), hi = std::max(x, y);
-        result.push_back({static_cast<core::Index>(i), rat(fixture, numerator(lo), denominator(lo)),
-                          rat(fixture, numerator(hi), denominator(hi)), x < y});
-    }
-    std::ranges::sort(result, [](const auto& a, const auto& b) { return q(a.first) < q(b.first); });
-    return result;
-}
-
-std::vector<PgTraceEdgeSpan> edge_spans(std::span<const EdgeRange> ranges,
-                                        const ExactRational& zero, const ExactRational& one,
-                                        std::optional<core::Index> layer = {}) {
-    std::vector<PgTraceEdgeSpan> result;
-    result.reserve(ranges.size());
-    for (const auto& edge : ranges)
-        result.push_back({edge.edge, edge.first, edge.last, edge.increasing ? zero : one,
-                          edge.increasing ? one : zero, layer});
-    return result;
-}
+using namespace pg_trace_test;
 
 std::vector<PgCartesianExactPosition> states(Fixture& f, std::size_t count, std::size_t offset) {
     std::vector<PgCartesianExactPosition> output(count);
@@ -826,4 +778,614 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
     REQUIRE(have_duplicate);
     check_failure(chart.lift_rhs(rb, {identity, inconsistent}, limits_for_action, workspace, plan),
                   core::FailureCode::InvalidInput);
+}
+
+namespace {
+void verify_beam_motion(Fixture& f, const PgPreparedPatch& patch_data,
+                        const PgRigidSupportRows& support,
+                        const uvlas::structure::detail::PgBeamTraceInput& source,
+                        const PgReferenceLimits& limits, core::ResourcePlan& plan,
+                        const Q& endpoint_power) {
+    using namespace uvlas::structure::detail;
+    using V = PgCartesianExactPosition;
+    const V acceleration{f.r("1"), f.r("-2"), f.r("4")};
+    const V alpha{f.r("1"), f.r("4"), f.r("-2")};
+    const auto exact_value = [&](const Q& value) {
+        return rat(f, numerator(value), denominator(value));
+    };
+    std::vector<V> speed(source.coordinates.size()), second(source.coordinates.size());
+    // Direct world-axis derivatives of the current patch about the endpoint.
+    // B omega=(2,5,3), B alpha=(1,-2,-4).
+    for (std::size_t i = 0; i < speed.size(); ++i) {
+        const auto& w = q(patch_data.translation()[i]);
+        const auto& x = source.coordinates[i];
+        const Q a = q(x[0]) - 6 * w, b = q(x[1]) - 6 * w, c = q(x[2]) + 5 * w;
+        speed[i] = {exact_value(-5 * w - 3 * b + 5 * c), exact_value(2 * w + 3 * a - 2 * c),
+                    exact_value(3 * w - 5 * a + 2 * b)};
+        second[i] = {exact_value(w - 34 * a + 14 * b + 4 * c),
+                     exact_value(-2 * w + 6 * a - 13 * b + 14 * c),
+                     exact_value(4 * w + 8 * a + 16 * b - 29 * c)};
+    }
+    const PgBeamTraceMotion motion{source.chart,
+                                   source.coordinates,
+                                   speed,
+                                   second,
+                                   source.multipliers,
+                                   source.reference_endpoint,
+                                   source.endpoint,
+                                   source.reference_attachment,
+                                   source.attachment,
+                                   source.delta_endpoint_metres,
+                                   acceleration,
+                                   source.delta_endpoint_right_radians,
+                                   alpha};
+    auto invalid = motion;
+    invalid.acceleration = motion.acceleration.first(second.size() - 1);
+    check_failure(evaluate_pg_beam_motion(support, invalid, limits, plan),
+                  core::FailureCode::InvalidInput);
+    auto stopped = limits;
+    stopped.cancellation = requested_stop_token();
+    check_failure(evaluate_pg_beam_motion(support, motion, stopped, plan),
+                  core::FailureCode::Cancelled);
+    const auto result = take(evaluate_pg_beam_motion(support, motion, limits, plan));
+    const auto& stat = result.action.work;
+    CAPTURE(stat.scalar_operations, stat.allocated_owned_payload_bytes);
+    for (std::size_t i = 0; i < result.action.gap.size(); ++i)
+        for (std::size_t k = 0; k < 3; ++k) {
+            CHECK(result.action.gap.values()[i][k].sign() == 0);
+            CHECK(result.action.differential.values()[i][k].sign() == 0);
+            CHECK(result.acceleration_gap.values()[i][k].sign() == 0);
+        }
+    CHECK(q(result.endpoint_power) == endpoint_power);
+    CHECK(q(result.shell_power) == Q(-endpoint_power));
+    REQUIRE(stat.allocated_owned_payload_bytes > 0);
+    core::ResourcePlan small{stat.allocated_owned_payload_bytes - 1};
+    check_failure(evaluate_pg_beam_motion(support, motion, limits, small),
+                  core::FailureCode::ResourceExceeded);
+    auto cap_limits = limits;
+    cap_limits.maximum_scalar_operations = stat.scalar_operations;
+    cap_limits.maximum_partition_visits = stat.partition_visits;
+    core::ResourcePlan matched{stat.allocated_owned_payload_bytes};
+    const auto replay = take(evaluate_pg_beam_motion(support, motion, cap_limits, matched));
+    CHECK(replay.shell_power == result.shell_power);
+    --cap_limits.maximum_scalar_operations;
+    check_failure(evaluate_pg_beam_motion(support, motion, cap_limits, plan),
+                  core::FailureCode::ResourceExceeded);
+    REQUIRE(take(support.chart().identity()) == source.chart);
+
+    // A pure velocity mismatch in x and acceleration mismatch in z
+    // must remain visible in the original, unreduced equations.
+    for (std::size_t i = 0; i < speed.size(); ++i) {
+        const auto& w = q(patch_data.translation()[i]);
+        speed[i][0] = exact_value(q(speed[i][0]) + 3 * w);
+        second[i][2] = exact_value(q(second[i][2]) - 7 * w);
+    }
+    const auto mismatch = take(evaluate_pg_beam_motion(support, motion, limits, plan));
+    const auto& action = mismatch.action;
+    const Q total = q(mismatch.endpoint_power) + q(mismatch.shell_power);
+    CHECK(total == 3);
+    CHECK(work(source.multipliers, action.differential.values()) == total);
+    Q projected = work(second, action.shell_force.values());
+    for (std::size_t j = 0; j < 3; ++j) {
+        projected +=
+            q(action.world_force[j]) * q(acceleration[j]) + q(action.local_moment[j]) * q(alpha[j]);
+        for (std::size_t k = 0; k < 3; ++k)
+            projected +=
+                q(motion.body_omega[j]) * q(action.geometric[3 * j + k]) * q(motion.body_omega[k]);
+    }
+    CHECK(projected == 21);
+    CHECK(work(source.multipliers, mismatch.acceleration_gap.values()) == projected);
+}
+
+void verify_beam_trace(Fixture& f, const PgPreparedPatch& patch_data,
+                       const PgRigidSupportRows& support,
+                       const uvlas::structure::detail::PgRigidTraceInput& point,
+                       const PgReferenceLimits& limits, core::ResourcePlan& plan,
+                       const std::array<Q, 3>& direct, const Q& t, const Q& z, const Q& local) {
+    using namespace uvlas::structure::detail;
+    using V = PgCartesianExactPosition;
+    const auto matrix = [&](std::array<int, 9> entries) {
+        BeamMatrix3 result;
+        for (std::size_t j = 0; j < 9; ++j)
+            result[j] = f.r(std::to_string(entries[j]));
+        return result;
+    };
+    const auto b0 = matrix({0, -1, 0, 1, 0, 0, 0, 0, 1}), b = matrix({1, 0, 0, 0, 0, 1, 0, -1, 0});
+    const auto a0 = matrix({1, 0, 0, 0, -1, 0, 0, 0, -1});
+    auto a = matrix({0, -1, 0, 0, 0, -1, 1, 0, 0});
+    const V start{f.r("-1"), f.r("2"), f.r("3")};
+    V end{f.r("6"), f.r("6"), f.r("-5")};
+    const PgBeamTraceInput coupled{point.chart,
+                                   point.coordinates,
+                                   point.direction,
+                                   point.multipliers,
+                                   {b0, start},
+                                   {b, end},
+                                   {a0, point.reference_origin},
+                                   {a, point.origin},
+                                   point.delta_origin,
+                                   point.delta_angle};
+
+    end[2] = f.r("-4");
+    check_failure(evaluate_pg_beam_trace(support, coupled, limits, plan),
+                  core::FailureCode::InvalidInput);
+    end[2] = f.r("-5");
+    a[1] = f.r("1");
+    a[5] = f.r("1");
+    check_failure(evaluate_pg_beam_trace(support, coupled, limits, plan),
+                  core::FailureCode::InvalidInput);
+    a[1] = f.r("-1");
+    a[5] = f.r("-1");
+    auto stale = coupled;
+    stale.chart.bytes[0] ^= std::byte{1};
+    check_failure(evaluate_pg_beam_trace(support, stale, limits, plan),
+                  core::FailureCode::StaleGeneration);
+    auto stopped = limits;
+    stopped.cancellation = requested_stop_token();
+    check_failure(evaluate_pg_beam_trace(support, coupled, stopped, plan),
+                  core::FailureCode::Cancelled);
+    CHECK(take(support.chart().identity()) == point.chart);
+    const auto action = take(evaluate_pg_beam_trace(support, coupled, limits, plan));
+    CAPTURE(action.work.scalar_operations, action.work.allocated_owned_payload_bytes);
+    auto exact = limits;
+    exact.maximum_scalar_operations = action.work.scalar_operations;
+    exact.maximum_partition_visits = action.work.partition_visits;
+    REQUIRE(action.work.allocated_owned_payload_bytes > 0);
+    core::ResourcePlan tight{action.work.allocated_owned_payload_bytes - 1};
+    check_failure(evaluate_pg_beam_trace(support, coupled, exact, tight),
+                  core::FailureCode::ResourceExceeded);
+    core::ResourcePlan matching{action.work.allocated_owned_payload_bytes};
+    const auto replay = take(evaluate_pg_beam_trace(support, coupled, exact, matching));
+    CHECK(replay.geometric == action.geometric);
+    --exact.maximum_scalar_operations;
+    check_failure(evaluate_pg_beam_trace(support, coupled, exact, plan),
+                  core::FailureCode::ResourceExceeded);
+
+    // Evaluate the physical point directly about the endpoint, bypassing
+    // the intermediate frame and all polynomial row maps.
+    const std::array<Q, 3> moment{3 * z - 5, 2 * t - z - 1, 4 - 3 * t};
+    const std::array<Q, 3> rate{14 - 3 * z, 3 * t - 8, 7 - 5 * t + 2 * z};
+    const std::array force{-1, -2, 3};
+    std::array<Q, 3> observed{};
+    const auto rows = support.chart().original().original_rows();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto& row = rows[i];
+        for (const auto& value : action.gap.values()[i])
+            CHECK(value.sign() == 0);
+        if (row.source_overlap != 0)
+            continue;
+        const Q factor = power(local, row.power) * power(z, static_cast<core::Index>(row.field));
+        for (std::size_t j = 0; j < 3; ++j)
+            observed[j] += factor * q(action.differential.values()[i][j]);
+    }
+    Q endpoint, shell;
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK(q(action.world_force[i]) == force[i]);
+        CHECK(q(action.local_moment[i]) == moment[i]);
+        CHECK(observed[i] == Q(direct[i] - rate[i]));
+        shell -= force[i] * direct[i];
+        endpoint += q(action.world_force[i]) * q(point.delta_origin[i]) +
+                    q(action.local_moment[i]) * q(point.delta_angle[i]);
+    }
+    REQUIRE(endpoint != 0);
+    CHECK(endpoint == Q(-rate[0] - 2 * rate[1] + 3 * rate[2]));
+    CHECK(work(point.direction, action.shell_force.values()) == shell);
+    CHECK(work(action.differential.values(), point.multipliers) == Q(shell + endpoint));
+
+    verify_beam_motion(f, patch_data, support, coupled, limits, plan, endpoint);
+    // The projected action of the unnormalised quaternion (2,u) on
+    // the physical radius in endpoint coordinates, dotted with B^T F.
+    const std::array<Q, 3> radius{t - 2, -2, z - 3};
+    const auto projected = [&](int x, int y, int w) -> Q {
+        return -((4 + x * x - y * y - w * w) * radius[0] + (2 * x * y - 4 * w) * radius[1] +
+                 (2 * x * w + 4 * y) * radius[2]) -
+               3 * ((2 * x * y + 4 * w) * radius[0] + (4 - x * x + y * y - w * w) * radius[1] +
+                    (2 * y * w - 4 * x) * radius[2]) -
+               2 * ((2 * x * w - 4 * y) * radius[0] + (2 * y * w + 4 * x) * radius[1] +
+                    (4 - x * x - y * y + w * w) * radius[2]);
+    };
+    const auto centre = projected(0, 0, 0);
+    for (const auto& u : std::array<std::array<int, 3>, 7>{
+             {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 1, 0}, {1, 0, 1}, {0, 1, 1}, {2, -3, 5}}}) {
+        const auto plus = projected(u[0], u[1], u[2]);
+        const auto minus = projected(-u[0], -u[1], -u[2]);
+        const int d = 4 + u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+        Q first, second;
+        for (std::size_t i = 0; i < 3; ++i) {
+            first += u[i] * q(action.local_moment[i]);
+            for (std::size_t j = 0; j < 3; ++j) {
+                CHECK(action.geometric[3 * i + j] == action.geometric[3 * j + i]);
+                second += u[i] * u[j] * q(action.geometric[3 * i + j]);
+            }
+        }
+        CAPTURE(u, first, second, endpoint);
+        CHECK(first == Q((plus - minus) / 8));
+        CHECK(second == Q((plus + minus - d * centre / 2) / 4));
+    }
+}
+} // namespace
+
+TEST_CASE("PG attachment transfers a full trace to a finite right rotation",
+          "[CN-D02][CN-D03][CN-D04][CN-D09][SH-D05][BM-D01][V-JOINT][negative][verification]") {
+    using namespace uvlas::structure::detail;
+    using V = PgCartesianExactPosition;
+    Fixture f;
+    const auto one = f.r("1"), zero = f.r("0");
+    std::array<ExactRational, 9> identity;
+    for (auto i : {0U, 4U, 8U})
+        identity[i] = f.r("1");
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    core::ResourcePlan plan{profile};
+    const V origin{};
+    auto model = patch(f, {identity, origin, one}, workspace, plan);
+    const auto edges = vertical_edges(f, model, Q{1}, Q{1});
+    const auto spans = edge_spans(edges, zero, one);
+    auto limits = query_limits();
+    limits.maximum_scalar_operations = 300'000'000;
+    limits.maximum_partition_visits = 100'000'000;
+    const auto basis = take(model.info()).identity;
+    const auto trace = take(PgFullTrace::prepare_support(
+        model, spans, basis, model.reference_coordinates(), {limits, 30000}, workspace, plan));
+    constexpr PgConstraintId id{71};
+    const std::array patches{PgConstraintPatchBinding{numerics::PatchId{12}, model}};
+    const std::array sources{PgConstraintTraceBinding{id, trace, 0, {}}};
+    auto global = take(PgGlobalConstraints::prepare(patches, sources, {limits, 1, 1, 4096, 30000},
+                                                    workspace, plan));
+    limits.algebra.maximum_value_bits = 65536;
+    limits.algebra.maximum_work_bits = 262144;
+    auto chart =
+        take(PgSparseChart::prepare(std::move(global), {limits, 140, 140, 12000}, workspace, plan));
+    const auto stamp = take(chart.identity());
+    const auto count = trace.original_rows().size();
+    const auto support = take(PgRigidSupportRows::prepare(
+        std::move(chart), patches, std::array{id}, {limits, limits, count}, workspace, plan));
+    const auto reference = model.reference_coordinates();
+    const auto lambda = states(f, count, 2), dq = states(f, reference.size(), 5);
+    const V pivot{f.r("2"), f.r("-1"), f.r("1")};
+    const V p{f.r("3"), f.r("4"), f.r("-2")};
+    const V dp{f.r("-5"), f.r("2"), f.r("3")};
+    const V angle{f.r("2"), f.r("-3"), f.r("5")};
+    std::array<ExactRational, 9> rotation;
+    for (auto i : {1U, 5U, 6U})
+        rotation[i] = f.r("1");
+
+    // Use the unnormalised quaternion (2,u), then cycle the Cartesian axes.
+    // Build the entire patch before restricting it to the material edge.
+    using Axis = std::array<int, 3>;
+    const auto coordinates = [&](Axis u) {
+        const int x = u[0], y = u[1], z = u[2];
+        const int d = 4 + x * x + y * y + z * z;
+        const std::array matrix{
+            d - 2 * (y * y + z * z), 2 * x * y - 4 * z,       2 * x * z + 4 * y,
+            2 * x * y + 4 * z,       d - 2 * (x * x + z * z), 2 * y * z - 4 * x,
+            2 * x * z - 4 * y,       2 * y * z + 4 * x,       d - 2 * (x * x + y * y)};
+        std::vector<V> result(reference.size());
+        for (std::size_t i = 0; i < result.size(); ++i) {
+            const auto& b = q(model.translation()[i]);
+            for (std::size_t j = 0; j < 3; ++j) {
+                Q value = b * q(p[j]);
+                for (std::size_t k = 0; k < 3; ++k)
+                    value +=
+                        matrix[3 * ((j + 1) % 3) + k] * (q(reference[i][k]) - b * q(pivot[k])) / d;
+                result[i][j] = rat(f, numerator(value), denominator(value));
+            }
+        }
+        return result;
+    };
+    const auto moved = coordinates({});
+    const PgRigidTraceInput input{stamp, moved, dq, lambda, pivot, p, rotation, dp, angle};
+    core::ResourcePlan none{0};
+    auto stale = input;
+    stale.chart.bytes[0] ^= std::byte{1};
+    check_failure(evaluate_pg_rigid_trace(support, stale, limits, none),
+                  core::FailureCode::StaleGeneration);
+    auto short_input = input;
+    short_input.multipliers = std::span{lambda}.first(count - 1);
+    check_failure(evaluate_pg_rigid_trace(support, short_input, limits, none),
+                  core::FailureCode::InvalidInput);
+    auto stopped = limits;
+    stopped.cancellation = requested_stop_token();
+    check_failure(evaluate_pg_rigid_trace(support, input, stopped, none),
+                  core::FailureCode::Cancelled);
+    check_failure(evaluate_pg_rigid_trace(support, input, limits, none),
+                  core::FailureCode::ResourceExceeded);
+    rotation[1] = f.r("-1");
+    check_failure(evaluate_pg_rigid_trace(support, input, limits, plan),
+                  core::FailureCode::GeometryInvalid);
+    rotation[1] = f.r("1");
+    REQUIRE(take(support.chart().identity()) == stamp);
+    const auto action = take(evaluate_pg_rigid_trace(support, input, limits, plan));
+    CAPTURE(count, reference.size(), action.work.scalar_operations,
+            action.work.allocated_owned_payload_bytes);
+    REQUIRE(action.work.allocated_owned_payload_bytes > 0);
+    core::ResourcePlan short_plan{action.work.allocated_owned_payload_bytes - 1};
+    check_failure(evaluate_pg_rigid_trace(support, input, limits, short_plan),
+                  core::FailureCode::ResourceExceeded);
+    core::ResourcePlan replay_plan{action.work.allocated_owned_payload_bytes};
+    auto exact_limit = limits;
+    exact_limit.maximum_scalar_operations = action.work.scalar_operations;
+    exact_limit.maximum_partition_visits = action.work.partition_visits;
+    const auto replay = take(evaluate_pg_rigid_trace(support, input, exact_limit, replay_plan));
+    CHECK(replay.geometric == action.geometric);
+    --exact_limit.maximum_scalar_operations;
+    check_failure(evaluate_pg_rigid_trace(support, input, exact_limit, plan),
+                  core::FailureCode::ResourceExceeded);
+    CHECK(take(support.chart().identity()) == stamp);
+    for (const auto& gap : action.gap.values())
+        for (const auto& x : gap)
+            CHECK(x.sign() == 0);
+    const auto apply = [&](std::span<const V> values) {
+        return take(trace.apply({basis, {}, values, {}}, limits, workspace, plan));
+    };
+    const auto base = apply(moved), shell = apply(dq);
+    // A free chart perturbation is invisible on the attachment. The
+    // complete shell must not be restricted to the rigid extension.
+    const auto free_values = states(f, support.chart().free_columns().size(), 4);
+    REQUIRE_FALSE(free_values.empty());
+    const auto mode = take(support.chart().tangent({stamp, free_values}, limits, workspace, plan));
+    REQUIRE(work(mode.values(), mode.values()) > 0);
+    CHECK(work(mode.values(), action.shell_force.values()) == 0);
+    const V stationary{};
+    const PgRigidTraceInput free_input{stamp, moved,    mode.values(), lambda,    pivot,
+                                       p,     rotation, stationary,    stationary};
+    const auto allowed = take(evaluate_pg_rigid_trace(support, free_input, limits, plan));
+    for (const auto& row : allowed.differential.values())
+        for (const auto& component : row)
+            CHECK(component.sign() == 0);
+    const auto dual = take(trace.transpose(lambda, limits, workspace, plan));
+    for (std::size_t i = 0; i < reference.size(); ++i)
+        CHECK(action.shell_force.values()[i] == dual.values()[i]);
+    auto deformed = input;
+    deformed.coordinates = dq;
+    const auto changed = take(evaluate_pg_rigid_trace(support, deformed, limits, plan));
+    for (std::size_t i = 0; i < count; ++i)
+        for (std::size_t k = 0; k < 3; ++k)
+            CHECK(q(changed.gap.values()[i][k]) ==
+                  Q(q(shell.values()[i][k]) - q(base.values()[i][k])));
+
+    // Probe both physical layers without using the polynomial trace to
+    // compute either the point force arm or the point displacement.
+    const auto& overlap = trace.overlaps().front();
+    const Q local("1/3");
+    const Q t = q(overlap.first) + local * (q(overlap.last) - q(overlap.first));
+    const std::array applied{1, 2, -3};
+    for (const Q& z : std::array<Q, 2>{Q("-1/4"), Q("1/4")}) {
+        CAPTURE(t, z);
+        const auto direct =
+            direct_trace(f, model, edges, overlap.left_edge, t, z, Q("1/2"), dq, plan);
+        const std::array<Q, 3> target{4 + t, 3 + z, -3};
+        const std::array<Q, 3> rate{-8 - 2 * z, 1 + 2 * t, 1 - 3 * z - 5 * t};
+        const std::array<Q, 3> moment{z - 3 - 2 * t, 3 * z - 5, -2 - 3 * t};
+        std::vector<V> probe(count);
+        std::array<Q, 3> position_gap{}, derivative{};
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& row = trace.original_rows()[i];
+            if (row.overlap != 0)
+                continue;
+            const Q coefficient =
+                power(local, row.power) * power(z, static_cast<core::Index>(row.field));
+            for (std::size_t j = 0; j < 3; ++j) {
+                const Q value = applied[j] * coefficient;
+                probe[i][j] = rat(f, numerator(value), denominator(value));
+                position_gap[j] += coefficient * q(changed.gap.values()[i][j]);
+                derivative[j] += coefficient * q(action.differential.values()[i][j]);
+            }
+        }
+        auto point = input;
+        point.multipliers = probe;
+        const auto load = take(evaluate_pg_rigid_trace(support, point, limits, plan));
+        Q direct_power;
+        for (std::size_t j = 0; j < 3; ++j) {
+            CHECK(position_gap[j] == Q(direct[j] - target[j]));
+            CHECK(derivative[j] == Q(direct[j] - rate[j]));
+            CHECK(q(load.world_force[j]) == -applied[j]);
+            CHECK(q(load.local_moment[j]) == moment[j]);
+            direct_power += direct[j] * applied[j];
+        }
+        CHECK(work(dq, load.shell_force.values()) == direct_power);
+        verify_beam_trace(f, model, support, point, limits, plan, direct, t, z, local);
+    }
+    std::vector<V> shift(reference.size());
+    for (std::size_t i = 0; i < shift.size(); ++i)
+        for (auto& x : shift[i])
+            x = take(model.translation()[i].clone(limits.algebra, plan));
+    const auto weights = apply(shift);
+    Q virtual_work = work(dq, action.shell_force.values());
+    for (std::size_t j = 0; j < 3; ++j) {
+        Q force;
+        for (std::size_t i = 0; i < count; ++i)
+            force -= q(weights.values()[i][j]) * q(lambda[i][j]);
+        CHECK(q(action.world_force[j]) == force);
+        virtual_work += force * q(dp[j]) + q(action.local_moment[j]) * q(angle[j]);
+    }
+    CHECK(virtual_work != 0);
+    CHECK(work(action.differential.values(), lambda) == virtual_work);
+    const auto variation = [&](Axis u, bool full) {
+        const auto plus = apply(coordinates(u)), minus = apply(coordinates({-u[0], -u[1], -u[2]}));
+        const Q factor = Q(4 + u[0] * u[0] + u[1] * u[1] + u[2] * u[2]) / 4;
+        Q linear, quadratic;
+        for (std::size_t i = 0; i < count; ++i)
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto& a = q(plus.values()[i][j]);
+                const auto& b = q(minus.values()[i][j]);
+                const Q first = factor * (b - a) / 2;
+                linear += first * q(lambda[i][j]);
+                quadratic += factor * (2 * q(base.values()[i][j]) - a - b) * q(lambda[i][j]);
+                if (full) {
+                    const Q expected =
+                        q(shell.values()[i][j]) - q(weights.values()[i][j]) * q(dp[j]) + first;
+                    CHECK(q(action.differential.values()[i][j]) == expected);
+                }
+            }
+        Q moment, curvature;
+        for (std::size_t j = 0; j < 3; ++j) {
+            moment += u[j] * q(action.local_moment[j]);
+            for (std::size_t k = 0; k < 3; ++k) {
+                CHECK(action.geometric[j * 3 + k] == action.geometric[k * 3 + j]);
+                curvature += u[j] * u[k] * q(action.geometric[j * 3 + k]);
+            }
+        }
+        CHECK(linear == moment);
+        CHECK(quadratic == curvature);
+        if (full)
+            CHECK(quadratic != 0);
+    };
+    for (std::size_t j = 0; j < 3; ++j)
+        for (std::size_t k = j; k < 3; ++k) {
+            Axis u{};
+            u[j] = 1;
+            u[k] = 1;
+            variation(u, false);
+        }
+    variation({2, -3, 5}, true);
+}
+
+TEST_CASE(
+    "Axial beam and shell equilibrium balances every original row",
+    "[beam-axial][CN-D02][CN-D03][CN-D04][SH-D05][BM-D01][V-JOINT][V-PG][negative][verification]") {
+    using namespace uvlas::structure::detail;
+    using V = PgCartesianExactPosition;
+    Fixture f;
+    const auto one = f.r("1"), zero = f.r("0"), young = f.r("1000"), rigidity = f.r("50"),
+               tol = f.r("1", "100000000000000000000");
+    for (auto& h : f.heights)
+        h = f.r("1", "10");
+    std::array<ExactRational, 9> identity;
+    for (auto i : {0U, 4U, 8U})
+        identity[i] = f.r("1");
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    core::ResourcePlan plan{profile};
+    const V root{}, end{f.r("1"), {}, {}}, origin{f.r("1"), f.r("-1", "2"), {}};
+    auto model = patch(f, {identity, origin, one}, workspace, plan);
+    auto limits = query_limits();
+    limits.maximum_scalar_operations = 300'000'000;
+    limits.maximum_partition_visits = 100'000'000;
+    const auto basis = take(model.info()).identity;
+    const auto face = [&](const Q& s) {
+        const auto edges = vertical_edges(f, model, s, Q{1});
+        const auto spans = edge_spans(edges, zero, one);
+        return take(PgFullTrace::prepare_support(model, spans, basis, model.reference_coordinates(),
+                                                 {limits, 30000}, workspace, plan));
+    };
+    const auto left = face(0), right = face(1);
+    constexpr PgConstraintId id{71};
+    const std::array patches{PgConstraintPatchBinding{numerics::PatchId{12}, model}};
+    const std::array sources{PgConstraintTraceBinding{id, left, 0, {}}};
+    auto global = take(PgGlobalConstraints::prepare(patches, sources, {limits, 1, 1, 4096, 30000},
+                                                    workspace, plan));
+    limits.algebra.maximum_value_bits = 65536;
+    limits.algebra.maximum_work_bits = 262144;
+    auto chart =
+        take(PgSparseChart::prepare(std::move(global), {limits, 140, 140, 12000}, workspace, plan));
+    const auto support = take(PgRigidSupportRows::prepare(
+        std::move(chart), patches, std::array{id}, {limits, limits, left.original_rows().size()},
+        workspace, plan));
+    const auto input = [&](const PgFullTrace& load, const V& endpoint, const ExactRational& force) {
+        return PgBeamAxialInput{
+            model, support, load, {identity, root}, {identity, endpoint}, rigidity, young,
+            force, tol,     8};
+    };
+    const auto x = input(right, end, one);
+    core::ResourcePlan none{0};
+    auto stopped = limits;
+    stopped.cancellation = requested_stop_token();
+    check_failure(solve_pg_beam_axial(x, stopped, workspace, none), core::FailureCode::Cancelled);
+    check_failure(solve_pg_beam_axial(x, limits, workspace, none),
+                  core::FailureCode::ResourceExceeded);
+    check_failure(solve_pg_beam_axial(input(left, end, one), limits, workspace, plan),
+                  core::FailureCode::Unsupported);
+    check_failure(solve_pg_beam_axial(input(right, origin, one), limits, workspace, plan),
+                  core::FailureCode::Unsupported);
+    check_failure(solve_pg_beam_axial(input(right, end, zero), limits, workspace, plan),
+                  core::FailureCode::InvalidInput);
+    auto short_run = x;
+    short_run.maximum_updates = 1;
+    check_failure(solve_pg_beam_axial(short_run, limits, workspace, plan),
+                  core::FailureCode::NonlinearUnconverged);
+    const auto moments = take(PgFlatMoments::prepare(limits, plan));
+    const auto law = take(
+        PgShellElasticLaw::prepare(PgIsotropicElasticity{young, zero}, f.r("2"), limits, plan));
+    const auto half = f.r("1", "2");
+    for (const auto* load : {&one, &half}) {
+        const auto result =
+            take(solve_pg_beam_axial(input(right, end, *load), limits, workspace, plan));
+        const auto force = q(*load);
+        CAPTURE(force, result.updates);
+        CHECK(result.chart == take(support.chart().identity()));
+        CHECK(q(result.beam_extension) == force / 50);
+        CHECK(q(result.shell_entry_displacement) == force / 50);
+        CHECK(q(result.root_reaction) == -force);
+        CHECK(q(result.joint_tension) == force);
+        CHECK(q(result.attachment.world_force[0]) == -force);
+        CHECK(abs(q(result.shell_resultant) - force) <= q(tol));
+        for (const auto& row : result.attachment.gap.values())
+            for (const auto& v : row)
+                CHECK(v.sign() == 0);
+        for (const auto& v : result.attachment.local_moment)
+            CHECK(v.sign() == 0);
+        // Independent elimination with a dyadic bracket on the tensile branch.
+        Q lo = 1, hi = 2;
+        for (int i = 0; i < 100; ++i) {
+            const Q mid = (lo + hi) / 2;
+            if (50 * (mid * mid * mid - mid) < force)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        const Q tip = q(result.loaded_face_displacement);
+        const Q bound = q(tol) / 100;
+        CHECK(tip >= force / 50 + lo - 1 - bound);
+        CHECK(tip <= force / 50 + hi - 1 + bound);
+        if (force == 1) {
+            const Q frozen = q(f.r("29853873369681146", "1000000000000000000"));
+            CHECK(abs(tip - frozen) < frozen / 100000000);
+        }
+        const auto ref = model.reference_coordinates();
+        REQUIRE(result.coordinates.size() == ref.size());
+        REQUIRE(result.external_force.size() == ref.size());
+        REQUIRE(result.attachment.shell_force.size() == ref.size());
+        const auto work_on_displacement = [&](const auto& field) {
+            return Q(work(field.values(), result.coordinates.values()) - work(field.values(), ref));
+        };
+        CHECK(work_on_displacement(result.external_force) == force * tip);
+        CHECK(work_on_displacement(result.attachment.shell_force) == force * force / 50);
+        std::vector<std::array<Q, 3>> residual(ref.size());
+        for (std::size_t i = 0; i < ref.size(); ++i) {
+            const auto b = q(model.translation()[i]);
+            const Q distance = q(ref[i][0]) - b;
+            const Q expected = q(ref[i][0]) + b * force / 50 + distance * (lo - 1);
+            CHECK(abs(q(result.coordinates.values()[i][0]) - expected) <=
+                  abs(distance) * (hi - lo + bound));
+            for (std::size_t k = 1; k < 3; ++k)
+                CHECK(q(result.coordinates.values()[i][k]) == q(ref[i][k]));
+            for (std::size_t k = 0; k < 3; ++k)
+                residual[i][k] = q(result.attachment.shell_force.values()[i][k]) -
+                                 q(result.external_force.values()[i][k]);
+        }
+        const auto placement = take(
+            PgFlatPlacement::prepare(model, {basis, result.coordinates.values()}, limits, plan));
+        const auto volumes = take(partition(model).volumes());
+        for (std::size_t j = 0; j < volumes.size(); ++j) {
+            const auto gradient =
+                take(placement.gradient(model, static_cast<core::Index>(j), limits, plan));
+            const auto action = take(integrate_pg_flat_original_elastic_action(
+                model, moments, law, gradient, nullptr, limits, plan));
+            REQUIRE_FALSE(action.force_projection_fractional_bits);
+            REQUIRE(action.original_force.size() == ref.size());
+            for (std::size_t i = 0; i < ref.size(); ++i)
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto& component = action.original_force.values()[i][k];
+                    REQUIRE(q(component.lower) == q(component.upper));
+                    residual[i][k] += q(component.lower);
+                }
+        }
+        Q largest = 0;
+        for (const auto& row : residual)
+            for (const auto& v : row)
+                largest = std::max(largest, Q(abs(v)));
+        const Q scaled = largest * q(f.r("1000000000000000000000000000000"));
+        CAPTURE(scaled.convert_to<double>(), ref.size(), result.attachment.gap.size(),
+                volumes.size(), tip.convert_to<double>());
+        CHECK(largest < force / 100000000);
+    }
 }

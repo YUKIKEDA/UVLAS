@@ -1,6 +1,7 @@
 #include "pg_flat_correction.hpp"
 
 #include "../numerics/sparse_spd_enclosure.hpp"
+#include "pg_reference_accumulate.hpp"
 #include "pg_reference_projection.hpp"
 
 #include <cmath>
@@ -31,6 +32,7 @@ void apply_center_and_radius(const numerics::SparseReal& center, std::span<const
     const auto offsets = center.column_offsets();
     const auto indices = center.row_indices();
     const auto values = center.values();
+    R product, value, radius;
     for (std::size_t column = 0; column < rows.size(); ++column) {
         const auto step = pg_flat_correction_entry(correction, column, arithmetic);
         const auto abs_step = arithmetic.abs(step);
@@ -41,15 +43,25 @@ void apply_center_and_radius(const numerics::SparseReal& center, std::span<const
                 partition_fail(core::FailureCode::Nonfinite);
             if (radii[index] < 0)
                 partition_fail(core::FailureCode::InvalidInput);
-            const auto value = reference_binary64(arithmetic, values[index]);
-            const auto radius = reference_binary64(arithmetic, radii[index]);
+            value = reference_binary64(arithmetic, values[index], &value);
+            radius = reference_binary64(arithmetic, radii[index], &radius);
             auto& row = rows[static_cast<std::size_t>(indices[index])];
-            row.center = arithmetic.add(row.center, arithmetic.mul(value, step));
-            row.radius = arithmetic.add(row.radius, arithmetic.mul(radius, abs_step));
-            const auto magnitude = arithmetic.sub(arithmetic.abs(value), radius);
-            if (magnitude.sign() > 0)
-                row.backward_floor =
-                    arithmetic.add(row.backward_floor, arithmetic.mul(magnitude, abs_step));
+            accumulate_exact_product(arithmetic, row.center, value, step, product);
+            accumulate_exact_product(arithmetic, row.radius, radius, abs_step, product);
+            // The center is no longer needed with its sign. Reuse its private
+            // coefficient for max(|center| - radius, 0) in the backward bound.
+            if (value.sign() < 0) {
+                arithmetic.charge();
+                value = partition_take(ExactFactory::difference({}, value, arithmetic.leaf_limits,
+                                                                arithmetic.plan, value));
+            }
+            arithmetic.charge();
+            value = partition_take(ExactFactory::difference(value, radius, arithmetic.leaf_limits,
+                                                            arithmetic.plan, value));
+            if (value.sign() > 0)
+                accumulate_exact_product(arithmetic, row.backward_floor, value, abs_step, product);
+            ExactFactory::retire(value);
+            ExactFactory::retire(radius);
         }
     }
 }
@@ -57,7 +69,7 @@ void apply_center_and_radius(const numerics::SparseReal& center, std::span<const
 PgReferenceCallInfo qualify(const ls::SparseOperator& center, std::span<const double> radii,
                             std::span<const PgMaterialEnclosure> rhs,
                             const ls::Solution<double>& correction, const PgReferenceLimits& limits,
-                            core::ResourcePlan& plan) {
+                            core::ResourcePlan& plan, bool* uncertain_tangent) {
     ReferenceArithmetic arithmetic{limits, plan};
     arithmetic.cancel();
     const auto& matrix = center.values();
@@ -105,8 +117,11 @@ PgReferenceCallInfo qualify(const ls::SparseOperator& center, std::span<const do
         const auto backward_allowed =
             arithmetic.mul(backward, arithmetic.add(rhs_floor, row.backward_floor));
         if (arithmetic.compare(residual, allowed) > 0 ||
-            arithmetic.compare(residual, backward_allowed) > 0)
+            arithmetic.compare(residual, backward_allowed) > 0) {
+            if (uncertain_tangent)
+                *uncertain_tangent = row.radius.sign() > 0;
             partition_fail(core::FailureCode::PrecisionUnresolved);
+        }
         if (accuracy.norm == ls::Norm::L2 && residual.sign() != 0) {
             // The per-row check above implies a positive allowance here.
             const auto ratio = arithmetic.div(residual, allowed);
@@ -132,8 +147,10 @@ ExactRational pg_flat_correction_entry(const numerics::PrecisionBuffer<double>& 
 core::Result<PgFlatNewtonCorrection>
 solve_pg_flat_correction(const PgFlatNewtonSystem& system, const ls::Precision<double>& precision,
                          const ls::Accuracy& accuracy, const ls::Limits& linear_limits,
-                         const PgReferenceLimits& reference_limits,
-                         core::ResourcePlan& plan) noexcept {
+                         const PgReferenceLimits& reference_limits, core::ResourcePlan& plan,
+                         bool* uncertain_tangent) noexcept {
+    if (uncertain_tangent)
+        *uncertain_tangent = false;
     return core::guard_entry(
         operation, core::FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<PgFlatNewtonCorrection> {
@@ -159,7 +176,7 @@ solve_pg_flat_correction(const PgFlatNewtonSystem& system, const ls::Precision<d
                                                               system.scales, precision, accuracy,
                                                               linear_limits, factors, plan));
                 const auto work = qualify(system.center, system.tangent_radii, system.original_rhs,
-                                          solved, reference_limits, plan);
+                                          solved, reference_limits, plan, uncertain_tangent);
                 return PgFlatNewtonCorrection{std::move(solved), eta, work};
             } catch (const PartitionAbort& error) {
                 return std::unexpected(

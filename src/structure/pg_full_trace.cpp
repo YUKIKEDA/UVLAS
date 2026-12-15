@@ -1,3 +1,4 @@
+#include "pg_composed_basis.hpp"
 #include "pg_reference_domain.hpp"
 #include "pg_trace_polynomial.hpp"
 
@@ -235,21 +236,24 @@ void fill_trace_columns(ReferenceArithmetic& math, const TracePatch& side,
         }
     }
     // Apply B*T backwards to retain all earlier untransformed columns.
+    ExactRational factor, product;
     for (std::size_t end = rank; end > 0; --end) {
         const auto j = end - 1;
+        const auto transform =
+            PgComposedBasis::transform_column(side.patch.conditioning(), {partition_index(j)});
         std::array<ExactRational, pg_trace_row_count> output{};
         for (std::size_t i = 0; i <= j; ++i) {
             math.visit(1);
             math.charge();
-            const auto factor = partition_take(side.patch.conditioning().transform_coefficient(
-                {partition_index(i)}, {partition_index(j)}, math.leaf_limits, math.plan));
-            if (factor.sign() == 0)
+            if (transform.units[i] == 0)
                 continue;
+            factor = rank_materialize_dyadic(transform.units[i], transform.fractional_bits,
+                                             math.leaf_limits, math.plan, &factor);
             for (std::size_t k = 0; k < output.size(); ++k) {
                 math.visit(1);
                 const auto& source = entries[i * pg_trace_row_count + k];
                 if (source.sign() != 0)
-                    output[k] = math.add(output[k], math.mul(source, factor));
+                    accumulate_exact_product(math, output[k], source, factor, product);
             }
         }
         for (std::size_t k = 0; k < output.size(); ++k)
@@ -272,12 +276,13 @@ trace_row_value(ReferenceArithmetic& math, std::span<const PgTraceSparseEntry> t
                 std::span<const PgCartesianExactPosition> left,
                 std::span<const PgCartesianExactPosition> right) {
     PgCartesianExactPosition value;
+    ExactRational product;
     for (const auto& term : terms) {
         const auto column = static_cast<std::size_t>(term.column);
         const auto& xyz = column < left.size() ? left[column] : right[column - left.size()];
         math.visit(1);
         for (std::size_t k = 0; k < value.size(); ++k)
-            value[k] = math.add(value[k], math.mul(term.coefficient, xyz[k]));
+            accumulate_exact_product(math, value[k], term.coefficient, xyz[k], product);
     }
     return value;
 }

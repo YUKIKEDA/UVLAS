@@ -2,6 +2,7 @@
 
 #include <boost/multiprecision/cpp_int.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <array>
 #include <bit>
@@ -666,9 +667,11 @@ TEST_CASE("Two-word generalized candidate preserves a sub-Binary64 stiffness ter
     REQUIRE(k);
     REQUIRE(m);
     constexpr std::array scales{2., 4.};
+    const auto coordinates =
+        GENERATE(eig::detail::CandidateOrder::Forward, eig::detail::CandidateOrder::Reverse);
     const auto candidate = [&](const auto& stiffness, numerics::linear::BackendMemoryLimit limit) {
-        return eig::detail::generalized_two_word_candidate(stiffness, *m, scales, 2.,
-                                                           result_generation, limit, plan);
+        return eig::detail::generalized_two_word_candidate(
+            stiffness, *m, scales, 2., result_generation, limit, plan, coordinates);
     };
     constexpr std::uint64_t sufficient_bytes = 1'000'000;
     const auto obtained = candidate(*k, numerics::linear::EstimateAdmission{sufficient_bytes});

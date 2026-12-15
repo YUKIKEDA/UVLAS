@@ -196,7 +196,8 @@ private:
     [[nodiscard]] std::array<std::array<ExactRational, 3>, 3>
     basis_cell_jet(detail::ReferenceArithmetic&, PgRankBasisColumn, PgCellIndex,
                    const ExactRational& u, const ExactRational& v, const ExactRational& axis_scale,
-                   bool derivatives, detail::PgRankMonomialPowers*) const;
+                   bool derivatives, detail::PgRankMonomialPowers*,
+                   std::array<ExactRational, 3>* scratch) const;
 
     explicit PgRankPreparation(core::PlannedBuffer<detail::PgRankState>) noexcept;
     core::PlannedBuffer<detail::PgRankState> state_;

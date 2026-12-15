@@ -422,6 +422,17 @@ std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure>
 prepare_validated_static_case(ValidatedCase&& original, const std::filesystem::path& requirements,
                               StaticCaseRecoveryHostLimits host,
                               const structure::PgReferenceLimits& work) noexcept {
+    auto run = prepare_static_input(original, requirements, host, work);
+    if (!run)
+        return std::unexpected(std::move(run.error()));
+    return StaticCaseRecoveryLaunch{std::move(original), std::move(run->prepared),
+                                    std::move(run->memory)};
+}
+
+std::expected<StaticCasePreparation, CaseValidationFailure>
+prepare_static_input(const ValidatedCase& original, const std::filesystem::path& requirements,
+                     StaticCaseRecoveryHostLimits host,
+                     const structure::PgReferenceLimits& work) noexcept {
     using Code = core::FailureCode;
     const auto fail = [](core::Failure failure) {
         return std::unexpected(
@@ -456,8 +467,7 @@ prepare_validated_static_case(ValidatedCase&& original, const std::filesystem::p
             return fail({Code::Unsupported, operation});
         if (const auto bound = clock.bind(*converted, work, *memory); !bound)
             return fail(bound.error());
-        return StaticCaseRecoveryLaunch{
-            std::move(original), {std::move(*converted), std::move(clock)}, std::move(memory)};
+        return StaticCasePreparation{{std::move(*converted), std::move(clock)}, std::move(memory)};
     } catch (const std::bad_alloc&) {
         return fail({Code::ResourceExceeded, operation});
     } catch (...) {

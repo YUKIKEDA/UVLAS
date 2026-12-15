@@ -265,7 +265,8 @@ core::Result<pg::detail::PgFlatOriginalElasticVolumeAction>
 CasePgFlatElastic::volume_actions(const CaseStaticPgPointPatch& bound, const Gradient& placement,
                                   const Gradient* tangent_direction,
                                   const pg::PgReferenceLimits& limits, core::ResourcePlan& memory,
-                                  pg::detail::PgFlatActionScratch* action_scratch) const noexcept {
+                                  pg::detail::PgFlatActionScratch* action_scratch,
+                                  pg::detail::PgFlatForceGrid grid) const noexcept {
     if (limits.cancellation.stop_requested())
         return std::unexpected(core::Failure{FailureCode::Cancelled, evaluation});
     if (!io::detail::same_identity(source_, bound.source()))
@@ -275,7 +276,7 @@ CasePgFlatElastic::volume_actions(const CaseStaticPgPointPatch& bound, const Gra
         [&](const pg::PgShellElasticLaw& material, const pg::PgReferenceLimits& left) {
             return pg::detail::integrate_pg_flat_original_elastic_action(
                 bound.patch(), primary_, material, placement, tangent_direction, left, memory,
-                action_scratch);
+                action_scratch, grid);
         });
 }
 core::Result<pg::detail::PgFlatTangentMoments> CasePgFlatElastic::volume_tangent_moments(
@@ -364,6 +365,7 @@ core::Result<pg::detail::PgFlatOriginalMassAction> CasePgFlatElastic::mass_actio
                 auto action = partition_take(memory.allocate<pg::PgCartesianExactPosition>(
                     partition_index(count), evaluation));
                 pg::ExactRational mass;
+                pg::detail::PgFlatMassScratch scratch{memory};
                 for (std::size_t i = 0; i < volumes.size(); ++i) {
                     math.visit(1);
                     const auto ordinal = volumes[i].layer;
@@ -371,7 +373,7 @@ core::Result<pg::detail::PgFlatOriginalMassAction> CasePgFlatElastic::mass_actio
                     const auto& law = partition_take(materials_.law_for(ordinal)).get();
                     const auto volume = partition_take(
                         field.mass_volume(patch, partition_index(i), layer.id, law.density_kg_m3(),
-                                          primary_, remaining(math, volume_held), memory));
+                                          primary_, remaining(math, volume_held), scratch));
                     account(math, volume.work);
                     mass = math.add(mass, volume.mass_kg);
                     for (std::size_t j = 0; j < count; ++j) {

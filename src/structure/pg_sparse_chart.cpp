@@ -1,9 +1,50 @@
+#include "pg_flat_column_scratch.hpp"
+#include "pg_flat_scaled_integer.hpp"
 #include "pg_reference_hash.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <chrono>
 #include <uvlas/structure/pg_sparse_chart.hpp>
+
+namespace uvlas::structure::detail {
+const ExactRational* PgFlatLowerView::match(std::size_t row, const Integer& sum,
+                                            const Integer& denominator, std::uint64_t cap,
+                                            ReferenceArithmetic& math) const {
+    if (sum == 0 || offsets.empty() || row >= offsets.size() - 1)
+        return nullptr;
+    const auto column = partition_index(offsets.size() - 1);
+    const auto start = static_cast<std::size_t>(offsets[row]);
+    const auto prior = indices.subspan(start, static_cast<std::size_t>(offsets[row + 1]) - start);
+    const auto at = std::lower_bound(prior.begin(), prior.end(), column, [&](auto a, auto b) {
+        math.charge();
+        return a < b;
+    });
+    if (at == prior.end() || *at != column)
+        return nullptr;
+
+    // The transposed entry is only a candidate. Both cross products must fit
+    // and agree exactly before its already reduced fraction can be copied.
+    if (row >= lower_ends.size())
+        return nullptr;
+    const auto end = static_cast<std::size_t>(lower_ends[row]);
+    const auto begin = row == 0 ? 0 : static_cast<std::size_t>(lower_ends[row - 1]);
+    const auto distance = static_cast<std::size_t>(prior.end() - at);
+    if (end > values.size() || begin > end || distance > end - begin)
+        return nullptr;
+    const auto& candidate = values[end - distance];
+    if (candidate.sign() == 0 ||
+        partition_add(rank_bits(sum), candidate.denominator_bits()) > cap ||
+        partition_add(rank_bits(denominator), candidate.numerator_bits()) > cap)
+        return nullptr;
+    math.charge(2);
+    const auto& raw = ExactFactory::value(candidate).backend();
+    if (sum * rank_copy_integer<Integer>(raw.denom()) !=
+        denominator * rank_copy_integer<Integer>(raw.num()))
+        return nullptr;
+    return &candidate;
+}
+} // namespace uvlas::structure::detail
 
 namespace uvlas::structure {
 namespace {
@@ -26,15 +67,24 @@ struct FactorRow {
 void subtract_scaled(ReferenceArithmetic& math, Position& from, const ExactRational& scale,
                      const Position& value, std::uint8_t components = 7) {
     for (std::size_t k = 0; k < from.size(); ++k)
-        if ((components & (1U << k)) != 0)
-            from[k] = math.sub(from[k], math.mul(scale, value[k]));
+        if ((components & (1U << k)) != 0) {
+            auto product = math.mul(scale, value[k]);
+            // The product and the old accumulator both expire after subtraction.
+            auto& spare = from[k].sign() == 0 ? product : from[k];
+            math.charge();
+            from[k] = partition_take(
+                ExactFactory::difference(from[k], product, math.leaf_limits, math.plan, spare));
+        }
 }
 
 void divide_by(ReferenceArithmetic& math, Position& value, const ExactRational& divisor,
                std::uint8_t components) {
     for (std::size_t k = 0; k < value.size(); ++k)
-        if ((components & (1U << k)) != 0)
-            value[k] = math.div(value[k], divisor);
+        if ((components & (1U << k)) != 0) {
+            math.charge();
+            value[k] = partition_take(
+                ExactFactory::quotient(value[k], divisor, math.leaf_limits, math.plan, value[k]));
+        }
 }
 
 Position copy_position(ReferenceArithmetic& math, const Position& value) {
@@ -230,6 +280,106 @@ struct PgSparseChart::Data {
         }
     }
 
+    // U^T with a common positive denominator for all unsolved forces.
+    // Each row may be independently scaled: only ratios to its pivot enter.
+    // Keep the input untouched until every scatter has passed its width checks.
+    bool integer_dual(ReferenceArithmetic& math, std::span<const Position> force,
+                      std::span<Position> reduced, detail::PgFlatColumnScratch& scratch) const {
+        constexpr auto limb = IntegerBackend::limb_bits;
+        const auto cap = (math.limits.algebra.maximum_work_bits / limb - 2) * limb;
+        const auto fits = [&](const ExactRational& value, const Integer& base) {
+            return partition_bits(value) <= math.limits.algebra.maximum_value_bits &&
+                   partition_add(rank_bits(base), partition_bits(value)) <= cap;
+        };
+        auto rows = scratch.rows.values();
+        Integer denominator = 1;
+        for (const auto& triple : force) {
+            math.visit(1);
+            for (const auto& value : triple) {
+                if (!fits(value, denominator))
+                    return false;
+                include_denominator(denominator, value, math);
+            }
+        }
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& value = force[i / 3][i % 3];
+            if (!fits(value, denominator))
+                return false;
+            rows[i].sum = scale_native(denominator, value, math);
+        }
+        for (std::size_t i = 0; i < rank; ++i) {
+            math.visit(1);
+            const auto active = upper(i);
+            auto pivot = rows.subspan(3 * global(active.front().column), 3);
+            if (pivot[0].sum == 0 && pivot[1].sum == 0 && pivot[2].sum == 0)
+                continue;
+            Integer base = 1;
+            for (const auto& term : active) {
+                math.visit(1);
+                if (!fits(term.coefficient, base))
+                    return false;
+                include_denominator(base, term.coefficient, math);
+            }
+            if (!fits(active.front().coefficient, base))
+                return false;
+            const auto diagonal = scale_native(base, active.front().coefficient, math);
+            // Rescale by the least factor making all three divisions exact.
+            math.charge(5);
+            Integer common = rank_abs(diagonal);
+            for (const auto& value : pivot)
+                common = boost::multiprecision::gcd(common, rank_abs(value.sum));
+            const Integer factor = rank_abs(diagonal) / common;
+            if (factor != 1) {
+                if (partition_add(rank_bits(denominator), rank_bits(factor)) > cap)
+                    return false;
+                math.charge();
+                denominator *= factor;
+                for (auto& row : rows) {
+                    math.visit(1);
+                    if (row.sum == 0)
+                        continue;
+                    if (partition_add(rank_bits(row.sum), rank_bits(factor)) > cap)
+                        return false;
+                    math.charge();
+                    row.sum *= factor;
+                }
+            }
+            math.charge(3);
+            for (auto& value : pivot)
+                value.sum /= diagonal;
+            for (const auto& term : active.subspan(1)) {
+                math.visit(1);
+                if (!fits(term.coefficient, base))
+                    return false;
+                const auto coefficient = scale_native(base, term.coefficient, math);
+                auto target = rows.subspan(3 * global(term.column), 3);
+                for (std::size_t k = 0; k < 3; ++k) {
+                    if (pivot[k].sum == 0)
+                        continue;
+                    const auto width =
+                        partition_add(rank_bits(coefficient), rank_bits(pivot[k].sum));
+                    if (std::max(width, rank_bits(target[k].sum)) >= cap)
+                        return false;
+                    math.charge(2);
+                    target[k].sum -= coefficient * pivot[k].sum;
+                }
+            }
+            for (auto& value : pivot)
+                value.sum = 0;
+        }
+        for (std::size_t i = 0; i < reduced.size(); ++i) {
+            math.visit(1);
+            const auto j = static_cast<std::size_t>(free.values()[i]);
+            for (std::size_t k = 0; k < 3; ++k) {
+                auto& sum = rows[3 * j + k].sum;
+                const auto* prior = scratch.lower.match(3 * i + k, sum, denominator, cap, math);
+                reduced[i][k] =
+                    prior ? math.copy(*prior) : reduced_integer(std::move(sum), denominator, math);
+            }
+        }
+        return true;
+    }
+
     void transpose_pivots(ReferenceArithmetic& math, std::span<Position> work,
                           std::span<Position> multipliers, std::uint8_t components) const {
         // U^T, scattering to the still unsolved pivots and to the free coordinates.
@@ -244,6 +394,8 @@ struct PgSparseChart::Data {
                                 components);
             }
         }
+        if (multipliers.empty())
+            return;
         // L^T followed by injection into the original row numbering.
         for (std::size_t i = rank; i > 0;) {
             --i;
@@ -266,9 +418,14 @@ struct PgSparseChart::Data {
     template <class Rhs>
     [[nodiscard]] core::PlannedBuffer<Position>
     solve(ReferenceArithmetic& math, const PgGlobalConstraints& original,
-          std::span<const Position> independent, Rhs rhs) const {
-        auto q = allocate<Position>(math, stable_to_global.size());
-        auto transformed = allocate<Position>(math, rank);
+          std::span<const Position> independent, Rhs rhs,
+          PgFlatColumnScratch* scratch = nullptr) const {
+        auto q = scratch && scratch->native.size() != 0
+                     ? std::move(scratch->native)
+                     : allocate<Position>(math, stable_to_global.size());
+        auto transformed = scratch && scratch->transformed.size() != 0
+                               ? std::move(scratch->transformed)
+                               : allocate<Position>(math, rank);
         for (std::size_t j = 0; j < independent.size(); ++j) {
             math.visit(1);
             q.values()[static_cast<std::size_t>(free.values()[j])] =
@@ -290,6 +447,8 @@ struct PgSparseChart::Data {
                 partition_fail(core::FailureCode::InvalidInput);
         }
         math.cancel();
+        if (scratch)
+            PgFlatColumnScratch::recycle(scratch->transformed, std::move(transformed));
         return q;
     }
 };
@@ -514,7 +673,8 @@ const PgGlobalConstraints& PgSparseChart::original() const& noexcept {
 core::Result<core::PlannedBuffer<Position>>
 PgSparseChart::lift_impl(PgSparseChartInput r, PgSparseChartInput rhs, RhsKind kind,
                          const PgReferenceLimits& limits, core::Workspace& workspace,
-                         core::ResourcePlan& plan) const noexcept {
+                         core::ResourcePlan& plan,
+                         detail::PgFlatColumnScratch* scratch) const noexcept {
     return partition_entry([&]() -> core::Result<core::PlannedBuffer<Position>> {
         ReferenceArithmetic math{limits, plan};
         math.cancel();
@@ -535,13 +695,16 @@ PgSparseChart::lift_impl(PgSparseChartInput r, PgSparseChartInput rhs, RhsKind k
         math.admit(partition_add(reference_live_rationals, work));
         const Position zero{};
         const auto original = original_.original_rows();
-        return data.solve(math, original_, r.values, [&](std::size_t i) -> const Position& {
-            if (kind == RhsKind::Fixed)
-                return original[i].prescribed;
-            if (kind == RhsKind::Explicit)
-                return rhs.values[i];
-            return zero;
-        });
+        return data.solve(
+            math, original_, r.values,
+            [&](std::size_t i) -> const Position& {
+                if (kind == RhsKind::Fixed)
+                    return original[i].prescribed;
+                if (kind == RhsKind::Explicit)
+                    return rhs.values[i];
+                return zero;
+            },
+            scratch);
     });
 }
 
@@ -568,6 +731,13 @@ core::Result<PgSparseChartDual> PgSparseChart::transpose(PgSparseChartInput inpu
                                                          const PgReferenceLimits& limits,
                                                          core::Workspace& workspace,
                                                          core::ResourcePlan& plan) const noexcept {
+    return transpose_impl(input, limits, workspace, plan, nullptr);
+}
+
+core::Result<PgSparseChartDual>
+PgSparseChart::transpose_impl(PgSparseChartInput input, const PgReferenceLimits& limits,
+                              core::Workspace& workspace, core::ResourcePlan& plan,
+                              detail::PgFlatColumnScratch* scratch) const noexcept {
     return partition_entry([&]() -> core::Result<PgSparseChartDual> {
         ReferenceArithmetic math{limits, plan};
         math.cancel();
@@ -582,16 +752,28 @@ core::Result<PgSparseChartDual> PgSparseChart::transpose(PgSparseChartInput inpu
         const auto force = input.values;
         if (force.size() != data.stable_to_global.size())
             partition_fail(core::FailureCode::InvalidInput);
-        const auto live =
-            partition_add(partition_mul(2, force.size()), static_cast<std::uint64_t>(info.rows));
+        const auto rows = scratch ? 0 : static_cast<std::uint64_t>(info.rows);
+        const auto live = partition_add(partition_mul(2, force.size()), rows);
         math.admit(partition_add(reference_live_rationals, partition_mul(3, live)));
+        auto reduced = scratch && scratch->reduced.size() != 0
+                           ? std::move(scratch->reduced)
+                           : allocate<Position>(math, data.free.size());
+        if (scratch && scratch->rows.size() != 0) {
+            if (scratch->rows.size() != partition_mul(3, force.size()))
+                partition_fail(core::FailureCode::InvalidInput);
+            const bool success = data.integer_dual(math, force, reduced.values(), *scratch);
+            for (auto& row : scratch->rows.values())
+                row = {};
+            math.cancel();
+            if (success)
+                return PgSparseChartDual{std::move(reduced), {}, math.info()};
+        }
         auto work = allocate<Position>(math, force.size());
         for (std::size_t i = 0; i < force.size(); ++i) {
             math.visit(1);
             work.values()[i] = copy_position(math, force[i]);
         }
-        auto reduced = allocate<Position>(math, data.free.size());
-        auto multipliers = allocate<Position>(math, static_cast<std::uint64_t>(info.rows));
+        auto multipliers = allocate<Position>(math, rows);
         data.transpose_pivots(math, work.values(), multipliers.values(), 7);
         for (std::size_t i = 0; i < reduced.size(); ++i) {
             math.visit(1);

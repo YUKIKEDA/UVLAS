@@ -317,7 +317,7 @@ struct InitialFlatSystem {
     ResumeBudget budget;
 };
 
-core::Result<InitialFlatSystem> initial_system(const StaticCaseRecoveryLaunch& run,
+core::Result<InitialFlatSystem> initial_system(const StaticCaseView& run,
                                                coupling::detail::CasePgFlatReplay& owner,
                                                core::Operation operation,
                                                const std::stop_token& stop) noexcept {
@@ -360,8 +360,9 @@ core::Result<InitialFlatSystem> initial_system(const StaticCaseRecoveryLaunch& r
             return access.budget.enter_newton(access.clock.elapsed_ns(), access.stop);
         }};
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
-    auto state = prepare_flat_replay(owner, run.prepared.source, core::NumericalGeneration{1},
-                                     workspace, *run.memory, stop, &boundary);
+    auto state =
+        prepare_flat_replay(owner, run.prepared.source, core::NumericalGeneration{1}, workspace,
+                            *run.memory, stop, &boundary, &run.validated.references);
     if (!state)
         return std::unexpected(state.error());
 
@@ -376,8 +377,7 @@ struct Accounting {
 };
 
 core::Result<ResumedFlatEquilibrium>
-solve_initial_system(const StaticCaseRecoveryLaunch& run,
-                     coupling::detail::CasePgFlatReplay& replay,
+solve_initial_system(const StaticCaseView& run, coupling::detail::CasePgFlatReplay& replay,
                      coupling::detail::CasePgFlatReplayState&& state, ResumeBudget& budget,
                      coupling::detail::CasePgFlatSystemOrigin origin, std::uint64_t number,
                      const std::stop_token& stop) noexcept {
@@ -410,8 +410,7 @@ solve_initial_system(const StaticCaseRecoveryLaunch& run,
 } // namespace
 
 core::Result<ResumedFlatEquilibrium>
-run_flat_equilibrium(const StaticCaseRecoveryLaunch& run,
-                     coupling::detail::CasePgFlatReplay& replay,
+run_flat_equilibrium(const StaticCaseView& run, coupling::detail::CasePgFlatReplay& replay,
                      const std::stop_token& stop) noexcept {
     auto initial = initial_system(run, replay, core::Operation::LinearizeEquilibrium, stop);
     if (!initial)
@@ -425,19 +424,19 @@ core::Result<void> save_initial_flat_rhs(const StaticCaseRecoveryLaunch& run,
                                          const std::filesystem::path& parent, std::uint64_t number,
                                          const CaseCheckpointEnvelopeLimits& limits,
                                          const std::stop_token& stop) noexcept {
-    auto initial = initial_system(run, owner, core::Operation::SaveCheckpoint, stop);
+    auto initial = initial_system(run.view(), owner, core::Operation::SaveCheckpoint, stop);
     if (!initial)
         return std::unexpected(initial.error());
     const auto& manifest = limits.manifest;
-    return save_standalone_flat_rhs({run, initial->state}, initial->budget, parent, number, limits,
-                                    {512, 512ULL * 1024 * 1024},
+    return save_standalone_flat_rhs({run.view(), initial->state}, initial->budget, parent, number,
+                                    limits, {512, 512ULL * 1024 * 1024},
                                     {manifest.maximum_chunks, manifest.chunk.maximum_payload_bytes,
                                      manifest.maximum_total_payload_bytes},
                                     stop);
 }
 
 core::Result<ResumedFlatEquilibrium>
-resume_flat_equilibrium(const StaticCaseRecoveryLaunch& run, PendingFlatRhs&& pending,
+resume_flat_equilibrium(const StaticCaseView& run, PendingFlatRhs&& pending,
                         const CaseCheckpointEnvelopeLimits& limits,
                         coupling::detail::CasePgFlatReplay& replay, const std::stop_token& stop,
                         bool* authenticated) noexcept {
@@ -464,7 +463,7 @@ resume_flat_equilibrium(const StaticCaseRecoveryLaunch& run, PendingFlatRhs&& pe
     auto& plan = *run.memory;
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     auto state = prepare_flat_replay(replay, source, core::NumericalGeneration{1}, workspace, plan,
-                                     stop, &boundary);
+                                     stop, &boundary, &run.validated.references);
     if (!state)
         return std::unexpected(state.error());
     constexpr io::detail::CheckpointRuntimeImageLimits images{512, 512ULL * 1024 * 1024};

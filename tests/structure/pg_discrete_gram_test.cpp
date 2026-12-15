@@ -861,3 +861,39 @@ TEST_CASE("PG irrational curved samples enclose signed Gram entries",
     REQUIRE(gram.enclosure());
     CHECK(gram.rule().size() == points.size());
 }
+
+TEST_CASE("PG compact Gram sums retain earlier terms when a later weight needs wider integers",
+          "[SH-D03][SH-D07][N4-02][N4-08][verification]") {
+    Fixture f;
+    core::Workspace scratch{core::PlannedBuffer<std::byte>{}};
+    core::ResourcePlan setup{profile};
+    auto basis = parabolic_basis(f, scratch, setup);
+    const auto count = take(take(basis.source()).partition.volumes()).size();
+    REQUIRE(count > 1);
+    const auto third = f.r("1", "3"), half = f.r("1", "2");
+    const auto large = f.r("1267650600228229401496703205376"); // 2^100
+    const auto generate = [&](PgReferenceBasis&& input, const ExactRational& last, unsigned bits,
+                              core::ResourcePlan& plan) {
+        std::vector<PgDiscreteVolumePoint> points;
+        points.reserve(count);
+        for (std::size_t i = 0; i < count; ++i)
+            points.push_back(
+                {{static_cast<core::Index>(i), third, third, half}, i + 1 == count ? last : half});
+        return take(PgDiscreteGram::prepare(std::move(input), points, {bits, 152},
+                                            {query_limits(), steps}, scratch, plan));
+    };
+    core::ResourcePlan ordinary{profile}, compact{profile}, full{profile};
+    const auto control = generate(std::move(basis), half, 768, ordinary);
+    const auto promoted = generate(parabolic_basis(f, scratch, setup), large, 768, compact);
+    const auto reference = generate(parabolic_basis(f, scratch, setup), large, 769, full);
+    CHECK(ordinary.allocated_bytes() < compact.allocated_bytes());
+    CHECK(ordinary.allocated_bytes() < full.allocated_bytes());
+    const auto actual = take(promoted.enclosure()).upper_triangle;
+    const auto expected = take(reference.enclosure()).upper_triangle;
+    REQUIRE(actual.size() == expected.size());
+    REQUIRE(actual.size() == take(control.enclosure()).upper_triangle.size());
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        CHECK(q(actual[i].lower) <= q(expected[i].lower));
+        CHECK(q(actual[i].upper) >= q(expected[i].upper));
+    }
+}
