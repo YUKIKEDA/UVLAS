@@ -1395,6 +1395,12 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
             set_tests_properties(python.static_loaded_resume PROPERTIES
                 LABELS "IO4-01;IO4-02;IO4-05;IO4-06;FD-11;V-STATE;integration;verification"
                 PROCESSORS 4 TIMEOUT 7500)
+            add_test(NAME python.static_loaded_checkpoint_boundaries COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_checkpoint.py"
+                "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>")
+            set_tests_properties(python.static_loaded_checkpoint_boundaries PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-06;FD-11;V-STATE;integration;negative;verification"
+                PROCESSORS 4 TIMEOUT 7500)
             add_test(NAME python.static_checkpoint_processes COMMAND ${static_run_test}
                 --probe "$<TARGET_FILE:uvlas_test_coupling_case_pg_flat_quadrature>"
                 StaticRun.test_checkpoint_processes)

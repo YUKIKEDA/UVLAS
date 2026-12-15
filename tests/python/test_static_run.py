@@ -55,7 +55,7 @@ def flat_input(iterations):
     return case
 
 
-def uniaxial_plate():
+def uniaxial_plate(*, young=200):
     case = flat_input(4)
     case["resources"]["checkpoint_temporary_bytes"] = 1 << 20
     case["observations"][0]["budget"].update(
@@ -66,10 +66,11 @@ def uniaxial_plate():
     reaction["comparison"]["reference"] = {"kind": "none"}
     case["observations"].append(reaction)
     case["output"]["observations"]["observations"].append("2")
-    # Poisson ratio zero and Young's modulus 200 Pa. Prescribe the nominal
+    case["model"]["materials"][0]["young"] = young
+    # Poisson ratio zero and Young's modulus in Pa. Prescribe the nominal
     # traction of the exact uniaxial StVK solution without a binary64 detour.
     stretch = 1 + Fraction(1, 2**28)
-    pressure = 100 * stretch * (stretch**2 - 1)
+    pressure = Fraction(young, 2) * stretch * (stretch**2 - 1)
     case["model"]["shells"][0]["loads"][0]["spatial"]["value"][0] = "TRACTION"
 
     def source():
