@@ -34,8 +34,17 @@ convert_resume_case(const ValidatedCase&, const std::filesystem::path&, core::Re
 run_case(const std::filesystem::path& original, const std::filesystem::path& requirements,
          const std::stop_token& = {}) noexcept;
 
+[[nodiscard]] std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
+run_case(const ValidatedCase&, const std::filesystem::path& requirements,
+         const std::stop_token& = {}) noexcept;
+
 [[nodiscard]] std::expected<void, CaseValidationFailure>
 check_static_case(const std::filesystem::path& original, const std::filesystem::path& requirements,
+                  const std::stop_token& = {}) noexcept;
+
+/// Prepare from an immutable snapshot. No output path is opened or published.
+[[nodiscard]] std::expected<void, CaseValidationFailure>
+check_static_case(const ValidatedCase&, const std::filesystem::path& requirements,
                   const std::stop_token& = {}) noexcept;
 
 int prepare_static(const std::filesystem::path& original,

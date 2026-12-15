@@ -72,6 +72,7 @@ private:
                   const std::stop_token&, std::optional<LinuxReferenceOpenReason>*) const noexcept;
 
     friend struct CheckpointDirectoryReader;
+    friend struct ResultDirectoryAccess;
     explicit LinuxReferenceRoot(LinuxReferenceHandle directory) noexcept;
     LinuxReferenceHandle directory_;
 };
