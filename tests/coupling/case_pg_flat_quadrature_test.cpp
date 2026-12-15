@@ -909,8 +909,11 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
     observe("6", "[-1250,4500,2125]");
     observe("7", "[0,0,0]");
     observe("9", "[0,0,0]").field("comparison").set("side", fixture::string("left"));
-    observe("10", "[0,0,0]").set("basis", fixture::json(R"({
-        "kind":"explicit", "rotation":[[0,0,1],[1,0,0],[0,1,0]]
+    observe("10", "[-1250,4500,2125]").set("basis", fixture::json(R"({
+        "kind":"explicit", "rotation":[[0.6,0,-0.8],[0.8,0,0.6],[0,-1,0]]
+    })"));
+    observe("11", "[0,0,0]").set("basis", fixture::json(R"({
+        "kind":"explicit", "rotation":[[1,0,0],[0,1,0],[0,0,-1]]
     })"));
     core::ResourcePlan memory{fixture::budget};
     auto work = limits();
@@ -1020,8 +1023,28 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
         if (!result)
             CHECK(result.error().code == expected);
     };
-    for (const auto invalid : {1U, 9U, 10U})
+    for (const auto invalid : {1U, 9U})
         reject(prepare_reaction(invalid), core::FailureCode::Unsupported);
+    reject(prepare_reaction(11), core::FailureCode::GeometryInvalid);
+    const auto rotated = fixture::take(prepare_reaction(10));
+    const auto axes_result =
+        fixture::take(rotated.recover(chart, chart_input, original, work, workspace, memory));
+    const auto check_axes = [&](const auto& local, const auto& global) {
+        for (const auto first : {0U, 3U}) {
+            const auto& x = global.values[first];
+            const auto& y = global.values[first + 1];
+            const auto& z = global.values[first + 2];
+            const auto& values = local.values;
+            CHECK(exact(values[first].lower) == (3 * exact(x.lower) + 4 * exact(y.lower)) / 5);
+            CHECK(exact(values[first].upper) == (3 * exact(x.upper) + 4 * exact(y.upper)) / 5);
+            CHECK(exact(values[first + 1].lower) == -exact(z.upper));
+            CHECK(exact(values[first + 1].upper) == -exact(z.lower));
+            CHECK(exact(values[first + 2].lower) == (-4 * exact(x.upper) + 3 * exact(y.lower)) / 5);
+            CHECK(exact(values[first + 2].upper) == (-4 * exact(x.lower) + 3 * exact(y.upper)) / 5);
+        }
+    };
+    check_axes(axes_result, fixture::take(observation.recover(chart, chart_input, original, work,
+                                                              workspace, memory)));
     reject(prepare_reaction(99), core::FailureCode::InvalidInput);
     const Q small{63, 64}, large{33, 32};
     for (std::size_t i = 0; i < residual.size(); ++i) {
@@ -1035,6 +1058,9 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
     }
     const auto uncertain =
         fixture::take(observation.recover(chart, chart_input, original, work, workspace, memory));
+    check_axes(
+        fixture::take(rotated.recover(chart, chart_input, original, work, workspace, memory)),
+        uncertain);
     for (unsigned a = 0; a < 3; ++a) {
         const auto b = (a + 1) % 3, c = (a + 2) % 3;
         const Q moment = (point[b] - origin[b]) * force[c] - (point[c] - origin[c]) * force[b];
@@ -2086,6 +2112,10 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
     observations.back().set("basis", fixture::json(R"({
         "kind":"explicit", "rotation":[[0,0,1],[1,0,0],[0,1,0]]
     })"));
+    add_observation("7", "[0.75,0.25,0.5]", "interior");
+    observations.back().set("basis", fixture::json(R"({
+        "kind":"explicit", "rotation":[[1,0,0],[0,1,0],[0,0,1.01]]
+    })"));
 
     core::ResourcePlan memory{fixture::budget};
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
@@ -2143,7 +2173,14 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
     };
     reject(prepare(2), core::FailureCode::GeometryInvalid);
     reject(prepare(4), core::FailureCode::GeometryInvalid);
-    reject(prepare(5), core::FailureCode::Unsupported);
+    const auto cyclic = fixture::take(prepare(5));
+    const auto components = fixture::take(cyclic.recover(chart, {id, q.values()}, work, memory));
+    for (std::size_t a = 0; a < 3; ++a) {
+        const Q expected = direction[(a + 1) % 3] * Q{9, 4};
+        CHECK(exact(components.displacement_metres[a].lower) == expected);
+        CHECK(exact(components.displacement_metres[a].upper) == expected);
+    }
+    reject(prepare(7), core::FailureCode::GeometryInvalid);
     using coupling::detail::CasePgFlatPosition;
     reject(prepare(6), core::FailureCode::Unsupported);
     reject(CasePgFlatPosition::prepare(source, chart, core::ObservationId{1}, work, memory),

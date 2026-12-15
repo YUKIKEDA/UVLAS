@@ -22,7 +22,7 @@ struct CasePgFlatObservationLimit {
 
 struct CasePgFlatConvergenceObservation {
     core::ObservationId id{0};
-    /// World XYZ position or displacement, or force XYZ then moment XYZ about the declared origin.
+    /// Declared XYZ position, displacement, or force then moment about the supplied origin.
     std::span<const structure::PgMaterialEnclosure> values;
 };
 

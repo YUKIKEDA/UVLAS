@@ -1336,6 +1336,11 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
             set_tests_properties(python.static_material_positions PROPERTIES
                 LABELS "IO4-01;IO4-02;IO4-05;FD-09;V-USE;integration;verification"
                 PROCESSORS 2 TIMEOUT 7500)
+            add_test(NAME python.static_explicit_observations COMMAND ${static_run_test}
+                StaticRun.test_explicit_observations)
+            set_tests_properties(python.static_explicit_observations PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;FD-09;V-USE;integration;verification"
+                PROCESSORS 2 TIMEOUT 7500)
             add_test(NAME python.static_run_snapshot COMMAND ${import_test}
                 LoadedImport.test_run_snapshot)
             set_tests_properties(python.static_run_snapshot PROPERTIES
