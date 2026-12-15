@@ -108,6 +108,15 @@ case_beam_member_particles(const io::SiCase&, const io::schema::Model&,
                            const CaseBeamReferenceData&,
                            structure::detail::ReferenceArithmetic&) noexcept;
 
+/// One added rigid body sharing the final beam end frame.
+struct CaseBeamWeldTipBody {
+    std::uint64_t mass_id{}, beam{};
+    core::PlannedBuffer<char> source;
+    structure::ExactRational mass_kg;
+    structure::detail::BeamVector centre_metres;
+    structure::detail::BeamMatrix3 central_inertia_kg_m2;
+};
+
 /// Row-major 6x6 endpoint blocks in node order, with the fixed start retained.
 /// Block 3*i is the diagonal at node i, 3*i+1 and 3*i+2 are the upper and
 /// lower neighbors (i,i+1) and (i+1,i). The first six coordinates are fixed.
@@ -117,6 +126,7 @@ struct CaseBeamWeldRest {
     using Block = std::array<BeamMassInterval, 36>;
     core::PlannedBuffer<Block> stiffness, mass, damping;
     core::PlannedBuffer<CaseBeamWeldParticle> added_particles;
+    std::optional<CaseBeamWeldTipBody> tip_body;
     core::PlannedBuffer<CaseBeamWeldNode> nodes;
     core::PlannedBuffer<CaseBeamWeldEdge> edges;
     std::uint64_t scalar_work{}, evaluations{};

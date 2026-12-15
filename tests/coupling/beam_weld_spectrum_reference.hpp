@@ -24,13 +24,18 @@ struct Reference {
     const Real line{density * area}, polar{area * (height * height + width * width) / 12};
     const Real torsion{"6.645658370790637867408353926e-11"};
     const Real quarter_mass, tip_mass;
+    const Real body_mass, lever{"0.1"}, body_x, body_y, body_z;
     Plane weak, strong;
 
-    explicit Reference(std::size_t n, bool particles = false)
+    explicit Reference(std::size_t n, bool particles = false, bool rigid = false)
         : elements(n),
           length(Real{1} / n),
           quarter_mass(particles ? Real{"0.00004"} : Real{}),
           tip_mass(particles ? Real{"0.00002"} : Real{}),
+          body_mass(rigid ? Real{"0.00002"} : Real{}),
+          body_x(rigid ? Real{"0.00000012"} : Real{}),
+          body_y(rigid ? Real{"0.00000015"} : Real{}),
+          body_z(rigid ? Real{"0.0000002"} : Real{}),
           weak(bending(area * height * height / 12)),
           strong(bending(area * width * width / 12)) {}
 
@@ -74,7 +79,9 @@ struct Reference {
         Real correction{};
         std::size_t count{};
         for (std::size_t i = 1; i <= elements; ++i) {
-            const Real pivot = (i == elements ? right : left + right) - correction;
+            const Real pivot =
+                (i == elements ? right - x * (axial ? body_mass : body_x) : left + right) -
+                correction;
             if (pivot == 0)
                 FAIL("singular rod pivot in reference");
             if (pivot < 0)
@@ -83,7 +90,7 @@ struct Reference {
         }
         return count;
     }
-    [[nodiscard]] std::size_t plane(const Real& x, const Plane& data) const {
+    [[nodiscard]] std::size_t plane(const Real& x, const Plane& data, const Real& spin) const {
         const auto a = [&](std::size_t i, std::size_t j) {
             return data.stiffness[i][j] - x * data.mass[i][j];
         };
@@ -92,7 +99,13 @@ struct Reference {
         std::size_t count{};
         for (std::size_t i = 1; i <= elements; ++i) {
             const auto diagonal = [&](std::size_t r, std::size_t c) {
-                return a(r + 2, c + 2) + (i == elements ? Real{} : a(r, c));
+                if (i != elements)
+                    return a(r + 2, c + 2) + a(r, c);
+                // The end body's transverse speed is displacement rate
+                // plus the lever times the signed bending rate.
+                const auto extra = body_mass * (r ? lever : Real{1}) * (c ? lever : Real{1}) +
+                                   (r && c ? spin : Real{});
+                return a(r + 2, c + 2) - x * extra;
             };
             const Real p = diagonal(0, 0) - xx, q = diagonal(0, 1) - xy, s = diagonal(1, 1) - yy;
             const Real det = p * s - q * q;
@@ -122,9 +135,23 @@ struct Reference {
                    (i == j ? 1 : -1);
         return {};
     }
+    [[nodiscard]] Real body_entry(std::size_t i, std::size_t j) const {
+        if (i == j) {
+            if (i < 3)
+                return body_mass;
+            if (i == 3)
+                return body_x;
+            return (i == 4 ? body_y : body_z) + body_mass * lever * lever;
+        }
+        if ((i == 1 && j == 5) || (i == 5 && j == 1))
+            return body_mass * lever;
+        if ((i == 2 && j == 4) || (i == 4 && j == 2))
+            return -body_mass * lever;
+        return {};
+    }
     [[nodiscard]] std::size_t below(const Real& x) const {
         return rod(x, young * area, line, true) + rod(x, shear * torsion, density * polar) +
-               plane(x, weak) + plane(x, strong);
+               plane(x, weak, body_z) + plane(x, strong, body_y);
     }
     void verify(std::size_t i, double hi, double lo) const {
         const Real lambda = Real{hi} + Real{lo}, delta = lambda * Real{"1e-8"};
