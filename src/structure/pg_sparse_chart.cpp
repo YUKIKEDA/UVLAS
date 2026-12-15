@@ -2,6 +2,7 @@
 #include "pg_flat_scaled_integer.hpp"
 #include "pg_reference_hash.hpp"
 #include "pg_sparse_scaled_elimination.hpp"
+#include "pg_surface_row_translation.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -524,6 +525,7 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
         if ((block.world_components & components) == 0)
             continue;
         core::Index next_representative = 0;
+        const auto translate = PgSurfaceTranslation::prepare(math, original, block);
         for (core::Index row = block.first_row; row < block.first_row + block.rows; ++row) {
             math.visit(1);
             const auto raw = partition_take(original.row(row));
@@ -539,6 +541,8 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
                 continue;
             if (representative == next_representative)
                 ++next_representative;
+            if (translate.dependent(math, original, row, raw))
+                continue;
             auto active = first.values();
             auto scratch = second.values();
             auto size = raw.size();

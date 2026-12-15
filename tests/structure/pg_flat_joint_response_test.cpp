@@ -3,6 +3,7 @@
 #include "pg_joint_fold.hpp"
 #include "pg_joint_panel.hpp"
 #include "pg_sparse_scaled_elimination.hpp"
+#include "pg_surface_row_translation.hpp"
 
 namespace {
 using namespace pg_trace_test;
@@ -706,5 +707,38 @@ TEST_CASE("Integer elimination preserves the original sparse LU multipliers",
     limits.algebra.maximum_work_bits = 64 + 2 * IntegerBackend::limb_bits;
     limits.algebra.maximum_value_bits = 64;
     reduce(limits, true, false);
+}
+
+TEST_CASE("An earlier surface polynomial certifies a row only across its full column union",
+          "[pg-translated-row][V-PG][V-JOINT][N4-04][CN-D08][verification][negative]") {
+    using Entry = PgTraceSparseEntry;
+    Fixture f;
+    core::ResourcePlan plan{profile};
+    auto limits = query_limits();
+    ReferenceArithmetic math{limits, plan};
+    math.admit();
+    // Column 0 has 1/3 - u/2 + u^2/6, so the shifted constant vanishes.
+    // Column 1 has 3u/4 and column 5 has -u^2/3.
+    const std::array<Entry, 1> a{{{0, f.r("1", "3")}}};
+    const std::array<Entry, 2> b{{{0, f.r("-1", "2")}, {1, f.r("3", "4")}}};
+    const std::array<Entry, 2> c{{{0, f.r("1", "6")}, {5, f.r("-1", "3")}}};
+    std::array<Entry, 2> constant{{{1, f.r("3", "2")}, {5, f.r("-4", "3")}}};
+    const std::array<Entry, 3> linear{
+        {{0, f.r("1", "6")}, {1, f.r("3", "4")}, {5, f.r("-4", "3")}}};
+    CHECK(translated_quadratic_row(math, constant, a, b, c));
+    CHECK(translated_quadratic_row(math, linear, b, {}, c));
+    CHECK_FALSE(translated_quadratic_row(math, PgSurfaceRow{constant}.first(1), a, b, c));
+    CHECK_FALSE(translated_quadratic_row(math, constant, a, b, PgSurfaceRow{c}.first(1)));
+    constant[1].coefficient = f.r("-40000000000000001", "30000000000000000");
+    CHECK_FALSE(translated_quadratic_row(math, constant, a, b, c));
+    // A relation may be true but too wide to certify. The caller then performs LU.
+    const std::array<Entry, 1> wide{{{0, f.r("1", "1152921504606846976")}}};
+    const std::array<Entry, 1> twice{{{0, f.r("1", "576460752303423488")}}};
+    CHECK(translated_quadratic_row(math, twice, {}, wide, {}));
+    limits.algebra.maximum_work_bits = 64 + 2 * IntegerBackend::limb_bits;
+    limits.algebra.maximum_value_bits = 64;
+    ReferenceArithmetic narrow{limits, plan};
+    narrow.admit();
+    CHECK_FALSE(translated_quadratic_row(narrow, twice, {}, wide, {}));
 }
 } // namespace
