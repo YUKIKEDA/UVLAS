@@ -1,5 +1,6 @@
 #pragma once
 
+#include "exact_polynomial_detail.hpp"
 #include "pg_flat_placement.hpp"
 
 namespace uvlas::structure::detail {
@@ -61,6 +62,8 @@ struct PgFlatActionScratch {
     explicit PgFlatActionScratch(core::ResourcePlan& plan) noexcept : memory(plan) {}
     core::ResourcePlan& memory;
     PgFlatEnergyScratch::Terms green;
+    // Strain and stress moments never overlap. Keep only the allocated slots.
+    core::PlannedBuffer<Integer> products;
     struct Powers {
         unsigned u, v, depth;
     };
