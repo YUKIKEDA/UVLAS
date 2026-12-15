@@ -4,6 +4,7 @@
 #include "fixed_bdf2_circulation.hpp"
 #include "wake_strength_transition.hpp"
 
+#include <array>
 #include <functional>
 #include <uvlas/numerics/dense_solve.hpp>
 #include <variant>
@@ -16,6 +17,9 @@ struct PgMixedEarlier {
     const WakeMaterialTransition& previous_transition;
     const WakeMaterialSnapshot& older;
     const DiscreteKnownCirculation& older_circulation;
+    /// If supplied by a solved endpoint, these two samples must match
+    /// the structural stencil. A predictor alone cannot supply them.
+    std::optional<std::array<PgFlatMotionSample, 2>> motion{};
 };
 class CasePgBareJ1State;
 
@@ -91,7 +95,7 @@ struct PgMixedIteration {
 /// Keep the solution, its previous endpoint and the known-flow provider alive.
 /// Only the panels of the *new* configuration are supplied by the caller.
 struct PgMixedFollowing {
-    PgFlatMotionSample motion;
+    PgFlatMotionSample motion, previous;
     DiscreteNonpenetrationInput boundary;
     DiscreteKnownFlowInput ambient;
     WakeMaterialSnapshot current, older;
@@ -102,10 +106,11 @@ struct PgMixedFollowing {
 
     [[nodiscard]] PgMixedHistory
     history(std::span<const DiscreteWakePanel> next_panels) const& noexcept {
-        return {{{boundary, current.points}, ambient, {}},
-                loads,
-                PgMixedEarlier{transition, older, previous_circulation},
-                next_panels};
+        return {
+            {{boundary, current.points}, ambient, {}},
+            loads,
+            PgMixedEarlier{transition, older, previous_circulation, std::array{motion, previous}},
+            next_panels};
     }
     [[nodiscard]] PgMixedHistory history(std::span<const DiscreteWakePanel>) const&& = delete;
 };
@@ -114,7 +119,8 @@ struct PgMixedSavedEndpoint {
     structure::PgSparseChartIdentity chart{};
     aero::detail::P1ActionStamp previous_stamp{};
     core::AcceptedStateId parent{0};
-    structure::ExactRational seconds{};
+    structure::ExactRational seconds{}, previous_seconds{};
+    core::PlannedBuffer<structure::PgCartesianExactPosition> previous_position, previous_velocity;
     core::PlannedBuffer<std::byte> row_storage, panel_storage, point_storage, older_storage;
     std::span<const DiscreteCollocation> rows;
     std::span<const DiscreteWakePanel> panels;

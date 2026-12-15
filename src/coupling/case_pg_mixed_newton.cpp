@@ -544,6 +544,18 @@ struct Solver {
                 endpoint.parent = input.history.parent.wake.source.history.parent;
                 endpoint.chart = id;
                 endpoint.seconds = math.copy(model.seconds);
+                const auto& previous = model.previous;
+                endpoint.previous_seconds = math.copy(previous.seconds);
+                endpoint.previous_position = allocate<Field>(plan, n / 3);
+                endpoint.previous_velocity = allocate<Field>(plan, n / 3);
+                for (std::size_t j = 0; j < n / 3; ++j) {
+                    for (std::size_t axis = 0; axis < 3; ++axis) {
+                        endpoint.previous_position.values()[j][axis] =
+                            math.copy(previous.position_metres.values[j][axis]);
+                        endpoint.previous_velocity.values()[j][axis] =
+                            math.copy(previous.velocity_metres_per_second.values[j][axis]);
+                    }
+                }
                 endpoint.row_storage = std::move(air.storage);
                 endpoint.rows = air.rows;
                 Items<DiscreteWakePanel> panels;
@@ -666,7 +678,9 @@ core::Result<PgMixedFollowing> PgMixedResult::following(const PgMixedHistory& pr
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<PgMixedFollowing> {
             try {
-                if (!saved.row_storage.size() || !position.size() ||
+                if (saved.previous_position.size() != position.size() ||
+                    saved.previous_velocity.size() != position.size() ||
+                    !saved.row_storage.size() || !position.size() ||
                     velocity.size() != position.size() || previous.parent.direction)
                     partition_fail(FailureCode::InvalidInput);
                 const auto& endpoint = saved;
@@ -696,6 +710,9 @@ core::Result<PgMixedFollowing> PgMixedResult::following(const PgMixedHistory& pr
                 return PgMixedFollowing{{endpoint.seconds,
                                          {endpoint.chart, position.values()},
                                          {endpoint.chart, velocity.values()}},
+                                        {endpoint.previous_seconds,
+                                         {endpoint.chart, endpoint.previous_position.values()},
+                                         {endpoint.chart, endpoint.previous_velocity.values()}},
                                         source,
                                         flow,
                                         {contact, endpoint.points},
@@ -741,6 +758,28 @@ void verify_initial_circulation(const CasePgBareJ1System& state, const DiscreteK
         }
     }
 }
+void reconcile_stencil(const PgMixedEarlier& history, const PgMixedStructure& model, std::size_t n,
+                       pg::detail::ReferenceArithmetic& math) {
+    if (!history.motion)
+        return;
+    const auto verify = [&](const PgFlatMotionSample& expected,
+                            const PgFlatMotionSample& supplied) {
+        if (math.compare(expected.seconds, supplied.seconds) != 0)
+            partition_fail(FailureCode::StaleGeneration);
+        const auto compare = [&](pg::PgSparseChartInput a, pg::PgSparseChartInput b) {
+            if (a.identity != b.identity || a.values.size() != n || b.values.size() != n)
+                partition_fail(FailureCode::StaleGeneration);
+            for (std::size_t i = 0; i < n; ++i)
+                for (std::size_t k = 0; k < 3; ++k)
+                    if (math.compare(a.values[i][k], b.values[i][k]) != 0)
+                        partition_fail(FailureCode::StaleGeneration);
+        };
+        compare(expected.position_metres, supplied.position_metres);
+        compare(expected.velocity_metres_per_second, supplied.velocity_metres_per_second);
+    };
+    verify((*history.motion)[0], model.previous);
+    verify((*history.motion)[1], model.older);
+}
 template <class Output>
 core::Result<Output> advance(const PgMixedStructure& model, bool first, const PgMixedStage& input,
                              const PgMixedLimits& limits, PgMixedWorkspace& work,
@@ -764,12 +803,14 @@ core::Result<Output> advance(const PgMixedStructure& model, bool first, const Pg
                 const auto& chart = model.owner.chart();
                 const auto n = partition_mul(3, chart.free_columns().size());
                 math.admit(
-                    partition_add(pg::detail::reference_live_rationals, partition_mul(n, 15)));
+                    partition_add(pg::detail::reference_live_rationals, partition_mul(n, 17)));
                 const auto& wake = *input.predictor.wake;
                 if (std::cmp_greater(n, limits.linear.maximum_order) ||
                     std::cmp_greater(partition_mul(3, wake.points.size()),
                                      limits.linear.maximum_order))
                     partition_fail(FailureCode::ResourceExceeded);
+                if (const auto* past = std::get_if<PgMixedEarlier>(&input.history.earlier))
+                    reconcile_stencil(*past, model, n / 3, math);
                 Solver solver{model,
                               input,
                               limits,
