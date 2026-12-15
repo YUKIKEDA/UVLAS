@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
@@ -352,6 +353,107 @@ class StaticRun(unittest.TestCase):
             0,
         )
         rejects(3, uvlas.FailureCode.GeometryInvalid, b"flat reference")
+
+    def test_si_file_precision(self):
+        # FD-10, IO4-01, IO4-02. Zero Newton iterations lets us inspect the
+        # converted quantities before any equilibrium update can hide an error.
+        for unit, number, exact in (
+            ("mm", b"500", Fraction(500, 1000)),
+            ("in", b"1.20", Fraction(120, 100) * Fraction(254, 10000)),
+        ):
+            with self.subTest(unit=unit):
+                self.check_si_precision(unit, number, exact)
+
+    def check_si_precision(self, unit, number, exact):
+        case = flat_input(0)
+        case["units"]["length"] = unit
+        case["model"]["geometry"][0]["reference_length"] = "LENGTH"
+        cap = 65536
+        case["resources"]["input"]["maximum_source_bytes"] = cap
+        raw = encode(case).replace(b'"LENGTH"', number)
+        path = "/model/geometry/0/reference_length"
+        intervals = [
+            self.run_si_precision(role, unit, raw, cap, path)
+            for role in ("cli", "path", "owned", "dict")
+        ]
+        for interval in intervals[1:]:
+            self.assertEqual(interval, intervals[0])
+        interval = intervals[0]
+
+        def word(name):
+            return Fraction(struct.unpack(">d", bytes.fromhex(interval[name]))[0])
+
+        center = word("center_bits") if unit == "mm" else word("high_bits") + word("low_bits")
+        scale = Fraction(2) ** int(interval["exponent2"])
+        radius = word("radius_bits") * scale
+        self.assertLessEqual(abs(center * scale - exact), radius)
+        if unit == "mm":
+            self.assertEqual(radius, 0)
+        else:
+            self.assertGreater(radius, 0)
+            self.assertLessEqual(radius, Fraction(1, 10**25))
+
+    def run_si_precision(self, role, unit, raw, cap, path):
+        folder = self.root / f"{unit}-{role}"
+        folder.mkdir()
+        source = folder / "case.json"
+        source.write_bytes(raw)
+        if role == "dict":
+            document = json.loads(raw, parse_float=Decimal)
+            owner = uvlas.case_from_dict(document, reference_root=folder).value
+            document.clear()
+        else:
+            owner = uvlas.load_case(source).value
+        catalog = uvlas.si_catalog(owner).value
+        request = owned_requests(owner)
+        request["quantities"].reverse()
+        rows = request["quantities"]
+        index = next(i for i, q in enumerate(rows) if q["path"] == path)
+        self.assertEqual(rows[index]["dimension"], [1, 0, 0, 0])
+        rows[index].update(absolute="0", relative="0")
+        output = folder / "results"
+
+        def attempt(size, diagnostic, code, exit_code):
+            payload = encode(request).ljust(size, b" ")
+            self.assertEqual(len(payload), size)
+            self.si.write_bytes(payload)
+            if role == "cli":
+                cli = self.invoke(source, "--si-requirements", self.si)
+                self.assertEqual(cli.returncode, exit_code, cli.stderr)
+                self.assertEqual(cli.stdout, b"")
+                self.assertEqual(cli.stderr.rstrip(), f"run: {diagnostic}".encode())
+            else:
+                reply = uvlas.run(source if role == "path" else owner, si_requirements=self.si)
+                self.assertFalse(reply.ok)
+                self.assertEqual(reply.failure.code, code)
+                self.assertEqual(reply.diagnostic, diagnostic)
+            self.assertEqual(source.read_bytes(), raw)
+            self.assertEqual(self.si.read_bytes(), payload)
+            self.assertEqual(uvlas.si_catalog(owner).value, catalog)
+
+        limited = uvlas.FailureCode.ResourceExceeded
+        attempt(cap + 1, "SI requirements", limited, 5)
+        self.assertFalse(output.exists())
+        if unit == "in":
+            failure = f"SI requirements at /quantities/{index} Case {path}"
+            attempt(cap, failure, uvlas.FailureCode.PrecisionUnresolved, 4)
+            self.assertFalse(output.exists())
+            rows[index]["absolute"] = {"numerator": "1", "denominator": str(10**25)}
+        attempt(cap, "flat equilibrium", limited, 5)
+        self.assertEqual(
+            {p.name for p in output.iterdir()},
+            {"resolved-case.json", "provenance.json", "status.json"},
+        )
+        status = json.loads(uvlas.inspect_result(output).value)
+        self.assertFalse(status["completed"])
+        self.assertEqual(status["failure"]["code"], "ResourceExceeded")
+        self.assertIsNone(status["last_accepted"])
+        result = json.loads(uvlas.inspect_result(output, resolved_case=True).value)
+        self.assertEqual(result["source"]["sha256"], owner.source_sha256.hex())
+        [quantity] = [q for q in result["quantities"] if q["path"] == path]
+        interval = quantity["enclosure"]
+        self.assertEqual(interval["representation"], "Binary64" if unit == "mm" else "TwoWord")
+        return interval
 
     def test_owned_prepare_inputs(self):
         case = flat_input(0)
