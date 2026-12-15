@@ -157,6 +157,21 @@ struct PgFlatOriginalMassAction {
     PgReferenceCallInfo work;
 };
 
+/// Storage private to one reference mass application, shared only across its volumes.
+class PgFlatMassScratch {
+public:
+    explicit PgFlatMassScratch(core::ResourcePlan&) noexcept;
+    ~PgFlatMassScratch();
+    PgFlatMassScratch(const PgFlatMassScratch&) = delete;
+    PgFlatMassScratch& operator=(const PgFlatMassScratch&) = delete;
+
+private:
+    friend class PgFlatPlacement;
+    struct State;
+    core::ResourcePlan& memory_;
+    core::PlannedBuffer<State> state_;
+};
+
 /// Storage for sequential direction columns in one reduction.
 class PgFlatDirectionScratch {
 public:
@@ -207,7 +222,7 @@ public:
     [[nodiscard]] core::Result<PgFlatOriginalMassAction>
     mass_volume(const PgPreparedPatch&, core::Index volume, core::LayerId,
                 const ExactRational& density, const PgFlatMoments&, const PgReferenceLimits&,
-                core::ResourcePlan&) const noexcept;
+                PgFlatMassScratch&) const noexcept;
 
     /// Known scalar storage of this placement, for nested live-budget admission.
     [[nodiscard]] std::uint64_t rational_slots() const noexcept {

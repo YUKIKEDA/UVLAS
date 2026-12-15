@@ -10,6 +10,7 @@
 #include <memory>
 #include <memory_resource>
 #include <type_traits>
+#include <uvlas/structure/pg_flat_gram.hpp>
 
 namespace uvlas::coupling::detail {
 namespace {
@@ -57,6 +58,8 @@ struct Input {
 };
 
 bool missing_rule(const CasePgRuleBinding& rule) noexcept {
+    if (const auto* flat = std::get_if<CasePgContinuousFlat>(&rule.quadrature))
+        return flat->fractional_bits == 0;
     if (const auto* points =
             std::get_if<std::span<const pg::PgDiscreteVolumePoint>>(&rule.quadrature))
         return points->empty();
@@ -73,6 +76,15 @@ pg::PgPreparedPatch prepare_patch(const io::SiCase& source, const CasePgRuleBind
                               source, rule.shell, limits.reference, workspace, plan));
     auto basis = partition_take(
         pg::PgReferenceBasis::prepare(std::move(geometry), limits.rank, workspace, plan));
+    if (const auto* flat = std::get_if<CasePgContinuousFlat>(&rule.quadrature)) {
+        auto gram = partition_take(pg::PgFlatGram::prepare(
+            std::move(basis), flat->fractional_bits,
+            {limits.gram.arithmetic, limits.gram.maximum_integer_steps}, workspace, plan));
+        auto certificate = partition_take(std::move(gram).generate_and_certify(
+            limits.factor_grid, limits.factor, workspace, plan));
+        return partition_take(
+            pg::PgPreparedPatch::prepare(std::move(certificate), limits.patch, workspace, plan));
+    }
     const auto* points = std::get_if<std::span<const pg::PgDiscreteVolumePoint>>(&rule.quadrature);
     auto gram = partition_take(
         points != nullptr
@@ -544,24 +556,69 @@ CasePgChart::shell_reference(numerics::PatchId shell, std::uint64_t maximum_patc
                 if (columns.basis != qualified->identity || columns.first < 0 ||
                     columns.first > system->columns || columns.count <= 0 ||
                     columns.count > system->columns - columns.first ||
-                    static_cast<std::uint64_t>(columns.count) != qualified->basis.rank || !rule ||
-                    rule->empty())
+                    static_cast<std::uint64_t>(columns.count) != qualified->basis.rank ||
+                    (rule && rule->empty()))
                     return failure(FailureCode::StaleGeneration);
-                return CasePgShellReference{reference, owner, columns, *id, *rule};
+                // Continuous flat conditioning owns a volume certificate, not a finite rule.
+                return CasePgShellReference{
+                    reference, owner, columns, *id,
+                    rule.value_or(std::span<const pg::PgOwnedDiscreteVolumePoint>{})};
             }
             return failure(FailureCode::InvalidInput);
         });
 }
 
+core::Result<CasePgMaterialPatch>
+CasePgMaterialPatch::from_support(const CaseStructuralSupport& support, numerics::PatchId shell,
+                                  const structure::PgPreparedPatch& patch,
+                                  std::uint64_t maximum_patch_visits,
+                                  const std::stop_token& stop) noexcept {
+    return core::guard_entry(operation, FailureCode::InvalidInput, {},
+                             [&]() -> core::Result<CasePgMaterialPatch> {
+                                 const auto fail = [](FailureCode code) {
+                                     return std::unexpected(core::Failure{code, operation});
+                                 };
+                                 if (stop.stop_requested())
+                                     return fail(FailureCode::Cancelled);
+                                 const auto info = patch.info();
+                                 if (!info)
+                                     return std::unexpected(info.error());
+                                 const auto& original = support.support().chart().original();
+                                 for (const auto& columns : original.layout()) {
+                                     if (stop.stop_requested())
+                                         return fail(FailureCode::Cancelled);
+                                     if (maximum_patch_visits == 0)
+                                         return fail(FailureCode::ResourceExceeded);
+                                     --maximum_patch_visits;
+                                     if (columns.id != shell)
+                                         continue;
+                                     if (columns.basis != info->identity || columns.count <= 0 ||
+                                         !std::cmp_equal(columns.count, info->basis.rank))
+                                         return fail(FailureCode::StaleGeneration);
+                                     return CasePgMaterialPatch{support.source(), shell, patch};
+                                 }
+                                 return fail(FailureCode::InvalidInput);
+                             });
+}
+
+core::Result<CasePgMaterialPatch>
+CasePgChart::material_patch(numerics::PatchId shell, std::uint64_t maximum_patch_visits,
+                            std::stop_token stop) const& noexcept {
+    const auto reference = shell_reference(shell, maximum_patch_visits, std::move(stop));
+    if (!reference)
+        return std::unexpected(reference.error());
+    return CasePgMaterialPatch{source_, reference->columns().id, reference->patch()};
+}
+
 core::Result<CaseStaticPgPointPatch>
 CasePgChart::static_point_patch(numerics::PatchId shell, std::uint64_t maximum_patch_visits,
                                 std::stop_token stop) const& noexcept {
-    if (!static_source_)
+    if (!static_case_)
         return std::unexpected(core::Failure{FailureCode::Unsupported, operation});
     const auto reference = shell_reference(shell, maximum_patch_visits, std::move(stop));
     if (!reference)
         return std::unexpected(reference.error());
-    return CaseStaticPgPointPatch{*static_source_, reference->columns().id, reference->patch()};
+    return CaseStaticPgPointPatch{source_, reference->columns().id, reference->patch()};
 }
 
 const CaseStructuralSupport* CasePgChart::motion() const& noexcept {
@@ -908,13 +965,12 @@ Builder::prepare(const io::SiCase& source, std::span<const CasePgRuleBinding> ru
                         return CasePgChart{std::move(patches), std::move(support)};
                     }
                     const auto analysis = root.analysis.record();
-                    std::optional<io::SchemaIdentity> static_source;
-                    if (std::holds_alternative<s::AnalysisStatic>(analysis))
-                        static_source = partition_take(typed_case.identity());
+                    const auto identity = partition_take(typed_case.identity());
                     input.step(0);
-                    CasePgChart result{std::move(patches), std::move(chart), static_source};
-                    if (std::holds_alternative<s::AnalysisTransient>(analysis))
-                        result.transient_source_ = partition_take(typed_case.identity());
+                    CasePgChart result{std::move(patches), std::move(chart), identity,
+                                       std::holds_alternative<s::AnalysisStatic>(analysis)};
+                    result.fixed_transient_ =
+                        std::holds_alternative<s::AnalysisTransient>(analysis);
                     return result;
                 }
             } catch (const pg::detail::PartitionAbort& error) {

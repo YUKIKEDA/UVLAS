@@ -292,29 +292,37 @@ AgeDerivative operator/(AgeDerivative a, AgeDerivative b) {
     return {quotient, (a.derivative - quotient * b.derivative) / b.value};
 }
 
-Interval project_age_derivative(const Vector& delta, Interval length2, const Vector& velocity,
-                                Interval core2, const Vector& first, const Vector& second,
-                                const Vector& normal) {
+Interval project_strip_derivative(const Vector& delta, Interval length2, const Vector& first_slip,
+                                  const Vector& second_slip, const Vector& reversed_span_rate,
+                                  Interval core2, const Vector& first, const Vector& second,
+                                  const Vector& normal) {
     const auto first_radius = root(norm2(first) + core2);
     const auto second_radius = root(norm2(second) + core2);
     const auto cross_span = cross(delta, first);
-    const auto cross_derivative = cross(delta, velocity);
-    // This is the query derivative of the forward span edge. It is also the
-    // translation derivative of the oppositely directed downstream edge.
-    const AgeDerivative s{dot(delta, first), dot(delta, velocity)};
-    const AgeDerivative t{s.value - length2, s.derivative};
-    const AgeDerivative a{first_radius, dot(first, velocity) / first_radius};
-    const AgeDerivative b{second_radius, dot(second, velocity) / second_radius};
+    const Vector cross_tangent = cross(delta, first_slip);
+    const Vector cross_span_rate = cross(reversed_span_rate, first);
+    const Vector cross_derivative{cross_tangent[0] + cross_span_rate[0],
+                                  cross_tangent[1] + cross_span_rate[1],
+                                  cross_tangent[2] + cross_span_rate[2]};
+    const auto length_rate = Interval{2, 2} * dot(delta, reversed_span_rate);
+    // Differentiate the forward edge with the negative of the downstream
+    // motion. The reverse orientation of that edge accounts for the sign.
+    const AgeDerivative s{dot(delta, first),
+                          dot(delta, first_slip) + dot(reversed_span_rate, first)};
+    const AgeDerivative t{s.value - length2, s.derivative - length_rate};
+    const AgeDerivative a{first_radius, dot(first, first_slip) / first_radius};
+    const AgeDerivative b{second_radius, dot(second, second_slip) / second_radius};
     const bool same =
         (s.value.lower > 0 && t.value.lower > 0) || (s.value.upper < 0 && t.value.upper < 0);
     const auto integral =
         same ? same_sign_integral(s, t, a, b)
              : (s / a - t / b) / AgeDerivative{norm2(cross_span) + core2 * length2,
-                                               Interval{2, 2} * dot(cross_span, cross_derivative)};
+                                               Interval{2, 2} * dot(cross_span, cross_derivative) +
+                                                   core2 * length_rate};
     const AgeDerivative projected{dot(cross_span, normal), dot(cross_derivative, normal)};
     const auto right =
-        dot(cross(velocity, second), normal) / (square(second_radius) * second_radius);
-    const auto left = dot(cross(velocity, first), normal) / (square(first_radius) * first_radius);
+        dot(cross(second_slip, second), normal) / (square(second_radius) * second_radius);
+    const auto left = dot(cross(first_slip, first), normal) / (square(first_radius) * first_radius);
     return -((projected * integral).derivative + right - left) / four_pi;
 }
 
@@ -500,14 +508,54 @@ AeroResult<StraightWakeColumnUpdate> project_straight_wake_column_update(
             const Vector displacement{sample.age_seconds * velocity[0],
                                       sample.age_seconds * velocity[1],
                                       sample.age_seconds * velocity[2]};
-            const auto derivative = project_age_derivative(
-                delta, length2, velocity, core2, difference(first_offset, displacement),
-                difference(second_offset, displacement), normal);
+            const auto derivative =
+                project_strip_derivative(delta, length2, velocity, velocity, {}, core2,
+                                         difference(first_offset, displacement),
+                                         difference(second_offset, displacement), normal);
             real.append(derivative * sample.real_weight_seconds);
             imaginary.append(derivative * sample.imaginary_weight_seconds);
         }
         work.step(0);
         return StraightWakeColumnUpdate{real.sum(), imaginary.sum()};
+    });
+}
+
+AeroResult<ContourInterval>
+project_material_wake_birth(const GeometryContext& context, const ContourVector& first,
+                            const ContourVector& second, const ContourVector& first_slip,
+                            const ContourVector& second_slip, ContourInterval core_radius,
+                            ContourInterval circulation, const ContourVector& point,
+                            const ContourVector& normal, std::stop_token stop) noexcept {
+    return guard<ContourInterval>(context, [&] {
+        if (stop.stop_requested())
+            reject(core::FailureCode::Cancelled);
+        if (!p1_environment_supported())
+            reject(core::FailureCode::PrecisionUnsupported);
+        const auto check_interval = [](ContourInterval value) {
+            if (!std::isfinite(value.lower) || !std::isfinite(value.upper))
+                reject(core::FailureCode::Nonfinite);
+            if (value.lower > value.upper)
+                reject(invalid);
+        };
+        check_interval(core_radius);
+        check_interval(circulation);
+        if (core_radius.lower <= 0)
+            reject(invalid);
+        for (const auto* vector : {&first, &second, &first_slip, &second_slip, &point, &normal})
+            for (const auto value : *vector)
+                check_interval(value);
+        const auto delta = difference(second, first);
+        const auto length2 = norm2(delta);
+        if (length2.upper == 0)
+            reject(invalid);
+        if (length2.lower <= 0)
+            reject(unresolved);
+        // The J1 birth integral uses slip × dx. The age contour uses dx × slip.
+        return -project_strip_derivative(delta, length2, first_slip, second_slip,
+                                         difference(first_slip, second_slip), square(core_radius),
+                                         difference(point, first), difference(point, second),
+                                         normal) *
+               circulation;
     });
 }
 

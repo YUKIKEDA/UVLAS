@@ -195,6 +195,9 @@ CaseBeamReferenceData prepare(const io::SiCase& config, const schema::Beam& beam
             load_count,
             kind,
             symmetry,
+            partition_take(partition_take(config.source_case()).get().root())
+                    .model.record()
+                    .masses.size() != 0,
             arithmetic.info()};
 }
 } // namespace

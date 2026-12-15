@@ -235,4 +235,50 @@ TEST_CASE("Near-identity Bernstein determinant bounds retain the entire volume",
                   core::FailureCode::GeometryInvalid);
 }
 
+TEST_CASE("Bernstein gradient bounds include cancellation in all three variables",
+          "[R-05][V-PG][negative]") {
+    OrientationFixture fixture;
+    // Expand (1-u-v)^9 by repeated multiplication, independently of the
+    // product's binomial formula. p=(1-u-v)^9 (1-2z)^2 / 4 is in [0,1/4].
+    std::array<std::array<int, 10>, 10> coefficients{};
+    coefficients[0][0] = 1;
+    for (unsigned step = 0; step < 9; ++step) {
+        auto next = coefficients;
+        for (unsigned u = 0; u <= step; ++u)
+            for (unsigned v = 0; v <= step - u; ++v) {
+                next[u + 1][v] -= coefficients[u][v];
+                next[u][v + 1] -= coefficients[u][v];
+            }
+        coefficients = next;
+    }
+    constexpr std::array depth_weights{1, -4, 4};
+    std::vector<PgFlatGradientTerm> gradient;
+    for (unsigned z = 0; z < 3; ++z)
+        for (unsigned total = 0; total <= 9; ++total)
+            for (unsigned u = 0; u <= total; ++u) {
+                const auto v = total - u;
+                const auto numerator = coefficients[u][v] * depth_weights[z];
+                auto& term = gradient.emplace_back(PgFlatGradientTerm{u, v, z, {}});
+                term.tensor[1] = fixture.q(std::to_string(numerator), "4");
+                term.tensor[5] = fixture.q(std::to_string(numerator), "4");
+                term.tensor[6] = fixture.q(std::to_string(-numerator), "4");
+            }
+    for (const auto i : {0U, 4U, 8U})
+        gradient.front().tensor[i] = fixture.q("1");
+    // det F = 1 - p^3 >= 63/64. A full determinant array exceeds this plan.
+    core::ResourcePlan compact{64U << 10U};
+    const auto proof = certify_pg_flat_orientation(gradient, 0, fixture.limits, compact);
+    REQUIRE(proof);
+    CHECK(proof->subdivisions == 0);
+    // Make the matrix upper triangular. Its last diagonal entry
+    // 1-u^9 z^2 vanishes at u=z=1, v=0.
+    for (auto& term : gradient)
+        term.tensor[6] = {};
+    gradient.back().tensor[8] = fixture.q("-1");
+    fixture.limits.algebra.maximum_work_bits = 8192;
+    fixture.limits.algebra.maximum_value_bits = 2048;
+    check_failure(certify_pg_flat_orientation(gradient, 0, fixture.limits, fixture.memory),
+                  core::FailureCode::GeometryInvalid);
+}
+
 } // namespace

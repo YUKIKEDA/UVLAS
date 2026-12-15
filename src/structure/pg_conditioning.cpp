@@ -335,6 +335,14 @@ PgConditioningCertificate::congruence_bound(const ExactLimits& limits,
     });
 }
 
+core::Result<ExactRational>
+PgConditioningCertificate::continuous_flat_bound(const ExactLimits& limits,
+                                                 core::ResourcePlan& plan) const noexcept {
+    if (!continuous_flat_)
+        return std::unexpected(core::Failure{core::FailureCode::Unsupported, operation});
+    return congruence_bound(limits, plan);
+}
+
 core::Result<const PgReferenceBasis*> PgConditioningCertificate::reference_basis() const& noexcept {
     return partition_entry([&]() -> core::Result<const PgReferenceBasis*> {
         static_cast<void>(state(state_));
