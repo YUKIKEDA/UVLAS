@@ -266,6 +266,102 @@ class StaticRun(unittest.TestCase):
             ):
                 self.assertEqual(row[key], "0")
 
+    def inspect(self, *args, stdout=subprocess.PIPE):
+        return subprocess.run(
+            [CLI, "inspect", self.output, *args],
+            stdout=stdout,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=90,
+        )
+
+    def test_inspection(self):
+        # The run reaches a real execution limit before its first Newton
+        # correction. Its status, provenance and ledger must still be readable.
+        self.inputs(flat_input(0))
+        run = uvlas.run(self.case, si_requirements=self.si)
+        self.assertFalse(run.ok)
+        self.assertEqual(run.failure.code, uvlas.FailureCode.ResourceExceeded)
+        status = self.output / "status.json"
+        provenance = self.output / "provenance.json"
+        resolved = self.output / "resolved-case.json"
+        selected = (
+            (status, (), {}),
+            (provenance, ("--provenance",), {"provenance": True}),
+            (resolved, ("--resolved-case",), {"resolved_case": True}),
+        )
+        self.assertEqual(json.loads(status.read_bytes())["exit_code"], 5)
+        snapshots = []
+        for path, args, selector in selected:
+            wanted = path.read_bytes()
+            cli = self.inspect(*args)
+            self.assertEqual(cli.returncode, 0, cli.stderr)
+            self.assertEqual(cli.stdout, wanted)
+            reply = uvlas.inspect_result(self.output, **selector)
+            self.assertTrue(reply.ok)
+            self.assertEqual(reply.value, wanted)
+            snapshots.append((reply.value, wanted))
+        for target in (provenance, resolved):
+            original = target.read_bytes()
+            target.write_bytes(original + b" ")
+            for _, args, selector in selected:
+                cli = self.inspect(*args)
+                self.assertEqual(cli.returncode, 6, cli.stderr)
+                self.assertEqual(cli.stdout, b"")
+                reply = uvlas.inspect_result(self.output, **selector)
+                self.assertFalse(reply.ok)
+                self.assertEqual(reply.failure.code, uvlas.FailureCode.InvalidInput)
+            target.write_bytes(original)
+        self.output.rename(self.root / "moved")
+        for owned, wanted in snapshots:
+            self.assertEqual(owned, wanted)
+
+    def test_inspection_capacity(self):
+        self.inputs(flat_input(0))
+        result = uvlas.run(self.case, si_requirements=self.si)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure.code, uvlas.FailureCode.ResourceExceeded)
+        status = self.output / "status.json"
+        provenance = self.output / "provenance.json"
+        resolved = self.output / "resolved-case.json"
+        # Grow the JSON by adding trailing whitespace only. Recompute the
+        # metadata chain independently, without materialising a second ledger.
+        limit = 256 << 20
+        remaining = limit - resolved.stat().st_size
+        self.assertGreater(remaining, 0)
+        with resolved.open("ab") as stream:
+            block = b" " * (1 << 20)
+            while remaining:
+                remaining -= stream.write(block[:remaining])
+        self.assertEqual(resolved.stat().st_size, limit)
+        with resolved.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        metadata = json.loads(provenance.read_bytes())
+        metadata["resolved_case_sha256"] = digest
+        provenance.write_bytes(encode(metadata))
+        summary = json.loads(status.read_bytes())
+        summary["provenance_sha256"] = hashlib.sha256(provenance.read_bytes()).hexdigest()
+        status.write_bytes(encode(summary))
+        with tempfile.TemporaryFile() as captured:
+            cli = self.inspect("--resolved-case", stdout=captured)
+            self.assertEqual(cli.returncode, 0, cli.stderr)
+            self.assertEqual(captured.tell(), limit)
+            captured.seek(0)
+            self.assertEqual(hashlib.file_digest(captured, "sha256").hexdigest(), digest)
+        owned = uvlas.inspect_result(self.output, resolved_case=True)
+        self.assertTrue(owned.ok)
+        with resolved.open("ab") as stream:
+            stream.write(b" ")
+        self.assertEqual(len(owned.value), limit)
+        self.assertEqual(hashlib.sha256(owned.value).hexdigest(), digest)
+        del owned
+        cli = self.inspect()
+        self.assertEqual(cli.returncode, 5, cli.stderr)
+        self.assertEqual(cli.stdout, b"")
+        reply = uvlas.inspect_result(self.output)
+        self.assertFalse(reply.ok)
+        self.assertEqual(reply.failure.code, uvlas.FailureCode.ResourceExceeded)
+
     def test_exhausted(self):
         self.check_run(0)
 

@@ -4,6 +4,7 @@
 #if defined(_WIN32) || defined(__linux__)
 #include "coupling/case_pg_flat_observation_csv.hpp"
 #include "flat_replay_profile.hpp"
+#include "inspect_result.hpp"
 #include "recover_flat_rhs.hpp"
 #include "result_publication.hpp"
 #endif
@@ -239,7 +240,7 @@ Report finish_static(StaticCaseRecoveryLaunch& run, PendingFlatRhs* pending,
     if (!status)
         return failure(status.error(), "result status");
     auto bundle = cp::write_resolved_result_documents(
-        source, *status, {case_manifest_max_nodes, si_host_bytes, 1ULL << 46U},
+        source, *status, {case_manifest_max_nodes, resolved_case_max_bytes, 1ULL << 46U},
         case_manifest_max_bytes, memory, stop);
     if (!bundle)
         return failure(bundle.error(), "result documents");

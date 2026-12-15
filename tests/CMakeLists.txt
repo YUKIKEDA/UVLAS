@@ -1261,7 +1261,13 @@ if(TARGET uvlas_app_recovery)
             "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_run.py"
             "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
         add_test(NAME python.static_run_inputs COMMAND ${static_run_test}
-            StaticRun.test_inputs StaticRun.test_exhausted StaticRun.test_prepare_inputs)
+            StaticRun.test_inputs StaticRun.test_exhausted StaticRun.test_prepare_inputs
+            StaticRun.test_inspection)
+        add_test(NAME python.static_inspection_capacity COMMAND ${static_run_test}
+            StaticRun.test_inspection_capacity)
+        set_tests_properties(python.static_inspection_capacity PROPERTIES
+            LABELS "IO4-01;IO4-02;IO4-05;integration;negative;verification"
+            PROCESSORS 2 TIMEOUT 240)
         set_tests_properties(python.static_run_inputs PROPERTIES
             LABELS "IO4-01;IO4-02;IO4-05;FD-08;FD-11;integration;negative;verification" TIMEOUT 90)
     endif()
