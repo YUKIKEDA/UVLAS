@@ -16,6 +16,11 @@ struct CaseBeamReferenceEndpoint {
     structure::detail::BeamVector origin_metres;
 };
 
+/// Read and qualify an endpoint or relative frame within a partition entry.
+[[nodiscard]] CaseBeamReferenceEndpoint
+case_beam_read_frame(const io::SiCase&, const io::schema::Frame&, const structure::ExactRational&,
+                     structure::detail::ReferenceArithmetic&);
+
 using CaseBeamLoadList = decltype(io::schema::Beam::loads);
 using CaseBeamLoad = decltype(std::declval<CaseBeamLoadList>().at(0)->record());
 
