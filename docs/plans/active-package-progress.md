@@ -16,6 +16,7 @@
 
 ## 12月15日の進捗
 
+- **面荷重に使った循環の時間微分** [#655](https://github.com/YUKIKEDA/UVLAS/pull/655)で、荷重の結果に循環と刻み幅を保存した。初回の放出では、初期状態での循環の時間微分を過去の循環と区別して保存した。前の解を破棄した後も、保存値から同じ微分を再計算できた。突風を受ける2面で、独立した十進50桁の計算との差は誤差半径を含めて $10^{-24}$ m²/s²以下だった。物理状態全体の確定とファイルからの再開はこの試験に含めていない。
 - **接合面での拘束行の照合** [#654](https://github.com/YUKIKEDA/UVLAS/pull/654)で、局所座標をずらすと処理済みの行の線形結合で表せる行を調べた。厚さ0.1 mの4条件で2,116行の全係数を独立に照合した。面内分割 $n=2$ の1層では、記録したピボットと三角因子の出力59,443,708 Bが変更前と一致した。一致した116行の消去を省くと、厚さ0.1 mで疎チャートの準備に要した累積確保量は11,623,160 Bから9,519,864 Bに減った。枝の接合にも整数消去を使うと9,764,088 Bに増えたが、ピボットと三角因子は一致した。板の準備から因子の出力、右辺の適合性の検査までのユーザーCPU時間は221.26秒から39.21秒に短縮した。ほかの計算と並行し、同じ優先度で各1回測った参考値である。
 - **2層の平板の連立求解と反力** [#653](https://github.com/YUKIKEDA/UVLAS/pull/653)で剛性行列の全成分の絶対値の和から拘束の重みを決めた。面内分割を $n=2$ とし、厚さ0.05 mと0.1 mでそれぞれ32,994項目を確認した。拘束を別に消去した線形解に対し、先端の平均変位の相対差はどちらも $2.8053\times10^{-10}$ 未満だった。残る8条件は両厚さの $n=2$ の4層と、$n=4$ の1・2・4層である。
 - **再開元の保護** [#652](https://github.com/YUKIKEDA/UVLAS/pull/652)で、CLIとPythonの両方で再開元の下に結果を書き込む指定を求解前に拒否した。変更前は結果の追加で次の再開が失敗した。変更後は元の8ファイルの内容がすべて一致した。Linuxでは結果の確定直前に出力先の親を再開元の下へ移す場合も検出した。
@@ -279,7 +280,7 @@
 
 ### IM-03の提出分
 
-- [混在Caseでの後流の除去と移流 #637](https://github.com/YUKIKEDA/UVLAS/pull/637)、[主翼と尾翼の4段階の格子 #641](https://github.com/YUKIKEDA/UVLAS/pull/641)、[後退翼の20帯の荷重 #642](https://github.com/YUKIKEDA/UVLAS/pull/642)、[帯ごとの平均と荷重の再配分 #644](https://github.com/YUKIKEDA/UVLAS/pull/644)、[翼弦と翼幅の分割数の組合せ #646](https://github.com/YUKIKEDA/UVLAS/pull/646)、[混在Caseでの後流の保持行数 #651](https://github.com/YUKIKEDA/UVLAS/pull/651)
+- [混在Caseでの後流の除去と移流 #637](https://github.com/YUKIKEDA/UVLAS/pull/637)、[主翼と尾翼の4段階の格子 #641](https://github.com/YUKIKEDA/UVLAS/pull/641)、[後退翼の20帯の荷重 #642](https://github.com/YUKIKEDA/UVLAS/pull/642)、[帯ごとの平均と荷重の再配分 #644](https://github.com/YUKIKEDA/UVLAS/pull/644)、[翼弦と翼幅の分割数の組合せ #646](https://github.com/YUKIKEDA/UVLAS/pull/646)、[混在Caseでの後流の保持行数 #651](https://github.com/YUKIKEDA/UVLAS/pull/651)、[循環の時間微分の照合 #655](https://github.com/YUKIKEDA/UVLAS/pull/655)
 - [調和応答の既存系列 #616](https://github.com/YUKIKEDA/UVLAS/pull/616)、[2翼の正式格子 #617](https://github.com/YUKIKEDA/UVLAS/pull/617)、[4要因の分離 #619](https://github.com/YUKIKEDA/UVLAS/pull/619)、[単翼の振幅と位相 #621](https://github.com/YUKIKEDA/UVLAS/pull/621)、[連続する後流の除去 #624](https://github.com/YUKIKEDA/UVLAS/pull/624)、[誘導抗力の比較 #625](https://github.com/YUKIKEDA/UVLAS/pull/625)、[格子間差と後流長 #634](https://github.com/YUKIKEDA/UVLAS/pull/634)
 - [3回目の放出 #605](https://github.com/YUKIKEDA/UVLAS/pull/605)、[後流1行の保持 #606](https://github.com/YUKIKEDA/UVLAS/pull/606)
 - [混在Caseでの2回の連続放出 #578](https://github.com/YUKIKEDA/UVLAS/pull/578)
