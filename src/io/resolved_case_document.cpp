@@ -1,6 +1,7 @@
 #include "resolved_case_document.hpp"
 
 #include "si_case_detail.hpp"
+#include "si_catalog_path.hpp"
 #include "source_digest.hpp"
 
 #include <algorithm>
@@ -155,9 +156,9 @@ private:
 };
 
 template <class Emit>
-void reversed_pointer(Output& out, const SchemaData& schema, const InputDocumentData& document,
-                      std::uint64_t node, Emit emit) {
-    const auto nodes = schema.nodes.values();
+void reversed_pointer(Output& out, std::span<const SchemaNode> nodes,
+                      const InputDocumentData& document, std::uint64_t node, bool quoted,
+                      Emit emit) {
     std::array<char, 6> escape{};
     while (const auto parent = nodes[static_cast<std::size_t>(node)].parent) {
         out.step(1);
@@ -172,7 +173,7 @@ void reversed_pointer(Output& out, const SchemaData& schema, const InputDocument
                 } else if (*position == '/') {
                     emit("~1");
                 } else {
-                    emit(json_escape(*position, escape));
+                    emit(quoted ? json_escape(*position, escape) : std::string_view{&*position, 1});
                 }
             }
         } else if (const auto index = current.parent_array_index) {
@@ -186,24 +187,26 @@ void reversed_pointer(Output& out, const SchemaData& schema, const InputDocument
     }
 }
 
-void pointer(Output& out, const SchemaData& schema, const InputDocumentData& document,
-             std::uint64_t node) {
-    out.append("\"");
+void pointer(Output& out, std::span<const SchemaNode> nodes, const InputDocumentData& document,
+             std::uint64_t node, bool quoted = true) {
+    if (quoted)
+        out.append("\"");
     std::uint64_t count = 0;
-    reversed_pointer(out, schema, document, node, [&](std::string_view part) {
+    reversed_pointer(out, nodes, document, node, quoted, [&](std::string_view part) {
         if (part.size() > out.remaining_bytes() - count) {
             fail(Code::ResourceExceeded);
         }
         count += part.size();
     });
     const auto destination = out.reserve(count);
-    reversed_pointer(out, schema, document, node, [&](std::string_view part) {
+    reversed_pointer(out, nodes, document, node, quoted, [&](std::string_view part) {
         count -= part.size();
         if (!destination.empty()) {
             std::ranges::copy(part, destination.subspan(static_cast<std::size_t>(count)).begin());
         }
     });
-    out.append("\"");
+    if (quoted)
+        out.append("\"");
 }
 
 template <class Unit, std::size_t N>
@@ -306,7 +309,7 @@ void write_row(Output& out, const SiData& data, const SchemaData& schema,
         si_requirement_view(data.requirements.values()[row], data.request_text.values());
     const auto& record = schema_records()[location.record];
     out.append("{\"path\":");
-    pointer(out, schema, document, location.node);
+    pointer(out, schema.nodes.values(), document, location.node);
     out.append(",\"record\":");
     out.quoted(record.name);
     out.append(",\"field\":");
@@ -330,8 +333,8 @@ void write_row(Output& out, const SiData& data, const SchemaData& schema,
     out.append("}}");
 }
 
-void write_document(Output& out, const SiData& data, const SchemaData& schema,
-                    const SchemaIdentity& identity) {
+std::uint64_t write_document(Output& out, const SiData& data, const SchemaData& schema,
+                             const SchemaIdentity& identity) {
     const auto& document = schema.snapshot.values()[0];
     out.append("{\"source\":{\"id\":");
     out.identifier(identity.source.source.value());
@@ -358,7 +361,9 @@ void write_document(Output& out, const SiData& data, const SchemaData& schema,
         out.append(
             ",\"applied_provenance\":{\"description\":\"\",\"references\":[],\"assumptions\":[]}");
     }
-    out.append("},\"quantities\":[");
+    out.append("},\"quantities\":");
+    const auto begin = out.size();
+    out.append("[");
     for (std::size_t row = 0; row < data.entries.size(); ++row) {
         if (row != 0) {
             out.append(",");
@@ -366,6 +371,7 @@ void write_document(Output& out, const SiData& data, const SchemaData& schema,
         write_row(out, data, schema, document, row);
     }
     out.append("]}\n");
+    return begin;
 }
 
 [[nodiscard]] SourceDigest hash(std::span<const char> text, const std::stop_token& stop) {
@@ -388,12 +394,24 @@ void write_document(Output& out, const SiData& data, const SchemaData& schema,
 } // namespace
 
 ResolvedCaseDocument::ResolvedCaseDocument(core::PlannedBuffer<char> text, SourceIdentity source,
-                                           SourceDigest digest) noexcept
-    : text_(std::move(text)), source_(source), digest_(digest) {}
+                                           SourceDigest digest,
+                                           std::size_t quantities_begin) noexcept
+    : text_(std::move(text)),
+      source_(source),
+      digest_(digest),
+      quantities_begin_(quantities_begin) {}
 
 std::string_view ResolvedCaseDocument::text() const& noexcept {
     const auto text = text_.values();
     return text.empty() ? std::string_view{} : std::string_view{text.data(), text.size()};
+}
+
+std::string_view ResolvedCaseDocument::quantity_records() const& noexcept {
+    const auto document = text();
+    if (document.empty())
+        return {};
+    // Only the closing object delimiter and final newline follow the array.
+    return document.substr(quantities_begin_, document.size() - quantities_begin_ - 2);
 }
 
 std::optional<ResultProvenance> ResolvedCaseDocument::provenance() const noexcept {
@@ -401,6 +419,85 @@ std::optional<ResultProvenance> ResolvedCaseDocument::provenance() const noexcep
         return std::nullopt;
     }
     return ResultProvenance{source_, digest_};
+}
+
+namespace {
+template <class Emit>
+core::Result<core::PlannedBuffer<char>>
+catalog_output(const SiCatalog& catalog, std::uint64_t max_bytes, std::uint64_t max_work,
+               core::ResourcePlan& plan, const std::stop_token& stop, Emit emit) noexcept {
+    constexpr auto op = core::Operation::PrepareModel;
+    return core::guard_entry(
+        op, Code::InvalidInput, {}, [&]() -> core::Result<core::PlannedBuffer<char>> {
+            try {
+                if (stop.stop_requested())
+                    fail(Code::Cancelled);
+                const auto* owner = SiFactory::storage(catalog);
+                if (!owner || !owner->identity || owner->snapshot.size() != 1)
+                    fail(Code::InvalidInput);
+                const auto limit =
+                    std::min({max_bytes, plan.remaining_bytes(),
+                              static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max()),
+                              static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())});
+                Output measure{limit, max_work / 2, stop};
+                emit(measure, *owner);
+                if (stop.stop_requested())
+                    fail(Code::Cancelled);
+                auto text = plan.allocate<char>(static_cast<core::Index>(measure.size()), op);
+                if (!text)
+                    return text;
+                Output written{measure.size(), measure.work(), stop, text->values()};
+                emit(written, *owner);
+                if (written.size() != measure.size() || written.work() != measure.work())
+                    fail(Code::InvalidInput);
+                return text;
+            } catch (core::Failure& error) {
+                error.operation = op;
+                return std::unexpected(error);
+            }
+        });
+}
+} // namespace
+
+core::Result<core::PlannedBuffer<char>> si_catalog_path(const SiCatalog& catalog, std::uint64_t row,
+                                                        std::uint64_t max_bytes,
+                                                        core::ResourcePlan& plan,
+                                                        const std::stop_token& stop) noexcept {
+    return catalog_output(catalog, max_bytes, std::numeric_limits<std::uint64_t>::max(), plan, stop,
+                          [&](Output& out, const SiCatalogData& owner) {
+                              if (row >= owner.entries.size())
+                                  fail(Code::InvalidInput);
+                              pointer(out, owner.nodes.values(), owner.snapshot.values().front(),
+                                      owner.entries.values()[static_cast<std::size_t>(row)].node,
+                                      false);
+                          });
+}
+
+core::Result<core::PlannedBuffer<char>>
+write_si_catalog(const SiCatalog& catalog, std::uint64_t max_bytes, std::uint64_t max_work,
+                 core::ResourcePlan& plan, const std::stop_token& stop) noexcept {
+    return catalog_output(
+        catalog, max_bytes, max_work, plan, stop, [&](Output& out, const SiCatalogData& owner) {
+            out.append("{\"schema\":\"uvlas.si-catalog/1\",\"source_byte_count\":");
+            out.number(owner.identity->source.byte_count);
+            out.append(",\"source_sha256\":");
+            out.hex(owner.identity->source.digest.bytes);
+            out.append(",\"quantities\":[");
+            std::uint64_t row = 0;
+            for (const auto& entry : owner.entries.values()) {
+                if (row)
+                    out.append(",");
+                out.append("{\"path\":");
+                pointer(out, owner.nodes.values(), owner.snapshot.values().front(), entry.node);
+                out.append(",\"dimension\":");
+                const auto quantity = catalog.entry(row++);
+                if (!quantity)
+                    throw quantity.error();
+                dimensions(out, quantity->recipe.dimensions);
+                out.append("}");
+            }
+            out.append("]}");
+        });
 }
 
 core::Result<ResolvedCaseDocument>
@@ -443,12 +540,13 @@ write_resolved_case_document(const SiCase& input, ResolvedCaseDocumentLimits lim
                     return std::unexpected(text.error());
                 }
                 Output output{size, measure.work(), stop, text->values()};
-                write_document(output, *data, *schema, *identity);
+                const auto begin = write_document(output, *data, *schema, *identity);
                 if (size != output.size()) {
                     fail(Code::InvalidInput);
                 }
                 const auto digest = hash(text->values(), stop);
-                return ResolvedCaseDocument{std::move(*text), identity->source, digest};
+                return ResolvedCaseDocument{std::move(*text), identity->source, digest,
+                                            static_cast<std::size_t>(begin)};
             } catch (const core::Failure& error) {
                 return std::unexpected(error);
             }

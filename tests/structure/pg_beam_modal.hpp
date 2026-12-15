@@ -8,5 +8,9 @@ struct Modes {
     M vectors;
 };
 Modes modes(const M& basis, const M& root, const M& mass);
-void check_series(const Model&, const Rule&);
+struct PreparedChart {
+    Prepared shell;
+    M homogeneous;
+};
+void check_series(const Model&, const Rule&, const PreparedChart* = nullptr);
 } // namespace pg_mixed

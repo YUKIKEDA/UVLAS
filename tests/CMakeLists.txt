@@ -179,8 +179,8 @@ target_include_directories(uvlas_test_io_checkpoint_chunk PRIVATE "${PROJECT_SOU
 
 uvlas_add_test(io.checkpoint_manifest
     LABELS unit property negative verification
-    SOURCES io/checkpoint_manifest_test.cpp
-    LIBS uvlas_io)
+    SOURCES io/checkpoint_manifest_test.cpp io/checkpoint_fingerprints_test.cpp
+    LIBS uvlas_io Boost::hash2)
 target_include_directories(uvlas_test_io_checkpoint_manifest PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
 uvlas_add_test(io.observation_csv
@@ -190,6 +190,20 @@ uvlas_add_test(io.observation_csv
 target_include_directories(uvlas_test_io_observation_csv PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    uvlas_add_test(io.si_catalog_preview
+        LABELS IO4-01 FD-10 integration negative verification
+        SOURCES io/si_catalog_preview_test.cpp
+        LIBS uvlas_app_io nlohmann_json::nlohmann_json)
+    target_compile_definitions(uvlas_test_io_si_catalog_preview PRIVATE
+        UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1")
+    uvlas_add_test(io.saved_static_case
+        LABELS IO4-01 IO4-05 QA-06 FD-11 integration negative verification
+        SOURCES io/saved_static_case_test.cpp
+        LIBS uvlas_app_recovery Boost::hash2 nlohmann_json::nlohmann_json)
+    target_compile_definitions(uvlas_test_io_saved_static_case PRIVATE
+        UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1"
+        UVLAS_STATIC_OBSERVATION_FILE="${PROJECT_SOURCE_DIR}/docs/verification/IM-06/parametric-observations.json"
+        UVLAS_STATIC_OBSERVATION_CASE="${PROJECT_SOURCE_DIR}/docs/verification/IM-06/static-observation-case.json")
     uvlas_add_test(io.checkpoint_publication
         LABELS integration negative verification
         SOURCES io/checkpoint_publication_test.cpp
@@ -198,15 +212,17 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     uvlas_add_test(io.checkpoint_directory
         LABELS integration negative verification
         SOURCES io/checkpoint_directory_test.cpp
-        LIBS uvlas_io nlohmann_json::nlohmann_json)
+        LIBS uvlas_app_io nlohmann_json::nlohmann_json)
     target_include_directories(uvlas_test_io_checkpoint_directory PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
+    target_compile_definitions(uvlas_test_io_checkpoint_directory PRIVATE
+        UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1")
 
     add_executable(uvlas_checkpoint_pg_gram_probe io/checkpoint_pg_gram_process.cpp)
     uvlas_configure_target(uvlas_checkpoint_pg_gram_probe)
     target_include_directories(uvlas_checkpoint_pg_gram_probe PRIVATE
-        "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure")
+        "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(uvlas_checkpoint_pg_gram_probe PRIVATE
-        uvlas_io Catch2::Catch2 Boost::headers Boost::hash2 Threads::Threads)
+        uvlas_coupling Catch2::Catch2 Boost::headers Boost::hash2 Threads::Threads)
     add_test(NAME io.checkpoint_pg_gram_process COMMAND "${CMAKE_COMMAND}"
         "-DPROBE=$<TARGET_FILE:uvlas_checkpoint_pg_gram_probe>"
         "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
@@ -241,8 +257,8 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             endif()
         endif()
         uvlas_configure_target(${image})
-        target_include_directories(${image} PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
-        target_link_libraries(${image} PRIVATE uvlas_io uvlas_numerics Boost::hash2 Threads::Threads)
+        target_include_directories(${image} PRIVATE "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(${image} PRIVATE uvlas_coupling uvlas_numerics Boost::hash2 Threads::Threads)
         target_compile_definitions(${image} PRIVATE UVLAS_RUNTIME_PROCESS_MARKER="UVLAS runtime probe ${variant}")
     endforeach()
     add_test(NAME io.checkpoint_runtime_process COMMAND "${CMAKE_COMMAND}"
@@ -997,6 +1013,11 @@ elseif(MSVC)
     # Debug evaluates the curved Gram paths and all three worker admission cases.
     set_tests_properties(structure.pg_product_quadrature PROPERTIES
         TIMEOUT "$<IF:$<CONFIG:Debug>,1800,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The same curved Gram and worker checks took 246 s on one Debug runner
+    # and reached the former 300 s limit on another. Keep the full comparison.
+    set_tests_properties(structure.pg_product_quadrature PROPERTIES
+        TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
 endif()
 
 uvlas_add_test(structure.pg_prepared_patch
@@ -1239,12 +1260,54 @@ uvlas_add_test(coupling.case_pg_flat_quadrature
     TIMEOUT ${pg_flat_case_timeout})
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
+if(TARGET uvlas_app_recovery)
+    target_link_libraries(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
+        uvlas_app_recovery Boost::hash2 nlohmann_json::nlohmann_json)
+    target_compile_definitions(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE UVLAS_FLAT_RHS_CHECKPOINT)
+    add_test(NAME coupling.case_pg_flat_quadrature.recovery-launch
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-recovery-wall-budget]")
+    set_tests_properties(coupling.case_pg_flat_quadrature.recovery-launch PROPERTIES
+        LABELS "FD-08;FD-11;IO4-06;integration;negative;verification"
+        TIMEOUT ${pg_flat_case_timeout})
+    add_dependencies(uvlas_test_coupling_case_pg_flat_quadrature uvlas_cli)
+    set(recovery_python)
+    if(TARGET uvlas_python)
+        add_dependencies(uvlas_test_coupling_case_pg_flat_quadrature uvlas_python)
+        set(recovery_python "$<TARGET_FILE_DIR:uvlas_python>")
+        set(static_run_test "${Python3_EXECUTABLE}" -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_run.py"
+            "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
+        add_test(NAME python.static_run_inputs COMMAND ${static_run_test}
+            StaticRun.test_inputs StaticRun.test_exhausted StaticRun.test_prepare_inputs
+            StaticRun.test_inspection StaticRun.test_external_reference_admission)
+        add_test(NAME python.static_inspection_capacity COMMAND ${static_run_test}
+            StaticRun.test_inspection_capacity)
+        set_tests_properties(python.static_inspection_capacity PROPERTIES
+            LABELS "IO4-01;IO4-02;IO4-05;integration;negative;verification"
+            PROCESSORS 2 TIMEOUT 240)
+        set_tests_properties(python.static_run_inputs PROPERTIES
+            LABELS "IO4-01;IO4-02;IO4-05;FD-08;FD-11;integration;negative;verification" TIMEOUT 90)
+    endif()
+    add_test(NAME coupling.case_pg_flat_quadrature.recovery
+        COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/coupling/check_flat_recovery.py"
+            "$<TARGET_FILE:uvlas_test_coupling_case_pg_flat_quadrature>"
+            "$<TARGET_FILE:uvlas_cli>" ${recovery_python})
+    # Six independent chart preparations took 104 s in Linux Release under load.
+    # Keep the longer limits for debug, sanitizer and MSVC configurations.
+    set(recovery_timeout "${pg_flat_case_timeout}")
+    if(NOT UVLAS_SANITIZERS AND NOT MSVC)
+        set(recovery_timeout "$<IF:$<CONFIG:Debug>,${pg_flat_case_timeout},360>")
+    endif()
+    set_tests_properties(coupling.case_pg_flat_quadrature.recovery PROPERTIES
+        LABELS "FD-08;FD-09;IO4-06;R-05;integration;negative;verification"
+        TIMEOUT ${recovery_timeout})
+endif()
 add_test(NAME coupling.case_pg_flat_quadrature.gram-workers
     COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-gram-workers]")
 set_tests_properties(coupling.case_pg_flat_quadrature.gram-workers PROPERTIES
     LABELS "FD-09;N4-08;integration;verification"
     TIMEOUT ${pg_flat_case_timeout})
-foreach(check gradient line-search reduction newton-scales reaction loaded-trial displacement convergence)
+foreach(check gradient line-search reduction newton-scales reaction loaded-trial transient-momentum displacement convergence)
     add_test(NAME coupling.case_pg_flat_quadrature.${check}
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-${check}]")
     set_tests_properties(coupling.case_pg_flat_quadrature.${check} PROPERTIES
@@ -1257,12 +1320,105 @@ set(pg_flat_owner_timeout "$<IF:$<CONFIG:Release>,300,${pg_flat_case_timeout}>")
 if(WIN32 AND NOT UVLAS_SANITIZERS)
     # The owner check includes two complete, independently prepared solves.
     set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,5400,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+    # Two independent solves exceeded one 900 s Debug slot on the Linux runner.
+    set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,1800,${pg_flat_owner_timeout}>")
 endif()
 set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
     LABELS "FD-09;R-05;integration;negative;verification"
     TIMEOUT ${pg_flat_owner_timeout})
+add_test(NAME coupling.case_pg_flat_effective_tangent
+    COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-effective-tangent]")
+set_tests_properties(coupling.case_pg_flat_effective_tangent PROPERTIES
+    LABELS "FD-10;J1-D01;ST-08;integration;negative;verification"
+    TIMEOUT ${pg_flat_owner_timeout})
+add_test(NAME coupling.case_pg_flat_structural_step
+    COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-structural-step]")
+set_tests_properties(coupling.case_pg_flat_structural_step PROPERTIES
+    LABELS "FD-10;J1-D01;ST-08;integration;negative;verification"
+    TIMEOUT ${pg_flat_owner_timeout})
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
+    # Reintegrating the complete correction in exact arithmetic took 216 s on Linux Release.
+    add_test(NAME coupling.case_pg_flat_structural_direct
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-structural-direct]")
+    set_tests_properties(coupling.case_pg_flat_structural_direct PROPERTIES
+        LABELS "FD-10;J1-D01;ST-08;integration;negative;verification"
+        TIMEOUT "$<IF:$<CONFIG:Release>,1200,5400>")
+    if(TARGET uvlas_app_recovery)
+        if(TARGET uvlas_python)
+            add_test(NAME python.static_prepare_reference COMMAND ${static_run_test}
+                StaticRun.test_prepare_reference)
+            set_tests_properties(python.static_prepare_reference PROPERTIES
+                LABELS "IO4-01;IO4-02;FD-08;FD-11;integration;verification"
+                PROCESSORS 2 TIMEOUT 7200)
+            # Link the accepted-state comparator separately from the wheel and CSV oracle.
+            add_executable(uvlas_test_static_observation_probe EXCLUDE_FROM_ALL
+                app/static_observation_probe.cpp ../src/app/compare_static_observation.cpp)
+            uvlas_configure_target(uvlas_test_static_observation_probe)
+            target_include_directories(uvlas_test_static_observation_probe PRIVATE
+                "${PROJECT_SOURCE_DIR}/src")
+            target_link_libraries(uvlas_test_static_observation_probe PRIVATE uvlas_app_recovery)
+            # The producer must live in the same executable image as the receiver.
+            # Keep both fixture writers out of the normal CLI, extension and packages.
+            add_library(uvlas_test_resume_main OBJECT "${PROJECT_SOURCE_DIR}/src/app/main.cpp")
+            uvlas_configure_target(uvlas_test_resume_main)
+            target_compile_definitions(uvlas_test_resume_main PRIVATE
+                main=uvlas_original_main wmain=uvlas_original_main)
+            target_link_libraries(uvlas_test_resume_main PRIVATE uvlas_app_recovery)
+            add_executable(uvlas_test_resume_cli app/static_resume_cli.cpp)
+            uvlas_configure_target(uvlas_test_resume_cli)
+            target_link_libraries(uvlas_test_resume_cli PRIVATE uvlas_test_resume_main uvlas_app_recovery)
+            find_package(Python3 3.12 EXACT REQUIRED COMPONENTS Interpreter Development.Module)
+            set(PYBIND11_FINDPYTHON ON)
+            find_package(pybind11 3.1.0 EXACT CONFIG REQUIRED)
+            pybind11_add_module(uvlas_test_resume_python MODULE NO_EXTRAS
+                "${PROJECT_SOURCE_DIR}/src/python/module.cpp"
+                "${PROJECT_SOURCE_DIR}/src/python/case_dictionary.cpp"
+                python/static_resume_writer.cpp)
+            uvlas_configure_target(uvlas_test_resume_python)
+            target_link_libraries(uvlas_test_resume_python PRIVATE uvlas_core uvlas_numerics
+                Boost::multiprecision uvlas_app_recovery)
+            set_target_properties(uvlas_test_resume_python PROPERTIES OUTPUT_NAME _uvlas
+                LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/resume-python"
+                RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/resume-python")
+            add_test(NAME python.static_public_resume COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_run.py"
+                "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>"
+                StaticRun.test_public_resume)
+            set_tests_properties(python.static_public_resume PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;IO4-06;FD-11;V-STATE;integration;verification"
+                PROCESSORS 4 TIMEOUT 7200)
+            add_test(NAME python.static_checkpoint_processes COMMAND ${static_run_test}
+                --probe "$<TARGET_FILE:uvlas_test_coupling_case_pg_flat_quadrature>"
+                StaticRun.test_checkpoint_processes)
+            set_tests_properties(python.static_checkpoint_processes PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;IO4-06;FD-11;V-STATE;integration;verification"
+                PROCESSORS 2 TIMEOUT 7200)
+            add_test(NAME python.static_run_equilibrium COMMAND ${static_run_test}
+                StaticRun.test_equilibrium)
+            set_tests_properties(python.static_run_equilibrium PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;FD-08;FD-11;integration;verification"
+                PROCESSORS 2 TIMEOUT 7200)
+        endif()
+        add_test(NAME coupling.case_pg_flat_quadrature.resume-equilibrium
+            COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-resume-equilibrium]")
+        set_tests_properties(coupling.case_pg_flat_quadrature.resume-equilibrium PROPERTIES
+            LABELS "FD-08;IO4-06;R-05;integration;negative;verification"
+            TIMEOUT 7200)
+        add_test(NAME coupling.case_pg_flat_quadrature.replay-profile
+            COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-replay-profile]")
+        set_tests_properties(coupling.case_pg_flat_quadrature.replay-profile PROPERTIES
+            LABELS "FD-08;FD-10;IO4-06;integration;negative;verification"
+            TIMEOUT 7200)
+        add_test(NAME coupling.case_pg_flat_quadrature.physical-recovery
+            COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/coupling/check_flat_recovery.py"
+                "$<TARGET_FILE:uvlas_test_coupling_case_pg_flat_quadrature>"
+                "$<TARGET_FILE:uvlas_cli>" --physical ${recovery_python})
+        set_tests_properties(coupling.case_pg_flat_quadrature.physical-recovery PROPERTIES
+            LABELS "FD-08;FD-09;IO4-06;R-05;integration;negative;verification"
+            TIMEOUT 7200)
+    endif()
     add_test(NAME coupling.case_pg_flat_equilibrium_seed
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-reference]")
     set_tests_properties(coupling.case_pg_flat_equilibrium_seed PROPERTIES
@@ -1517,6 +1673,10 @@ if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
         COMMAND uvlas_test_coupling_case_beam_reference "[.beam-pg-modes]" ${beam_pg_configs})
     set_tests_properties(coupling.case_beam_pg_modes PROPERTIES
         LABELS "verification;V-JOINT;V-PG;V-BEAM" TIMEOUT 600)
+    add_test(NAME coupling.case_beam_pg_prepare
+        COMMAND uvlas_test_coupling_case_beam_reference "[.beam-pg-prepare]" ${beam_pg_configs})
+    set_tests_properties(coupling.case_beam_pg_prepare PROPERTIES
+        LABELS "verification;negative;V-JOINT;V-PG;V-BEAM" TIMEOUT 600)
 else()
     # Supply a complete compilation database for Linux Debug clang-tidy.
     add_library(uvlas_test_pg_beam_modes OBJECT EXCLUDE_FROM_ALL ${beam_pg_sources})
@@ -1763,11 +1923,28 @@ set_tests_properties(
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
     TIMEOUT 180
-    TEST_SPEC "~[case-pg-chart-entry]"
+    TEST_SPEC "~[case-pg-chart-entry]~[mixed-gust-newton]~[mixed-jvp-newton]~[mixed-kinematic]~[mixed-displacement]"
     SOURCES coupling/case_pg_support_motion_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_pg_support_motion PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/tests")
+# The Schur test re-solves circulation for 24 directions. The joint tests probe
+# their 26 or 27 actions only after the solve, as an independent LU comparison.
+# Keep their independent time allowances separate from the short assembly checks.
+add_test(NAME coupling.mixed_displacement
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-displacement]")
+add_test(NAME coupling.mixed_kinematic
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-kinematic]")
+add_test(NAME coupling.mixed_jvp_newton
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-jvp-newton]")
+add_test(NAME coupling.mixed_gust_newton
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-gust-newton]")
+set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic coupling.mixed_displacement PROPERTIES
+    LABELS "integration;negative;verification;V-PG;V-AERO"
+    TIMEOUT "$<IF:$<CONFIG:Debug>,3600,900>")
+if(UVLAS_SANITIZERS AND NOT MSVC)
+    set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic coupling.mixed_displacement PROPERTIES TIMEOUT 5400)
+endif()
 add_test(NAME coupling.case_pg_chart_entry
     COMMAND uvlas_test_coupling_case_pg_support_motion "[case-pg-chart-entry]")
 set_tests_properties(coupling.case_pg_chart_entry PROPERTIES

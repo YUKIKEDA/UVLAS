@@ -84,9 +84,8 @@ p::Interval symmetric(const auto& values, std::size_t i, std::size_t j) {
 // Only the next node has nonzero coupling with the fixed start, whose
 // own displacements and rotations vanish in every modal column.
 core::PlannedBuffer<CaseBeamWeldTangent>
-recover_clamp(const CaseBeamPreloadSnapshot& original,
-              const eig::detail::TwoWordGeneralizedCandidate& candidate, core::Index order,
-              p::Work& work, core::ResourcePlan& plan) {
+recover_clamp(const auto& original, const eig::detail::TwoWordGeneralizedCandidate& candidate,
+              core::Index order, p::Work& work, core::ResourcePlan& plan) {
     auto reactions = partition_take(plan.allocate<CaseBeamWeldTangent>(order, operation));
     const auto& lambda = std::get<numerics::TwoWord<double>>(candidate.eigenvalues.storage());
     const auto& basis = std::get<numerics::TwoWord<double>>(candidate.basis.storage());
@@ -131,6 +130,29 @@ std::array<bool, extent> single_supports(const CaseBeamLoadedInitial& initial) {
     return fixed;
 }
 
+std::size_t packed(std::size_t size) {
+    return sd::partition_mul(size, sd::partition_add(size, 1)) / 2;
+}
+void check_attachment(const PgBeamRestAttachment& shell, const CaseBeamCurrentPlacement& tip,
+                      const linear::Context& context, p::Work& work) {
+    if (shell.context != context || shell.endpoint != tip.target ||
+        shell.frame.rotation != tip.ends[1].rotation ||
+        shell.frame.origin_metres != tip.ends[1].origin_metres)
+        partition_fail(FailureCode::StaleGeneration);
+    const auto size = shell.interior_order;
+    if (!shell.viscosity.matches(shell.stiffness) || !size || size % 3 ||
+        shell.stiffness.size() != packed(size) ||
+        shell.mass.size() != packed(sd::partition_add(size, 6)))
+        partition_fail(FailureCode::InvalidInput);
+    for (const auto entries : {shell.stiffness, shell.mass, shell.viscosity.entries()})
+        for (const auto& value : entries) {
+            work.step();
+            if (!p::ordinary_endpoint(value.lower) || !p::ordinary_endpoint(value.upper) ||
+                p::compare(value.lower, value.upper) > 0)
+                partition_fail(FailureCode::InvalidInput);
+        }
+}
+
 template <class Spectrum>
 core::Result<Spectrum>
 solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
@@ -139,7 +161,8 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
            CaseBeamMassGenerations generations, const eig::GeneralizedRequest& request,
            const structure::PgReferenceLimits& geometry, const CaseBeamMassLimits& limits,
            std::uint64_t interval_steps, core::ResourcePlan& plan,
-           const CaseBeamWeldPreload::Data* preload = nullptr) noexcept {
+           const CaseBeamWeldPreload::Data* preload = nullptr,
+           const PgBeamRestAttachment* shell = nullptr) noexcept {
     const auto started = std::chrono::steady_clock::now();
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<Spectrum> {
@@ -233,8 +256,10 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                 const auto fixed =
                     single ? single_supports(*single)
                            : std::array<bool, extent>{true, true, true, true, true, true};
-                const auto dimension =
+                const auto beam_dimension =
                     single ? extent : sd::partition_mul(6, sd::partition_add(count, 1));
+                const auto dimension =
+                    sd::partition_add(beam_dimension, shell ? shell->interior_order : 0);
                 const auto n = static_cast<std::size_t>(sd::partition_index(
                     dimension - static_cast<std::size_t>(std::ranges::count(fixed, true))));
                 const auto order = sd::partition_index(n);
@@ -265,6 +290,8 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                 }
                 if (request.accuracy.residual.budget > 1e-10)
                     partition_fail(FailureCode::InvalidInput);
+                if (shell)
+                    check_attachment(*shell, chain.back().trial.placement(), context, work);
                 auto free = partition_take(plan.allocate<std::size_t>(order, operation));
                 auto scale_store = partition_take(plan.allocate<p::Interval>(order, operation));
                 auto scales = scale_store.values();
@@ -273,7 +300,13 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                     if (i < fixed.size() && fixed[i])
                         continue;
                     const linear::UnitDimensions units{
-                        static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
+                        static_cast<std::int8_t>(i >= beam_dimension || i % 6 < 3 ? 1 : 0),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0};
                     if (request.scales.component_units[cursor] != units)
                         partition_fail(FailureCode::InvalidInput);
                     scales[cursor] = positive(request.scales.metric.components[cursor]);
@@ -287,31 +320,50 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                 std::ranges::fill(kr.values(), 0.);
                 std::ranges::fill(mr.values(), 0.);
                 auto scratch_rows = partition_take(plan.allocate<p::Interval>(order, operation));
-                const auto pack = [&](const auto& values, Planes& raw, Planes& scaled,
-                                      std::span<double> errors, const p::Interval& normalization) {
+                const auto pack = [&](const auto& values, Planes& raw, Planes* scaled,
+                                      std::span<double> errors, const p::Interval& normalization,
+                                      bool inertia, std::span<const BeamMassInterval> entries) {
                     auto radii = scratch_rows.values();
                     std::ranges::fill(radii, p::Interval{});
-                    for (std::size_t i = 0; i < n; ++i)
-                        for (std::size_t j = single || i < 6 ? 0 : 6 * (i / 6 - 1); j <= i; ++j) {
-                            const auto value =
-                                symmetric(values, free.values()[i], free.values()[j]);
+                    // Shell stiffness has only the homogeneous block. Shell
+                    // inertia overlaps the tip and couples it to every interior
+                    // coordinate. Only the fixed start is absent from free.
+                    const auto first_shell = beam_dimension - (inertia ? 6U : 0U);
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const auto row = free.values()[i];
+                        const auto first = row >= beam_dimension
+                                               ? first_shell - 6
+                                               : (single || i < 6 ? 0 : 6 * (i / 6 - 1));
+                        for (std::size_t j = first; j <= i; ++j) {
+                            const auto col = free.values()[j];
+                            auto value =
+                                row < beam_dimension ? symmetric(values, row, col) : p::Interval{};
+                            if (!entries.empty() && col >= first_shell) {
+                                const auto index = packed(row - first_shell) + (col - first_shell);
+                                value = p::add(value, entries[index], work);
+                            }
                             const auto words = raw.assign(i, j, n, value, scratch);
                             const auto error = p::absolute(
                                 p::subtract(value, en::word_enclosure(words, work), work));
                             radii[i] = p::add(radii[i], error, work);
                             if (i != j)
                                 radii[j] = p::add(radii[j], error, work);
+                            if (!scaled)
+                                continue;
                             const auto measure = p::multiply(scales[i], scales[j], work);
-                            scaled.assign(
+                            scaled->assign(
                                 i, j, n,
                                 p::divide(p::multiply(value, measure, work), normalization, work),
                                 scratch);
                         }
+                    }
                     for (std::size_t i = 0; i < n; ++i)
                         errors[i] = en::outward_word(radii[i].upper);
                 };
-                pack(original.stiffness.values(), k, scaled_k, kr.values(), k0);
-                pack(original.mass.values(), m, scaled_m, mr.values(), m0);
+                pack(original.stiffness.values(), k, &scaled_k, kr.values(), k0, false,
+                     shell ? shell->stiffness : std::span<const BeamMassInterval>{});
+                pack(original.mass.values(), m, &scaled_m, mr.values(), m0, true,
+                     shell ? shell->mass : std::span<const BeamMassInterval>{});
                 auto physical_k = std::move(k).finish(context.cache.matrix);
                 auto physical_m = std::move(m).finish(context.cache.matrix);
                 auto candidate_k = std::move(scaled_k).finish(context.cache.matrix);
@@ -322,10 +374,14 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                 static_cast<void>(partition_take(eig::detail::qualify_two_word_original_mass(
                     certified_m, request.limits.backend_memory, plan)));
                 check_budget();
+                // Eliminate the plate before the chain. Its mass couples to the tip
+                // alone, so the update on the beam side is confined to the tip block.
+                const auto coordinates = shell ? eig::detail::CandidateOrder::Reverse
+                                               : eig::detail::CandidateOrder::Forward;
                 auto candidate = partition_take(eig::detail::generalized_two_word_candidate(
                     candidate_k, candidate_m, request.scales.metric.components,
                     request.scales.metric.eigenvalue_scale, retained->generation,
-                    request.limits.backend_memory, plan));
+                    request.limits.backend_memory, plan, coordinates));
                 const auto bounds = partition_take(eig::detail::bound_two_word_generalized(
                     certified_k, certified_m, candidate, request.scales.metric.components,
                     request.scales.metric.eigenvalue_scale, request.scales.mass_scale,
@@ -346,7 +402,25 @@ solve_rest(const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
                                                                 bounds.orthogonality,
                                                                 {}};
                 };
-                if constexpr (std::same_as<Spectrum, CaseBeamPreloadSpectrum>) {
+                if constexpr (std::same_as<Spectrum, PgBeamRestSpectrum>) {
+                    Planes c{order, plan};
+                    auto cr = partition_take(plan.allocate<double>(order, operation));
+                    pack(original.damping.values(), c, nullptr, cr.values(), {}, false,
+                         shell->viscosity.entries());
+                    auto physical_c = std::move(c).finish(context.cache.matrix);
+                    auto reactions = recover_clamp(original, candidate, order, work, plan);
+                    check_budget();
+                    return Spectrum{finish(),
+                                    context,
+                                    shell->endpoint,
+                                    std::move(physical_k),
+                                    std::move(physical_m),
+                                    std::move(physical_c),
+                                    std::move(kr),
+                                    std::move(mr),
+                                    std::move(cr),
+                                    std::move(reactions)};
+                } else if constexpr (std::same_as<Spectrum, CaseBeamPreloadSpectrum>) {
                     auto reactions = recover_clamp(original, candidate, order, work, plan);
                     check_budget();
                     return Spectrum{finish(), std::move(reactions)};
@@ -397,6 +471,25 @@ solve_case_weld_rest_modes(const io::SiCase& source, std::span<const CaseBeamWel
     return solve_rest<CaseBeamWeldSpectrum>(source, chain.front().trial.placement(), nullptr, chain,
                                             targets, build, generations, request, geometry, limits,
                                             interval_steps, plan);
+}
+
+core::Result<PgBeamRestSpectrum>
+solve_pg_beam_rest_modes(const io::SiCase& source, std::span<const CaseBeamWeldMember> chain,
+                         std::span<const core::EvaluationTarget> targets,
+                         CaseBeamMassGenerations generations, const PgBeamRestAttachment& shell,
+                         const eig::GeneralizedRequest& request, const sd::BeamLogPrecision& log,
+                         const structure::PgReferenceLimits& geometry,
+                         const CaseBeamMassLimits& limits, std::uint64_t interval_steps,
+                         CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan) noexcept {
+    if (chain.empty())
+        return std::unexpected(core::Failure{FailureCode::InvalidInput, operation});
+    const auto build = [&] {
+        return CaseBeamWeldRest::assemble(source, chain, generations, log, geometry, limits,
+                                          workspace, plan);
+    };
+    return solve_rest<PgBeamRestSpectrum>(source, chain.front().trial.placement(), nullptr, chain,
+                                          targets, build, generations, request, geometry, limits,
+                                          interval_steps, plan, nullptr, &shell);
 }
 
 core::Result<CaseBeamPreloadSpectrum> solve_case_weld_preload_modes(
