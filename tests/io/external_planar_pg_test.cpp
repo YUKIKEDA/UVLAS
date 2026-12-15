@@ -986,4 +986,58 @@ TEST_CASE("Nastran bounded placement requires source edge incidence across a PG 
         Reason::SourceOrder, 103);
 }
 
+TEST_CASE("The folded Gmsh strip reverses face 702 before the last face is measured",
+          "[IO4-04][integration][negative][verification]") {
+    Fixture f;
+    core::ResourcePlan plan{budget};
+    const auto target = gmsh_bound_target(f, plan, false);
+    const auto a = f.point("0", "0"), b = f.point("0", "1"), g = f.point("1", "0"),
+               h = f.point("1", "1");
+    const PgPartitionPoint c{f.r("1", "2"), f.r("0")}, d{f.r("1", "2"), f.r("1")},
+        e{f.r("3", "4"), f.r("0")}, k{f.r("3", "4"), f.r("1")};
+    const std::array first{ExternalPgCorner{1, a}, ExternalPgCorner{3, c}, ExternalPgCorner{4, d},
+                           ExternalPgCorner{2, b}};
+    const std::array second{first[1], ExternalPgCorner{5, e}, ExternalPgCorner{6, k}, first[2]};
+    const std::array third{second[1], ExternalPgCorner{7, g}, ExternalPgCorner{8, h}, second[2]};
+    const std::array charts{ExternalPgFace{701, Winding::Forward, first},
+                            ExternalPgFace{702, Winding::Forward, second},
+                            ExternalPgFace{703, Winding::Forward, third}};
+    constexpr std::array<std::uint64_t, 3> selected{701, 702, 703};
+    const ExternalPgBoundLimits limits{{reference_limits(), 3}, 150'000};
+    constexpr std::string_view prefix =
+        "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$Nodes\n1 8 1 8\n2 17 0 8\n1 2 3 4 5 6 7 8\n0 0 "
+        "0\n0 1000 0\n500 0 0\n500 1000 0\n";
+    struct Strip {
+        const char* last;
+        bool planar;
+    };
+    for (const auto& [last, planar] :
+         {Strip{"750 0 0\n750 1000 0\n1000 0 0\n1000 1000 0\n", true},
+          Strip{"250 0 250\n250 1000 250\n250 0 125\n250 1000 125\n", false},
+          Strip{"250 0 250\n250 1000 250\n250 0 -125\n250 1000 -125\n", false}}) {
+        CAPTURE(last);
+        const auto text = std::string{prefix} + last +
+                          "$EndNodes\n$Elements\n1 3 701 703\n2 17 3 3\n701 1 3 4 2\n702 3 5 6 "
+                          "4\n703 5 7 8 6\n$EndElements\n";
+        const auto source = mesh(text, plan);
+        const auto topology =
+            take(GmshSurfaceTopology::prepare(source, selected, {3, 12, 8, 1, 4096}, plan, {}));
+        const auto view = take(topology.view());
+        REQUIRE(view.components.size() == 1);
+        REQUIRE(view.faces.size() == 3);
+        CHECK(view.boundary.size() == 8);
+        std::optional<ExternalPgDiagnostic> diagnostic;
+        const auto result = GmshPgBounds::prepare(
+            target, source, topology, SiLengthUnit::Millimetre, charts, limits, plan, &diagnostic);
+        if (planar) {
+            REQUIRE(result);
+        } else {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == Code::GeometryInvalid);
+            CHECK(take(diagnostic).reason == Reason::SourceWinding);
+            CHECK(take(diagnostic).element == 702);
+        }
+    }
+}
+
 } // namespace

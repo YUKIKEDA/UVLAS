@@ -1,0 +1,18 @@
+apart
+Case validation succeeded.
+262
+prepare: flat reference
+CLI prepare 3
+Python prepare False FailureCode.GeometryInvalid flat reference
+cross
+Case validation succeeded.
+262
+prepare: flat reference
+CLI prepare 3
+Python prepare False FailureCode.GeometryInvalid flat reference
+planar
+Case validation succeeded.
+262
+Case preparation succeeded.
+CLI prepare 0
+Python prepare True None None

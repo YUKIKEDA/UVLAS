@@ -1481,6 +1481,7 @@ $EndElements
     bool wrong_layer_material = false;
     bool partial_group = false;
     bool shared_group_thickness = false;
+    bool case_only_thickness = false;
     bool contradictory_group_thickness = false;
     bool partial_pshell = false;
     bool wrong_pshell_thickness = false;
@@ -1641,6 +1642,11 @@ $EndElements
         is_gmsh = true;
         physical = true;
         partial_group = true;
+    }
+    SECTION("Piecewise linear Case thickness requires no external Gmsh thickness") {
+        is_gmsh = true;
+        physical = true;
+        case_only_thickness = true;
     }
     SECTION("A second row of the same Gmsh group inherits the declared thickness") {
         is_gmsh = true;
@@ -1909,6 +1915,8 @@ $EndElements
              {"faces", nlohmann::json::array({{{"element", "702"}, {"chart", chart(true)}}})},
              {"material_layers", nlohmann::json::array({{{"layer", "1"}, {"material", "1"}}})},
              {"full_thickness", 250}});
+        if (case_only_thickness)
+            sidecar["shells"][0].erase("full_thickness");
         if (!omitted) {
             auto row = sidecar["shells"][0];
             // Reverse MSH and declaration order for the same selected group.
@@ -2310,7 +2318,7 @@ $EndElements
             .field("thickness")
             .set("values", fixture::json("[0.25,0.5,0.5,0.25]"));
     }
-    if (partial_group || shared_group_thickness || partial_pshell ||
+    if (case_only_thickness || partial_group || shared_group_thickness || partial_pshell ||
         pcomp_region == PcompRegion::Mixed) {
         config.field("model")
             .field("geometry")
@@ -3241,6 +3249,10 @@ $EndElements
                     CHECK(local->sidecar_node);
                     CHECK(local->case_triangle);
                     CHECK(local->overlap_vertex);
+                    if (shared_group_thickness) {
+                        INFO("Positive-area overlap on the triangle with vertex (1,0)");
+                        CHECK(local->case_triangle == 0);
+                    }
                 } else {
                     FAIL("Missing regional thickness provenance");
                 }
@@ -3250,8 +3262,9 @@ $EndElements
         } else {
             REQUIRE(qualified);
             const auto& matched_case = qualified->match();
-            CHECK(matched_case.thickness_compared);
+            CHECK(matched_case.thickness_compared == !case_only_thickness);
             if (const auto& regional = matched_case.thickness_regions) {
+                REQUIRE_FALSE(case_only_thickness);
                 const auto claims = regional->matches.values();
                 REQUIRE(claims.size() == ((partial_group || partial_pshell || quad ||
                                            pcomp_region == PcompRegion::Mixed)
@@ -3293,7 +3306,7 @@ $EndElements
                     }
                 }
             } else {
-                FAIL("Missing whole-face regional thickness evidence");
+                REQUIRE(case_only_thickness);
             }
             const std::uint64_t expected_materials = is_gmsh                     ? 0
                                                      : separate_pcomp            ? 4

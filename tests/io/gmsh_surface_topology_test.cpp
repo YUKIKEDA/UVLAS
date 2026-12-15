@@ -328,4 +328,30 @@ TEST_CASE("Gmsh topology accepts exact planned limits and leaves the mesh usable
     CHECK(take(mesh.view()).bytes == source);
 }
 
+TEST_CASE("Gmsh edge incidence is independent of nonadjacent face intersections",
+          "[IO4-04][verification]") {
+    for (const bool crossing : {false, true}) {
+        CAPTURE(crossing);
+        const auto source =
+            mesh_text({{701, {1, 3, 4, 2}}, {702, {3, 5, 6, 4}}, {703, {5, 7, 8, 6}}},
+                      {{1, "0 0 0"},
+                       {2, "0 2 0"},
+                       {3, "4 0 0"},
+                       {4, "4 2 0"},
+                       {5, "2 0 2"},
+                       {6, "2 2 2"},
+                       {7, crossing ? "2 0 -1" : "2 0 1"},
+                       {8, crossing ? "2 2 -1" : "2 2 1"}});
+        const auto mesh = read_mesh(source);
+        constexpr std::array<std::uint64_t, 3> selection{701, 702, 703};
+        core::ResourcePlan plan{memory};
+        const auto topology = take(GmshSurfaceTopology::prepare(mesh, selection, limits, plan, {}));
+        const auto view = take(topology.view());
+        REQUIRE(view.components.size() == 1);
+        REQUIRE(view.faces.size() == 3);
+        CHECK(view.boundary.size() == 8);
+        CHECK(view.faces[0].component == view.faces[2].component);
+    }
+}
+
 } // namespace

@@ -386,3 +386,95 @@ TEST_CASE("PG prepared patch reconstructs fixed physical position and translatio
         CHECK(take(patch.info()).identity == recorded.identity);
     }
 }
+
+TEST_CASE("PG consistent mass preserves both layer moments and mixed work",
+          "[MAT-D08][MAT-D10][N4-03][V-MAT][verification][two-layer-mass]") {
+    Fixture f;
+    f.zeta[1] = f.r("1", "4");
+
+    const auto one = f.r("1"), two = f.r("2"), zero = f.r("0"), half = f.r("1", "2");
+    core::Workspace scratch{core::PlannedBuffer<std::byte>{}};
+    core::ResourcePlan setup{profile};
+    const auto caps = query_limits();
+    auto basis = make_basis(f, one, scratch, setup);
+    auto gram = take(PgFlatGram::prepare(std::move(basis), 256, {caps, steps}, scratch, setup));
+    auto source = take(
+        std::move(gram).generate_and_certify({320, 246}, {profile, steps, {}}, scratch, setup));
+    auto patch = take(PgPreparedPatch::prepare(std::move(source), caps, scratch, setup));
+    const auto recorded = take(patch.info());
+    const auto* selected = take(patch.conditioning().reference_basis());
+    const auto& partition = take(selected->source()).partition;
+    const auto volumes = take(partition.volumes());
+    const auto layers = take(partition.layers());
+    REQUIRE(layers.size() == 2);
+    const auto width = f.r("1", "10000000000000000000000");
+    const PgShellMassResolution resolution{96, width, width};
+    std::vector<PgDiscreteVolumePoint> rule;
+    // Mid-edge rule on the reference triangle, Simpson in each layer.
+    const auto edge = f.r("1", "36"), middle = f.r("1", "9");
+    for (std::size_t i = 0; i < volumes.size(); ++i) {
+        const auto index = static_cast<core::Index>(i);
+        const auto append = [&](const ExactRational& u, const ExactRational& v) {
+            rule.push_back({{index, u, v, zero}, edge});
+            rule.push_back({{index, u, v, half}, middle});
+            rule.push_back({{index, u, v, one}, edge});
+        };
+        append(zero, half);
+        append(half, zero);
+        append(half, half);
+    }
+    using Field = std::vector<PgCartesianExactPosition>;
+    Field translation, depth, rotation, v, w;
+    for (std::size_t i = 0; i < patch.translation().size(); ++i) {
+        const auto& xyz = patch.reference_coordinates()[i];
+        const Q x = q(xyz[0]), z = q(xyz[2]);
+        const auto scalar = [&](const Q& value) {
+            return rat(f, numerator(value), denominator(value));
+        };
+        translation.push_back({scalar(q(patch.translation()[i])), {}, {}});
+        depth.push_back({scalar(z), {}, {}});
+        rotation.push_back({scalar(z), {}, scalar(-x)});
+        v.push_back({scalar(z), scalar(x), {}});
+        w.push_back({scalar(x + z), {}, scalar(z)});
+    }
+    for (bool swap : {false, true}) {
+        CAPTURE(swap);
+        const std::array<PgShellLayerDensity, 2> density{
+            {{layers[0].id, swap ? two : one}, {layers[1].id, swap ? one : two}}};
+        const Q mass = swap ? Q("13/8") : Q("11/8");
+        const Q first = swap ? Q("-15/128") : Q("15/128");
+        const Q second = swap ? Q("193/1536") : Q("191/1536");
+        const auto apply = [&](const Field& input) {
+            return take(apply_pg_shell_consistent_mass(
+                patch, rule, density, {recorded.identity, input}, resolution, caps, setup));
+        };
+        const auto check = [](const auto& action, const Field& probe, const Q& expected) {
+            const auto values = action.action_kg_metres.values();
+            REQUIRE(values.size() == probe.size());
+            Q lower{}, upper{};
+            for (std::size_t i = 0; i < values.size(); ++i)
+                for (std::size_t j = 0; j < 3; ++j) {
+                    const Q a = q(probe[i][j]) * q(values[i][j].lower);
+                    const Q b = q(probe[i][j]) * q(values[i][j].upper);
+                    lower += std::min(a, b);
+                    upper += std::max(a, b);
+                }
+            CHECK(lower <= expected);
+            CHECK(upper >= expected);
+            CHECK(upper - lower < Q("1/1000000000000000000000"));
+        };
+        const auto t = apply(translation);
+        CHECK(q(t.mass_kg.lower) <= mass);
+        CHECK(q(t.mass_kg.upper) >= mass);
+        check(t, translation, mass);
+        check(t, depth, first);
+        const auto d = apply(depth);
+        check(d, translation, first);
+        check(d, depth, second);
+        const auto r = apply(rotation);
+        check(r, rotation, second + mass / 3);
+        check(r, translation, first);
+        check(apply(v), w, second + first / 2);
+        check(apply(w), v, second + first / 2);
+    }
+}

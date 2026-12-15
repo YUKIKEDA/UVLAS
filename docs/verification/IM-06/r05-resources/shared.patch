@@ -1,0 +1,92 @@
+--- a/src/structure/pg_discrete_gram.cpp
++++ b/src/structure/pg_discrete_gram.cpp
+@@ -231,0 +232,23 @@
++void build_once(ReferenceArithmetic& math, PgVolumeProductRule input, core::Index volumes,
++                  std::span<PgOwnedDiscreteVolumePoint> output, std::stop_source* signal) {
++    const auto one = math.constant("1");
++    std::size_t index = 0;
++    for (core::Index volume = 0; volume < volumes; ++volume) {
++        for (const auto& radial : input.radial) {
++            const auto side = math.sub(one, radial.coordinate);
++            const auto mapped_weight = math.mul(radial.weight, side);
++            for (const auto& transverse : input.transverse) {
++                const auto v = math.mul(side, transverse.coordinate);
++                const auto surface_weight = math.mul(mapped_weight, transverse.weight);
++                for (const auto& depth : input.depth) {
++                    if(signal && index==17) signal->request_stop();
++                    math.visit(1);
++                    output[index++] = {volume, math.copy(radial.coordinate), math.copy(v),
++                                       math.copy(depth.coordinate),
++                                       math.mul(surface_weight, depth.weight)};
++                }
++            }
++        }
++    }
++}
++
+@@ -424,0 +448,5 @@
++
++            std::fprintf(stderr,"PLAN %llu %llu %llu %u %u %d %zu %zu %llu\n",
++                (unsigned long long)plan.allocated_bytes(), (unsigned long long)rule_bytes,
++                (unsigned long long)storage, grid.working_fractional_bits, grid.output_fractional_bits,
++                int(direct),sizeof(ExactRational),sizeof(RationalStorage),(unsigned long long)live_rationals);
+@@ -443,0 +472,59 @@
++
++            std::uint64_t widths_seen[4]{}, retained[4]{};
++            for (auto& item : rule.values()) {
++                int idx=0;
++                for(const auto* x : {&item.u,&item.v,&item.depth,&item.weight}) {
++                    widths_seen[idx]=std::max({widths_seen[idx],x->numerator_bits(),x->denominator_bits()});
++                    auto& value=ExactFactory::value(*x).backend();
++                    for(const auto* z : {&value.num(),&value.denom()})
++                        if(z->capacity()>IntegerBackend::internal_limb_count)
++                            retained[idx]+=z->capacity()*sizeof(boost::multiprecision::limb_type);
++                    ++idx;
++                }
++            }
++            for(int slot=0;slot<4;++slot)
++                std::fprintf(stderr,"SLOT %d %llu %llu\n",slot,(unsigned long long)widths_seen[slot],
++                  (unsigned long long)retained[slot]);
++            std::fprintf(stderr,"AFTER %llu\n",(unsigned long long)plan.allocated_bytes());
++            if (!product || volumes.size()!=8 || size!=101232) std::abort();
++            const auto parent=plan.allocated_bytes();
++            const auto n=size/volumes.size();
++            const auto trial=[&](std::uint64_t cap, bool interrupt, std::optional<core::FailureCode> expected){
++                core::ResourcePlan budget(cap);
++                auto settings=limits.arithmetic;
++                std::stop_source signal;
++                settings.cancellation=signal.get_token();
++                auto probe=ReferenceArithmetic{settings,budget};
++                try {
++                    auto shared=partition_take(budget.allocate<PgOwnedDiscreteVolumePoint>(
++                        partition_index(n),partition_operation));
++                    probe.admit(basis_live_rationals+17+4*n+2*entries);
++                    const auto one=probe.constant("1");
++                    validate_factor(probe,product->radial,one,true);
++                    validate_factor(probe,product->transverse,one,false);
++                    validate_factor(probe,product->depth,one,false);
++                    build_once(probe,*product,1,shared.values(), interrupt?&signal:nullptr);
++                    if(expected) std::abort();
++                    for(std::size_t i=0;i<size;++i){
++                        const auto& old=rule.values()[i];
++                        const auto& x=shared.values()[i%n];
++                        if(old.volume!=partition_index(i/n) || !(old.u==x.u) ||
++                           !(old.v==x.v) || !(old.depth==x.depth) || !(old.weight==x.weight))
++                            std::abort();
++                    }
++                    std::fprintf(stderr,"MATCH %llu %llu\n",(unsigned long long)size,
++                                 (unsigned long long)budget.allocated_bytes());
++                } catch(const PartitionAbort& e) {
++                    if(!expected || e.failure.code!=*expected)
++                        std::abort();
++                    std::fprintf(stderr,"STOP %s %llu\n",interrupt?"cancel":"short",
++                                 (unsigned long long)budget.allocated_bytes());
++                }
++                if(plan.allocated_bytes()!=parent) std::abort();
++                return budget.allocated_bytes();
++            };
++            const auto bytes=trial(67108864,false,std::nullopt);
++            trial(bytes-1,false,core::FailureCode::ResourceExceeded);
++            trial(bytes,true,core::FailureCode::Cancelled);
++            trial(bytes,false,std::nullopt);
++            std::exit(0);
