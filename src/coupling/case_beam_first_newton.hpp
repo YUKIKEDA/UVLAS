@@ -6,7 +6,7 @@
 
 namespace uvlas::coupling::detail {
 
-enum class CaseBeamPointQuantity : std::uint8_t { Position, Velocity };
+enum class CaseBeamPointQuantity : std::uint8_t { Position, Velocity, Acceleration };
 
 struct CaseBeamFirstPoint {
     core::ObservationId observation;
@@ -45,8 +45,8 @@ struct CaseBeamLoadedFirst {
 };
 
 /// Evaluate and commit a converged first endpoint of a structural beam.
-/// The Case's world centerline positions and velocities are evaluated on the retained
-/// candidate. Their iteration changes are checked under the declared Newton budgets.
+/// The Case's world centerline positions, velocities and physical accelerations are evaluated on
+/// the retained candidate. Their iteration changes are checked under the declared Newton budgets.
 [[nodiscard]] core::Result<CaseBeamLoadedFirst> advance_case_beam_first_newton(
     const io::SiCase&, const CaseBeamReference&, const CaseBeamConstitutiveReference&,
     const case_clock_detail::Grid&, CaseBeamMassGenerations, const CaseBeamLoadedInitial&,

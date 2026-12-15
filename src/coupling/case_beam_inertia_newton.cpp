@@ -3598,7 +3598,7 @@ CaseBeamInertiaNewton::apply(const core::TrialState& trial, CaseBeamMassGenerati
 core::Result<CaseBeamCenterlineMotion> CaseBeamInertiaNewton::centerline_motion(
     const core::TrialState& trial, CaseBeamMassGenerations generations,
     const structure::ExactRational& fraction, const CaseBeamMassLimits& limits,
-    CaseBeamInertiaWorkspace& workspace) const noexcept {
+    CaseBeamInertiaWorkspace& workspace, const CaseBeamPhysicalSample* physical) const noexcept {
     return guarded([&]() -> core::Result<CaseBeamCenterlineMotion> {
         Counter counter{limits.cancellation, limits.maximum_scalar_work};
         counter.charge();
@@ -3615,7 +3615,21 @@ core::Result<CaseBeamCenterlineMotion> CaseBeamInertiaNewton::centerline_motion(
         Polynomials polynomials{
             m, {buffers.convolution, buffers.accumulator}, {buffers.work}, data.material_length};
         // Evaluate the same bounded SE(3) exponential used for prescribed loads.
-        const auto stage = apply_direction(data.nodes, {}, data.bdf_slope, m);
+        auto stage = apply_direction(data.nodes, {}, data.bdf_slope, m);
+        if (physical) {
+            if (physical->target != data.target)
+                throw ArithmeticStop{FailureCode::StaleGeneration};
+            for (std::size_t n = 0; n < physical->world.size(); ++n) {
+                const auto& a = physical->world[n];
+                Vector alpha{};
+                for (std::size_t k = 0; k < 3; ++k) {
+                    stage.world_a[n][k][0] =
+                        to_grid(a.translation_metres_per_second_squared[k], m.s);
+                    alpha[k][0] = to_grid(a.spatial_rotation_radians_per_second_squared[k], m.s);
+                }
+                stage.body_alpha[n] = m.value(transpose(rotation(stage.orientation[n], m)), alpha);
+            }
+        }
         const auto curve = pose(beam_motion(stage, m), polynomials);
         // current_nodes removes a constant shift. The time jet retains
         // both absolute world velocities, including the first node's.
@@ -3624,6 +3638,12 @@ core::Result<CaseBeamCenterlineMotion> CaseBeamInertiaNewton::centerline_motion(
             point.offset_metres[axis] = from_grid(at_point(curve.at(axis, 3, 0), station, m.s));
             point.world_metres_per_second[axis] =
                 from_grid(at_point(curve.at(axis, 3, time_a), station, m.s));
+        }
+        if (physical) {
+            auto& acceleration = point.physical_metres_per_second_squared.emplace();
+            for (unsigned axis = 0; axis < 3; ++axis)
+                acceleration[axis] =
+                    from_grid(at_point(curve.at(axis, 3, time_a | time_b), station, m.s));
         }
         return point;
     });

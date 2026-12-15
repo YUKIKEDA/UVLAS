@@ -1268,6 +1268,43 @@ TEST_CASE(
         rejects(
             newton.centerline_motion(trial, mass_generations, q("5", "4"), newton_work, workspace),
             core::FailureCode::InvalidInput);
+        const c::CaseBeamPhysicalSample stale{updated.target(), {}};
+        rejects(newton.centerline_motion(trial, mass_generations, q("1", "2"), newton_work,
+                                         workspace, &stale),
+                core::FailureCode::StaleGeneration);
+        CHECK_FALSE(take(newton.centerline_motion(trial, mass_generations, q("1", "2"), newton_work,
+                                                  workspace))
+                        .physical_metres_per_second_squared.has_value());
+        // A converged momentum solve can make physical and algorithmic
+        // accelerations indistinguishable. Isolate the mapping with a common
+        // translation acceleration at fixed position, velocity and spin.
+        c::CaseBeamPhysicalSample acceleration_probe{trial.target(), {}};
+        const auto evaluate_midpoint = [&] {
+            return take(newton.centerline_motion(trial, mass_generations, q("1", "2"), newton_work,
+                                                 workspace, &acceleration_probe));
+        };
+        const auto original_motion = evaluate_midpoint();
+        constexpr std::array shift{2, -1, 3};
+        for (auto& end : acceleration_probe.world)
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                end.translation_metres_per_second_squared[axis] = m::integer(shift[axis]);
+        const auto shifted_motion = evaluate_midpoint();
+        if (!original_motion.physical_metres_per_second_squared ||
+            !shifted_motion.physical_metres_per_second_squared) {
+            FAIL("missing physical acceleration");
+            return;
+        }
+        m::Work mapping_work{0, 1000, {}};
+        const auto tolerance_mapping =
+            m::divide(m::integer(1), m::integer(1'000'000'000'000), mapping_work);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto delta = m::subtract(
+                (*shifted_motion.physical_metres_per_second_squared)[axis],
+                (*original_motion.physical_metres_per_second_squared)[axis], mapping_work);
+            CHECK(m::compare(
+                      m::absolute(m::subtract(delta, m::integer(shift[axis]), mapping_work)).upper,
+                      tolerance_mapping.lower) < 0);
+        }
         auto short_curve = newton_work;
         short_curve.maximum_scalar_work = 1;
         rejects(
@@ -2408,6 +2445,40 @@ void verify_material_samples(const c::CaseBeamLoadedFirst& first, std::span<Worl
         return std::pair{point, speed};
     };
     const auto [middle, middle_rate] = midpoint(left, right, left_rate, right_rate);
+    // Differentiate t' once more, using the physical acceleration solved
+    // at this endpoint, not the algorithmic derivative of the BDF velocity.
+    const auto& physical = first.endpoint.physical.physical_world;
+    const auto& a0 = physical[0].translation_metres_per_second_squared;
+    const auto& a1 = physical[1].translation_metres_per_second_squared;
+    const auto& alpha0 = physical[0].spatial_rotation_radians_per_second_squared;
+    const auto& alpha1 = physical[1].spatial_rotation_radians_per_second_squared;
+    WorldPoint chord{}, rate{}, acceleration_difference{}, spin_sum_rate{}, spin_difference_rate{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        chord[i] = sub(right[i], left[i]);
+        rate[i] = sub(right_rate[i], left_rate[i]);
+        acceleration_difference[i] = sub(a1[i], a0[i]);
+        spin_difference_rate[i] = sub(alpha1[i], alpha0[i]);
+        spin_sum_rate[i] = add(alpha1[i], alpha0[i]);
+    }
+    const auto projection = dot(tangent, spin_difference);
+    const auto projection_rate =
+        add(dot(tangent_rate, spin_difference), dot(tangent, spin_difference_rate));
+    const auto factor_rate = m::scale(mul(sub(factor, one), projection), -1);
+    WorldPoint tangent_second{}, middle_acceleration{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto linear =
+            add(mul(factor_rate, spin_difference[i]), mul(factor, spin_difference_rate[i]));
+        const auto angular =
+            add(cross(spin_sum_rate, tangent, i), cross(spin_sum, tangent_rate, i));
+        const auto radial = add(mul(tangent_rate[i], projection), mul(tangent[i], projection_rate));
+        tangent_second[i] = m::scale(add(add(linear, angular), radial), -1);
+    }
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto curve =
+            add(add(cross(tangent_second, chord, i), m::scale(cross(tangent_rate, rate, i), 1)),
+                cross(tangent, acceleration_difference, i));
+        middle_acceleration[i] = m::scale(sub(add(a0[i], a1[i]), curve), -1);
+    }
     const auto root = m::square_root(squared, work);
     const auto half = add(one, root);
     const auto half_rate = m::divide(dot(tangent, tangent_rate), root, work);
@@ -2417,8 +2488,9 @@ void verify_material_samples(const c::CaseBeamLoadedFirst& first, std::span<Worl
     }
     const auto [quarter, quarter_rate] = midpoint(left, middle, left_rate, middle_rate);
     const auto [third, third_rate] = midpoint(middle, right, middle_rate, right_rate);
-    const std::array expected{quarter,      middle,      third,      left_rate,
-                              quarter_rate, middle_rate, third_rate, right_rate};
+    const std::array expected{quarter,     middle,     third,      left_rate, quarter_rate,
+                              middle_rate, third_rate, right_rate, a0,        middle_acceleration,
+                              a1};
     REQUIRE(output.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& sample = first.observations.values()[i];
@@ -2427,8 +2499,9 @@ void verify_material_samples(const c::CaseBeamLoadedFirst& first, std::span<Worl
             return;
         }
         CHECK(sample->observation.value() == i + 1);
-        CHECK(sample->quantity ==
-              (i < 3 ? c::CaseBeamPointQuantity::Position : c::CaseBeamPointQuantity::Velocity));
+        CHECK(sample->quantity == (i < 3   ? c::CaseBeamPointQuantity::Position
+                                   : i < 8 ? c::CaseBeamPointQuantity::Velocity
+                                           : c::CaseBeamPointQuantity::Acceleration));
         for (std::size_t axis = 0; axis < 3; ++axis) {
             CAPTURE(i, axis);
             const auto& x = std::get<io::ScaledTwoWord>(sample->world_components[axis]);
@@ -2458,6 +2531,7 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
     if (interior) {
         extend_beam_observations(input, {"0.001953125", "0.001953125", "0.001953125", "0.001953125",
                                          "0.001953125", "0.001953125", "0.001953125"});
+        extend_beam_observations(input, {"0.001953125", "0.001953125", "0.001953125"});
         auto& samples = input.field("observations").elements;
         samples[0].field("point").set("coordinates", a::parse("[0.4375,0,0]"));
         samples[1].field("point").set("coordinates", a::parse("[0.875,0,0]"));
@@ -2467,6 +2541,10 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
         for (std::size_t i = 0; i < stations.size(); ++i) {
             samples[i + 3].field("point").set("coordinates", a::parse(stations[i]));
             samples[i + 3].set("quantity", a::string("velocity"));
+        }
+        for (std::size_t i = 0; i < 3; ++i) {
+            samples[i + 8].field("point").set("coordinates", a::parse(stations[2 * i]));
+            samples[i + 8].set("quantity", a::string("acceleration"));
         }
         if (series == FreeSeries::Shifted) {
             auto& reference =
@@ -2606,7 +2684,7 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
     const auto history = interval.history.values();
     const auto samples = interval.observations.values();
     REQUIRE(history.size() == (continue_series ? 3 : 1));
-    REQUIRE(samples.size() == (interior ? 8 : history.size()));
+    REQUIRE(samples.size() == (interior ? 11 : history.size()));
     for (std::size_t i = 0; i < samples.size(); ++i) {
         const auto index = interior ? std::size_t{0} : i;
         const auto& slot = history[index];
@@ -2739,7 +2817,7 @@ TEST_CASE("A loaded free beam qualifies its actual first Newton endpoint",
 TEST_CASE("An eccentric beam observes its screw centerline in translated world frames",
           "[.beam-material][V-BEAM][BM-D01][BM-D06][BM-D08][N4-05][verification]") {
     namespace m = aero::detail::p1;
-    std::array<WorldPoint, 8> original{}, shifted{};
+    std::array<WorldPoint, 11> original{}, shifted{};
     check_loaded_beam_endpoints(FreeSeries::Material, original);
     check_loaded_beam_endpoints(FreeSeries::Shifted, shifted);
     m::Work work{0, 10'000, {}};
@@ -2788,8 +2866,18 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     std::ifstream fixture(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(fixture.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture}, {}});
-    if (requested == SupportedBeamStep::Series)
-        extend_beam_observations(input, {"0.00390625", "0.005859375", "0.0078125"});
+    if (requested == SupportedBeamStep::Series) {
+        extend_beam_observations(input, {"0.00390625", "0.005859375", "0.0078125", "0.00390625"});
+        // The last declared observation is at step two. Keep the four-step
+        // analysis window independent of observation declaration order.
+        input.field("analysis")
+            .field("intervals")
+            .elements.front()
+            .set("end", a::parse("0.0078125"));
+        auto& midpoint = input.field("observations").elements.back();
+        midpoint.field("point").set("coordinates", a::parse("[0.875,0,0]"));
+        midpoint.set("quantity", a::string("acceleration"));
+    }
     const bool load_event = requested == SupportedBeamStep::LoadEvent;
     if (load_event || requested == SupportedBeamStep::UnsplitLoad) {
         extend_beam_observations(input, {"0.00390625", "0.005859375"});
@@ -3365,7 +3453,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         c::case_pg_intervals::rational(terminal.state.placement().ends[1].origin_metres[0],
                                        limits.algebra.maximum_value_bits, work);
     near(tip, m::add(ratio(7, 4), q_tip, work));
-    REQUIRE(terminal.observations.size() == (requested == SupportedBeamStep::Series ? 4 : 1));
+    REQUIRE(terminal.observations.size() == (requested == SupportedBeamStep::Series ? 5 : 1));
     REQUIRE(terminal.observations.values().front().has_value());
     if (requested != SupportedBeamStep::Series)
         return;
@@ -3423,7 +3511,26 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     near(interval(second.state.placement().ends[1].origin_metres[0]),
          m::add(ratio(7, 4), q2, work));
     near(interval(second.state.velocity().ends[1].translation_metres_per_second[0].lower), u2);
-    REQUIRE(second.observations.size() == 4);
+    REQUIRE(second.observations.size() == 5);
+    // Straight axial motion, root fixed in x. The second BDF2 endpoint
+    // has physical tip acceleration (7 - K*q2)/M and a linear axial field.
+    const auto& acceleration_sample = second.observations.values()[4];
+    if (!acceleration_sample) {
+        FAIL("missing supported point acceleration");
+        return;
+    }
+    CHECK(acceleration_sample->observation.value() == 5);
+    CHECK(acceleration_sample->quantity == c::CaseBeamPointQuantity::Acceleration);
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        const auto& x = std::get<io::ScaledTwoWord>(acceleration_sample->world_components[axis]);
+        const auto words =
+            enclosed_linear::word_enclosure(aero::detail::DoubleWord{x.high, x.low}, work);
+        const auto error = enclosed_linear::finite_word(x.radius);
+        const m::Interval enclosed{m::subtract(words, error, work).lower,
+                                   m::add(words, error, work).upper};
+        near(m::scale(enclosed, m::exponent(x.exponent2)),
+             axis == 0 ? m::scale(a2, -1) : m::integer(0));
+    }
     REQUIRE(second.observations.values()[1].has_value());
     CHECK(second.total_iterations == terminal.iterations + second.iterations);
 
@@ -3503,7 +3610,8 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
             near(row, m::integer(0));
         for (const auto upper : actual.qualification_upper)
             CHECK(upper <= 1.);
-        REQUIRE(actual.observations.size() == 4);
+        REQUIRE(actual.observations.size() == 5);
+        CHECK_FALSE(actual.observations.values()[4]);
         for (std::size_t i = 0; i < 4; ++i)
             REQUIRE(actual.observations.values()[i].has_value() == (i + 1 == index));
         const auto& point = actual.observations.values()[index - 1];
