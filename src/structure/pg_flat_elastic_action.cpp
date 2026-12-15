@@ -1474,7 +1474,43 @@ void add_native_product(Integer& sum, const Integer& a, const Integer& b,
     sum += product;
 }
 
-// Accumulate F S in integer units, reducing each output coefficient only
+// At the origin only the two constant coefficients contribute. Test the
+// reduced entries of F(0) S(0) before convolving every pair of monomials.
+// Oversized intermediates alone do not prove that projection is needed.
+std::uint64_t constant_piola_width(const PgFlatGradientTerm& f, const Symmetric& s,
+                                   ReferenceArithmetic& math) {
+    const auto cap = math.limits.algebra.maximum_work_bits;
+    Integer df{1}, ds{1};
+    for (const auto& x : f.tensor)
+        include_denominator(df, x, math);
+    for (const auto& y : s)
+        include_denominator(ds, y, math);
+    check_native_width(partition_add(rank_bits(df), rank_bits(ds)), cap);
+    math.charge();
+    const Integer d = df * ds;
+    for (unsigned i = 0; i < dim; ++i)
+        for (unsigned j = 0; j < dim; ++j) {
+            math.visit(1);
+            Integer sum;
+            for (unsigned k = 0; k < dim; ++k) {
+                const auto x = scale_native(df, f.tensor[i * dim + k], math);
+                const auto y = scale_native(ds, s[symmetric_index[k * dim + j]], math);
+                check_native_width(partition_add(partition_add(rank_bits(x), rank_bits(y)), 2),
+                                   cap);
+                add_native_product(sum, x, y, math);
+            }
+            if (sum == 0)
+                continue;
+            math.charge(3);
+            const Integer g = boost::multiprecision::gcd(rank_abs(sum), d);
+            const auto width = std::max(rank_bits(Integer{sum / g}), rank_bits(Integer{d / g}));
+            if (width > math.leaf_limits.maximum_value_bits)
+                return width;
+        }
+    return 0;
+}
+
+// Accumulate F S in integer units and reduce each completed coefficient
 // once. This path requires an empty destination, unlike the tangent sum.
 bool integer_piola(ActiveGradient gradient, const Stress& stress, std::span<Tensor> output,
                    ReferenceArithmetic& math, GramBuffer& buffer) {
@@ -1496,6 +1532,22 @@ bool integer_piola(ActiveGradient gradient, const Stress& stress, std::span<Tens
         if (error.failure.code != core::FailureCode::ResourceExceeded)
             throw;
         return false;
+    }
+    const auto& first = *gradient.front();
+    if (first.u == 0 && first.v == 0 && first.depth == 0 && stress.keys.values().front() == 0) {
+        std::uint64_t width = 0;
+        try {
+            width = constant_piola_width(first, stress.values.values().front(), math);
+        } catch (const PartitionAbort& error) {
+            math.leaf_limits = previous;
+            if (!exact_width_exceeded(error.failure))
+                throw;
+            return false;
+        }
+        if (width != 0) {
+            math.leaf_limits = previous;
+            check_native_width(width, previous.maximum_value_bits);
+        }
     }
     try {
         const auto keys = stress.keys.values().first(stress.count);
