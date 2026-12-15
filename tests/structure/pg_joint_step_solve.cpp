@@ -145,6 +145,10 @@ void check(Joint joint, const std::vector<Face>& faces, const M& trace) {
             const auto b = shape(right, 0., y, depth);
             const Triple delta = left.reference.transpose() * a - right.reference.transpose() * b;
             REQUIRE(delta.norm() < 1e-12);
+            const V trial =
+                homogeneous.topRows(n).transpose() * a -
+                homogeneous.middleRows(static_cast<Index>(index) * n, n).transpose() * b;
+            CHECK(trial.norm() < 1e-10 * (a.norm() + b.norm()));
             const Triple jump = displacements.leftCols(n) * a -
                                 displacements.middleCols(static_cast<Index>(index) * n, n) * b;
             gap = std::max(gap, jump.norm());

@@ -1038,12 +1038,25 @@ uvlas_add_test(structure.pg_beam_mixed
 target_include_directories(uvlas_test_structure_pg_beam_mixed PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
 
 uvlas_add_test(structure.pg_joint_step
-    LABELS verification V-PG V-JOINT CN-D01 CN-D03 CN-D04 CN-D07 CN-D09
+    LABELS verification V-PG V-JOINT CN-D01 CN-D03 CN-D07
+    TEST_SPEC "[pg-joint-step]"
     CONFIGURATIONS Release
     TIMEOUT 240
     SOURCES structure/pg_joint_step_fixture.cpp structure/pg_joint_step_solve.cpp
     LIBS uvlas_structure Boost::headers uvlas::eigen)
 target_include_directories(uvlas_test_structure_pg_joint_step PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
+
+if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(pg_joint_configs)
+    if(CMAKE_CONFIGURATION_TYPES)
+        set(pg_joint_configs CONFIGURATIONS Release)
+    endif()
+    add_test(NAME structure.pg_joint_branch
+        COMMAND uvlas_test_structure_pg_joint_step "[pg-joint-branch]" ${pg_joint_configs})
+    set_tests_properties(structure.pg_joint_branch PROPERTIES
+        LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D04;CN-D07;CN-D09"
+        TIMEOUT 270)
+endif()
 
 uvlas_add_test(structure.pg_full_trace
     LABELS property negative verification V-PG V-JOINT

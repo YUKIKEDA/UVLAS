@@ -146,7 +146,7 @@ Plate prepare_plate(Fixture& f, const PgPreparedPatch& patch, Joint kind, int in
                 for (std::size_t k = 0; k < 3; ++k)
                     plate.applied[j][d] +=
                         coeff * face[k] * (gradient[3 * d + k] + gradient[3 * k + d]) / 2;
-                const auto axis = step ? 0U : 2U;
+                const std::size_t axis = step ? 0U : 2U;
                 joint[j][d] +=
                     coeff * contact * (gradient[3 * d + axis] + gradient[3 * axis + d]) / 2;
             }
@@ -165,7 +165,7 @@ Plate prepare_plate(Fixture& f, const PgPreparedPatch& patch, Joint kind, int in
         }
         plate.reaction.push_back(exact(f, joint[i]));
     }
-    const auto normal = step ? 0U : 2U;
+    const std::size_t normal = step ? 0U : 2U;
     const Q area = step ? Q(index ? -1 : 1) / 100
                         : Q(branch                 ? -branch
                             : kind == Joint::Cross ? 0
@@ -195,7 +195,7 @@ void verify(Joint kind) {
     const auto connect = [&]() {
         if (kind != Joint::Step) {
             const auto reject = [&](const auto& pos, auto side, auto count, auto budget,
-                                    auto arithmetic) {
+                                    const auto& arithmetic) {
                 core::ResourcePlan limited{budget};
                 const auto result = PgFullTrace::prepare_flat_branch(
                     a, side, pos, b, {arithmetic, count}, workspace, limited);
