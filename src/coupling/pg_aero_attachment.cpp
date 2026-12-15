@@ -3,6 +3,9 @@
 #include "aero/local_geometry_bounds_private.hpp"
 #include "aero/p1_interval_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
+#include "case_aero_attachment_stages.hpp"
+#include "case_material_surface_model.hpp"
+#include "io/si_case_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -12,6 +15,7 @@ namespace uvlas::coupling::detail {
 namespace a = aero::detail;
 namespace s = structure;
 namespace p = a::p1;
+namespace prescribed = aero_attachment_detail;
 
 namespace {
 using enum core::FailureCode;
@@ -112,28 +116,106 @@ double unscale(double word, int exponent) {
         reject(PrecisionUnresolved);
     return physical;
 }
+a::ScalarWords midpoint_component(const p::Interval& first, const p::Interval& second,
+                                  core::Precision format, double maximum_error, p::Work& work) {
+    a::LocalRootScratch scratch;
+    const auto average = p::scale(p::add(first, second, work), -1);
+    const auto projected = a::enclose_p1_value(average, format, scratch);
+    const auto radius = p::scale(a::decode_p1_word(projected.radius()), projected.exponent());
+    if (p::compare(radius.upper, a::decode_p1_word(maximum_error).lower) > 0)
+        reject(PrecisionUnresolved);
+    const auto center = projected.center();
+    if (const auto* single = std::get_if<a::SingleWord>(&center))
+        return a::SingleWord{unscale(single->value, projected.exponent())};
+    const auto& pair = std::get<a::DoubleWord>(center);
+    return a::DoubleWord{unscale(pair.high, projected.exponent()),
+                         unscale(pair.low, projected.exponent())};
+}
+
+p::Interval enclose(const p::Interval& value, const p::Interval& radius, p::Work& work) {
+    return {p::subtract(value, radius, work).lower, p::add(value, radius, work).upper};
+}
+
 NonpenetrationVector midpoint(s::PgCartesianWords words, const std::array<std::size_t, 2>& rows,
                               double error, double endpoint_error, p::Work& work) {
-    a::LocalRootScratch scratch;
-    const auto axis = [&](std::size_t k) -> a::ScalarWords {
-        const auto first = exact_word(component(words, rows[0] * axes + k), work);
-        const auto second = exact_word(component(words, rows[1] * axes + k), work);
-        const auto average = p::scale(p::add(first, second, work), -1);
-        const auto inherited = a::decode_p1_word(endpoint_error);
-        const p::Interval qualified{p::subtract(average, inherited, work).lower,
-                                    p::add(average, inherited, work).upper};
-        const auto projected = a::enclose_p1_value(qualified, words.representation, scratch);
-        const auto radius = p::scale(a::decode_p1_word(projected.radius()), projected.exponent());
-        if (p::compare(radius.upper, a::decode_p1_word(error).lower) > 0)
-            reject(PrecisionUnresolved);
-        const auto center = projected.center();
-        if (const auto* single = std::get_if<a::SingleWord>(&center))
-            return a::SingleWord{unscale(single->value, projected.exponent())};
-        const auto& pair = std::get<a::DoubleWord>(center);
-        return a::DoubleWord{unscale(pair.high, projected.exponent()),
-                             unscale(pair.low, projected.exponent())};
+    const auto inherited = a::decode_p1_word(endpoint_error);
+    const auto axis = [&](std::size_t k) {
+        const auto sample = [&](std::size_t row) {
+            return enclose(exact_word(component(words, row * axes + k), work), inherited, work);
+        };
+        const auto first = sample(rows[0]);
+        const auto second = sample(rows[1]);
+        return midpoint_component(first, second, words.representation, error, work);
     };
     return {axis(0), axis(1), axis(2)};
+}
+
+struct MixedMotion {
+    const io::SiCase& source;
+    std::span<const PgPrescribedAeroStage> inputs;
+    CaseMotionTimeQuery time;
+    a::pchip::CurveWorkspace& curves;
+    const CaseMixedAeroAssembly* assembly{};
+};
+struct MixedClock {
+    io::detail::SiRationalWords seconds;
+    a::pchip::PchipInputStamp stamp;
+    a::pchip::RequestedSide side;
+    std::optional<CaseFlowClockQuery> address;
+};
+
+io::SiQuantityKey motion_declaration(const io::SiCase& source, std::uint64_t id, std::size_t rows,
+                                     p::Work& work) {
+    const auto& checked = take(source.source_case()).get();
+    const auto surfaces = take(checked.root()).model.record().aero_surfaces;
+    for (std::size_t i = 0; i < surfaces.size(); ++i) {
+        work.step();
+        const auto surface = take(surfaces.at(static_cast<core::Index>(i))).record();
+        if (surface.id.unsigned_value() != id)
+            continue;
+        const auto value = surface.attachment.record();
+        const auto* prescribed = std::get_if<io::schema::AeroAttachmentPrescribed>(&value);
+        if (prescribed == nullptr || surface.chord.size() < 2 || surface.span.size() < 2)
+            reject(InvalidInput);
+        const auto span = surface.span.size() - 1;
+        if (rows % span != 0 || rows / span != surface.chord.size() - 1)
+            reject(InvalidInput);
+        return take(source.quantity(take(prescribed->motion.record().origin.record().origin.at(0))))
+            .key;
+    }
+    reject(InvalidInput);
+}
+
+struct PrescribedPoint {
+    a::PointId owner{0};
+    std::size_t motion{}, column{};
+};
+struct SampledPrescribed {
+    std::optional<prescribed::Sample> data;
+    std::uint64_t used_steps{};
+};
+
+template <class F>
+auto spend(const PgPrescribedAeroStage& input, SampledPrescribed& sample, p::Work& work, F action) {
+    p::Work local{0, std::min(input.limits.work - sample.used_steps, remaining(work)), work.stop};
+    auto result = take(action(local));
+    account(work, local.used);
+    sample.used_steps += local.used;
+    return result;
+}
+
+p::Interval velocity_enclosure(const SampledPrescribed& sample, std::size_t column,
+                               std::size_t axis, p::Work& work) {
+    if (!sample.data)
+        reject(InvalidInput);
+    const auto velocity = take(sample.data->motion.point(column, axis, a::pchip::JetOrder::First));
+    const auto nominal = exact_word(prescribed::centre(velocity), work);
+    const auto radius = std::visit(
+        [](const auto& value) {
+            return p::scale(a::decode_p1_word(value.radius), p::exponent(value.exponent2));
+        },
+        velocity);
+    return enclose(nominal, radius, work);
 }
 } // namespace
 
@@ -150,6 +232,11 @@ struct PgAeroMap::Data {
 };
 
 PgAeroMap::PgAeroMap(std::shared_ptr<const Data> data) noexcept : data_(std::move(data)) {}
+
+void PgAeroMap::bind_case_surface(io::SchemaIdentity source, std::uint64_t surface,
+                                  const a::PreparedTopologyOwner& topology) noexcept {
+    case_surface_.emplace(source, surface, topology);
+}
 
 s::PgPreparedPatchIdentity PgAeroMap::source() const noexcept {
     return data_ == nullptr ? s::PgPreparedPatchIdentity{} : data_->position.source();
@@ -233,8 +320,9 @@ core::Result<PgAeroMap> PgAeroMap::prepare_material(
 struct PgAeroTrialRow {
     a::FacetId facet;
     a::ResolvedQuery query;
-    ExplicitCollocationTangents tangents;
+    std::variant<ExplicitCollocationTangents, RoundedFacetTangents> tangents;
     NonpenetrationVector velocity;
+    a::ScalarWords circulation{a::SingleWord{0}}, direction{a::SingleWord{0}};
 };
 
 struct PgAeroTrialData {
@@ -242,6 +330,7 @@ struct PgAeroTrialData {
     std::array<std::byte, 32> geometry{};
     a::P1ActionStamp stamp{};
     std::optional<a::GlobalContactState> contact;
+    std::optional<MixedClock> clock;
     core::PlannedBuffer<std::optional<PgAeroTrialRow>> rows;
     core::PlannedBuffer<std::optional<EdgeMidpointVelocity>> midpoints;
 };
@@ -266,9 +355,15 @@ std::size_t PgAeroTrial::collocation_count() const noexcept {
 core::Result<DiscreteCollocation> PgAeroTrial::collocation(std::size_t i) const& noexcept {
     if (i < collocation_count()) {
         if (const auto& row = data_.values().front().rows.values()[i]) {
-            const a::ScalarWords zero = a::SingleWord{0};
-            return DiscreteCollocation{row->facet,    row->query, row->tangents,
-                                       row->velocity, zero,       zero};
+            if (const auto* frame = std::get_if<ExplicitCollocationTangents>(&row->tangents))
+                return DiscreteCollocation{row->facet,    row->query,       *frame,
+                                           row->velocity, row->circulation, row->direction};
+            return DiscreteCollocation{std::get<RoundedFacetTangents>(row->tangents),
+                                       row->facet,
+                                       row->query,
+                                       row->velocity,
+                                       row->circulation,
+                                       row->direction};
         }
     }
     return std::unexpected(core::Failure{InvalidInput, operation});
@@ -282,6 +377,29 @@ core::Result<EdgeMidpointVelocity> PgAeroTrial::midpoint(std::size_t i) const no
             return *value;
     }
     return std::unexpected(core::Failure{InvalidInput, operation});
+}
+
+core::Result<CaseUniformFlowQuery> PgAeroTrial::known_flow_time() const& noexcept {
+    if (data_.size() != 0) {
+        const auto records = data_.values();
+        const auto& clock = records.front().clock;
+        if (clock) {
+            const auto seconds = clock->seconds.view();
+            return CaseUniformFlowQuery{
+                clock->stamp, {seconds.sign, seconds.numerator, seconds.denominator}, clock->side};
+        }
+    }
+    return std::unexpected(core::Failure{InvalidInput, operation});
+}
+
+std::optional<CaseFlowClockQuery> PgAeroTrial::clock_address() const noexcept {
+    if (data_.size() != 0) {
+        const auto records = data_.values();
+        const auto& clock = records.front().clock;
+        if (clock)
+            return clock->address;
+    }
+    return {};
 }
 
 core::Result<core::PlannedBuffer<std::optional<DiscreteLoadVector>>>
@@ -308,6 +426,8 @@ PgAeroTrial::pullback_nodal_forces(const DiscreteCirculationLoads& forces,
             source.stamp != trial.stamp)
             reject(StaleGeneration);
         const auto& map = *trial.map;
+        if (trial.rows.size() != map.rows.size())
+            reject(Unsupported);
         const auto count = forces.point_count();
         if (count != map.vertices.size())
             reject(InvalidInput);
@@ -369,11 +489,62 @@ PgAeroTrial::pullback_nodal_forces(const DiscreteCirculationLoads& forces,
 }
 
 struct PgAeroBuilder {
+    static void verify_case_surfaces(const PgAeroMap& map, const MixedMotion& motion,
+                                     const a::GlobalContactState& contact, p::Work& work) {
+        const auto& mixed = *motion.assembly;
+        const auto& checked = take(motion.source.source_case()).get();
+        const auto identity = take(checked.identity());
+        const auto declarations = take(checked.root()).model.record().aero_surfaces;
+        const auto& structural = map.case_surface_;
+        if (!structural || !io::detail::same_identity(identity, structural->source) ||
+            !structural->topology.same_owner(take(contact.reference_topology())))
+            reject(StaleGeneration);
+        if (mixed.surfaces.empty() || mixed.surfaces.size() != declarations.size() ||
+            mixed.surfaces.size() - 1 != motion.inputs.size())
+            reject(InvalidInput);
+        const auto check = [&](std::uint64_t id, std::size_t row_count, const auto& facet_at) {
+            const auto match = [&](const auto& entry) {
+                work.step();
+                return entry.surface == id;
+            };
+            const auto supplied = std::ranges::find_if(mixed.surfaces, match);
+            if (supplied == mixed.surfaces.end() || supplied->physical_panels.size() != row_count ||
+                std::find_if(supplied + 1, mixed.surfaces.end(), match) != mixed.surfaces.end())
+                reject(InvalidInput);
+            for (std::size_t i = 0; i < row_count; ++i) {
+                work.step();
+                const auto panel = take(contact.uvlm_quad(facet_at(i), remaining(work), work.stop));
+                account(work, panel.used_steps);
+                if (panel.role != a::AeroFaceRole::Bound ||
+                    panel.face != supplied->physical_panels[i])
+                    reject(StaleGeneration);
+            }
+        };
+        check(structural->surface, map.data_->rows.size(),
+              [&](std::size_t i) { return map.data_->rows.values()[i].facet; });
+        for (std::size_t i = 0; i < declarations.size(); ++i) {
+            work.step();
+            const auto declared = take(declarations.at(static_cast<core::Index>(i))).record();
+            if (declared.id.unsigned_value() == structural->surface)
+                continue;
+            const auto match = [&](const PgPrescribedAeroStage& stage) {
+                work.step();
+                return stage.surface == declared.id.unsigned_value();
+            };
+            const auto pres = std::ranges::find_if(motion.inputs, match);
+            if (pres == motion.inputs.end() ||
+                std::find_if(pres + 1, motion.inputs.end(), match) != motion.inputs.end())
+                reject(InvalidInput);
+            check(pres->surface, pres->rows.size(),
+                  [&](std::size_t j) { return pres->rows[j].material_point.facet; });
+        }
+    }
+
     static PgAeroTrial evaluate(const PgAeroMap& map, const PgAeroState& state,
                                 const PgAeroChart& chart, const PgAeroLimits& limits,
                                 core::Workspace& scratch, a::GeometryWorkspace& coordinates,
                                 a::GlobalWorkspace& global, core::ResourcePlan& memory,
-                                const std::stop_token& stop) {
+                                const std::stop_token& stop, const MixedMotion* mixed = nullptr) {
         p::Work work{0, limits.maximum_steps, stop};
         work.step();
         const auto& original = chart.geometry;
@@ -482,10 +653,94 @@ struct PgAeroBuilder {
             if (p::compare(distance_sq.upper, threshold.lower) > 0)
                 reject(PrecisionUnresolved);
         }
+        std::size_t prescribed_row_count = 0;
+        core::PlannedBuffer<SampledPrescribed> motions;
+        core::PlannedBuffer<PrescribedPoint> moving;
+        if (mixed != nullptr) {
+            if (mixed->inputs.empty() || !original.exact_time)
+                reject(InvalidInput);
+            motions = allocate<SampledPrescribed>(memory, mixed->inputs.size());
+            std::size_t count = 0;
+            for (const auto& input : mixed->inputs) {
+                work.step();
+                if (input.projection.representation != format)
+                    reject(PrecisionUnsupported);
+                if (input.moving_points.size() > original.points.size() - count ||
+                    input.rows.size() > chart.geometry.quads.size() - prescribed_row_count)
+                    reject(InvalidInput);
+                count += input.moving_points.size();
+                prescribed_row_count += input.rows.size();
+            }
+            moving = allocate<PrescribedPoint>(memory, count);
+            std::size_t offset = 0;
+            for (std::size_t i = 0; i < motions.size(); ++i) {
+                work.step();
+                const auto& input = mixed->inputs[i];
+                auto& motion = motions.values()[i];
+                const PrescribedAeroReference reference{chart.topology, original,
+                                                        input.moving_points, input.rows};
+                auto sample = spend(input, motion, work, [&](p::Work& admitted) {
+                    return prescribed::sample(input.prepared, input.current, reference, mixed->time,
+                                              input.projection, mixed->curves, coordinates,
+                                              input.limits, memory, admitted);
+                });
+                if (take(sample.motion.time()).get().declaration() !=
+                    motion_declaration(mixed->source, input.surface, input.rows.size(), work))
+                    reject(StaleGeneration);
+                motion.data.emplace(std::move(sample));
+                for (std::size_t j = 0; j < input.moving_points.size(); ++j) {
+                    work.step();
+                    const auto owner = input.moving_points[j];
+                    if (vertex_row(ids, owner, work) != ids.size())
+                        reject(GeometryInvalid);
+                    moving.values()[offset++] = {owner, i, j};
+                }
+            }
+            auto routes = moving.values();
+            std::ranges::sort(routes, [&](const auto& left, const auto& right) {
+                work.step();
+                return left.owner < right.owner;
+            });
+            if (std::ranges::adjacent_find(routes, [&](const auto& left, const auto& right) {
+                    work.step();
+                    return left.owner == right.owner;
+                }) != routes.end())
+                reject(GeometryInvalid);
+        }
+        const auto prescribed_point = [&](a::PointId owner) -> const PrescribedPoint* {
+            const auto routes = moving.values();
+            const auto selected = std::ranges::lower_bound(
+                routes, owner,
+                [&](auto left, auto right) {
+                    work.step();
+                    return left < right;
+                },
+                &PrescribedPoint::owner);
+            return selected != routes.end() && selected->owner == owner ? &*selected : nullptr;
+        };
         for (std::size_t i = 0; i < original.points.size(); ++i) {
             work.step();
             const auto owner = take(base.owner(original.points[i]));
             const auto row = vertex_row(ids, owner, work);
+            if (const auto* route = prescribed_point(owner)) {
+                const auto& sampled = motions.values()[route->motion].data;
+                if (!sampled)
+                    reject(InvalidInput);
+                for (std::size_t axis = 0; axis < axes; ++axis) {
+                    work.step();
+                    const auto word = prescribed::centre(take(
+                        sampled->motion.point(route->column, axis, a::pchip::JetOrder::Value)));
+                    const auto k = axes * i + axis;
+                    if (const auto* one = std::get_if<a::SingleWord>(&word)) {
+                        high.values()[k] = one->value;
+                    } else {
+                        const auto& pair = std::get<a::DoubleWord>(word);
+                        high.values()[k] = pair.high;
+                        low.values()[k] = pair.low;
+                    }
+                }
+                continue;
+            }
             const auto copy = [&](auto dst, auto raw, auto mapped) {
                 if (dst.empty())
                     return;
@@ -513,9 +768,16 @@ struct PgAeroBuilder {
         auto contact = take(a::check_global_geometry(chart.topology, geometry, contact_limits,
                                                      global, memory, stop));
         account(work, take(contact.work_plan()).executed_steps);
+        if (mixed != nullptr && mixed->assembly != nullptr)
+            verify_case_surfaces(map, *mixed, contact, work);
         auto result = allocate<PgAeroTrialData>(memory, 1);
         auto& out = result.values().front();
-        out.rows = allocate<std::optional<PgAeroTrialRow>>(memory, map.data_->rows.size());
+        if (prescribed_row_count >
+            static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max()) -
+                map.data_->rows.size())
+            reject(ResourceExceeded);
+        out.rows = allocate<std::optional<PgAeroTrialRow>>(memory, map.data_->rows.size() +
+                                                                       prescribed_row_count);
         out.midpoints =
             allocate<std::optional<EdgeMidpointVelocity>>(memory, chart.load_edges.size());
         const auto resolve = [&](a::QueryId id, a::QueryDefinition definition) {
@@ -548,6 +810,54 @@ struct PgAeroBuilder {
             out.rows.values()[i].emplace(
                 PgAeroTrialRow{row.facet, std::move(query), frame, vector(vs, position_row)});
         }
+        if (mixed != nullptr) {
+            std::size_t offset = map.data_->rows.size();
+            for (std::size_t i = 0; i < motions.size(); ++i) {
+                const auto& input = mixed->inputs[i];
+                auto& motion = motions.values()[i];
+                if (!motion.data)
+                    reject(InvalidInput);
+                auto rows = spend(input, motion, work, [&](p::Work& admitted) {
+                    return prescribed::bind_rows(*motion.data, contact, input.projection,
+                                                 coordinates, input.limits, memory, admitted);
+                });
+                for (auto& row : rows.values()) {
+                    work.step();
+                    if (!row)
+                        reject(InvalidInput);
+                    out.rows.values()[offset++].emplace(PgAeroTrialRow{
+                        row->source.material_point.facet, std::move(row->point), row->surface,
+                        row->velocity, row->source.circulation, row->source.circulation_direction});
+                }
+            }
+            auto faces = allocate<std::optional<a::PhysicalFaceId>>(memory, out.rows.size());
+            for (std::size_t i = 0; i < out.rows.size(); ++i) {
+                const auto& row = out.rows.values()[i];
+                if (!row)
+                    reject(InvalidInput);
+                const auto panel = take(contact.uvlm_quad(row->facet, remaining(work), stop));
+                account(work, panel.used_steps);
+                faces.values()[i] = panel.face;
+            }
+            std::ranges::sort(faces.values(), [&](auto left, auto right) {
+                work.step();
+                return left < right;
+            });
+            if (std::ranges::adjacent_find(faces.values(), [&](auto left, auto right) {
+                    work.step();
+                    return left == right;
+                }) != faces.values().end())
+                reject(InvalidInput);
+            std::size_t bound = 0;
+            const auto count = take(geometry.counts()).faces;
+            for (std::size_t i = 0; i < count; ++i) {
+                work.step();
+                if (take(contact.face_role(i)).role == a::AeroFaceRole::Bound)
+                    ++bound;
+            }
+            if (bound != faces.size())
+                reject(InvalidInput);
+        }
         for (const auto used : used_vertices.values()) {
             work.step();
             if (used == 0)
@@ -565,14 +875,33 @@ struct PgAeroBuilder {
             const std::array ordinal{
                 vertex_row(ids, take(geometry.owner(source.endpoints[0])), work),
                 vertex_row(ids, take(geometry.owner(source.endpoints[1])), work)};
-            if (ordinal[0] == ids.size() || ordinal[1] == ids.size())
-                reject(InvalidInput);
-            out.midpoints.values()[i].emplace(
-                edge, midpoint(vs, ordinal, limits.maximum_midpoint_velocity_error,
-                               limits.velocity.maximum_absolute_error, work));
+            const auto velocity = [&] {
+                if (ordinal[0] != ids.size() && ordinal[1] != ids.size())
+                    return midpoint(vs, ordinal, limits.maximum_midpoint_velocity_error,
+                                    limits.velocity.maximum_absolute_error, work);
+                const auto* first = prescribed_point(take(geometry.owner(source.endpoints[0])));
+                const auto* second = prescribed_point(take(geometry.owner(source.endpoints[1])));
+                if (first == nullptr || second == nullptr || first->motion != second->motion)
+                    reject(InvalidInput);
+                const auto& sampled = motions.values()[first->motion];
+                const auto axis = [&](std::size_t k) {
+                    const auto a = velocity_enclosure(sampled, first->column, k, work);
+                    const auto b = velocity_enclosure(sampled, second->column, k, work);
+                    return midpoint_component(a, b, format, limits.maximum_midpoint_velocity_error,
+                                              work);
+                };
+                return NonpenetrationVector{axis(0), axis(1), axis(2)};
+            };
+            out.midpoints.values()[i].emplace(edge, velocity());
         }
-        if (stop.stop_requested())
-            reject(Cancelled);
+        if (mixed != nullptr) {
+            auto seconds = take(io::detail::copy_rational_words(mixed->time.time, memory, stop));
+            std::optional<CaseFlowClockQuery> address;
+            if (mixed->assembly != nullptr)
+                address = mixed->assembly->address;
+            out.clock.emplace(std::move(seconds), mixed->time.stamp, mixed->time.side, address);
+        }
+        work.step();
         out.map = map.data_;
         out.geometry = take(geometry.identity());
         out.stamp = state.stamp;
@@ -589,6 +918,44 @@ evaluate_pg_aero_trial(const PgAeroMap& map, const PgAeroState& state, const PgA
     return guarded([&] {
         return PgAeroBuilder::evaluate(map, state, chart, limits, scratch, coordinates, global,
                                        memory, stop);
+    });
+}
+
+core::Result<PgAeroTrial> evaluate_mixed_pg_aero_trial(
+    const io::SiCase& source, const PgAeroMap& map, const PgAeroState& state,
+    const PgAeroChart& chart, std::span<const PgPrescribedAeroStage> prescribed,
+    CaseMotionTimeQuery time, a::pchip::CurveWorkspace& curves, const PgAeroLimits& limits,
+    core::Workspace& scratch, a::GeometryWorkspace& coordinates, a::GlobalWorkspace& global,
+    core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    return guarded([&] {
+        const MixedMotion mixed{source, prescribed, time, curves};
+        return PgAeroBuilder::evaluate(map, state, chart, limits, scratch, coordinates, global,
+                                       memory, stop, &mixed);
+    });
+}
+
+core::Result<PgAeroTrial> evaluate_case_mixed_pg_aero_trial(
+    const io::SiCase& source, const PgAeroMap& map, const PgAeroState& state,
+    const CaseMixedAeroAssembly& assembly, std::span<const PgPrescribedAeroStage> prescribed,
+    a::pchip::CurveWorkspace& curves, const PgAeroLimits& limits, core::Workspace& scratch,
+    a::GeometryWorkspace& coordinates, a::GlobalWorkspace& global, core::ResourcePlan& memory,
+    const std::stop_token& stop) noexcept {
+    return guarded([&] {
+        const auto identity = take(take(source.source_case()).get().identity());
+        if (!io::detail::same_identity(identity, assembly.clock.source) ||
+            !io::detail::same_identity(identity, assembly.current_clock.source))
+            reject(StaleGeneration);
+        const auto time = take(evaluate_case_reference_clock(assembly.clock, assembly.current_clock,
+                                                             assembly.address,
+                                                             assembly.clock_limits, memory, stop));
+        const MixedMotion mixed{
+            source,
+            prescribed,
+            {time.address.stamp, time.seconds, a::pchip::JetOrder::First, time.address.side},
+            curves,
+            &assembly};
+        return PgAeroBuilder::evaluate(map, state, assembly.chart, limits, scratch, coordinates,
+                                       global, memory, stop, &mixed);
     });
 }
 
