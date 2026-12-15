@@ -2855,15 +2855,29 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::linearize_rest(
     const sd::BeamLogPrecision& precision, const structure::PgReferenceLimits& exact_limits,
     const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace,
     core::ResourcePlan& plan) noexcept {
+    const auto& state = initial.state();
+    if (!state.accepted().active() ||
+        initial.physical().supports.target != state.placement().target)
+        return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
+    std::uint64_t used{};
+    return stationary_member(source, state.placement(), state.velocity(), owner, constitutive,
+                             generations, precision, exact_limits, limits, workspace, plan, used,
+                             nullptr);
+}
+
+core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::stationary_member(
+    const io::SiCase& source, const CaseBeamCurrentPlacement& placement,
+    const CaseBeamProjectedWorldVelocity& velocity, const CaseBeamReference& owner,
+    const CaseBeamConstitutiveReference& constitutive, CaseBeamMassGenerations generations,
+    const sd::BeamLogPrecision& precision, const structure::PgReferenceLimits& exact_limits,
+    const CaseBeamMassLimits& limits, CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan,
+    std::uint64_t& used, const CaseBeamRestOperators* repeated,
+    const core::EvaluationTarget* balanced) noexcept {
     return guarded([&]() -> core::Result<CaseBeamRestOperators> {
-        const auto& state = initial.state();
-        const auto& placement = state.placement();
-        const auto& velocity = state.velocity();
         const auto& reference = take(owner.view()).get();
         const auto& schema = take(source.source_case()).get();
         const auto root = take(schema.root());
-        if (!state.accepted().active() || placement.generations != generations ||
-            initial.physical().supports.target != placement.target ||
+        if (placement.generations != generations ||
             !io::detail::same_identity(placement.source, reference.case_source) ||
             !io::detail::same_identity(placement.source, take(schema.identity())) ||
             placement.beam != reference.beam || constitutive.data_.size() != 1 ||
@@ -2873,7 +2887,11 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::linearize_rest(
         if (!law.binds(reference.case_source, reference.beam, reference.section_symmetry_policy,
                        generations))
             throw ArithmeticStop{FailureCode::StaleGeneration};
-        if (reference.applicable_load_count != 0)
+        // A cut of a loaded chain need not be in balance separately. The
+        // caller has checked the assembled residual on these exact trials.
+        if (balanced && (*balanced != placement.target || repeated))
+            throw ArithmeticStop{FailureCode::StaleGeneration};
+        if (!balanced && reference.applicable_load_count != 0)
             throw ArithmeticStop{FailureCode::Unsupported};
         for (std::size_t n = 0; n < velocity.ends.size(); ++n)
             for (std::size_t axis = 0; axis < 3; ++axis) {
@@ -2900,9 +2918,12 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::linearize_rest(
         constexpr auto n = original_beam_columns;
         auto stiffness = take(plan.allocate<BeamMassInterval>(n * n, operation));
         auto mass = take(plan.allocate<BeamMassInterval>(n * n, operation));
+        auto damping = take(plan.allocate<BeamMassInterval>(n * n, operation));
         const auto base = apply_direction(nodes, {}, {}, m);
-        const auto physical_mass = assemble_mass_columns(base, section, polynomials, plan);
-        std::ranges::transform(physical_mass, mass.values().begin(), from_grid);
+        if (!repeated) {
+            const auto physical_mass = assemble_mass_columns(base, section, polynomials, plan);
+            std::ranges::transform(physical_mass, mass.values().begin(), from_grid);
+        }
         const auto equilibrium =
             section_response(law.law, beam_motion(base, m), polynomials.material_length, m.s);
         const auto scales = initial_scales(source, root, placement.beam, exact, m.s,
@@ -2912,30 +2933,50 @@ core::Result<CaseBeamRestOperators> CaseBeamInertiaNewton::linearize_rest(
                            io::SchemaDimension{}, exact, m.s);
         const auto tolerance =
             std::min(case_tolerance.low, m.s.scalar(1, Wide{10'000'000'000ULL}).low);
+        std::array<SectionVector, n> integrated_strain{};
         for (std::size_t i = 0; i < n; ++i) {
-            const auto force = constitutive_row(virtual_column(base, static_cast<unsigned>(i), m),
-                                                equilibrium, m.s, false)
-                                   .force;
+            const auto pose = virtual_column(base, static_cast<unsigned>(i), m);
+            const auto force = constitutive_row(pose, equilibrium, m.s, false).force;
+            integrated_strain[i] = relative_strain_component(pose, time_a);
             const auto permitted = m.s.product(scales.force[i % 6], {tolerance, tolerance});
             if (permitted.low <= 0)
                 throw ArithmeticStop{FailureCode::InvalidInput};
-            if (force.high > permitted.low || -force.low > permitted.low)
+            if (!balanced && (force.high > permitted.low || -force.low > permitted.low))
                 throw ArithmeticStop{FailureCode::LinearUnconverged};
         }
+        if (repeated) {
+            counter.charge(3 * n * n);
+            std::ranges::copy(repeated->mass.values(), mass.values().begin());
+            std::ranges::copy(repeated->damping.values(), damping.values().begin());
+            std::ranges::copy(repeated->stiffness.values(), stiffness.values().begin());
+            used = counter.operations;
+            return CaseBeamRestOperators{placement.target, std::move(stiffness), std::move(mass),
+                                         std::move(damping)};
+        }
         for (std::size_t column = 0; column < n; ++column) {
+            // SI-D05: the relative Log variation is L B. Thus the velocity
+            // derivative is (L B)^T D (L B) / L, on the original rows.
+            auto rate = integrated_strain[column];
+            for (auto& value : rate)
+                value = m.s.quotient(value, polynomials.material_length);
+            const auto force_rate = section_product(law.law.viscosity, rate, m.s);
             CaseBeamInertiaDirection seed{};
             seed.placement[column] = p1::integer(1);
             const auto stage = apply_direction(nodes, seed, {}, m);
             const auto response =
                 section_response(law.law, beam_motion(stage, m), polynomials.material_length, m.s);
             for (std::size_t row = 0; row < n; ++row) {
+                damping.values()[row * n + column] =
+                    from_grid(section_product(integrated_strain[row], force_rate, m.s));
                 const auto virtual_pose = virtual_column(stage, static_cast<unsigned>(row), m);
                 stiffness.values()[row * n + column] =
                     from_grid(constitutive_row(virtual_pose, response, m.s, true).tangent);
             }
         }
         counter.charge();
-        return CaseBeamRestOperators{placement.target, std::move(stiffness), std::move(mass)};
+        used = counter.operations;
+        return CaseBeamRestOperators{placement.target, std::move(stiffness), std::move(mass),
+                                     std::move(damping)};
     });
 }
 

@@ -340,7 +340,9 @@ class CaseBeamLoadedInitial;
 /// Immutable original row-major matrices in endpoint XYZ translation and right-chart rotation.
 struct CaseBeamRestOperators {
     core::EvaluationTarget target;
-    core::PlannedBuffer<BeamMassInterval> stiffness, mass;
+    // Damping is the derivative of the internal viscous force with respect
+    // to endpoint velocity in the same chart, not a displacement tangent.
+    core::PlannedBuffer<BeamMassInterval> stiffness, mass, damping;
 };
 
 class CaseBeamInertiaNewton {
@@ -353,7 +355,7 @@ public:
             const structure::PgReferenceLimits&, const CaseBeamMassLimits&, core::ResourcePlan&,
             const io::SiCase* load_source = nullptr) noexcept;
 
-    /// Original tangent and consistent mass of an unloaded, stationary accepted beam.
+    /// Original stiffness, consistent mass and damping at unloaded stationary equilibrium.
     [[nodiscard]] static core::Result<CaseBeamRestOperators>
     linearize_rest(const io::SiCase&, const CaseBeamLoadedInitial&, const CaseBeamReference&,
                    const CaseBeamConstitutiveReference&, CaseBeamMassGenerations,
@@ -448,6 +450,19 @@ public:
 private:
     struct Data;
     friend struct CaseBeamWeldIntegrator;
+    friend struct CaseBeamWeldRest;
+    friend struct CaseBeamWeldPreload;
+
+    // Shared rest calculation. A repeated block is supplied only after exact
+    // translation equivalence has been established for both reference and
+    // current frames. The original force checks still use each member's scales.
+    [[nodiscard]] static core::Result<CaseBeamRestOperators> stationary_member(
+        const io::SiCase&, const CaseBeamCurrentPlacement&, const CaseBeamProjectedWorldVelocity&,
+        const CaseBeamReference&, const CaseBeamConstitutiveReference&, CaseBeamMassGenerations,
+        const structure::detail::BeamLogPrecision&, const structure::PgReferenceLimits&,
+        const CaseBeamMassLimits&, CaseBeamInertiaWorkspace&, core::ResourcePlan&,
+        std::uint64_t& used, const CaseBeamRestOperators* repeated,
+        const core::EvaluationTarget* balanced = nullptr) noexcept;
 
     [[nodiscard]] static core::Result<CaseBeamInertiaNewton> prepare_first_with_history(
         const CaseBeamReference&, const CaseBeamCurrentPlacement&, CaseBeamMassGenerations,

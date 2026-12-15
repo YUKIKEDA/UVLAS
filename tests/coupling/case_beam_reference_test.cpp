@@ -1,6 +1,8 @@
 #include "aero/certified_trigonometry_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
 #include "beam_fixed_free_test_support.hpp"
+#include "beam_preload_reference.hpp"
+#include "beam_weld_spectrum_reference.hpp"
 #include "coupling/case_beam_bdf2.hpp"
 #include "coupling/case_beam_first_newton.hpp"
 #include "coupling/case_beam_inertia_newton.hpp"
@@ -21,6 +23,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 
@@ -3167,6 +3170,15 @@ enum class WeldCheck : std::uint8_t {
     InitialAcceleration,
     WeldTime,
     PlanarTime,
+    Preload,
+    SidePreload,
+    Compression,
+    Damping,
+    Spectrum,
+    RestChain,
+    BrokenChain,
+    ChangedLast,
+    WrongClamp,
     SpinStep,
     SpinEvent,
     SpinChart,
@@ -3512,6 +3524,92 @@ void verify_planar_step(const c::CaseBeamWeldFrame& frame) {
     }
 }
 
+void verify_rest_damping(const c::CaseBeamWeldRest& result) {
+    namespace m = aero::detail::p1;
+    // In the straight reference frame B gives du/dx, dv/dx-rz,
+    // dw/dx+ry and the three rotation gradients. Work in twice B
+    // for integer coefficients at L=1/4; the nodal multiplier is 1/16.
+    using Row = std::array<std::int64_t, 30>;
+    std::array<Row, 30> expected{};
+    constexpr std::array<std::int64_t, 6> a{1, 2, -3, 4, -5, 6};
+    for (std::size_t e = 0; e < 4; ++e) {
+        if (e == 2)
+            continue;
+        std::array<Row, 6> b{};
+        for (std::size_t d = 0; d < 6; ++d) {
+            b[d][6 * e + d] = -8;
+            b[d][6 * e + d + 6] = 8;
+        }
+        for (const auto n : {e, e + 1}) {
+            b[1][6 * n + 5] = -1;
+            b[2][6 * n + 4] = 1;
+        }
+        for (std::size_t row = 0; row < 30; ++row)
+            for (std::size_t col = 0; col < 30; ++col) {
+                std::int64_t x{}, y{};
+                for (std::size_t d = 0; d < 6; ++d) {
+                    x += a[d] * b[d][row];
+                    y += a[d] * b[d][col];
+                    if (e == 3)
+                        expected[row][col] +=
+                            static_cast<std::int64_t>(d + 1) * b[d][row] * b[d][col];
+                }
+                expected[row][col] += x * y;
+            }
+    }
+    m::Work work{0, 100000, {}};
+    const auto threshold = m::divide(m::integer(1), m::integer(1000000000000LL), work);
+    const auto near = [&](const auto& value, const auto& reference) {
+        CHECK(m::compare(m::absolute(m::subtract(value, reference, work)).upper, threshold.lower) <
+              0);
+    };
+    const auto blocks = result.damping.values();
+    REQUIRE(blocks.size() == 13);
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        const auto start = 6 * (i / 3);
+        for (std::size_t j = 0; j < 36; ++j) {
+            const auto row = start + (i % 3 == 2 ? 6U : 0U) + j / 6;
+            const auto col = start + (i % 3 == 1 ? 6U : 0U) + j % 6;
+            CAPTURE(row, col);
+            near(blocks[i][j], m::scale(m::integer(expected[row][col]), -4));
+        }
+    }
+    const auto apply = [&](const Row& velocity) {
+        std::array<m::Interval, 30> force{};
+        for (std::size_t i = 0; i < 30; ++i)
+            for (std::size_t j = 0; j < 30; ++j) {
+                const auto row = i / 6, col = j / 6;
+                if (row > col + 1 || col > row + 1 || !velocity[j])
+                    continue;
+                const auto index = 3 * std::min(row, col) + (row == col ? 0U : row < col ? 1U : 2U);
+                const auto term =
+                    m::multiply(blocks[index][6 * (i % 6) + j % 6], m::integer(velocity[j]), work);
+                force[i] = m::add(force[i], term, work);
+            }
+        return force;
+    };
+    // Use the original rows, including the clamped end, for rigid motions.
+    for (std::size_t d = 0; d < 6; ++d) {
+        Row rigid{};
+        for (std::size_t n = 0; n < 5; ++n) {
+            rigid[6 * n + d] = 4;
+            if (d == 4)
+                rigid[6 * n + 2] = -static_cast<std::int64_t>(n);
+            if (d == 5)
+                rigid[6 * n + 1] = static_cast<std::int64_t>(n);
+        }
+        for (const auto& value : apply(rigid))
+            near(value, m::integer(0));
+    }
+    constexpr Row mixed{0, 0, 0,  0, 0,  0, 1, 3, -1, -2, 1, 1, 3, 1, 2,
+                        0, 2, -1, 2, -1, 4, 3, 0, 2,  4,  1, 1, 0, 2, 3};
+    const auto forces = apply(mixed);
+    auto power = m::integer(0);
+    for (std::size_t i = 0; i < mixed.size(); ++i)
+        power = m::add(power, m::multiply(m::integer(mixed[i]), forces[i], work), work);
+    near(power, m::scale(m::integer(4427), -1));
+}
+
 struct TipError {
     double position{}, angle{};
 };
@@ -3527,12 +3625,18 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool junction = check == WeldCheck::BendJunction;
     const bool bend = junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
+    const bool rest_chain = check == WeldCheck::Damping || check == WeldCheck::Spectrum ||
+                            check == WeldCheck::ChangedLast || check == WeldCheck::WrongClamp ||
+                            check == WeldCheck::RestChain || check == WeldCheck::BrokenChain;
     const bool torsion = check == WeldCheck::SpinStep || check == WeldCheck::SpinEvent ||
                          check == WeldCheck::SpinChart;
     const bool timed = torsion || check == WeldCheck::WeldTime || check == WeldCheck::PlanarTime;
-    const bool dynamic =
-        timed || check == WeldCheck::InitialAcceleration || check == WeldCheck::ColdMismatch;
-    const bool solve = dynamic || transverse || bend || check == WeldCheck::Solve ||
+    const bool dynamic = timed || rest_chain || check == WeldCheck::InitialAcceleration ||
+                         check == WeldCheck::ColdMismatch;
+    const bool compression = check == WeldCheck::Compression;
+    const bool preload =
+        compression || check == WeldCheck::Preload || check == WeldCheck::SidePreload;
+    const bool solve = preload || dynamic || transverse || bend || check == WeldCheck::Solve ||
                        check == WeldCheck::Unsupported || mixed || member_loads ||
                        check == WeldCheck::WrongLoadOwner || check == WeldCheck::WrongOrder;
     const auto source = checked_case_root(input);
@@ -3634,6 +3738,152 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         for (std::size_t i = 0; i < members.size(); ++i)
             CHECK(members[i].trial.trial().target() == original[i]);
     };
+    if (check == WeldCheck::Spectrum) {
+        namespace eig = numerics::eigen;
+        const auto& model = members.front().trial.trial().model();
+        const linear::Context context{
+            {model.fingerprint(), model.generation(), generations.reference, generations.chart,
+             core::SparsityGeneration{4}, core::NumericalGeneration{1}, core::ScaleGeneration{6},
+             generations.precision, core::Precision::TwoWord, core::WakePolicyGeneration{8},
+             core::TimeIntervalGeneration{9}, core::BackendGeneration{10}},
+            core::TrialId{1},
+            core::ScopeId{12},
+            core::ScopeId{13},
+            0.};
+        const auto order = static_cast<core::Index>(6 * count);
+        std::vector<double> components(6 * count);
+        std::vector<linear::UnitDimensions> position(6 * count);
+        for (std::size_t i = 0; i < components.size(); ++i) {
+            position[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
+            components[i] = i % 6 < 3 ? 1. : 2.;
+        }
+        const eig::GeneralizedRequest request{
+            {{components, 4.},
+             1.,
+             position,
+             {0, 0, -2, 0, 0, 0, 0},
+             {2, 1, 0, 0, 0, 0, 0},
+             context},
+            {{1e-10, core::ObservationId{20}, core::ScopeId{21}},
+             {1e-8, core::ObservationId{22}, core::ScopeId{23}},
+             {1e-8, core::ObservationId{24}, core::ScopeId{25}},
+             eig::NotRequested{}},
+            {core::Precision::TwoWord,
+             linear::RetainedPrecision{core::NumericalGeneration{52}},
+             {},
+             nullptr},
+            {order, order, {6 * count, 0, 0, 1}, linear::EstimateAdmission{1U << 28U}},
+            {},
+            false};
+        const auto extract = [&](const auto& policy, const auto& ids) {
+            return c::solve_case_weld_rest_modes(source, members, ids, generations, policy, log,
+                                                 chain_limits, mass, 5000000, workspace, plan);
+        };
+        auto above_ceiling = request;
+        above_ceiling.accuracy.residual.budget = std::nextafter(1e-10, 1.);
+        const auto invalid = extract(above_ceiling, original);
+        REQUIRE_FALSE(invalid);
+        CHECK(invalid.error().code == core::FailureCode::InvalidInput);
+        auto stale = original;
+        ++stale.back().revision;
+        const auto wrong = extract(request, stale);
+        REQUIRE_FALSE(wrong);
+        CHECK(wrong.error().code == core::FailureCode::StaleGeneration);
+        auto limited = request;
+        --limited.limits.maximum_results;
+        const auto clipped = extract(limited, original);
+        REQUIRE_FALSE(clipped);
+        CHECK(clipped.error().code == core::FailureCode::ResourceExceeded);
+        unchanged();
+        const auto modes = extract(request, original);
+        unchanged();
+        if (!modes) {
+            FAIL("Weld rest modes failure " << static_cast<int>(modes.error().code) << " at "
+                                            << plan.allocated_bytes());
+            return;
+        }
+        CAPTURE(plan.allocated_bytes(), modes->residual_upper, modes->normalization_upper,
+                modes->orthogonality_upper);
+        REQUIRE(modes->free_coordinates.size() == 6 * count);
+        for (std::size_t i = 0; i < 6 * count; ++i)
+            CHECK(modes->free_coordinates.values()[i] == i + 6);
+        CHECK(modes->residual_upper <= request.accuracy.residual.budget);
+        CHECK(modes->normalization_upper <= 1e-8);
+        CHECK(modes->orthogonality_upper <= 1e-8);
+        const auto& values = std::get<numerics::TwoWord<double>>(modes->eigenvalues.storage());
+        REQUIRE(values.hi.values().size() == 6 * count);
+        const auto& basis = std::get<numerics::TwoWord<double>>(modes->basis.storage());
+        REQUIRE(basis.hi.values().size() == 36 * count * count);
+        const test::weld_spectrum::Reference<50> reference(count);
+        const test::weld_spectrum::Reference<75> refined(count);
+        for (std::size_t i = 0; i < 6 * count; ++i) {
+            const auto lambda = values.hi.values()[i] + values.lo.values()[i];
+            CAPTURE(i, lambda);
+            REQUIRE(lambda > 0.);
+            reference.verify(i, values.hi.values()[i], values.lo.values()[i]);
+            refined.verify(i, values.hi.values()[i], values.lo.values()[i]);
+        }
+        return;
+    }
+    if (rest_chain) {
+        const auto result = c::CaseBeamWeldRest::assemble(source, members, generations, log,
+                                                          chain_limits, mass, workspace, plan);
+        unchanged();
+        if (check == WeldCheck::WrongClamp || check == WeldCheck::BrokenChain) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == core::FailureCode::Unsupported);
+            return;
+        }
+        if (!result) {
+            FAIL("Rest assembly failure " << static_cast<int>(result.error().code) << " at "
+                                          << plan.allocated_bytes());
+            return;
+        }
+        CAPTURE(plan.allocated_bytes(), result->scalar_work, result->evaluations);
+        const bool changed = check == WeldCheck::ChangedLast;
+        const bool damping = check == WeldCheck::Damping;
+        CHECK(result->evaluations == (damping ? 3U : changed ? 2U : 1U));
+        REQUIRE(result->nodes.size() == 2 * count);
+        REQUIRE(result->edges.size() == count - 1);
+        REQUIRE(result->stiffness.size() == 3 * count + 1);
+        REQUIRE(result->mass.size() == 3 * count + 1);
+        for (std::size_t i = 0; i < 2 * count; ++i) {
+            const auto& node = result->nodes.values()[i];
+            CHECK(node.target == original[i / 2]);
+            CHECK(node.representative == ((i && i % 2 == 0) ? i - 1 : i));
+        }
+        // Axial rows including the clamped coordinate. EA/L and rho*A*L/6
+        // use independent exact SI values for each element. The last
+        // member of a nonuniform chain has twice E and three times rho.
+        const auto stiffness = m::integer(static_cast<std::int64_t>(200 * count));
+        const auto mass_unit = from(q("23", std::to_string(300000 * count)));
+        const auto bound = from(exact_decimal("1e-12"));
+        for (std::size_t i = 0; i < 3 * count + 1; ++i) {
+            const auto node = i / 3;
+            const auto factor = [&](std::int64_t last) {
+                const auto weight = [&](std::size_t e) {
+                    return changed && e + 1 == count ? last : 1;
+                };
+                if (i % 3)
+                    return weight(node);
+                return (node ? weight(node - 1) : 0) + (node < count ? weight(node) : 0);
+            };
+            const auto near = [&](const auto& value, const auto& expected) {
+                CHECK(m::compare(m::absolute(m::subtract(value, expected, work)).upper,
+                                 bound.lower) < 0);
+            };
+            CAPTURE(i);
+            near(result->stiffness.values()[i][0],
+                 m::multiply(stiffness, m::integer((i % 3 ? -1 : 1) * factor(2)), work));
+            near(result->mass.values()[i][0],
+                 m::multiply(mass_unit, m::integer((i % 3 ? 1 : 2) * factor(3)), work));
+        }
+        if (damping)
+            verify_rest_damping(*result);
+        else if (!changed)
+            test::fixed_free::verify(*result, count);
+        return;
+    }
     if (dynamic) {
         const auto threshold = from(exact_decimal("1e-12"));
         const c::CaseBeamInitialStateAccuracy accuracy{
@@ -3871,9 +4121,43 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         return;
     }
     if (solve) {
-        const auto result =
-            c::solve_case_beam_chain(source, members, generations, clock, clock_limits, log,
-                                     chain_limits, mass, workspace, plan);
+        const auto evaluate_chain = [&]() -> core::Result<c::CaseBeamChainEquilibrium> {
+            if (!preload)
+                return c::solve_case_beam_chain(source, members, generations, clock, clock_limits,
+                                                log, chain_limits, mass, workspace, plan);
+            auto loaded =
+                c::CaseBeamWeldPreload::solve(source, members, generations, clock, clock_limits,
+                                              log, chain_limits, mass, workspace, plan);
+            if (!loaded)
+                return std::unexpected(loaded.error());
+            CAPTURE(loaded->scalar_work, plan.allocated_bytes());
+            CHECK(loaded->scalar_work > loaded->state.scalar_work);
+            CHECK(loaded->scalar_work <= mass.maximum_scalar_work);
+            const auto expected = std::make_unique<test::preload::Reference>();
+            for (std::size_t i = 0; i < 4; ++i)
+                test::preload::assemble(*expected, i, compression);
+            const auto threshold = from(exact_decimal("1e-12"));
+            const auto verify = [&](const auto& buffer, const auto& matrix, std::string_view name) {
+                REQUIRE(buffer.size() == 13);
+                for (std::size_t block = 0; block < 13; ++block)
+                    for (std::size_t i = 0; i < 36; ++i) {
+                        const auto row = 6 * ((block + 1) / 3) + i / 6;
+                        const auto column = 6 * (block / 3 + (block % 3 == 1 ? 1U : 0U)) + i % 6;
+                        const auto& entry = matrix[row][column];
+                        const auto exact =
+                            from(q(numerator(entry).str(), denominator(entry).str()));
+                        const auto diff =
+                            m::absolute(m::subtract(buffer.values()[block][i], exact, work));
+                        CAPTURE(name, row, column, c::enclosed_linear::outward_word(diff.upper));
+                        CHECK(m::compare(diff.upper, threshold.lower) < 0);
+                    }
+            };
+            verify(loaded->stiffness, expected->stiffness, "K");
+            verify(loaded->mass, expected->mass, "M");
+            verify(loaded->damping, expected->damping, "C");
+            return std::move(loaded->state);
+        };
+        const auto result = evaluate_chain();
         unchanged();
         if (check == WeldCheck::IterationLimit) {
             REQUIRE_FALSE(result);
@@ -3885,8 +4169,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             CHECK(result.error().code == core::FailureCode::ChartSingular);
             return;
         }
-        if (check == WeldCheck::Unsupported || check == WeldCheck::WrongLoadOwner ||
-            check == WeldCheck::WrongOrder) {
+        if (check == WeldCheck::SidePreload || check == WeldCheck::Unsupported ||
+            check == WeldCheck::WrongLoadOwner || check == WeldCheck::WrongOrder) {
             REQUIRE_FALSE(result);
             const auto expected =
                 check == WeldCheck::WrongLoadOwner ? core::FailureCode::InvalidInput
@@ -4053,13 +4337,15 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             return;
         }
         // The extra 7 N at the clamp changes the reaction, but no cut force.
-        const int reaction = mixed ? -37 : -30;
+        const int reaction = mixed ? -37 : compression ? 30 : -30;
         CHECK(result->reaction_newtons[0] == q(std::to_string(reaction)));
         CHECK(result->reaction_newtons[1] == q("0"));
         CHECK(result->reaction_newtons[2] == q("0"));
         REQUIRE(result->trials.size() == 4);
         // In millimetres the four elongations are 0.375, 0.375, 0.25, 0.125.
-        constexpr std::array positions{"0", "0.250375", "0.50075", "0.751", "1.001125"};
+        const auto positions = compression
+                                   ? std::array{"0", "0.249625", "0.49925", "0.749", "0.998875"}
+                                   : std::array{"0", "0.250375", "0.50075", "0.751", "1.001125"};
         const auto close = [&](const auto& measured, int expected) {
             CHECK(m::compare(m::absolute(m::subtract(measured, m::integer(expected), work)).upper,
                              from(exact_decimal("1e-12")).lower) < 0);
@@ -4086,7 +4372,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                                                            ? std::array{0, 0, 0, 0, 10, 0, 0, 20}
                                                            : std::array{0, 0, 0, 10, 0, 0, 0, 20};
                     const auto force = (j == 0 ? -internal : internal) - applied[2 * i + j];
-                    close(node.original.world_newtons[k], k == 0 ? force : 0);
+                    close(node.original.world_newtons[k],
+                          k == 0 ? (compression ? -force : force) : 0);
                     close(node.original.right_chart_newton_metres[k], 0);
                     if (node.representative == 2 * i + j) {
                         close(node.force_newtons[k], i + j == 0 && k == 0 ? reaction : 0);
@@ -4276,6 +4563,98 @@ void clamp_chain(a::JsonToken& model) {
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[0,0,0],"side":"interior"},
       "components":[0,1,2,3,4,5],"motion":{"origin":{"origin":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
+}
+
+TEST_CASE(
+    "Welded original damping retains mixed viscosity and vanishes on rigid motion",
+    "[.beam-weld-damping][V-BEAM][BM-D01][SI-D05][SI-D09][CN-D04][FD-05][verification][negative]") {
+    constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
+                                  "6.645658370790637867408353926e-11"};
+    auto input = weld_input(section, true, 4);
+    auto& model = input.field("model");
+    clamp_chain(model);
+    auto& beams = model.field("beams").elements;
+    const auto rank_one = a::parse(R"([[1,2,-3,4,-5,6],[2,4,-6,8,-10,12],[-3,-6,9,-12,15,-18],
+                                  [4,8,-12,16,-20,24],[-5,-10,15,-20,25,-30],[6,12,-18,24,-30,36]])");
+    beams[0].set("viscosity", rank_one);
+    beams[1].set("viscosity", rank_one);
+    beams[3].set("viscosity", a::parse(R"([[2,2,-3,4,-5,6],[2,6,-6,8,-10,12],[-3,-6,12,-12,15,-18],
+                                  [4,8,-12,20,-20,24],[-5,-10,15,-20,30,-30],[6,12,-18,24,-30,42]])"));
+    configure_beam_wall_budget(input);
+    verify_weld(input, section, 0, WeldCheck::Damping);
+}
+
+TEST_CASE("Welded beams retain every free coordinate in one generalized spectrum",
+          "[.beam-weld-spectrum][N4-07][V-BEAM][BM-D01][BM-D03]"
+          "[CN-D04][FD-05][EIG-03][verification][negative]") {
+    constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
+                                  "6.645658370790637867408353926e-11"};
+    for (const auto count : {16U, 32U, 64U}) {
+        auto input = weld_input(section, true, count);
+        auto& model = input.field("model");
+        clamp_chain(model);
+        input.field("resources")
+            .field("input")
+            .set("maximum_typed_bytes", a::parse(std::to_string(1000000 * (count / 4))));
+        configure_beam_wall_budget(input);
+        verify_weld(input, section, 0, WeldCheck::Spectrum);
+        if (count == 16) {
+            // Rz * Ry with both cosines 3/5 and sines 4/5. The first
+            // material axis then projects onto all three world axes.
+            const auto rotation = a::parse("[[0.36,-0.8,0.48],[0.48,0.6,0.64],[-0.8,0,0.6]]");
+            model.field("supports")
+                .elements.front()
+                .field("motion")
+                .field("origin")
+                .set("rotation", rotation);
+            auto& members = model.field("beams").elements;
+            auto& states = input.field("initial").field("state").field("beams").elements;
+            for (std::size_t i = 0; i < count; ++i) {
+                for (std::size_t j = 0; j < 2; ++j) {
+                    const auto station = static_cast<double>(i + j) / 16.;
+                    const auto xyz = a::parse("[" + std::to_string(0.36 * station) + "," +
+                                              std::to_string(0.48 * station) + "," +
+                                              std::to_string(-0.8 * station) + "]");
+                    auto& node = members[i].field("nodes").elements[j];
+                    node.set("rotation", rotation);
+                    node.set("origin", xyz);
+                    auto& pose = states[i].field("nodes").elements[j];
+                    pose.set("rotation", rotation);
+                    pose.set("position", xyz);
+                }
+            }
+            verify_weld(input, section, 0, WeldCheck::Spectrum);
+        }
+    }
+}
+
+TEST_CASE(
+    "Explicit welded rest beams supply assembled fixed-free modal operators",
+    "[.beam-weld-rest][V-BEAM][BM-D01][BM-D03][EIG-03][CN-D04][FD-05][verification][negative]") {
+    constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
+                                  "6.645658370790637867408353926e-11"};
+    for (const auto count : {16U, 32U, 64U}) {
+        auto input = weld_input(section, true, count);
+        auto& model = input.field("model");
+        clamp_chain(model);
+        input.field("resources")
+            .field("input")
+            .set("maximum_typed_bytes", a::parse(std::to_string(1000000 * (count / 4))));
+        configure_beam_wall_budget(input);
+        verify_weld(input, section, 0, WeldCheck::RestChain);
+        if (count == 16) {
+            auto& last = model.field("beams").elements.back().field("section");
+            last.set("young", a::parse("2000000"));
+            last.set("density", a::parse("6.9"));
+            verify_weld(input, section, 0, WeldCheck::ChangedLast);
+            auto& motion = model.field("supports").elements.front().field("motion").field("origin");
+            motion.set("origin", a::parse("[0.01,0,0]"));
+            verify_weld(input, section, 0, WeldCheck::WrongClamp);
+            motion.set("origin", a::parse("[0,0,0]"));
+            model.field("joints").elements.pop_back();
+            verify_weld(input, section, 0, WeldCheck::BrokenChain);
+        }
+    }
 }
 
 void welded_spin_input(WeldCheck check) {
@@ -4471,6 +4850,34 @@ TEST_CASE("End couples solve a four-member welded cantilever beyond pi",
             }
         }
     }
+}
+
+TEST_CASE("Loaded axial welds return all original operators with the clamp wrench",
+          "[.beam-weld-preload][V-BEAM][BM-D01][BM-D06][SI-D05][SI-D09][CN-D04][FD-05]["
+          "verification][negative]") {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true);
+    auto& model = input.field("model");
+    model.field("beams").elements.back().field("section").set("young", a::parse("2000000"));
+    clamp_chain(model);
+    input.field("analysis").set("loads", a::parse(R"([
+       {"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[10,0,0]}},
+       {"kind":"point_force","id":"2","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[20,0,0]}}
+    ])"));
+    for (auto& beam : model.field("beams").elements)
+        beam.set(
+            "viscosity",
+            a::parse(
+                R"([[1,0,0,0,0,0],[0,2,0,0,0,0],[0,0,3,0,0,0],[0,0,0,4,0,0],[0,0,0,0,5,0],[0,0,0,0,0,6]])"));
+    configure_beam_wall_budget(input);
+    verify_weld(input, section, 0, WeldCheck::Preload);
+    auto& loads = input.field("analysis").field("loads").elements;
+    loads.front().field("series").set("value", a::parse("[-10,0,0]"));
+    loads.back().field("series").set("value", a::parse("[-20,0,0]"));
+    verify_weld(input, section, 0, WeldCheck::Compression);
+    for (auto& load : input.field("analysis").field("loads").elements)
+        load.field("series").set("value", a::parse("[0,1,0]"));
+    verify_weld(input, section, 0, WeldCheck::SidePreload);
 }
 
 TEST_CASE("A clamped welded chain solves its position from independent tip and junction loads",
