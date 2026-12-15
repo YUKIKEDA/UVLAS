@@ -9,6 +9,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 using namespace uvlas;
@@ -285,21 +286,30 @@ TEST_CASE("Frozen dictionary numeric leaves share the production SI scalar kerne
     for (const auto& example : test::case_schema_corpus::fragments) {
         INFO(example.name);
         auto input = input_for(example.name, parse(example.json));
-        const bool normal = !example.superseded && example.name != "Geometry.gmsh";
+        const bool normal =
+            !example.superseded && example.name != "Geometry.gmsh" && example.name != "Joint.weld";
         exercise(input, normal, coverage);
         ++visited;
         if (normal)
             ++accepted;
         else
             ++rejected;
+        if (example.name == "Joint.weld") {
+            input.payload.set("first_end", string("start"));
+            exercise(input, true, coverage);
+            std::swap(input.payload.field("first"), input.payload.field("second"));
+            input.payload.erase("first_end");
+            input.payload.set("second_end", string("start"));
+            exercise(input, true, coverage);
+        }
         if (example.name == "Geometry.gmsh") {
             input.payload.field("reference").field("file").set("source_id", string("3"));
             exercise(input, true, coverage);
         }
     }
     CHECK(visited == 144);
-    CHECK(accepted == 142);
-    CHECK(rejected == 2);
+    CHECK(accepted == 141);
+    CHECK(rejected == 3);
     for (const auto& physical : test::case_schema_corpus::physical) {
         INFO(physical.name);
         auto value = physical_case(physical.context_json, physical.perturbation_json);
@@ -370,7 +380,7 @@ TEST_CASE("Frozen dictionary numeric leaves share the production SI scalar kerne
                                        std::string{expected.name}));
     }
     CHECK(coverage.records.size() == 196);
-    CHECK(coverage.fields.size() == 820);
+    CHECK(coverage.fields.size() == 822);
     CHECK(coverage.numbers > 0);
     CHECK(coverage.native > 0);
 }
