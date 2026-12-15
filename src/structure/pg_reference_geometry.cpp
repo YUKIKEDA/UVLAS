@@ -409,6 +409,26 @@ BasisReferenceVolumeDepth PgReferenceBasis::locate_volume_depth(ReferenceArithme
     const auto& layer = reference_at(partition_take(partition.layers()), volume.layer);
     const auto& triangle = reference_at(partition_take(partition.triangles()), volume.triangle);
     auto zeta = interpolate(m, layer.lower, layer.upper, depth);
+    // At fixed surface coordinates, only the thickness and normal
+    // derivatives multiply zeta in the first two Jacobian columns.
+    // When both vanish, all depths share the already certified measure.
+    const auto invariant = [&] {
+        for (std::size_t d = 0; d < reference.normal_chart_derivatives.size(); ++d) {
+            m.charge();
+            if (reference.thickness_gradient_metres[d].sign() != 0)
+                return false;
+            for (const auto& component : reference.normal_chart_derivatives[d]) {
+                m.charge();
+                if (component.radical.sign() != 0)
+                    return false;
+            }
+        }
+        return true;
+    };
+    if (invariant()) {
+        const auto& measure = std::get<PgReferenceVolumeMeasure>(reference.measure).jacobian;
+        return {std::move(zeta), {m.copy(measure.rational), m.copy(measure.radical)}};
+    }
     const auto scale = m.mul(triangle.twice_area, m.sub(layer.upper, layer.lower));
     const auto two = m.constant("2");
     const auto half_zeta = m.div(zeta, two);
@@ -431,12 +451,11 @@ BasisReferenceVolumeDepth PgReferenceBasis::locate_volume_depth(ReferenceArithme
     return {std::move(zeta), field.scale(determinant, scale)};
 }
 
-std::array<std::array<ExactRational, 3>, 3>
-PgReferenceBasis::numerator_jet(ReferenceArithmetic& m, PgRankBasisColumn column,
-                                const BasisReferencePoint& point, bool derivatives,
-                                PgRankMonomialPowers* powers) const {
+std::array<std::array<ExactRational, 3>, 3> PgReferenceBasis::numerator_jet(
+    ReferenceArithmetic& m, PgRankBasisColumn column, const BasisReferencePoint& point,
+    bool derivatives, PgRankMonomialPowers* powers, std::array<ExactRational, 3>* scratch) const {
     return rank_.basis_cell_jet(m, column, point.reference.cell, point.u, point.v, point.axis_scale,
-                                derivatives, powers);
+                                derivatives, powers, scratch);
 }
 
 BasisReferenceSample

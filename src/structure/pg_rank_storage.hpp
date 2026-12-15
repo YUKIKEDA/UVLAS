@@ -54,10 +54,9 @@ public:
 
     [[nodiscard]] static bool fits(const ExactRational&, const ExactRational&, const ExactLimits&);
     [[nodiscard]] ExactRational term(ReferenceArithmetic&, const ExactRational&, ExactPowers);
-    [[nodiscard]] std::optional<ExactRational> common_sum(ReferenceArithmetic&,
-                                                          std::span<const PgRankRow>,
-                                                          std::span<const std::uint32_t>,
-                                                          std::span<const RankFraction<RankCell>>);
+    [[nodiscard]] std::optional<ExactRational>
+    common_sum(ReferenceArithmetic&, std::span<const PgRankRow>, std::span<const std::uint32_t>,
+               std::span<const RankFraction<RankCell>>, ExactRational* scratch = nullptr);
 
 private:
     struct Axis {
