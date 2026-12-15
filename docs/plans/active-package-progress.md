@@ -16,6 +16,7 @@
 
 ## 12月15日の進捗
 
+- **Pythonの静解析の中断** [#666](https://github.com/YUKIKEDA/UVLAS/pull/666)で、Pythonのメインスレッドから準備・実行・再開を中断した。ファイル入力と取得済みCaseの計5通りで、元の例外が伝わり、入力が変わらず、出力が残らないことを確認した。直後に同じプロセスで4本の連結梁を解き、結果をCLIと照合した。結果の確定直前の中断判定に間に合わない場合は、確定済みの結果が残る。
 - **過去の循環が荷重を変える2経路** [#665](https://github.com/YUKIKEDA/UVLAS/pull/665)で、前の時刻の束縛循環を変えたとき、時間差分と放出した後流の強度を通じて鉛直力がどう変わるかを照合した。転置では放出前の束縛面ごとに両経路の寄与を合計した。転置から片方の寄与を除くと、どちらの場合も初回の3項目と2回目の4項目で不一致を検出した。
 - **直交接合での積の再利用** [#664](https://github.com/YUKIKEDA/UVLAS/pull/664)で、参照配置の接線を組み立てる際に複数の成分が使う積をまとめた。面内分割1の板6枚で、右の基底の走査から上三角の非零項の出力までの演算回数が、厚さ0.05 mで約9.05億回から約6.75億回、0.1 mで約9.03億回から約6.73億回に減った。行と列、係数は変更前と一致した。組み立ての累積確保量は変わらなかった。
 - **第二Piola応力の格納** [#612の配列変更](https://github.com/YUKIKEDA/UVLAS/commit/7c72ead4f)で、ひずみの次数に応じて応力の配列を確保した。Nastranの診断で4回目の接線組み立て直前の累積確保量は218,874,657 Bとなり、積分順序だけを変更した時点から490,500 B減った。64 MiBでは3入力とも第一Piola応力の配列の確保時に上限を超えた。
@@ -306,7 +307,7 @@
 
 ### IM-06の提出分
 
-- [観測参照のエラー位置 #638](https://github.com/YUKIKEDA/UVLAS/pull/638)、[検証用wheelでの参照先の移設 #639](https://github.com/YUKIKEDA/UVLAS/pull/639)、[再開時の観測条件 #643](https://github.com/YUKIKEDA/UVLAS/pull/643)、[右辺の成分数と余分な状態 #645](https://github.com/YUKIKEDA/UVLAS/pull/645)、[CLIの中断 #647](https://github.com/YUKIKEDA/UVLAS/pull/647)、[右辺の非有限値の検出 #648](https://github.com/YUKIKEDA/UVLAS/pull/648)、[読み取り中の中断 #649](https://github.com/YUKIKEDA/UVLAS/pull/649)、[移設後のCase検査 #650](https://github.com/YUKIKEDA/UVLAS/pull/650)、[再開元への書き込みの防止 #652](https://github.com/YUKIKEDA/UVLAS/pull/652)、[静的平板の可視化 #656](https://github.com/YUKIKEDA/UVLAS/pull/656)、[外部メッシュの平板の可視化 #657](https://github.com/YUKIKEDA/UVLAS/pull/657)、[異材4層の界面での応力 #663](https://github.com/YUKIKEDA/UVLAS/pull/663)
+- [観測参照のエラー位置 #638](https://github.com/YUKIKEDA/UVLAS/pull/638)、[検証用wheelでの参照先の移設 #639](https://github.com/YUKIKEDA/UVLAS/pull/639)、[再開時の観測条件 #643](https://github.com/YUKIKEDA/UVLAS/pull/643)、[右辺の成分数と余分な状態 #645](https://github.com/YUKIKEDA/UVLAS/pull/645)、[CLIの中断 #647](https://github.com/YUKIKEDA/UVLAS/pull/647)、[右辺の非有限値の検出 #648](https://github.com/YUKIKEDA/UVLAS/pull/648)、[読み取り中の中断 #649](https://github.com/YUKIKEDA/UVLAS/pull/649)、[移設後のCase検査 #650](https://github.com/YUKIKEDA/UVLAS/pull/650)、[再開元への書き込みの防止 #652](https://github.com/YUKIKEDA/UVLAS/pull/652)、[静的平板の可視化 #656](https://github.com/YUKIKEDA/UVLAS/pull/656)、[外部メッシュの平板の可視化 #657](https://github.com/YUKIKEDA/UVLAS/pull/657)、[異材4層の界面での応力 #663](https://github.com/YUKIKEDA/UVLAS/pull/663)、[Pythonの静解析の中断 #666](https://github.com/YUKIKEDA/UVLAS/pull/666)
 - [SI変換と反復上限 #614](https://github.com/YUKIKEDA/UVLAS/pull/614)、[4経路の移設再開 #618](https://github.com/YUKIKEDA/UVLAS/pull/618)、[配布版での結果確認 #620](https://github.com/YUKIKEDA/UVLAS/pull/620)、[円筒の層境界の可視化 #623](https://github.com/YUKIKEDA/UVLAS/pull/623)、[Nastranの連結梁 #627](https://github.com/YUKIKEDA/UVLAS/pull/627)、[辞書入力の出力先 #628](https://github.com/YUKIKEDA/UVLAS/pull/628)、[連結梁の静解析の準備 #629](https://github.com/YUKIKEDA/UVLAS/pull/629)、[連結梁の静解析と観測 #632](https://github.com/YUKIKEDA/UVLAS/pull/632)、[梁の観測軸 #633](https://github.com/YUKIKEDA/UVLAS/pull/633)
 - [取得したCaseの準備 #583](https://github.com/YUKIKEDA/UVLAS/pull/583)、[SI変換の境界 #590](https://github.com/YUKIKEDA/UVLAS/pull/590)、[材料点の位置 #593](https://github.com/YUKIKEDA/UVLAS/pull/593)、[観測軸の指定 #609](https://github.com/YUKIKEDA/UVLAS/pull/609)
 - [Pythonで取得したCaseの準備と出力先 #571](https://github.com/YUKIKEDA/UVLAS/pull/571)
