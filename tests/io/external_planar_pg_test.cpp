@@ -1,3 +1,4 @@
+#include "../structure/exact_polynomial_detail.hpp"
 #include "../structure/pg_partition_test_support.hpp"
 #include "external_planar_pg.hpp"
 #include "source_digest.hpp"
@@ -598,6 +599,52 @@ TEST_CASE("Nastran face bounds include the interior gap from a curved PG graph",
     const auto compare = [&](const ExactRational& actual, const ExactRational& bound) {
         return take(actual.compare(bound, algebra(), plan));
     };
+    // Midpoint of the original 10--90 diagonal, in SI world coordinates.
+    // The curved graph shifts only world x. Layer 29 spans [-1/3,1].
+    using Q = uvlas::structure::detail::Rational;
+    const auto q = [](const ExactRational& x) -> const Q& {
+        return uvlas::structure::detail::ExactFactory::value(x);
+    };
+    const auto fraction = [&](const Q& x) {
+        return fixture.r(boost::multiprecision::numerator(x).str(),
+                         boost::multiprecision::denominator(x).str());
+    };
+    const auto& partition = take(target.source()).partition;
+    const auto vertices = take(partition.vertices());
+    const auto triangles = take(partition.triangles());
+    const auto volumes = take(partition.volumes());
+    const auto depth = fixture.r("1", "4");
+    const auto area = [&](const PgPartitionPoint& a, const PgPartitionPoint& b) -> Q {
+        return (q(a.s) - Q("1/2")) * (q(b.t) - Q("1/4")) -
+               (q(b.s) - Q("1/2")) * (q(a.t) - Q("1/4"));
+    };
+    bool checked = false;
+    for (std::size_t i = 0; i < volumes.size(); ++i) {
+        if (volumes[i].layer != 1)
+            continue;
+        const auto& tri = triangles[static_cast<std::size_t>(volumes[i].triangle)];
+        const auto& a = vertices[static_cast<std::size_t>(tri.vertices[0])];
+        const auto& b = vertices[static_cast<std::size_t>(tri.vertices[1])];
+        const auto& d = vertices[static_cast<std::size_t>(tri.vertices[2])];
+        const auto x = area(d, a), y = area(a, b), z = area(b, d);
+        if (x < 0 || y < 0 || z < 0)
+            continue;
+        const auto u = fraction(x / (x + y + z)), v = fraction(y / (x + y + z));
+        const auto sample =
+            take(target.evaluate(PgReferenceVolumePoint{static_cast<core::Index>(i), u, v, depth},
+                                 std::nullopt, reference_limits(), plan));
+        REQUIRE(q(sample.s) == Q("1/2"));
+        REQUIRE(q(sample.t) == Q("1/4"));
+        REQUIRE(sample.zeta.sign() == 0);
+        for (const auto& component : sample.position_metres)
+            CHECK(component.radical.sign() == 0);
+        const auto& position = sample.position_metres;
+        CHECK(Q(1500 + 1625) / 2000 - q(position[0].rational) == Q("1/20000"));
+        CHECK(q(position[1].rational) == Q(2500 + 6250) / 2000);
+        CHECK(q(position[2].rational) == Q(3000 + 4000) / 2000);
+        checked = true;
+    }
+    REQUIRE(checked);
     // The two positions agree at every corner; the extra height is
     // 2*(s^2-s)/10000 m, so the whole-face maximum is attained at s=1/2.
     for (const auto selection :

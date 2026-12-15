@@ -1,0 +1,66 @@
+--- a/tests/coupling/case_wing_geometry_test.cpp
++++ b/tests/coupling/case_wing_geometry_test.cpp
+@@ -1184,7 +1184,7 @@
+
+ void run_harmonic(const Json& reference, std::array<int, 3> selected, bool controls,
+                   bool rotated_shared = false, HarmonicCore core = HarmonicCore::Baseline,
+-                  bool decimal_wake = false) {
++                  bool decimal_wake = false, bool finer = false) {
+     CAPTURE(selected);
+     const auto found = std::ranges::find_if(
+         reference.at("records"), [&](const auto& record) { return record.at("case") == selected; });
+@@ -1291,6 +1291,8 @@
+     for (std::size_t i = 1; i < ages.size() / 2; ++i)
+         ages[i] = ages[2 * i];
+     ages.resize(ages.size() / 2);
++    if (finer)
++        ages = ref.at("panel_starts_seconds").get<std::vector<double>>();
+     const auto omega = reference.at("omega_rad_s").get<double>();
+     const double speed = decimal_wake ? 1.0 : reference.at("velocity_m_s").at(0).get<double>();
+     if (decimal_wake)
+@@ -1443,6 +1445,23 @@
+     // A solver omitting the other wing's action would fail the same matrix criterion.
+     const auto omitted = std::sqrt(dropped / coefficient_scale);
+     CHECK(omitted > 1e-9L);
++    metrics["age_intervals"] = ages.size();
++    metrics["omega"] = omega;
++    metrics["gamma"] = Json::array();
++    metrics["rhs"] = Json::array();
++    for (std::size_t i = 0; i < count; ++i) {
++        Json gamma = Json::array(), rhs = Json::array();
++        for (std::size_t d = 0; d < 4; ++d) {
++            const auto row = d * count + i;
++            const auto high = circulation.hi.values()[row];
++            const auto low = circulation.lo.values()[row];
++            gamma.push_back({high.real(), high.imag(), low.real(), low.imag()});
++            rhs.push_back({std::get<a::SingleWord>(drive[d][i].real).value,
++                           std::get<a::SingleWord>(drive[d][i].imaginary).value});
++        }
++        metrics["gamma"][order[i]] = std::move(gamma);
++        metrics["rhs"][order[i]] = std::move(rhs);
++    }
+     metrics["max_coefficient_row_relative"] = max_row;
+     metrics["omitted_other_wing_relative"] = omitted;
+     for (std::size_t drive_index = 0; drive_index < 4; ++drive_index) {
+@@ -1473,6 +1492,12 @@
+         for (std::size_t wing = 0; wing < 2; ++wing) {
+             const auto& got = require_value(load.groups.values()[wing]);
+             CHECK(got.id == wing);
++            const auto sample = [](const auto& real, const auto& imag) {
++                return Json::array({center(real), center(imag), radius(real), radius(imag)});
++            };
++            drive_record["observations"].push_back(
++                {sample(got.totals.force_real[2], got.totals.force_imaginary[2]),
++                 sample(got.totals.moment_real[1], got.totals.moment_imaginary[1])});
+             ComplexVector force{}, moment{};
+             for (std::size_t i = 0; i < 3; ++i) {
+                 force[i] = complex_value(ref.at("dual").at(wing).at(i).at(drive_index));
+@@ -1516,6 +1541,8 @@
+ TEST_CASE("Typed two-wing Case solves all four finite-core harmonic drives",
+           "[PHY-02][UW-D05][UW-D06][V-MULTI][verification]") {
+     run_harmonic(harmonic_reference(UVLAS_VMULTI_SMALL_FIXTURE), {0, 2, 8}, true);
++    run_harmonic(harmonic_reference(UVLAS_VMULTI_SMALL_FIXTURE), {0, 2, 8}, false, false,
++                 HarmonicCore::Baseline, false, true);
+ }
+
+ TEST_CASE("Typed finite harmonic wake keeps the exact decimal Case endpoint",
