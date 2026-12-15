@@ -12,6 +12,6 @@ struct Result {
     double tip, residual, gap;
 };
 Result solve(const Field&);
-Result layer_response(int twentieths, int layers);
+Result layer_response(int twentieths, int layers, int mesh);
 double reference(int twentieths, int divisions);
 } // namespace pg_fold

@@ -192,11 +192,13 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
         verify_assembly(global, panels, layers, mesh, f, limits, workspace, plan);
         return;
     }
-    REQUIRE(mesh == 1);
+    REQUIRE((mesh == 1 || (mesh == 2 && layers == 1)));
     REQUIRE((layers == 1 || layers == 2 || layers == 4));
     std::vector<PgCartesianExactPosition> load(3 * n * layers);
     // Integrate one uniform unit resultant across all end faces. For depth d
     // the mean of z^2/2 on [-5d/2,5d/2] is 25d^2/24.
+    // The end is the +1 coordinate of the last of 2*mesh longitudinal cells.
+    // Every width cell contributes 1/(2*mesh) times its local mean.
     for (std::size_t rib = 2 * layers; rib < 3 * layers; ++rib) {
         const auto& c = panels[rib];
         const auto* rank = take(take(c.conditioning().reference_basis())->rank());
@@ -207,14 +209,14 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
             Q weight{};
             for (std::size_t i = 0; i < rows.size(); ++i) {
                 const auto& row = rows[i];
-                if (row.cell.first != 1 || row.powers.second % 2 ||
+                if (row.cell.first != 2 * mesh - 1 || row.powers.second % 2 ||
                     row.field == PgCoefficientField::P)
                     continue;
                 const auto coeff = take(c.conditioning().coefficient(
                     {static_cast<core::Index>(j)}, static_cast<core::Index>(i), limits, plan));
                 const Q scale =
                     row.field == PgCoefficientField::C ? Q{25} * depth * depth / 24 : Q{1};
-                weight += q(coeff) * scale / (2 * (row.powers.second + 1));
+                weight += q(coeff) * scale / (2 * mesh * (row.powers.second + 1));
             }
             load[rib * n + j][0] = exact(f, weight / layers);
             const auto force_x = q(load[rib * n + j][0]);
@@ -226,14 +228,15 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
         REQUIRE(moment_y == (1 + h) / (2 * layers));
         REQUIRE(moment_z == -Q{1} / (10 * layers));
     }
+    const auto pivot_cap = mesh == 1 ? 400 * layers : 672U;
+    const auto factor_cap = mesh == 1 ? 100000 * layers * layers : 672ULL * 672ULL;
     auto chart = take(PgSparseChart::prepare(
-        std::move(global), {limits, 400 * layers, 400 * layers, 100000 * layers * layers},
-        workspace, plan));
+        std::move(global), {limits, pivot_cap, pivot_cap, factor_cap}, workspace, plan));
     const auto id = take(chart.identity());
     const auto law = take(PgShellElasticLaw::prepare(PgIsotropicElasticity{f.r("1000"), zero},
                                                      f.r("2"), limits, plan));
     // Regression counts for the supplied patch and face identifiers.
-    const auto expected_rank = layers == 1 ? 131U : layers == 2 ? 355U : 805U;
+    const auto expected_rank = mesh == 2 ? 261U : layers == 1 ? 131U : layers == 2 ? 355U : 805U;
     REQUIRE(chart.pivots().size() == expected_rank);
     const auto order = 3 * (load.size() + chart.pivots().size());
     sparse_test::Fixture model(static_cast<core::Index>(order));
@@ -258,15 +261,15 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
                                backend,
                                core::RhsGeneration{21},
                                core::NumericalGeneration{22},
-                               165000 * layers,
-                               1000000 * layers,
+                               mesh == 1 ? 165000 * layers : 678384ULL,
+                               mesh == 1 ? 1000000 * layers : 4000000ULL,
                                gap,
                                balance,
                                work};
     const bool corrected = layers == 2 && twentieths == 1;
     const PgFlatJointRefinement correction_ids{
         core::RhsGeneration{23}, core::NumericalGeneration{24}, core::NumericalGeneration{25}};
-    if (corrected || layers == 4)
+    if (corrected || mesh > 1 || layers == 4)
         request.refinement = correction_ids;
     const auto reject = [&](PgSparseChartIdentity identity, const auto& input,
                             const auto& parameters, const auto& arithmetic, std::uint64_t bytes) {
@@ -353,10 +356,27 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     REQUIRE_FALSE(unanchored);
     CHECK(unanchored.error().code == core::FailureCode::RankUnresolved);
     CHECK(take(chart.identity()) == id);
-    const auto response = take(solve_pg_flat_joint_response(chart, patches, law, {id, load},
-                                                            request, limits, workspace, plan));
+    auto solve_limits = limits;
+    if (mesh == 2) {
+        // Recovered work can combine denominators from all four times as many cells.
+        solve_limits.algebra.maximum_value_bits *= 4;
+        solve_limits.algebra.maximum_work_bits *= 4;
+    }
+    auto solved = solve_pg_flat_joint_response(chart, patches, law, {id, load}, request,
+                                               solve_limits, workspace, plan);
+    if (!solved && solved.error().details.resources) {
+        const auto& resource = *solved.error().details.resources;
+        CAPTURE(resource.kind, resource.required, resource.observed);
+        REQUIRE(solved.has_value());
+    }
+    const auto response = take(std::move(solved));
+    CAPTURE(plan.allocated_bytes(), response.initial_solution.certificate().refinements(),
+            response.correction.has_value(), response.constraint_work_joules.numerator_bits(),
+            response.constraint_work_joules.denominator_bits(),
+            response.twice_strain_energy_joules.numerator_bits(),
+            response.twice_strain_energy_joules.denominator_bits());
     CHECK(response.chart == id);
-    if (layers <= 2)
+    if (mesh == 1 && layers <= 2)
         REQUIRE(response.correction.has_value() == corrected);
     if (response.correction) {
         const auto& certificate = response.correction->certificate();
@@ -468,7 +488,8 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     CHECK(max_gap < q(gap));
     CHECK(max_residual < q(balance));
     CHECK(abs(external - q(response.twice_strain_energy_joules)) < q(work));
-    const auto expected = pg_fold::layer_response(twentieths, static_cast<int>(layers));
+    const auto expected =
+        pg_fold::layer_response(twentieths, static_cast<int>(layers), static_cast<int>(mesh));
     CHECK(expected.gap < 1e-9);
     CHECK(expected.residual < 1e-8);
     const auto tip = external.convert_to<double>();
@@ -536,6 +557,18 @@ TEST_CASE("Folded surfaces transfer constraint work at n=4 with 4 layers and h=2
           "[pg-refined][pg-n4-l4-h2][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification]["
           "negative]") {
     verify(2, 4, 4);
+}
+
+TEST_CASE("Folded panels recover the equilibrium of the n=2 mesh at h=1/20 m",
+          "[pg-refined][pg-n2-response-h1][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04]["
+          "N4-05][verification][negative]") {
+    verify(1, 1, 2, Check::Response);
+}
+
+TEST_CASE("Folded panels recover the equilibrium of the n=2 mesh at h=2/20 m",
+          "[pg-refined][pg-n2-response-h2][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04]["
+          "N4-05][verification][negative]") {
+    verify(2, 1, 2, Check::Response);
 }
 
 TEST_CASE("Folded panels recover the equilibrium of four layers at h=2/20 m",

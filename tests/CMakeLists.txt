@@ -1089,6 +1089,14 @@ if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
                 RESOURCE_LOCK pg_joint_large_assembly TIMEOUT 1500)
         endforeach()
     endforeach()
+    foreach(depth IN ITEMS 1 2)
+        set(series "structure.pg_joint_response_n2_h${depth}")
+        add_test(NAME ${series}
+            COMMAND uvlas_test_structure_pg_joint_fold "[pg-n2-response-h${depth}]" ${pg_joint_configs})
+        set_tests_properties(${series} PROPERTIES
+            LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08;N4-04;N4-05"
+            TIMEOUT 2100)
+    endforeach()
     add_test(NAME structure.pg_joint_four_response
         COMMAND uvlas_test_structure_pg_joint_fold "[pg-l4-response-h2]" ${pg_joint_configs})
     set_tests_properties(structure.pg_joint_four_response PROPERTIES
