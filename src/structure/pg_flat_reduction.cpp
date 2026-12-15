@@ -1,5 +1,6 @@
 #include "pg_flat_reduction.hpp"
 
+#include "../numerics/owned_csc.hpp"
 #include "pg_flat_column_scratch.hpp"
 #include "pg_flat_projection.hpp"
 
@@ -21,7 +22,7 @@ core::PlannedBuffer<T> allocate(core::ResourcePlan& plan, std::uint64_t size) {
     return partition_take(plan.allocate<T>(partition_index(size), operation));
 }
 
-const R& scalar(std::span<const Cartesian> vector, std::size_t index) {
+R& scalar(std::span<Cartesian> vector, std::size_t index) {
     return vector[index / components][index % components];
 }
 
@@ -76,7 +77,7 @@ public:
                 lower_.values().first(lower_count_), lower_ends_.values().first(column)};
     }
 
-    void append(std::size_t column, std::span<const Cartesian> reduced, const R& uniform_radius,
+    void append(std::size_t column, std::span<Cartesian> reduced, const R& uniform_radius,
                 std::span<const PgFlatResidualZeroProof> proofs, ReferenceArithmetic& arithmetic) {
         auto offsets = offsets_.values();
         auto rows = rows_.values();
@@ -86,7 +87,7 @@ public:
         const auto order = offsets.size() - 1;
         for (std::size_t row = 0; row < order; ++row) {
             arithmetic.charge();
-            const auto& value = scalar(reduced, row);
+            auto& value = scalar(reduced, row);
             if (!proofs.empty() && proofs[row].parity != PgFlatReflectionParity::Unknown &&
                 proofs[column].parity != PgFlatReflectionParity::Unknown &&
                 proofs[row].parity != proofs[column].parity) {
@@ -134,7 +135,10 @@ public:
                 values[count_] = center;
                 radii[count_] =
                     projected_radius(arithmetic, value, center, uniform_radius, error_, rounded_);
-                lower[lower_count_++] = arithmetic.copy(value);
+                // Retain the assembly limit checks even when the chart permits wider values.
+                arithmetic.charge();
+                lower[lower_count_++] = partition_take(ExactFactory::sum_or_copy(
+                    value, nullptr, arithmetic.leaf_limits, arithmetic.plan, &value));
             }
             ++count_;
         }
@@ -142,11 +146,11 @@ public:
         lower_ends_.values()[column] = partition_index(lower_count_);
     }
 
-    numerics::SparseReal center(core::ResourcePlan& plan) const {
+    numerics::SparseReal release_center() {
         const auto order = partition_index(offsets_.size() - 1);
-        return partition_take(numerics::SparseReal::copy_csc(
-            order, order, offsets_.values(), rows_.values().first(count_),
-            values_.values().first(count_), plan, operation));
+        return partition_take(
+            numerics::detail::OwnedCsc::take(count_, order, order, std::move(offsets_),
+                                             std::move(rows_), std::move(values_), operation));
     }
 
     core::PlannedBuffer<double> release_radii() {
@@ -327,11 +331,17 @@ PgFlatReducedSystem PgFlatReducedSystem::reduce(
                        arithmetic);
         PgFlatColumnScratch::recycle(scratch.native, std::move(native_direction));
         // Only the sparse action participates in this reduction's scratch protocol.
-        if (scratch.inspected)
-            PgFlatColumnScratch::recycle(scratch.action, std::move(native_action));
+        if (scratch.inspected) {
+            // Discard the old values and their dynamic limbs. The next grid
+            // action can consume the charged slots after its integer sweep.
+            for (auto& triple : native_action.values())
+                for (auto& coefficient : triple)
+                    ExactFactory::retire(coefficient);
+            scratch.action = std::move(native_action);
+        }
         PgFlatColumnScratch::recycle(scratch.reduced, std::move(dual.independent_force));
     }
-    auto center = columns.center(plan);
+    auto center = columns.release_center();
     auto projected = partition_take(numerics::PrecisionBuffer<double>::two_word(
         std::move(high), std::move(low), rhs_generation));
     core::PlannedBuffer<R> original_lower;

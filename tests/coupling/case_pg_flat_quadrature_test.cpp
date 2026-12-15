@@ -789,8 +789,13 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     auto wide =
         fixture::take(pg::detail::PgFlatSparseTangent::prepare(id, triples, star.size(), memory));
     REQUIRE(wide.append(0, triples, star, work, memory));
-    for (const auto bits : {8192U, 65536U}) {
+    // Force the rational tangent fallback as well as the chart fallback.
+    // After the first column, retired slots must not leak into empty rows.
+    for (const auto& [bits, tangent_bits] :
+         {std::pair{8192U, 65536U}, std::pair{65536U, 65536U}, std::pair{65536U, 8192U}}) {
         auto bounded = retain_original;
+        bounded.tangent_call.algebra.maximum_value_bits = 4096;
+        bounded.tangent_call.algebra.maximum_work_bits = tangent_bits;
         bounded.chart_call.algebra.maximum_value_bits = 4096;
         bounded.chart_call.algebra.maximum_work_bits = bits;
         const auto result = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
