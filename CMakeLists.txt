@@ -197,6 +197,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
                          src/coupling/case_pg_flat_aero_balance.cpp
                          src/coupling/case_pg_flat_momentum.cpp
                          src/coupling/case_pg_flat_endpoint.cpp
+                         src/coupling/case_pg_mixed_newton.cpp
                          src/coupling/case_pg_flat_trial.cpp
                          src/coupling/case_material_reference.cpp
                          src/coupling/case_material_rows.cpp
