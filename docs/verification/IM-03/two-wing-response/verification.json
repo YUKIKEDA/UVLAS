@@ -1,0 +1,50 @@
+{
+  "main-heave-64": {
+    "wake_m": 5.684341886080801e-13,
+    "cycle_gamma_m2_s": 5.90448176462921e-11,
+    "release_m2_s": 1.734723475976807e-18,
+    "values_sha256": "fc8cdd6bf47374b1a6376be6d5d04c4233250ba4939178daf09e65e31485b8cb"
+  },
+  "main-heave-128": {
+    "wake_m": 1.1084466677857563e-12,
+    "cycle_gamma_m2_s": 5.816175579348437e-11,
+    "release_m2_s": 3.469446951953614e-18,
+    "values_sha256": "0f7bad7632d5fdb660df5f0c20bec1ee03fd5bfe0de8cfdfdf2649c7655ef965"
+  },
+  "main-pitch-64": {
+    "wake_m": 5.684341886080801e-13,
+    "cycle_gamma_m2_s": 1.2847401614779486e-10,
+    "release_m2_s": 2.2551405187698492e-17,
+    "values_sha256": "5d86c78a6979495c62a0acf53edd47961464620afe929d56ccbf9e38ded73f45"
+  },
+  "main-pitch-128": {
+    "wake_m": 1.1084466677857563e-12,
+    "cycle_gamma_m2_s": 1.3055271447237615e-10,
+    "release_m2_s": 1.734723475976807e-17,
+    "values_sha256": "502e6c1d65c54248e4663c36fe855801c533a1bbe1fa5555b6c3de93941ecf18"
+  },
+  "tail-heave-64": {
+    "wake_m": 5.684341886080801e-13,
+    "cycle_gamma_m2_s": 2.5529289375851236e-11,
+    "release_m2_s": 3.469446951953614e-18,
+    "values_sha256": "125b3729a2e494c6904c1fdee8b17586725df78c32082f85e6e755cfb3527268"
+  },
+  "tail-heave-128": {
+    "wake_m": 1.1084466677857563e-12,
+    "cycle_gamma_m2_s": 2.513929456314859e-11,
+    "release_m2_s": 3.469446951953614e-18,
+    "values_sha256": "004bf98cd0fae7ac9e0d560206427ca29c566a42782632f62fedfbab50f37c45"
+  },
+  "tail-pitch-64": {
+    "wake_m": 5.684341886080801e-13,
+    "cycle_gamma_m2_s": 2.92437683769263e-11,
+    "release_m2_s": 4.5102810375396984e-17,
+    "values_sha256": "8e9b70c0ace1c669b2cdb2a6acb0846d9df7999f823d5acb4e3d2de3fd43e5d9"
+  },
+  "tail-pitch-128": {
+    "wake_m": 1.1084466677857563e-12,
+    "cycle_gamma_m2_s": 3.052451851394758e-11,
+    "release_m2_s": 5.0306980803327406e-17,
+    "values_sha256": "b5d8de29595af85db22f1ac0101ecc426d02e4fc2852cc66b173fcc47b7e13dd"
+  }
+}

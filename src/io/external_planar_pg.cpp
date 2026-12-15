@@ -947,23 +947,155 @@ void fill_bounds(const NastranShellCards& deck_owner, const NastranShellView& de
         distance_bound(surface, row.ring(), corners, shift, s, t, math, work);
 }
 
+// A box borrows only the immutable SI coordinates owned by the prepared ring.
+struct GmshBox {
+    std::array<const Rational*, 3> lower{};
+    std::array<const Rational*, 3> upper{};
+    std::size_t component{};
+};
+
+[[nodiscard]] GmshBox gmsh_box(ReferenceArithmetic& math, const GmshPgFaceBound& face,
+                               std::size_t component) {
+    GmshBox box;
+    box.component = component;
+    for (std::size_t k = 0; k < 3; ++k) {
+        box.lower[k] = box.upper[k] = &face.corners[0].position_metres[k];
+        for (const auto& corner : face.ring().subspan(1)) {
+            const auto& value = corner.position_metres[k];
+            if (math.compare(value, *box.lower[k]) < 0)
+                box.lower[k] = &value;
+            else if (math.compare(value, *box.upper[k]) > 0)
+                box.upper[k] = &value;
+        }
+    }
+    return box;
+}
+
+[[nodiscard]] bool disjoint(ReferenceArithmetic& math, const GmshBox& a, const GmshBox& b) {
+    for (std::size_t k = 0; k < 3; ++k) {
+        if (math.compare(*a.upper[k], *b.lower[k]) < 0 ||
+            math.compare(*b.upper[k], *a.lower[k]) < 0)
+            return true;
+    }
+    return false;
+}
+
+[[nodiscard]] Position source_edge(ReferenceArithmetic& math, const GmshPgFaceBound& face,
+                                   std::size_t i) {
+    return vector_sub(math, face.corners[(i + 1) % face.count].position_metres,
+                      face.corners[i].position_metres);
+}
+
+[[nodiscard]] bool zero_vector(const Position& v) noexcept {
+    return v[0].sign() == 0 && v[1].sign() == 0 && v[2].sign() == 0;
+}
+
+// A warped bilinear quad has no single face plane. Do not replace it with
+// triangles. Leave degeneracy and local winding to the directed normal check.
+[[nodiscard]] std::optional<Position> convex_normal(ReferenceArithmetic& math,
+                                                    const GmshPgFaceBound& face) {
+    auto n = vector_cross(math, source_edge(math, face, 0), source_edge(math, face, 1));
+    if (zero_vector(n))
+        return {};
+    if (face.count == 4) {
+        if (dot(math, n, source_edge(math, face, 2)).sign() != 0)
+            return {};
+        for (std::size_t i = 1; i < 4; ++i) {
+            const auto turn = vector_cross(math, source_edge(math, face, i),
+                                           source_edge(math, face, (i + 1) % 4));
+            if (dot(math, turn, n).sign() <= 0)
+                return {};
+        }
+    }
+    return n;
+}
+
+[[nodiscard]] bool separates(ReferenceArithmetic& math, const GmshPgFaceBound& a,
+                             const GmshPgFaceBound& b, const Position& axis) {
+    if (zero_vector(axis))
+        return false;
+    const auto range = [&](const GmshPgFaceBound& face) {
+        auto lo = dot(math, axis, face.corners[0].position_metres);
+        auto hi = math.copy(lo);
+        for (const auto& corner : face.ring().subspan(1)) {
+            auto value = dot(math, axis, corner.position_metres);
+            if (math.compare(value, lo) < 0)
+                lo = std::move(value);
+            else if (math.compare(value, hi) > 0)
+                hi = std::move(value);
+        }
+        return std::pair{std::move(lo), std::move(hi)};
+    };
+    const auto [al, ah] = range(a);
+    const auto [bl, bh] = range(b);
+    return math.compare(ah, bl) <= 0 || math.compare(bh, al) <= 0;
+}
+
+// Relative interiors intersect iff no separating axis exists. Coplanar rings
+// need in-plane edge normals; otherwise test both normals and edge pairs.
+[[nodiscard]] bool source_intersection(ReferenceArithmetic& math, const GmshPgFaceBound& a,
+                                       const GmshPgFaceBound& b) {
+    const auto na = convex_normal(math, a);
+    const auto nb = convex_normal(math, b);
+    if (!na || !nb)
+        return false;
+    if (zero_vector(vector_cross(math, *na, *nb))) {
+        if (dot(math, *na,
+                vector_sub(math, a.corners[0].position_metres, b.corners[0].position_metres))
+                .sign() != 0)
+            return false;
+        for (const auto* face : {&a, &b}) {
+            for (std::size_t i = 0; i < face->count; ++i) {
+                if (separates(math, a, b, vector_cross(math, *na, source_edge(math, *face, i))))
+                    return false;
+            }
+        }
+        return true;
+    }
+    if (separates(math, a, b, *na) || separates(math, a, b, *nb))
+        return false;
+    for (std::size_t i = 0; i < a.count; ++i) {
+        const auto edge = source_edge(math, a, i);
+        for (std::size_t j = 0; j < b.count; ++j) {
+            if (separates(math, a, b, vector_cross(math, edge, source_edge(math, b, j))))
+                return false;
+        }
+    }
+    return true;
+}
+
 void validate_bound_correspondence(ReferenceArithmetic& math, const Diagnostic& diagnostic,
                                    const auto& row, const auto previous,
-                                   std::optional<std::uint64_t> element_byte = {}) {
-    for (const auto& other : previous) {
+                                   std::optional<std::uint64_t> element_byte = {},
+                                   std::span<const GmshBox> boxes = {}) {
+    for (std::size_t index = 0; index < previous.size(); ++index) {
+        const auto& other = previous[index];
         math.visit(1);
         if (row.element == other.element) {
             diagnostic.reject(Code::InvalidInput, Reason::Selection, row.element, {}, {},
                               element_byte);
         }
+        bool shared = false;
         for (const auto& corner : row.ring()) {
             for (const auto& old : other.ring()) {
+                shared = shared || corner.node == old.node;
                 const bool same_chart = math.compare(corner.chart.s, old.chart.s) == 0 &&
                                         math.compare(corner.chart.t, old.chart.t) == 0;
                 if ((corner.node == old.node) != same_chart) {
                     diagnostic.reject(Code::GeometryInvalid, Reason::SourceOrder, row.element,
                                       other.element, corner.node, element_byte);
                 }
+            }
+        }
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(row)>, GmshPgFaceBound>) {
+            // Reuse the correspondence scan. No second traversal of all face pairs.
+            if (!shared && !boxes.empty() &&
+                boxes[index].component == boxes[previous.size()].component &&
+                !disjoint(math, boxes[index], boxes[previous.size()]) &&
+                source_intersection(math, other, row)) {
+                diagnostic.reject(Code::GeometryInvalid, Reason::SourceIntersection,
+                                  std::min(other.element, row.element),
+                                  std::max(other.element, row.element));
             }
         }
     }
@@ -1355,6 +1487,8 @@ GmshPgBounds::prepare(const structure::PgReferenceGeometry& pg, const GmshMesh& 
             const auto unit = source_si_scale(math, units);
             auto faces = partition_take(
                 plan.allocate<GmshPgFaceBound>(geom::partition_index(charts.size()), operation));
+            auto boxes = partition_take(plan.allocate<GmshBox>(
+                charts.size() >= 3 ? geom::partition_index(charts.size()) : 0, operation));
             Rational total;
             for (std::size_t i = 0; i < charts.size(); ++i) {
                 math.visit(1);
@@ -1362,8 +1496,15 @@ GmshPgBounds::prepare(const structure::PgReferenceGeometry& pg, const GmshMesh& 
                 auto& row = faces.values()[i];
                 store_gmsh_corners(*input, element, unit, charts[i], math, diagnostic, row);
                 const auto previous = faces.values().first(i);
-                validate_bound_correspondence(math, diagnostic, row, previous);
+                if (!boxes.values().empty())
+                    boxes.values()[i] = gmsh_box(math, row, selected->faces[i].component);
+                validate_bound_correspondence(math, diagnostic, row, previous, {}, boxes.values());
                 validate_chart_row(math, diagnostic, row, previous, triangles, vertices, total);
+            }
+            // Certify source pairs before a folded intermediate face can
+            // hide an intersection behind its own local winding failure.
+            for (auto& row : faces.values()) {
+                math.cancel();
                 measure_gmsh_face(surface, math, work, diagnostic, row);
             }
             validate_chart_coverage(math, diagnostic, triangles, total);

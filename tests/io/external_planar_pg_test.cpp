@@ -986,7 +986,7 @@ TEST_CASE("Nastran bounded placement requires source edge incidence across a PG 
         Reason::SourceOrder, 103);
 }
 
-TEST_CASE("The folded Gmsh strip reverses face 702 before the last face is measured",
+TEST_CASE("Gmsh face interiors can intersect independently of the intervening fold",
           "[IO4-04][integration][negative][verification]") {
     Fixture f;
     core::ResourcePlan plan{budget};
@@ -1008,13 +1008,23 @@ TEST_CASE("The folded Gmsh strip reverses face 702 before the last face is measu
         "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$Nodes\n1 8 1 8\n2 17 0 8\n1 2 3 4 5 6 7 8\n0 0 "
         "0\n0 1000 0\n500 0 0\n500 1000 0\n";
     struct Strip {
-        const char* last;
-        bool planar;
+        const char* last{};
+        std::optional<Reason> failure;
     };
-    for (const auto& [last, planar] :
-         {Strip{"750 0 0\n750 1000 0\n1000 0 0\n1000 1000 0\n", true},
-          Strip{"250 0 250\n250 1000 250\n250 0 125\n250 1000 125\n", false},
-          Strip{"250 0 250\n250 1000 250\n250 0 -125\n250 1000 -125\n", false}}) {
+    for (const auto& [last, failure] :
+         {Strip{"750 0 0\n750 1000 0\n1000 0 0\n1000 1000 0\n", std::nullopt},
+          Strip{"250 0 250\n250 1000 250\n250 0 125\n250 1000 125\n", Reason::SourceWinding},
+          // Contact on the edge of face 703 does not intersect both interiors.
+          Strip{"250 0 250\n250 1000 250\n250 0 0\n250 1000 0\n", Reason::SourceWinding},
+          // Overlapping boxes, but at z=0 the last face is beyond x=500.
+          Strip{"250 0 250\n250 1000 250\n1000 0 -125\n1000 1000 -125\n", Reason::SourceWinding},
+          // Non-planar bilinear quads are not equivalent to a triangle pair.
+          Strip{"250 0 250\n250 1000 250\n250 0 -125\n300 1000 -125\n", Reason::SourceWinding},
+          Strip{"250 0 0\n250 1000 0\n125 0 0\n125 1000 0\n", Reason::SourceIntersection},
+          Strip{"250 0 250\n250 1000 250\n250 0 -1e-24\n250 1000 -1e-24\n",
+                Reason::SourceIntersection},
+          Strip{"250 0 250\n250 1000 250\n250 0 -125\n250 1000 -125\n",
+                Reason::SourceIntersection}}) {
         CAPTURE(last);
         const auto text = std::string{prefix} + last +
                           "$EndNodes\n$Elements\n1 3 701 703\n2 17 3 3\n701 1 3 4 2\n702 3 5 6 "
@@ -1029,15 +1039,97 @@ TEST_CASE("The folded Gmsh strip reverses face 702 before the last face is measu
         std::optional<ExternalPgDiagnostic> diagnostic;
         const auto result = GmshPgBounds::prepare(
             target, source, topology, SiLengthUnit::Millimetre, charts, limits, plan, &diagnostic);
-        if (planar) {
+        if (!failure) {
             REQUIRE(result);
+            const auto work = take(result->view()).chart_work;
+            REQUIRE(work.scalar_operations > 0);
+            REQUIRE(work.partition_visits > 0);
+            REQUIRE(work.allocated_owned_payload_bytes > 0);
+            auto exact = limits;
+            exact.region.arithmetic.maximum_scalar_operations = work.scalar_operations;
+            exact.region.arithmetic.maximum_partition_visits = work.partition_visits;
+            const auto repeat = [&](const ExternalPgBoundLimits& cap, std::uint64_t bytes) {
+                core::ResourcePlan limited{bytes};
+                return GmshPgBounds::prepare(target, source, topology, SiLengthUnit::Millimetre,
+                                             charts, cap, limited, &diagnostic);
+            };
+            const auto bytes = work.allocated_owned_payload_bytes;
+            REQUIRE(repeat(exact, bytes));
+            auto short_operations = exact;
+            --short_operations.region.arithmetic.maximum_scalar_operations;
+            auto short_visits = exact;
+            --short_visits.region.arithmetic.maximum_partition_visits;
+            for (const auto& cap : {short_operations, short_visits}) {
+                const auto denied = repeat(cap, bytes);
+                REQUIRE_FALSE(denied);
+                CHECK(denied.error().code == Code::ResourceExceeded);
+                CHECK_FALSE(diagnostic);
+            }
+            const auto denied = repeat(exact, bytes - 1);
+            REQUIRE_FALSE(denied);
+            CHECK(denied.error().code == Code::ResourceExceeded);
+            CHECK_FALSE(diagnostic);
         } else {
             REQUIRE_FALSE(result);
             CHECK(result.error().code == Code::GeometryInvalid);
-            CHECK(take(diagnostic).reason == Reason::SourceWinding);
-            CHECK(take(diagnostic).element == 702);
+            const auto detail = take(diagnostic);
+            CHECK(detail.reason == *failure);
+            if (*failure == Reason::SourceIntersection) {
+                CHECK(detail.element == 701);
+                CHECK(detail.other == 703);
+                constexpr std::array<std::uint64_t, 3> reversed{703, 702, 701};
+                const std::array reversed_charts{charts[2], charts[1], charts[0]};
+                const auto reverse_mesh = take(
+                    GmshSurfaceTopology::prepare(source, reversed, {3, 12, 8, 1, 4096}, plan, {}));
+                const auto reverse =
+                    GmshPgBounds::prepare(target, source, reverse_mesh, SiLengthUnit::Millimetre,
+                                          reversed_charts, limits, plan, &diagnostic);
+                REQUIRE_FALSE(reverse);
+                CHECK(reverse.error().code == Code::GeometryInvalid);
+                CHECK(take(diagnostic).reason == *failure);
+                CHECK(take(diagnostic).element == 701);
+                CHECK(take(diagnostic).other == 703);
+                // NOLINTNEXTLINE(misc-const-correctness): MSVC request_stop() is non-const.
+                std::stop_source stop;
+                REQUIRE(stop.request_stop());
+                auto stopped = limits;
+                stopped.region.arithmetic.cancellation = stop.get_token();
+                const auto denied =
+                    GmshPgBounds::prepare(target, source, topology, SiLengthUnit::Millimetre,
+                                          charts, stopped, plan, &diagnostic);
+                REQUIRE_FALSE(denied);
+                CHECK(denied.error().code == Code::Cancelled);
+                CHECK_FALSE(diagnostic);
+            } else {
+                CHECK(detail.element == 702);
+                CHECK_FALSE(detail.other);
+            }
         }
     }
+
+    // Replace the last planar face by two source triangles. The crossing
+    // line at z=0 goes through the relative interior of the first triangle.
+    const std::array left{third[0], third[1], third[2]};
+    const std::array right{third[0], third[2], third[3]};
+    const std::array split{charts[0], charts[1], ExternalPgFace{703, Winding::Forward, left},
+                           ExternalPgFace{704, Winding::Forward, right}};
+    const auto split_source =
+        mesh(std::string{prefix} + "250 0 250\n250 1000 250\n250 0 -125\n250 1000 -125\n$EndNodes\n"
+                                   "$Elements\n2 4 701 704\n2 17 3 2\n701 1 3 4 2\n702 3 5 6 4\n"
+                                   "2 17 2 2\n703 5 7 8\n704 5 8 6\n$EndElements\n",
+             plan);
+    constexpr std::array<std::uint64_t, 4> tags{701, 702, 703, 704};
+    const auto split_topology =
+        take(GmshSurfaceTopology::prepare(split_source, tags, {4, 14, 8, 1, 4096}, plan, {}));
+    std::optional<ExternalPgDiagnostic> split_detail;
+    const auto mixed =
+        GmshPgBounds::prepare(target, split_source, split_topology, SiLengthUnit::Millimetre, split,
+                              {{reference_limits(), 4}, 150'000}, plan, &split_detail);
+    REQUIRE_FALSE(mixed);
+    CHECK(mixed.error().code == Code::GeometryInvalid);
+    CHECK(take(split_detail).reason == Reason::SourceIntersection);
+    CHECK(take(split_detail).element == 701);
+    CHECK(take(split_detail).other == 703);
 }
 
 } // namespace

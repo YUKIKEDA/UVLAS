@@ -73,6 +73,7 @@ enum class ExternalPgFailure : std::uint8_t {
     Planarity,
     SourceWinding,
     EdgeIncidence,
+    SourceIntersection,
 };
 
 struct ExternalPgDiagnostic {
