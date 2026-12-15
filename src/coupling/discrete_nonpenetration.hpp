@@ -773,9 +773,42 @@ struct DiscreteOriginalLoadContribution {
     DiscreteLoadVector force;
 };
 
+/// A Taylor start stores the initial derivative instead of a fictitious circulation.
+struct InitialCirculationRate {
+    aero::detail::ScalarWords value;
+};
+using EarlierCirculation = std::variant<aero::detail::ScalarWords, InitialCirculationRate>;
+
 struct RetainedBdf2Rate {
     aero::detail::PhysicalFaceId face{0};
-    aero::detail::ScaledEnclosure rate; ///< Same D_h Gamma used in the load, m²/s².
+    aero::detail::ScaledEnclosure rate;          ///< Same D_h Gamma used in the load, m²/s².
+    aero::detail::ScalarWords current, previous; ///< Stored Gamma words in m²/s.
+    EarlierCirculation older;                    ///< Gamma at n-2 or Gamma-dot at startup.
+};
+
+/// Own the inputs for replaying the current load's derivative after the solver
+/// and both previous solutions have been released. This does not commit a step.
+class RetainedBdf2History {
+public:
+    [[nodiscard]] std::size_t size() const noexcept {
+        return rows_.size();
+    }
+    [[nodiscard]] core::Result<RetainedBdf2Rate> row(std::size_t) const noexcept;
+    [[nodiscard]] core::Result<aero::detail::pchip::RationalView> step_seconds() const& noexcept;
+    [[nodiscard]] core::Result<aero::detail::pchip::RationalView> step_seconds() const&& = delete;
+
+    /// Match all input and output words, including the startup tag. Replay
+    /// the original difference order and compare the rounded enclosure.
+    [[nodiscard]] core::Result<std::uint64_t> verify(aero::detail::pchip::RationalView,
+                                                     std::span<const RetainedBdf2Rate>,
+                                                     std::uint64_t maximum_integer_bits,
+                                                     std::uint64_t maximum_steps,
+                                                     const std::stop_token& = {}) const noexcept;
+
+private:
+    friend class FixedBdf2Circulation;
+    core::PlannedBuffer<std::uint32_t> numerator_, denominator_;
+    core::PlannedBuffer<std::optional<RetainedBdf2Rate>> rows_;
 };
 
 /// Exact adopted trial identity retained with assembled nodal forces.
@@ -873,6 +906,10 @@ public:
     [[nodiscard]] std::size_t original_count() const noexcept;
     [[nodiscard]] core::Result<DiscreteOriginalLoadContribution>
     original(std::size_t) const noexcept;
+    [[nodiscard]] const RetainedBdf2History& bdf2_history() const& noexcept {
+        return bdf2_rates_;
+    }
+    [[nodiscard]] const RetainedBdf2History& bdf2_history() const&& = delete;
     [[nodiscard]] std::size_t bdf2_rate_count() const noexcept {
         return bdf2_rates_.size();
     }
@@ -891,8 +928,7 @@ private:
                              core::PlannedBuffer<std::optional<DiscreteNoncirculatoryLoad>>,
                              core::PlannedBuffer<std::optional<DiscreteNodalLoad>>,
                              const DiscreteLoadVector& force, const DiscreteLoadVector& moment,
-                             const DiscreteLoadVector& origin,
-                             core::PlannedBuffer<std::optional<RetainedBdf2Rate>>,
+                             const DiscreteLoadVector& origin, RetainedBdf2History,
                              core::PlannedBuffer<std::optional<DiscreteOriginalLoadContribution>>,
                              std::size_t original_count, DiscreteLoadSource,
                              std::uint64_t) noexcept;
@@ -901,7 +937,7 @@ private:
     core::PlannedBuffer<std::optional<DiscreteNoncirculatoryLoad>> facets_;
     core::PlannedBuffer<std::optional<DiscreteNodalLoad>> points_;
     DiscreteLoadVector force_, moment_, origin_;
-    core::PlannedBuffer<std::optional<RetainedBdf2Rate>> bdf2_rates_;
+    RetainedBdf2History bdf2_rates_;
     core::PlannedBuffer<std::optional<DiscreteOriginalLoadContribution>> original_;
     std::size_t original_count_{};
     DiscreteLoadSource source_;
@@ -1366,6 +1402,10 @@ public:
     /// Available only for a tangent solve retaining original rows.
     [[nodiscard]] core::Result<DiscreteOriginalLoadContribution>
     original_direction(std::size_t) const noexcept;
+    [[nodiscard]] core::Result<std::reference_wrapper<const RetainedBdf2History>>
+    bdf2_history() const& noexcept;
+    [[nodiscard]] core::Result<std::reference_wrapper<const RetainedBdf2History>>
+    bdf2_history() const&& = delete;
     [[nodiscard]] std::size_t bdf2_rate_count() const noexcept;
     /// Retained D_h Gamma in the same physical face order and precision as the load evaluation.
     [[nodiscard]] core::Result<RetainedBdf2Rate> bdf2_rate(std::size_t) const noexcept;

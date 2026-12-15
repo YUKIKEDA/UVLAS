@@ -76,6 +76,11 @@ private:
     [[nodiscard]] const Data& validate_source(const aero::detail::PreparedTopologyOwner&,
                                               core::NumericalGeneration, std::size_t,
                                               aero::detail::p1::Work&) const;
+    [[nodiscard]] RetainedBdf2History retain_rates(const numerics::PrecisionBuffer<double>&,
+                                                   std::span<const aero::detail::p1::Interval>,
+                                                   core::Precision, aero::detail::LocalRootScratch&,
+                                                   core::ResourcePlan&,
+                                                   aero::detail::p1::Work&) const;
     /// These internal actions use the load routine's same bounded arithmetic.
     void bind(const aero::detail::PreparedTopologyOwner&, const ProjectedCaseUniformFlow&,
               core::NumericalGeneration, std::size_t, aero::detail::p1::Work&) const;

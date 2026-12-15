@@ -2128,6 +2128,18 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
         const auto& solved_geometry = first_geometry->get();
         const auto density = mixed_wake_word(resources.load.density);
         REQUIRE(current_loads.bdf2_rate_count() == initial_gamma.size());
+        const auto& retained_start = take(current_loads.bdf2_history()).get();
+        const auto h = take(retained_start.step_seconds());
+        REQUIRE(h.numerator.size() == 1);
+        REQUIRE(h.denominator.size() == 1);
+        CHECK(Q{h.numerator[0], h.denominator[0]} ==
+              q(proof.clock.clock.intervals.values().front().step));
+        std::array sample{take(retained_start.row(0)), take(retained_start.row(1))};
+        REQUIRE(retained_start.verify(h, sample, 4096, 100000));
+        const auto initial_derivative = std::get<c::InitialCirculationRate>(sample[0].older).value;
+        sample[0].older = initial_derivative;
+        check_failure(retained_start.verify(h, sample, 4096, 100000),
+                      core::FailureCode::StaleGeneration);
         REQUIRE(initial_gamma.size() == faces.size());
         for (std::size_t i = 0; i < initial_gamma.size(); ++i) {
             const auto measured = take(current_loads.bdf2_rate(i));
@@ -2138,6 +2150,10 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
             const Q initial_rate = Q{held->hi.values()[k]} + Q{held->lo.values()[k]};
             const Q gamma0 = mixed_wake_word(initial_rows[j].circulation);
             const Q gamma1 = mixed_wake_word(current_rows[j].circulation);
+            CHECK(mixed_wake_word(measured.current) == gamma1);
+            CHECK(mixed_wake_word(measured.previous) == gamma0);
+            CHECK(mixed_wake_word(std::get<c::InitialCirculationRate>(measured.older).value) ==
+                  initial_rate);
             const Q older_taylor = gamma0 - Q{5, 4} * initial_rate;
             const Q independent = (3 * gamma1 - 4 * gamma0 + older_taylor) * Q{2, 5};
             const auto [center, radius] = mixed_wake_envelope(measured.rate);
@@ -2384,6 +2400,9 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
         auto new_loads = take(solve_at(next->stage, boundary, next_flow, 2, &stencil));
         bind_words(new_loads, next_rows);
         REQUIRE(new_loads.bdf2_rate_count() == faces.size());
+        const auto& retained_next = take(new_loads.bdf2_history()).get();
+        const std::array next_rates{take(retained_next.row(0)), take(retained_next.row(1))};
+        REQUIRE(retained_next.verify(take(retained_next.step_seconds()), next_rates, 4096, 100000));
         std::array<bool, faces.size()> checked_rate{};
         for (std::size_t i = 0; i < checked_rate.size(); ++i) {
             const auto measured = take(new_loads.bdf2_rate(i));
@@ -2392,6 +2411,11 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
             REQUIRE(measured.face == faces[j]);
             CHECK_FALSE(checked_rate[j]);
             checked_rate[j] = true;
+            CHECK(mixed_wake_word(measured.current) == mixed_wake_word(next_rows[j].circulation));
+            CHECK(mixed_wake_word(measured.previous) ==
+                  mixed_wake_word(current_rows[j].circulation));
+            CHECK(mixed_wake_word(std::get<ae::ScalarWords>(measured.older)) ==
+                  mixed_wake_word(initial_rows[j].circulation));
             const Q rate = (3 * mixed_wake_word(next_rows[j].circulation) -
                             4 * mixed_wake_word(current_rows[j].circulation) +
                             mixed_wake_word(initial_rows[j].circulation)) *

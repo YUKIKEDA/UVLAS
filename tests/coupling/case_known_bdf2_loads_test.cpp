@@ -12,6 +12,7 @@
 #include <cmath>
 #include <limits>
 #include <source_location>
+#include <stop_token>
 #include <vector>
 
 namespace {
@@ -493,7 +494,16 @@ TEST_CASE("Case gust and retained BDF2 circulation drive endpoint loads and impl
     const auto run = [&](const cf::KnownLoadDerivative& derivative) {
         return take(solve(input, load, flow, request, derivative));
     };
-    const auto primal = run(std::monostate{});
+    // The result must outlive its preparation samples and both history solves.
+    const auto solve_with_local_history = [&]() {
+        const auto old = history(0, topology);
+        const auto last = history(1, topology);
+        const auto local_stencil = take(prepare(node(1), node(0), last, old));
+        auto local_load = load;
+        local_load.fixed_bdf2 = &local_stencil;
+        return take(solve(input, local_load, flow, request, std::monostate{}));
+    };
+    const auto primal = solve_with_local_history();
 
     // The transport endpoint must use the actual solved words even when its
     // caller enumerates the same physical faces in a different order.
@@ -585,6 +595,55 @@ TEST_CASE("Case gust and retained BDF2 circulation drive endpoint loads and impl
     const auto dual = run(cf::KnownLoadAdjoint{weights, transpose});
 
     REQUIRE(primal.bdf2_rate_count() == 2);
+    const auto& saved = take(primal.bdf2_history()).get();
+    const auto step = take(saved.step_seconds());
+    REQUIRE(step.sign == 1);
+    REQUIRE(step.numerator.size() == 1);
+    REQUIRE(step.denominator.size() == 1);
+    CHECK(step.numerator[0] == 1);
+    CHECK(step.denominator[0] == 4);
+    const std::array fields{take(saved.row(0)), take(saved.row(1))};
+    reject(saved.row(fields.size()), core::FailureCode::InvalidInput);
+    const auto cost = take(saved.verify(step, fields, 4096, verify_steps));
+    REQUIRE(cost > 0);
+    CHECK(take(saved.verify(step, fields, 3, verify_steps)) == cost);
+    reject(saved.verify(step, fields, 2, verify_steps), core::FailureCode::ResourceExceeded);
+    const cf::RetainedBdf2History empty{};
+    reject(empty.step_seconds(), core::FailureCode::InvalidInput);
+    reject(empty.row(0), core::FailureCode::InvalidInput);
+    reject(empty.verify(step, {}, 4096, verify_steps), core::FailureCode::InvalidInput);
+    CHECK(take(saved.verify(step, fields, 4096, cost)) == cost);
+    reject(saved.verify(step, fields, 4096, cost - 1), core::FailureCode::ResourceExceeded);
+    std::stop_source cancelled;
+    REQUIRE(cancelled.request_stop());
+    reject(saved.verify(step, fields, 4096, cost, cancelled.get_token()),
+           core::FailureCode::Cancelled);
+    reject(saved.verify(step, std::span{fields}.first(1), 4096, cost),
+           core::FailureCode::InvalidInput);
+    reject(saved.verify({1, step.denominator, step.numerator}, fields, 4096, verify_steps),
+           core::FailureCode::StaleGeneration);
+    const auto corrupt = [&](const auto& modify) {
+        auto altered = fields;
+        modify(altered[0]);
+        reject(saved.verify(step, altered, 4096, verify_steps), core::FailureCode::StaleGeneration);
+    };
+    const auto perturb = [](auto& value) {
+        auto& low = std::get<a::DoubleWord>(value).low;
+        low = std::nextafter(low, std::numeric_limits<double>::infinity());
+    };
+    corrupt([&](auto& row) { perturb(row.current); });
+    corrupt([&](auto& row) { perturb(row.previous); });
+    corrupt([&](auto& row) { perturb(std::get<a::ScalarWords>(row.older)); });
+    corrupt([&](auto& row) { row.face = fields[1].face; });
+    corrupt([&](auto& row) { row.rate = fields[1].rate; });
+    corrupt([](auto& row) {
+        row.older = cf::InitialCirculationRate{std::get<a::ScalarWords>(row.older)};
+    });
+    CHECK(take(saved.verify(step, fields, 4096, cost)) == cost);
+    for (const auto* record : {&tangent, &dual}) {
+        const auto& derived = take(record->bdf2_history()).get();
+        CHECK(take(derived.verify(step, fields, 4096, verify_steps)) == cost);
+    }
     REQUIRE(tangent.bdf2_rate_count() == 2);
     REQUIRE(dual.bdf2_rate_count() == 2);
     for (std::size_t panel = 0; panel < collocation.size(); ++panel) {
@@ -592,6 +651,17 @@ TEST_CASE("Case gust and retained BDF2 circulation drive endpoint loads and impl
         expect(take(circulation.row(panel)).original_residual, High{0}, High{"1e-13"});
         const auto observed = take(primal.bdf2_rate(panel));
         CHECK(observed.face == fixture.faces[panel].id);
+        const auto read_words = [](const a::ScalarWords& value) -> High {
+            const auto& pair = std::get<a::DoubleWord>(value);
+            return High{pair.high} + High{pair.low};
+        };
+        const auto now = read_words(observed.current);
+        const auto prior = read_words(observed.previous);
+        const auto past = read_words(std::get<a::ScalarWords>(observed.older));
+        CHECK(abs(now - expected_gamma[2][panel]) < High{"1e-11"});
+        CHECK(abs(prior - expected_gamma[1][panel]) < High{"1e-11"});
+        CHECK(abs(past - expected_gamma[0][panel]) < High{"1e-11"});
+        expect(observed.rate, 2 * (3 * now - 4 * prior + past), High{"1e-24"});
         expect(observed.rate, rate[panel]);
         expect(take(tangent.bdf2_rate(panel)).rate, rate[panel]);
         expect(take(dual.bdf2_rate(panel)).rate, rate[panel]);

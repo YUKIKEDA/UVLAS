@@ -1186,7 +1186,7 @@ struct LoadValues {
     core::PlannedBuffer<std::optional<DiscreteNoncirculatoryLoad>> facets;
     core::PlannedBuffer<std::optional<DiscreteNodalLoad>> points;
     DiscreteLoadVector force, moment, origin;
-    core::PlannedBuffer<std::optional<RetainedBdf2Rate>> bdf2_rates;
+    RetainedBdf2History bdf2_rates;
     core::PlannedBuffer<std::optional<DiscreteOriginalLoadContribution>> original;
     std::size_t original_count{};
     core::PlannedBuffer<std::optional<DiscreteLoadVector>> original_direction;
@@ -4074,19 +4074,6 @@ struct NonpenetrationBuilder {
             gamma[i] = p::add(gamma[i], stencil.current_action(rate[i], work), work);
     }
 
-    static core::PlannedBuffer<std::optional<RetainedBdf2Rate>>
-    retain_bdf2_rates(std::span<const PanelRow> bound, std::span<const p::Interval> rates,
-                      core::Precision precision, a::LocalRootScratch& rounding,
-                      core::ResourcePlan& memory, p::Work& work) {
-        auto output = allocate<std::optional<RetainedBdf2Rate>>(memory, rates.size());
-        for (std::size_t i = 0; i < rates.size(); ++i) {
-            work.step();
-            output.values()[i].emplace(RetainedBdf2Rate{
-                bound[i].panel.face, a::enclose_p1_value(rates[i], precision, rounding)});
-        }
-        return output;
-    }
-
     static ComputedLoads
     compute_loads(const DiscreteNonpenetrationInput& input, const DiscreteVectorLoadInput& loads,
                   const ProjectedCaseUniformFlow* flow, const DiscreteNonpenetrationLimits& limits,
@@ -4586,10 +4573,10 @@ struct NonpenetrationBuilder {
         const auto force = finish(totals.force);
         const auto moment = finish(totals.moment);
         const auto reference = finish(origin);
-        core::PlannedBuffer<std::optional<RetainedBdf2Rate>> bdf2_rates;
+        RetainedBdf2History bdf2_rates;
         if (stencil != nullptr)
-            bdf2_rates =
-                retain_bdf2_rates(bound, rates.values(), representation, rounding, memory, work);
+            bdf2_rates = stencil->retain_rates(primal.solution.values(), rates.values(),
+                                               representation, rounding, memory, work);
         work.step();
         return {std::move(primal),
                 {std::move(edge_loads), std::move(facet_loads), std::move(point_loads), force,
@@ -6177,8 +6164,7 @@ DiscreteCirculationLoads::DiscreteCirculationLoads(
     DiscreteCirculation&& primal, core::PlannedBuffer<std::optional<DiscreteCirculatoryLoad>> edges,
     core::PlannedBuffer<std::optional<DiscreteNoncirculatoryLoad>> facets,
     core::PlannedBuffer<std::optional<DiscreteNodalLoad>> points, const DiscreteLoadVector& force,
-    const DiscreteLoadVector& moment, const DiscreteLoadVector& origin,
-    core::PlannedBuffer<std::optional<RetainedBdf2Rate>> rates,
+    const DiscreteLoadVector& moment, const DiscreteLoadVector& origin, RetainedBdf2History rates,
     core::PlannedBuffer<std::optional<DiscreteOriginalLoadContribution>> original,
     std::size_t original_count, DiscreteLoadSource source, std::uint64_t steps) noexcept
     : primal_(std::move(primal)),
@@ -6228,7 +6214,11 @@ DiscreteCirculationLoads::original(std::size_t i) const noexcept {
 }
 
 core::Result<RetainedBdf2Rate> DiscreteCirculationLoads::bdf2_rate(std::size_t i) const noexcept {
-    return load_row(bdf2_rates_, i);
+    return bdf2_rates_.row(i);
+}
+
+core::Result<RetainedBdf2Rate> RetainedBdf2History::row(std::size_t i) const noexcept {
+    return load_row(rows_, i);
 }
 
 core::Result<DiscreteCirculationLoads> solve_discrete_circulation_loads(
@@ -6885,6 +6875,14 @@ DiscreteKnownLoads::original_direction(std::size_t i) const noexcept {
     return row;
 }
 
+core::Result<std::reference_wrapper<const RetainedBdf2History>>
+DiscreteKnownLoads::bdf2_history() const& noexcept {
+    const auto records = data_.values();
+    if (records.empty() || !records.front().values)
+        return std::unexpected(absent());
+    return std::cref(records.front().values->bdf2_rates);
+}
+
 std::size_t DiscreteKnownLoads::bdf2_rate_count() const noexcept {
     const auto records = data_.values();
     if (records.empty() || !records.front().values)
@@ -6896,7 +6894,7 @@ core::Result<RetainedBdf2Rate> DiscreteKnownLoads::bdf2_rate(std::size_t i) cons
     const auto records = data_.values();
     if (records.empty() || !records.front().values)
         return std::unexpected(absent());
-    return known_load_item(records.front().values->bdf2_rates, i);
+    return records.front().values->bdf2_rates.row(i);
 }
 
 core::Result<DiscreteNoncirculatoryLoad> DiscreteKnownLoads::facet(std::size_t i) const noexcept {
