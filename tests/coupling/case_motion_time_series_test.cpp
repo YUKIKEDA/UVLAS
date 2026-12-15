@@ -470,6 +470,63 @@ TEST_CASE("Clocked prescribed inputs share one exact node and event side",
             flow_workspace, motion_workspace, clock_limits, memory);
     };
 
+    SECTION("A translating prescribed point samples the gust on both sides of the event") {
+        input.field("units").set("angle", a::string("rad"));
+        input.field("flow").set(
+            "gust",
+            a::parse(
+                R"({"kind":"sine","amplitude":{"kind":"constant","value":[5]},"direction":[0,3,4],"wavevector":[3,0,0],"angular_frequency":2,"phase":0,"origin":[1,0,0],"time_origin":1})"));
+        const auto ready = take(prepare(input, clock_limits));
+        const auto current = take(prepare(input, clock_limits));
+        const auto at_point = [&](c::CaseFlowClockQuery query) {
+            return c::evaluate_case_clocked_prescribed_inputs(
+                ready, current, query, {one, zero, zero}, ambient, wake, Second, projection,
+                flow_workspace, motion_workspace, clock_limits, memory);
+        };
+        const auto left = take(at_point({stamp, 0, 2, Left}));
+        const auto right = take(at_point({stamp, 1, 0, Right}));
+        using Dec = boost::multiprecision::cpp_dec_float_100;
+        const auto check = [](core::Result<io::SiEnclosure> value, const Dec& expected) -> Dec {
+            const auto words = std::get<io::ScaledTwoWord>(take(std::move(value)));
+            const auto exponent = static_cast<int>(words.exponent2);
+            const Dec center = ldexp(Dec{words.high} + Dec{words.low}, exponent);
+            const Dec radius = ldexp(Dec{words.radius}, exponent);
+            CHECK(radius >= 0);
+            CHECK(radius <= ldexp(Dec{1}, -44));
+            CHECK(abs(center - expected) <= radius + Dec{"1e-80"});
+            return center;
+        };
+        // At the moving origin the phase is 3(x-1)-2(t-1); its rate is 3*4/3-2.
+        for (const auto* sample : {&left, &right}) {
+            const bool arrival = sample == &left;
+            const auto& jet = take(sample->motion.time()).get();
+            exact(jet.time(), 1);
+            exact(sample->ambient.time(), 1);
+            exact(jet.translation(0, Value), 1);
+            exact(jet.translation(0, First), 4, 3);
+            exact(jet.translation(0, Second), arrival ? 1U : 5U, 3);
+            CHECK(jet.requested_side() == (arrival ? Left : Right));
+            CHECK(sample->ambient.requested_side() == jet.requested_side());
+            for (std::size_t i = 0; i < 3; ++i) {
+                const Dec amplitude = i == 0 ? 0 : (i == 1 ? 3 : 4);
+                check(sample->ambient.velocity(i), i == 0 ? 4 : 0);
+                const Dec dt =
+                    check(sample->ambient.time_partial(i), i == 0 ? Dec{3} : Dec{-2 * amplitude});
+                const Dec dx = check(sample->ambient.spatial_partial(i, 0), 3 * amplitude);
+                check(sample->ambient.spatial_partial(i, 1), 0);
+                check(sample->ambient.spatial_partial(i, 2), 0);
+                const Dec total = i == 0 ? Dec{3} : Dec{2 * amplitude};
+                CHECK(abs(dt + dx * 4 / 3 - total) <= 3 * ldexp(Dec{1}, -44));
+            }
+        }
+        // Keep the position fixed but shift only the clock by half a second.
+        const auto early = take(at_point({stamp, 0, 1, Automatic}));
+        exact(early.ambient.time(), 1, 2);
+        check(early.ambient.velocity(1), 3 * sin(Dec{1}));
+        check(early.ambient.time_partial(1), -6 * cos(Dec{1}));
+        check(early.ambient.spatial_partial(1, 0), 9 * cos(Dec{1}));
+    }
+
     SECTION("the arrival and departure agree in time and retain different accelerations") {
         const auto ready = take(prepare(input, clock_limits));
         const auto current = take(prepare(input, clock_limits));

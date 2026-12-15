@@ -5363,6 +5363,40 @@ TEST_CASE("Clocked rigid PG supports preserve original rows and reaction power",
                                   ldexp(Dec(w.radius), exponent)};
     };
     const Dec omega = acos(Dec(-1)) / 2;
+    // The moving frame origin is (1,3,3) at t=1. Its world velocity is
+    // (0,4/3,0), since the fixed frame maps the local x axis to world y.
+    auto gust = input;
+    gust.field("flow").set("uniform", a::parse(R"({"kind":"constant","value":[1,0,0]})"));
+    gust.field("flow").set(
+        "gust",
+        a::parse(
+            R"({"kind":"sine","amplitude":{"kind":"constant","value":[5]},"direction":[0,0,1],"wavevector":[0,90,0],"angular_frequency":90,"phase":0,"origin":[1,3,3],"time_origin":1})"));
+    const auto windy = prepare_case(gust);
+    const std::array<std::uint32_t, 1> three_word{3};
+    const p::RationalView three{1, three_word, word};
+    for (const auto node :
+         {c::CaseFlowClockQuery{stamp, 0, 1, Left}, c::CaseFlowClockQuery{stamp, 1, 0, Right}}) {
+        const auto sample = take(c::evaluate_case_clocked_pg_support(
+            prepared, windy, windy, node, {unit, three, three}, flow, {}, Second, projection,
+            flow_workspace, motion_workspace, row_limits, memory));
+        const auto& ambient = sample.inputs.ambient;
+        CHECK(ambient.requested_side() == node.side);
+        const auto [speed, sr] = decode(take(ambient.velocity(2)));
+        const auto [dt, tradius] = decode(take(ambient.time_partial(2)));
+        const auto [dy, yradius] = decode(take(ambient.spatial_partial(2, 1)));
+        CHECK(abs(speed) <= sr);
+        CHECK(abs(dt + 5 * omega) <= tradius + Dec{"1e-80"});
+        CHECK(abs(dy - 5 * omega) <= yradius + Dec{"1e-80"});
+        CHECK(abs(dt + dy * 4 / 3 - 5 * omega / 3) <= tradius + yradius * 4 / 3 + Dec{"1e-80"});
+        const auto& baseline = node.side == Left ? left : right;
+        REQUIRE(sample.rows == baseline.rows);
+        REQUIRE(sample.orders == baseline.orders);
+        const auto sample_rhs = sample.original_rhs.values();
+        const auto base_rhs = baseline.original_rhs.values();
+        REQUIRE(sample_rhs.size() == base_rhs.size());
+        for (std::size_t i = 0; i < sample_rhs.size(); ++i)
+            CHECK(decode(sample_rhs[i]) == decode(base_rhs[i]));
+    }
     const auto ref = model.reference_coordinates();
     const auto unit_field = model.translation();
     const auto compare = [&](const c::CasePgSupportSample& result, const Dec& acceleration) {
