@@ -93,8 +93,8 @@ void model_inputs(Hash& hash, const io::SiCase& source, const io::schema::Case& 
     const auto analysis = root.analysis.record();
     const auto* statics = std::get_if<schema::AnalysisStatic>(&analysis);
     if (!statics || statics->physics.text() != "structural" || model.shells.size() != 1 ||
-        model.geometry.size() != 1 || model.beams.size() || model.masses.size() ||
-        model.joints.size() || model.aero_surfaces.size())
+        (model.geometry.size() != 1 && model.geometry.size() != 2) || model.beams.size() ||
+        model.masses.size() || model.joints.size() || model.aero_surfaces.size())
         partition_fail(FailureCode::Unsupported);
     const auto branch = statics->branch.record();
     if (!std::holds_alternative<schema::BranchSeedReference>(branch.seed.record()) ||
@@ -103,6 +103,9 @@ void model_inputs(Hash& hash, const io::SiCase& source, const io::schema::Case& 
     const auto shell = partition_take(model.shells.at(0)).record();
     hash.word(shell.id.unsigned_value());
     hash.word(shell.geometry.unsigned_value());
+    // The replay owner accepts a second geometry only after the imported mesh
+    // and material data qualify against the exact prepared shell. The digest
+    // binds that physical geometry independently of node numbering or paths.
     hash.bytes(info.geometry.bytes);
     // The two lists are consumed in this order by the lateral load evaluator.
     const auto append = [&](const auto& loads) {

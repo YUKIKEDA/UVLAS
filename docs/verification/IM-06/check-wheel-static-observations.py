@@ -51,8 +51,8 @@ def verify_installation(cli):
     print(build["commit"], dist.version, flush=True)
 
 
-def fixture_functions(cli):
-    path = SCRIPT.parents[3] / "tests/python/test_static_run.py"
+def fixture_functions(cli, script="test_static_run.py"):
+    path = SCRIPT.parents[3] / "tests/python" / script
     original = sys.argv
     try:
         sys.argv = [str(path), str(Path(_uvlas.__file__).parent), str(cli)]

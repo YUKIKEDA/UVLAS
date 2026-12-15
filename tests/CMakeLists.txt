@@ -1279,6 +1279,13 @@ if(TARGET uvlas_app_recovery)
             StaticRun.test_inputs StaticRun.test_exhausted StaticRun.test_prepare_inputs
             StaticRun.test_inspection StaticRun.test_external_reference_admission
             StaticRun.test_loaded_reference)
+        set(import_test "${Python3_EXECUTABLE}" -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_import.py"
+            "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
+        add_test(NAME python.static_import_consistency COMMAND ${import_test}
+            LoadedImport.test_thickness_mismatch LoadedImport.test_material_mismatch)
+        set_tests_properties(python.static_import_consistency PROPERTIES
+            LABELS "IO4-01;IO4-02;IO4-04;integration;negative;verification" TIMEOUT 240)
         add_test(NAME python.static_inspection_capacity COMMAND ${static_run_test}
             StaticRun.test_inspection_capacity)
         set_tests_properties(python.static_inspection_capacity PROPERTIES
@@ -1346,6 +1353,11 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
         TIMEOUT "$<IF:$<CONFIG:Release>,1200,5400>")
     if(TARGET uvlas_app_recovery)
         if(TARGET uvlas_python)
+            add_test(NAME python.static_loaded_imports COMMAND ${import_test}
+                LoadedImport.test_loaded_imports)
+            set_tests_properties(python.static_loaded_imports PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-04;FD-09;V-USE;integration;verification"
+                PROCESSORS 4 TIMEOUT 7500)
             add_test(NAME python.static_prepare_reference COMMAND ${static_run_test}
                 StaticRun.test_prepare_reference)
             set_tests_properties(python.static_prepare_reference PROPERTIES
@@ -1395,6 +1407,13 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
             set_tests_properties(python.static_loaded_resume PROPERTIES
                 LABELS "IO4-01;IO4-02;IO4-05;IO4-06;FD-11;V-STATE;integration;verification"
                 PROCESSORS 4 TIMEOUT 7500)
+            add_test(NAME python.static_import_recovery COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_import.py"
+                "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>"
+                LoadedImport.test_moved_checkpoint)
+            set_tests_properties(python.static_import_recovery PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-04;IO4-06;FD-09;V-STATE;integration;verification"
+                PROCESSORS 2 TIMEOUT 7500)
             add_test(NAME python.static_loaded_checkpoint_boundaries COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_checkpoint.py"
                 "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>")

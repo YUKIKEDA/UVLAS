@@ -55,7 +55,7 @@ def flat_input(iterations):
     return case
 
 
-def uniaxial_plate(*, young=200):
+def uniaxial_plate(*, young=200, imported=None):
     case = flat_input(4)
     case["resources"]["checkpoint_temporary_bytes"] = 1 << 20
     case["observations"][0]["budget"].update(
@@ -72,6 +72,9 @@ def uniaxial_plate(*, young=200):
     stretch = 1 + Fraction(1, 2**28)
     pressure = Fraction(young, 2) * stretch * (stretch**2 - 1)
     case["model"]["shells"][0]["loads"][0]["spatial"]["value"][0] = "TRACTION"
+
+    if imported is not None:
+        imported(case)
 
     def source():
         return encode(case).replace(b'"TRACTION"', dyadic_token(pressure))
@@ -626,9 +629,9 @@ class StaticRun(unittest.TestCase):
         (self.root / "observations.json").write_bytes(reference)
         self.check_loaded_reference(source, pressure, reference, requests(self.case))
 
-    def check_loaded_reference(self, source, pressure, reference, documents):
+    def check_loaded_reference(self, source, pressure, reference, documents, *, expected_count=273):
         dimensions = {q["path"]: q["dimension"] for q in documents["quantities"]}
-        self.assertEqual(len(dimensions), 273)
+        self.assertEqual(len(dimensions), expected_count)
         records = json.loads(reference, parse_float=Fraction)["observations"]
         declarations = json.loads(source)["observations"]
         self.assertEqual([row["id"] for row in records], ["1", "2"])
@@ -763,6 +766,10 @@ class StaticRun(unittest.TestCase):
     def check_loaded_run(self, outputs, expected, source):
         continuous = outputs["cli", "run"]
         self.assertEqual(outputs["python", "run"], continuous)
+        self.check_loaded_result(continuous, expected, source, checkpoint="0")
+        return continuous
+
+    def check_loaded_result(self, continuous, expected, source, *, checkpoint):
         self.assertTrue(json.loads(continuous["status.json"])["completed"])
         self.assertEqual(
             json.loads(continuous["resolved-case.json"])["original_case_utf8"].encode(), source
@@ -782,13 +789,12 @@ class StaticRun(unittest.TestCase):
             self.assertEqual(row["unit"], ("m", "N", "N*m")[i // 3])
             self.assertEqual(row["representation"], "two_word")
             self.assertEqual(row["exponent2"], "0")
-            self.assertEqual(row["checkpoint"], "0")
+            self.assertEqual(row["checkpoint"], checkpoint)
             # CSV stores shortest round trips, not the exact decimal values of binary words.
             hi, lo, radius = (Fraction(float(row[k])) for k in ("value_hi", "value_lo", "radius"))
             self.assertGreaterEqual(radius, 0)
             # The absolute part of the Case algebra allowance in m, N and N*m.
             self.assertLessEqual(abs(hi + lo - exact) + radius, Fraction(1, 10**14), row)
-        return continuous
 
     def check_loaded_plate(self, outputs, expected, source):
         continuous = self.check_loaded_run(outputs, expected, source)
