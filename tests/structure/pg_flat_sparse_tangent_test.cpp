@@ -253,6 +253,78 @@ TEST_CASE("Whole patch assembly stages overlaps before publishing every sparsity
         CHECK(slot == tangent.entries().size());
         CHECK(*tangent.absolute_entry_radius() == rational(radius));
     };
+    // A compact pattern gives up its coefficient slots when a dense pattern
+    // replaces it. A second dense pattern then reuses the entire allocation.
+    {
+        PgFlatSparseTangent::Workspace workspace{memory};
+        auto compact = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        fill(5, values, 1);
+        REQUIRE(compact.append_owned(0, 1, input, arithmetic, memory, &workspace));
+        workspace.retire(compact);
+        CHECK(compact.entries().empty());
+        fill(63, values, 1);
+        auto dense = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        core::ResourcePlan foreign{bytes};
+        const auto wrong = dense.append_owned(0, 1, input, arithmetic, foreign, &workspace);
+        REQUIRE_FALSE(wrong);
+        CHECK(wrong.error().code == core::FailureCode::InvalidInput);
+        CHECK(foreign.allocated_bytes() == 0);
+        REQUIRE(input.entries().size() == 6);
+        REQUIRE(dense.append_owned(0, 1, input, arithmetic, memory, &workspace));
+        verify(dense, 63, 0, 1);
+        for (std::size_t i = 0; i < 6; ++i)
+            CHECK(input.storage.values()[i].newtons_per_metre.sign() == (i < 2 ? 1 : 0));
+        const auto* slots = dense.entries().data();
+        auto transferred = std::move(dense);
+        PgFlatSparseTangent::Workspace unrelated{memory};
+        unrelated.retire(transferred);
+        verify(transferred, 63, 0, 1);
+        auto destination = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        destination = std::move(transferred);
+        workspace.retire(destination);
+        CHECK(destination.entries().empty());
+        auto replay = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        fill(51, increments, 1);
+        input.entry_radius = {};
+        const auto start = memory.allocated_bytes();
+        REQUIRE(replay.append_owned(0, 1, input, arithmetic, memory, &workspace));
+        CHECK(memory.allocated_bytes() == start);
+        CHECK(replay.entries().data() == slots);
+        verify(replay, 0, 51, 0);
+        fill(12, increments, 1);
+        REQUIRE(replay.append_owned(0, 1, input, arithmetic, memory, &workspace));
+        verify(replay, 0, 63, 1);
+    }
+    // Live results survive a second checkout, a different merge allocation
+    // and destruction of the issuing workspace.
+    {
+        auto first = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        auto second = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        {
+            PgFlatSparseTangent::Workspace workspace{memory};
+            fill(1, values, 1);
+            REQUIRE(first.append_owned(0, 1, input, arithmetic, memory, &workspace));
+            fill(5, values, 1);
+            REQUIRE(second.append_owned(0, 1, input, arithmetic, memory, &workspace));
+            workspace.retire(first);
+            verify(first, 1, 0, 1);
+            fill(10, increments, 1);
+            REQUIRE(second.append_owned(0, 1, input, arithmetic, memory, &workspace));
+            workspace.retire(second);
+            verify(second, 5, 10, 2);
+            auto third = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+            fill(7, values, 1);
+            REQUIRE(third.append_owned(0, 1, input, arithmetic, memory, &workspace));
+            const auto fixed = std::move(third);
+            fill(7, values, 1);
+            auto fourth = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+            REQUIRE(fourth.append_owned(0, 1, input, arithmetic, memory, &workspace));
+            verify(fixed, 7, 0, 1);
+            first = std::move(fourth);
+        }
+        verify(first, 7, 0, 1);
+        verify(second, 5, 10, 2);
+    }
     // A compact first pattern covers later subsets, but not new keys.
     {
         auto compact = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));

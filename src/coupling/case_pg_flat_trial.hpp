@@ -74,11 +74,17 @@ struct CasePgFlatChartMassAction {
 /// interrupted assembly never returns a partially written buffer here.
 class CasePgFlatTangentScratch {
 public:
-    explicit CasePgFlatTangentScratch(core::ResourcePlan& plan) noexcept : plan_(plan) {}
+    explicit CasePgFlatTangentScratch(core::ResourcePlan& plan) noexcept
+        : plan_(plan), matrix_(plan) {}
+
+    void retire(structure::detail::PgFlatSparseTangent& tangent) noexcept {
+        matrix_.retire(tangent);
+    }
 
 private:
     friend class CasePgFlatTrial;
     core::ResourcePlan& plan_;
+    structure::detail::PgFlatSparseTangent::Workspace matrix_;
     std::uint64_t capacity_{};
     std::optional<structure::detail::PgFlatOriginalBasisWorkspace> basis_;
     std::optional<structure::detail::PgFlatNativeTangentWorkspace> tangent_;

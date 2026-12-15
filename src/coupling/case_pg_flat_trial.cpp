@@ -762,7 +762,8 @@ core::Result<pg::detail::PgFlatSparseTangent> CasePgFlatTrial::assemble_native_t
                         // append admits its own storage and the input triangle.
                         const auto merged = partition_take(
                             tangent.append_owned(saved.layout.first, saved.layout.count, triangle,
-                                                 remaining(math, retained_rationals_), plan));
+                                                 remaining(math, retained_rationals_), plan,
+                                                 scratch ? &scratch->matrix_ : nullptr));
                         account(math, merged);
                         partition_take(tangent_workspace.recycle(std::move(triangle)));
                     }

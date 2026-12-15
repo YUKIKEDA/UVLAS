@@ -978,6 +978,7 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                         if (i != 0 && uncertain_tangent &&
                             arithmetic.algebra.maximum_value_bits >
                                 pg::detail::refined_tangent_bits) {
+                            scratch.retire(attempt->tangent);
                             attempt.reset();
                             admit();
                             attempt_id = partition_add(attempt_id, 1);
@@ -1015,6 +1016,8 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                         if (i + 1 == policy.newton().maximum_iterations)
                             break;
                         admit();
+                        if (!restored)
+                            scratch.retire(pattern);
                         stage = Stage::AdvanceCandidate;
                         const auto next_id = core::TrialId{partition_add(trial_id.value(), 1)};
                         using ForceGrid = pg::detail::PgFlatForceGrid;
