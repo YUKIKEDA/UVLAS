@@ -228,7 +228,8 @@ class LoadedImport(unittest.TestCase):
     @unittest.skipUnless(STATIC["CLI"].stem == "uvlas_test_resume_cli", "requires fixture writers")
     def test_moved_checkpoint(self):
         def trial(kind, role):
-            folder = self.root / kind
+            name = f"{kind}-{role}"
+            folder = self.root / name
             source, pressure, ref, request = inputs(folder, kind)
             expected = self.static.check_loaded_reference(
                 source, pressure, ref, request, expected_count=275 if kind == "gmsh" else 273
@@ -236,7 +237,7 @@ class LoadedImport(unittest.TestCase):
             original = files(folder)
             self.static.invoke_recovery(role, "save", folder, timeout=7300)
             self.assertEqual(files(folder), original)
-            folder = folder.rename(self.root / f"moved-{kind}")
+            folder = folder.rename(self.root / f"moved-{name}")
             saved = files(folder / "checkpoint-7")
             rhs = self.static.check_loaded_rhs(saved)
             relocated = folder / "input"
@@ -257,14 +258,91 @@ class LoadedImport(unittest.TestCase):
             self.assertEqual(
                 files(relocated), {k: v for k, v in original.items() if k != "requests.json"}
             )
-            report = files(relocated / "results")
+            # Move only the results. Neither the source nor the saved state
+            # is available relative to the directory passed to inspection.
+            result = (relocated / "results").rename(self.root / f"report-{kind}-{role}")
+            report = files(result)
             self.static.check_loaded_result(report, expected, source, checkpoint="7")
-            return rhs, report["observations.csv"]
+            self.check_metadata(report, source, request)
+            return rhs, result, report
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            gmsh = pool.submit(trial, "gmsh", "cli")
-            nastran = pool.submit(trial, "nastran", "python")
-            self.assertEqual(gmsh.result(), nastran.result())
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = {(k, r): pool.submit(trial, k, r) for k in IMPORTS for r in ROLES}
+            results = {pair: job.result() for pair, job in jobs.items()}
+        first_rhs, _, first_report = results["gmsh", "cli"]
+        for (kind, role), (rhs, result, report) in results.items():
+            self.assertEqual(rhs, first_rhs)
+            self.assertEqual(report["observations.csv"], first_report["observations.csv"])
+            self.assertEqual(report, results[kind, "cli"][2])
+            other = "nastran" if kind == "gmsh" else "gmsh"
+            self.check_inspection(role, result, report, results[other, role][2])
+
+    def check_metadata(self, report, source, request):
+        self.assertEqual(
+            set(report),
+            {"status.json", "provenance.json", "resolved-case.json", "observations.csv"},
+        )
+        status = json.loads(report["status.json"])
+        provenance = json.loads(report["provenance.json"])
+        ledger = json.loads(report["resolved-case.json"])
+        digest = hashlib.sha256(source).hexdigest()
+        self.assertEqual(status["exit_code"], 0)
+        self.assertEqual(
+            status["provenance_sha256"], hashlib.sha256(report["provenance.json"]).hexdigest()
+        )
+        self.assertEqual(
+            provenance["resolved_case_sha256"],
+            hashlib.sha256(report["resolved-case.json"]).hexdigest(),
+        )
+        self.assertEqual(provenance["original_case"]["sha256"], digest)
+        self.assertEqual(ledger["source"]["sha256"], digest)
+        self.assertEqual(int(ledger["source"]["byte_count"]), len(source))
+        self.assertEqual(request["source_byte_count"], len(source))
+        self.assertEqual(request["source_sha256"], digest)
+        # The ledger follows the Case, even though resume was given reversed requests.
+        rows = [
+            {"path": entry["path"], "dimension": entry["dimension"], **entry["requirements"]}
+            for entry in ledger["quantities"]
+        ]
+        self.assertEqual(rows, request["quantities"][::-1])
+
+    def check_inspection(self, writer, result, report, foreign):
+        api = STATIC["uvlas"]
+        selectors = (
+            ("status.json", (), {}),
+            ("provenance.json", ("--provenance",), {"provenance": True}),
+            ("resolved-case.json", ("--resolved-case",), {"resolved_case": True}),
+        )
+
+        def inspect(valid):
+            for name, flags, options in selectors:
+                if writer == "python":
+                    cli = subprocess.run(
+                        [STATIC["CLI"], "inspect", result, *flags],
+                        check=False,
+                        capture_output=True,
+                        timeout=90,
+                    )
+                    self.assertEqual(cli.returncode, 0 if valid else 6, cli.stderr)
+                    self.assertEqual(cli.stdout, report[name] if valid else b"")
+                else:
+                    reply = api.inspect_result(result, **options)
+                    self.assertEqual(reply.ok, valid, reply.diagnostic)
+                    if valid:
+                        self.assertEqual(reply.value, report[name])
+                    else:
+                        self.assertEqual(reply.failure.code, api.FailureCode.InvalidInput)
+
+        inspect(True)
+        # These are genuine files from the other importer. Even though both
+        # runs produced identical observations, their input chains differ.
+        for name in ("provenance.json", "resolved-case.json"):
+            self.assertNotEqual(foreign[name], report[name])
+            (result / name).write_bytes(foreign[name])
+            inspect(False)
+            (result / name).write_bytes(report[name])
+        inspect(True)
+        self.assertEqual(files(result), report)
 
 
 if __name__ == "__main__":

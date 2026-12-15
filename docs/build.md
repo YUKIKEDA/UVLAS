@@ -141,6 +141,8 @@ MSH 4.1 ASCII は節とタグを検査し、Nastran の単一ファイル Bulk D
 
 `inspect` は一つの結果ディレクトリから `status.json` と `provenance.json` を読み、状態の各項目と来歴の SHA-256 を照合する。来歴が `resolved-case.json` の指紋を持つ場合は、そのファイルのバイト列も照合する。照合に成功すると、選んだファイルの元のバイト列を標準出力へ返す。`uvlas inspect result-dir --provenance` で、結果を保存したときのビルド情報や元の Case の識別情報を確認できる。`uvlas inspect result-dir --resolved-case` は、来歴に解決済み Case の SHA-256 があり、ファイルと一致する場合だけ原本を返す。SHA-256 の記録がない場合は、同名のファイルが残っていても終了コード 6 を返す。二つの出力指定を併用すると終了コード 2 を返す。`status.json` の `exit_code` は保存された解析の終了コードで、コマンド自身の終了コードは読取りと照合の結果を表す。
 
+結果ディレクトリは単独で移せる。たとえば、再開後に `results` を `archive/plate` に移した場合は、`uvlas inspect archive/plate --resolved-case` で元の Case と数量別の SI 変換要求を確認できる。照合するのは状態、来歴、解決済み Case の 3 文書である。観測 CSV は別途確認する。[移設後の照合例](verification/IM-06/standalone-flat-resume.md#外部メッシュを使って再開した結果を移設する)では、観測 CSV が一致する 2 形式の一様引張でも、異なる形式の来歴を組み合わせると読取りを拒否する。
+
 状態・来歴は各 1 MiB、解決済み Case は書出しと読込みの両方で 256 MiB を上限とする。`inspect` で C++ 側が所有するデータの累積確保上限は 320 MiB である。Python で結果を受け取るときは、返却する `bytes` の容量も必要になる。
 
 ## 開発用 Python のケース検査

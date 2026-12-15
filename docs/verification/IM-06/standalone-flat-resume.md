@@ -457,6 +457,14 @@ Linux Release の結合版 `cd88a2d1` で `python.static_loaded_imports` が 816
 
 同じ結合版で `python.static_import_recovery` は 1,172.28 秒で通った。移設後は Gmsh の CLI と Nastran の Python で、試験用実行ファイルの公開再開処理を通した。どちらも通常実行の観測 CSV のチェックポイント番号だけを 0 から 7 に置き換えた内容と一致した。
 
+### 外部メッシュを使って再開した結果を移設する
+
+`python.static_import_recovery` は、一様引張の平板を Gmsh と Nastran の 2 形式で扱う。試験用の入口で初回補正の直前に保存し、CLI と Python の両方から再開する。保存先を移し、保存したときと同じ実行ファイルを別プロセスで起動する。公開の `resume` に、観測の参照ファイルを指定した Case と、数量の順序を反転した SI 変換要求ファイルを渡す。
+
+再開後に結果ディレクトリだけを移す。CLI で出力した結果を Python の `inspect_result` で、Python で出力した結果を CLI の `inspect` で読み戻す。状態、来歴、解決済み Case の各文書を元のファイルとバイト単位で比べる。試験側では文書間の SHA-256 と元の Case の長さ、SHA-256、入力バイト列を照合する。解決済み Case の各数量について、パス、次元、尺度、絶対許容差、相対許容差を要求ファイルと照合する。Gmsh は 275 件、Nastran は 273 件である。
+
+別の入力形式で得た同名のファイルに、来歴または解決済み Case の片方だけを差し替える。観測値が同じでも、文書間の SHA-256 は一致しない。どの文書を要求しても、CLI は標準出力に何も書かず終了コード 6 を、Python は `InvalidInput` を返す。正しい組に戻して 3 文書を再び読み出せることも調べる。観測 CSV は `inspect` の照合対象に含まれないため、試験側で変位と反力、モーメントの 9 成分を解析値と比べる。
+
 ## Python で取得した Case と外部入力を使い続ける
 
 [取得済み Case の規約](../../specs/foundation/owned-case-static-contract.md)に従い、一様引張の Gmsh 入力を `load_case`、Nastran 入力を `case_from_dict` で取得した。Nastran では十進小数を `Decimal` として読み、入力ディレクトリを `reference_root` に指定した。取得後に元の辞書を空にし、両形式の Case ファイル、メッシュ、対応表、観測の参照ファイルを読めない内容に書き換えた。SI 変換要求は取得済みの Case から作り、Gmsh の275件、Nastran の273件をそれぞれ逆順にして別ファイルで渡した。
