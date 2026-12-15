@@ -35,6 +35,7 @@
 #include <cmath>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <iterator>
 #include <string>
 #include <uvlas/numerics/dense_solve.hpp>
@@ -5615,6 +5616,44 @@ void verify_window_retirement(const c::PgMixedFollowing& following, const c::PgM
     }
 }
 
+// Keep exact words for the opt-in terminal-window comparison. The runner accepts
+// the records only after the enclosing Catch2 test succeeds.
+void record_window_sample(const c::CasePgChart& owner, const c::PgMixedFollowing& sample) {
+    namespace ae = aero::detail;
+    const auto geometry = sample.boundary.contact.geometry();
+    REQUIRE(geometry);
+    const auto coordinates = sample.motion.position_metres.values;
+    const auto free = owner.chart().free_columns();
+    REQUIRE(coordinates.size() == free.size());
+    REQUIRE(free.size() == 72);
+    REQUIRE(sample.boundary.collocations.size() == 2);
+    const auto emit = [&](const char* group, auto id, std::size_t axis, const Q& value,
+                          const Q& radius) {
+        std::cout << "UVLAS_WINDOW_V1 " << q(sample.motion.seconds) << ' '
+                  << sample.current.points.size() << ' ' << group << ' ' << id << ' ' << axis << ' '
+                  << value << ' ' << radius << '\n';
+    };
+    for (std::size_t j = 0; j < free.size(); ++j)
+        for (std::size_t k = 0; k < 3; ++k)
+            emit("position", free[j], k, q(coordinates[j][k]), Q{});
+    for (std::uint64_t id = 101; id <= 108; ++id) {
+        const auto point = test_geometry::take(
+            geometry->get().point_words(ae::PointId{id}, ae::Configuration::Current));
+        for (std::size_t k = 0; k < 3; ++k)
+            emit("vertex", id, k, mixed_wake_word(point[k]), Q{});
+    }
+    for (const auto& row : sample.boundary.collocations)
+        emit("circulation", row.facet.value(), 0, mixed_wake_word(row.circulation), Q{});
+    for (std::size_t k = 0; k < 3; ++k) {
+        const auto [f, df] = mixed_wake_envelope(sample.force_newtons[k]);
+        const auto [m, dm] = mixed_wake_envelope(sample.moment_newton_metres[k]);
+        const auto [r, dr] = mixed_wake_envelope(sample.origin_metres[k]);
+        emit("force", 0, k, f, df);
+        emit("moment", 0, k, m, dm);
+        emit("origin", 0, k, r, dr);
+    }
+}
+
 void verify_third_motion(
     MixedSolveCheck mode, const c::PgMixedFollowing& first, const c::PgMixedFollowing& following,
     const std::function<c::CaseMaterialSurfaceModel(const c::PgAeroTrial&)>& bind_loads,
@@ -5764,6 +5803,9 @@ void verify_third_motion(
             verify_mixed_momentum(trial, owner, resources, destination, parts, work, caps,
                                   first.motion.position_metres.values, nullptr,
                                   workspaces.structure, plan, &following);
+            record_window_sample(owner, first);
+            record_window_sample(owner, following);
+            record_window_sample(owner, end);
         },
         window  ? MaterialQuadWake::ReplaceAgain
         : slide ? MaterialQuadWake::SlidePair
