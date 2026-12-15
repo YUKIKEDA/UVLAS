@@ -1244,17 +1244,39 @@ PgFlatPlacement::centered_direction_parity(const PgPreparedPatch& patch,
     return result;
 }
 
+struct PgFlatGradientScratch::State {
+    std::array<PlanarPowers<gradient_degree>, 2> powers;
+    std::array<Tensor, gradient_slots> local;
+
+    // Both transforms accumulate. Drop exact numbers even when a volume aborts.
+    struct Reset {
+        State& state;
+        ~Reset() {
+            for (auto& axis : state.powers)
+                for (auto& row : axis)
+                    for (auto& value : row)
+                        value = {};
+            for (auto& tensor : state.local)
+                tensor = {};
+        }
+    };
+};
+
+PgFlatGradientScratch::PgFlatGradientScratch(core::ResourcePlan& memory) noexcept
+    : memory_(memory) {}
+PgFlatGradientScratch::~PgFlatGradientScratch() = default;
+
 core::Result<PgFlatVolumeGradient>
 PgFlatPlacement::gradient(const PgPreparedPatch& patch, core::Index volume,
-                          const PgReferenceLimits& limits,
-                          core::ResourcePlan& memory) const noexcept {
+                          const PgReferenceLimits& limits, core::ResourcePlan& memory,
+                          PgFlatGradientScratch* scratchpad) const noexcept {
     return core::guard_entry(
         operation, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<PgFlatVolumeGradient> {
             try {
                 ReferenceArithmetic math{limits, memory};
                 math.cancel();
-                if (cells_.size() == 0)
+                if (cells_.size() == 0 || (scratchpad && &scratchpad->memory_ != &memory))
                     partition_fail(core::FailureCode::InvalidInput);
                 if (partition_take(patch.info()).identity != patch_)
                     partition_fail(core::FailureCode::StaleGeneration);
@@ -1287,11 +1309,16 @@ PgFlatPlacement::gradient(const PgPreparedPatch& patch, core::Index volume,
                         constant[std::size_t{4} * axis] = math.constant("1");
                 } else {
                     const auto axis_scale = index_value(math, 2 * cell_axis_);
-                    const auto powers = planar_volume_powers(domain, axis_scale, math);
+                    PgFlatGradientScratch temporary{memory};
+                    auto& storage = scratchpad ? *scratchpad : temporary;
+                    if (storage.state_.size() == 0)
+                        storage.state_ = allocate<PgFlatGradientScratch::State>(math, 1);
+                    auto& state = storage.state_.values().front();
+                    const PgFlatGradientScratch::State::Reset reset{state};
+                    fill_volume_powers<gradient_degree>(domain, axis_scale, math, state.powers);
                     const auto zeta = layer_powers(domain.layer, math);
-                    auto local = allocate<Tensor>(math, gradient_slots);
-                    differentiate(cell, inverse_, local.values(), math);
-                    canonicalize(local.values(), powers.values()[0], powers.values()[1], zeta,
+                    differentiate(cell, inverse_, state.local, math);
+                    canonicalize(state.local, state.powers[0], state.powers[1], zeta,
                                  output.values(), kind_, math);
                 }
                 math.cancel();

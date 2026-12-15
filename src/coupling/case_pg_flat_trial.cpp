@@ -173,6 +173,7 @@ void check_discarded_candidate(const CasePgChart& owner,
                                std::uint64_t subdivisions, std::uint64_t live,
                                ReferenceArithmetic& math) {
     const auto layout = owner.chart().original().layout();
+    pg::detail::PgFlatGradientScratch derivatives{math.plan};
     if (layout.size() != patches.size())
         partition_fail(FailureCode::InvalidInput);
     for (std::size_t p = 0; p < patches.size(); ++p) {
@@ -188,7 +189,7 @@ void check_discarded_candidate(const CasePgChart& owner,
         const auto count = volume_count(patch);
         for (std::uint64_t i = 0; i < count; ++i) {
             const auto gradient = partition_take(placement.gradient(
-                patch, partition_index(i), remaining(math, placed_live), math.plan));
+                patch, partition_index(i), remaining(math, placed_live), math.plan, &derivatives));
             account(math, gradient.work);
             const auto result = pg::detail::certify_pg_flat_orientation(
                 gradient.terms.values(), subdivisions,
@@ -337,6 +338,7 @@ CasePgFlatTrial::prepare(const CasePgChart& owner, std::span<const CasePgFlatTri
 
                 pg::detail::PgFlatActionScratch temporary{plan};
                 auto& action_scratch = scratch ? *scratch : temporary;
+                pg::detail::PgFlatGradientScratch derivatives{plan};
                 auto retained = allocate<Patch>(plan, inputs.size());
                 auto residual =
                     allocate<pg::PgShellCartesianEnclosure>(plan, placement_metres.values.size());
@@ -388,7 +390,7 @@ CasePgFlatTrial::prepare(const CasePgChart& owner, std::span<const CasePgFlatTri
                         auto live = partition_add(partition_add(base_live, retained_rationals),
                                                   placement.rational_slots());
                         auto gradient = partition_take(placement.gradient(
-                            patch, partition_index(k), remaining(math, live), plan));
+                            patch, partition_index(k), remaining(math, live), plan, &derivatives));
                         account(math, gradient.work);
                         const auto slots = volume_rationals(gradient);
                         live = partition_add(live, slots);
@@ -499,6 +501,7 @@ core::Result<pg::detail::PgFlatResidualZeroProof> CasePgFlatTrial::certify_zero_
                 if (!classify_tangent && !zero_load)
                     return Proof{false, math.info()};
                 bool odd = true, even = classify_tangent;
+                pg::detail::PgFlatGradientScratch derivatives{plan};
                 for (const auto& saved : patches_.values()) {
                     if (!saved.bound || !saved.rotation)
                         partition_fail(FailureCode::StaleGeneration);
@@ -520,8 +523,9 @@ core::Result<pg::detail::PgFlatResidualZeroProof> CasePgFlatTrial::certify_zero_
                                 return Proof{false, math.info()};
                             continue;
                         }
-                        const auto probe = partition_take(placement.gradient(
-                            patch, gradient->volume, remaining(math, placed_live), plan));
+                        const auto probe = partition_take(
+                            placement.gradient(patch, gradient->volume,
+                                               remaining(math, placed_live), plan, &derivatives));
                         account(math, probe.work);
                         if (probe.jacobian_cubic_metres != gradient->jacobian_cubic_metres)
                             partition_fail(FailureCode::StaleGeneration);
@@ -561,6 +565,7 @@ CasePgFlatTrial::apply(pg::PgSparseChartInput direction, const pg::PgReferenceLi
                     retained_rationals_, partition_mul(4 * components, direction.values.size()));
                 admit(math, live);
                 auto output = allocate<pg::PgCartesianExactPosition>(plan, direction.values.size());
+                pg::detail::PgFlatGradientScratch derivatives{plan};
                 for (const auto& saved : patches_.values()) {
                     if (!saved.bound || saved.elasticity == nullptr)
                         partition_fail(FailureCode::StaleGeneration);
@@ -578,7 +583,8 @@ CasePgFlatTrial::apply(pg::PgSparseChartInput direction, const pg::PgReferenceLi
                         if (!gradient)
                             partition_fail(FailureCode::StaleGeneration);
                         const auto direction_gradient = partition_take(directional_place.gradient(
-                            patch, gradient->volume, remaining(math, with_direction), plan));
+                            patch, gradient->volume, remaining(math, with_direction), plan,
+                            &derivatives));
                         account(math, direction_gradient.work);
                         const auto with_gradient =
                             partition_add(with_direction, volume_rationals(direction_gradient));
@@ -624,6 +630,7 @@ core::Result<CasePgFlatDirectionalPotential> CasePgFlatTrial::directional_potent
                 admit(math, live);
                 pg::detail::PgFlatEnergyScratch temporary{plan};
                 auto& energy_scratch = scratch ? *scratch : temporary;
+                pg::detail::PgFlatGradientScratch derivatives{plan};
                 std::array<pg::PgMaterialEnclosure, 5> coefficients;
                 coefficients[0] = {math.copy(potential_.lower), math.copy(potential_.upper)};
                 for (std::size_t i = 0; i < direction.values.size(); ++i) {
@@ -656,7 +663,8 @@ core::Result<CasePgFlatDirectionalPotential> CasePgFlatTrial::directional_potent
                         if (!gradient)
                             partition_fail(FailureCode::StaleGeneration);
                         const auto delta = partition_take(direction_owner.gradient(
-                            patch, gradient->volume, remaining(math, with_direction), plan));
+                            patch, gradient->volume, remaining(math, with_direction), plan,
+                            &derivatives));
                         account(math, delta.work);
                         const auto with_gradient =
                             partition_add(with_direction, volume_rationals(delta));

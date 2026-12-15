@@ -174,6 +174,21 @@ private:
     core::PlannedBuffer<State> state_;
 };
 
+/// Temporary coefficients for successive cell derivatives. Each result owns its terms.
+class PgFlatGradientScratch {
+public:
+    explicit PgFlatGradientScratch(core::ResourcePlan&) noexcept;
+    ~PgFlatGradientScratch();
+    PgFlatGradientScratch(const PgFlatGradientScratch&) = delete;
+    PgFlatGradientScratch& operator=(const PgFlatGradientScratch&) = delete;
+
+private:
+    friend class PgFlatPlacement;
+    struct State;
+    core::ResourcePlan& memory_;
+    core::PlannedBuffer<State> state_;
+};
+
 /// Storage for sequential direction columns in one reduction.
 class PgFlatDirectionScratch {
 public:
@@ -205,10 +220,9 @@ public:
 
     [[nodiscard]] core::Result<void> recycle_direction(PgFlatDirectionScratch&) && noexcept;
 
-    [[nodiscard]] core::Result<PgFlatVolumeGradient> gradient(const PgPreparedPatch&,
-                                                              core::Index volume,
-                                                              const PgReferenceLimits&,
-                                                              core::ResourcePlan&) const noexcept;
+    [[nodiscard]] core::Result<PgFlatVolumeGradient>
+    gradient(const PgPreparedPatch&, core::Index volume, const PgReferenceLimits&,
+             core::ResourcePlan&, PgFlatGradientScratch* = nullptr) const noexcept;
 
     struct DirectionParity {
         bool odd = true;

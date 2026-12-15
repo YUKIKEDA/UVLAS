@@ -515,6 +515,49 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
     const auto scaled_h = fixture::take(fixed.tangent({id, displacement}, work, workspace, memory));
     const auto scaled_owner = fixture::take(pg::detail::PgFlatPlacement::prepare_direction(
         patch, {identity, scaled_h.values()}, work, memory));
+    {
+        pg::detail::PgFlatGradientScratch derivatives{memory};
+        core::ResourcePlan other{fixture::budget};
+        const auto foreign = scaled_owner.gradient(patch, 0, work, other, &derivatives);
+        REQUIRE_FALSE(foreign);
+        CHECK(foreign.error().code == core::FailureCode::InvalidInput);
+        CHECK(other.allocated_bytes() == 0);
+
+        // Keep the first result alive while another layer and field reuse the cell arrays.
+        const auto first =
+            fixture::take(scaled_owner.gradient(patch, 0, work, memory, &derivatives));
+        auto interrupted = work;
+        // Stop inside canonicalization, before the cell arrays leave scope.
+        REQUIRE(first.work.partition_visits > 1);
+        interrupted.maximum_partition_visits = first.work.partition_visits - 1;
+        const auto stopped = scaled_owner.gradient(patch, 0, interrupted, memory, &derivatives);
+        REQUIRE_FALSE(stopped);
+        CHECK(stopped.error().code == core::FailureCode::ResourceExceeded);
+        const auto compare = [](const auto& actual, const auto& expected) {
+            CHECK(actual.jacobian_cubic_metres == expected.jacobian_cubic_metres);
+            CHECK(actual.work.scalar_operations == expected.work.scalar_operations);
+            REQUIRE(actual.terms.size() == expected.terms.size());
+            for (std::size_t j = 0; j < actual.terms.size(); ++j) {
+                const auto& a = actual.terms.values()[j];
+                const auto& b = expected.terms.values()[j];
+                CHECK(a.u == b.u);
+                CHECK(a.v == b.v);
+                CHECK(a.depth == b.depth);
+                CHECK(a.tensor == b.tensor);
+            }
+        };
+        for (core::Index i = 0; std::cmp_less(i, volumes.size()); ++i) {
+            const auto& field = i % 2 == 0 ? f_owner : scaled_owner;
+            const auto expected = fixture::take(field.gradient(patch, i, work, memory));
+            const auto before = memory.allocated_bytes();
+            const auto actual = fixture::take(field.gradient(patch, i, work, memory, &derivatives));
+            CHECK(actual.work.allocated_owned_payload_bytes == memory.allocated_bytes() - before);
+            CHECK(actual.work.allocated_owned_payload_bytes <
+                  expected.work.allocated_owned_payload_bytes);
+            compare(actual, expected);
+        }
+        compare(first, fixture::take(scaled_owner.gradient(patch, 0, work, memory)));
+    }
     auto narrow = work;
     narrow.algebra.maximum_value_bits = 1024;
     std::array<Q, 5> lower{}, upper{};
