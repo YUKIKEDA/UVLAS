@@ -281,6 +281,19 @@ apply_shared_p1(const SharedP1Action&, const P1ActionSource&, std::span<const P1
                 const std::optional<P1ActionDirection>&, std::uint64_t max_steps,
                 SharedP1Workspace&, const std::stop_token& = {}) noexcept;
 
+/// Derivative of the projected linear system only. Freeze every basis and
+/// geometry derivative at its retained centre, while still bounding arithmetic.
+/// Never use these enclosures in place of a native residual evaluation.
+struct ProjectedP1Tangent {
+    std::array<P1ComplexEnclosure, 3> velocity_direction;
+    std::uint64_t used_steps{};
+};
+[[nodiscard]] AeroResult<ProjectedP1Tangent>
+apply_projected_p1_tangent(const SharedP1Action&, const P1ActionSource&,
+                           std::span<const P1ComplexWords>, const P1ActionDirection&,
+                           std::uint64_t max_steps, SharedP1Workspace&,
+                           const std::stop_token& = {}) noexcept;
+
 [[nodiscard]] AeroResult<P1ActionAdjoint>
 adjoint_shared_p1(const SharedP1Action&, const P1ActionSource&, std::span<const P1ComplexWords>,
                   const std::array<P1ComplexWords, 3>& dual, std::uint64_t max_steps,

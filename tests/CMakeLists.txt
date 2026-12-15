@@ -1303,6 +1303,9 @@ set(pg_flat_owner_timeout "$<IF:$<CONFIG:Release>,300,${pg_flat_case_timeout}>")
 if(WIN32 AND NOT UVLAS_SANITIZERS)
     # The owner check includes two complete, independently prepared solves.
     set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,5400,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+    # Two independent solves exceeded one 900 s Debug slot on the Linux runner.
+    set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,1800,${pg_flat_owner_timeout}>")
 endif()
 set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
     LABELS "FD-09;R-05;integration;negative;verification"
@@ -1549,14 +1552,19 @@ target_include_directories(uvlas_test_coupling_case_structural_pg_support PRIVAT
 # cover the same arithmetic, including a rejected solve before the supported step.
 set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,900,120>")
 set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,2400,480>")
+# The eccentric free beam now advances three loaded steps instead of two.
+# Scale only the complete CTest run, keeping the per-step Case budget.
+set(beam_free_series_timeout "$<IF:$<CONFIG:Debug>,3600,720>")
 set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,2280,0>")
 if(UVLAS_SANITIZERS)
     set(beam_reference_timeout 1800)
     set(beam_endpoint_timeout 3600)
+    set(beam_free_series_timeout 5400)
     set(beam_wall_seconds 3480)
 elseif(WIN32)
     set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,2400,180>")
     set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,7200,480>")
+    set(beam_free_series_timeout "$<IF:$<CONFIG:Debug>,10800,720>")
     set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,7080,0>")
 endif()
 set(beam_bdf2_reference "Physical beam BDF2 uses the committed Case history and its exact clock")
@@ -1572,7 +1580,17 @@ if(MSVC)
     # The fixed-width beam jets and live Case state exceed the default PE stack.
     target_link_options(uvlas_test_coupling_case_beam_reference PRIVATE /STACK:16777216)
 endif()
+set(beam_modal_record "${PROJECT_SOURCE_DIR}/rd/structure/beam/records/beam-se3-physical-v4-result.json")
+file(SHA256 "${beam_modal_record}" beam_modal_sha)
+if(NOT beam_modal_sha STREQUAL "95a8afeeee1f350736efaeedc2167754fb2a44c560fb7a69aca2c4158eed46d7")
+    message(FATAL_ERROR "V-BEAM frozen physical v4 record differs from the adoption audit")
+endif()
+add_test(NAME coupling.case_beam_reference_fixed_free
+    COMMAND uvlas_test_coupling_case_beam_reference "[.beam-fixed-free]")
+set_tests_properties(coupling.case_beam_reference_fixed_free PROPERTIES
+    LABELS "V-BEAM;BM-D01;BM-D03;EIG-03;verification" TIMEOUT ${beam_endpoint_timeout})
 target_compile_definitions(uvlas_test_coupling_case_beam_reference PRIVATE
+    UVLAS_BEAM_MODAL_RECORD="${beam_modal_record}"
     UVLAS_BEAM_WALL_SECONDS=${beam_wall_seconds}
     UVLAS_BEAM_SECTION_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-section-v1.json"
     UVLAS_BEAM_LOG_FIXTURE="${PROJECT_SOURCE_DIR}/tests/structure/fixtures/beam-reference-log-v1.json"
@@ -1622,16 +1640,33 @@ set_tests_properties(coupling.case_beam_supported_second PROPERTIES
 add_test(NAME coupling.case_beam_loaded_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-second]")
 set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
-    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_free_series_timeout})
 
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
     TIMEOUT 180
-    TEST_SPEC "~[case-pg-chart-entry]"
+    TEST_SPEC "~[case-pg-chart-entry]~[mixed-gust-newton]~[mixed-jvp-newton]~[mixed-kinematic]~[mixed-displacement]"
     SOURCES coupling/case_pg_support_motion_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_pg_support_motion PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/tests")
+# The Schur test re-solves circulation for 24 directions. The joint tests probe
+# their 26 or 27 actions only after the solve, as an independent LU comparison.
+# Keep their independent time allowances separate from the short assembly checks.
+add_test(NAME coupling.mixed_displacement
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-displacement]")
+add_test(NAME coupling.mixed_kinematic
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-kinematic]")
+add_test(NAME coupling.mixed_jvp_newton
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-jvp-newton]")
+add_test(NAME coupling.mixed_gust_newton
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-gust-newton]")
+set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic coupling.mixed_displacement PROPERTIES
+    LABELS "integration;negative;verification;V-PG;V-AERO"
+    TIMEOUT "$<IF:$<CONFIG:Debug>,3600,900>")
+if(UVLAS_SANITIZERS AND NOT MSVC)
+    set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic coupling.mixed_displacement PROPERTIES TIMEOUT 5400)
+endif()
 add_test(NAME coupling.case_pg_chart_entry
     COMMAND uvlas_test_coupling_case_pg_support_motion "[case-pg-chart-entry]")
 set_tests_properties(coupling.case_pg_chart_entry PROPERTIES
