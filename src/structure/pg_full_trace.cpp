@@ -183,6 +183,33 @@ struct RestrictedTrace {
            math.compare(first, last) < 0;
 }
 
+void transform_columns(ReferenceArithmetic& math, const TracePatch& side,
+                       std::span<ExactRational> entries, std::size_t slots) {
+    const auto rank = static_cast<std::size_t>(side.columns);
+    // Apply B*T backwards to retain all earlier untransformed columns.
+    for (std::size_t end = rank; end > 0; --end) {
+        const auto j = end - 1;
+        std::array<ExactRational, (pg_trace_basis_max_degree + 1) * (pg_trace_basis_max_degree + 1)>
+            output{};
+        for (std::size_t i = 0; i <= j; ++i) {
+            math.visit(1);
+            math.charge();
+            const auto factor = partition_take(side.patch.conditioning().transform_coefficient(
+                {partition_index(i)}, {partition_index(j)}, math.leaf_limits, math.plan));
+            if (factor.sign() == 0)
+                continue;
+            for (std::size_t k = 0; k < slots; ++k) {
+                math.visit(1);
+                const auto& source = entries[i * slots + k];
+                if (source.sign() != 0)
+                    output[k] = math.add(output[k], math.mul(source, factor));
+            }
+        }
+        for (std::size_t k = 0; k < slots; ++k)
+            entries[j * slots + k] = std::move(output[k]);
+    }
+}
+
 void fill_trace_columns(ReferenceArithmetic& math, const TracePatch& side,
                         const RestrictedTrace& trace, const PgTracePolynomial& opposite_normal,
                         std::span<ExactRational> entries) {
@@ -234,27 +261,7 @@ void fill_trace_columns(ReferenceArithmetic& math, const TracePatch& side,
             first += count;
         }
     }
-    // Apply B*T backwards to retain all earlier untransformed columns.
-    for (std::size_t end = rank; end > 0; --end) {
-        const auto j = end - 1;
-        std::array<ExactRational, pg_trace_row_count> output{};
-        for (std::size_t i = 0; i <= j; ++i) {
-            math.visit(1);
-            math.charge();
-            const auto factor = partition_take(side.patch.conditioning().transform_coefficient(
-                {partition_index(i)}, {partition_index(j)}, math.leaf_limits, math.plan));
-            if (factor.sign() == 0)
-                continue;
-            for (std::size_t k = 0; k < output.size(); ++k) {
-                math.visit(1);
-                const auto& source = entries[i * pg_trace_row_count + k];
-                if (source.sign() != 0)
-                    output[k] = math.add(output[k], math.mul(source, factor));
-            }
-        }
-        for (std::size_t k = 0; k < output.size(); ++k)
-            entries[j * pg_trace_row_count + k] = std::move(output[k]);
-    }
+    transform_columns(math, side, entries, pg_trace_row_count);
 }
 
 using TraceRow = core::PlannedBuffer<PgTraceSparseEntry>;
@@ -285,11 +292,12 @@ trace_row_value(ReferenceArithmetic& math, std::span<const PgTraceSparseEntry> t
 void retain_trace_row(ReferenceArithmetic& math, TraceStorage& storage, PgTraceOriginalRow row,
                       std::span<ExactRational> table, std::size_t k,
                       std::span<const PgCartesianExactPosition> left,
-                      std::span<const PgCartesianExactPosition> right) {
+                      std::span<const PgCartesianExactPosition> right,
+                      std::size_t slots = pg_trace_row_count) {
     std::size_t count = 0;
     for (std::size_t col = 0; col < left.size() + right.size(); ++col) {
         math.visit(1);
-        auto& value = table[col * pg_trace_row_count + k];
+        auto& value = table[col * slots + k];
         if (value.sign() == 0)
             continue;
         storage.scratch[count++] = {partition_index(col),
@@ -341,10 +349,11 @@ struct TraceCapacity {
 };
 
 [[nodiscard]] TraceCapacity admit_trace(ReferenceArithmetic& math, std::uint64_t columns,
-                                        std::uint64_t max_overlaps, std::uint64_t maximum_entries) {
-    const auto rows_count = partition_mul(max_overlaps, pg_trace_row_count);
+                                        std::uint64_t max_overlaps, std::uint64_t maximum_entries,
+                                        std::uint64_t slots = pg_trace_row_count) {
+    const auto rows_count = partition_mul(max_overlaps, slots);
     const auto term_cap = std::min(maximum_entries, partition_mul(rows_count, columns));
-    const auto table_count = partition_mul(columns, pg_trace_row_count);
+    const auto table_count = partition_mul(columns, slots);
     // Bound new exact values in the dense patch row-block, powers, original
     // affine right-hand sides and unique sparse rows before arithmetic starts.
     auto live = partition_add(reference_live_rationals + 2048, table_count);
@@ -549,6 +558,223 @@ core::Result<PgFullTrace> PgFullTrace::prepare_support(
                             store.unique_count,
                             store.entry_count,
                             math.info()}};
+    });
+}
+
+namespace {
+struct Footprint {
+    R top, centre, first, last;
+    bool upper;
+};
+
+R half_depth(ReferenceArithmetic& m, const TracePatch& patch) {
+    if (patch.graph.x0.sign() || patch.graph.skew.sign() || !patch.graph.height.terms().empty())
+        partition_fail(core::FailureCode::InvalidInput);
+    const auto area = m.div(m.constant("1"), m.square(index_value(m, 2 * patch.graph.n)));
+    for (const auto& cell : partition_take(patch.partition.activity_map())) {
+        m.visit(1);
+        if (m.compare(cell.area, area) != 0)
+            partition_fail(core::FailureCode::GeometryInvalid);
+    }
+    const auto heights = partition_take(patch.partition.thickness()).values;
+    if (heights.empty())
+        partition_fail(core::FailureCode::InvalidInput);
+    for (const auto& h : heights) {
+        m.visit(1);
+        if (m.compare(h, heights.front()) != 0)
+            partition_fail(core::FailureCode::GeometryInvalid);
+    }
+    return m.div(heights.front(), m.constant("2"));
+}
+Footprint footprint(ReferenceArithmetic& m, const TracePatch& a, const TracePatch& b,
+                    PgFlatSurface side, const R& s) {
+    if ((side != PgFlatSurface::Upper && side != PgFlatSurface::Lower) || a.graph.n != b.graph.n)
+        partition_fail(core::FailureCode::InvalidInput);
+    const auto upper = side == PgFlatSurface::Upper;
+    auto top = half_depth(m, a), half = half_depth(m, b);
+    if (!upper)
+        top = m.neg(top);
+    const auto& L = a.frame.length_metres;
+    if (m.compare(L, b.frame.length_metres) != 0)
+        partition_fail(core::FailureCode::GeometryInvalid);
+    const auto width = m.mul(a.graph.width, L), centre = m.mul(s, width);
+    const auto fraction = m.div(half, width);
+    auto first = m.sub(s, fraction), last = m.add(s, fraction);
+    if (first.sign() < 0 || m.compare(last, m.constant("1")) > 0)
+        partition_fail(core::FailureCode::GeometryInvalid);
+    // The branch's local x points outward, its local y along the common width.
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& x = a.frame.rotation[3 * i];
+        const auto& z = a.frame.rotation[3 * i + 2];
+        const auto& q = b.frame.rotation;
+        const auto origin = m.add(a.frame.origin_metres[i], m.add(m.mul(x, centre), m.mul(z, top)));
+        if (m.compare(origin, b.frame.origin_metres[i]) != 0 ||
+            m.compare(a.frame.rotation[3 * i + 1], q[3 * i + 1]) != 0 ||
+            m.compare(z, upper ? m.copy(q[3 * i]) : m.neg(q[3 * i])) != 0 ||
+            m.compare(x, upper ? m.neg(q[3 * i + 2]) : m.copy(q[3 * i + 2])) != 0)
+            partition_fail(core::FailureCode::GeometryInvalid);
+    }
+    return {std::move(top), m.copy(s), std::move(first), std::move(last), upper};
+}
+R branch_depth(ReferenceArithmetic& m, const TracePatch& a, const Footprint& foot, const R& s) {
+    const auto offset = m.sub(foot.centre, s);
+    return m.mul(m.mul(a.frame.length_metres, a.graph.width),
+                 foot.upper ? m.copy(offset) : m.neg(offset));
+}
+
+// Coefficients in the base cell's local (u,v); v is shared by both panels.
+// On the end face u_branch=-1 and z_branch/L is affine in u.
+void fill_surface(ReferenceArithmetic& m, const TracePatch& side, PgCellIndex cell,
+                  const PgTracePolynomial& depth, bool branch, std::span<R> table,
+                  std::size_t stride) {
+    const auto z = trace_powers(m, depth, 2);
+    const auto rows = partition_take(side.rank.rows());
+    for (std::size_t j = 0; j < rows.size(); ++j) {
+        m.visit(1);
+        const auto& row = rows[j];
+        if (row.cell != cell)
+            continue;
+        const auto field = static_cast<std::size_t>(row.field);
+        const auto a = static_cast<std::size_t>(row.powers.first);
+        const auto b = static_cast<std::size_t>(row.powers.second);
+        for (std::size_t i = 0; i < side.columns; ++i) {
+            m.visit(1);
+            m.charge();
+            auto term = partition_take(
+                side.rank.basis({partition_index(i)}, partition_index(j), m.leaf_limits, m.plan));
+            if (!term.sign())
+                continue;
+            if (branch && a % 2 != 0)
+                term = m.neg(term);
+            if (field == 2)
+                term = m.div(term, m.constant("2"));
+            for (std::size_t p = 0; p <= z[field].degree; ++p) {
+                const auto k = (branch ? p : a) * stride + b;
+                auto& x = table[i * stride * stride + k];
+                x = m.add(x, m.mul(term, z[field].coefficients[p]));
+            }
+        }
+    }
+    transform_columns(m, side, table, stride * stride);
+}
+} // namespace
+
+core::Result<PgFullTrace>
+PgFullTrace::prepare_flat_branch(const PgPreparedPatch& base, PgFlatSurface side,
+                                 const ExactRational& centre, const PgPreparedPatch& branch,
+                                 const PgTraceLimits& limits, core::Workspace& workspace,
+                                 core::ResourcePlan& plan) noexcept {
+    return partition_entry([&]() -> core::Result<PgFullTrace> {
+        auto m = ReferenceArithmetic{limits.arithmetic, plan};
+        m.cancel();
+        const auto lease = partition_take(workspace.acquire());
+        static_cast<void>(lease);
+        const auto a = trace_patch(base), b = trace_patch(branch);
+        m.admit();
+        const auto foot = footprint(m, a, b, side, centre);
+        const auto edges = partition_take(b.partition.edges());
+        const auto points = partition_take(b.partition.vertices());
+        std::size_t count = 0, stride = 3;
+        for (const auto* patch : {&a, &b}) {
+            for (const auto& row : partition_take(patch->rank.rows())) {
+                m.visit(1);
+                const auto exponent = std::max(row.powers.first, row.powers.second);
+                if (exponent > static_cast<core::Index>(pg_trace_basis_max_degree))
+                    partition_fail(core::FailureCode::ResourceExceeded);
+                stride = std::max(stride, 1 + static_cast<std::size_t>(exponent));
+            }
+        }
+        const auto visit = [&](const auto& emit) {
+            const auto cells = 2 * a.graph.n;
+            const auto grid = index_value(m, cells);
+            for (std::size_t i = 0; i < edges.size(); ++i) {
+                m.visit(1);
+                const auto& edge = edges[i];
+                if (!edge.external)
+                    continue;
+                const auto& p = reference_at(points, edge.vertices[0]);
+                const auto& q = reference_at(points, edge.vertices[1]);
+                if (p.s.sign() || q.s.sign())
+                    continue;
+                const auto& piece = reference_at(partition_take(b.partition.pieces()),
+                                                 edge.left.value_or(edge.right.value_or(-1)));
+                const bool forward = m.compare(p.t, q.t) < 0;
+                for (core::Index j = 0; j < cells; ++j) {
+                    m.visit(1);
+                    const auto begin = m.div(index_value(m, j), grid),
+                               end = m.div(index_value(m, j + 1), grid);
+                    const auto& low = m.compare(begin, foot.first) < 0 ? foot.first : begin;
+                    const auto& high = m.compare(end, foot.last) > 0 ? foot.last : end;
+                    if (m.compare(low, high) < 0)
+                        emit(partition_index(i), piece.cell, j, forward ? p.t : q.t,
+                             forward ? q.t : p.t, low, high);
+                }
+            }
+        };
+        visit([&](const auto&...) { count = partition_add(count, 1); });
+        if (!count)
+            partition_fail(core::FailureCode::GeometryInvalid);
+        const auto slots = stride * stride;
+        m.leaf_limits = m.limits.algebra;
+        const auto shape = admit_trace(m, partition_add(a.columns, b.columns), count,
+                                       limits.maximum_nonzeros, slots);
+        auto buffers = allocate_trace(m, shape);
+        TraceStorage store{buffers.rows.values(), buffers.unique_rows.values(),
+                           buffers.scratch.values(), shape.terms};
+        std::size_t n = 0;
+        PgTracePolynomial height;
+        height.coefficients[0] = m.div(foot.top, a.frame.length_metres);
+        visit([&](core::Index edge, PgCellIndex cell, core::Index j, const R& first, const R& last,
+                  const R& low, const R& high) {
+            const auto& lower = foot.upper ? high : low;
+            const auto& upper = foot.upper ? low : high;
+            const auto lo = branch_depth(m, a, foot, lower), hi = branch_depth(m, a, foot, upper);
+            buffers.overlaps.values()[n] = {
+                -1,
+                edge,
+                {},
+                {},
+                m.copy(first),
+                m.copy(last),
+                {},
+                m.constant("1"),
+                {m.copy(foot.top), m.copy(foot.top), m.copy(foot.top), m.copy(foot.top)},
+                {m.copy(lo), m.copy(hi), m.copy(lo), m.copy(hi)}};
+            const auto middle = m.div(index_value(m, 2 * j + 1), index_value(m, 4 * a.graph.n));
+            PgTracePolynomial depth;
+            depth.coefficients[0] = m.div(branch_depth(m, a, foot, middle), a.frame.length_metres);
+            depth.coefficients[1] = m.div(a.graph.width, index_value(m, 4 * a.graph.n));
+            if (foot.upper)
+                depth.coefficients[1] = m.neg(depth.coefficients[1]);
+            depth.degree = 1;
+            auto table = buffers.table.values();
+            m.visit(table.size());
+            for (auto& entry : table)
+                entry = R{};
+            const auto split = slots * static_cast<std::size_t>(a.columns);
+            fill_surface(m, a, {j, cell.second}, height, false, table.first(split), stride);
+            fill_surface(m, b, cell, depth, true, table.subspan(split), stride);
+            for (std::size_t k = 0; k < slots; ++k) {
+                retain_trace_row(m, store,
+                                 {partition_index(n),
+                                  PgCoefficientField::R,
+                                  static_cast<std::uint32_t>(32 * (k / stride) + k % stride),
+                                  -1,
+                                  {},
+                                  {}},
+                                 table, k, base.reference_coordinates(),
+                                 branch.reference_coordinates(), slots);
+            }
+            ++n;
+        });
+        m.cancel();
+        return PgFullTrace{std::move(buffers.overlaps),
+                           std::move(buffers.rows),
+                           std::move(buffers.unique_rows),
+                           {PgTraceKind::Connection, partition_take(base.info()).identity,
+                            partition_take(branch.info()).identity, partition_index(a.columns),
+                            partition_index(b.columns), n, store.row_count, store.unique_count,
+                            store.entry_count, m.info()}};
     });
 }
 

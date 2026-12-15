@@ -4,6 +4,7 @@
 
 namespace {
 using namespace pg_mixed_input;
+using pg_step::Joint;
 using Point = std::array<Q, 3>;
 constexpr std::array<int, 9> gradient{10, 2, -3, 4, -6, 1, 2, -1, 8};
 Vector exact(Fixture& f, const Point& v) {
@@ -12,19 +13,28 @@ Vector exact(Fixture& f, const Point& v) {
         out[i] = rat(f, numerator(v[i]), denominator(v[i]));
     return out;
 }
-PgPreparedPatch panel(Fixture& f, bool right, core::Workspace& workspace,
+PgPreparedPatch panel(Fixture& f, Joint kind, int index, core::Workspace& workspace,
                       core::ResourcePlan& plan) {
-    const auto zero = f.r("0"), width = f.r("5"), scale = f.r("1", "5");
+    const bool branch = kind != Joint::Step && index != 0;
+    const auto zero = f.r("0"), width = branch ? f.r("5", "2") : f.r("5"), scale = f.r("1", "5");
     const ExactChartPolynomial flat;
     f.graph = take(PgGraph::prepare({zero, width, zero, flat, 1, PgGraphConvention::Version1},
                                     {exact_limits(), 64, {}}, f.input_plan));
     for (auto& h : f.heights)
-        h = f.r("1", right ? "20" : "10");
+        h = f.r("1", kind == Joint::Step && index ? "20" : "10");
     std::array<ExactRational, 9> rotation;
     for (auto i : {0U, 4U, 8U})
         rotation[i] = f.r("1");
     Vector origin{};
-    if (right)
+    if (branch) {
+        const bool upper = index == 1;
+        rotation[0] = {};
+        rotation[8] = {};
+        rotation[2] = f.r(upper ? "-1" : "1");
+        rotation[6] = f.r(upper ? "1" : "-1");
+        origin[0] = kind == Joint::Fold ? f.r("19", "20") : f.r("1", "2");
+        origin[2] = f.r(upper ? "1" : "-1", "20");
+    } else if (index)
         origin[0] = f.r("1");
     return patch(f, {rotation, origin, scale}, workspace, plan);
 }
@@ -42,7 +52,7 @@ struct Plate {
     std::vector<Vector> displacement, reaction;
     std::vector<Point> applied;
 };
-Plate prepare_plate(Fixture& f, const PgPreparedPatch& patch, bool right,
+Plate prepare_plate(Fixture& f, const PgPreparedPatch& patch, Joint kind, int index,
                     const PgReferenceLimits& limits, core::ResourcePlan& plan) {
     using namespace uvlas::structure::detail;
     const auto ref = patch.reference_coordinates();
@@ -86,10 +96,9 @@ Plate prepare_plate(Fixture& f, const PgPreparedPatch& patch, bool right,
     }
     const auto* rank = take(take(patch.conditioning().reference_basis())->rank());
     const auto rows = take(rank->rows());
-    // Each local cell spans 0.5 m by 0.1 m. Its depth variable is
-    // physical z divided by the 0.2 m reference length. Only the middle
-    // 0.05 m of the thick side transfers traction to the thin plate.
-    const Q half = right ? Q{1} / 8 : Q{1} / 4;
+    const bool step = kind == Joint::Step;
+    const int branch = index == 0 || step ? 0 : index == 1 ? 1 : -1;
+    const Q half = step && index ? Q{1} / 8 : Q{1} / 4;
     std::vector<Point> joint(n);
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& row = rows[i];
@@ -99,11 +108,32 @@ Plate prepare_plate(Fixture& f, const PgPreparedPatch& patch, bool right,
         const auto side_x = row.cell.first == 0 ? -1 : 1, side_y = row.cell.second == 0 ? -1 : 1;
         const Q scale = c == 2 ? Q{1} / 2 : Q{1};
         const Q edge = scale * side_x * power(side_x, a) * moment(1, b) / 100;
-        const Q contact = side_x == (right ? -1 : 1) ? edge * moment(Q{1} / 8, c) : Q{};
-        const Point face{edge * moment(half, c),
-                         scale * side_y * power(side_y, b) * moment(1, a) * moment(half, c) / 20,
-                         scale * (power(half, c) - power(-half, c)) * moment(1, a) * moment(1, b) /
-                             80};
+        const auto factor = branch ? 2 : 1;
+        Point face{edge * moment(half, c),
+                   scale * side_y * power(side_y, b) * moment(1, a) * moment(half, c) /
+                       (20 * factor),
+                   scale * (power(half, c) - power(-half, c)) * moment(1, a) * moment(1, b) /
+                       (80 * factor)};
+        Q contact{};
+        if (step) {
+            if (side_x == (index ? -1 : 1))
+                contact = edge * moment(Q{1} / 8, c);
+        } else if (branch) {
+            face = {-branch * face[2], face[1], branch * face[0]};
+            if (side_x == -1)
+                contact = face[2];
+        } else {
+            // Integrate the footprint on this base cell: [0.9,1] for the fold,
+            // [0.45,0.55] for the tee and cross. The cell variable ranges over [-1,1].
+            const bool fold = kind == Joint::Fold;
+            const Q lo = fold ? Q{3} / 5 : side_x < 0 ? Q{4} / 5 : Q{-1};
+            const Q hi = fold || side_x < 0 ? Q{1} : Q{-4} / 5;
+            if (!fold || side_x == 1) {
+                const Q integral = (power(hi, a + 1) - power(lo, a + 1)) / (a + 1);
+                const Q top = power(half, c), bottom = kind == Joint::Cross ? power(-half, c) : Q{};
+                contact = scale * integral * moment(1, b) * (top - bottom) / 80;
+            }
+        }
         pg_mixed::V coefficients(data.reference.rows());
         for (std::size_t j = 0; j < n; ++j) {
             const auto entry = take(patch.conditioning().coefficient(
@@ -116,7 +146,9 @@ Plate prepare_plate(Fixture& f, const PgPreparedPatch& patch, bool right,
                 for (std::size_t k = 0; k < 3; ++k)
                     plate.applied[j][d] +=
                         coeff * face[k] * (gradient[3 * d + k] + gradient[3 * k + d]) / 2;
-                joint[j][d] += coeff * contact * (gradient[3 * d] + gradient[d]) / 2;
+                const auto axis = step ? 0U : 2U;
+                joint[j][d] +=
+                    coeff * contact * (gradient[3 * d + axis] + gradient[3 * axis + d]) / 2;
             }
         }
         if (!coefficients.isZero(0.))
@@ -133,48 +165,109 @@ Plate prepare_plate(Fixture& f, const PgPreparedPatch& patch, bool right,
         }
         plate.reaction.push_back(exact(f, joint[i]));
     }
+    const auto normal = step ? 0U : 2U;
+    const Q area = step ? Q(index ? -1 : 1) / 100
+                        : Q(branch                 ? -branch
+                            : kind == Joint::Cross ? 0
+                                                   : 1) /
+                              50;
     for (std::size_t j = 0; j < 3; ++j)
-        CHECK(resultant[j] == Q(right ? -1 : 1) * (gradient[3 * j] + gradient[j]) / 200);
+        CHECK(resultant[j] == area * (gradient[3 * j + normal] + gradient[3 * normal + j]) / 2);
     return plate;
 }
-TEST_CASE("A thickness step transmits surface traction only on the common depth",
-          "[pg-joint-step][V-JOINT][V-PG][CN-D01][CN-D03][CN-D07][verification]") {
-    Fixture f, g;
+void verify(Joint kind) {
+    CAPTURE(kind);
+    Fixture f, g, h;
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     core::ResourcePlan plan{profile};
-    const auto a = panel(f, false, workspace, plan), b = panel(g, true, workspace, plan);
+    const auto a = panel(f, kind, 0, workspace, plan), b = panel(g, kind, 1, workspace, plan);
     auto limits = query_limits();
     limits.maximum_scalar_operations = 300000000;
     limits.maximum_partition_visits = 100000000;
     limits.algebra.maximum_value_bits = 65536;
     limits.algebra.maximum_work_bits = 262144;
     const auto one = f.r("1"), zero = f.r("0");
-    const auto start = vertical_edges(f, a, 0, 1), end = vertical_edges(f, a, 1, 1),
-               tip = vertical_edges(g, b, 0, 1);
-    const auto support = edge_spans(start, zero, one), a_face = edge_spans(end, zero, one),
-               b_face = edge_spans(tip, zero, one);
-    auto left = prepare_plate(f, a, false, limits, plan),
-         right = prepare_plate(g, b, true, limits, plan);
-    const auto joint =
-        take(PgFullTrace::prepare(a, a_face, b, b_face, {limits, 100000}, workspace, plan));
-    REQUIRE(joint.overlaps().size() == 2);
-    for (const auto& span : joint.overlaps()) {
-        for (const auto* bound : {&span.left_depth.lower_first, &span.left_depth.lower_last})
-            CHECK(q(*bound) == Q(-1) / 20);
-        for (const auto* bound : {&span.left_depth.upper_first, &span.left_depth.upper_last})
-            CHECK(q(*bound) == Q(1) / 20);
-        for (const auto* bound : {&span.right_depth.lower_first, &span.right_depth.lower_last})
-            CHECK(q(*bound) == Q(-1) / 40);
-        for (const auto* bound : {&span.right_depth.upper_first, &span.right_depth.upper_last})
-            CHECK(q(*bound) == Q(1) / 40);
+    const auto start = vertical_edges(f, a, 0, 1);
+    const auto support = edge_spans(start, zero, one);
+    auto left = prepare_plate(f, a, kind, 0, limits, plan),
+         right = prepare_plate(g, b, kind, 1, limits, plan);
+    const auto centre = kind == Joint::Fold ? f.r("19", "20") : f.r("1", "2");
+    const auto connect = [&]() {
+        if (kind != Joint::Step) {
+            const auto reject = [&](const auto& pos, auto side, auto count, auto budget,
+                                    auto arithmetic) {
+                core::ResourcePlan limited{budget};
+                const auto result = PgFullTrace::prepare_flat_branch(
+                    a, side, pos, b, {arithmetic, count}, workspace, limited);
+                REQUIRE_FALSE(result);
+                return result.error().code;
+            };
+            if (kind == Joint::Tee) {
+                const auto side = PgFlatSurface::Upper;
+                CHECK(reject(one, side, 100000U, profile, limits) ==
+                      core::FailureCode::GeometryInvalid);
+                CHECK(reject(f.r("1", "4"), side, 100000U, profile, limits) ==
+                      core::FailureCode::GeometryInvalid);
+                CHECK(reject(centre, PgFlatSurface::Lower, 100000U, profile, limits) ==
+                      core::FailureCode::GeometryInvalid);
+                CHECK(reject(centre, side, 100000U, 0U, limits) ==
+                      core::FailureCode::ResourceExceeded);
+                CHECK(reject(centre, side, 0U, profile, limits) ==
+                      core::FailureCode::ResourceExceeded);
+                auto stopped = limits;
+                stopped.cancellation = requested_stop_token();
+                CHECK(reject(centre, side, 100000U, profile, stopped) ==
+                      core::FailureCode::Cancelled);
+            }
+            return take(PgFullTrace::prepare_flat_branch(a, PgFlatSurface::Upper, centre, b,
+                                                         {limits, 100000}, workspace, plan));
+        }
+        const auto end = vertical_edges(f, a, 1, 1), tip = vertical_edges(g, b, 0, 1);
+        return take(PgFullTrace::prepare(a, edge_spans(end, zero, one), b,
+                                         edge_spans(tip, zero, one), {limits, 100000}, workspace,
+                                         plan));
+    };
+    const auto joint = connect();
+    if (kind == Joint::Step) {
+        REQUIRE(joint.overlaps().size() == 2);
+        for (const auto& span : joint.overlaps()) {
+            for (const auto* bound : {&span.left_depth.lower_first, &span.left_depth.lower_last})
+                CHECK(q(*bound) == Q(-1) / 20);
+            for (const auto* bound : {&span.left_depth.upper_first, &span.left_depth.upper_last})
+                CHECK(q(*bound) == Q(1) / 20);
+            for (const auto* bound : {&span.right_depth.lower_first, &span.right_depth.lower_last})
+                CHECK(q(*bound) == Q(-1) / 40);
+            for (const auto* bound : {&span.right_depth.upper_first, &span.right_depth.upper_last})
+                CHECK(q(*bound) == Q(1) / 40);
+        }
+    } else {
+        REQUIRE(joint.overlaps().size() == (kind == Joint::Fold ? 2 : 4));
+        Q area{};
+        for (const auto& span : joint.overlaps()) {
+            CHECK(q(span.left_depth.lower_first) == Q{1} / 20);
+            area += (q(span.last) - q(span.first)) *
+                    (q(span.right_depth.upper_first) - q(span.right_depth.lower_first)) / 5;
+        }
+        CHECK(area == Q{1} / 50);
     }
     const auto root = take(PgFullTrace::prepare_support(
         a, support, take(a.info()).identity, left.displacement, {limits, 100000}, workspace, plan));
-    const std::array patches{PgConstraintPatchBinding{numerics::PatchId{1}, a},
-                             PgConstraintPatchBinding{numerics::PatchId{2}, b}};
-    const std::array traces{PgConstraintTraceBinding{PgConstraintId{1}, root, 0, {}},
-                            PgConstraintTraceBinding{PgConstraintId{2}, joint, 0, core::Index{1}}};
-    auto global = take(PgGlobalConstraints::prepare(patches, traces, {limits, 2, 2, 8192, 200000},
+    std::vector patches{PgConstraintPatchBinding{numerics::PatchId{1}, a},
+                        PgConstraintPatchBinding{numerics::PatchId{2}, b}};
+    std::vector traces{PgConstraintTraceBinding{PgConstraintId{1}, root, 0, {}},
+                       PgConstraintTraceBinding{PgConstraintId{2}, joint, 0, core::Index{1}}};
+    std::optional<PgPreparedPatch> lower;
+    std::optional<Plate> bottom;
+    std::optional<PgFullTrace> lower_trace;
+    if (kind == Joint::Cross) {
+        lower.emplace(panel(h, kind, 2, workspace, plan));
+        bottom.emplace(prepare_plate(h, *lower, kind, 2, limits, plan));
+        lower_trace.emplace(take(PgFullTrace::prepare_flat_branch(
+            a, PgFlatSurface::Lower, centre, *lower, {limits, 100000}, workspace, plan)));
+        patches.emplace_back(numerics::PatchId{3}, *lower);
+        traces.emplace_back(PgConstraintId{3}, *lower_trace, 0, core::Index{2});
+    }
+    auto global = take(PgGlobalConstraints::prepare(patches, traces, {limits, 3, 3, 8192, 200000},
                                                     workspace, plan));
     const auto chart = take(
         PgSparseChart::prepare(std::move(global), {limits, 400, 400, 100000}, workspace, plan));
@@ -196,15 +289,25 @@ TEST_CASE("A thickness step transmits surface traction only on the common depth"
         }
         return out;
     };
-    const auto l = face(left, a), r = face(right, b);
+    std::vector<pg_step::Face> faces;
+    faces.push_back(face(left, a));
+    const auto append = [&](Plate& other, const PgPreparedPatch& patch) {
+        faces.push_back(face(other, patch));
+        left.displacement.insert(left.displacement.end(),
+                                 std::make_move_iterator(other.displacement.begin()),
+                                 std::make_move_iterator(other.displacement.end()));
+        left.reaction.insert(left.reaction.end(), std::make_move_iterator(other.reaction.begin()),
+                             std::make_move_iterator(other.reaction.end()));
+    };
+    append(right, b);
+    if (bottom && lower)
+        append(*bottom, *lower);
     pg_mixed::M trace(static_cast<Eigen::Index>(chart.pivots().size()),
-                      l.model.reference.rows() + r.model.reference.rows());
+                      static_cast<Eigen::Index>(left.displacement.size()));
     const auto selected = independent_rows(chart, trace);
     REQUIRE(selected.rows.size() == chart.pivots().size());
-    pg_step::check(l, r, trace);
-    left.displacement.insert(left.displacement.end(),
-                             std::make_move_iterator(right.displacement.begin()),
-                             std::make_move_iterator(right.displacement.end()));
+    CAPTURE(trace.rows());
+    pg_step::check(kind, faces, trace);
     std::vector<Vector> seed;
     for (const auto column : chart.free_columns()) {
         const auto& u = left.displacement[static_cast<std::size_t>(column)];
@@ -215,8 +318,7 @@ TEST_CASE("A thickness step transmits surface traction only on the common depth"
     for (std::size_t i = 0; i < motion.size(); ++i)
         for (std::size_t axis = 0; axis < 3; ++axis)
             CHECK(q(motion.values()[i][axis]) == q(left.displacement[i][axis]));
-    left.reaction.insert(left.reaction.end(), std::make_move_iterator(right.reaction.begin()),
-                         std::make_move_iterator(right.reaction.end()));
+
     const auto dual = take(chart.transpose({id, left.reaction}, limits, workspace, plan));
     for (const auto& triple : dual.independent_force.values())
         for (const auto& v : triple)
@@ -239,5 +341,22 @@ TEST_CASE("A thickness step transmits surface traction only on the common depth"
     }
     CHECK(work == 0);
     CHECK(id == take(chart.identity()));
+}
+TEST_CASE("A thickness step transmits surface traction only on the common depth",
+          "[pg-joint-step][V-JOINT][V-PG][CN-D01][CN-D03][CN-D07][verification]") {
+    verify(Joint::Step);
+}
+TEST_CASE(
+    "Orthogonal shell joints transfer affine forces through the full footprint",
+    "[pg-joint-branch][V-JOINT][V-PG][CN-D01][CN-D03][CN-D04][CN-D07][CN-D09][verification]") {
+    SECTION("Fold") {
+        verify(Joint::Fold);
+    }
+    SECTION("Tee") {
+        verify(Joint::Tee);
+    }
+    SECTION("Cross") {
+        verify(Joint::Cross);
+    }
 }
 } // namespace

@@ -1038,7 +1038,7 @@ uvlas_add_test(structure.pg_beam_mixed
 target_include_directories(uvlas_test_structure_pg_beam_mixed PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
 
 uvlas_add_test(structure.pg_joint_step
-    LABELS verification V-PG V-JOINT CN-D01 CN-D03 CN-D07
+    LABELS verification V-PG V-JOINT CN-D01 CN-D03 CN-D04 CN-D07 CN-D09
     CONFIGURATIONS Release
     TIMEOUT 240
     SOURCES structure/pg_joint_step_fixture.cpp structure/pg_joint_step_solve.cpp
