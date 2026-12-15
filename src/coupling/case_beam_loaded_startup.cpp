@@ -162,7 +162,8 @@ core::Result<CaseBeamLoadedInitial> CaseBeamLoadedInitial::prepare(
                         intervals[at.interval].end != intervals[next].begin ||
                         previous->placement().generations != generations)
                         partition_fail(FailureCode::StaleGeneration);
-                    if (intervals[next].restart != CaseClockRestart::ItemStepChange)
+                    if (intervals[next].restart != CaseClockRestart::ItemStepChange &&
+                        intervals[next].restart != CaseClockRestart::ItemEvent)
                         partition_fail(FailureCode::Unsupported);
                     // Preserve the accepted world twist exactly, even for eccentric sections.
                     // The new local chart starts at the physical boundary orientation.

@@ -1073,7 +1073,8 @@ core::Result<CaseBeamLoadedInterval> run_case_beam_loaded_interval(
                 std::uint64_t total_steps{};
                 for (std::size_t segment = 0; segment < intervals.size(); ++segment) {
                     const auto& interval = intervals[segment];
-                    if (segment && interval.restart != CaseClockRestart::ItemStepChange)
+                    if (segment && interval.restart != CaseClockRestart::ItemStepChange &&
+                        interval.restart != CaseClockRestart::ItemEvent)
                         partition_fail(FailureCode::Unsupported);
                     if (!interval.steps ||
                         (segment && intervals[segment - 1].end != interval.begin))

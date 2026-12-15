@@ -2462,6 +2462,8 @@ enum class SupportedBeamStep : std::uint8_t {
     First,
     Series,
     Restart,
+    LoadEvent,
+    UnsplitLoad,
     Modes,
     LoadedModes,
     ShortRest,
@@ -2478,6 +2480,20 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture}, {}});
     if (requested == SupportedBeamStep::Series)
         extend_beam_observations(input, {"0.00390625", "0.005859375", "0.0078125"});
+    const bool load_event = requested == SupportedBeamStep::LoadEvent;
+    if (load_event || requested == SupportedBeamStep::UnsplitLoad) {
+        extend_beam_observations(input, {"0.00390625", "0.005859375"});
+        input.field("analysis")
+            .set(
+                "intervals",
+                load_event
+                    ? a::parse(R"([
+          {"start":0,"end":0.001953125,"step":0.001953125,"restart":"initial"},
+          {"start":0.001953125,"end":0.005859375,"step":0.001953125,"restart":"event"}])")
+                    : a::parse(
+                          R"([{"start":0,"end":0.005859375,"step":0.001953125,"restart":"initial"}])"));
+        input.field("resources").set("maximum_wall_seconds", a::parse("600"));
+    }
     if (requested == SupportedBeamStep::Restart) {
         extend_beam_observations(input, {"0.0029296875", "0.00390625"});
         input.field("analysis").set("intervals", a::parse(R"([
@@ -2494,6 +2510,10 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
     input.field("analysis").set("loads", a::parse(R"([{"id":"1","kind":"point_force",
       "target":{"target":{"kind":"beam","id":"1"},"coordinates":[1.75,0,0],"side":"interior"},
       "frame":"world","series":{"kind":"constant","value":[7,0,0]}}])"));
+    if (load_event || requested == SupportedBeamStep::UnsplitLoad)
+        input.field("analysis").field("loads").elements.front().set("series", a::parse(R"({
+            "kind":"pchip","times":[0.001953125,0.005859375],
+            "values":[[7,0,0],[21,0,0]],"outside":{"kind":"hold"}})"));
     if (requested == SupportedBeamStep::Modes || requested == SupportedBeamStep::ShortRest ||
         requested == SupportedBeamStep::FixedFree)
         input.field("analysis").set("loads", a::array());
@@ -2583,6 +2603,13 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
         2,
         4};
+    if (requested == SupportedBeamStep::UnsplitLoad) {
+        const auto invalid =
+            c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan);
+        REQUIRE_FALSE(invalid);
+        CHECK(invalid.error().code == core::FailureCode::InvalidInput);
+        return;
+    }
     const auto clock =
         take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
     const auto width = take(R::from_decimal("1e-35", exact_limits, plan));
@@ -2823,7 +2850,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         placement_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
     correction.scales = {std::span{unknown_scale}.first(12), std::span{residual_scale}.first(12),
                          placement_units, std::span{residual_units}.first(12), context};
-    if (requested == SupportedBeamStep::Restart) {
+    if (requested == SupportedBeamStep::Restart || load_event) {
         const auto run = [&](const c::CaseFlowClockLimits& allowed) {
             return c::run_case_beam_loaded_interval(source, beam, law, clock, generations, *initial,
                                                     allowed, log, limits, mass, correction,
@@ -2836,7 +2863,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         CHECK(rejected.error().code == core::FailureCode::ResourceExceeded);
         auto solved = run(clock_limits);
         if (!solved)
-            FAIL("Step change failed with " << static_cast<int>(solved.error().code));
+            FAIL("Interval restart failed with " << static_cast<int>(solved.error().code));
         const auto result = take(std::move(solved));
         CHECK(std::ranges::equal(initial->state().accepted().payload(), parent_payload));
         REQUIRE(result.boundaries.size() == 1);
@@ -2846,7 +2873,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         const auto& start = result.history.values().front();
         const auto& end = result.history.values().back();
         if (!boundary || !start || !end) {
-            FAIL("missing accepted step change");
+            FAIL("missing accepted interval boundary");
             return;
         }
         const auto& left = std::get<c::CaseBeamLoadedFirst>(boundary->left);
@@ -2855,6 +2882,10 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         const auto& second = std::get<c::CaseBeamLoadedBdf2>(*end);
         CHECK(left.state.velocity().time.side == pchip::RequestedSide::Left);
         CHECK(right.state().velocity().time.side == pchip::RequestedSide::Right);
+        const auto restart =
+            load_event ? c::CaseClockRestart::ItemEvent : c::CaseClockRestart::ItemStepChange;
+        CHECK(right.physical().supports.time.restart == restart);
+        CHECK(left.endpoint.physical.supports.time.restart == c::CaseClockRestart::ItemInitial);
         CHECK(right.state().velocity().time.interval == 1);
         CHECK(right.state().velocity().time.step == 0);
         CHECK(left.endpoint.physical.supports.time.seconds ==
@@ -2901,7 +2932,10 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         };
         const auto verify = [&](std::size_t index, const c::CaseBeamStepState& state,
                                 const auto& acceleration, const auto& reaction) {
-            const auto h = ratio(1, index == 0 ? 512 : 1024);
+            // The two-point PCHIP is linear between samples and holds 7 N before
+            // its first knot. Thus the three exact endpoint forces are 7, 14, 21 N.
+            const auto h = ratio(1, index == 0 || load_event ? 512 : 1024);
+            const auto force = m::integer(load_event ? 7 * (1 + static_cast<int>(index)) : 7);
             if (index < 2) {
                 q_old = m::subtract(q_now, m::multiply(h, u_now, work), work);
                 u_old = m::subtract(u_now, m::multiply(h, a_now, work), work);
@@ -2912,7 +2946,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
             };
             const auto q_rhs = past(q_now, q_old), u_rhs = past(u_now, u_old);
             const auto rhs = m::add(
-                m::integer(7),
+                force,
                 m::multiply(mass_tip, m::add(m::multiply(rate, q_rhs, work), u_rhs, work), work),
                 work);
             q_old = q_now;
@@ -2931,7 +2965,7 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
                                        m::multiply(stiffness, q_now, work), work));
             const auto& sample = result.observations.values()[index];
             if (!sample) {
-                FAIL("missing step-change sample");
+                FAIL("missing interval sample");
                 return;
             }
             const auto& x = std::get<io::ScaledTwoWord>(sample->world_position[0]);
@@ -3201,6 +3235,13 @@ TEST_CASE(
     "A supported loaded beam restarts from a new physical right limit after a step change",
     "[.beam-supported-restart][V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification][negative]") {
     check_supported_beam(SupportedBeamStep::Restart);
+}
+
+TEST_CASE(
+    "A supported loaded beam restarts at a held PCHIP load event",
+    "[.beam-supported-event][V-BEAM][BM-D06][CN-D03][J1-D03][N4-05][verification][negative]") {
+    check_supported_beam(SupportedBeamStep::UnsplitLoad);
+    check_supported_beam(SupportedBeamStep::LoadEvent);
 }
 
 TEST_CASE("A supported loaded beam advances through consecutive BDF2 histories",
