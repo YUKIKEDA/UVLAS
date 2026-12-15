@@ -16,8 +16,9 @@
 
 ## 12月15日の進捗
 
+- **読み取り中の中断** [#649](https://github.com/YUKIKEDA/UVLAS/pull/649)で、Linuxの `validate`、`si-catalog`、`inspect` も標準出力に書き出す前に中断できるようになった。20回繰り返した試験で、3コマンドとも毎回終了コード130を返した。書き出しが始まると元の割り込み処理に戻り、途中までの出力が残ることがある。
 - **再開前の非有限値の検査** [#648](https://github.com/YUKIKEDA/UVLAS/pull/648)で、平板の縮約右辺の上位語か下位語に無限大やNaNを入れ、ハッシュを計算し直した8件を調べた。CLIとPythonはどちらも接線を組み立てる前に全件を拒否した。汎用の復号処理では、NaNの元のビット列を保持した。
-- **CLIの中断** [#647](https://github.com/YUKIKEDA/UVLAS/pull/647)で、Linuxの `prepare`、`run`、`resume` にSIGINTを送ると、中断した工程を表示し、終了コード130を返すことを確認した。入力と再開元に変更はなく、結果を確定する直前の中断では一時ディレクトリも残らなかった。中断時にチェックポイントを自動で保存する機能は含まない。
+- **CLIの中断** [#647](https://github.com/YUKIKEDA/UVLAS/pull/647)で、Linuxの `prepare`、`run`、`resume` にSIGINTを送ると、中断した工程を表示し、終了コード130を返すことを確認した。入力と再開元に変更はなく、結果を確定する直前の中断では一時ディレクトリも残らなかった。別の載荷例では、試験用の入口で保存した平板のチェックポイントを移設し、再開中に中断してから同じCLIで再び再開した。通常実行と比べると4ファイルの違いは観測CSVのチェックポイント番号だけで、変位と支持反力の9成分では解析値との差と区間半径の和が各成分の許容値内だった。中断時にチェックポイントを自動で保存する機能は含まない。
 - **後退翼の格子の組合せ** [#646](https://github.com/YUKIKEDA/UVLAS/pull/646)で、上反角0度と5度の2形状について翼弦方向と翼幅方向の分割数をそれぞれ3通りずつ組み合わせた。翼幅方向を384分割にすると、両形状ともモーメントと20帯中14帯の鉛直力の傾斜が、翼弦方向の細分化で前回の見積もりを超えて変化した。超過分を加えた分布の指標は0.241690%以下だった。各帯の指標は最大でも1.388829%以下で、格子を無限に細かくしたときの値との差は未認定である。
 - **平板の再開時の右辺** [#645](https://github.com/YUKIKEDA/UVLAS/pull/645)で、CLIとPythonの両方が、3軸に分けられない右辺や余分な状態を含む保存データを拒否した。復元処理では、右辺を3軸に分けられる場合も、自由列が72列の系に対する71列と73列の右辺を拒否した。
 - **再開時の観測条件** [#643](https://github.com/YUKIKEDA/UVLAS/pull/643)で、平板の収束判定に使う観測の尺度、成分順、誤差配分などを保存時と照合するようにした。尺度だけを変えて再開できた旧版の不具合を再現し、修正後は尺度の変更と比較列の入れ替えを拒否した。試験用の入口で初回補正直前に保存し、参照ファイル名と出力順を変更して別プロセスで再開した。CLIとPythonのそれぞれで、CSVのチェックポイント番号を除き、4ファイルの内容が通常実行と一致した。旧版のチェックポイントは観測条件を復元できないため非互換となる。
@@ -286,7 +287,7 @@
 
 ### IM-06の提出分
 
-- [観測参照のエラー位置 #638](https://github.com/YUKIKEDA/UVLAS/pull/638)、[検証用wheelでの参照先の移設 #639](https://github.com/YUKIKEDA/UVLAS/pull/639)、[再開時の観測条件 #643](https://github.com/YUKIKEDA/UVLAS/pull/643)、[右辺の成分数と余分な状態 #645](https://github.com/YUKIKEDA/UVLAS/pull/645)、[CLIの中断 #647](https://github.com/YUKIKEDA/UVLAS/pull/647)、[右辺の非有限値の検出 #648](https://github.com/YUKIKEDA/UVLAS/pull/648)
+- [観測参照のエラー位置 #638](https://github.com/YUKIKEDA/UVLAS/pull/638)、[検証用wheelでの参照先の移設 #639](https://github.com/YUKIKEDA/UVLAS/pull/639)、[再開時の観測条件 #643](https://github.com/YUKIKEDA/UVLAS/pull/643)、[右辺の成分数と余分な状態 #645](https://github.com/YUKIKEDA/UVLAS/pull/645)、[CLIの中断 #647](https://github.com/YUKIKEDA/UVLAS/pull/647)、[右辺の非有限値の検出 #648](https://github.com/YUKIKEDA/UVLAS/pull/648)、[読み取り中の中断 #649](https://github.com/YUKIKEDA/UVLAS/pull/649)
 - [SI変換と反復上限 #614](https://github.com/YUKIKEDA/UVLAS/pull/614)、[4経路の移設再開 #618](https://github.com/YUKIKEDA/UVLAS/pull/618)、[配布版での結果確認 #620](https://github.com/YUKIKEDA/UVLAS/pull/620)、[円筒の層境界の可視化 #623](https://github.com/YUKIKEDA/UVLAS/pull/623)、[Nastranの連結梁 #627](https://github.com/YUKIKEDA/UVLAS/pull/627)、[辞書入力の出力先 #628](https://github.com/YUKIKEDA/UVLAS/pull/628)、[連結梁の静解析の準備 #629](https://github.com/YUKIKEDA/UVLAS/pull/629)、[連結梁の静解析と観測 #632](https://github.com/YUKIKEDA/UVLAS/pull/632)、[梁の観測軸 #633](https://github.com/YUKIKEDA/UVLAS/pull/633)
 - [取得したCaseの準備 #583](https://github.com/YUKIKEDA/UVLAS/pull/583)、[SI変換の境界 #590](https://github.com/YUKIKEDA/UVLAS/pull/590)、[材料点の位置 #593](https://github.com/YUKIKEDA/UVLAS/pull/593)、[観測軸の指定 #609](https://github.com/YUKIKEDA/UVLAS/pull/609)
 - [Pythonで取得したCaseの準備と出力先 #571](https://github.com/YUKIKEDA/UVLAS/pull/571)
