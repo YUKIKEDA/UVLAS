@@ -1324,6 +1324,36 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
             set_tests_properties(python.static_prepare_reference PROPERTIES
                 LABELS "IO4-01;IO4-02;FD-08;FD-11;integration;verification"
                 PROCESSORS 2 TIMEOUT 7200)
+            # The producer must live in the same executable image as the receiver.
+            # Keep both fixture writers out of the normal CLI, extension and packages.
+            add_library(uvlas_test_resume_main OBJECT "${PROJECT_SOURCE_DIR}/src/app/main.cpp")
+            uvlas_configure_target(uvlas_test_resume_main)
+            target_compile_definitions(uvlas_test_resume_main PRIVATE
+                main=uvlas_original_main wmain=uvlas_original_main)
+            target_link_libraries(uvlas_test_resume_main PRIVATE uvlas_app_recovery)
+            add_executable(uvlas_test_resume_cli app/static_resume_cli.cpp)
+            uvlas_configure_target(uvlas_test_resume_cli)
+            target_link_libraries(uvlas_test_resume_cli PRIVATE uvlas_test_resume_main uvlas_app_recovery)
+            find_package(Python3 3.12 EXACT REQUIRED COMPONENTS Interpreter Development.Module)
+            set(PYBIND11_FINDPYTHON ON)
+            find_package(pybind11 3.1.0 EXACT CONFIG REQUIRED)
+            pybind11_add_module(uvlas_test_resume_python MODULE NO_EXTRAS
+                "${PROJECT_SOURCE_DIR}/src/python/module.cpp"
+                "${PROJECT_SOURCE_DIR}/src/python/case_dictionary.cpp"
+                python/static_resume_writer.cpp)
+            uvlas_configure_target(uvlas_test_resume_python)
+            target_link_libraries(uvlas_test_resume_python PRIVATE uvlas_core uvlas_numerics
+                Boost::multiprecision uvlas_app_recovery)
+            set_target_properties(uvlas_test_resume_python PROPERTIES OUTPUT_NAME _uvlas
+                LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/resume-python"
+                RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/resume-python")
+            add_test(NAME python.static_public_resume COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_run.py"
+                "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>"
+                StaticRun.test_public_resume)
+            set_tests_properties(python.static_public_resume PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;IO4-06;FD-11;V-STATE;integration;verification"
+                PROCESSORS 4 TIMEOUT 7200)
             add_test(NAME python.static_checkpoint_processes COMMAND ${static_run_test}
                 --probe "$<TARGET_FILE:uvlas_test_coupling_case_pg_flat_quadrature>"
                 StaticRun.test_checkpoint_processes)
