@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 namespace uvlas::coupling::detail {
 namespace {
@@ -78,6 +79,20 @@ core::Result<CaseBeamLoadedInitial> CaseBeamLoadedInitial::initialize(
     const structure::PgReferenceLimits& geometry, const CaseBeamMassLimits& mass,
     const CaseBeamEndpointBalanceRequest& balance, CaseBeamInertiaWorkspace& workspace,
     core::ResourcePlan& plan, const CaseBeamInitialStateAccuracy* state_accuracy) noexcept {
+    return prepare(source, reference, law, clock, generations, model, identity, clock_limits, log,
+                   geometry, mass, balance, workspace, plan, state_accuracy, nullptr, 0, 0);
+}
+
+core::Result<CaseBeamLoadedInitial> CaseBeamLoadedInitial::prepare(
+    const io::SiCase& source, const CaseBeamReference& reference,
+    const CaseBeamConstitutiveReference& law, const case_clock_detail::Grid& clock,
+    CaseBeamMassGenerations generations, const core::Model& model, CaseBeamStartupIdentity identity,
+    const CaseFlowClockLimits& clock_limits, const structure::detail::BeamLogPrecision& log,
+    const structure::PgReferenceLimits& geometry, const CaseBeamMassLimits& mass,
+    const CaseBeamEndpointBalanceRequest& balance, CaseBeamInertiaWorkspace& workspace,
+    core::ResourcePlan& plan, const CaseBeamInitialStateAccuracy* state_accuracy,
+    const CaseBeamStepState* previous, std::uint64_t prior_steps,
+    std::uint64_t prior_iterations) noexcept {
     const auto started = std::chrono::steady_clock::now();
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {},
@@ -127,21 +142,77 @@ core::Result<CaseBeamLoadedInitial> CaseBeamLoadedInitial::initialize(
                         partition_fail(FailureCode::ResourceExceeded);
                 };
                 check_budget();
-                auto nodes = partition_take(
-                    prepare_case_beam_cold_start_nodes(source, reference, geometry, plan));
-                auto step = partition_take(CaseBeamStepTrial::initial(
-                    model, identity.trial, identity.numerical, reference, generations,
-                    {clock.stamp, 0, 0, aero::detail::pchip::RequestedSide::Right},
-                    std::move(nodes), model.requirements()[0].representation, geometry, plan));
+                auto policy = balance;
+                auto step = [&] {
+                    using Side = a::pchip::RequestedSide;
+                    if (!previous) {
+                        auto nodes = partition_take(
+                            prepare_case_beam_cold_start_nodes(source, reference, geometry, plan));
+                        return partition_take(CaseBeamStepTrial::initial(
+                            model, identity.trial, identity.numerical, reference, generations,
+                            {clock.stamp, 0, 0, Side::Right}, std::move(nodes),
+                            model.requirements()[0].representation, geometry, plan));
+                    }
+                    const auto at = previous->velocity().time;
+                    const auto next = sd::partition_add(at.interval, 1);
+                    const auto intervals = clock.intervals.values();
+                    if (!previous->accepted().active() || at.stamp != clock.stamp ||
+                        next >= intervals.size() || at.side != Side::Left ||
+                        at.step != intervals[at.interval].steps ||
+                        intervals[at.interval].end != intervals[next].begin ||
+                        previous->placement().generations != generations)
+                        partition_fail(FailureCode::StaleGeneration);
+                    if (intervals[next].restart != CaseClockRestart::ItemStepChange &&
+                        intervals[next].restart != CaseClockRestart::ItemEvent)
+                        partition_fail(FailureCode::Unsupported);
+                    // Preserve the accepted world twist exactly, even for eccentric sections.
+                    // The new local chart starts at the physical boundary orientation.
+                    std::array<CaseBeamPhysicalNode, 2> nodes;
+                    const auto copy = [&](const auto& x) -> CaseBeamPhysicalInterval {
+                        return {exact.copy(x.lower), exact.copy(x.upper)};
+                    };
+                    for (std::size_t n = 0; n < nodes.size(); ++n) {
+                        const auto& pose = previous->placement().ends[n];
+                        const auto& speed = previous->velocity().ends[n];
+                        auto& node = nodes[n];
+                        for (std::size_t i = 0; i < 3; ++i) {
+                            node.pose.origin_metres[i] = exact.copy(pose.origin_metres[i]);
+                            node.velocity.translation_metres_per_second[i] =
+                                copy(speed.translation_metres_per_second[i]);
+                            node.velocity.spatial_rotation_radians_per_second[i] =
+                                copy(speed.spatial_rotation_radians_per_second[i]);
+                        }
+                        for (std::size_t i = 0; i < pose.rotation.size(); ++i) {
+                            node.pose.rotation[i] = exact.copy(pose.rotation[i]);
+                            node.anchor[i] = exact.copy(pose.rotation[i]);
+                        }
+                    }
+                    auto& context = policy.scales.context;
+                    context.trial = identity.trial;
+                    context.cache.matrix = identity.numerical;
+                    a::LocalRootScratch scratch;
+                    const auto time = a::enclose_p1_value(
+                        case_pg_intervals::rational(intervals[next].begin,
+                                                    geometry.algebra.maximum_value_bits, work),
+                        core::Precision::Binary64, scratch);
+                    context.time =
+                        std::scalbn(std::get<a::SingleWord>(time.center()).value, time.exponent());
+                    return partition_take(CaseBeamStepTrial::make(
+                        model, previous, identity.trial, identity.numerical, reference, generations,
+                        {clock.stamp, next, 0, Side::Right}, std::move(nodes),
+                        model.requirements()[0].representation, geometry, plan, true));
+                }();
                 auto physical = partition_take(CaseBeamInertiaNewton::recover_initial(
                     source, reference, law, step.placement(), generations, clock, step.trial(),
-                    step.velocity(), clock_limits, log, geometry, mass, balance, workspace, plan,
+                    step.velocity(), clock_limits, log, geometry, mass, policy, workspace, plan,
                     state_accuracy));
                 const auto report = measured_initial_report(step, physical, balance, work);
                 check_budget();
                 auto accepted = partition_take(
-                    step.commit_initial(report, identity.accepted, mass.cancellation));
-                return CaseBeamLoadedInitial{std::move(accepted), std::move(physical)};
+                    previous ? step.commit(*previous, report, mass.cancellation)
+                             : step.commit_initial(report, identity.accepted, mass.cancellation));
+                return CaseBeamLoadedInitial{std::move(accepted), std::move(physical),
+                                             state_accuracy, prior_steps, prior_iterations};
             } catch (const p::ArithmeticFailure& error) {
                 return std::unexpected(core::Failure{error.code, operation});
             } catch (const sd::PartitionAbort& error) {
