@@ -10,6 +10,7 @@
 #include "reference_resolution.hpp"
 #include "reference_root_snapshot.hpp"
 #include "source_digest.hpp"
+#include "structure/exact_polynomial_detail.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -1403,6 +1404,82 @@ TEST_CASE("A referenced Nastran deck survives native file removal and release of
     }
 }
 
+// Unit square; density is uniform. The deck uses nodal shape integrals,
+// while the Case is integrated through its own physical volume mapping.
+void check_taper_moments(const uvlas::structure::PgReferenceGeometry& geometry,
+                         std::span<const rd::ExternalPgThicknessMatch> claims,
+                         const uvlas::structure::PgReferenceLimits& limits_for_pg,
+                         core::ResourcePlan& plan) {
+    using namespace uvlas::structure;
+    using Q = detail::Rational;
+    const auto exact = [](const ExactRational& r) -> const Q& {
+        return detail::ExactFactory::value(r);
+    };
+    const auto verify = [](const Q& volume, const std::array<Q, 3>& moment) {
+        REQUIRE(volume == Q("3/2000"));
+        CHECK(moment[0] == Q("1/1200"));
+        CHECK(moment[1] == Q("3/4000"));
+        CHECK(moment[2] == 0);
+        CHECK(moment[0] / volume == Q("5/9"));
+        CHECK(moment[1] / volume == Q("1/2"));
+        CHECK(moment[2] / volume == 0);
+    };
+    Q volume{};
+    std::array<Q, 3> moment{};
+    for (const auto& claim : claims) {
+        const auto* nodes = std::get_if<rd::ExternalPgNodalThickness>(&claim.value_metres);
+        REQUIRE(nodes);
+        const bool quad = nodes->count == 4;
+        REQUIRE((quad || nodes->count == 3));
+        CHECK(exact(claim.twice_chart_area) == (quad ? 2 : 1));
+        for (std::size_t i = 0; i < nodes->count; ++i) {
+            const auto& node = nodes->values[i];
+            REQUIRE((node.node == 10 || node.node == 20 || node.node == 40 || node.node == 99));
+            const int x = node.node == 20 || node.node == 40 ? 1 : 0;
+            const int y = node.node == 40 || node.node == 99 ? 1 : 0;
+            const auto& h = exact(node.value_metres);
+            CHECK(h == Q(x + 1) / 1000);
+            volume += h / (quad ? 4 : 6);
+            if (quad) {
+                moment[0] += h * (1 + x) / 12;
+                moment[1] += h * (1 + y) / 12;
+            } else {
+                // Integral of N_i * x is (sum(x_j) + x_i) / 24.
+                moment[0] += h * ((claim.element == 701 ? 2 : 1) + x) / 24;
+                moment[1] += h * ((claim.element == 701 ? 1 : 2) + y) / 24;
+            }
+        }
+    }
+    verify(volume, moment);
+    Q physical_volume{};
+    std::array<Q, 3> physical_moment{};
+    const auto sixth =
+        fixture::take(ExactRational::from_integer_pair("1", "6", limits_for_pg.algebra, plan));
+    const auto two_thirds =
+        fixture::take(ExactRational::from_integer_pair("2", "3", limits_for_pg.algebra, plan));
+    const auto half =
+        fixture::take(ExactRational::from_integer_pair("1", "2", limits_for_pg.algebra, plan));
+    const auto records = fixture::take(fixture::take(geometry.source()).partition.volumes());
+    for (std::size_t i = 0; i < records.size(); ++i) {
+        for (int node = 0; node < 3; ++node) {
+            const auto& u = node == 0 ? two_thirds : sixth;
+            const auto& v = node == 1 ? two_thirds : sixth;
+            const auto sample = fixture::take(
+                geometry.evaluate(PgReferenceVolumePoint{static_cast<core::Index>(i), u, v, half},
+                                  std::nullopt, limits_for_pg, plan));
+            REQUIRE(exact(sample.g) == 1);
+            const auto value = [&](const PgReferenceScalar& field) -> Q {
+                return exact(field.rational) + exact(field.radical);
+            };
+            const Q dv = value(std::get<PgReferenceVolumeMeasure>(sample.measure).jacobian) / 6;
+            physical_volume += dv;
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                physical_moment[axis] += dv * value(sample.position_metres[axis]);
+        }
+    }
+    verify(physical_volume, physical_moment);
+}
+
 TEST_CASE("Authenticated mesh sidecars bind original faces to existing Case PGs",
           "[FD-03][MAT-D05][IO4-01][IO4-03][IO4-04][R-05][integration][verification][negative]") {
     constexpr std::string_view mesh = R"MSH($MeshFormat
@@ -1494,6 +1571,7 @@ $EndElements
         MixedMaterial
     };
     Corners corners = Corners::None;
+    bool taper = false;
     enum class Axes : std::uint8_t {
         None,
         Quarter,
@@ -1672,6 +1750,16 @@ $EndElements
     }
     SECTION("Native quadrilateral thickness factors own the value and the scale position") {
         physical = true;
+        corners = Corners::Fraction;
+    }
+    SECTION("Absolute CTRIA3 corners recover the tapered volume and centroid") {
+        physical = true;
+        taper = true;
+        corners = Corners::Absolute;
+    }
+    SECTION("Fractional CQUAD4 corners recover the tapered volume and centroid") {
+        physical = true;
+        taper = true;
         corners = Corners::Fraction;
     }
     SECTION("A wrong native corner fraction is distinguished from a uniform property") {
@@ -2140,7 +2228,8 @@ $EndElements
         constexpr std::string_view original = "PSHELL,90,6,0.25\n";
         const auto position = source_text.find(original);
         REQUIRE(position != std::string::npos);
-        const std::string_view property = corners == Corners::MissingBase ? "PSHELL,90,6,,6,,6\n"
+        const std::string_view property = taper ? "PSHELL,90,6,0.001,6,,6\n"
+                                          : corners == Corners::MissingBase ? "PSHELL,90,6,,6,,6\n"
                                           : corners == Corners::MixedMaterial
                                               ? "PSHELL,90,6,0.25,9,,6\nMAT1,9,1.0,,0.0,1.0\n"
                                               : "PSHELL,90,6,0.25,6,,6\n";
@@ -2148,8 +2237,11 @@ $EndElements
         constexpr std::string_view triangles = "CTRIA3,701,90,10,20,40\nCTRIA3,702,90,10,40,99\n";
         const auto face_position = source_text.find(triangles);
         REQUIRE(face_position != std::string::npos);
-        const std::string_view faces = !quad ? "CTRIA3,701,90,10,20,40,,,\n,,0,,0.5,0.5\n"
-                                               "CTRIA3,702,90,10,40,99,,,\n,,0,,0.5,\n"
+        const std::string_view faces = (taper && !quad)
+                                           ? "CTRIA3,701,90,10,20,40,,,\n,,0,,0.002,0.002\n"
+                                             "CTRIA3,702,90,10,40,99,,,\n,,0,,0.002,\n"
+                                       : !quad ? "CTRIA3,701,90,10,20,40,,,\n,,0,,0.5,0.5\n"
+                                                 "CTRIA3,702,90,10,40,99,,,\n,,0,,0.5,\n"
                                        : corners == Corners::WrongFraction
                                            ? "CQUAD4,701,90,10,20,40,99,0.0,0.0\n,,1,,2.1,2.0\n"
                                            : "CQUAD4,701,90,10,20,40,99,0.0,0.0\n,,1,,2.0,2.0\n";
@@ -2316,7 +2408,8 @@ $EndElements
             .field("geometry")
             .elements[0]
             .field("thickness")
-            .set("values", fixture::json("[0.25,0.5,0.5,0.25]"));
+            .set("values",
+                 fixture::json(taper ? "[0.001,0.002,0.002,0.001]" : "[0.25,0.5,0.5,0.25]"));
     }
     if (case_only_thickness || partial_group || shared_group_thickness || partial_pshell ||
         pcomp_region == PcompRegion::Mixed) {
@@ -3271,8 +3364,8 @@ $EndElements
                                               ? 1U
                                               : 2U));
                 CHECK(claims.front().element == (quad ? 701U : 702U));
-                const auto base = fixture::take(
-                    ExactRational::from_integer_pair("1", "4", pg_limits.algebra, plan));
+                const auto base = fixture::take(ExactRational::from_integer_pair(
+                    "1", taper ? "1000" : "4", pg_limits.algebra, plan));
                 if (corner_claim) {
                     const auto* samples =
                         std::get_if<rd::ExternalPgNodalThickness>(&claims.front().value_metres);
@@ -3284,10 +3377,12 @@ $EndElements
                     CHECK_FALSE(samples->values[0].scale_field);
                     CHECK(samples->values[1].node == (quad ? 20U : 40U));
                     CHECK(samples->values[1].value_metres ==
-                          fixture::take(
-                              ExactRational::from_integer_pair("1", "2", pg_limits.algebra, plan)));
+                          fixture::take(ExactRational::from_integer_pair("1", taper ? "500" : "2",
+                                                                         pg_limits.algebra, plan)));
                     CHECK(samples->values[1].field);
                     CHECK(samples->values[1].scale_field.has_value() == quad);
+                    if (taper)
+                        check_taper_moments(qualified->reference(), claims, pg_limits, plan);
                 } else {
                     CHECK(std::get<ExactRational>(claims.front().value_metres) == base);
                 }

@@ -1,0 +1,353 @@
+[
+  {
+    "case": "upper",
+    "manual": "upper",
+    "points": 8,
+    "rows": 327,
+    "rhs_pressure_N": [
+      -1.6019329379428173e-15,
+      1.4902360334513829e-15,
+      -7.999999999999998
+    ],
+    "rhs_radius_N": [
+      7.5146250691175e-15,
+      3.1363494885033046e-14,
+      1.357356004093669e-13
+    ],
+    "directional_N": [
+      7.999999999999998,
+      0.0,
+      0.0
+    ],
+    "directional_radius_N": [
+      1.0919069581153292e-23,
+      1.1556402988513788e-23,
+      0.0
+    ],
+    "case_rhs_N": [
+      0,
+      0,
+      -8
+    ],
+    "case_directional_N": [
+      8,
+      0,
+      0
+    ],
+    "mismatch": false,
+    "rhs_sha256": "d2443ab57d6d4bc48dcff01f23e0ee96dc8883d61f5c80201291e33e108e474b",
+    "direction_sha256": "92e3207d6e6d0cfd0eb35cc71cf147def4b23c966e678b043c392e5e2cedeec2"
+  },
+  {
+    "case": "upper",
+    "manual": "lower",
+    "points": 8,
+    "rows": 327,
+    "rhs_pressure_N": [
+      1.6041701349532602e-15,
+      -1.4902360334513827e-15,
+      7.999999999999998
+    ],
+    "rhs_radius_N": [
+      7.5146250691175e-15,
+      3.1363494885033046e-14,
+      1.357356004093669e-13
+    ],
+    "directional_N": [
+      -7.999999999999998,
+      0.0,
+      0.0
+    ],
+    "directional_radius_N": [
+      1.0919069581153292e-23,
+      1.1556402988513788e-23,
+      0.0
+    ],
+    "case_rhs_N": [
+      0,
+      0,
+      -8
+    ],
+    "case_directional_N": [
+      8,
+      0,
+      0
+    ],
+    "mismatch": true,
+    "rhs_sha256": "2d8b679a4274dcfd7457fb0b3bac89b71af83954c52ffdf05490ed77fea00d9d",
+    "direction_sha256": "de684bfbba90d52f8562b32545ae47fbf0c1e183ab641ec4bfc6771f810790ff"
+  },
+  {
+    "case": "upper",
+    "manual": "twice",
+    "points": 8,
+    "rows": 327,
+    "rhs_pressure_N": [
+      -3.2038658758856345e-15,
+      2.9804720669027654e-15,
+      -15.999999999999996
+    ],
+    "rhs_radius_N": [
+      7.514625077142626e-15,
+      3.136349489333361e-14,
+      1.3573560042028595e-13
+    ],
+    "directional_N": [
+      15.999999999999996,
+      0.0,
+      0.0
+    ],
+    "directional_radius_N": [
+      2.1838139162306585e-23,
+      2.3112805977027575e-23,
+      0.0
+    ],
+    "case_rhs_N": [
+      0,
+      0,
+      -8
+    ],
+    "case_directional_N": [
+      8,
+      0,
+      0
+    ],
+    "mismatch": true,
+    "rhs_sha256": "332ac5705cfd9f6c17fd8dd9b8b7a3fb680502b3eefb46809245ce43dc4b80f9",
+    "direction_sha256": "07a42aaf326055ae55cfb7ce1afc060563902470d32709c16760fea535b5fd45"
+  },
+  {
+    "case": "lower",
+    "manual": "upper",
+    "points": 8,
+    "rows": 327,
+    "rhs_pressure_N": [
+      -1.6019329379428173e-15,
+      1.4902360334513829e-15,
+      -7.999999999999998
+    ],
+    "rhs_radius_N": [
+      7.5146250691175e-15,
+      3.1363494885033046e-14,
+      1.357356004093669e-13
+    ],
+    "directional_N": [
+      7.999999999999998,
+      0.0,
+      0.0
+    ],
+    "directional_radius_N": [
+      1.0919069581153292e-23,
+      1.1556402988513788e-23,
+      0.0
+    ],
+    "case_rhs_N": [
+      0,
+      0,
+      8
+    ],
+    "case_directional_N": [
+      -8,
+      0,
+      0
+    ],
+    "mismatch": true,
+    "rhs_sha256": "d2443ab57d6d4bc48dcff01f23e0ee96dc8883d61f5c80201291e33e108e474b",
+    "direction_sha256": "92e3207d6e6d0cfd0eb35cc71cf147def4b23c966e678b043c392e5e2cedeec2"
+  },
+  {
+    "case": "lower",
+    "manual": "lower",
+    "points": 8,
+    "rows": 327,
+    "rhs_pressure_N": [
+      1.6041701349532602e-15,
+      -1.4902360334513827e-15,
+      7.999999999999998
+    ],
+    "rhs_radius_N": [
+      7.5146250691175e-15,
+      3.1363494885033046e-14,
+      1.357356004093669e-13
+    ],
+    "directional_N": [
+      -7.999999999999998,
+      0.0,
+      0.0
+    ],
+    "directional_radius_N": [
+      1.0919069581153292e-23,
+      1.1556402988513788e-23,
+      0.0
+    ],
+    "case_rhs_N": [
+      0,
+      0,
+      8
+    ],
+    "case_directional_N": [
+      -8,
+      0,
+      0
+    ],
+    "mismatch": false,
+    "rhs_sha256": "2d8b679a4274dcfd7457fb0b3bac89b71af83954c52ffdf05490ed77fea00d9d",
+    "direction_sha256": "de684bfbba90d52f8562b32545ae47fbf0c1e183ab641ec4bfc6771f810790ff"
+  },
+  {
+    "case": "lower",
+    "manual": "twice",
+    "points": 8,
+    "rows": 327,
+    "rhs_pressure_N": [
+      -3.2038658758856345e-15,
+      2.9804720669027654e-15,
+      -15.999999999999996
+    ],
+    "rhs_radius_N": [
+      7.514625077142626e-15,
+      3.136349489333361e-14,
+      1.3573560042028595e-13
+    ],
+    "directional_N": [
+      15.999999999999996,
+      0.0,
+      0.0
+    ],
+    "directional_radius_N": [
+      2.1838139162306585e-23,
+      2.3112805977027575e-23,
+      0.0
+    ],
+    "case_rhs_N": [
+      0,
+      0,
+      8
+    ],
+    "case_directional_N": [
+      -8,
+      0,
+      0
+    ],
+    "mismatch": true,
+    "rhs_sha256": "332ac5705cfd9f6c17fd8dd9b8b7a3fb680502b3eefb46809245ce43dc4b80f9",
+    "direction_sha256": "07a42aaf326055ae55cfb7ce1afc060563902470d32709c16760fea535b5fd45"
+  },
+  {
+    "case": "twice",
+    "manual": "upper",
+    "points": 8,
+    "rows": 327,
+    "rhs_pressure_N": [
+      -1.6019329379428173e-15,
+      1.4902360334513829e-15,
+      -7.999999999999998
+    ],
+    "rhs_radius_N": [
+      7.5146250691175e-15,
+      3.1363494885033046e-14,
+      1.357356004093669e-13
+    ],
+    "directional_N": [
+      7.999999999999998,
+      0.0,
+      0.0
+    ],
+    "directional_radius_N": [
+      1.0919069581153292e-23,
+      1.1556402988513788e-23,
+      0.0
+    ],
+    "case_rhs_N": [
+      0,
+      0,
+      -16
+    ],
+    "case_directional_N": [
+      16,
+      0,
+      0
+    ],
+    "mismatch": true,
+    "rhs_sha256": "d2443ab57d6d4bc48dcff01f23e0ee96dc8883d61f5c80201291e33e108e474b",
+    "direction_sha256": "92e3207d6e6d0cfd0eb35cc71cf147def4b23c966e678b043c392e5e2cedeec2"
+  },
+  {
+    "case": "twice",
+    "manual": "lower",
+    "points": 8,
+    "rows": 327,
+    "rhs_pressure_N": [
+      1.6041701349532602e-15,
+      -1.4902360334513827e-15,
+      7.999999999999998
+    ],
+    "rhs_radius_N": [
+      7.5146250691175e-15,
+      3.1363494885033046e-14,
+      1.357356004093669e-13
+    ],
+    "directional_N": [
+      -7.999999999999998,
+      0.0,
+      0.0
+    ],
+    "directional_radius_N": [
+      1.0919069581153292e-23,
+      1.1556402988513788e-23,
+      0.0
+    ],
+    "case_rhs_N": [
+      0,
+      0,
+      -16
+    ],
+    "case_directional_N": [
+      16,
+      0,
+      0
+    ],
+    "mismatch": true,
+    "rhs_sha256": "2d8b679a4274dcfd7457fb0b3bac89b71af83954c52ffdf05490ed77fea00d9d",
+    "direction_sha256": "de684bfbba90d52f8562b32545ae47fbf0c1e183ab641ec4bfc6771f810790ff"
+  },
+  {
+    "case": "twice",
+    "manual": "twice",
+    "points": 8,
+    "rows": 327,
+    "rhs_pressure_N": [
+      -3.2038658758856345e-15,
+      2.9804720669027654e-15,
+      -15.999999999999996
+    ],
+    "rhs_radius_N": [
+      7.514625077142626e-15,
+      3.136349489333361e-14,
+      1.3573560042028595e-13
+    ],
+    "directional_N": [
+      15.999999999999996,
+      0.0,
+      0.0
+    ],
+    "directional_radius_N": [
+      2.1838139162306585e-23,
+      2.3112805977027575e-23,
+      0.0
+    ],
+    "case_rhs_N": [
+      0,
+      0,
+      -16
+    ],
+    "case_directional_N": [
+      16,
+      0,
+      0
+    ],
+    "mismatch": false,
+    "rhs_sha256": "332ac5705cfd9f6c17fd8dd9b8b7a3fb680502b3eefb46809245ce43dc4b80f9",
+    "direction_sha256": "07a42aaf326055ae55cfb7ce1afc060563902470d32709c16760fea535b5fd45"
+  }
+]

@@ -1,0 +1,131 @@
+--- a/tests/coupling/case_pg_support_motion_test.cpp
++++ b/tests/coupling/case_pg_support_motion_test.cpp
+@@ -1,3 +1,5 @@
++#include <iostream>
++#include <cstdlib>
+ #include "aero/geometry_snapshot_fixture.hpp"
+ #include "aero/local_geometry_bounds_private.hpp"
+ #include "aero/p1_interval_private.hpp"
+@@ -1348,6 +1350,8 @@
+     return accepted;
+ }
+
++struct PressureProbeComplete {};
++
+ c::CasePgBareJ1State
+ verify_assembled_bare_j1(const io::SiCase& typed, const MixedWakeBirthProof& proof,
+                          const PgPreparedPatch& patch, const c::CasePgBareJ1Aero& aero,
+@@ -1404,6 +1408,79 @@
+         typed, shell, proof.clock.clock, *proof.initial, volume, mass, side, std::nullopt,
+         force_limits, load_curves, plan));
+
++    const auto state = take(proof.initial->startup_state());
++    const auto events = take(proof.initial->kinematics());
++    REQUIRE(events.time.time.sign == 0);
++    REQUIRE(events.time.side == p::RequestedSide::Right);
++    REQUIRE(events.address.step == 0);
++    const auto faces = take(::partition(patch).horizontal_faces());
++    const auto layers = take(::partition(patch).layers());
++    const auto identity = take(patch.info()).identity;
++    std::vector<double> high(state.position.high.size()), low(state.position.low.size());
++    for (std::size_t j = 0; j < high.size(); j += 3) {
++        high[j + 2] = state.position.high[j];
++        if (!low.empty())
++            low[j + 2] = state.position.low[j];
++    }
++    const c::CasePgPressureDirection delta{identity, {state.position.representation, high, low}};
++    const c::CasePgPressureLimits caps{exact, 1e-25, 1e-12, 65536, 20'000'000};
++    auto absent = c::assemble_case_pg_bare_j1(aero, shell_input, std::move(mass), 20'000, plan);
++    REQUIRE_FALSE(absent);
++    REQUIRE(absent.error().code == core::FailureCode::Unsupported);
++    const auto two = fixture.r("2");
++    const auto four = fixture.r("4");
++    const auto third = fixture.r("1", "3");
++    for (int mode : {0,1,2}) {
++        auto input = shell_input;
++        std::vector<c::CasePgPressurePoint> samples;
++        for (std::size_t i=0; i<faces.size(); ++i) {
++            const auto& face = faces[i];
++            const bool lower = face.side == PgPartitionFaceSide::Lower && face.layer == 0;
++            const bool upper = face.side == PgPartitionFaceSide::Upper &&
++                               std::cmp_equal(face.layer + 1, layers.size());
++            if (mode == 1 ? lower : upper)
++                samples.push_back({PgReferenceHorizontalPoint{static_cast<core::Index>(i),
++                                   third, third}, mode == 2 ? four : two, midpoint});
++        }
++        REQUIRE(!samples.empty());
++        input.pressure.emplace(c::CasePgJ1PressureRule{samples,caps});
++        const auto action = take(c::evaluate_case_pg_prescribed_pressure(
++            shell, *proof.initial, samples, delta, caps, plan));
++        auto active_mass = take(c::project_case_pg_j1_flat_mass(shell, volume, exact, projection, plan));
++        auto active = take(c::assemble_case_pg_bare_j1(aero, input, std::move(active_mass),
++                                                       20'000, plan));
++        const auto table = take(active.rows());
++        REQUIRE(table.force.size() == 3*patch.translation().size());
++        REQUIRE(table.force.size() == aero_rows.circulatory_force.size());
++        REQUIRE(table.force.size() == shell_force.newtons.size());
++        REQUIRE(table.force.size() == action.newtons.size());
++        REQUIRE(table.force.size() == action.directional_newtons.size());
++        for(std::size_t j=0;j<table.force.size();++j){
++            const auto* full=table.force.value(j);
++            const auto& mechanical=shell_force.newtons.values()[j];
++            const auto& aerodynamic=aero_rows.circulatory_force.values()[j];
++            const auto& pressure=action.newtons.values()[j];
++            const auto& tangent=action.directional_newtons.values()[j];
++            REQUIRE(full!=nullptr);
++            REQUIRE(mechanical);
++            REQUIRE(aerodynamic);
++            REQUIRE(pressure);
++            REQUIRE(tangent);
++            std::cout<<"I38,"<<mode<<','<<samples.size()<<','<<j<<','<<q(patch.translation()[j/3]);
++            const auto print=[&](const auto& value) {
++                const auto [center,radius]=mixed_wake_envelope(value);
++                std::cout<<','<<center<<','<<radius;
++            };
++            print(*full);
++            print(*mechanical);
++            print(*aerodynamic);
++            print(*pressure);
++            print(*tangent);
++            std::cout<<'\n';
++        }
++    }
++    throw PressureProbeComplete{};
++
+     // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 request_stop() is non-const.
+     std::stop_source cancelled;
+     REQUIRE(cancelled.request_stop());
+@@ -7000,6 +7077,18 @@
+                 "kind":"gravity","id":"74","acceleration":{"kind":"pchip","times":[-1.25,0,3.75],
+                 "values":[[-3,-6,3],[-2,-5,2],[2,4,0]],"outside":{"kind":"reject"}}
+             }])"));
++            auto declared = a::fragment("Load.pressure");
++            declared.set("id",a::string("75"));
++            declared.field("spatial").set("value",a::parse("[2]"));
++            const auto* tag=std::getenv("PRESSURE_CASE");
++            REQUIRE(tag!=nullptr);
++            const std::string_view variant{tag};
++            REQUIRE((variant=="upper" || variant=="lower" || variant=="twice"));
++            if (variant=="lower")
++                declared.field("region").set("side",a::string("lower"));
++            if (variant=="twice")
++                declared.field("multiplier").set("value",a::parse("[2]"));
++            wire.field("analysis").field("loads").elements.push_back(std::move(declared));
+             // The added degree-six term and its slope vanish at both released
+             // samples, and at startup only its second derivative is nonzero.
+             second_surface.field("attachment")
+@@ -8491,7 +8580,13 @@
+ TEST_CASE("A bare mixed Case retains directed motion and assembles its initial aerodynamic rows",
+           "[mixed-startup][ST-09][V-J1][V-LOAD][verification][negative][UW-D01][UW-D03][UW-D04][J1-"
+           "D03][V-AERO]") {
+-    check_material_assembly(false, false, false, false, MixedSolveCheck::Skip, true);
++    try {
++        check_material_assembly(false, false, false, false, MixedSolveCheck::Skip, true);
++    } catch (const PressureProbeComplete&) {
++        SUCCEED("Captured original J1 right-hand side and pressure directional derivative");
++        return;
++    }
++    FAIL("Missing I38 probe");
+ }
+
+ TEST_CASE("A mixed Case converges its wake and circulation in a gust",
