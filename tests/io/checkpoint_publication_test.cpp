@@ -183,6 +183,41 @@ TEST_CASE("Failed checkpoint saves preserve prior paths and remove only their st
     CHECK(temp_count(dir.path) == 0);
 }
 
+TEST_CASE("An initial checkpoint honors its temporary byte limit and last admissible tick",
+          "[IO4-06][FD-11][V-STATE][negative]") {
+    const Directory dir;
+    ResourcePlan memory{4096};
+    const std::uint64_t tick = 7;
+    PublicationDeadline deadline{
+        &tick, tick,
+        [](const void* clock, std::uint64_t limit) noexcept -> uvlas::core::Result<void> {
+            if (*static_cast<const std::uint64_t*>(clock) >= limit)
+                return std::unexpected(uvlas::core::Failure{
+                    FailureCode::ResourceExceeded, uvlas::core::Operation::SaveCheckpoint});
+            return {};
+        }};
+    auto bounds = limits;
+    bounds.maximum_total_bytes = manifest.size() + payload.size();
+    const auto save = [&] {
+        return publish_checkpoint_directory(dir.path, 7, chunks, bytes_of(manifest), bounds, memory,
+                                            {}, nullptr, &deadline);
+    };
+    const auto expired = save();
+    REQUIRE_FALSE(expired);
+    CHECK(expired.error().code == FailureCode::ResourceExceeded);
+    CHECK(fs::is_empty(dir.path));
+    ++deadline.limit_ns;
+    --bounds.maximum_total_bytes;
+    const auto short_by_one = save();
+    REQUIRE_FALSE(short_by_one);
+    CHECK(short_by_one.error().code == FailureCode::ResourceExceeded);
+    CHECK(fs::is_empty(dir.path));
+    ++bounds.maximum_total_bytes;
+    REQUIRE(save());
+    CHECK(read(dir.path / "checkpoint-7" / "manifest.json") == manifest);
+    CHECK(read(dir.path / "checkpoint-7" / "chunk-first.bin") == payload);
+}
+
 TEST_CASE("Simultaneous checkpoint writers cannot replace the winning directory", "[IO4-06]") {
     const Directory dir;
     constexpr std::string_view first = R"({"schema":"uvlas.checkpoint/1","writer":"first"})";

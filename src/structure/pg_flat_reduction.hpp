@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <stop_token>
 #include <uvlas/numerics/sparse_solve.hpp>
 #include <uvlas/structure/pg_shell_material.hpp>
 #include <uvlas/structure/pg_sparse_chart.hpp>
@@ -90,6 +91,11 @@ public:
     prepare(const PgSparseChart&, PgFlatOriginalResidual, const PgFlatOriginalTangent&,
             core::NumericalGeneration rhs_generation, const PgFlatReductionLimits&,
             core::Workspace&, core::ResourcePlan&) noexcept;
+
+    /// Bind a newly owned projection to the same matrix and exact intervals.
+    /// The source system is consumed only after both retained planes match.
+    [[nodiscard]] core::Result<PgFlatReducedSystem>
+    with_restored_rhs(numerics::PrecisionBuffer<double>&&, const std::stop_token&) && noexcept;
 
     [[nodiscard]] PgSparseChartIdentity chart() const noexcept {
         return chart_;
