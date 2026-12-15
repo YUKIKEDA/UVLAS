@@ -1038,6 +1038,30 @@ void generic_record_checks(SemanticCheck& check, std::uint64_t node) {
         positive("length");
         positive("arc_scale");
     }
+    if (family == "Joint" && check.tag(node) == "weld") {
+        const auto endpoint = [&](std::string_view side, std::string_view key) {
+            const auto target = check.field(node, side);
+            const auto end = present(key);
+            const bool beam = check.tag(target) == "beam";
+            if (beam == end.has_value())
+                return;
+            if (end) {
+                c.current = end;
+                c.reject(SchemaReason::UnknownField);
+            }
+            c.current = node;
+            for (const auto& field : record.fields) {
+                c.work();
+                if (field.name == key) {
+                    c.expected_field = static_cast<std::uint16_t>(&field - record.fields.data());
+                    break;
+                }
+            }
+            c.reject(SchemaReason::MissingField);
+        };
+        endpoint("first", "first_end");
+        endpoint("second", "second_end");
+    }
     if (family == "Joint" && check.tag(node) == "adhesive")
         check.nonempty(check.field(node, "mapping"));
     if (family == "TraceMap") {
@@ -1218,8 +1242,25 @@ void generic_record_checks(SemanticCheck& check, std::uint64_t node) {
     if (family == "ComparisonReference" && check.tag(node) == "file") {
         const auto columns = check.field(node, "columns");
         check.nonempty(columns);
-        check.length(check.field(node, "uncertainty"), check.size(columns));
-        check.each_bound(check.field(node, "uncertainty"), 0, false);
+        const auto uncertainty = check.field(node, "uncertainty");
+        check.length(uncertainty, check.size(columns));
+        check.each_bound(uncertainty, 0, false);
+        // A file may select a subset of the wrench in any order. Only
+        // uncertainty follows columns; budget components retain FD-09 order.
+        const auto nodes = check.s.nodes.values();
+        const auto comparison = nodes[static_cast<std::size_t>(node)].parent;
+        const auto observation =
+            comparison ? nodes[static_cast<std::size_t>(*comparison)].parent : std::nullopt;
+        if (observation && check.record(*observation).family == "Observation" &&
+            check.tag(*observation) == "reaction") {
+            for (std::uint64_t i = 0; i < check.size(columns); ++i) {
+                const auto name = check.text(check.at(columns, i));
+                if (name == "Mx" || name == "My" || name == "Mz") {
+                    const auto component = check.at(uncertainty, i);
+                    nodes[static_cast<std::size_t>(component)].dimensions = {{2, 1, -2, 0}};
+                }
+            }
+        }
     }
     if (family == "ObservationBudget") {
         const auto absolute = check.field(node, "absolute"),

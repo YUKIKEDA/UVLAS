@@ -1,6 +1,6 @@
 #include "case_pg_flat_convergence.hpp"
 
-#include "case_pg_flat_observation_fields.hpp"
+#include "case_pg_flat_observation_budget.hpp"
 #include "structure/pg_reference_projection.hpp"
 
 namespace uvlas::coupling::detail {
@@ -17,57 +17,12 @@ using pg::detail::partition_take;
 using pg::detail::ReferenceArithmetic;
 
 constexpr auto operation = core::Operation::AdvanceTrial;
-constexpr io::SchemaDimension dimensionless{{0, 0, 0, 0}}, metres{{1, 0, 0, 0}},
-    force{{1, 1, -2, 0}}, moment{{2, 1, -2, 0}};
-using Group = decltype(std::declval<schema::ErrorGroupRequired>().kind.selected());
-
-template <class Field>
-R nonnegative_si(const io::SiCase& source, Field field, io::SchemaDimension units,
-                 ReferenceArithmetic& math) {
-    auto number = read_case_pg_flat_observation_scalar(source, field, units, math);
-    if (number.sign() < 0)
-        partition_fail(core::FailureCode::InvalidInput);
-    return number;
-}
-
-template <class Field>
-R component_budget(const io::SiCase& source, const Field& budget, core::Index axis, const R& scale,
-                   io::SchemaDimension units, ReferenceArithmetic& math) {
-    const auto absolute =
-        nonnegative_si(source, partition_take(budget.absolute.at(axis)), units, math);
-    const auto relative =
-        nonnegative_si(source, partition_take(budget.relative.at(axis)), dimensionless, math);
-    return math.add(absolute, math.mul(relative, scale));
-}
-
-using BudgetGroups = decltype(std::declval<schema::ObservationBudget>().groups);
-
-std::optional<schema::ErrorGroupRequired> group_budget(const BudgetGroups& groups, Group kind,
-                                                       ReferenceArithmetic& math) {
-    auto representative = kind;
-    for (core::Index i = 0; std::cmp_less(i, groups.size()); ++i) {
-        math.visit(1);
-        const auto group = partition_take(groups.at(i)).record();
-        if (const auto* cover = std::get_if<schema::ErrorGroupCoveredBy>(&group);
-            cover != nullptr && cover->kind.selected() == kind) {
-            representative = cover->representative.selected();
-            break;
-        }
-    }
-    for (core::Index i = 0; std::cmp_less(i, groups.size()); ++i) {
-        math.visit(1);
-        const auto group = partition_take(groups.at(i)).record();
-        if (const auto* required = std::get_if<schema::ErrorGroupRequired>(&group);
-            required != nullptr && required->kind.selected() == representative)
-            return *required;
-    }
-    return {};
-}
 
 template <class Observation>
 void fill_limit(const io::SiCase& source, const Observation& observation,
                 CasePgFlatObservationKind kind, const R& twenty, CasePgFlatObservationLimit& result,
                 ReferenceArithmetic& math) {
+    using namespace flat_observation_budget;
     const auto basis = observation.basis.record();
     require_case_pg_flat_observation_condition(source,
                                                std::get_if<schema::BasisWorldMaterial>(&basis),
