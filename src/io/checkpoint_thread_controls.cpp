@@ -14,7 +14,7 @@ using core::Operation;
 using core::Result;
 
 constexpr std::uint64_t version = 1;
-constexpr core::Index field_count = 5;
+constexpr core::Index field_count = checkpoint_thread_controls_words;
 constexpr std::array shape{field_count};
 using Fields = std::array<std::uint64_t, field_count>;
 

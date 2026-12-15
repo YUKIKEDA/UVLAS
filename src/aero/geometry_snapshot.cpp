@@ -1086,6 +1086,67 @@ AeroResult<FacetScatter> OwnedGeometry::scatter(FacetId id) const noexcept {
                                         : QuadLRScatter{{1, 0, 0, 1, 0, 1}}};
 }
 
+namespace {
+[[nodiscard]] bool same_query_word(double a, double b) noexcept {
+    return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
+}
+} // namespace
+
+bool same_retained_scalar(const ScalarWords& a, const ScalarWords& b) noexcept {
+    if (const auto* left = std::get_if<SingleWord>(&a)) {
+        const auto* right = std::get_if<SingleWord>(&b);
+        return right != nullptr && same_query_word(left->value, right->value);
+    }
+    const auto* left = std::get_if<DoubleWord>(&a);
+    const auto* right = std::get_if<DoubleWord>(&b);
+    return left != nullptr && right != nullptr && same_query_word(left->high, right->high) &&
+           same_query_word(left->low, right->low);
+}
+namespace {
+[[nodiscard]] bool same_point_words(const PointWords& a, const PointWords& b) noexcept {
+    if (const auto* left = std::get_if<FreeSingle>(&a)) {
+        const auto* right = std::get_if<FreeSingle>(&b);
+        return right != nullptr && std::ranges::equal(left->words, right->words, same_query_word);
+    }
+    const auto* left = std::get_if<FreeDouble>(&a);
+    const auto* right = std::get_if<FreeDouble>(&b);
+    return left != nullptr && right != nullptr &&
+           std::ranges::equal(left->high, right->high, same_query_word) &&
+           std::ranges::equal(left->low, right->low, same_query_word);
+}
+} // namespace
+
+bool same_query_request(const QueryRequest& a, const QueryRequest& b) noexcept {
+    if (a.id != b.id)
+        return false;
+    if (const auto* left = std::get_if<FreePoint>(&a.definition)) {
+        const auto* right = std::get_if<FreePoint>(&b.definition);
+        return right != nullptr && same_point_words(left->words, right->words);
+    }
+    if (const auto* left = std::get_if<SourceVertex>(&a.definition)) {
+        const auto* right = std::get_if<SourceVertex>(&b.definition);
+        return right != nullptr && left->point == right->point;
+    }
+    if (const auto* left = std::get_if<SourceEdgePoint>(&a.definition)) {
+        const auto* right = std::get_if<SourceEdgePoint>(&b.definition);
+        return right != nullptr && left->edge == right->edge &&
+               same_retained_scalar(left->t, right->t);
+    }
+    const auto* left = std::get_if<SourceFacePoint>(&a.definition);
+    const auto* right = std::get_if<SourceFacePoint>(&b.definition);
+    return left != nullptr && right != nullptr && left->facet == right->facet &&
+           same_retained_scalar(left->u, right->u) && same_retained_scalar(left->v, right->v);
+}
+
+bool ResolvedQuery::same_binding(const ResolvedQuery& other) const noexcept {
+    if (!active() || !other.active() || geometry_ != other.geometry_ ||
+        !same_context(context_, other.context_))
+        return false;
+    const auto left = definition();
+    const auto right = other.definition();
+    return left && right && same_query_request(*left, *right);
+}
+
 AeroResult<QueryRequest> ResolvedQuery::definition() const noexcept {
     return guarded(context_, [&]() -> AeroResult<QueryRequest> {
         if (!active())

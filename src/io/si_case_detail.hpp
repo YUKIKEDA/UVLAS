@@ -1,6 +1,7 @@
 #pragma once
 
 #include "case_schema_storage.hpp"
+#include "schema_identity.hpp"
 #include "si_interval.hpp"
 #include "si_program.hpp"
 
@@ -168,7 +169,6 @@ struct SiFactory {
         slot.requirement_ = view;
     }
 };
-[[nodiscard]] bool same_identity(const SchemaIdentity&, const SchemaIdentity&) noexcept;
 [[nodiscard]] std::uint64_t si_snapshot_bytes(SiContext&, const InputDocumentData&);
 void si_clone_snapshot(SiContext&, const InputDocumentData&, InputDocumentData&);
 [[nodiscard]] std::uint64_t si_schema_clone_bytes(SiContext&, const SchemaData&);
