@@ -5,6 +5,7 @@
 #include "aero/p1_shared_kernel.hpp"
 #include "case_aero_attachment_stages.hpp"
 #include "case_material_surface_model.hpp"
+#include "fixed_wake_transport.hpp"
 #include "io/si_case_detail.hpp"
 
 #include <algorithm>
@@ -331,6 +332,7 @@ struct PgAeroTrialData {
     a::P1ActionStamp stamp{};
     std::optional<a::GlobalContactState> contact;
     std::optional<MixedClock> clock;
+    std::optional<WakeMaterialTransition> wake;
     core::PlannedBuffer<std::optional<PgAeroTrialRow>> rows;
     core::PlannedBuffer<std::optional<EdgeMidpointVelocity>> midpoints;
 };
@@ -400,6 +402,17 @@ std::optional<CaseFlowClockQuery> PgAeroTrial::clock_address() const noexcept {
             return clock->address;
     }
     return {};
+}
+
+core::Result<std::reference_wrapper<const WakeMaterialTransition>>
+PgAeroTrial::wake_material() const& noexcept {
+    if (data_.size() != 0) {
+        const auto records = data_.values();
+        const auto& wake = records.front().wake;
+        if (wake)
+            return std::cref(*wake);
+    }
+    return std::unexpected(core::Failure{InvalidInput, operation});
 }
 
 core::Result<core::PlannedBuffer<std::optional<DiscreteLoadVector>>>
@@ -496,9 +509,19 @@ struct PgAeroBuilder {
         const auto identity = take(checked.identity());
         const auto declarations = take(checked.root()).model.record().aero_surfaces;
         const auto& structural = map.case_surface_;
-        if (!structural || !io::detail::same_identity(identity, structural->source) ||
-            !structural->topology.same_owner(take(contact.reference_topology())))
+        if (!structural || !io::detail::same_identity(identity, structural->source))
             reject(StaleGeneration);
+        // The material transition checks parent against trial. Here we
+        // connect the structural map to that parent, or directly to the
+        // unchanged contact for a trial without a wake transition.
+        const auto& reference = mixed.wake ? mixed.wake->parent.contact : contact;
+        const auto topology = take(reference.reference_topology());
+        if (!structural->topology.same_owner(topology)) {
+            if (!mixed.wake)
+                reject(StaleGeneration);
+            account(work, take(structural->topology.check_same_bound_reference(
+                              topology, remaining(work), work.stop)));
+        }
         if (mixed.surfaces.empty() || mixed.surfaces.size() != declarations.size() ||
             mixed.surfaces.size() - 1 != motion.inputs.size())
             reject(InvalidInput);
@@ -768,10 +791,20 @@ struct PgAeroBuilder {
         auto contact = take(a::check_global_geometry(chart.topology, geometry, contact_limits,
                                                      global, memory, stop));
         account(work, take(contact.work_plan()).executed_steps);
-        if (mixed != nullptr && mixed->assembly != nullptr)
-            verify_case_surfaces(map, *mixed, contact, work);
         auto result = allocate<PgAeroTrialData>(memory, 1);
         auto& out = result.values().front();
+        if (mixed != nullptr && mixed->assembly != nullptr) {
+            verify_case_surfaces(map, *mixed, contact, work);
+            const auto& assembly = *mixed->assembly;
+            if (const auto* wake = assembly.wake) {
+                auto budget = wake->limits;
+                budget.maximum_steps = std::min(budget.maximum_steps, remaining(work));
+                out.wake.emplace(take(prepare_wake_material_transition(
+                    mixed->source, {assembly.clock, assembly.current_clock, assembly.address},
+                    wake->parent, {contact, wake->points}, wake->epoch, budget, memory, stop)));
+                account(work, out.wake->used_steps());
+            }
+        }
         if (prescribed_row_count >
             static_cast<std::uint64_t>(std::numeric_limits<core::Index>::max()) -
                 map.data_->rows.size())
