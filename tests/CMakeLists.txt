@@ -1059,6 +1059,7 @@ if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 uvlas_add_test(structure.pg_joint_fold
+    TEST_SPEC "~[pg-layer-assembly]"
     LABELS verification negative V-PG V-JOINT CN-D01 CN-D03 CN-D07 CN-D08 N4-04 N4-05
     CONFIGURATIONS Release
     TIMEOUT 240
@@ -1066,6 +1067,14 @@ uvlas_add_test(structure.pg_joint_fold
             structure/pg_joint_fold_solve.cpp structure/pg_flat_joint_response_test.cpp
     LIBS uvlas_structure Boost::headers uvlas::eigen)
 target_include_directories(uvlas_test_structure_pg_joint_fold PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
+
+if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_test(NAME structure.pg_joint_layers
+        COMMAND uvlas_test_structure_pg_joint_fold "[pg-layer-assembly]" ${pg_joint_configs})
+    set_tests_properties(structure.pg_joint_layers PROPERTIES
+        LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08"
+        TIMEOUT 240)
+endif()
 
 uvlas_add_test(structure.pg_joint_mass
     LABELS verification negative V-PG V-JOINT CN-D01 CN-D03 CN-D07 CN-D08 CN-D09

@@ -8,8 +8,89 @@ using namespace pg_trace_test;
 using namespace uvlas::structure::detail;
 using pg_joint_panel::exact;
 using pg_joint_panel::panel_at;
-TEST_CASE("Three flat patches return a qualified static KKT response",
-          "[V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][N4-04][N4-05][verification][negative]") {
+// Number layers by increasing global z in the base and increasing global x in the rib.
+// Use only this numbering, never the source's endpoint bindings, to predict jumps.
+void verify_assembly(const PgGlobalConstraints& system, const std::vector<PgPreparedPatch>& panels,
+                     std::size_t layers, Fixture& f, const PgReferenceLimits& limits,
+                     core::Workspace& workspace, core::ResourcePlan& plan) {
+    const auto n = panels.front().reference_coordinates().size();
+    const auto shift = [](std::size_t p) -> Q { return (p + 1) * (p + 1); };
+    std::vector<PgCartesianExactPosition> u;
+    u.reserve(panels.size() * n);
+    for (std::size_t i = 0; i < panels.size(); ++i) {
+        const auto& panel = panels[i];
+        for (std::size_t j = 0; j < n; ++j) {
+            const auto x = q(panel.reference_coordinates()[j][0]);
+            const Q jump = q(panel.translation()[j]) * shift(i);
+            u.push_back({exact(f, x), exact(f, jump), exact(f, 2 * x - jump)});
+        }
+    }
+    const auto displacement = take(system.apply({system.layout(), u}, limits, workspace, plan));
+    std::vector<PgCartesianExactPosition> dual(system.original_rows().size());
+    std::vector<Q> expected(panels.size());
+    Q work{};
+    REQUIRE(system.sources().size() == 6 * layers - 3);
+    for (std::size_t i = 0; i < system.sources().size(); ++i) {
+        CAPTURE(i);
+        const auto& source = system.sources()[i];
+        std::size_t a = i, b = i;
+        if (i >= 3 * layers) {
+            const auto part = (i - 3 * layers) / (layers - 1), j = (i - 3 * layers) % (layers - 1);
+            a = part * layers + j + (part == 2 ? 1 : 0);
+            b = part * layers + j + (part == 2 ? 0 : 1);
+        } else if (i >= 2 * layers)
+            a = 2 * layers - 1;
+        else if (i >= layers)
+            a = i - layers;
+        const Q difference = shift(a) - (i < layers ? Q{} : shift(b));
+        const Q force = i + 1;
+        expected.at(a) += force;
+        if (i >= layers)
+            expected.at(b) -= force;
+        work += 3 * force * difference;
+        REQUIRE(source.overlaps == (i < 3 * layers ? 2 : 4));
+        const Q per_cell = force / source.overlaps;
+        core::Index count = 0;
+        for (core::Index r = 0; r < source.rows; ++r) {
+            const auto j = static_cast<std::size_t>(source.first_row + r);
+            const auto& row = system.original_rows()[j];
+            const auto& value = displacement.values()[j];
+            const bool constant = row.field == PgCoefficientField::R && row.power == 0;
+            CHECK(q(value[0]) == 0);
+            CHECK(q(value[1]) == (constant ? difference : Q{}));
+            CHECK(q(value[2]) == (constant ? -difference : Q{}));
+            if (constant) {
+                ++count;
+                dual[j] = {exact(f, per_cell), exact(f, 2 * per_cell), exact(f, -per_cell)};
+            }
+        }
+        CHECK(count == source.overlaps);
+    }
+    const auto reaction = take(system.transpose(dual, limits, workspace, plan));
+    REQUIRE(reaction.size() == u.size());
+    Q actual{};
+    for (std::size_t i = 0; i < panels.size(); ++i) {
+        std::array<Q, 3> resultant{};
+        for (std::size_t j = 0; j < n; ++j)
+            for (std::size_t d = 0; d < 3; ++d) {
+                const auto index = i * n + j;
+                const auto component = q(reaction.values()[index][d]);
+                resultant[d] += q(panels[i].translation()[j]) * component;
+                actual += q(u[index][d]) * component;
+            }
+        CHECK(resultant[0] == expected[i]);
+        CHECK(resultant[1] == 2 * expected[i]);
+        CHECK(resultant[2] == -expected[i]);
+    }
+    CHECK(actual == work);
+    const auto last = panels.size() - 1;
+    const auto reversed = PgFullTrace::prepare_flat_layers(panels[last - 1], panels[last],
+                                                           {limits, 100000}, workspace, plan);
+    REQUIRE_FALSE(reversed);
+    CHECK(reversed.error().code == core::FailureCode::GeometryInvalid);
+}
+void verify(int twentieths, std::size_t layers) {
+    CAPTURE(twentieths, layers);
     Fixture f;
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
     core::ResourcePlan plan{profile};
@@ -18,40 +99,86 @@ TEST_CASE("Three flat patches return a qualified static KKT response",
     limits.maximum_partition_visits = 500000000;
     limits.algebra.maximum_value_bits = 65536;
     limits.algebra.maximum_work_bits = 262144;
-    const Q h = Q{1} / 10;
-    const auto zero = f.r("0"), one = f.r("1"), half = f.r("1", "2");
-    const auto a = panel_at(1 - h, h, 0, 0, false, workspace, plan),
-               b = panel_at(h, h, 1 - h, 0, false, workspace, plan),
-               c = panel_at(Q{1} / 2, h, 1 - h / 2, h / 2, true, workspace, plan);
-    const auto start = vertical_edges(f, a, 0, 1);
-    const auto support = edge_spans(start, zero, one);
-    const auto root = take(PgFullTrace::prepare_support(a, support, take(a.info()).identity,
-                                                        a.reference_coordinates(), {limits, 100000},
-                                                        workspace, plan));
-    const auto ab = take(PgFullTrace::prepare(a, edge_spans(vertical_edges(f, a, 1, 1), zero, one),
-                                              b, edge_spans(vertical_edges(f, b, 0, 1), zero, one),
-                                              {limits, 100000}, workspace, plan));
-    const auto bc = take(PgFullTrace::prepare_flat_branch(b, PgFlatSurface::Upper, half, c,
-                                                          {limits, 100000}, workspace, plan));
-    std::vector patches{PgConstraintPatchBinding{numerics::PatchId{1}, a},
-                        PgConstraintPatchBinding{numerics::PatchId{2}, b},
-                        PgConstraintPatchBinding{numerics::PatchId{3}, c}};
-    std::vector traces{PgConstraintTraceBinding{PgConstraintId{1}, root, 0, {}},
-                       PgConstraintTraceBinding{PgConstraintId{2}, ab, 0, core::Index{1}},
-                       PgConstraintTraceBinding{PgConstraintId{3}, bc, 1, core::Index{2}}};
-    auto global = take(PgGlobalConstraints::prepare(patches, traces, {limits, 3, 3, 8192, 200000},
-                                                    workspace, plan));
+    const Q h = Q{twentieths} / 20, depth = h / layers;
+    const auto zero = f.r("0"), one = f.r("1");
+    std::vector<PgPreparedPatch> panels;
+    panels.reserve(3 * layers);
+    for (std::size_t part = 0; part < 3; ++part) {
+        for (std::size_t j = 0; j < layers; ++j) {
+            const Q offset = (2 * j + 1) * depth / 2;
+            if (part == 2)
+                panels.push_back(
+                    panel_at(Q{1} / 2, depth, 1 - h + offset, h / 2, true, workspace, plan));
+            else
+                panels.push_back(panel_at(part ? h : 1 - h, depth, part ? 1 - h : Q{},
+                                          offset - h / 2, false, workspace, plan));
+        }
+    }
+    std::vector<PgConstraintPatchBinding> patches;
+    patches.reserve(panels.size());
+    for (const auto& panel : panels)
+        patches.emplace_back(numerics::PatchId{patches.size() + 1}, panel);
+    const auto n = panels.front().reference_coordinates().size();
+    for (const auto& panel : panels)
+        REQUIRE(panel.reference_coordinates().size() == n);
+    std::vector<PgFullTrace> faces;
+    std::vector<PgConstraintTraceBinding> traces;
+    faces.reserve(6 * layers - 3);
+    traces.reserve(6 * layers - 3);
+    const auto bind = [&](PgFullTrace trace, std::size_t a, std::optional<core::Index> b = {}) {
+        REQUIRE(faces.size() < faces.capacity());
+        faces.push_back(std::move(trace));
+        traces.emplace_back(PgConstraintId{faces.size()}, faces.back(), static_cast<core::Index>(a),
+                            b);
+    };
+    const PgTraceLimits caps{limits, 100000};
+    for (std::size_t j = 0; j < layers; ++j) {
+        const auto& a = panels[j];
+        const auto start = vertical_edges(f, a, 0, 1);
+        bind(take(PgFullTrace::prepare_support(a, edge_spans(start, zero, one),
+                                               take(a.info()).identity, a.reference_coordinates(),
+                                               caps, workspace, plan)),
+             j);
+    }
+    for (std::size_t j = 0; j < layers; ++j) {
+        const auto& a = panels[j];
+        const auto& b = panels[layers + j];
+        const auto right = vertical_edges(f, a, 1, 1), left = vertical_edges(f, b, 0, 1);
+        bind(take(PgFullTrace::prepare(a, edge_spans(right, zero, one), b,
+                                       edge_spans(left, zero, one), caps, workspace, plan)),
+             j, static_cast<core::Index>(layers + j));
+    }
+    for (std::size_t j = 0; j < layers; ++j) {
+        const auto top = 2 * layers - 1, rib = 2 * layers + j;
+        const auto centre = exact(f, Q{2 * j + 1} / (2 * layers));
+        bind(take(PgFullTrace::prepare_flat_branch(panels[top], PgFlatSurface::Upper, centre,
+                                                   panels[rib], caps, workspace, plan)),
+             top, static_cast<core::Index>(rib));
+    }
+    for (std::size_t part = 0; part < 3; ++part)
+        for (std::size_t j = 0; j + 1 < layers; ++j) {
+            const auto i = part * layers + j;
+            const auto lower = part == 2 ? i + 1 : i, upper = part == 2 ? i : i + 1;
+            bind(take(PgFullTrace::prepare_flat_layers(panels[lower], panels[upper], caps,
+                                                       workspace, plan)),
+                 lower, static_cast<core::Index>(upper));
+        }
+    REQUIRE(faces.size() == 6 * layers - 3);
+    auto global = take(PgGlobalConstraints::prepare(
+        patches, traces, {limits, panels.size(), traces.size(), 8192 * layers, 500000 * layers},
+        workspace, plan));
+    if (layers > 1) {
+        verify_assembly(global, panels, layers, f, limits, workspace, plan);
+        return;
+    }
     auto chart = take(
         PgSparseChart::prepare(std::move(global), {limits, 400, 400, 100000}, workspace, plan));
     const auto id = take(chart.identity());
     const auto law = take(PgShellElasticLaw::prepare(PgIsotropicElasticity{f.r("1000"), zero},
                                                      f.r("2"), limits, plan));
-    const auto n = c.reference_coordinates().size();
-    REQUIRE(a.reference_coordinates().size() == n);
-    REQUIRE(b.reference_coordinates().size() == n);
+    const auto& c = panels[2];
     REQUIRE(chart.pivots().size() == 131);
-    // Uniform unit resultant at s=1. Integrate the width cell and depth;
-    // mean of z^2/2 on [-1/4,1/4] is 1/96.
+    // Uniform unit resultant at s=1. Mean of z^2/2 on [-5h/2,5h/2] is 25h^2/24.
     const auto* rank = take(take(c.conditioning().reference_basis())->rank());
     const auto rows = take(rank->rows());
     std::vector<PgCartesianExactPosition> load(3 * n);
@@ -63,7 +190,7 @@ TEST_CASE("Three flat patches return a qualified static KKT response",
                 continue;
             const auto coeff = take(c.conditioning().coefficient(
                 {static_cast<core::Index>(j)}, static_cast<core::Index>(i), limits, plan));
-            const Q scale = row.field == PgCoefficientField::C ? Q{1} / 96 : Q{1};
+            const Q scale = row.field == PgCoefficientField::C ? Q{25} * h * h / 24 : Q{1};
             weight += q(coeff) * scale / (2 * (row.powers.second + 1));
         }
         load[2 * n + j][0] = exact(f, weight);
@@ -190,7 +317,7 @@ TEST_CASE("Three flat patches return a qualified static KKT response",
             check(forces[j][1]);
             check(forces[j][2]);
             check(moments[j][0]);
-            check(moments[j][1] - sign * Q{11} / 20);
+            check(moments[j][1] - sign * (1 + h) / 2);
             check(moments[j][2] + sign * Q{1} / 10);
         }
     }
@@ -207,7 +334,7 @@ TEST_CASE("Three flat patches return a qualified static KKT response",
     CHECK(max_gap < q(gap));
     CHECK(max_residual < q(balance));
     CHECK(abs(external - q(response.twice_strain_energy_joules)) < q(work));
-    const auto expected = pg_fold::single_layer_response();
+    const auto expected = pg_fold::single_layer_response(twentieths);
     CHECK(expected.gap < 1e-9);
     CHECK(expected.residual < 1e-8);
     const auto tip = external.convert_to<double>();
@@ -216,5 +343,18 @@ TEST_CASE("Three flat patches return a qualified static KKT response",
             max_residual.convert_to<double>(), joint_work.convert_to<double>());
     CHECK(difference < 1e-8);
     CHECK(take(chart.identity()) == id);
+}
+TEST_CASE("Three flat patches return a qualified static KKT response",
+          "[V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][N4-04][N4-05][verification][negative]") {
+    for (const int h : {1, 2})
+        verify(h, 1);
+}
+
+TEST_CASE(
+    "Folded layers preserve every original jump and dual resultant",
+    "[pg-layer-assembly][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][verification][negative]") {
+    for (const int h : {1, 2})
+        for (const std::size_t l : {2U, 4U})
+            verify(h, l);
 }
 } // namespace
