@@ -311,7 +311,9 @@ a::JsonToken material_chart_fixture() {
     attachment.set("material_map", map);
     return wire;
 }
-uvlas::aero::detail::GlobalContactState material_quad_contact(core::ResourcePlan& plan) {
+uvlas::aero::detail::GlobalContactState
+material_quad_contact(core::ResourcePlan& plan,
+                      aero::detail::GeometryContext context = test_geometry::context()) {
     namespace ae = uvlas::aero::detail;
     constexpr std::array ids{ae::PointId{101}, ae::PointId{102}, ae::PointId{103},
                              ae::PointId{104}, ae::PointId{105}, ae::PointId{106}};
@@ -357,17 +359,9 @@ uvlas::aero::detail::GlobalContactState material_quad_contact(core::ResourcePlan
                                          {facet_right, ae::FacetId{203}}}};
     const std::array bands{band};
     const ae::SinglePositions points{xyz};
-    const ae::GeometryInput input{ids,
-                                  bindings,
-                                  points,
-                                  points,
-                                  edges,
-                                  face_data,
-                                  bands,
-                                  {},
-                                  quads,
-                                  ae::SingleWord{.125},
-                                  test_geometry::context()};
+    const ae::GeometryInput input{ids,       bindings, points, points, edges,
+                                  face_data, bands,    {},     quads,  ae::SingleWord{.125},
+                                  context};
     auto geometry_work = test_geometry::workspace(plan);
     const auto owned = test_geometry::take(
         ae::prepare_owned_geometry(input, test_geometry::limits(), *geometry_work, plan));
@@ -387,7 +381,8 @@ void verify_surface_original_loads(const io::SiCase& typed,
                                    const c::CaseMaterialSurfaceModel& material,
                                    const aero::detail::GlobalContactState& contact,
                                    const PgPreparedPatch& patch_ready,
-                                   const PgReferenceLimits& preparation, core::ResourcePlan& plan) {
+                                   const PgReferenceLimits& preparation, core::ResourcePlan& plan,
+                                   const c::CaseMaterialSurfaceModel* stale) {
     namespace ae = aero::detail;
     namespace ls = numerics::linear;
     const auto owner = contact.geometry();
@@ -432,17 +427,11 @@ void verify_surface_original_loads(const io::SiCase& typed,
     load_spec.retention = c::DiscreteLoadRetention::OriginalRows;
     const c::CaseUniformFlowLimits uniform{motion_exact_limits(), motion_limits.curve, 100};
     ae::UniformFlowWorkspace flow_work;
-    const auto field =
-        take(c::prepare_case_uniform_flow(typed, stamp, {}, flow_work, uniform, plan));
     constexpr std::array<std::uint32_t, 1> one{1}, four{4}, five{5}, billion{1000000000};
     const p::RationalView instant{1, five, four}, unit{1, one, one}, error{1, one, billion},
         no_relative{0, {}, one};
     const c::CaseFlowComponentBudget component{unit, error, no_relative};
     const std::array budgets{component, component, component};
-    auto sampled = take(c::evaluate_case_uniform_flow(field, field, {stamp, instant}, flow_work,
-                                                      uniform.flow, plan));
-    auto ambient = take(c::project_case_uniform_flow(
-        std::move(sampled), {core::Precision::TwoWord, budgets, budgets, {4096, case_budget}}));
 
     const c::DiscreteNonpenetrationLimits limits{
         {core::Precision::TwoWord, 1e-12},
@@ -483,10 +472,6 @@ void verify_surface_original_loads(const io::SiCase& typed,
     ae::SharedP1Workspace shared;
     auto local = take(ae::LocalPacketWorkspace::create(plan));
     auto kernel = take(ae::P1Workspace::create(plan));
-    const auto loads = take(c::solve_discrete_circulation_loads(
-        boundary, load_spec, std::move(ambient), limits, request, *geometry_work, shared, *local,
-        *kernel, plan));
-
     const PgPreparedReferenceProjection projection{
         core::Precision::TwoWord, 1e-13, 1e-13, 1e-13, 1e-13, 1e-13};
     const PgVolumePositionLimits apply{steps, 1e-9, {}};
@@ -502,42 +487,108 @@ void verify_surface_original_loads(const io::SiCase& typed,
         const Q exponent{std::scalbn(1., value.exponent())};
         return std::pair<Q, Q>{mantissa * exponent, Q{value.radius()} * exponent};
     };
-    std::size_t checked = 0;
-    for (std::size_t index = 0; index < loads.original_count(); ++index) {
-        const auto load = take(loads.original(index));
-        const bool on_left = load.facet == ae::FacetId{200} && load.local_vertex == 2;
-        const bool on_right = load.facet == ae::FacetId{202} && load.local_vertex == 0;
-        if (load.edge || (!on_left && !on_right))
-            continue;
-        CAPTURE(index, on_left);
-        CHECK(load.canonical == ae::PointId{102});
-        const auto result = take(
-            material.pullback(loads, index, patch_ready, projection, preparation, apply, plan));
-        CHECK(result.surface.surface_id == (on_left ? 1U : 2U));
-        CHECK(result.original_site.span_knot == (on_left ? 1 : 0));
-        CHECK(result.patch == take(patch_ready.info()).identity);
-        REQUIRE(result.force.size() == patch_ready.translation().size());
-        Q work{}, radius{};
-        for (std::size_t column = 0; column < result.force.size(); ++column) {
-            const auto& row = result.force.values()[column];
-            if (!row) {
-                FAIL("The routed force must own each structure column");
-                return;
+    const bool with_gust = stale != nullptr;
+    const auto verify_loads = [&](const auto& loads) {
+        std::size_t checked = 0;
+        std::array<bool, 2> edge_checked{};
+        for (std::size_t index = 0; index < loads.original_count(); ++index) {
+            const auto load = take(loads.original(index));
+            const bool on_left = load.facet == ae::FacetId{200} && load.local_vertex == 2;
+            const bool on_right = load.facet == ae::FacetId{202} && load.local_vertex == 0;
+            if (!on_left && !on_right)
+                continue;
+            // At the common point the two exterior edges each contribute
+            // half of their own force. Ignore the shared interior edge.
+            if (load.edge &&
+                (!with_gust || *load.edge != (on_left ? ae::EdgeId{1} : ae::EdgeId{6})))
+                continue;
+            CAPTURE(index, on_left);
+            CHECK(load.canonical == ae::PointId{102});
+            const auto result = take(
+                material.pullback(loads, index, patch_ready, projection, preparation, apply, plan));
+            CHECK(result.surface.surface_id == (on_left ? 1U : 2U));
+            CHECK(result.original_site.span_knot == (on_left ? 1 : 0));
+            CHECK(result.patch == take(patch_ready.info()).identity);
+            REQUIRE(result.force.size() == patch_ready.translation().size());
+            for (std::size_t axis = 0; axis < load.force.size(); ++axis) {
+                Q work{}, radius{};
+                for (std::size_t column = 0; column < result.force.size(); ++column) {
+                    const auto& row = result.force.values()[column];
+                    if (!row) {
+                        FAIL("The routed force must own each structure column");
+                        return;
+                    }
+                    const auto [center, width] = encode((*row)[axis]);
+                    const auto z = q(patch_ready.translation()[column]);
+                    work += z * center;
+                    radius += abs(z) * width;
+                }
+                const auto [expected, tolerance] = encode(load.force[axis]);
+                CHECK(abs(work - expected) <= radius + tolerance + Q{1e-9});
+                if (load.edge) {
+                    const auto edge = take(loads.edge(on_left ? 0U : 4U));
+                    REQUIRE(edge.edge == *load.edge);
+                    const auto [force, width] = encode(edge.force[axis]);
+                    if (axis == 2)
+                        REQUIRE(abs(force) > width + Q{1e-8});
+                    CHECK(abs(2 * work - force) <= 2 * radius + width + Q{2e-9});
+                } else if (axis == 2) {
+                    REQUIRE(abs(expected) > Q{1} / 100);
+                }
             }
-            const auto [center, width] = encode((*row)[2]);
-            const auto z = q(patch_ready.translation()[column]);
-            work += z * center;
-            radius += abs(z) * width;
+            if (load.edge) {
+                const auto side = on_left ? 0U : 1U;
+                CHECK_FALSE(edge_checked[side]);
+                edge_checked[side] = true;
+            } else {
+                ++checked;
+            }
         }
-        const auto [expected, tolerance] = encode(load.force[2]);
-        REQUIRE(abs(expected) > Q{1} / 100);
-        CHECK(abs(work - expected) <= radius + tolerance + Q{1e-9});
-        ++checked;
+        CHECK(checked == 2);
+        CHECK(edge_checked[0] == with_gust);
+        CHECK(edge_checked[1] == with_gust);
+        const auto invalid = material.pullback(loads, loads.original_count(), patch_ready,
+                                               projection, preparation, apply, plan);
+        REQUIRE_FALSE(invalid);
+        CHECK(invalid.error().code == core::FailureCode::InvalidInput);
+    };
+    if (with_gust) {
+        constexpr auto representation = core::Precision::TwoWord;
+        const c::CaseKnownFlowLimits known_limits{uniform, 2048, 50'000};
+        const auto known =
+            take(c::prepare_case_known_flow(typed, stamp, {}, flow_work, known_limits, plan));
+        const std::array gradient{component, component, component, component, component,
+                                  component, component, component, component};
+        const c::DiscreteKnownFlowInput flow{known,
+                                             known,
+                                             {stamp, instant},
+                                             {representation, budgets, budgets, gradient},
+                                             known_limits,
+                                             geometry_limits,
+                                             *geometry_work,
+                                             flow_work};
+        const auto loads =
+            take(c::solve_discrete_known_loads(boundary, load_spec, flow, std::monostate{}, limits,
+                                               request, shared, *local, *kernel, plan));
+        const auto source = take(loads.source());
+        CHECK(source.context == geometry.context());
+        CHECK(source.geometry == test_geometry::take(geometry.identity()));
+        CHECK(source.stamp == trial);
+        check_failure(stale->pullback(loads, 0, patch_ready, projection, preparation, apply, plan),
+                      core::FailureCode::StaleGeneration);
+        verify_loads(loads);
+    } else {
+        const auto field =
+            take(c::prepare_case_uniform_flow(typed, stamp, {}, flow_work, uniform, plan));
+        auto sampled = take(c::evaluate_case_uniform_flow(field, field, {stamp, instant}, flow_work,
+                                                          uniform.flow, plan));
+        auto ambient = take(c::project_case_uniform_flow(
+            std::move(sampled), {core::Precision::TwoWord, budgets, budgets, {4096, case_budget}}));
+        const auto loads = take(c::solve_discrete_circulation_loads(
+            boundary, load_spec, std::move(ambient), limits, request, *geometry_work, shared,
+            *local, *kernel, plan));
+        verify_loads(loads);
     }
-    CHECK(checked == 2);
-    check_failure(material.pullback(loads, loads.original_count(), patch_ready, projection,
-                                    preparation, apply, plan),
-                  core::FailureCode::InvalidInput);
 }
 } // namespace
 
@@ -1569,13 +1620,23 @@ TEST_CASE(
 TEST_CASE("Case material assembly qualifies every surface and its shared original vertices",
           "[verification][negative][AE-02][SH-D05][SH-D06][V-MULTI]") {
     namespace ae = uvlas::aero::detail;
-    bool displaced = false;
+    bool displaced = false, with_gust = false;
     SECTION("The two qualified sides share the same exact row") {}
+    SECTION("The same original rows receive a spatially varying known flow load") {
+        with_gust = true;
+    }
     SECTION("Individually qualified nearby sides cannot share one canonical point") {
         displaced = true;
     }
     auto wire = a::root("coupled_transient");
     wire.field("units").set("length", a::string("m"));
+    if (with_gust) {
+        wire.field("units").set("angle", a::string("rad"));
+        wire.field("flow").set(
+            "gust",
+            a::parse(
+                R"({"kind":"sine","amplitude":{"kind":"constant","value":[0.25]},"direction":[0,0,1],"wavevector":[0,1,0],"angular_frequency":1,"phase":0,"origin":[0,0,0],"time_origin":0})"));
+    }
     wire.field("numerics").field("patch").set("geometry_error", a::parse("0.000001"));
     wire.set("model", material_chart_fixture().field("model"));
     auto& model = wire.field("model");
@@ -1708,7 +1769,16 @@ TEST_CASE("Case material assembly qualifies every surface and its shared origina
     CHECK(original_right.original.canonical == original_left.original.canonical);
     CHECK(original_left.original.site.span_knot == 1);
     CHECK(original_right.original.site.span_knot == 0);
-    verify_surface_original_loads(typed, prepared, contact, patch_ready, exact, plan);
+    if (with_gust) {
+        auto alternate = test_geometry::context();
+        alternate.current = core::GeometryGeneration{103};
+        const auto foreign_contact = material_quad_contact(plan, alternate);
+        const auto stale = take(c::CaseMaterialSurfaceModel::prepare(
+            typed, mapping, foreign_contact, support, patches, limits, workspace, plan));
+        verify_surface_original_loads(typed, prepared, contact, patch_ready, exact, plan, &stale);
+    } else {
+        verify_surface_original_loads(typed, prepared, contact, patch_ready, exact, plan, nullptr);
+    }
     check_failure(c::CaseMaterialSurfaceModel::prepare(typed, std::span{mapping}.first(1), contact,
                                                        support, patches, limits, workspace, plan),
                   core::FailureCode::InvalidInput);

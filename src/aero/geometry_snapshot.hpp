@@ -299,6 +299,8 @@ public:
     ResolvedQuery& operator=(const ResolvedQuery&) = delete;
     ~ResolvedQuery();
     [[nodiscard]] bool active() const noexcept;
+    /// Match the resolved request and the actual checked snapshot.
+    [[nodiscard]] bool same_binding(const ResolvedQuery&) const noexcept;
     [[nodiscard]] AeroResult<QueryRequest> definition() const noexcept;
     [[nodiscard]] AeroResult<CanonicalSupport> support() const noexcept;
     [[nodiscard]] std::uint64_t used_steps() const noexcept {
