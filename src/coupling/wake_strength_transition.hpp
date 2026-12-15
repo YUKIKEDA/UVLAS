@@ -90,6 +90,28 @@ private:
     aero::detail::ReleaseEpoch, const WakeTransportLimits&, core::ResourcePlan&,
     const std::stop_token& = {}) noexcept;
 
+/// The previous circulation enters D_h Gamma and the newly detached wake.
+/// Resolve the shared face identity using the actual trial load endpoint.
+/// Retained older wake strengths are fixed in both operations.
+struct ReleasedLoadHistory {
+    const WakeStrengthTransition& transition;
+    const DiscreteNonpenetrationInput& endpoint;
+    const DiscreteKnownLoads& loads;
+};
+
+/// Use this wake direction together with the supplied complete BDF2 direction.
+[[nodiscard]] core::Result<core::PlannedBuffer<FrozenWakeTrace>>
+released_load_direction(const ReleasedLoadHistory&, std::span<const Bdf2HistoryDirection>,
+                        std::uint64_t maximum_steps, core::ResourcePlan&,
+                        const std::stop_token& = {}) noexcept;
+
+/// Sum both load pullbacks in physical face order. Requires explicit history
+/// and wake sensitivity in the same adjoint solve.
+[[nodiscard]] core::Result<core::PlannedBuffer<std::optional<Bdf2HistoryCovector>>>
+pullback_released_load_history(const ReleasedLoadHistory&, core::Precision,
+                               std::uint64_t maximum_steps, core::ResourcePlan&,
+                               const std::stop_token& = {}) noexcept;
+
 /// Missing parent keys have zero variation. Supplied IDs are in source order
 /// and may include bound circulation IDs as well as accepted wake strengths.
 [[nodiscard]] core::Result<core::PlannedBuffer<FrozenWakeTrace>> apply_wake_strength_transfer(

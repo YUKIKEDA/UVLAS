@@ -2289,6 +2289,87 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
                     check_failure(response(directions), core::FailureCode::InvalidInput);
                 }
             }
+            const c::ReleasedLoadHistory supplied{transition, current, current_loads};
+            const auto steps = resources.action.steps;
+            const auto release =
+                take(c::released_load_direction(supplied, history_seed, steps, plan));
+            REQUIRE(release.size() == columns.size());
+            const auto pull = take(c::pullback_released_load_history(
+                {transition, current, *history_reverse}, core::Precision::TwoWord, steps, plan));
+            REQUIRE(pull.size() == history_seed.size());
+            CHECK_FALSE(
+                c::pullback_released_load_history(supplied, core::Precision::TwoWord, steps, plan));
+            check_failure(c::released_load_direction(supplied, history_seed, 0, plan),
+                          core::FailureCode::ResourceExceeded);
+            // NOLINTNEXTLINE(misc-const-correctness): MSVC request_stop.
+            std::stop_source cancel;
+            cancel.request_stop();
+            check_failure(c::pullback_released_load_history({transition, current, *history_reverse},
+                                                            core::Precision::TwoWord, steps, plan,
+                                                            cancel.get_token()),
+                          core::FailureCode::Cancelled);
+            auto swapped = history_seed;
+            std::swap(swapped[0], swapped[1]);
+            check_failure(c::released_load_direction(supplied, swapped, steps, plan),
+                          core::FailureCode::InvalidInput);
+            auto stale = current;
+            stale.history.parent = core::AcceptedStateId{1009};
+            check_failure(c::released_load_direction({transition, stale, current_loads},
+                                                     history_seed, steps, plan),
+                          core::FailureCode::StaleGeneration);
+            auto shared = fixed;
+            shared.history = release.values();
+            const auto joint = take(solve_at(proof.current, current, current_flow, 1,
+                                             &*first_stencil, &shared, nullptr, history_seed));
+            // Use the panel order, not the production transfer or its transpose.
+            // The 3/4 m chord times 1 m span is verified below from both triangles.
+            std::array<Q, 2> expected_gamma{};
+            const Q projected_density = density * Q{3, 4};
+            REQUIRE(density == 1);
+            Q expected_force = projected_density * (Q{-19, 40} + Q{19, 80});
+            Q dual_product{}, dual_width{}, release_radius{};
+            for (std::size_t col = 0; col < columns.size(); ++col) {
+                const auto index = history_seed[0].face == faces[col] ? 0U : 1U;
+                const auto& input = history_seed[index];
+                REQUIRE(input.face == faces[col]);
+                REQUIRE(release.values()[col].id == columns[col].id);
+                CHECK(words(release.values()[col].strength) == words(input.previous));
+                const Q gamma_step = mixed_wake_word(input.previous);
+                const Q rate_step =
+                    mixed_wake_word(std::get<c::InitialCirculationRate>(input.older).value);
+                const auto plus = change_strength(col, Q{1, 4});
+                const auto minus = change_strength(col, Q{-1, 4});
+                for (std::size_t row = 0; row < expected_gamma.size(); ++row) {
+                    expected_gamma[row] += 2 * gamma_step *
+                                           (mixed_wake_word(take(plus.bdf2_rate(row)).current) -
+                                            mixed_wake_word(take(minus.bdf2_rate(row)).current));
+                }
+                const auto [high, up] = mixed_wake_envelope(take(plus.total_force())[2]);
+                const auto [low, down] = mixed_wake_envelope(take(minus.total_force())[2]);
+                const Q wake = 2 * (high - low);
+                expected_force += gamma_step * wake;
+                release_radius += abs(gamma_step) * 2 * (up + down);
+                REQUIRE(pull.values()[index]);
+                const auto& output = *pull.values()[index];
+                REQUIRE(output.face == input.face);
+                const auto [last, width] = mixed_wake_envelope(output.previous);
+                const auto [prior, spread] =
+                    mixed_wake_envelope(std::get<c::InitialRateCovector>(output.older).value);
+                CHECK(abs(last - (wake - projected_density * 6 / 5)) + width + 2 * (up + down) <
+                      tolerance);
+                CHECK(abs(prior + projected_density / 2) + spread < tolerance);
+                dual_product += gamma_step * last + rate_step * prior;
+                dual_width += abs(gamma_step) * width + abs(rate_step) * spread;
+            }
+            for (std::size_t row = 0; row < expected_gamma.size(); ++row) {
+                const auto bound = take(joint.bound_tangent(row));
+                REQUIRE(bound.face == history_seed[row].face);
+                CHECK(abs(mixed_wake_word(bound.direction) - expected_gamma[row]) < tolerance);
+            }
+            const auto [actual_force, actual_width] =
+                mixed_wake_envelope(take(joint.force_direction())[2]);
+            CHECK(abs(actual_force - expected_force) + actual_width + release_radius < tolerance);
+            CHECK(abs(actual_force - dual_product) + actual_width + dual_width < tolerance);
         }
         for (std::size_t i = 0; i < initial_gamma.size(); ++i) {
             const auto measured = take(current_loads.bdf2_rate(i));
@@ -2342,6 +2423,7 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
                 }
             }
             if (history_reverse) {
+                REQUIRE(abs(vertical_area - Q{3, 4}) < Q{1, 100'000'000'000'000LL});
                 const auto item = take(history_reverse->history_dual(i));
                 REQUIRE(item.face == measured.face);
                 const auto [last, width] = mixed_wake_envelope(item.previous);
@@ -2618,6 +2700,52 @@ MixedWakeLoads verify_mixed_wake_trial(const io::SiCase& typed, const MixedWakeB
                            next_panels},
                           resources, step_caps, initial);
             return {std::move(current_loads), std::move(new_loads)};
+        }
+        {
+            // At the second release only the new bands inherit the first-step
+            // circulation. The previously detached coefficients are independent.
+            const std::array parent_seed{
+                c::Bdf2HistoryDirection{next_rates[0].face, ae::DoubleWord{.5, 0x1p-62},
+                                        ae::ScalarWords{ae::SingleWord{-.25}}},
+                c::Bdf2HistoryDirection{next_rates[1].face, ae::DoubleWord{-.25, 0x1p-63},
+                                        ae::ScalarWords{ae::SingleWord{.125}}}};
+            const auto steps = resources.action.steps;
+            const auto mapped = take(c::released_load_direction(
+                {next_transition, boundary, new_loads}, parent_seed, steps, plan));
+            REQUIRE(mapped.size() == 4);
+            check_failure(c::released_load_direction({transition, boundary, new_loads}, parent_seed,
+                                                     steps, plan),
+                          core::FailureCode::StaleGeneration);
+            auto wrong_seed = parent_seed;
+            wrong_seed[0].older = c::InitialCirculationRate{ae::SingleWord{-.25}};
+            check_failure(c::released_load_direction({next_transition, boundary, new_loads},
+                                                     wrong_seed, steps, plan),
+                          core::FailureCode::InvalidInput);
+            const auto backward = take(solve_at(next->stage, boundary, next_flow, 2, &stencil,
+                                                nullptr, nullptr, {}, true));
+            const auto sum = take(c::pullback_released_load_history(
+                {next_transition, boundary, backward}, core::Precision::TwoWord, steps, plan));
+            for (std::size_t col = 0; col < faces.size(); ++col) {
+                const auto index = parent_seed[0].face == faces[col] ? 0U : 1U;
+                REQUIRE(parent_seed[index].face == faces[col]);
+                CHECK(mapped.values()[col].id == ae::P1StrengthId{91 + col});
+                CHECK(words(mapped.values()[col].strength) == words(parent_seed[index].previous));
+                CHECK(mapped.values()[col + 2].id == ae::P1StrengthId{111 + col});
+                CHECK(mixed_wake_word(mapped.values()[col + 2].strength) == 0);
+                REQUIRE(sum.values()[index]);
+                const auto& row = *sum.values()[index];
+                REQUIRE(row.face == faces[col]);
+                const auto direct = take(backward.history_dual(index));
+                const auto wake = take(backward.wake_strength_dual(col));
+                REQUIRE(wake.id == ae::P1StrengthId{91 + col});
+                const auto [combined, width] = mixed_wake_envelope(row.previous);
+                const auto [time_part, time_width] = mixed_wake_envelope(direct.previous);
+                const auto [induced, wake_width] = mixed_wake_envelope(wake.value);
+                CHECK(abs(combined - time_part - induced) + width + time_width + wake_width <
+                      Q{1, 1'000'000'000});
+                CHECK(mixed_wake_envelope(std::get<ae::ScaledEnclosure>(row.older)) ==
+                      mixed_wake_envelope(std::get<ae::ScaledEnclosure>(direct.older)));
+            }
         }
         const auto evaluate_second = [&](const c::WakeMaterialSnapshot& origin_history) {
             return c::evaluate_free_wake_trial(
