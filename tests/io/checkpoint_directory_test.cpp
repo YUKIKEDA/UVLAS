@@ -927,10 +927,15 @@ TEST_CASE("Resume carries the original wall and outer Newton counters across two
         const auto exhausted = following.enter_newton(second, {});
         REQUIRE_FALSE(exhausted);
         CHECK(exhausted.error().code == Code::ResourceExceeded);
+        CHECK(exhausted.error().details.resources ==
+              core::ResourceUsage{core::ResourceKind::Iterations, 21, 20});
         CHECK(take(following.snapshot(second, {})) == full);
         auto last = take(ResumeBudget::restore(full, {19, true}, caps, 0, {}));
         REQUIRE(last.enter_newton(0, {}));
-        CHECK_FALSE(last.enter_newton(0, {}));
+        const auto next_attempt = last.enter_newton(0, {});
+        REQUIRE_FALSE(next_attempt);
+        CHECK(next_attempt.error().details.resources ==
+              core::ResourceUsage{core::ResourceKind::Iterations, 21, 20});
     }
     const auto reject = [&](const auto& result, Code code) {
         REQUIRE_FALSE(result);
@@ -953,6 +958,9 @@ TEST_CASE("Resume carries the original wall and outer Newton counters across two
                                            {max, max, {}}, 1, {}));
     REQUIRE(near.enter_newton(1, {}));
     CHECK(take(near.snapshot(1, {})) == ResumeBudget::Record{max, max - 1, max, max});
-    reject(near.enter_newton(1, {}), Code::ResourceExceeded);
+    const auto overflow = near.enter_newton(1, {});
+    reject(overflow, Code::ResourceExceeded);
+    CHECK_FALSE(overflow.error().details.resources);
+    CHECK(take(near.snapshot(1, {})).started_iterations == max);
     reject(near.snapshot(max, {}), Code::ResourceExceeded);
 }

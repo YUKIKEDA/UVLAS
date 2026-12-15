@@ -330,8 +330,15 @@ core::Result<InitialFlatSystem> initial_system(const StaticCaseView& run,
     const auto policy = clock.resume_limits();
     if (!policy)
         return std::unexpected(policy.error());
+    const auto exhausted = [operation](core::ResourceKind kind, std::uint64_t required,
+                                       std::uint64_t admitted) {
+        core::FailureDetails details;
+        details.resources.emplace(kind, required, admitted);
+        return std::unexpected(
+            core::Failure{core::FailureCode::ResourceExceeded, operation, details});
+    };
     if (policy->iterations == 0)
-        return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation});
+        return exhausted(core::ResourceKind::Iterations, 1, policy->iterations);
     if (operation == core::Operation::SaveCheckpoint) {
         // Reject provably impossible saves before the expensive primary-rule preparation.
         // The complete manifest and all chunk sizes are still checked at publication.
@@ -341,9 +348,11 @@ core::Result<InitialFlatSystem> initial_system(const StaticCaseView& run,
         const auto schema = input->schema.root();
         if (!schema)
             return std::unexpected(schema.error());
-        if (schema->resources.record().checkpoint_temporary_bytes.unsigned_value() <
-            io::detail::checkpoint_resume_budget_bytes)
-            return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation});
+        const auto available =
+            schema->resources.record().checkpoint_temporary_bytes.unsigned_value();
+        if (available < io::detail::checkpoint_resume_budget_bytes)
+            return exhausted(core::ResourceKind::Bytes, io::detail::checkpoint_resume_budget_bytes,
+                             available);
     }
     auto budget = ResumeBudget::restore({policy->wall_ns, 0, policy->iterations, 0}, {0, false},
                                         *policy, clock.elapsed_ns(), stop);

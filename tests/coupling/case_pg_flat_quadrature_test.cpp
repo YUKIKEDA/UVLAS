@@ -3052,6 +3052,10 @@ TEST_CASE("Initial flat saves reject missing budget or invalid requirements befo
         REQUIRE_FALSE(refusal);
         CHECK(refusal.error().failure.code == Code::ResourceExceeded);
         CHECK(refusal.error().failure.operation == core::Operation::SaveCheckpoint);
+        const auto usage = std::string_view{field} == "maximum_total_iterations"
+                               ? core::ResourceUsage{core::ResourceKind::Iterations, 1, 0}
+                               : core::ResourceUsage{core::ResourceKind::Bytes, 32, 31};
+        CHECK(refusal.error().failure.details.resources == usage);
         CHECK_FALSE(fs::exists(checkpoint));
         request["source_sha256"] = std::string(64, '0');
         files::write_file(requirements, request.dump());

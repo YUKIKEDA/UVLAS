@@ -126,7 +126,7 @@ class LoadedCheckpoint(unittest.TestCase):
             self.assertEqual(status["failure"]["operation"], "Recover")
             self.assertEqual(
                 status["failure"]["details"]["resources"],
-                {"kind": "Iterations", "required": "1", "observed": "1"},
+                {"kind": "Iterations", "required": "2", "observed": "1"},
             )
             self.assertIsNone(status["last_accepted"])
         else:
@@ -220,7 +220,7 @@ class LoadedCheckpoint(unittest.TestCase):
         inputs(folder, iterations=1)
         counts = self.reject(role, folder, saved, "ResourceExceeded", "flat equilibrium")
         if role == "python":
-            self.assertEqual(counts, {"kind": "Iterations", "required": 1, "observed": 1})
+            self.assertEqual(counts, {"kind": "Iterations", "required": 2, "observed": 1})
 
     def test_loaded_boundaries(self):
         with tempfile.TemporaryDirectory() as temporary, ThreadPoolExecutor(max_workers=4) as pool:
