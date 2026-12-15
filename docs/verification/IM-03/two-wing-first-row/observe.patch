@@ -1,0 +1,365 @@
+--- a/tests/coupling/case_wing_geometry_test.cpp
++++ b/tests/coupling/case_wing_geometry_test.cpp
+@@ -1560,3 +1560,362 @@
+ UVLAS_VMULTI_SMALL_CORE_TEST(5, 8, 32)
+ #undef UVLAS_VMULTI_SMALL_CORE_TEST
+ #endif
++
++TEST_CASE("Transient two-wing Case solves the first wake row",
++          "[V-MULTI][UW-D03][UW-D06][verification]") {
++    auto input = tokens::root("aerodynamic_prescribed_transient");
++    const auto fixed = tokens::parse(frozen(0, 2, 8));
++    const auto attachment = surface(input).field("attachment");
++    input.set("model", fixed.field("model"));
++    input.set("flow", fixed.field("flow"));
++    input.field("analysis").set("wake", fixed.field("analysis").field("wake"));
++    input.field("analysis")
++        .set("intervals",
++             tokens::parse(R"([{"start":0,"end":1,"step":0.015625,"restart":"initial"}])"));
++    for (const unsigned k : {0U, 1U}) {
++        surface(input, k).set("attachment", attachment);
++        surface(input, k)
++            .field("attachment")
++            .field("motion")
++            .set(
++                "translation",
++                tokens::parse(
++                    R"({"kind":"polynomial","origin":0,"scale":1,"domain":[0,1],"coefficients":[[0,0,0],[0,0,0.0625]]})"));
++    }
++    const auto source = read(input.wire());
++    Run run;
++    const auto caps = limits();
++    const c::CaseFlowClockQuery start{stamp, 0, 0, p::RequestedSide::Right};
++    const auto initial = take(run.prepare(source, start, caps, core::Precision::TwoWord));
++    REQUIRE(initial.cells().size() == 32);
++    REQUIRE(initial.trailing_bands().size() == 16);
++    REQUIRE(initial.wake_bands().empty());
++    std::vector<c::DiscreteCollocation> rows;
++    for (std::size_t i = 0; i < 32; ++i) {
++        rows.push_back(take(initial.collocation(i)));
++    }
++    const auto& contact = take(initial.global()).get();
++    c::DiscreteNonpenetrationInput lattice{
++        contact,
++        rows,
++        {},
++        {run.context.diagnostics.parent.value_or(core::AcceptedStateId{0}), {}},
++        {run.context.model.value(), run.context.current.value()},
++        stamp,
++        p::RequestedSide::Right};
++    lattice.wake_extent = c::DiscreteWakeExtent::InitialUnreleased;
++    const auto format = projection(core::Precision::TwoWord);
++    a::UniformFlowWorkspace flow_workspace;
++    const auto field = take(c::prepare_case_uniform_flow(source, stamp, {}, flow_workspace,
++                                                         caps.clock.fields, run.memory));
++    auto value =
++        take(c::evaluate_case_uniform_flow(field, field, {stamp, zero, p::RequestedSide::Right},
++                                           flow_workspace, caps.clock.fields.flow, run.memory));
++    auto flow = take(c::project_case_uniform_flow(
++        std::move(value), {format.representation, format.velocity, format.velocity, format.exact}));
++    a::SharedP1Workspace shared;
++    auto local = take(a::LocalPacketWorkspace::create(run.memory));
++    auto kernel = take(a::P1Workspace::create(run.memory));
++    const std::vector<double> scales(32, 20.);
++    const std::vector<ls::UnitDimensions> gamma_units(32, {2, 0, -1, 0, 0, 0, 0});
++    const std::vector<ls::UnitDimensions> velocity_units(32, {1, 0, -1, 0, 0, 0, 0});
++    const c::DiscreteCirculationRequest solving{
++        {scales, scales, gamma_units, velocity_units, harmonic_context(run.context)},
++        {32, 4, 16, 5, metadata},
++        {ls::Norm::L2, 1e-28, 0., 1e-26, core::ObservationId{20}, core::ObservationId{21}},
++        core::RhsGeneration{3},
++        core::NumericalGeneration{4},
++        6e-9,
++        1e-13,
++        1e-12,
++        0.};
++    const c::DiscreteNonpenetrationLimits action{
++        {core::Precision::TwoWord, 1e-12},
++        {core::Precision::TwoWord, 1e-12, 1e-12},
++        {caps.geometry,
++         {numerics::linear::EstimateAdmission{65536}, 1000000000},
++         UINT64_C(150000000000)},
++        UINT64_C(150000000000),
++        UINT64_C(70000000000000)};
++    const auto solved = take(c::solve_discrete_circulation(
++        lattice, std::move(flow), action, solving, shared, *local, *kernel, run.memory));
++    REQUIRE(solved.solution().values().precision() == core::Precision::TwoWord);
++    const auto& words = std::get<numerics::TwoWord<double>>(solved.solution().values().storage());
++    Json out;
++    for (std::size_t i = 0; i < 32; ++i) {
++        const auto row = take(solved.row(i));
++        CHECK(row.face == initial.cells()[i].face);
++        const auto bound = std::abs(center(row.original_residual)) + radius(row.original_residual);
++        CHECK(bound < 1e-11L);
++        out["gamma"][reference_index(initial.cells()[i], 2, 8)] = {words.hi.values()[i],
++                                                                   words.lo.values()[i], bound};
++    }
++    run.context.time = 1. / 64;
++    run.context.current = core::GeometryGeneration{run.context.current.value() + 1};
++    const c::CaseFlowClockQuery address{stamp, 0, 1, p::RequestedSide::Automatic};
++    const auto current =
++        take(initial.evaluate_stage(source, run.context, address, format, caps, *run.geometry,
++                                    *run.global, run.motion, run.memory));
++    REQUIRE(current.trailing_bands().size() == 16);
++    const auto clock =
++        take(c::prepare_case_clocked_flows(source, stamp, flow_workspace, caps.clock, run.memory));
++    const c::CaseFlowProjectionRequest proj{format.representation, format.velocity, format.velocity,
++                                            format.exact};
++    const auto parent = take(c::evaluate_case_clocked_flows(
++        clock, clock, start, proj, proj, flow_workspace, caps.clock, run.memory));
++    const auto trial = take(c::evaluate_case_clocked_flows(clock, clock, address, proj, proj,
++                                                           flow_workspace, caps.clock, run.memory));
++    for (std::size_t axis = 0; axis < 3; ++axis) {
++        const auto u = word(take(parent.prescribed().velocity(axis)));
++        const auto v = word(take(trial.prescribed().velocity(axis)));
++        CHECK(u == (axis == 0 ? 20. : 0.));
++        CHECK(v == u);
++        out["velocity"].push_back({u, v});
++    }
++    REQUIRE(initial.points().size() == 60);
++    for (std::size_t j = 0; j < 60; ++j) {
++        const auto& prev = initial.points()[j];
++        if (prev.chord != 2)
++            continue;
++        const auto& now = current.points()[j];
++        Json record{{"surface", prev.surface}, {"span", prev.span}, {"id", prev.canonical.value()}};
++        for (std::size_t axis = 0; axis < 3; ++axis) {
++            record["before"].push_back(word(prev.position[axis]));
++            record["after"].push_back(word(now.position[axis]));
++        }
++        out["trailing"].push_back(std::move(record));
++    }
++    CHECK(take(take(current.global()).get().reference_topology())
++              .same_owner(take(contact.reference_topology())));
++    CHECK(current.wake_bands().empty());
++    CHECK(current.cells().size() == 32);
++    CHECK(current.points().size() == initial.points().size());
++    const auto verify = [&](std::size_t index) {
++        const auto& old = initial.points()[index];
++        const auto& now = current.points()[index];
++        CHECK(now.canonical == old.canonical);
++        CHECK(now.original == old.original);
++        const auto speed = now.surface <= 2 ? 1. / 16 : 0.;
++        compare(now.velocity, {0., 0., speed});
++        compare(now.position, {word(old.position[0]), word(old.position[1]),
++                               word(old.position[2]) + speed / 64.});
++    };
++    for (std::size_t i = 0; i < current.points().size(); ++i)
++        verify(i);
++    auto stale = lattice;
++    stale.wake_extent = c::DiscreteWakeExtent::Complete;
++    auto checked =
++        take(c::evaluate_case_uniform_flow(field, field, {stamp, zero, p::RequestedSide::Right},
++                                           flow_workspace, caps.clock.fields.flow, run.memory));
++    auto duplicate = take(
++        c::project_case_uniform_flow(std::move(checked), {format.representation, format.velocity,
++                                                          format.velocity, format.exact}));
++    reject(c::solve_discrete_circulation(stale, std::move(duplicate), action, solving, shared,
++                                         *local, *kernel, run.memory),
++           InvalidInput);
++    for (const auto& band : current.trailing_bands()) {
++        const auto i = static_cast<std::size_t>(band.transfer.bound_face.value() - 1);
++        const auto& owner = initial.cells()[i];
++        CHECK(owner.surface == band.surface);
++        CHECK(owner.span == band.span);
++        CHECK(owner.chord == 1);
++        const auto& old = initial.trailing_bands()[(band.surface - 1) * 4 + band.span];
++        CHECK(old.transfer.edge == band.transfer.edge);
++        CHECK(old.transfer.bound_face == band.transfer.bound_face);
++        CHECK(old.transfer.coefficient == band.transfer.coefficient);
++        CHECK(old.transfer.wake_sign == band.transfer.wake_sign);
++        REQUIRE(std::abs(int(old.transfer.coefficient)) == 1);
++        out["signed_history"].push_back({old.transfer.coefficient * words.hi.values()[i],
++                                         old.transfer.coefficient * words.lo.values()[i]});
++        out["bands"].push_back({band.surface, band.span, reference_index(owner, 2, 8),
++                                band.transfer.coefficient, band.transfer.wake_sign});
++    }
++    constexpr std::size_t wing_count = 2, chord_count = 2, band_count = 8, points_per_wing = 36;
++    constexpr double wake_length = 5. / 16;
++    struct Mesh {
++        Mesh(const c::CaseWingGeometry& initial, const c::CaseWingGeometry& current,
++             const a::GeometryContext& context) {
++            const auto point_id = [](std::size_t wing, std::size_t chord, std::size_t span) {
++                return a::PointId{1 + wing * points_per_wing + chord * (band_count + 1) + span};
++            };
++            std::map<std::array<a::PointId, 2>, a::EdgeId> edge_ids;
++            const auto edge = [&](a::PointId from, a::PointId to) {
++                const std::array ends{std::min(from, to), std::max(from, to)};
++                const auto proposed = a::EdgeId{1000 + edges.size()};
++                const auto [found, inserted] = edge_ids.try_emplace(ends, proposed);
++                if (inserted) {
++                    edges.push_back({proposed, {from, to}});
++                    edge_bindings.emplace_back(proposed, a::CanonicalEdge{});
++                }
++                return found->second;
++            };
++            for (std::size_t wing = 0; wing < wing_count; ++wing) {
++                for (std::size_t chord = 0; chord < 4; ++chord) {
++                    for (std::size_t span = 0; span < 9; ++span) {
++                        const auto& state = chord == 3 ? initial : current;
++                        const auto p = std::ranges::find_if(state.points(), [&](const auto& point) {
++                            return (point.surface - 1) / 2 == wing &&
++                                   point.chord == std::min(chord, std::size_t{2}) &&
++                                   (point.surface - 1) % 2 * 4 + point.span == span;
++                        });
++                        REQUIRE(p != state.points().end());
++                        const auto id = point_id(wing, chord, span);
++                        points.push_back(id);
++                        bindings.push_back(
++                            {a::ReferenceMapId{id.value()}, context.mapping, a::CanonicalPoint{}});
++                        for (std::size_t axis = 0; axis < 3; ++axis) {
++                            values.push_back(word(p->position[axis]) +
++                                             (axis == 0 && chord == 3 ? wake_length : 0.));
++                        }
++                    }
++                }
++                for (std::size_t chord = 0; chord <= chord_count; ++chord) {
++                    for (std::size_t span = 0; span < band_count; ++span) {
++                        if (chord == 0)
++                            bands.emplace_back(300 + wing * band_count + span);
++                        const auto band = bands.at(wing * band_count + span);
++                        const auto index = faces.size();
++                        const a::PhysicalFaceId face{100 + index};
++                        const std::array corners{
++                            point_id(wing, chord, span), point_id(wing, chord, span + 1),
++                            point_id(wing, chord + 1, span + 1), point_id(wing, chord + 1, span)};
++                        const std::array contour{
++                            edge(corners[0], corners[1]), edge(corners[1], corners[2]),
++                            edge(corners[2], corners[3]), edge(corners[3], corners[0])};
++                        const std::array facets{a::FacetId{500 + 2 * index},
++                                                a::FacetId{501 + 2 * index}};
++                        faces.push_back({face, band});
++                        quads.emplace_back(face, corners, contour, edge(corners[0], corners[2]),
++                                           facets);
++                        const bool wake = chord == chord_count;
++                        roles.push_back(
++                            {face, wake ? a::AeroFaceRole::Wake : a::AeroFaceRole::Bound});
++                        if (wake) {
++                            trailing.push_back({contour[0], {corners[0], corners[1]}});
++                            expected_owners.push_back(faces.at(index - band_count).id);
++                            wake_facets.push_back(facets[0]);
++                        } else {
++                            bound.push_back(face);
++                            bound_facets.push_back(facets[0]);
++                        }
++                    }
++                }
++            }
++        }
++
++        [[nodiscard]] a::GeometryInput input(double radius,
++                                             const a::GeometryContext& context) const noexcept {
++            const a::SinglePositions xyz{values};
++            return {points, bindings, xyz, xyz,   edges,
++                    faces,  bands,    {},  quads, a::SingleWord{radius},
++                    context};
++        }
++
++        std::vector<a::PointId> points;
++        std::vector<a::PointBinding> bindings;
++        std::vector<double> values;
++        std::vector<a::EdgeInput> edges;
++        std::vector<a::EdgeBindingInput> edge_bindings;
++        std::vector<a::FaceInput> faces;
++        std::vector<a::BandId> bands;
++        std::vector<a::QuadInput> quads;
++        std::vector<a::FaceRoleInput> roles;
++        std::vector<a::TrailingEdgeInput> trailing;
++        std::vector<a::PhysicalFaceId> bound, expected_owners;
++        std::vector<a::FacetId> bound_facets, wake_facets;
++    };
++    const Mesh mesh{initial, current, run.context};
++    REQUIRE(mesh.points.size() == 72);
++    REQUIRE(mesh.faces.size() == 48);
++    const auto geom = test_geometry::take(a::prepare_owned_geometry(
++        mesh.input(1e-5, run.context), caps.geometry, *run.geometry, run.memory));
++    const auto topology =
++        a::build_global_topology(geom, {mesh.roles, mesh.edge_bindings, mesh.trailing}, caps.global,
++                                 *run.global, run.memory);
++    REQUIRE(topology);
++    const auto qualified =
++        a::check_global_geometry(*topology, geom, caps.global, *run.global, run.memory);
++    REQUIRE(qualified);
++    std::vector<a::ResolvedQuery> queries;
++    std::vector<c::DiscreteCollocation> placed;
++    queries.reserve(32);
++    std::array<std::size_t, 32> permutation{};
++    for (std::size_t i = 0; i < 32; ++i)
++        permutation.at(reference_index(current.cells()[i], 2, 8)) = i;
++    for (std::size_t i = 0; i < 32; ++i) {
++        const auto row = take(current.collocation(permutation.at(i)));
++        queries.push_back(test_geometry::take(
++            a::resolve_query(geom, test_geometry::take(row.query.definition()), run.context,
++                             caps.geometry, *run.geometry, run.memory)));
++        placed.emplace_back(mesh.bound_facets.at(i), queries.back(),
++                            std::get<c::ExplicitCollocationTangents>(row.tangents), row.velocity,
++                            row.circulation, row.circulation_direction);
++    }
++    std::vector<c::DiscreteWakePanel> wake;
++    std::vector<c::FrozenWakeTrace> frozen_traces;
++    for (std::size_t i = 0; i < 16; ++i) {
++        const auto quad = qualified->uvlm_quad(mesh.wake_facets.at(i), caps.geometry.max_steps);
++        REQUIRE(quad);
++        REQUIRE(quad->attachment);
++        const auto& front = *quad->attachment;
++        REQUIRE(front.bound_face == mesh.expected_owners.at(i));
++        const auto& band = current.trailing_bands()[i];
++        const auto j = band.transfer.bound_face.value() - 1;
++        REQUIRE(permutation.at(i / 8 * 16 + 8 + i % 8) == j);
++        REQUIRE(front.coefficient == band.transfer.coefficient);
++        const a::P1StrengthId id{1000 + i};
++        wake.emplace_back(mesh.wake_facets.at(i), c::AttachedWakeFront{}, id);
++        frozen_traces.push_back({id, a::DoubleWord{front.coefficient * words.hi.values()[j],
++                                                   front.coefficient * words.lo.values()[j]}});
++        Json shed{{"time_s", 0.},
++                  {"id", quad->face.value()},
++                  {"history_id", require_value(id.wake_value())},
++                  {"row", i / 8 * 16 + 8 + i % 8},
++                  {"sign", front.coefficient}};
++        for (std::size_t k = 0; k < 2; ++k) {
++            const auto key = topology->release_key(quad->corners[k], a::ReleaseEpoch{1});
++            REQUIRE(key);
++            const auto detached = quad->corners[3 - k];
++            const auto slot = (detached.value() - 1) * 3;
++            shed["ends"].push_back(
++                {{"anchor", key->point.value()},
++                 {"epoch", key->epoch.value()},
++                 {"point", detached.value()},
++                 {"xyz",
++                  {mesh.values.at(slot), mesh.values.at(slot + 1), mesh.values.at(slot + 2)}}});
++        }
++        out["released"].push_back(std::move(shed));
++    }
++    const c::DiscreteNonpenetrationInput step{
++        *qualified,
++        placed,
++        wake,
++        {lattice.history.parent, frozen_traces},
++        {run.context.model.value(), run.context.current.value()},
++        stamp,
++        p::RequestedSide::Automatic};
++    auto request = solving;
++    request.scales.context = harmonic_context(run.context);
++    auto step_flow = [&] {
++        auto raw = take(c::evaluate_case_uniform_flow(
++            field, field, {stamp, take(trial.time()), p::RequestedSide::Automatic}, flow_workspace,
++            caps.clock.fields.flow, run.memory));
++        return take(c::project_case_uniform_flow(std::move(raw), proj));
++    };
++    const auto first = take(c::solve_discrete_circulation(step, step_flow(), action, request,
++                                                          shared, *local, *kernel, run.memory));
++    const auto& result = std::get<numerics::TwoWord<double>>(first.solution().values().storage());
++    for (std::size_t i = 0; i < 32; ++i) {
++        const auto row = take(first.row(i));
++        CHECK(row.face == mesh.bound.at(i));
++        const auto bound = std::abs(center(row.original_residual)) + radius(row.original_residual);
++        CHECK(bound < 1e-11L);
++        out["first"].push_back({result.hi.values()[i], result.lo.values()[i], bound});
++    }
++    auto broken = step;
++    broken.history.columns = broken.history.columns.first(15);
++    reject(c::solve_discrete_circulation(broken, step_flow(), action, request, shared, *local,
++                                         *kernel, run.memory),
++           InvalidInput);
++    std::cout << "A41 " << out.dump() << '\n';
++}
