@@ -5759,8 +5759,12 @@ void verify_first_motion(
         const bool window = mode == MixedSolveCheck::Window;
         if (window) {
             const auto& first = answer.transport.strength.material();
-            REQUIRE(first.window());
-            CHECK(first.window()->rows == 1);
+            const auto& requirements = first.window();
+            if (!requirements) {
+                FAIL("The first step must retain the Case window");
+                return;
+            }
+            CHECK(requirements->rows == 1);
             CHECK(first.retired_count() == 0);
         }
         namespace ae = aero::detail;
@@ -5860,15 +5864,22 @@ void verify_first_motion(
                 REQUIRE(result.boundary.history.columns.size() == history.panels.size());
                 if (window) {
                     const auto& material = solved.transport.strength.material();
-                    REQUIRE(material.window());
-                    CHECK(q(material.window()->duration_seconds) == Q{5} / 4);
-                    CHECK(q(material.window()->distance_metres) == Q{1});
-                    CHECK(q(material.window()->error_budget) == Q{1} / 100);
-                    CHECK(material.window()->rows == 1);
+                    const auto& requirements = material.window();
+                    if (!requirements) {
+                        FAIL("Retiring a row must preserve the Case window");
+                        return;
+                    }
+                    CHECK(q(requirements->duration_seconds) == Q{5} / 4);
+                    CHECK(q(requirements->distance_metres) == Q{1});
+                    CHECK(q(requirements->error_budget) == Q{1} / 100);
+                    CHECK(requirements->rows == 1);
                     REQUIRE(material.retired_count() == 4);
                     REQUIRE_FALSE(solved.transport.bdf2);
                     const auto before = following.boundary.contact.geometry();
-                    REQUIRE(before);
+                    if (!before) {
+                        FAIL("Retired positions require the previous solved geometry");
+                        return;
+                    }
                     for (std::size_t i = 0; i < 4; ++i) {
                         const auto saved = take(material.retired_sample(i));
                         const auto& expected = following.current.points[i];
