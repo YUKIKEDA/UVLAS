@@ -43,8 +43,57 @@ void check_second_shift(const PgGlobalConstraints& system, const PgConstraintSou
         // The first cell in a new strip has no v predecessor. Its rows
         // must never cross back into the preceding strip.
         const auto start = first + 400;
-        CHECK_FALSE(translation.dependent(math, system, start, take(system.row(start))));
+        if (degree == 0) {
+            CHECK_FALSE(translation.dependent(math, system, start, take(system.row(start))));
+        } else {
+            // For u^2 v there is a separate identity across the u edge.
+            std::ranges::fill(sum, Q{});
+            for (core::Index j = 0; j < 10; ++j)
+                add(face.first_row + 10 * j + 1, 1);
+            add(face.first_row + 401, -1);
+            add(face.first_row + 411, 1);
+            add(start, -1);
+            CHECK(std::ranges::all_of(sum, [](const Q& value) { return value == 0; }));
+            CHECK(translation.dependent(math, system, start, take(system.row(start))));
+        }
     }
+    // The layout is (4*u_cell + v_cell)*100 + 10*u_power + v_power.
+    // Compare coefficients of the two boundary polynomials at +1 and -1.
+    std::vector<Q> residual(columns);
+    const auto add = [&](core::Index offset, int weight) {
+        for (const auto& term : take(system.row(face.first_row + offset)))
+            residual.at(static_cast<std::size_t>(term.column)) += weight * q(term.coefficient);
+    };
+    const auto check = [&](core::Index offset) {
+        CAPTURE(offset);
+        const auto target = face.first_row + offset;
+        const auto current = take(system.row(target));
+        REQUIRE(current.size() > 1);
+        CHECK(translation.dependent(math, system, target, current));
+        CHECK_FALSE(translation.dependent(math, system, target, current.subspan(1)));
+        CHECK(std::ranges::all_of(residual, [](const auto& value) { return value == 0; }));
+        std::ranges::fill(residual, Q{});
+    };
+    for (core::Index i = 0; i < 10; ++i) {
+        add(i, 1);
+        add(100 + i, i % 2 == 0 ? -1 : 1);
+    }
+    check(109);
+    for (core::Index i = 0; i < 10; ++i) {
+        add(10 * i, 1);
+        add(400 + 10 * i, i % 2 == 0 ? -1 : 1);
+    }
+    check(490);
+    // The constant in the diagonally adjacent cell has both shifts,
+    // with the common contribution from the first cell subtracted once.
+    add(500, 1);
+    for (core::Index i = 0; i <= 2; ++i) {
+        add(100 + 10 * i, -(1 << i));
+        add(400 + i, -(1 << i));
+        for (core::Index j = 0; j <= 2; ++j)
+            add(10 * i + j, 1 << (i + j));
+    }
+    check(500);
 }
 
 // Number layers by increasing global z in the base and increasing global x in the rib.
@@ -812,10 +861,21 @@ TEST_CASE("An earlier surface polynomial certifies a row only across its full co
     const std::array<Entry, 1> wide{{{0, f.r("1", "1152921504606846976")}}};
     const std::array<Entry, 1> twice{{{0, f.r("1", "576460752303423488")}}};
     CHECK(translated_quadratic_row(math, twice, {}, wide, {}));
-    limits.algebra.maximum_work_bits = 64 + 2 * IntegerBackend::limb_bits;
-    limits.algebra.maximum_value_bits = 64;
-    ReferenceArithmetic narrow{limits, plan};
+    auto restricted = limits;
+    restricted.algebra.maximum_work_bits = 64 + 2 * IntegerBackend::limb_bits;
+    restricted.algebra.maximum_value_bits = 64;
+    ReferenceArithmetic narrow{restricted, plan};
     narrow.admit();
     CHECK_FALSE(translated_quadratic_row(narrow, twice, {}, wide, {}));
+
+    // Absolute weight sum 64 requires seven extra bits. This bound
+    // applies even to equal and opposite pairs with zero exact sum.
+    const std::array<Entry, 1> small{{{0, f.r("1", "8192")}}};
+    const std::array<Entry, 1> large{{{0, f.r("1", "16384")}}};
+    const PgSurfaceRow x{small}, y{large};
+    const std::array weights{16, -16, 16, -16};
+    CHECK(surface_identity(narrow, std::array{x, x, x, x}, weights));
+    CHECK_FALSE(surface_identity(narrow, std::array{x, x, y, y}, weights));
+    CHECK(surface_identity(math, std::array{x, x, y, y}, weights));
 }
 } // namespace
