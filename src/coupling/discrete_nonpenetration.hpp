@@ -785,6 +785,59 @@ struct DiscreteLoadSource {
     aero::detail::P1ActionStamp stamp;
 };
 
+struct BareBoundCirculationOperator {
+    io::SchemaIdentity case_identity;
+    DiscreteLoadSource source;
+    core::PlannedBuffer<std::optional<aero::detail::PhysicalFaceId>>
+        faces; ///< Both axes, in ascending order.
+    core::PlannedBuffer<std::optional<aero::detail::ScaledEnclosure>>
+        coefficients; ///< Row-major A_bb, in 1/m.
+    std::uint64_t used_steps;
+};
+
+struct BareFacetRateLoad {
+    std::array<aero::detail::PointId, 3> vertices; ///< Canonical geometry owners.
+    DiscreteLoadVector corner_force;               ///< Force per corner for unit circulation rate.
+};
+
+struct BareKnownTimeDerivativeRow {
+    BareKnownTimeDerivativeRow(aero::detail::PhysicalFaceId owner,
+                               const aero::detail::ScaledEnclosure& total,
+                               const aero::detail::ScaledEnclosure& normal,
+                               const aero::detail::ScaledEnclosure& induction,
+                               const aero::detail::ScaledEnclosure& time,
+                               const aero::detail::ScaledEnclosure& advection,
+                               const aero::detail::ScaledEnclosure& signed_acceleration,
+                               const DiscreteLoadVector& unit_normal,
+                               const std::array<BareFacetRateLoad, 2>& triangle_rates) noexcept
+        : face(owner),
+          value(total),
+          normal_rate(normal),
+          bound_induction_rate(induction),
+          field_time_rate(time),
+          field_advection(advection),
+          boundary_acceleration(signed_acceleration),
+          original_normal(unit_normal),
+          facet_rates(triangle_rates) {}
+    aero::detail::PhysicalFaceId face;
+    aero::detail::ScaledEnclosure value; ///< Positive d before the birth contribution, in m/s².
+    aero::detail::ScaledEnclosure normal_rate;
+    aero::detail::ScaledEnclosure bound_induction_rate;
+    aero::detail::ScaledEnclosure field_time_rate;
+    aero::detail::ScaledEnclosure field_advection;
+    aero::detail::ScaledEnclosure boundary_acceleration; ///< Already has the residual's minus sign.
+    DiscreteLoadVector original_normal;                  ///< The retained nonpenetration normal.
+    std::array<BareFacetRateLoad, 2> facet_rates;
+};
+
+struct BareKnownTimeDerivative {
+    io::SchemaIdentity case_identity;
+    DiscreteLoadSource source;
+    core::PlannedBuffer<std::optional<BareKnownTimeDerivativeRow>> rows; ///< Physical face order.
+    std::uint64_t used_steps;
+};
+class PgAeroTrial;
+
 /// Own one certified circulation and its vector loads, in SI units.
 class DiscreteCirculationLoads {
 public:
@@ -1281,6 +1334,20 @@ public:
     [[nodiscard]] core::Result<DiscreteLoadSource> source() const noexcept;
     /// Tangent of the solved circulation, retaining both words in physical face order.
     [[nodiscard]] core::Result<RetainedBoundTangent> bound_tangent(std::size_t) const noexcept;
+    /// Replay the original P0 coefficient intervals of this initial unreleased solve.
+    /// With no attached or independent wake, these are the J1 circulation-rate block.
+    [[nodiscard]] core::Result<BareBoundCirculationOperator>
+    bare_bound_operator(std::uint64_t maximum_steps, aero::detail::SharedP1Workspace&,
+                        aero::detail::LocalPacketWorkspace&, aero::detail::P1Workspace&,
+                        core::ResourcePlan&, const std::stop_token& = {}) const noexcept;
+    /// Replay fixed-Γ time differentiation at the typed initial bound state.
+    /// The PG chart uses full Cartesian physical accelerations as unknowns.
+    /// Prescribed accelerations are known and must be sampled at Second order.
+    [[nodiscard]] core::Result<BareKnownTimeDerivative>
+    bare_known_time_derivative(const PgAeroTrial&, std::uint64_t maximum_steps,
+                               aero::detail::SharedP1Workspace&,
+                               aero::detail::LocalPacketWorkspace&, aero::detail::P1Workspace&,
+                               core::ResourcePlan&, const std::stop_token& = {}) const noexcept;
     /// Match a free-wake endpoint to this solve's geometry, trial, parent,
     /// independent wake history, and actual retained circulation words.
     [[nodiscard]] core::Result<std::uint64_t>
@@ -1410,6 +1477,74 @@ private:
 
 /// Compose the velocity pullback directly into a signed residual.
 enum class FreeWakeSeedScale : std::uint8_t { Positive, Negative, NegativeHalf };
+
+struct MaterialWakeBirthLimits {
+    MaterialWakeBirthLimits(const DiscreteNonpenetrationLimits& velocity_limits,
+                            std::uint64_t panels, std::uint64_t sample_limit,
+                            std::uint64_t step_limit, core::Precision precision,
+                            double absolute_error_mps2) noexcept
+        : velocity(velocity_limits),
+          panels_per_edge(panels),
+          maximum_samples(sample_limit),
+          maximum_steps(step_limit),
+          representation(precision),
+          maximum_absolute_error_mps2(absolute_error_mps2) {}
+
+    DiscreteNonpenetrationLimits velocity;
+    std::uint64_t panels_per_edge, maximum_samples, maximum_steps;
+    core::Precision representation;
+    double maximum_absolute_error_mps2;
+};
+
+struct MaterialWakeBirthValue {
+    aero::detail::ScaledEnclosure finite_dyadic_rule; ///< Exact Gauss weights, dyadic queries.
+    aero::detail::ScaledEnclosure
+        node_projection_bound; ///< Upper endpoint bounds displacement error.
+    aero::detail::ScaledEnclosure
+        continuum_remainder_bound;           ///< Upper endpoint bounds Gauss remainder.
+    aero::detail::ScaledEnclosure continuum; ///< Encloses the continuous bare-P0 birth term.
+};
+
+struct MaterialWakeBirthRow {
+    MaterialWakeBirthRow(aero::detail::PhysicalFaceId owner,
+                         const MaterialWakeBirthValue& birth) noexcept
+        : face(owner), value(birth) {}
+    aero::detail::PhysicalFaceId face;
+    MaterialWakeBirthValue value;
+};
+
+struct MaterialWakeBirthTerm {
+    MaterialWakeBirthTerm(aero::detail::EdgeId source, aero::detail::PhysicalFaceId target_face,
+                          const MaterialWakeBirthValue& birth) noexcept
+        : edge(source), target(target_face), value(birth) {}
+    aero::detail::EdgeId edge;
+    aero::detail::PhysicalFaceId target;
+    MaterialWakeBirthValue value;
+};
+
+struct BareMaterialWakeBirth {
+    io::SchemaIdentity case_identity;
+    DiscreteLoadSource source;
+    core::PlannedBuffer<std::optional<MaterialWakeBirthRow>> rows; ///< Physical face order.
+    core::PlannedBuffer<std::optional<MaterialWakeBirthTerm>>
+        terms; ///< Edge order, then face order.
+    std::uint64_t samples, used_steps;
+};
+
+struct DiscreteTrailingEdgeVelocity {
+    core::PlannedBuffer<std::optional<DiscreteLoadVector>> fluid;
+    std::uint64_t used_steps{};
+};
+
+/// Evaluate the known and induced fluid velocity at increasing, strict interior
+/// fractions of one canonical trailing edge. Fractions follow canonical edge
+/// order. Use the full bound/wake action, including the finite-core self limit.
+[[nodiscard]] core::Result<DiscreteTrailingEdgeVelocity> evaluate_discrete_trailing_edge_velocity(
+    const DiscreteNonpenetrationInput&, const DiscreteKnownFlowInput&, aero::detail::EdgeId,
+    std::span<const aero::detail::ScalarWords> fractions, std::uint64_t maximum_samples,
+    const DiscreteNonpenetrationLimits&, aero::detail::SharedP1Workspace&,
+    aero::detail::LocalPacketWorkspace&, aero::detail::P1Workspace&, core::ResourcePlan&,
+    const std::stop_token& = {}) noexcept;
 
 /// Use a fixed contact-qualified source state and its positive common SI radius.
 /// Each selected particle belongs to a retained wake face. The listed IDs can be
