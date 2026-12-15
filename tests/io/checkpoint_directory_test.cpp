@@ -941,6 +941,16 @@ TEST_CASE("Resume carries the original wall and outer Newton counters across two
         REQUIRE_FALSE(result);
         CHECK(result.error().code == code);
     };
+    // A lower receiving cap permits finishing the first correction, but
+    // the next start needs a second iteration and may not consume it.
+    auto one = take(ResumeBudget::restore({10 * second, 6 * second, 4, 1}, {0, true},
+                                          {10 * second, 1, {}}, 0, {}));
+    REQUIRE(one.enter_newton(0, {}));
+    const auto denied = one.enter_newton(0, {});
+    reject(denied, Code::ResourceExceeded);
+    CHECK(denied.error().details.resources ==
+          core::ResourceUsage{core::ResourceKind::Iterations, 2, 1});
+    CHECK(take(one.snapshot(0, {})).started_iterations == 1);
     reject(ResumeBudget::restore(saved, {17, false}, caps, 0, {}), Code::CheckpointCorrupt);
     reject(ResumeBudget::restore(saved, {18, true}, caps, 0, {}), Code::CheckpointCorrupt);
     reject(ResumeBudget::restore(saved, {18, false}, {5 * second, 25, {}}, 0, {}),
