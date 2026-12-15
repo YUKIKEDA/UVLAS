@@ -288,7 +288,7 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
                 // Allow eight trial widths (one for coefficients and sums).
                 // The exact kernel still checks every intermediate and byte limit.
                 auto surface = arithmetic;
-                surface.algebra.maximum_value_bits = 8 * 16'384;
+                surface.algebra.maximum_value_bits = 8ULL * 16'384;
                 surface.algebra.maximum_work_bits = 4 * surface.algebra.maximum_value_bits;
                 auto series = replay.visualize(source, solved->accepted, surface, memory);
                 if (!series) {
