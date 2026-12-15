@@ -4,6 +4,7 @@ import csv
 import hashlib
 import importlib
 import json
+import runpy
 import struct
 import subprocess
 import sys
@@ -52,6 +53,39 @@ def flat_input(iterations):
     return case
 
 
+def zero_displacement_reference(case):
+    root = Path(__file__).resolve().parents[2]
+    witness = runpy.run_path(
+        str(root / "docs/verification/IM-06/check-static-observation-example.py")
+    )
+    observation = case["observations"][0]
+    record = {
+        "id": observation["id"],
+        "observation": {key: observation[key] for key in ("kind", "basis", "point", "quantity")},
+        "comparison": {"statistic": "instantaneous", "time_s": 0, "time_side": "right"},
+        "components": [{"name": name, "unit": "m", "value": 0, "uncertainty": 0} for name in "xyz"],
+    }
+    data = encode(
+        {
+            "schema": "uvlas.observation-reference/1",
+            "condition_sha256": witness["condition"](witness["read_json"](encode(case))),
+            "observations": [record],
+        }
+    )
+    observation["comparison"]["reference"] = {
+        "kind": "file",
+        "source": {
+            "path": "observations.json",
+            "source_id": "11",
+            "role": "observation-reference",
+            "sha256": hashlib.sha256(data).hexdigest(),
+        },
+        "columns": list("xyz"),
+        "uncertainty": [0, 0, 0],
+    }
+    return data
+
+
 def encode(case):
     return json.dumps(case, ensure_ascii=False, separators=(",", ":")).encode()
 
@@ -86,6 +120,88 @@ class StaticRun(unittest.TestCase):
         return subprocess.run(
             [str(CLI), "prepare", *map(str, args)], capture_output=True, timeout=3600, check=False
         )
+
+    def test_external_reference_admission(self):
+        # Reject bad references before the preparation memory limit, the zero
+        # iteration limit or the absent checkpoint. A regression must not run
+        # the expensive reference preparation in this short test.
+        case = flat_input(0)
+        case["resources"]["maximum_memory_bytes"] = 8 << 20
+        reference = zero_displacement_reference(case)
+        comparison = self.root / "observations.json"
+        comparison.write_bytes(reference)
+        self.inputs(case)
+        requirements = json.loads(self.si.read_bytes())
+        checkpoint = self.root / "checkpoint-7"
+        pointer = " at /observations/0/comparison/reference/source"
+
+        def rejects(reason):
+            files = {p: p.read_bytes() for p in self.root.iterdir()}
+            for action in ("prepare", "run", "resume"):
+                with self.subTest(action=action, reason=reason):
+                    args = [self.case]
+                    kwargs = {"si_requirements": self.si}
+                    op = uvlas.Operation.PrepareModel
+                    if action == "resume":
+                        args = [checkpoint]
+                        kwargs["case"] = self.case
+                        op = uvlas.Operation.Recover
+                    reply = getattr(uvlas, action)(*args, **kwargs)
+                    self.assertFalse(reply.ok)
+                    self.assertEqual(reply.failure.operation, op)
+                    self.assertEqual(reply.failure.code, uvlas.FailureCode.InvalidInput)
+                    self.assertEqual(reply.diagnostic, reason + pointer)
+                    if action == "resume":
+                        args.extend(["--case", self.case])
+                    cli = subprocess.run(
+                        [CLI, action, *args, "--si-requirements", self.si],
+                        capture_output=True,
+                        check=False,
+                        timeout=15,
+                    )
+                    self.assertEqual(cli.returncode, 2, cli.stderr)
+                    self.assertEqual(cli.stdout, b"")
+                    self.assertEqual(cli.stderr.rstrip(), f"{action}: {reason}{pointer}".encode())
+                    self.assertEqual(set(self.root.iterdir()), files.keys())
+                    self.assertEqual({p: p.read_bytes() for p in files}, files)
+
+        comparison.unlink()
+        rejects("reference acquisition")
+        comparison.write_bytes(reference + b" ")
+        rejects("reference SHA-256 mismatch")
+        # A syntactically valid reference for a different physical condition
+        # still fails even after rebinding the outer file and Case hashes.
+        other = flat_input(0)
+        other["model"]["materials"][0]["young"] = 201
+        replacement = zero_displacement_reference(other)
+        self.assertNotEqual(replacement, reference)
+        comparison.write_bytes(replacement)
+        declaration = case["observations"][0]["comparison"]["reference"]["source"]
+        declaration["sha256"] = hashlib.sha256(replacement).hexdigest()
+        original = encode(case)
+        self.case.write_bytes(original)
+        requirements.update(
+            source_sha256=hashlib.sha256(original).hexdigest(), source_byte_count=len(original)
+        )
+        self.si.write_bytes(encode(requirements))
+        rejects("observation reference format")
+        comparison.write_bytes(reference)
+        declaration["sha256"] = hashlib.sha256(reference).hexdigest()
+        self.inputs(case)
+        missing = uvlas.resume(checkpoint, case=self.case, si_requirements=self.si)
+        self.assertFalse(missing.ok)
+        self.assertEqual(missing.failure.code, uvlas.FailureCode.CheckpointCorrupt)
+        self.assertEqual(missing.diagnostic, "checkpoint admission")
+        cli = subprocess.run(
+            [CLI, "resume", checkpoint, "--case", self.case, "--si-requirements", self.si],
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+        self.assertEqual(cli.returncode, 6, cli.stderr)
+        self.assertEqual(cli.stdout, b"")
+        self.assertEqual(cli.stderr.rstrip(), b"resume: checkpoint admission")
+        self.assertFalse(self.output.exists())
 
     def test_prepare_inputs(self):
         self.inputs(flat_input(0))
@@ -373,13 +489,17 @@ class StaticRun(unittest.TestCase):
         # execution and capture. Each receiver starts only after its writer exits.
         case = flat_input(1)
         case["resources"]["checkpoint_temporary_bytes"] = 1 << 20
+        # Bind an independent external displacement reference to this exact Case.
+        reference = zero_displacement_reference(case)
+        (self.root / "observations.json").write_bytes(reference)
         self.inputs(case)
         original = self.case.read_bytes()
         documents = self.si.read_bytes()
         worker = Path(__file__).with_name("static_resume_worker.py")
         roles = ("cli", "python")
 
-        def invoke(role, action, folder, exhausted=False):
+        def invoke(role, action, folder, *, exhausted=False, invalid=None):
+            base = folder / "input" if action == "resume" else folder
             if role == "cli":
                 args = [CLI, action]
                 if action == "save":
@@ -389,7 +509,7 @@ class StaticRun(unittest.TestCase):
                         [
                             "checkpoint-7",
                             "--case",
-                            "case.json",
+                            "input/case.json",
                             "--si-requirements",
                             "requests.json",
                         ]
@@ -399,8 +519,20 @@ class StaticRun(unittest.TestCase):
             else:
                 args = [sys.executable, "-I", worker, Path(uvlas.__file__).parent, action]
             reply = subprocess.run(args, cwd=folder, capture_output=True, timeout=3600, check=False)
+            output = base / "results"
+            if action == "resume":
+                self.assertFalse((folder / "results").exists())
+            if invalid:
+                self.assertEqual(reply.returncode, 2, reply.stderr)
+                self.assertEqual(reply.stdout, b"")
+                prefix = b"resume: " if role == "cli" else b""
+                self.assertEqual(
+                    reply.stderr.rstrip(),
+                    prefix + invalid + b" at /observations/0/comparison/reference/source",
+                )
+                self.assertFalse(output.exists())
+                return
             self.assertEqual(reply.returncode, 5 if exhausted else 0, reply.stderr)
-            output = folder / "results"
             if exhausted:
                 self.assertIn(b"checkpoint admission", reply.stderr)
             if exhausted or action == "save":
@@ -417,7 +549,10 @@ class StaticRun(unittest.TestCase):
             request = folder / "requests.json"
             source.write_bytes(original)
             request.write_bytes(documents)
+            observations = folder / "observations.json"
+            observations.write_bytes(reference)
             invoke(role, action, folder)
+            self.assertEqual(observations.read_bytes(), reference)
             self.assertEqual(source.read_bytes(), original)
             self.assertEqual(request.read_bytes(), documents)
             if action == "save":
@@ -429,8 +564,43 @@ class StaticRun(unittest.TestCase):
                 )
                 self.assertEqual((limit, iterations, consumed), (7_200_000_000_000, 1, 1))
                 self.assertTrue(0 < elapsed < limit)
-                source = folder / "case.json"
+                base = folder / "input"
+                base.mkdir()
+                source = (folder / "case.json").rename(base / "case.json")
                 request = folder / "requests.json"
+                # A valid decoy in the working directory must never mask damage to
+                # the reference beside the Case. Keep the SI document outside input/.
+                decoy = folder / "observations.json"
+                observations = base / "observations.json"
+
+                def reject_reference(diagnostic):
+                    inputs = (source, request, decoy)
+                    if observations.exists():
+                        inputs += (observations,)
+                    saved = {p: p.read_bytes() for p in inputs}
+                    invoke(role, "resume", folder, invalid=diagnostic)
+                    self.assertEqual(saved, {p: p.read_bytes() for p in inputs})
+                    self.assertEqual(before, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
+
+                reject_reference(b"reference acquisition")
+                self.assertFalse(observations.exists())
+                observations.write_bytes(reference + b" ")
+                reject_reference(b"reference SHA-256 mismatch")
+                # Re-sign all outer digests after changing only the condition.
+                forged = encode(json.loads(reference) | {"condition_sha256": "0" * 64})
+                observations.write_bytes(forged)
+                adjusted = json.loads(original)
+                declaration = adjusted["observations"][0]["comparison"]["reference"]["source"]
+                declaration["sha256"] = hashlib.sha256(forged).hexdigest()
+                source.write_bytes(encode(adjusted))
+                rebound = json.loads(documents)
+                rebound["source_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+                rebound["source_byte_count"] = source.stat().st_size
+                request.write_bytes(encode(rebound))
+                reject_reference(b"observation reference format")
+                observations.write_bytes(reference)
+                decoy.write_bytes(forged)
+
                 # Exercise both cumulative limits without changing the checkpoint.
                 wall = min(1, elapsed / 1_000_000_000)
                 for field, value in (
@@ -451,7 +621,9 @@ class StaticRun(unittest.TestCase):
                 self.assertEqual(before, {p.name: p.read_bytes() for p in checkpoint.iterdir()})
                 self.assertEqual(source.read_bytes(), original)
                 self.assertEqual(request.read_bytes(), encode(reordered))
-            return {p.name: p.read_bytes() for p in (folder / "results").iterdir()}
+                self.assertEqual(decoy.read_bytes(), forged)
+            self.assertEqual(observations.read_bytes(), reference)
+            return {p.name: p.read_bytes() for p in (source.parent / "results").iterdir()}
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             tasks = {
@@ -462,7 +634,21 @@ class StaticRun(unittest.TestCase):
             outputs = {key: task.result() for key, task in tasks.items()}
         continuous = outputs["cli", "run"]
         self.assertEqual(continuous, outputs["python", "run"])
-        self.assertTrue(json.loads(continuous["status.json"])["completed"])
+        status = json.loads(continuous["status.json"])
+        self.assertTrue(status["completed"])
+        provenance = json.loads(continuous["provenance.json"])
+        resolved = json.loads(continuous["resolved-case.json"])
+        self.assertEqual(
+            status["provenance_sha256"], hashlib.sha256(continuous["provenance.json"]).hexdigest()
+        )
+        self.assertEqual(
+            provenance["resolved_case_sha256"],
+            hashlib.sha256(continuous["resolved-case.json"]).hexdigest(),
+        )
+        self.assertEqual(
+            provenance["original_case"]["sha256"], hashlib.sha256(original).hexdigest()
+        )
+        self.assertEqual(resolved["original_case_utf8"].encode(), original)
         csv_data = continuous["observations.csv"]
         self.assertEqual(csv_data.count(b"0,0,0,0,1,"), 3)
         for row in csv.DictReader(csv_data.decode().splitlines()):

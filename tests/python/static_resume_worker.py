@@ -17,11 +17,13 @@ if action == "save":
 if action == "run":
     reply = uvlas.run("case.json", si_requirements="requests.json")
 elif action == "resume":
-    reply = uvlas.resume("checkpoint-7", case="case.json", si_requirements="requests.json")
+    reply = uvlas.resume("checkpoint-7", case="input/case.json", si_requirements="requests.json")
 else:
     raise ValueError(action)
 if not reply.ok:
     print(reply.diagnostic, file=sys.stderr)
+    if reply.failure.code == uvlas.FailureCode.InvalidInput:
+        sys.exit(2)
     sys.exit(5 if reply.failure.code == uvlas.FailureCode.ResourceExceeded else 1)
 owned = reply.value
 del reply
