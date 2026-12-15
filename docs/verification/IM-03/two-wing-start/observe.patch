@@ -1,0 +1,178 @@
+--- a/tests/coupling/case_wing_geometry_test.cpp
++++ b/tests/coupling/case_wing_geometry_test.cpp
+@@ -1560,3 +1560,175 @@
+ UVLAS_VMULTI_SMALL_CORE_TEST(5, 8, 32)
+ #undef UVLAS_VMULTI_SMALL_CORE_TEST
+ #endif
++
++TEST_CASE("Transient two-wing Case connects the initial circulation to each trailing strip",
++          "[V-MULTI][UW-D03][UW-D06][verification]") {
++    auto input = tokens::root("aerodynamic_prescribed_transient");
++    const auto fixed = tokens::parse(frozen(0, 2, 8));
++    const auto attachment = surface(input).field("attachment");
++    input.set("model", fixed.field("model"));
++    input.set("flow", fixed.field("flow"));
++    input.field("analysis").set("wake", fixed.field("analysis").field("wake"));
++    input.field("analysis")
++        .set("intervals",
++             tokens::parse(R"([{"start":0,"end":1,"step":0.015625,"restart":"initial"}])"));
++    for (const unsigned k : {0U, 1U}) {
++        surface(input, k).set("attachment", attachment);
++        surface(input, k)
++            .field("attachment")
++            .field("motion")
++            .set(
++                "translation",
++                tokens::parse(
++                    R"({"kind":"polynomial","origin":0,"scale":1,"domain":[0,1],"coefficients":[[0,0,0],[0,0,0.0625]]})"));
++    }
++    const auto source = read(input.wire());
++    Run run;
++    const auto caps = limits();
++    const c::CaseFlowClockQuery start{stamp, 0, 0, p::RequestedSide::Right};
++    const auto initial = take(run.prepare(source, start, caps, core::Precision::TwoWord));
++    REQUIRE(initial.cells().size() == 32);
++    REQUIRE(initial.trailing_bands().size() == 16);
++    REQUIRE(initial.wake_bands().empty());
++    std::vector<c::DiscreteCollocation> rows;
++    for (std::size_t i = 0; i < 32; ++i) {
++        rows.push_back(take(initial.collocation(i)));
++    }
++    const auto& contact = take(initial.global()).get();
++    c::DiscreteNonpenetrationInput lattice{
++        contact,
++        rows,
++        {},
++        {run.context.diagnostics.parent.value_or(core::AcceptedStateId{0}), {}},
++        {run.context.model.value(), run.context.current.value()},
++        stamp,
++        p::RequestedSide::Right};
++    lattice.wake_extent = c::DiscreteWakeExtent::InitialUnreleased;
++    const auto format = projection(core::Precision::TwoWord);
++    a::UniformFlowWorkspace flow_workspace;
++    const auto field = take(c::prepare_case_uniform_flow(source, stamp, {}, flow_workspace,
++                                                         caps.clock.fields, run.memory));
++    auto value =
++        take(c::evaluate_case_uniform_flow(field, field, {stamp, zero, p::RequestedSide::Right},
++                                           flow_workspace, caps.clock.fields.flow, run.memory));
++    auto flow = take(c::project_case_uniform_flow(
++        std::move(value), {format.representation, format.velocity, format.velocity, format.exact}));
++    a::SharedP1Workspace shared;
++    auto local = take(a::LocalPacketWorkspace::create(run.memory));
++    auto kernel = take(a::P1Workspace::create(run.memory));
++    const std::vector<double> scales(32, 20.);
++    const std::vector<ls::UnitDimensions> gamma_units(32, {2, 0, -1, 0, 0, 0, 0});
++    const std::vector<ls::UnitDimensions> velocity_units(32, {1, 0, -1, 0, 0, 0, 0});
++    const c::DiscreteCirculationRequest solving{
++        {scales, scales, gamma_units, velocity_units, harmonic_context(run.context)},
++        {32, 4, 16, 5, metadata},
++        {ls::Norm::L2, 1e-28, 0., 1e-26, core::ObservationId{20}, core::ObservationId{21}},
++        core::RhsGeneration{3},
++        core::NumericalGeneration{4},
++        6e-9,
++        1e-13,
++        1e-12,
++        0.};
++    const c::DiscreteNonpenetrationLimits action{
++        {core::Precision::TwoWord, 1e-12},
++        {core::Precision::TwoWord, 1e-12, 1e-12},
++        {caps.geometry,
++         {numerics::linear::EstimateAdmission{65536}, 1000000000},
++         UINT64_C(150000000000)},
++        UINT64_C(150000000000),
++        UINT64_C(70000000000000)};
++    const auto solved = take(c::solve_discrete_circulation(
++        lattice, std::move(flow), action, solving, shared, *local, *kernel, run.memory));
++    REQUIRE(solved.solution().values().precision() == core::Precision::TwoWord);
++    const auto& words = std::get<numerics::TwoWord<double>>(solved.solution().values().storage());
++    Json out;
++    for (std::size_t i = 0; i < 32; ++i) {
++        const auto row = take(solved.row(i));
++        CHECK(row.face == initial.cells()[i].face);
++        const auto bound = std::abs(center(row.original_residual)) + radius(row.original_residual);
++        CHECK(bound < 1e-11L);
++        out["gamma"][reference_index(initial.cells()[i], 2, 8)] = {words.hi.values()[i],
++                                                                   words.lo.values()[i], bound};
++    }
++    run.context.time = 1. / 64;
++    run.context.current = core::GeometryGeneration{run.context.current.value() + 1};
++    const c::CaseFlowClockQuery address{stamp, 0, 1, p::RequestedSide::Automatic};
++    const auto current =
++        take(initial.evaluate_stage(source, run.context, address, format, caps, *run.geometry,
++                                    *run.global, run.motion, run.memory));
++    REQUIRE(current.trailing_bands().size() == 16);
++    const auto clock =
++        take(c::prepare_case_clocked_flows(source, stamp, flow_workspace, caps.clock, run.memory));
++    const c::CaseFlowProjectionRequest proj{format.representation, format.velocity, format.velocity,
++                                            format.exact};
++    const auto parent = take(c::evaluate_case_clocked_flows(
++        clock, clock, start, proj, proj, flow_workspace, caps.clock, run.memory));
++    const auto trial = take(c::evaluate_case_clocked_flows(clock, clock, address, proj, proj,
++                                                           flow_workspace, caps.clock, run.memory));
++    for (std::size_t axis = 0; axis < 3; ++axis) {
++        const auto u = word(take(parent.prescribed().velocity(axis)));
++        const auto v = word(take(trial.prescribed().velocity(axis)));
++        CHECK(u == (axis == 0 ? 20. : 0.));
++        CHECK(v == u);
++        out["velocity"].push_back({u, v});
++    }
++    REQUIRE(initial.points().size() == 60);
++    for (std::size_t j = 0; j < 60; ++j) {
++        const auto& prev = initial.points()[j];
++        if (prev.chord != 2)
++            continue;
++        const auto& now = current.points()[j];
++        Json record{{"surface", prev.surface}, {"span", prev.span}, {"id", prev.canonical.value()}};
++        for (std::size_t axis = 0; axis < 3; ++axis) {
++            record["before"].push_back(word(prev.position[axis]));
++            record["after"].push_back(word(now.position[axis]));
++        }
++        out["trailing"].push_back(std::move(record));
++    }
++    CHECK(take(take(current.global()).get().reference_topology())
++              .same_owner(take(contact.reference_topology())));
++    CHECK(current.wake_bands().empty());
++    CHECK(current.cells().size() == 32);
++    CHECK(current.points().size() == initial.points().size());
++    const auto verify = [&](std::size_t index) {
++        const auto& old = initial.points()[index];
++        const auto& now = current.points()[index];
++        CHECK(now.canonical == old.canonical);
++        CHECK(now.original == old.original);
++        const auto speed = now.surface <= 2 ? 1. / 16 : 0.;
++        compare(now.velocity, {0., 0., speed});
++        compare(now.position, {word(old.position[0]), word(old.position[1]),
++                               word(old.position[2]) + speed / 64.});
++    };
++    for (std::size_t i = 0; i < current.points().size(); ++i)
++        verify(i);
++    auto stale = lattice;
++    stale.wake_extent = c::DiscreteWakeExtent::Complete;
++    auto checked =
++        take(c::evaluate_case_uniform_flow(field, field, {stamp, zero, p::RequestedSide::Right},
++                                           flow_workspace, caps.clock.fields.flow, run.memory));
++    auto duplicate = take(
++        c::project_case_uniform_flow(std::move(checked), {format.representation, format.velocity,
++                                                          format.velocity, format.exact}));
++    reject(c::solve_discrete_circulation(stale, std::move(duplicate), action, solving, shared,
++                                         *local, *kernel, run.memory),
++           InvalidInput);
++    for (const auto& band : current.trailing_bands()) {
++        const auto i = static_cast<std::size_t>(band.transfer.bound_face.value() - 1);
++        const auto& owner = initial.cells()[i];
++        CHECK(owner.surface == band.surface);
++        CHECK(owner.span == band.span);
++        CHECK(owner.chord == 1);
++        const auto& old = initial.trailing_bands()[(band.surface - 1) * 4 + band.span];
++        CHECK(old.transfer.edge == band.transfer.edge);
++        CHECK(old.transfer.bound_face == band.transfer.bound_face);
++        CHECK(old.transfer.coefficient == band.transfer.coefficient);
++        CHECK(old.transfer.wake_sign == band.transfer.wake_sign);
++        REQUIRE(std::abs(int(old.transfer.coefficient)) == 1);
++        out["signed_history"].push_back({old.transfer.coefficient * words.hi.values()[i],
++                                         old.transfer.coefficient * words.lo.values()[i]});
++        out["bands"].push_back({band.surface, band.span, reference_index(owner, 2, 8),
++                                band.transfer.coefficient, band.transfer.wake_sign});
++    }
++    std::cout << "A40 " << out.dump() << '\n';
++}
