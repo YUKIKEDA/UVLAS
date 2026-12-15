@@ -193,6 +193,57 @@ void check_series(const Model& data, const Rule& rule, const PreparedChart* prep
         const M basis = unpack(assembly.basis, p, p);
         const M stored_k = unpack(assembly.physical_k, p, p);
         const M stored_m = unpack(assembly.physical_m, p, p);
+        const M stored_c = unpack(assembly.physical_c, p, p);
+        if (prepared) {
+            // Each axial dashpot gives 5 / L times the squared relative
+            // speed. The plate dissipates 3||dev sym grad v||^2.
+            M axial = M::Zero(count, beam_size);
+            for (Index i = 0; i < count; ++i) {
+                axial(i, 6 * i) = 1.;
+                if (i)
+                    axial(i, 6 * (i - 1)) = -1.;
+            }
+            const M cb = (5. * static_cast<double>(count)) * axial.transpose() * axial;
+            M divergence = M::Zero(rule.weights.size(), 3 * n);
+            for (Index i = 0; i < rule.weights.size(); ++i)
+                for (Index c = 0; c < n; ++c)
+                    for (Index axis = 0; axis < 3; ++axis)
+                        divergence(i, 3 * c + axis) = rule.gradients(3 * i + axis, c);
+            const M cs = .003 * reference_k -
+                         divergence.transpose() * rule.weights.asDiagonal() * divergence;
+            M original_c = M::Zero(size, size);
+            original_c.topLeftCorner(beam_size, beam_size) = cb;
+            original_c.bottomRightCorner(3 * n, 3 * n) = cs;
+            const M target_c = physical.transpose() * original_c * physical;
+            const double difference = (stored_c - target_c).norm() / target_c.norm();
+            CAPTURE(difference);
+            CHECK(difference < 1e-12);
+            CHECK(stored_c.topRightCorner(beam_size, p - beam_size).isZero(0.));
+            const M modal_work = basis.transpose() * stored_c * basis;
+            CHECK(modal_work.diagonal().minCoeff() >= 0.);
+            const V velocity = V::LinSpaced(p, -.25, .5);
+            const V action = stored_c * velocity;
+            const V original_action = physical.transpose() * (original_c * (physical * velocity));
+            CHECK(action.isApprox(original_action, 1e-12));
+            const double power = velocity.dot(action);
+            CHECK(power >= 0.);
+            const V native = physical * velocity;
+            const Eigen::Map<const M> velocities(native.data() + beam_size, 3, n);
+            double rate = (5. * static_cast<double>(count)) *
+                          (axial * velocity.head(beam_size)).squaredNorm();
+            for (Index i = 0; i < rule.weights.size(); ++i) {
+                const Eigen::Matrix3d gradient =
+                    velocities * rule.gradients.middleRows(3 * i, 3).transpose();
+                const Eigen::Matrix3d deviator =
+                    .5 * (gradient + gradient.transpose()) -
+                    (gradient.trace() / 3) * Eigen::Matrix3d::Identity();
+                rate += 3. * rule.weights[i] * deviator.squaredNorm();
+            }
+            CAPTURE(power, rate);
+            CHECK(std::abs(power - rate) < 1e-12 * rate);
+        } else {
+            CHECK(stored_c.isZero(0.));
+        }
         const M reactions = unpack(assembly.reactions, 6, p);
         CHECK(stored_k.isApprox(physical.transpose() * stiffness * physical, 1e-12));
         CHECK(stored_m.isApprox(physical.transpose() * mass * physical, 1e-12));

@@ -21,6 +21,28 @@ struct BeamRestSpectrum {
 using CaseBeamRestSpectrum = BeamRestSpectrum<CaseBeamRestOperators>;
 using CaseBeamWeldSpectrum = BeamRestSpectrum<CaseBeamWeldRest>;
 
+/// Only the prepared shell can issue a nonzero viscous operator. Bind it
+/// to the same stiffness storage so that a different chart cannot supply C.
+class PgBeamRestViscousBlock {
+public:
+    PgBeamRestViscousBlock() noexcept = default;
+    [[nodiscard]] std::span<const BeamMassInterval> entries() const noexcept {
+        return entries_;
+    }
+    [[nodiscard]] bool matches(std::span<const BeamMassInterval> stiffness) const noexcept {
+        return entries_.empty() ||
+               (owner_ == stiffness.data() && entries_.size() == stiffness.size());
+    }
+
+private:
+    friend class PgBeamRestShell;
+    PgBeamRestViscousBlock(std::span<const BeamMassInterval> stiffness,
+                           std::span<const BeamMassInterval> entries) noexcept
+        : owner_(stiffness.data()), entries_(entries) {}
+    const BeamMassInterval* owner_{};
+    std::span<const BeamMassInterval> entries_;
+};
+
 /// Explicit rigid attachment to the last member's end at zero stress.
 /// The caller supplies symmetric reduced shell operators, packed by lower
 /// rows. Interior coordinates are translations in metres in the caller's
@@ -32,16 +54,19 @@ struct PgBeamRestAttachment {
     structure::detail::BeamReferenceFrame frame;
     std::size_t interior_order;
     std::span<const BeamMassInterval> stiffness, mass;
+    PgBeamRestViscousBlock viscosity{};
 };
 
 /// Rows after the free beam coordinates follow the supplied interior chart.
-/// The two owned reduced operators retain the joint contributions and a
+/// The three owned reduced operators retain the joint contributions and a
 /// bound on the absolute coefficient error row sums in physical units.
+/// The velocity tangent at the same equilibrium is retained independently;
+/// the eigenpairs and clamp reactions still solve the undamped K/M problem.
 struct PgBeamRestSpectrum : CaseBeamWeldSpectrum {
     numerics::linear::Context context;
     core::EvaluationTarget endpoint;
-    numerics::PrecisionBuffer<double> stiffness, mass;
-    core::PlannedBuffer<double> stiffness_error, mass_error;
+    numerics::PrecisionBuffer<double> stiffness, mass, damping;
+    core::PlannedBuffer<double> stiffness_error, mass_error, damping_error;
     core::PlannedBuffer<CaseBeamWeldTangent> clamp_reactions;
 };
 

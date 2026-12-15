@@ -1,6 +1,7 @@
 #pragma once
 
 #include "case_beam_modal.hpp"
+#include "structure/pg_flat_elastic_action.hpp"
 #include "structure/pg_rigid_trace_action.hpp"
 
 #include <uvlas/structure/pg_shell_material.hpp>
@@ -22,7 +23,7 @@ public:
             structure::detail::BeamReferenceFrame, const structure::PgShellElasticLaw&,
             core::NumericalGeneration, const structure::PgReferenceLimits&,
             std::uint64_t maximum_entries, std::uint64_t interval_steps, core::Workspace&,
-            core::ResourcePlan&) noexcept;
+            core::ResourcePlan&, const structure::detail::PgFlatRestViscosity* = nullptr) noexcept;
 
     /// The returned operators borrow this immutable owner for the solve.
     [[nodiscard]] core::Result<PgBeamRestAttachment> bind(structure::PgSparseChartIdentity,
@@ -39,7 +40,7 @@ private:
     structure::PgSparseChartIdentity chart_;
     CaseBeamReferenceEndpoint frame_;
     std::size_t order_{};
-    core::PlannedBuffer<BeamMassInterval> stiffness_, mass_;
+    core::PlannedBuffer<BeamMassInterval> stiffness_, mass_, damping_;
 };
 
 } // namespace uvlas::coupling::detail

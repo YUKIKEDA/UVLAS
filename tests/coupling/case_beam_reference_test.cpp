@@ -4344,6 +4344,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             const auto actual =
                 take(parent.owner.bind(parent.chart, request.scales.context, original.back()));
             REQUIRE(actual.interior_order == shell->interior);
+            auto mixed_plate = actual;
+            mixed_plate.stiffness = stiffness;
+            reject(request, mixed_plate, core::FailureCode::InvalidInput);
             return extract(request, actual);
         }();
         unchanged();
@@ -4382,6 +4385,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         shell->basis = unpack(result->basis);
         shell->physical_k = unpack(result->stiffness);
         shell->physical_m = unpack(result->mass);
+        REQUIRE(result->damping_error.size() == n);
+        CHECK(result->damping.generation() == attached.context.cache.matrix);
+        shell->physical_c = unpack(result->damping);
         REQUIRE(result->clamp_reactions.size() == n);
         for (const auto& row : result->clamp_reactions.values()) {
             for (const auto& part : {row.force_newtons, row.moment_newton_metres})
@@ -5489,8 +5495,15 @@ a::JsonToken circular_input(std::size_t count) {
 }
 } // namespace
 void pg_mixed::joined_spectrum(std::size_t count, Shell& input) {
-    verify_weld(circular_input(count), bend_sections.front(), 0, WeldCheck::RestChain, nullptr,
-                nullptr, nullptr, &input);
+    auto source = circular_input(count);
+    if (input.prepared)
+        for (auto& beam : source.field("model").field("beams").elements)
+            beam.set(
+                "viscosity",
+                a::parse(
+                    R"([[5,0,0,0,0,0],[0,0,0,0,0,0],[0,0,0,0,0,0],[0,0,0,0,0,0],[0,0,0,0,0,0],[0,0,0,0,0,0]])"));
+    verify_weld(source, bend_sections.front(), 0, WeldCheck::RestChain, nullptr, nullptr, nullptr,
+                &input);
 }
 pg_mixed::Chain pg_mixed::circular_chain(std::size_t count) {
     Chain result;
