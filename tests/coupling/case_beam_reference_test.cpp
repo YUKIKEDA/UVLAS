@@ -2516,7 +2516,7 @@ void verify_material_samples(const c::CaseBeamLoadedFirst& first, std::span<Worl
     }
 }
 
-// Single-element members of large_bending_two_axes_three_slenderness.
+// One- and four-element members of large_bending_two_axes_three_slenderness.
 // The trial is prescribed, not an accepted dynamic step.
 struct BendSection {
     const char* height;
@@ -2528,10 +2528,11 @@ constexpr std::array bend_sections{
     BendSection{"0.01", "0.001666666666666666666666666666666667", "6.45658370790638e-8"},
     BendSection{"0.0001", "0.00001666666666666666666666666666666667", "6.664565837079065e-14"}};
 
-void prescribe_bend_reference(a::JsonToken& input, const BendSection& section) {
+void prescribe_bend_reference(a::JsonToken& input, const BendSection& section, bool chain) {
+    const auto tip = a::parse(chain ? "[0.25,0,0]" : "[1,0,0]");
     auto& member = input.field("model").field("beams").elements.front();
-    member.field("nodes").elements[1].set("origin", a::parse("[1,0,0]"));
-    member.field("coordinate").set("length", a::parse("1"));
+    member.field("nodes").elements[1].set("origin", tip);
+    member.field("coordinate").set("length", a::parse(chain ? "0.25" : "1"));
     auto rectangle = a::parse(
         R"({"kind":"rectangle","sides":[1,0.2],"young":1000000,"poisson":0.3,"density":2.3,"effective_shear":[1,1],"torsion":1,"warping":"free"})");
     rectangle.field("sides").elements.front() = a::parse(section.height);
@@ -2551,39 +2552,28 @@ void prescribe_bend_reference(a::JsonToken& input, const BendSection& section) {
         node.set("linear_velocity", a::parse("[0,0,0]"));
         node.set("angular_velocity", a::parse("[0,0,0]"));
     }
-    nodes[1].set("position", a::parse("[1,0,0]"));
+    nodes[1].set("position", tip);
     input.field("observations")
         .elements.front()
         .field("point")
-        .set("coordinates", a::parse("[0.63,0,0]"));
+        .set("coordinates", a::parse(chain ? "[0.13,0,0]" : "[0.63,0,0]"));
 }
 
-void verify_pure_bend(const io::SiCase& source, const c::CaseBeamReference& beam,
-                      const c::CaseBeamConstitutiveReference& law,
-                      const c::case_clock_detail::Grid& clock,
-                      c::CaseBeamMassGenerations generations,
-                      const c::CaseBeamLoadedInitial& initial,
-                      const c::CaseFlowClockLimits& clock_limits,
-                      const structure::detail::BeamLogPrecision& log,
-                      const c::CaseBeamMassLimits& mass, c::CaseBeamInertiaWorkspace& workspace,
-                      core::ResourcePlan& plan, const BendSection& section, std::size_t axis) {
-    namespace m = aero::detail::p1;
-    namespace sd = structure::detail;
-    CAPTURE(section.height, axis);
-    auto nodes = take(c::prepare_case_beam_cold_start_nodes(source, beam, limits, plan));
-    // Rational parametrisation of the exact rotation circle. Rounding tan(0.9)
-    // to 30 decimal places perturbs the rotation by at most 1e-30 rad.
-    const auto tangent = exact_decimal("1.260158217550339137134575485396");
+// Parametrise each prescribed node by tan(kappa*s/2) rounded to 30
+// decimal places. This yields exact orthogonal rotations, even past pi.
+void place_bend_node(c::CaseBeamReferenceEndpoint& tip, const R& angle, std::size_t axis,
+                     std::string_view half_angle_tangent, core::ResourcePlan& plan) {
+    const auto tangent = exact_decimal(half_angle_tangent);
     const auto square = take(tangent.multiply(tangent, exact_limits, plan));
     const auto denominator = take(q("1").add(square, exact_limits, plan));
     const auto ratio = [&](const R& x) { return take(x.divide(denominator, exact_limits, plan)); };
     const auto sine = ratio(take(tangent.add(tangent, exact_limits, plan)));
     const auto cosine = ratio(take(q("1").subtract(square, exact_limits, plan)));
-    const auto angle = q("9", "5");
+
     const auto transverse = 3 - axis;
     const auto oriented = axis == 1 ? take(R{}.subtract(sine, exact_limits, plan))
                                     : take(sine.clone(exact_limits, plan));
-    auto& tip = nodes[1].pose;
+
     tip.rotation[0] = take(cosine.clone(exact_limits, plan));
     tip.rotation[4 * transverse] = take(cosine.clone(exact_limits, plan));
     tip.rotation[3 * transverse] = take(oriented.clone(exact_limits, plan));
@@ -2591,23 +2581,24 @@ void verify_pure_bend(const io::SiCase& source, const c::CaseBeamReference& beam
     tip.origin_metres[0] = take(sine.divide(angle, exact_limits, plan));
     tip.origin_metres[transverse] = take(
         take(oriented.multiply(tangent, exact_limits, plan)).divide(angle, exact_limits, plan));
-    const auto trial = take(c::CaseBeamStepTrial::begin(
-        initial.state(), core::TrialId{2}, core::NumericalGeneration{2}, beam, generations,
-        {clock.stamp, 0, 1, aero::detail::pchip::RequestedSide::Left}, std::move(nodes),
-        core::Precision::TwoWord, limits, plan, &clock));
-    const auto stage = take(c::CaseBeamInertiaNewton::prepare_first(
-        beam, trial.placement(), generations, clock, trial.trial(), trial.velocity(),
-        initial.state(), initial.physical(), clock_limits, log, limits, mass, plan, source));
-    const auto response =
-        take(stage.apply_structure(trial.trial(), generations, law, {}, mass, workspace));
-    const auto sample =
-        take(stage.centerline_motion(trial.trial(), generations, q("63", "100"), mass, workspace));
+}
+
+void verify_pure_bend(
+    const io::SiCase& source, const c::CaseBeamReference& beam,
+    const c::CaseBeamConstitutiveReference& law, const c::case_clock_detail::Grid& clock,
+    c::CaseBeamMassGenerations generations, const c::CaseBeamLoadedInitial& initial,
+    const c::CaseFlowClockLimits& clock_limits, const structure::detail::BeamLogPrecision& log,
+    const c::CaseBeamMassLimits& mass, c::CaseBeamInertiaWorkspace& workspace,
+    core::ResourcePlan& plan, const BendSection& section, std::size_t axis, bool chain) {
+    namespace m = aero::detail::p1;
+    namespace sd = structure::detail;
+    CAPTURE(section.height, axis);
+    constexpr std::array half_tangents{
+        "0", "0.630437673835884766852611429300", "2.092571276372179004423733981235",
+        "-8.529773993911653209272999783778", "-1.238627616224096475286573358483"};
+    const auto angle = chain ? q("9", "2") : q("9", "5");
+    const auto count = chain ? std::size_t{4} : std::size_t{1};
     const auto& ref = take(beam.view()).get();
-    const auto& ends = trial.placement().ends;
-    const auto twist = take(sd::qualify_beam_reference_log(
-        {ends[0].rotation, ends[0].origin_metres}, {ends[1].rotation, ends[1].origin_metres},
-        ref.material_length_metres, ref.section.envelope, sd::BeamTubeShape::Rectangle, log, limits,
-        plan));
     m::Work work{0, 100000, {}};
     const auto from = [&](const R& value) {
         return c::case_pg_intervals::rational(value, limits.algebra.maximum_value_bits, work);
@@ -2628,32 +2619,6 @@ void verify_pure_bend(const io::SiCase& source, const c::CaseBeamReference& beam
     const auto zero = m::integer(0), one = m::integer(1);
     const auto kappa = from(angle);
     const auto small = from(exact_decimal("1e-8"));
-    for (std::size_t i = 0; i < 3; ++i) {
-        CHECK(m::compare(
-                  m::absolute(sub(hull(twist.translation_metres[i]), i == 0 ? one : zero)).upper,
-                  small.lower) <= 0);
-        CHECK(m::compare(
-                  m::absolute(sub(hull(twist.rotation_radians[i]), i == axis ? kappa : zero)).upper,
-                  small.lower) <= 0);
-    }
-    // Independent analytic circle at arc coordinate 0.63 m. The 16th
-    // sine/cosine terms bound the tails below 1e-30 at x=1.134.
-    const auto x = from(exact_decimal("1.134"));
-    auto sn = x, cs = one, sn_term = x, cs_term = one;
-    for (std::int64_t j = 2; j <= 32; j += 2) {
-        sn_term = div(mul(sn_term, sq(x)), m::integer(-j * (j + 1)));
-        cs_term = div(mul(cs_term, sq(x)), m::integer(-j * (j - 1)));
-        sn = m::add(sn, sn_term, work);
-        cs = m::add(cs, cs_term, work);
-    }
-    const std::array expected{div(sn, kappa), axis == 2 ? div(sub(one, cs), kappa) : zero,
-                              axis == 1 ? div(sub(cs, one), kappa) : zero};
-    auto distance = zero;
-    for (std::size_t i = 0; i < 3; ++i)
-        distance = m::add(distance, sq(sub(sample.offset_metres[i], expected[i])), work);
-    CHECK(
-        m::compare(m::add(m::square_root(distance, work), from(exact_decimal("1e-29")), work).upper,
-                   from(exact_decimal("1e-10")).lower) < 0);
     const auto h = from(exact_decimal(section.height)), b = from(exact_decimal("0.2"));
     const auto axial = mul(m::integer(1000000), mul(b, h));
     const auto shear = div(mul(m::integer(25), axial), m::integer(78));
@@ -2667,26 +2632,112 @@ void verify_pure_bend(const io::SiCase& source, const c::CaseBeamReference& beam
                                div(mul(axial, sq(h)), m::integer(12))};
     const auto moment = mul(kappa, stiffness[axis + 3]);
     const auto twice_energy = mul(moment, kappa);
-    CHECK(m::compare(
-              m::absolute(sub(div(m::scale(response.stored_energy_joules, 1), twice_energy), one))
-                  .upper,
-              small.lower) <= 0);
-    for (std::size_t n = 0; n < 2; ++n) {
-        const auto& row = response.ends[n];
-        auto dual = zero;
-        for (std::size_t i = 0; i < 3; ++i) {
-            auto force = zero;
-            for (std::size_t j = 0; j < 3; ++j)
-                force = m::add(force, mul(from(ends[n].rotation[3 * j + i]), row.world_newtons[j]),
-                               work);
-            const auto torque = i == axis ? (n == 0 ? sub(zero, moment) : moment) : zero;
-            dual = m::add(dual, div(sq(force), stiffness[i]), work);
-            dual = m::add(dual,
-                          div(sq(sub(row.right_chart_newton_metres[i], torque)), stiffness[i + 3]),
-                          work);
+    const auto length = from(ref.material_length_metres);
+    const auto station = chain ? q("13", "25") : q("63", "100");
+    std::optional<c::CaseBeamStepTrial> previous;
+    c::CaseBeamMassRow right{};
+    auto energy = zero;
+    // Only the test identifies node i+1 with the next element's node i+1.
+    // The Case still owns one straight, unloaded member of length 1/count.
+    for (std::size_t element = 0; element < count; ++element) {
+        CAPTURE(element);
+        auto nodes = take(c::prepare_case_beam_cold_start_nodes(source, beam, limits, plan));
+        for (std::size_t n = 0; n < 2; ++n) {
+            const auto tangent = chain ? half_tangents.at(element + n)
+                                       : (n == 0 ? "0" : "1.260158217550339137134575485396");
+            place_bend_node(nodes[n].pose, angle, axis, tangent, plan);
         }
-        CHECK(m::compare(div(dual, twice_energy).upper, sq(small).lower) <= 0);
+        auto trial = take(c::CaseBeamStepTrial::begin(
+            initial.state(), core::TrialId{2 + element}, core::NumericalGeneration{2 + element},
+            beam, generations, {clock.stamp, 0, 1, aero::detail::pchip::RequestedSide::Left},
+            std::move(nodes), core::Precision::TwoWord, limits, plan, &clock));
+        const auto stage = take(c::CaseBeamInertiaNewton::prepare_first(
+            beam, trial.placement(), generations, clock, trial.trial(), trial.velocity(),
+            initial.state(), initial.physical(), clock_limits, log, limits, mass, plan, source));
+        const auto response =
+            take(stage.apply_structure(trial.trial(), generations, law, {}, mass, workspace));
+        const auto sample =
+            take(stage.centerline_motion(trial.trial(), generations, station, mass, workspace));
+        const auto& ends = trial.placement().ends;
+        const auto twist = take(sd::qualify_beam_reference_log(
+            {ends[0].rotation, ends[0].origin_metres}, {ends[1].rotation, ends[1].origin_metres},
+            ref.material_length_metres, ref.section.envelope, sd::BeamTubeShape::Rectangle, log,
+            limits, plan));
+        for (std::size_t i = 0; i < 3; ++i) {
+            CHECK(m::compare(m::absolute(sub(div(hull(twist.translation_metres[i]), length),
+                                             i == 0 ? one : zero))
+                                 .upper,
+                             small.lower) <= 0);
+            CHECK(m::compare(m::absolute(sub(div(hull(twist.rotation_radians[i]), length),
+                                             i == axis ? kappa : zero))
+                                 .upper,
+                             small.lower) <= 0);
+        }
+        // In element three this is s=0.5+0.13=0.63 m. Compare world position,
+        // not an offset from the local start. The omitted terms at |x|<=4.5
+        // are bounded by 4.5^58/58! < 4e-41 for both trigonometric series.
+        const auto x = mul(kappa, mul(length, m::add(m::integer(static_cast<std::int64_t>(element)),
+                                                     from(station), work)));
+        auto sn = x, cs = one, sn_term = x, cs_term = one;
+        for (std::int64_t j = 2; j <= 56; j += 2) {
+            sn_term = div(mul(sn_term, sq(x)), m::integer(-j * (j + 1)));
+            cs_term = div(mul(cs_term, sq(x)), m::integer(-j * (j - 1)));
+            sn = m::add(sn, sn_term, work);
+            cs = m::add(cs, cs_term, work);
+        }
+        const std::array expected{div(sn, kappa), axis == 2 ? div(sub(one, cs), kappa) : zero,
+                                  axis == 1 ? div(sub(cs, one), kappa) : zero};
+        auto distance = zero;
+        for (std::size_t i = 0; i < 3; ++i)
+            distance =
+                m::add(distance,
+                       sq(sub(m::add(from(ends[0].origin_metres[i]), sample.offset_metres[i], work),
+                              expected[i])),
+                       work);
+        CHECK(m::compare(
+                  m::add(m::square_root(distance, work), from(exact_decimal("1e-29")), work).upper,
+                  from(exact_decimal("1e-10")).lower) < 0);
+        energy = m::add(energy, response.stored_energy_joules, work);
+        const auto check_balance = [&](std::size_t n, const c::CaseBeamMassRow& row,
+                                       const m::Interval& expected_couple) {
+            auto dual = zero;
+            for (std::size_t i = 0; i < 3; ++i) {
+                auto force = zero;
+                for (std::size_t j = 0; j < 3; ++j)
+                    force = m::add(
+                        force, mul(from(ends[n].rotation[3 * j + i]), row.world_newtons[j]), work);
+                const auto torque = i == axis ? expected_couple : zero;
+                dual = m::add(dual, div(sq(force), stiffness[i]), work);
+                dual = m::add(
+                    dual, div(sq(sub(row.right_chart_newton_metres[i], torque)), stiffness[i + 3]),
+                    work);
+            }
+            CHECK(m::compare(div(dual, twice_energy).upper, sq(small).lower) <= 0);
+        };
+        check_balance(0, response.ends[0], sub(zero, moment));
+        check_balance(1, response.ends[1], moment);
+        if (previous) {
+            const auto& parent = previous->placement();
+            REQUIRE(parent.ends[1].origin_metres == ends[0].origin_metres);
+            REQUIRE(parent.ends[1].rotation == ends[0].rotation);
+            REQUIRE(parent.chart_anchors[1] == trial.placement().chart_anchors[0]);
+            // These Cartesian forces and fixed-chart moments are now conjugate
+            // to the same virtual displacement and rotation at the shared node.
+            c::CaseBeamMassRow assembled{};
+            for (std::size_t i = 0; i < 3; ++i) {
+                assembled.world_newtons[i] =
+                    m::add(right.world_newtons[i], response.ends[0].world_newtons[i], work);
+                assembled.right_chart_newton_metres[i] =
+                    m::add(right.right_chart_newton_metres[i],
+                           response.ends[0].right_chart_newton_metres[i], work);
+            }
+            check_balance(0, assembled, zero);
+        }
+        right = response.ends[1];
+        previous.emplace(std::move(trial));
     }
+    CHECK(m::compare(m::absolute(sub(div(m::scale(energy, 1), twice_energy), one)).upper,
+                     small.lower) <= 0);
 }
 
 enum class FreeSeries : std::uint8_t {
@@ -2696,14 +2747,16 @@ enum class FreeSeries : std::uint8_t {
     UnequalChart,
     Material,
     Shifted,
-    Bending
+    Bending,
+    BendChain
 };
 
 void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positions = {},
                                  std::size_t section_index = 0) {
     const bool interior = series == FreeSeries::Material || series == FreeSeries::Shifted;
-    const bool continue_series =
-        series != FreeSeries::First && !interior && series != FreeSeries::Bending;
+    const bool chain = series == FreeSeries::BendChain;
+    const bool bending = series == FreeSeries::Bending || chain;
+    const bool continue_series = series != FreeSeries::First && !interior && !bending;
     const bool chart = series == FreeSeries::Chart || series == FreeSeries::UnequalChart;
     namespace linear = numerics::linear;
     namespace pchip = aero::detail::pchip;
@@ -2711,8 +2764,8 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
     std::ifstream fixture_file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(fixture_file.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
-    if (series == FreeSeries::Bending)
-        prescribe_bend_reference(input, bend_sections.at(section_index));
+    if (bending)
+        prescribe_bend_reference(input, bend_sections.at(section_index), chain);
     if (interior) {
         extend_beam_observations(input, {"0.001953125", "0.001953125", "0.001953125", "0.001953125",
                                          "0.001953125", "0.001953125", "0.001953125"});
@@ -2823,10 +2876,10 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
         log, limits, mass, recovery, workspace, plan));
     REQUIRE(initial.physical().physical.original_residual.size() == 12);
     CHECK(initial.physical().supports.target == initial.state().placement().target);
-    if (series == FreeSeries::Bending) {
+    if (bending) {
         for (std::size_t axis = 1; axis <= 2; ++axis)
             verify_pure_bend(source, beam, law, clock, generations, initial, clock_limits, log,
-                             mass, workspace, plan, bend_sections.at(section_index), axis);
+                             mass, workspace, plan, bend_sections.at(section_index), axis, chain);
         return;
     }
     auto correction = recovery;
@@ -3009,6 +3062,12 @@ TEST_CASE("Pure bending matches the analytic circle and both end couples across 
           "[.beam-bending][V-BEAM][BM-D01][BM-D06][BM-D08][verification]") {
     for (std::size_t i = 0; i < bend_sections.size(); ++i)
         check_loaded_beam_endpoints(FreeSeries::Bending, {}, i);
+}
+
+TEST_CASE("Four prescribed beam elements balance three shared nodes through 4.5 radians",
+          "[.beam-bending][V-BEAM][BM-D01][BM-D06][BM-D08][verification]") {
+    for (std::size_t i = 0; i < bend_sections.size(); ++i)
+        check_loaded_beam_endpoints(FreeSeries::BendChain, {}, i);
 }
 
 TEST_CASE("An eccentric beam observes its screw centerline in translated world frames",
