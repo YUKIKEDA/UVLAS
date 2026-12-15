@@ -1,11 +1,14 @@
 #pragma once
 
 #include <optional>
+#include <stop_token>
 #include <uvlas/numerics/sparse_solve.hpp>
 #include <uvlas/structure/pg_shell_material.hpp>
 #include <uvlas/structure/pg_sparse_chart.hpp>
 
 namespace uvlas::structure::detail {
+
+struct PgFlatColumnScratch;
 
 /// Apply the original elastic tangent of one immutable flat-shell trial.
 /// Input and output use the full chart's exact coefficient triples, in XYZ order.
@@ -20,6 +23,18 @@ public:
     [[nodiscard]] virtual core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
     apply(PgSparseChartInput original_direction, const PgReferenceLimits&,
           core::ResourcePlan&) const = 0;
+
+private:
+    friend class PgFlatReducedSystem;
+    // Scratch belongs to this reduction of one immutable tangent only.
+    [[nodiscard]] virtual std::uint64_t column_rationals() const noexcept {
+        return 0;
+    }
+    [[nodiscard]] virtual core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
+    apply_column(PgSparseChartInput input, const PgReferenceLimits& limits,
+                 core::ResourcePlan& plan, PgFlatColumnScratch*) const {
+        return apply(input, limits, plan);
+    }
 };
 
 enum class PgFlatTangentRetention : std::uint8_t { Projected, OriginalEnclosure };
@@ -76,6 +91,11 @@ public:
     prepare(const PgSparseChart&, PgFlatOriginalResidual, const PgFlatOriginalTangent&,
             core::NumericalGeneration rhs_generation, const PgFlatReductionLimits&,
             core::Workspace&, core::ResourcePlan&) noexcept;
+
+    /// Bind a newly owned projection to the same matrix and exact intervals.
+    /// The source system is consumed only after both retained planes match.
+    [[nodiscard]] core::Result<PgFlatReducedSystem>
+    with_restored_rhs(numerics::PrecisionBuffer<double>&&, const std::stop_token&) && noexcept;
 
     [[nodiscard]] PgSparseChartIdentity chart() const noexcept {
         return chart_;
