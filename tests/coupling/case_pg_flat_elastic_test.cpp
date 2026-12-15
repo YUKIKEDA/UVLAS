@@ -603,6 +603,31 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                 CHECK(exact(ranges[k]->lower) <= exact(values[k]->lower));
                 CHECK(exact(ranges[k]->upper) >= exact(values[k]->upper));
             }
+            // Exercise a dense Gram product. A wide denominator on another
+            // axis must not be mistaken for a failed second diagonal.
+            auto dense = fixture::take(scaled_owner.gradient(patch, i, work, memory));
+            pg::detail::PgFlatEnergyScratch shared{memory};
+            REQUIRE(dense.terms.size() >= 45);
+            for (const unsigned lane : {4U, 0U, 4U}) {
+                CAPTURE(lane);
+                for (auto& term : dense.terms.values())
+                    term.tensor = {};
+                for (auto& term : dense.terms.values().first(45)) {
+                    term.tensor[lane] = own(direction_scale, work, memory);
+                    term.tensor[8] = own(Q{1}, work, memory);
+                }
+                const auto unshared = fixture::take(
+                    elastic.volume_energy_coefficients(bound, f, dense, tight, memory));
+                const auto checked = fixture::take(
+                    elastic.volume_energy_coefficients(bound, f, dense, tight, memory, &shared));
+                REQUIRE(checked.projection_fractional_bits == unshared.projection_fractional_bits);
+                CHECK(checked.quadratic.lower == unshared.quadratic.lower);
+                CHECK(checked.quadratic.upper == unshared.quadratic.upper);
+                CHECK(checked.cubic.lower == unshared.cubic.lower);
+                CHECK(checked.cubic.upper == unshared.cubic.upper);
+                CHECK(checked.quartic.lower == unshared.quartic.lower);
+                CHECK(checked.quartic.upper == unshared.quartic.upper);
+            }
         }
         CHECK(fallback.work.scalar_operations > 0);
         if (i == 0) {

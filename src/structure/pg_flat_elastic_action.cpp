@@ -294,7 +294,8 @@ void add_product(R& accumulator, const R& left, const R& right, ReferenceArithme
 }
 
 using GramBuffer = core::PlannedBuffer<Integer>;
-bool integer_gram(ActiveGradient, ActiveGradient, Quadratics&, ReferenceArithmetic&, GramBuffer*);
+bool integer_gram(ActiveGradient, ActiveGradient, Quadratics&, ReferenceArithmetic&, GramBuffer*,
+                  unsigned first = 0, unsigned last = mandel_components);
 
 /// E is half the shifted F^T F. The other calls use sym(A^T B).
 Quadratics strain(const PgFlatVolumeGradient& a, const PgFlatVolumeGradient& b, bool green,
@@ -1698,7 +1699,7 @@ R materialize_scaled_native(const Integer& numerator, const NativeDenominator& s
 // For A == B the product is already symmetric. Otherwise each off-diagonal
 // coefficient sums both orders and is divided by two exactly once.
 bool integer_gram(ActiveGradient left, ActiveGradient right, Quadratics& output,
-                  ReferenceArithmetic& math, GramBuffer* workspace) {
+                  ReferenceArithmetic& math, GramBuffer* workspace, unsigned first, unsigned last) {
     const bool self = left.data() == right.data();
     const auto pairs = partition_mul(left.size(), right.size());
     const auto terms = partition_add(left.size(), self ? 0 : right.size());
@@ -1764,7 +1765,7 @@ bool integer_gram(ActiveGradient left, ActiveGradient right, Quadratics& output,
         const Integer denominator = da * db;
         const Integer symmetric_denominator = self ? denominator : denominator * 2;
         auto sums = buffer.values().first(strain_slots);
-        for (unsigned component = 0; component < mandel_components; ++component) {
+        for (unsigned component = first; component < last; ++component) {
             const auto [i, j] = indices[component];
             const bool mixed = !self && i != j;
             for (std::size_t x = 0; x < left.size(); ++x) {
@@ -1802,6 +1803,38 @@ bool integer_gram(ActiveGradient left, ActiveGradient right, Quadratics& output,
     }
     math.leaf_limits = previous;
     return true;
+}
+
+// A wide denominator is a scheduling hint, never evidence of precision loss.
+// In the loaded flat cases the second diagonal of H^T H exhausts the exact
+// width in the quartic contraction. Try that same integral before the other
+// five components. A successful probe does not replace any coefficient.
+void check_quartic_width(const PgFlatVolumeGradient& direction, const PgFlatMoments& moments,
+                         std::uint64_t live, ReferenceArithmetic& math,
+                         PgFlatEnergyScratch& reuse) {
+    bool wide = false;
+    for (const auto& term : direction.terms.values()) {
+        math.visit(1);
+        for (const auto& x : term.tensor)
+            wide |= x.denominator_bits() > math.leaf_limits.maximum_value_bits / 4;
+    }
+    if (!wide)
+        return;
+    auto [terms, count] = active_terms(direction, math);
+    const auto active = terms.values().first(count);
+    if (partition_mul(count, count) <=
+        partition_add(strain_slots, partition_mul(tensor_width, count)))
+        return;
+    Quadratics pilot{math, strain_layout(active, active, math), &reuse.gram};
+    constexpr unsigned axis = 1;
+    if (!integer_gram(active, active, pilot, math, &reuse.products, axis, axis + 1))
+        return;
+    pilot.finish(math);
+    const auto limits = math.leaf_limits;
+    auto scratch = energy_workspace(pilot, live, math, reuse.products);
+    const NativeDualClear clear{reuse.products};
+    (void)weighted_pair(pilot, pilot, axis, moments, math, scratch);
+    math.leaf_limits = limits;
 }
 
 std::uint64_t scale_table(std::span<const R> source, std::span<Integer> dest, Integer& denominator,
@@ -3088,6 +3121,10 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                 const auto& measure = placement.jacobian_cubic_metres;
                 const auto exact_limits = math.leaf_limits;
                 bool deferred = false;
+                const auto prepare_gram = [&] {
+                    gram.emplace(strain(direction, direction, false, two, math,
+                                        reuse ? &reuse->gram : nullptr, &shared_products));
+                };
                 const auto complete_strains = [&] {
                     deferred = false;
                     math.leaf_limits = exact_limits;
@@ -3097,8 +3134,12 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                                          reuse ? &reuse->mixed : nullptr, &shared_products));
                 };
                 try {
-                    gram.emplace(strain(direction, direction, false, two, math,
-                                        reuse ? &reuse->gram : nullptr, &shared_products));
+                    if (reuse) {
+                        deferred = true;
+                        check_quartic_width(direction, moments, exact_live, math, *reuse);
+                        deferred = false;
+                    }
+                    prepare_gram();
                     const auto point = [&](R value) -> PgMaterialEnclosure {
                         auto upper = math.copy(value);
                         return {std::move(value), std::move(upper)};
@@ -3198,8 +3239,12 @@ core::Result<PgFlatElasticEnergyCoefficients> integrate_pg_flat_elastic_energy_c
                             projected.failure.code == core::FailureCode::ResourceExceeded;
                         if (!exceeds_optional_admission && !exact_width_exceeded(projected.failure))
                             throw;
-                        if (deferred)
+                        if (deferred) {
+                            math.leaf_limits = exact_limits;
+                            if (!gram)
+                                prepare_gram();
                             complete_strains();
+                        }
                         if (!green || !mixed || !gram)
                             throw;
                         // Wider strain products and additional gradient storage are optional.
