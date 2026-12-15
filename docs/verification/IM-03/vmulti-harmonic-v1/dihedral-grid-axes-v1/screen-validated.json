@@ -1,0 +1,1325 @@
+{
+  "d0_m4_n16": {
+    "chord_summary": {
+      "amplitude_last_pct_max_abs": 1.5842261658273529,
+      "phase_last_deg_max_abs": 2.6002100609087093,
+      "amplitude_disjoint_count": 0,
+      "phase_disjoint_count": 12,
+      "either_disjoint_count": 12,
+      "amplitude_over_1pct_count": 12,
+      "phase_over_0.6deg_count": 16
+    },
+    "span_summary": {
+      "amplitude_last_pct_max_abs": 2.7201779108336943,
+      "phase_last_deg_max_abs": 0.3463125128031689,
+      "amplitude_disjoint_count": 4,
+      "phase_disjoint_count": 0,
+      "either_disjoint_count": 4,
+      "amplitude_over_1pct_count": 13,
+      "phase_over_0.6deg_count": 0
+    },
+    "phase_chord_dominance_count": 16,
+    "amplitude_span_dominance_count": 10,
+    "chord": [
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.244156030339069,
+        "phase_last_deg": -1.3346018891602969,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.153360557753642,
+        "phase_last_deg": -1.293384576523739,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -1.5782309092114675,
+        "phase_last_deg": -2.206051349849923,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -1.5249045883280343,
+        "phase_last_deg": -2.2366264251361563,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.524494943309606,
+        "phase_last_deg": -1.848181199934546,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.4542164144239198,
+        "phase_last_deg": -1.571529883969351,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -1.4818764927679955,
+        "phase_last_deg": -2.5698761918700153,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -1.4316905769734685,
+        "phase_last_deg": -2.6002100609087093,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.5573404781682973,
+        "phase_last_deg": -2.523512291940808,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.5473733823190274,
+        "phase_last_deg": -2.517499164473909,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -0.6130035773871004,
+        "phase_last_deg": -0.9777996809723364,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -0.5682901805101754,
+        "phase_last_deg": -0.9665907093309576,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.5842261658273529,
+        "phase_last_deg": -2.5958197543690034,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.5819592930611166,
+        "phase_last_deg": -2.5864272421442087,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -0.6399396446585293,
+        "phase_last_deg": -1.0356480780037483,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -0.5959932882032537,
+        "phase_last_deg": -1.0089834697196183,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      }
+    ],
+    "span": [
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.8015878863341904,
+        "phase_last_deg": 0.1783486230551661,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.076488753392362,
+        "phase_last_deg": -0.05944202083728316,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -2.1162204843187125,
+        "phase_last_deg": 0.2972338811571324,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -2.1422154738172465,
+        "phase_last_deg": 0.22366270993359116,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.655022005699631,
+        "phase_last_deg": 0.22460472972937875,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.7917481913095947,
+        "phase_last_deg": 0.13051426017472204,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -2.6935621049581377,
+        "phase_last_deg": 0.3463125128031689,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -2.7201779108336943,
+        "phase_last_deg": 0.2734168170131362,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.7086868837739659,
+        "phase_last_deg": 0.21447027778395963,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.1406803727898087,
+        "phase_last_deg": -0.26921154452215096,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -1.0757191255030543,
+        "phase_last_deg": 0.1296654568902212,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -1.0986567532725173,
+        "phase_last_deg": 0.06775498416847443,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.7750180083240938,
+        "phase_last_deg": 0.21447513976269872,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.2086984749604244,
+        "phase_last_deg": -0.2611523621480387,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -1.151802241849536,
+        "phase_last_deg": 0.1361671138703152,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -1.1724013685685666,
+        "phase_last_deg": 0.07820294865062512,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      }
+    ]
+  },
+  "d0_chord": {
+    "summary": {
+      "amplitude_last_pct_max_abs": 0.99488062090137,
+      "phase_last_deg_max_abs": 1.5142982867404777,
+      "amplitude_disjoint_count": 0,
+      "phase_disjoint_count": 8,
+      "either_disjoint_count": 8,
+      "amplitude_over_1pct_count": 0,
+      "phase_over_0.6deg_count": 13
+    },
+    "rows": [
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.7239865960643701,
+        "phase_last_deg": -0.7865009129439057,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -0.7019975942314618,
+        "phase_last_deg": -0.7553250157724328,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -0.9822528970076285,
+        "phase_last_deg": -1.2903437422980224,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -0.9633103208598679,
+        "phase_last_deg": -1.2977624433849326,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.872274072787873,
+        "phase_last_deg": -1.0648692894124003,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -0.8974539574774694,
+        "phase_last_deg": -0.9237458324775054,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -0.99488062090137,
+        "phase_last_deg": -1.4856269384635714,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -0.9774927410554894,
+        "phase_last_deg": -1.4929922921335186,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.903803596558398,
+        "phase_last_deg": -1.4787755535279203,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -0.9053266028915747,
+        "phase_last_deg": -1.4808670958280672,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -0.3642449002164777,
+        "phase_last_deg": -0.5778964815035434,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -0.3529743337836964,
+        "phase_last_deg": -0.5718647813022477,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.9165058227251954,
+        "phase_last_deg": -1.5140129422994726,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -0.9226081446528576,
+        "phase_last_deg": -1.5142982867404777,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -0.37744971692130075,
+        "phase_last_deg": -0.6086864243650227,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -0.3686346637044046,
+        "phase_last_deg": -0.5974317484820908,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      }
+    ]
+  },
+  "d0_span": {
+    "summary": {
+      "amplitude_last_pct_max_abs": 1.5298715237475602,
+      "phase_last_deg_max_abs": 0.1940514277696414,
+      "amplitude_disjoint_count": 0,
+      "phase_disjoint_count": 0,
+      "either_disjoint_count": 0,
+      "amplitude_over_1pct_count": 5,
+      "phase_over_0.6deg_count": 0
+    },
+    "rows": [
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.4874561672144296,
+        "phase_last_deg": 0.10202279313002172,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -0.6315145004417073,
+        "phase_last_deg": -0.024317139794934866,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -1.2063628426352415,
+        "phase_last_deg": 0.17118711899846792,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -1.2203983762126973,
+        "phase_last_deg": 0.13171820320475996,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.9465249665939242,
+        "phase_last_deg": 0.12045171768727407,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.030549763057806,
+        "phase_last_deg": 0.061220729048872394,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -1.5156950755110057,
+        "phase_last_deg": 0.1940514277696414,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -1.5298715237475602,
+        "phase_last_deg": 0.15455757358742384,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.49847125476948195,
+        "phase_last_deg": 0.14786354610344876,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -0.7167904082176243,
+        "phase_last_deg": -0.0960595147353759,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -0.6177552364259831,
+        "phase_last_deg": 0.07099625745824441,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -0.6303439701082159,
+        "phase_last_deg": 0.03730177027934107,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.5321127760118645,
+        "phase_last_deg": 0.14601491009037135,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -0.7514324927433317,
+        "phase_last_deg": -0.09415782394708076,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -0.6581716333190667,
+        "phase_last_deg": 0.07416205081374715,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -0.6695620939849958,
+        "phase_last_deg": 0.042445813652305875,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      }
+    ]
+  },
+  "d0_joint": {
+    "summary": {
+      "amplitude_last_pct_max_abs": 2.501298246741278,
+      "phase_last_deg_max_abs": 1.6034901386552987,
+      "amplitude_disjoint_count": 4,
+      "phase_disjoint_count": 6,
+      "either_disjoint_count": 8,
+      "amplitude_over_1pct_count": 14,
+      "phase_over_0.6deg_count": 12
+    },
+    "rows": [
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.2034580631385157,
+        "phase_last_deg": -0.6824631327495904,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.329603932737461,
+        "phase_last_deg": -0.7783900502583968,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -2.1910100452060948,
+        "phase_last_deg": -1.1170327857740245,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -2.1860686173943136,
+        "phase_last_deg": -1.1638506925113452,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.809929597724481,
+        "phase_last_deg": -0.9498786781155557,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.9235899689663758,
+        "phase_last_deg": -0.8644694270167164,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -2.501298246741278,
+        "phase_last_deg": -1.294103763215654,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -2.4980531956678784,
+        "phase_last_deg": -1.340903711814311,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.3911495293203573,
+        "phase_last_deg": -1.3204302584851941,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.6224534557849257,
+        "phase_last_deg": -1.5715443416014447,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -0.979039529398504,
+        "phase_last_deg": -0.5073612726141525,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -0.9804486183580662,
+        "phase_last_deg": -0.5347281525442047,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.4373379394610382,
+        "phase_last_deg": -1.3581408617131512,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.6743490301163144,
+        "phase_last_deg": -1.6034901386552987,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -1.0325783831996718,
+        "phase_last_deg": -0.5351388273425001,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -1.0352663651272136,
+        "phase_last_deg": -0.5552287133020154,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      }
+    ]
+  },
+  "d5_m4_n16": {
+    "chord_summary": {
+      "amplitude_last_pct_max_abs": 1.5782933021061953,
+      "phase_last_deg_max_abs": 2.605817772933318,
+      "amplitude_disjoint_count": 0,
+      "phase_disjoint_count": 12,
+      "either_disjoint_count": 12,
+      "amplitude_over_1pct_count": 12,
+      "phase_over_0.6deg_count": 16
+    },
+    "span_summary": {
+      "amplitude_last_pct_max_abs": 2.7455197608083433,
+      "phase_last_deg_max_abs": 0.3417985543202931,
+      "amplitude_disjoint_count": 4,
+      "phase_disjoint_count": 0,
+      "either_disjoint_count": 4,
+      "amplitude_over_1pct_count": 13,
+      "phase_over_0.6deg_count": 0
+    },
+    "phase_chord_dominance_count": 16,
+    "amplitude_span_dominance_count": 10,
+    "chord": [
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.2461156817017143,
+        "phase_last_deg": -1.3365759912649378,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.1558056602509754,
+        "phase_last_deg": -1.2953768586692265,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -1.5701954139005534,
+        "phase_last_deg": -2.2009638780867475,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -1.5168508798114269,
+        "phase_last_deg": -2.2322562573914677,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.5259789780775228,
+        "phase_last_deg": -1.8502275071498309,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.4564638266703422,
+        "phase_last_deg": -1.5735813217310664,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -1.4677005771712428,
+        "phase_last_deg": -2.556186383364062,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -1.417503650227162,
+        "phase_last_deg": -2.5873817015327742,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.5520256137252995,
+        "phase_last_deg": -2.534401900760933,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.5312228812790056,
+        "phase_last_deg": -2.5286798485682995,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -0.6126072599059709,
+        "phase_last_deg": -0.9786513870658566,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -0.5678932256240545,
+        "phase_last_deg": -0.967460102042219,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.5782933021061953,
+        "phase_last_deg": -2.605817772933318,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.5653081591752291,
+        "phase_last_deg": -2.596705092793579,
+        "amplitude_over_budget": true,
+        "phase_over_budget": true,
+        "phase_disjoint": true,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -0.6395303294338364,
+        "phase_last_deg": -1.0365062957898656,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -0.5955845508782621,
+        "phase_last_deg": -1.0098644589289916,
+        "amplitude_over_budget": false,
+        "phase_over_budget": true,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      }
+    ],
+    "span": [
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.7924564508742736,
+        "phase_last_deg": 0.17775673795678032,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.0682374222245408,
+        "phase_last_deg": -0.060803572336870414,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -2.1519515469334194,
+        "phase_last_deg": 0.2918356403884536,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "main",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -2.177981041179871,
+        "phase_last_deg": 0.218340702440858,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -1.6485477855742128,
+        "phase_last_deg": 0.22389617589742003,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.7861411267444947,
+        "phase_last_deg": 0.12927360937563695,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -2.7188353232268474,
+        "phase_last_deg": 0.3417985543202931,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "main",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -2.7455197608083433,
+        "phase_last_deg": 0.2689646643765871,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": true
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.631070826710404,
+        "phase_last_deg": 0.23723931129074236,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.0592887175258319,
+        "phase_last_deg": -0.2558609314938786,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -1.0763062634704936,
+        "phase_last_deg": 0.12961364702682163,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "Fz",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -1.099238710198738,
+        "phase_last_deg": 0.06770395005080646,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-heave",
+        "amplitude_last_pct": -0.6913903184007616,
+        "phase_last_deg": 0.23783638910541513,
+        "amplitude_over_budget": false,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "main-pitch",
+        "amplitude_last_pct": -1.1216781889921168,
+        "phase_last_deg": -0.24815184396696582,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-heave",
+        "amplitude_last_pct": -1.1523712701901236,
+        "phase_last_deg": 0.13612968064601474,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      },
+      {
+        "wing": "tail",
+        "quantity": "My",
+        "drive": "tail-pitch",
+        "amplitude_last_pct": -1.172963584478855,
+        "phase_last_deg": 0.07816586287109235,
+        "amplitude_over_budget": true,
+        "phase_over_budget": false,
+        "phase_disjoint": false,
+        "amplitude_disjoint": false
+      }
+    ]
+  }
+}

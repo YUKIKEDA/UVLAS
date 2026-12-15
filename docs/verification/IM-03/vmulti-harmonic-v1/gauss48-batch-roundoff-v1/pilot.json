@@ -1,0 +1,51 @@
+{
+  "coefficient_count": 128,
+  "rows": [
+    7712,
+    7713,
+    7714,
+    7715,
+    7716,
+    7717,
+    7718,
+    7719,
+    7840,
+    7841,
+    7842,
+    7843,
+    7844,
+    7845,
+    7846,
+    7847
+  ],
+  "columns": [
+    8104,
+    8105,
+    8106,
+    8107,
+    8108,
+    8109,
+    8110,
+    8111
+  ],
+  "shared_inputs": {
+    "gauss48_node_max_abs_error_upper": "[6.163543932970566224701405675e-17 +/- 4.70e-45]",
+    "gauss48_weight_max_abs_error_upper": "[4.002735217093651396984331137e-15 +/- 1.58e-43]",
+    "composed_shift_max_abs_error_upper": 2.8421709430404014e-14,
+    "composed_complex_weight_l1_error_upper": 6.22529405791677e-13
+  },
+  "common_row_l1_upper_weight": 2.123671636017251e-17,
+  "common_row_l1_upper_shift": 4.222789181139939e-14,
+  "common_row_l1_upper_terminal": 4.1619738792207334e-21,
+  "common_row_l1_upper_other_saved_rounding": 9.954827760727544e-13,
+  "common_row_l1_upper_split": 1.0366178960893987e-12,
+  "common_row_l1_upper_direct": 9.956293602064744e-13,
+  "nonmoving_arb_edges": 640,
+  "moving_arb_integrals": 0,
+  "earlier_arb_coefficients_compared": 128,
+  "dropping_residual_arithmetic_disproved_at_coefficients": 65,
+  "frozen_small_replay_bitwise_identical_coefficients": 128,
+  "frozen_small_replay_max_abs_difference": 0.0,
+  "elapsed_without_archive_hash_seconds": 1.5309718850185163,
+  "elapsed_seconds": 2.2618156039970927
+}

@@ -1,0 +1,429 @@
+{
+  "case": [
+    5,
+    16,
+    64
+  ],
+  "length_m": 128,
+  "fully_bounded_coefficients": 262144,
+  "case_operator_cutoff_row_l1_upper": "[3.713712926493302761007847740e-5 +/- 4.20e-34]",
+  "worst_row": 2013,
+  "bounds": {
+    "ideal": {
+      "continuous_finite_inverse_upper": "[5.645224415465720782151190142 +/- 2.53e-28]",
+      "infinite_perturbation_factor_upper": "[0.0002096474288467064636923985833 +/- 2.34e-32]",
+      "observations": [
+        {
+          "wing_quantity": "main_Fz",
+          "drive": "main-heave",
+          "cutoff_absolute_upper": "[0.1364733367290471176294683483 +/- 1.70e-29]",
+          "cutoff_amplitude_percent_upper": "[0.005017712327822646165842692296 +/- 2.48e-31]",
+          "cutoff_phase_deg_upper": "[0.002874937393156406311655634871 +/- 4.05e-31]",
+          "finite_primal_diff_upper": "[7.867191046056615759943894831e-6 +/- 1.72e-35]",
+          "finite_dual_diff_upper": "[0.0001820926266228271750658983763 +/- 2.35e-32]"
+        },
+        {
+          "wing_quantity": "main_Fz",
+          "drive": "main-pitch",
+          "cutoff_absolute_upper": "[0.4374863472280097031088852975 +/- 1.41e-29]",
+          "cutoff_amplitude_percent_upper": "[0.004928414838875965775590939622 +/- 3.48e-32]",
+          "cutoff_phase_deg_upper": "[0.002823773700715528170260643228 +/- 1.66e-31]",
+          "finite_primal_diff_upper": "[2.405196582641451729487255334e-5 +/- 6.28e-34]",
+          "finite_dual_diff_upper": "[0.0001820926266228271750658983763 +/- 2.35e-32]"
+        },
+        {
+          "wing_quantity": "main_Fz",
+          "drive": "tail-heave",
+          "cutoff_absolute_upper": "[0.04922051192479817606250542702 +/- 3.23e-30]",
+          "cutoff_amplitude_percent_upper": "[0.1494717099333267406032168340 +/- 1.92e-29]",
+          "cutoff_phase_deg_upper": "[0.08564101324741488622076398447 +/- 6.1e-32]",
+          "finite_primal_diff_upper": "[6.173639220287639656623613183e-6 +/- 3.40e-34]",
+          "finite_dual_diff_upper": "[0.0001820926266228271750658983763 +/- 2.35e-32]"
+        },
+        {
+          "wing_quantity": "main_Fz",
+          "drive": "tail-pitch",
+          "cutoff_absolute_upper": "[0.1413599880828111340014953511 +/- 2.30e-29]",
+          "cutoff_amplitude_percent_upper": "[0.1486468441669888390255585965 +/- 4.14e-29]",
+          "cutoff_phase_deg_upper": "[0.08516839945161094097517012677 +/- 1.40e-30]",
+          "finite_primal_diff_upper": "[1.766427434027050646198072922e-5 +/- 2.48e-33]",
+          "finite_dual_diff_upper": "[0.0001820926266228271750658983763 +/- 2.35e-32]"
+        },
+        {
+          "wing_quantity": "main_My",
+          "drive": "main-heave",
+          "cutoff_absolute_upper": "[0.1645252222080906292166385309 +/- 2.35e-29]",
+          "cutoff_amplitude_percent_upper": "[0.005305249373642031525949492124 +/- 4.79e-31]",
+          "cutoff_phase_deg_upper": "[0.003039683985167018335552360013 +/- 2.28e-31]",
+          "finite_primal_diff_upper": "[7.867191046056615759943894831e-6 +/- 1.72e-35]",
+          "finite_dual_diff_upper": "[0.0002178842104370209055696484595 +/- 1.44e-32]"
+        },
+        {
+          "wing_quantity": "main_My",
+          "drive": "main-pitch",
+          "cutoff_absolute_upper": "[0.5271881621591865746124408030 +/- 3.54e-29]",
+          "cutoff_amplitude_percent_upper": "[0.004955898114347775607319023800 +/- 1.48e-31]",
+          "cutoff_phase_deg_upper": "[0.002839520457652060072513351486 +/- 2.07e-31]",
+          "finite_primal_diff_upper": "[2.405196582641451729487255334e-5 +/- 6.28e-34]",
+          "finite_dual_diff_upper": "[0.0002178842104370209055696484595 +/- 1.44e-32]"
+        },
+        {
+          "wing_quantity": "main_My",
+          "drive": "tail-heave",
+          "cutoff_absolute_upper": "[0.05926884343761558132000516252 +/- 4.03e-30]",
+          "cutoff_amplitude_percent_upper": "[0.1432877936968971043023873945 +/- 3.13e-29]",
+          "cutoff_phase_deg_upper": "[0.08209788643881534583826888597 +/- 2.98e-30]",
+          "finite_primal_diff_upper": "[6.173639220287639656623613183e-6 +/- 3.40e-34]",
+          "finite_dual_diff_upper": "[0.0002178842104370209055696484595 +/- 1.44e-32]"
+        },
+        {
+          "wing_quantity": "main_My",
+          "drive": "tail-pitch",
+          "cutoff_absolute_upper": "[0.1702185724684431054478265185 +/- 1.50e-29]",
+          "cutoff_amplitude_percent_upper": "[0.1425450182030481958214959658 +/- 2.39e-29]",
+          "cutoff_phase_deg_upper": "[0.08167230699495615106427220081 +/- 1.29e-30]",
+          "finite_primal_diff_upper": "[1.766427434027050646198072922e-5 +/- 2.48e-33]",
+          "finite_dual_diff_upper": "[0.0002178842104370209055696484595 +/- 1.44e-32]"
+        },
+        {
+          "wing_quantity": "tail_Fz",
+          "drive": "main-heave",
+          "cutoff_absolute_upper": "[0.09916919564622106244816263436 +/- 1.43e-30]",
+          "cutoff_amplitude_percent_upper": "[0.01935127794759265040217892006 +/- 3.64e-30]",
+          "cutoff_phase_deg_upper": "[0.01108746561501549021479667928 +/- 3.14e-30]",
+          "finite_primal_diff_upper": "[7.867191046056615759943894831e-6 +/- 1.72e-35]",
+          "finite_dual_diff_upper": "[0.0001226824144342799226227779379 +/- 2.38e-32]"
+        },
+        {
+          "wing_quantity": "tail_Fz",
+          "drive": "main-pitch",
+          "cutoff_absolute_upper": "[0.3179482574113516365578246759 +/- 3.84e-29]",
+          "cutoff_amplitude_percent_upper": "[0.02005690915923548625200112083 +/- 1.28e-30]",
+          "cutoff_phase_deg_upper": "[0.01149176252606313968089109502 +/- 3.89e-30]",
+          "finite_primal_diff_upper": "[2.405196582641451729487255334e-5 +/- 6.28e-34]",
+          "finite_dual_diff_upper": "[0.0001226824144342799226227779379 +/- 2.38e-32]"
+        },
+        {
+          "wing_quantity": "tail_Fz",
+          "drive": "tail-heave",
+          "cutoff_absolute_upper": "[0.03449785958439867274481071917 +/- 4.57e-30]",
+          "cutoff_amplitude_percent_upper": "[0.002697913120987531136006130822 +/- 2.71e-32]",
+          "cutoff_phase_deg_upper": "[0.001545790353443057024856851500 +/- 1.01e-31]",
+          "finite_primal_diff_upper": "[6.173639220287639656623613183e-6 +/- 3.40e-34]",
+          "finite_dual_diff_upper": "[0.0001226824144342799226227779379 +/- 2.38e-32]"
+        },
+        {
+          "wing_quantity": "tail_Fz",
+          "drive": "tail-pitch",
+          "cutoff_absolute_upper": "[0.09907896581622335488635691808 +/- 1.93e-30]",
+          "cutoff_amplitude_percent_upper": "[0.002680208513944561621685819381 +/- 1.63e-31]",
+          "cutoff_phase_deg_upper": "[0.001535646360824391970009603501 +/- 4.13e-31]",
+          "finite_primal_diff_upper": "[1.766427434027050646198072922e-5 +/- 2.48e-33]",
+          "finite_dual_diff_upper": "[0.0001226824144342799226227779379 +/- 2.38e-32]"
+        },
+        {
+          "wing_quantity": "tail_My",
+          "drive": "main-heave",
+          "cutoff_absolute_upper": "[0.5162316022826117874334418420 +/- 4.42e-29]",
+          "cutoff_amplitude_percent_upper": "[0.01935548467045450994478359089 +/- 4.92e-30]",
+          "cutoff_phase_deg_upper": "[0.01108987588971628651087130675 +/- 1.48e-30]",
+          "finite_primal_diff_upper": "[7.867191046056615759943894831e-6 +/- 1.72e-35]",
+          "finite_dual_diff_upper": "[0.0006385360332871283237830545942 +/- 2.42e-32]"
+        },
+        {
+          "wing_quantity": "tail_My",
+          "drive": "main-pitch",
+          "cutoff_absolute_upper": "[1.655092753862248424412545861 +/- 3.97e-28]",
+          "cutoff_amplitude_percent_upper": "[0.02005814469293277178576132749 +/- 2.22e-30]",
+          "cutoff_phase_deg_upper": "[0.01149247043474038597273128858 +/- 4.66e-30]",
+          "finite_primal_diff_upper": "[2.405196582641451729487255334e-5 +/- 6.28e-34]",
+          "finite_dual_diff_upper": "[0.0006385360332871283237830545942 +/- 2.42e-32]"
+        },
+        {
+          "wing_quantity": "tail_My",
+          "drive": "tail-heave",
+          "cutoff_absolute_upper": "[0.1796053634967629981428614649 +/- 1.11e-29]",
+          "cutoff_amplitude_percent_upper": "[0.002698966606147662530357928664 +/- 4.50e-31]",
+          "cutoff_phase_deg_upper": "[0.001546393955977828709724563209 +/- 4.56e-32]",
+          "finite_primal_diff_upper": "[6.173639220287639656623613183e-6 +/- 3.40e-34]",
+          "finite_dual_diff_upper": "[0.0006385360332871283237830545942 +/- 2.42e-32]"
+        },
+        {
+          "wing_quantity": "tail_My",
+          "drive": "tail-pitch",
+          "cutoff_absolute_upper": "[0.5158316689296339927125689163 +/- 4.20e-29]",
+          "cutoff_amplitude_percent_upper": "[0.002678707866738482912067407370 +/- 3.41e-31]",
+          "cutoff_phase_deg_upper": "[0.001534786553309619233220356818 +/- 1.26e-31]",
+          "finite_primal_diff_upper": "[1.766427434027050646198072922e-5 +/- 2.48e-33]",
+          "finite_dual_diff_upper": "[0.0006385360332871283237830545942 +/- 2.42e-32]"
+        }
+      ]
+    },
+    "positive": {
+      "continuous_finite_inverse_upper": "[5.645224964515652719236980662 +/- 1.33e-28]",
+      "infinite_perturbation_factor_upper": "[0.0002096474492368447589426342471 +/- 3.62e-32]",
+      "observations": [
+        {
+          "wing_quantity": "main_Fz",
+          "drive": "main-heave",
+          "cutoff_absolute_upper": "[0.1364733578828427346607422126 +/- 2.01e-29]",
+          "cutoff_amplitude_percent_upper": "[0.005017712755865275268725915449 +/- 2.96e-31]",
+          "cutoff_phase_deg_upper": "[0.002874937638406767613183147415 +/- 4.19e-31]",
+          "finite_primal_diff_upper": "[7.867193893577473113720166890e-6 +/- 4.56e-34]",
+          "finite_dual_diff_upper": "[0.0001820926626701647434778737090 +/- 3.68e-32]"
+        },
+        {
+          "wing_quantity": "main_Fz",
+          "drive": "main-pitch",
+          "cutoff_absolute_upper": "[0.4374864168762160062799747073 +/- 2.81e-29]",
+          "cutoff_amplitude_percent_upper": "[0.004928415250175590002438882590 +/- 2.51e-31]",
+          "cutoff_phase_deg_upper": "[0.002823773936372854291608835453 +/- 2.40e-31]",
+          "finite_primal_diff_upper": "[2.405197763133762782078983045e-5 +/- 3.15e-33]",
+          "finite_dual_diff_upper": "[0.0001820926626701647434778737090 +/- 3.68e-32]"
+        },
+        {
+          "wing_quantity": "main_Fz",
+          "drive": "tail-heave",
+          "cutoff_absolute_upper": "[0.04922052164633362178991002348 +/- 1.80e-30]",
+          "cutoff_amplitude_percent_upper": "[0.1494717071690653837545345526 +/- 2.20e-29]",
+          "cutoff_phase_deg_upper": "[0.08564101166360802478027090807 +/- 2.24e-30]",
+          "finite_primal_diff_upper": "[6.173638356655271609802508210e-6 +/- 4.42e-34]",
+          "finite_dual_diff_upper": "[0.0001820926626701647434778737090 +/- 3.68e-32]"
+        },
+        {
+          "wing_quantity": "main_Fz",
+          "drive": "tail-pitch",
+          "cutoff_absolute_upper": "[0.1413600163529654669452939955 +/- 2.76e-29]",
+          "cutoff_amplitude_percent_upper": "[0.1486468408523713789134641755 +/- 1.14e-29]",
+          "cutoff_phase_deg_upper": "[0.08516839755247293116941803422 +/- 2.87e-30]",
+          "finite_primal_diff_upper": "[1.766427475817650133244248571e-5 +/- 3.52e-33]",
+          "finite_dual_diff_upper": "[0.0001820926626701647434778737090 +/- 3.68e-32]"
+        },
+        {
+          "wing_quantity": "main_My",
+          "drive": "main-heave",
+          "cutoff_absolute_upper": "[0.1645252478465539282925813218 +/- 6.03e-30]",
+          "cutoff_amplitude_percent_upper": "[0.005305249879000424368510555153 +/- 9.89e-32]",
+          "cutoff_phase_deg_upper": "[0.003039684274716049256960161396 +/- 1.42e-31]",
+          "finite_primal_diff_upper": "[7.867193893577473113720166890e-6 +/- 4.56e-34]",
+          "finite_dual_diff_upper": "[0.0002178842538241447100930702529 +/- 1.42e-32]"
+        },
+        {
+          "wing_quantity": "main_My",
+          "drive": "main-pitch",
+          "cutoff_absolute_upper": "[0.5271882465352205594268541615 +/- 4.22e-29]",
+          "cutoff_amplitude_percent_upper": "[0.004955898556949699460407640615 +/- 2.36e-31]",
+          "cutoff_phase_deg_upper": "[0.002839520711244282795462533548 +/- 2.33e-31]",
+          "finite_primal_diff_upper": "[2.405197763133762782078983045e-5 +/- 3.15e-33]",
+          "finite_dual_diff_upper": "[0.0002178842538241447100930702529 +/- 1.42e-32]"
+        },
+        {
+          "wing_quantity": "main_My",
+          "drive": "tail-heave",
+          "cutoff_absolute_upper": "[0.05926885520165093237405700171 +/- 2.90e-30]",
+          "cutoff_amplitude_percent_upper": "[0.1432877907224552449775642192 +/- 3.71e-29]",
+          "cutoff_phase_deg_upper": "[0.08209788473458394686169986892 +/- 8.53e-31]",
+          "finite_primal_diff_upper": "[6.173638356655271609802508210e-6 +/- 4.42e-34]",
+          "finite_dual_diff_upper": "[0.0002178842538241447100930702529 +/- 1.42e-32]"
+        },
+        {
+          "wing_quantity": "main_My",
+          "drive": "tail-pitch",
+          "cutoff_absolute_upper": "[0.1702186066761033277568452350 +/- 2.02e-29]",
+          "cutoff_amplitude_percent_upper": "[0.1425450152118784125954760992 +/- 4.91e-29]",
+          "cutoff_phase_deg_upper": "[0.08167230528114036604610969442 +/- 2.73e-30]",
+          "finite_primal_diff_upper": "[1.766427475817650133244248571e-5 +/- 3.52e-33]",
+          "finite_dual_diff_upper": "[0.0002178842538241447100930702529 +/- 1.42e-32]"
+        },
+        {
+          "wing_quantity": "tail_Fz",
+          "drive": "main-heave",
+          "cutoff_absolute_upper": "[0.09916921695896995113522301843 +/- 2.10e-30]",
+          "cutoff_amplitude_percent_upper": "[0.01935127900906337719452197813 +/- 2.96e-30]",
+          "cutoff_phase_deg_upper": "[0.01108746622319342882092989878 +/- 1.51e-30]",
+          "finite_primal_diff_upper": "[7.867193893577473113720166890e-6 +/- 4.56e-34]",
+          "finite_dual_diff_upper": "[0.0001226824452573555255748135816 +/- 2.74e-32]"
+        },
+        {
+          "wing_quantity": "tail_Fz",
+          "drive": "main-pitch",
+          "cutoff_absolute_upper": "[0.3179483270856341960557716551 +/- 1.33e-29]",
+          "cutoff_amplitude_percent_upper": "[0.02005691028130833101351288711 +/- 2.70e-30]",
+          "cutoff_phase_deg_upper": "[0.01149176316896353572290407040 +/- 2.90e-30]",
+          "finite_primal_diff_upper": "[2.405197763133762782078983045e-5 +/- 3.15e-33]",
+          "finite_dual_diff_upper": "[0.0001226824452573555255748135816 +/- 2.74e-32]"
+        },
+        {
+          "wing_quantity": "tail_Fz",
+          "drive": "tail-heave",
+          "cutoff_absolute_upper": "[0.03449786852255435417037976954 +/- 1.36e-30]",
+          "cutoff_amplitude_percent_upper": "[0.002697913489708676326823054846 +/- 1.81e-31]",
+          "cutoff_phase_deg_upper": "[0.001545790564704711468385346533 +/- 4.57e-32]",
+          "finite_primal_diff_upper": "[6.173638356655271609802508210e-6 +/- 4.42e-34]",
+          "finite_dual_diff_upper": "[0.0001226824452573555255748135816 +/- 2.74e-32]"
+        },
+        {
+          "wing_quantity": "tail_Fz",
+          "drive": "tail-pitch",
+          "cutoff_absolute_upper": "[0.09907899173241151218590117140 +/- 2.75e-30]",
+          "cutoff_amplitude_percent_upper": "[0.002680208878672366880592396186 +/- 3.42e-32]",
+          "cutoff_phase_deg_upper": "[0.001535646569798031169115283470 +/- 2.30e-31]",
+          "finite_primal_diff_upper": "[1.766427475817650133244248571e-5 +/- 3.52e-33]",
+          "finite_dual_diff_upper": "[0.0001226824452573555255748135816 +/- 2.74e-32]"
+        },
+        {
+          "wing_quantity": "tail_My",
+          "drive": "main-heave",
+          "cutoff_absolute_upper": "[0.5162317111720265617195122959 +/- 3.02e-29]",
+          "cutoff_amplitude_percent_upper": "[0.01935548572437320413516942417 +/- 4.04e-30]",
+          "cutoff_phase_deg_upper": "[0.01108987649356722909253028869 +/- 1.27e-30]",
+          "finite_primal_diff_upper": "[7.867193893577473113720166890e-6 +/- 4.56e-34]",
+          "finite_dual_diff_upper": "[0.0006385361921435832619583181643 +/- 1.53e-32]"
+        },
+        {
+          "wing_quantity": "tail_My",
+          "drive": "main-pitch",
+          "cutoff_absolute_upper": "[1.655093109964914597991765084 +/- 1.84e-28]",
+          "cutoff_amplitude_percent_upper": "[0.02005814577971972502099400577 +/- 4.46e-30]",
+          "cutoff_phase_deg_upper": "[0.01149247105742345500151415216 +/- 3.85e-30]",
+          "finite_primal_diff_upper": "[2.405197763133762782078983045e-5 +/- 3.15e-33]",
+          "finite_dual_diff_upper": "[0.0006385361921435832619583181643 +/- 1.53e-32]"
+        },
+        {
+          "wing_quantity": "tail_My",
+          "drive": "tail-heave",
+          "cutoff_absolute_upper": "[0.1796054093130187824855413605 +/- 2.30e-31]",
+          "cutoff_amplitude_percent_upper": "[0.002698966973760448675925093847 +/- 3.36e-31]",
+          "cutoff_phase_deg_upper": "[0.001546394166604440198302212796 +/- 4.91e-31]",
+          "finite_primal_diff_upper": "[6.173638356655271609802508210e-6 +/- 4.42e-34]",
+          "finite_dual_diff_upper": "[0.0006385361921435832619583181643 +/- 1.53e-32]"
+        },
+        {
+          "wing_quantity": "tail_My",
+          "drive": "tail-pitch",
+          "cutoff_absolute_upper": "[0.5158318017934726762556177158 +/- 1.49e-30]",
+          "cutoff_amplitude_percent_upper": "[0.002678708227822612243214633963 +/- 4.17e-31]",
+          "cutoff_phase_deg_upper": "[0.001534786760195585905752753766 +/- 2.96e-31]",
+          "finite_primal_diff_upper": "[1.766427475817650133244248571e-5 +/- 3.52e-33]",
+          "finite_dual_diff_upper": "[0.0006385361921435832619583181643 +/- 1.53e-32]"
+        }
+      ]
+    }
+  },
+  "positive128_to_ideal_infinite": [
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-heave",
+      "absolute_upper": "[0.1377444097892426291664393323 +/- 3.08e-29]",
+      "amplitude_relative_percent_upper": "[0.005064445844541511593064522567 +/- 2.79e-31]",
+      "phase_deg_upper": "[0.002901713725888379802837605674 +/- 1.85e-31]"
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-pitch",
+      "absolute_upper": "[0.4414810671434329050808631132 +/- 8.77e-30]",
+      "amplitude_relative_percent_upper": "[0.004973416556147988948882252838 +/- 4.61e-31]",
+      "phase_deg_upper": "[0.002849557785452407884514598291 +/- 2.66e-31]"
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-heave",
+      "absolute_upper": "[0.05007061858924607631706404089 +/- 4.07e-31]",
+      "amplitude_relative_percent_upper": "[0.1520532941507945376998108379 +/- 2.50e-29]",
+      "phase_deg_upper": "[0.08712015372963555311894248461 +/- 3.44e-30]"
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-pitch",
+      "absolute_upper": "[0.1437929194501800706734041956 +/- 6.37e-30]",
+      "amplitude_relative_percent_upper": "[0.1512051888212230342236872176 +/- 9.65e-30]",
+      "phase_deg_upper": "[0.08663422461135359746651685123 +/- 1.17e-30]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-heave",
+      "absolute_upper": "[0.1660163295437239836719268634 +/- 3.87e-29]",
+      "amplitude_relative_percent_upper": "[0.005353331340359550895056523438 +/- 4.04e-32]",
+      "phase_deg_upper": "[0.003067232922842163455084379339 +/- 1.54e-32]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-pitch",
+      "absolute_upper": "[0.5319469886361218366985521664 +/- 2.00e-29]",
+      "amplitude_relative_percent_upper": "[0.005000634056571816617246124321 +/- 4.25e-31]",
+      "phase_deg_upper": "[0.002865152264503608543007693959 +/- 2.64e-31]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-heave",
+      "absolute_upper": "[0.06028634582104419466563710047 +/- 4.61e-30]",
+      "amplitude_relative_percent_upper": "[0.1457476978074991600338538551 +/- 1.70e-29]",
+      "phase_deg_upper": "[0.08350730914611181212011298435 +/- 2.74e-30]"
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-pitch",
+      "absolute_upper": "[0.1731302895212615051020622204 +/- 2.06e-29]",
+      "amplitude_relative_percent_upper": "[0.1449833582400795313016041782 +/- 5.60e-30]",
+      "phase_deg_upper": "[0.08306937437012752229498561500 +/- 2.11e-30]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-heave",
+      "absolute_upper": "[0.09997801589973220711068089908 +/- 2.46e-30]",
+      "amplitude_relative_percent_upper": "[0.01950910624733174316312415811 +/- 2.07e-30]",
+      "phase_deg_upper": "[0.01117789457135024977203846628 +/- 3.13e-30]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-pitch",
+      "absolute_upper": "[0.3204323072183570172683031125 +/- 2.91e-29]",
+      "amplitude_relative_percent_upper": "[0.02021360874844463461303142101 +/- 4.06e-30]",
+      "phase_deg_upper": "[0.01158154477901434316141971112 +/- 1.84e-30]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-heave",
+      "absolute_upper": "[0.03522345719804371323890951607 +/- 8.92e-31]",
+      "amplitude_relative_percent_upper": "[0.002754658650883985975477689522 +/- 2.06e-32]",
+      "phase_deg_upper": "[0.001578303147148143222510982189 +/- 4.21e-31]"
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-pitch",
+      "absolute_upper": "[0.1011777818929996598197464887 +/- 2.42e-29]",
+      "amplitude_relative_percent_upper": "[0.002736984083530275696448503564 +/- 2.08e-31]",
+      "phase_deg_upper": "[0.001568176366003452578138712320 +/- 1.57e-31]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-heave",
+      "absolute_upper": "[0.5204389717052214286408192767 +/- 1.26e-29]",
+      "amplitude_relative_percent_upper": "[0.01951323493991143069216592809 +/- 4.99e-30]",
+      "phase_deg_upper": "[0.01118026013799250740874812919 +/- 1.15e-30]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-pitch",
+      "absolute_upper": "[1.667995676473579026892382339 +/- 1.56e-28]",
+      "amplitude_relative_percent_upper": "[0.02021451580149804048002269319 +/- 4.68e-30]",
+      "phase_deg_upper": "[0.01158206448214250701885235719 +/- 1.96e-30]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-heave",
+      "absolute_upper": "[0.1833591739288698142982269319 +/- 4.03e-29]",
+      "amplitude_relative_percent_upper": "[0.002755375884828516741680250090 +/- 4.57e-31]",
+      "phase_deg_upper": "[0.001578714091927750509483566438 +/- 4.41e-31]"
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-pitch",
+      "absolute_upper": "[0.5266997986527216800470515281 +/- 2.42e-29]",
+      "amplitude_relative_percent_upper": "[0.002735145938186051672534550122 +/- 3.82e-31]",
+      "phase_deg_upper": "[0.001567123186299501785435975802 +/- 2.01e-31]"
+    }
+  ],
+  "entry_bounds_seconds": 1.896722070989199,
+  "elapsed_seconds": 3.1534558050334454
+}

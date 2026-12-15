@@ -918,6 +918,8 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                 std::optional<core::TrialId> previous_id;
                 std::optional<CasePgFlatConvergenceReport> report;
                 using Stage = CasePgFlatEquilibriumStage;
+                CasePgFlatTangentScratch scratch{plan};
+                CasePgFlatStepScratch step_scratch{plan};
                 auto stage = Stage::AssembleTangent;
                 try {
                     for (std::uint64_t i = 0; i < policy.newton().maximum_iterations; ++i) {
@@ -935,7 +937,7 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                                 restored ? std::move(restart->tangent)
                                          : partition_take(current.trial().assemble_native_tangent(
                                                limits.maximum_original_stiffness_entries,
-                                               arithmetic, plan, mode));
+                                               arithmetic, plan, mode, &scratch));
                             stage = Stage::ReduceSystem;
                             admit();
                             auto reduced =
@@ -976,6 +978,7 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                         if (i != 0 && uncertain_tangent &&
                             arithmetic.algebra.maximum_value_bits >
                                 pg::detail::refined_tangent_bits) {
+                            scratch.retire(attempt->tangent);
                             attempt.reset();
                             admit();
                             attempt_id = partition_add(attempt_id, 1);
@@ -1013,14 +1016,16 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                         if (i + 1 == policy.newton().maximum_iterations)
                             break;
                         admit();
+                        if (!restored)
+                            scratch.retire(pattern);
                         stage = Stage::AdvanceCandidate;
                         const auto next_id = core::TrialId{partition_add(trial_id.value(), 1)};
                         using ForceGrid = pg::detail::PgFlatForceGrid;
                         const auto force_grid =
                             attempt_id == i ? ForceGrid::Standard : ForceGrid::Refined;
-                        auto next = partition_take(current.advance(source, owner, inputs, reduced,
-                                                                   correction, limits.trial,
-                                                                   workspace, plan, force_grid));
+                        auto next = partition_take(current.advance(
+                            source, owner, inputs, reduced, correction, limits.trial, workspace,
+                            plan, force_grid, &step_scratch));
                         previous = std::move(physical);
                         previous_id = trial_id;
                         current = std::move(next);

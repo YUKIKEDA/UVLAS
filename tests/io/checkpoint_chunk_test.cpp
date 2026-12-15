@@ -100,6 +100,33 @@ TEST_CASE("Typed chunks preserve the little-endian representation and SHA-256", 
                           "00000000000000000100000000002000ffffffffffffffff");
 }
 
+TEST_CASE("Physical binary64 checks preserve raw bits and cross the final block boundary",
+          "[IO4-06][N4-02]") {
+    constexpr std::array<Index, 1> shape{8193};
+    constexpr std::uint64_t nan_word = 0xfff8000000000011ULL;
+    std::vector<double> values(8193, std::numeric_limits<double>::max());
+    values.back() = std::bit_cast<double>(nan_word);
+    ResourcePlan plan{2 * 8193 * 8 + 8};
+    auto encoded =
+        CheckpointChunk::encode(shape, std::span<const double>{values}, limits, plan, {});
+    REQUIRE(encoded);
+    // NOLINTNEXTLINE(misc-const-correctness): MSVC request_stop() is non-const.
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    const auto stopped = encoded->require_finite_f64(cancelled.get_token());
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code == FailureCode::Cancelled);
+    const auto before = plan.allocated_bytes();
+    const auto checked = encoded->require_finite_f64({});
+    REQUIRE_FALSE(checked);
+    CHECK(checked.error().code == FailureCode::CheckpointCorrupt);
+    CHECK(plan.allocated_bytes() == before);
+    const auto decoded = encoded->decode(plan, {});
+    REQUIRE(decoded);
+    const auto restored = std::get<uvlas::core::PlannedBuffer<double>>(*decoded).values();
+    CHECK(std::bit_cast<std::uint64_t>(restored.back()) == nan_word);
+}
+
 TEST_CASE("Recovery rejects corrupt declarations and bytes before allocating a chunk",
           "[IO4-06][N4-02]") {
     constexpr std::array<Index, 1> shape{1};

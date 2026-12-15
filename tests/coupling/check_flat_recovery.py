@@ -63,7 +63,7 @@ class FlatRecovery(unittest.TestCase):
             json.loads(outputs["resolved-case"])["original_case_utf8"].encode(), original
         )
 
-    def check_checkpoint(self, folder):
+    def check_checkpoint(self, folder, rows=216):
         manifest = (folder / "manifest.json").read_bytes()
         chunks = json.loads(manifest)["chunks"]
         self.assertEqual(len(chunks), 7 if PHYSICAL else 6)
@@ -82,7 +82,7 @@ class FlatRecovery(unittest.TestCase):
         low = float(exact - Fraction(high))
         for plane, word in (("hi", high), ("lo", low)):
             payload = (folder / f"chunk-flat-rhs-{plane}-v2.bin").read_bytes()
-            self.assertEqual(payload, struct.pack("<216d", 0, word, *([0] * 214)))
+            self.assertEqual(payload, struct.pack(f"<{rows}d", 0, word, *([0] * (rows - 2))))
         return digest(manifest)
 
     def check_accepted(self, source):
@@ -190,6 +190,10 @@ class FlatRecovery(unittest.TestCase):
             self.cli("validate", base / "original.json")
             self.check_archive(base / "results", original)
             manifest_sha = self.check_checkpoint(base / "checkpoint-1")
+            if not PHYSICAL:
+                # Both planes lose or gain one complete zero XYZ triple.
+                for rows in (213, 219):
+                    self.check_checkpoint(base / f"checkpoint-{rows}", rows)
             if PHYSICAL:
                 requirements = json.loads(self.cli("si-catalog", base / "original.json"))
                 requirements["schema"] = "uvlas.si-requirements/1"

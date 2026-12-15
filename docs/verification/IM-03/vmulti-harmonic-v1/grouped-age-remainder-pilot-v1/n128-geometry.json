@@ -1,0 +1,115 @@
+{
+  "grid": [
+    0,
+    32,
+    128
+  ],
+  "receiver_groups": 128,
+  "source_groups": 16,
+  "combinations": 2048,
+  "entries_per_combination": 1024,
+  "separated_for_all_real_ages_groups": 1992,
+  "separated_for_all_real_ages_pairs": 2039808,
+  "cross_wing_groups": 1024,
+  "sampled_partition_groups": [
+    {
+      "receiver_group": [
+        0,
+        7,
+        2
+      ],
+      "source_group": [
+        1,
+        2
+      ],
+      "transverse_lower": "[0.5999999999999999999999999999 +/- 4.20e-29]",
+      "initial_lead_lower": "[3.618928453330429329494385584 +/- 3.73e-28]",
+      "principal_half_plane": {
+        "fixed_math_Gauss48_panels": 164,
+        "certified_panels": 164,
+        "max_finite_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+        "global_truncation_only_upper": "[6.913737711059572731388858307e-39 +/- 3.60e-67]"
+      },
+      "factored_quadratic_roots": {
+        "fixed_math_Gauss48_panels": 164,
+        "certified_panels": 164,
+        "max_finite_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+        "global_truncation_only_upper": "[1.920663214406219446222767728e-38 +/- 1.64e-66]"
+      }
+    },
+    {
+      "receiver_group": [
+        1,
+        7,
+        2
+      ],
+      "source_group": [
+        0,
+        2
+      ],
+      "transverse_lower": "[0.5999999999999999999999999999 +/- 4.20e-29]",
+      "initial_lead_lower": "[-4.372365063407021020808269529 +/- 2.02e-28]",
+      "principal_half_plane": {
+        "fixed_math_Gauss48_panels": 164,
+        "certified_panels": 158,
+        "max_finite_ratio_upper": "[1.676695441442140518025401737 +/- 4.65e-28]"
+      },
+      "factored_quadratic_roots": {
+        "fixed_math_Gauss48_panels": 164,
+        "certified_panels": 164,
+        "max_finite_ratio_upper": "[0.8383477207210702590127008687 +/- 3.22e-29]",
+        "global_truncation_only_upper": "[7.302996387407962243080916921e-5 +/- 2.94e-33]"
+      }
+    },
+    {
+      "receiver_group": [
+        1,
+        7,
+        2
+      ],
+      "source_group": [
+        1,
+        7
+      ],
+      "transverse_lower": "[2.522217391462205702359667194 +/- 3.97e-28]",
+      "initial_lead_lower": "[0.1138028401280604582311625812 +/- 1.12e-29]",
+      "principal_half_plane": {
+        "fixed_math_Gauss48_panels": 164,
+        "certified_panels": 164,
+        "max_finite_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+        "global_truncation_only_upper": "[8.426596822002507888052977899e-39 +/- 2.91e-67]"
+      },
+      "factored_quadratic_roots": {
+        "fixed_math_Gauss48_panels": 164,
+        "certified_panels": 164,
+        "max_finite_ratio_upper": "[0.3926990816987246387334162474 +/- 3.76e-29]",
+        "global_truncation_only_upper": "[2.340941356910714014249395651e-38 +/- 3.30e-66]"
+      }
+    },
+    {
+      "receiver_group": [
+        1,
+        7,
+        2
+      ],
+      "source_group": [
+        1,
+        2
+      ],
+      "transverse_lower": "0",
+      "initial_lead_lower": "[-0.1053476431592310145970650595 +/- 1.92e-29]",
+      "principal_half_plane": {
+        "fixed_math_Gauss48_panels": 164,
+        "certified_panels": 102,
+        "max_finite_ratio_upper": "[4.647450740387671129391771034 +/- 1.14e-28]"
+      },
+      "factored_quadratic_roots": {
+        "fixed_math_Gauss48_panels": 164,
+        "certified_panels": 103,
+        "max_finite_ratio_upper": "[2.323725370193835564695885517 +/- 5.70e-29]"
+      }
+    }
+  ],
+  "scope": "Geometry and the mathematical Gauss rule only; no large coefficient evaluations or archive rounding bridge.",
+  "elapsed_seconds": 0.1752671559806913
+}

@@ -1,0 +1,168 @@
+[
+  {
+    "case": [
+      0,
+      4,
+      16
+    ],
+    "drives": [
+      {
+        "all_rows_residual_relative": 2.1335968602603764e-13,
+        "circulation_relative": 7.765195621420709e-15,
+        "wing_loads": [
+          {
+            "force_relative": 6.250599355949423e-16,
+            "ideal_fz_relative": 6.891094690812496e-09,
+            "ideal_my_relative": 4.584078677415056e-09,
+            "moment_relative": 3.854469668489756e-15
+          },
+          {
+            "force_relative": 8.158649033141978e-15,
+            "ideal_fz_relative": 1.522856881727234e-08,
+            "ideal_my_relative": 1.4339141316441446e-08,
+            "moment_relative": 7.578262033268238e-15
+          }
+        ]
+      },
+      {
+        "all_rows_residual_relative": 2.0686820558069808e-13,
+        "circulation_relative": 8.136012004375517e-15,
+        "wing_loads": [
+          {
+            "force_relative": 4.678018670366128e-16,
+            "ideal_fz_relative": 6.870948434817714e-09,
+            "ideal_my_relative": 4.902424705269062e-09,
+            "moment_relative": 4.2476060582602946e-15
+          },
+          {
+            "force_relative": 8.22770465654403e-15,
+            "ideal_fz_relative": 1.5221319265540187e-08,
+            "ideal_my_relative": 1.4326828047306275e-08,
+            "moment_relative": 7.776050925598606e-15
+          }
+        ]
+      },
+      {
+        "all_rows_residual_relative": 1.1162013175248344e-13,
+        "circulation_relative": 8.092064919317772e-15,
+        "wing_loads": [
+          {
+            "force_relative": 1.410696006450352e-15,
+            "ideal_fz_relative": 2.01789472270112e-08,
+            "ideal_my_relative": 1.8165938163316077e-08,
+            "moment_relative": 9.283686349891285e-15
+          },
+          {
+            "force_relative": 1.941335189055251e-15,
+            "ideal_fz_relative": 1.1428073764611223e-08,
+            "ideal_my_relative": 1.051674402952536e-08,
+            "moment_relative": 1.806491157178288e-15
+          }
+        ]
+      },
+      {
+        "all_rows_residual_relative": 1.1120872916056096e-13,
+        "circulation_relative": 8.112550635001677e-15,
+        "wing_loads": [
+          {
+            "force_relative": 1.3261720302026848e-15,
+            "ideal_fz_relative": 2.0099427789927863e-08,
+            "ideal_my_relative": 1.805048540160831e-08,
+            "moment_relative": 9.677559165292099e-15
+          },
+          {
+            "force_relative": 1.3213318734957124e-15,
+            "ideal_fz_relative": 1.1382495670403089e-08,
+            "ideal_my_relative": 1.0484858161095195e-08,
+            "moment_relative": 1.802594901248472e-15
+          }
+        ]
+      }
+    ],
+    "max_coefficient_row_relative": 3.891587576002702e-14,
+    "omitted_other_wing_relative": 0.02014322723809878
+  },
+  {
+    "case": [
+      5,
+      4,
+      16
+    ],
+    "drives": [
+      {
+        "all_rows_residual_relative": 2.539070332037579e-13,
+        "circulation_relative": 9.063034789766099e-15,
+        "wing_loads": [
+          {
+            "force_relative": 1.4668217604641862e-16,
+            "ideal_fz_relative": 6.884709693266329e-09,
+            "ideal_my_relative": 4.584942726465695e-09,
+            "moment_relative": 4.620947984215694e-15
+          },
+          {
+            "force_relative": 1.2586055858461213e-14,
+            "ideal_fz_relative": 1.5175822474975078e-08,
+            "ideal_my_relative": 1.4281227468331224e-08,
+            "moment_relative": 1.2259949564435679e-14
+          }
+        ]
+      },
+      {
+        "all_rows_residual_relative": 2.465744210521097e-13,
+        "circulation_relative": 8.980138231157865e-15,
+        "wing_loads": [
+          {
+            "force_relative": 5.195402148529506e-16,
+            "ideal_fz_relative": 6.86521838966904e-09,
+            "ideal_my_relative": 4.901897453971262e-09,
+            "moment_relative": 4.1146370906667546e-15
+          },
+          {
+            "force_relative": 1.2667612763663797e-14,
+            "ideal_fz_relative": 1.518152650597552e-08,
+            "ideal_my_relative": 1.4281249077668907e-08,
+            "moment_relative": 1.2576924335342546e-14
+          }
+        ]
+      },
+      {
+        "all_rows_residual_relative": 1.126649333134817e-13,
+        "circulation_relative": 8.276537957581732e-15,
+        "wing_loads": [
+          {
+            "force_relative": 2.0321277593763042e-15,
+            "ideal_fz_relative": 2.026685773122766e-08,
+            "ideal_my_relative": 1.8288183275216728e-08,
+            "moment_relative": 9.51607863733482e-15
+          },
+          {
+            "force_relative": 2.1395039326590626e-15,
+            "ideal_fz_relative": 1.1433464604228635e-08,
+            "ideal_my_relative": 1.052226437950274e-08,
+            "moment_relative": 2.449090499086248e-15
+          }
+        ]
+      },
+      {
+        "all_rows_residual_relative": 1.1183351040826802e-13,
+        "circulation_relative": 8.117632964218793e-15,
+        "wing_loads": [
+          {
+            "force_relative": 2.1082893512252583e-15,
+            "ideal_fz_relative": 2.018625482332752e-08,
+            "ideal_my_relative": 1.8171548427053475e-08,
+            "moment_relative": 9.597531637340789e-15
+          },
+          {
+            "force_relative": 2.068685816096367e-15,
+            "ideal_fz_relative": 1.138783860873684e-08,
+            "ideal_my_relative": 1.0490348381761645e-08,
+            "moment_relative": 1.7862322325686457e-15
+          }
+        ]
+      }
+    ],
+    "max_coefficient_row_relative": 7.141985551853609e-14,
+    "omitted_other_wing_relative": 0.02827539140882003
+  }
+]

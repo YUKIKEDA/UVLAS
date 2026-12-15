@@ -1,0 +1,77 @@
+{
+  "grid": [
+    0,
+    32,
+    128
+  ],
+  "result": [
+    {
+      "label": "adjacent same-wing boxes",
+      "original_rows": [
+        7712,
+        7713,
+        7714,
+        7715,
+        7716,
+        7717,
+        7718,
+        7719,
+        7840,
+        7841,
+        7842,
+        7843,
+        7844,
+        7845,
+        7846,
+        7847
+      ],
+      "original_source_columns": [
+        8104,
+        8105,
+        8106,
+        8107,
+        8108,
+        8109,
+        8110,
+        8111
+      ],
+      "group_coefficients": 128,
+      "box_alone_certified_time_panels": 164,
+      "common_individual_extrema_certified_time_panels": 164,
+      "common_truncation_per_coefficient_upper": "[2.348772690369518046306844671e-38 +/- 3.14e-66]",
+      "frozen_bridge_column_max_l1_upper": "[9.731062753240153081884542464e-13 +/- 4.25e-41]",
+      "common_whole_row_block_l1_upper": "[9.731062753240153081884544343e-13 +/- 2.41e-41]",
+      "uniform_entry_then_count_l1_upper": "[6.065626824706810883515761562e-12 +/- 2.27e-42]",
+      "common_block_budget_fraction_upper": "[1.354405198961710996469542342e-8 +/- 2.21e-36]",
+      "first_row_finite_l1_upper": "[1.174197742054100729912723697e-14 +/- 2.91e-42]",
+      "first_row_as_all_rows_disproved": true,
+      "rounding_bridge_cannot_be_omitted": true,
+      "analytic_remainder_computation_seconds": 0.7439422349561937
+    },
+    {
+      "label": "overlapping same-wing boxes",
+      "original_rows": [
+        7844,
+        7845
+      ],
+      "original_source_columns": [
+        8100,
+        8101
+      ],
+      "group_coefficients": 4,
+      "box_alone_certified_time_panels": 144,
+      "common_individual_extrema_certified_time_panels": 164,
+      "common_truncation_per_coefficient_upper": "[2.336375208892930824622909541e-38 +/- 3.74e-66]",
+      "frozen_bridge_column_max_l1_upper": "[2.128116505739749166603718014e-12 +/- 2.91e-40]",
+      "common_whole_row_block_l1_upper": "[2.128116505739749166603718060e-12 +/- 4.54e-40]",
+      "uniform_entry_then_count_l1_upper": "[3.538440443886600830319423303e-12 +/- 1.81e-40]",
+      "common_block_budget_fraction_upper": "[2.961991030640939721776983278e-8 +/- 1.61e-36]",
+      "first_row_finite_l1_upper": "[2.128116505739749166603718014e-12 +/- 2.91e-40]",
+      "first_row_as_all_rows_disproved": false,
+      "rounding_bridge_cannot_be_omitted": true,
+      "analytic_remainder_computation_seconds": 0.031177203985862434
+    }
+  ],
+  "elapsed_seconds": 1.0332725740154274,
+  "scope": "Two measured subblocks only. Finite bounds are reused, not generated for other coefficients."
+}

@@ -3,6 +3,7 @@
 #include "aero/local_geometry_bounds_private.hpp"
 #include "aero/p1_interval_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
+#include "aero/query_coordinates_private.hpp"
 #include "io/si_case_detail.hpp"
 
 #include <algorithm>
@@ -451,6 +452,166 @@ core::Result<WakeStrengthTransition> derive_wake_strength_transition(
                                     &parent_loads);
 }
 
+namespace {
+struct ReleaseColumn {
+    std::optional<std::size_t> row;
+    bool reversed{};
+};
+
+// Compile the signed restriction of the material map to previous bound faces.
+// Every transferred value must be the same retained sample used in D_h Gamma.
+auto release_columns(const ReleasedLoadHistory& state, core::ResourcePlan& memory, Work& work) {
+    const auto& [transition, endpoint, loads] = state;
+    work.step();
+    work.used +=
+        read(loads.verify_wake_endpoint(endpoint, work.limit - work.used, memory, work.stop));
+    const auto& binding = transition.material().binding();
+    const auto& circulation = read(loads.circulation()).get();
+    if (!io::detail::same_identity(read(circulation.case_identity()), binding.source) ||
+        !binding.current_topology.same_owner(read(endpoint.contact.reference_topology())) ||
+        read(loads.source()).geometry != binding.current_geometry ||
+        endpoint.flow_stamp != binding.destination.stamp ||
+        endpoint.flow_side != binding.destination.side ||
+        transition.history().size() != endpoint.history.columns.size() ||
+        transition.parents().size() != transition.history().size() ||
+        loads.bdf2_rate_count() != endpoint.collocations.size())
+        reject(StaleGeneration);
+    auto mapping = allocate<ReleaseColumn>(memory, transition.parents().size());
+    for (std::size_t i = 0; i < mapping.size(); ++i) {
+        work.step();
+        const auto& source = transition.history()[i];
+        const auto& frozen = endpoint.history.columns[i];
+        if (frozen.id != source.id || !a::same_retained_scalar(frozen.strength, source.strength))
+            reject(StaleGeneration);
+        const auto& parent = transition.parents()[i];
+        const auto face = parent.id.bound_face();
+        if (!face)
+            continue;
+        std::size_t first = 0, last = loads.bdf2_rate_count();
+        while (first < last) {
+            work.step();
+            const auto mid = first + (last - first) / 2;
+            if (read(loads.bdf2_rate(mid)).face < *face)
+                first = mid + 1;
+            else
+                last = mid;
+        }
+        if (first == loads.bdf2_rate_count())
+            reject(StaleGeneration);
+        const auto row = read(loads.bdf2_rate(first));
+        if (row.face != *face ||
+            !a::same_retained_scalar(signed_words(row.previous, parent.reversed), source.strength))
+            reject(StaleGeneration);
+        mapping.values()[i] = {first, parent.reversed};
+    }
+    return mapping;
+}
+
+a::p1::Interval import_weight(const a::ScaledEnclosure& source, Work& work) {
+    namespace p = a::p1;
+    const auto center = words(source.center());
+    const auto value = p::add(a::decode_p1_word(center[0]), a::decode_p1_word(center[1]), work);
+    const auto radius = a::decode_p1_word(source.radius());
+    return p::scale({p::subtract(value, radius, work).lower, p::add(value, radius, work).upper},
+                    source.exponent());
+}
+} // namespace
+
+core::Result<core::PlannedBuffer<FrozenWakeTrace>> released_load_direction(
+    const ReleasedLoadHistory& state, std::span<const Bdf2HistoryDirection> directions,
+    std::uint64_t maximum_steps, core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    return core::guard_entry(
+        operation, PrecisionUnresolved, {},
+        [&]() -> core::Result<core::PlannedBuffer<FrozenWakeTrace>> {
+            try {
+                Work work{0, maximum_steps, stop};
+                const auto mapping = release_columns(state, memory, work);
+                if (directions.size() != state.loads.bdf2_rate_count())
+                    reject(InvalidInput);
+                for (std::size_t i = 0; i < directions.size(); ++i) {
+                    work.step();
+                    const auto& direction = directions[i];
+                    const auto rate = read(state.loads.bdf2_rate(i));
+                    if (direction.face != rate.face ||
+                        direction.older.index() != rate.older.index())
+                        reject(InvalidInput);
+                    (void)words(direction.previous);
+                    if (const auto* start = std::get_if<InitialCirculationRate>(&direction.older))
+                        (void)words(start->value);
+                    else
+                        (void)words(std::get<a::ScalarWords>(direction.older));
+                }
+                auto result = allocate<FrozenWakeTrace>(memory, mapping.size());
+                for (std::size_t i = 0; i < mapping.size(); ++i) {
+                    work.step();
+                    const auto& link = mapping.values()[i];
+                    result.values()[i] = {
+                        state.transition.history()[i].id,
+                        link.row ? signed_words(directions[*link.row].previous, link.reversed)
+                                 : a::ScalarWords{a::SingleWord{0.}}};
+                }
+                work.step();
+                return result;
+            } catch (const core::Failure& failure) {
+                return std::unexpected(failure);
+            } catch (const a::p1::ArithmeticFailure& failure) {
+                return std::unexpected(core::Failure{failure.code, operation});
+            }
+        });
+}
+
+core::Result<core::PlannedBuffer<std::optional<Bdf2HistoryCovector>>>
+pullback_released_load_history(const ReleasedLoadHistory& state, core::Precision format,
+                               std::uint64_t maximum_steps, core::ResourcePlan& memory,
+                               const std::stop_token& stop) noexcept {
+    namespace p = a::p1;
+    using Output = core::PlannedBuffer<std::optional<Bdf2HistoryCovector>>;
+    return core::guard_entry(operation, PrecisionUnresolved, {}, [&]() -> core::Result<Output> {
+        try {
+            Work work{0, maximum_steps, stop};
+            if (!a::p1_environment_supported() ||
+                (format != core::Precision::Binary64 && format != core::Precision::TwoWord))
+                reject(PrecisionUnsupported);
+            const auto mapping = release_columns(state, memory, work);
+            const auto& loads = state.loads;
+            auto result =
+                allocate<std::optional<Bdf2HistoryCovector>>(memory, loads.bdf2_rate_count());
+            auto sums = allocate<p::Interval>(memory, result.size());
+            for (std::size_t i = 0; i < result.size(); ++i) {
+                work.step();
+                auto& row = result.values()[i].emplace(read(loads.history_dual(i)));
+                if (row.face != read(loads.bdf2_rate(i)).face)
+                    reject(StaleGeneration);
+                sums.values()[i] = import_weight(row.previous, work);
+            }
+            for (std::size_t i = 0; i < mapping.size(); ++i) {
+                work.step();
+                const auto& link = mapping.values()[i];
+                const auto seed = read(loads.wake_strength_dual(i));
+                if (seed.id != state.transition.history()[i].id)
+                    reject(StaleGeneration);
+                if (!link.row)
+                    continue;
+                auto& sum = sums.values()[*link.row];
+                const auto interval = import_weight(seed.value, work);
+                sum = p::add(sum, link.reversed ? p::negate(interval, work) : interval, work);
+            }
+            a::LocalRootScratch scratch;
+            for (std::size_t i = 0; i < result.size(); ++i) {
+                work.step();
+                result.values()[i]->previous =
+                    a::enclose_p1_value(sums.values()[i], format, scratch);
+            }
+            work.step();
+            return result;
+        } catch (const core::Failure& failure) {
+            return std::unexpected(failure);
+        } catch (const p::ArithmeticFailure& failure) {
+            return std::unexpected(core::Failure{failure.code, operation});
+        }
+    });
+}
+
 core::Result<core::PlannedBuffer<FrozenWakeTrace>> apply_wake_strength_transfer(
     const WakeStrengthTransition& transition, std::span<const FrozenWakeTrace> parent_direction,
     std::uint64_t maximum_steps, core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
@@ -602,13 +763,7 @@ pullback_wake_strength_transfer(const WakeStrengthTransition& transition,
                         work.step();
                         const auto j = rows[i++].trial;
                         const auto& source = seeds[j].value;
-                        const auto center = words(source.center());
-                        const auto value = p::add(a::decode_p1_word(center[0]),
-                                                  a::decode_p1_word(center[1]), work);
-                        const auto radius = a::decode_p1_word(source.radius());
-                        const auto interval = p::scale({p::subtract(value, radius, work).lower,
-                                                        p::add(value, radius, work).upper},
-                                                       source.exponent());
+                        const auto interval = import_weight(source, work);
                         sum = p::add(
                             sum, parents[j].reversed ? p::negate(interval, work) : interval, work);
                     } while (i < rows.size() && rows[i].parent == id);
@@ -780,12 +935,23 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial_impl(
                         }
                         sort_unique(values, &FrozenWakeTrace::id, dispatch);
                     }
+                    if (checked_loads) {
+                        const auto rows = parent_direction.values();
+                        const auto old_count =
+                            parent.direction ? parent.direction->history.size() : 0;
+                        dispatch.used += read(checked_loads->trial.verify_previous_circulation(
+                            checked_loads->parent, rows.subspan(old_count), true,
+                            dispatch.limit - dispatch.used, stop));
+                    }
                     trial_history_direction = read(
                         apply_wake_strength_transfer(strength, parent_direction.values(),
                                                      limits.material.maximum_steps, memory, stop));
                     current_direction = *trial.direction;
                     current_direction->history = trial_history_direction.values();
                 }
+                if (checked_loads && !trial.direction)
+                    dispatch.used += read(checked_loads->trial.verify_previous_circulation(
+                        checked_loads->parent, {}, false, dispatch.limit - dispatch.used, stop));
                 auto evaluation = limits.transport;
                 const DiscreteNonpenetrationInput source{
                     trial.wake.source.contact,

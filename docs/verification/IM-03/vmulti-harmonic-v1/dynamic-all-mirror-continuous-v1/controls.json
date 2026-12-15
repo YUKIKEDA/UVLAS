@@ -1,0 +1,82 @@
+{
+  "representative_controls": [
+    5297,
+    6079,
+    8064
+  ],
+  "mirror_pairs": [
+    [
+      {
+        "row": 5297,
+        "column": 8113,
+        "exact_dynamic_plus_add_l1_upper": "[2.557474313010847916766924565e-16 +/- 3.65e-44]"
+      },
+      {
+        "row": 5326,
+        "column": 8142,
+        "exact_dynamic_plus_add_l1_upper": "[2.508427399595679689570885268e-16 +/- 6.49e-45]"
+      }
+    ],
+    [
+      {
+        "row": 5297,
+        "column": 4017,
+        "exact_dynamic_plus_add_l1_upper": "[5.240475335384536914704219079e-16 +/- 3.87e-44]"
+      },
+      {
+        "row": 5326,
+        "column": 4046,
+        "exact_dynamic_plus_add_l1_upper": "[3.775112315373343708179137285e-16 +/- 3.14e-44]"
+      }
+    ],
+    [
+      {
+        "row": 6079,
+        "column": 8127,
+        "exact_dynamic_plus_add_l1_upper": "[1.815821162790422079073913812e-16 +/- 2.20e-44]"
+      },
+      {
+        "row": 6080,
+        "column": 8128,
+        "exact_dynamic_plus_add_l1_upper": "[1.815725222247075116159043852e-16 +/- 1.18e-44]"
+      }
+    ],
+    [
+      {
+        "row": 6079,
+        "column": 4031,
+        "exact_dynamic_plus_add_l1_upper": "[3.640189330560267764438833055e-16 +/- 3.26e-44]"
+      },
+      {
+        "row": 6080,
+        "column": 4032,
+        "exact_dynamic_plus_add_l1_upper": "[3.640189322288461638908556306e-16 +/- 3.99e-45]"
+      }
+    ],
+    [
+      {
+        "row": 8064,
+        "column": 8064,
+        "exact_dynamic_plus_add_l1_upper": "[7.178044392141619484473680224e-14 +/- 1.44e-42]"
+      },
+      {
+        "row": 8191,
+        "column": 8191,
+        "exact_dynamic_plus_add_l1_upper": "[7.178044392141619484473680224e-14 +/- 1.44e-42]"
+      }
+    ],
+    [
+      {
+        "row": 8064,
+        "column": 3968,
+        "exact_dynamic_plus_add_l1_upper": "[9.368819516246637621657259061e-17 +/- 3.4e-47]"
+      },
+      {
+        "row": 8191,
+        "column": 4095,
+        "exact_dynamic_plus_add_l1_upper": "[9.367830166874993572906729113e-17 +/- 3.64e-45]"
+      }
+    ]
+  ],
+  "evaluated_coefficients": 12
+}

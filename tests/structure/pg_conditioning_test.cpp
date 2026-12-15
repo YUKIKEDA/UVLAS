@@ -1817,10 +1817,43 @@ TEST_CASE("PG generated factor certifies the original interval and uses one budg
                                                 {expected, 16}, full, workspace, external_budget));
     CHECK(take(external.congruence_bound(exact, setup)).sign() == 0);
     CHECK(take(external.info()).protected_rank == used.protected_rank);
-    // Retaining separate Gram and factor arrays costs at least one additional
-    // 3072-bit factor per upper-triangular entry.
-    constexpr std::uint64_t factor_bytes = 3072 / 8;
-    CHECK(used.payload_bytes < external_budget.allocated_bytes() + gram.size() * factor_bytes);
+    // With 16 fractional bits in the Gram entries the last factor grid
+    // which fits the transform's own slots is floor((1535 + 16) / 2).
+    // R and its inverse are exact on both sides of this storage boundary.
+    CHECK(used.payload_bytes < external_budget.allocated_bytes());
+    for (const auto bits : {775U, 776U}) {
+        CAPTURE(bits);
+        basis = flat_basis(workspace, setup);
+        core::ResourcePlan memory{profile};
+        const auto generated = take(certify({bits, 16}, full, memory, gram));
+        const auto measured = take(generated.info());
+        CHECK(measured.payload_bytes == memory.allocated_bytes());
+        CHECK((measured.payload_bytes == used.payload_bytes) == (bits == 775));
+        CHECK(take(generated.congruence_bound(exact, setup)).sign() == 0);
+        for (std::size_t j = 0; j < rank; ++j)
+            for (std::size_t i = 0; i <= j; ++i)
+                CHECK(take(generated.transform_coefficient({static_cast<core::Index>(i)},
+                                                           {static_cast<core::Index>(j)}, exact,
+                                                           setup)) == expected[slot(i, j)]);
+    }
+
+    // Equality 2 * 775 == 1535 + 15 still admits the compact path.
+    core::ResourcePlan boundary{used.payload_bytes};
+    const auto edge = take(PgConditioningCertificate::generate_and_certify(
+        flat_basis(workspace, setup), {gram, 15}, {775, 16}, full, workspace, boundary));
+    CHECK(take(edge.congruence_bound(exact, setup)).sign() == 0);
+    // A huge off-diagonal would exhaust the compact slot. Its square
+    // already exceeds the largest possible diagonal, so both paths reject
+    // this indefinite matrix for the same numerical reason.
+    exact_interval(0, "1", "65536");
+    const I huge = I{1} << 1519;
+    exact_interval(1, huge.str());
+    basis = flat_basis(workspace, setup);
+    for (const auto bits : {775U, 776U})
+        check_failure(certify({bits, 16}, full, refused, gram),
+                      core::FailureCode::PrecisionUnresolved);
+    exact_interval(0, "4");
+    exact_interval(1, "3", "2");
 
     basis = flat_basis(workspace, setup);
     core::ResourcePlan one_byte_short{used.payload_bytes - 1};

@@ -1,0 +1,530 @@
+{
+  "maximum_mixed": {
+    "wing": "main",
+    "quantity": "My",
+    "motion": "tail-heave",
+    "mixed_relative_squared": "1117615356971486516269477/24971672059496605757974167845930",
+    "mixed_relative": 0.0002115545492984037
+  },
+  "run": {
+    "maximum_rss_kib_time": 2197192,
+    "maximum_rss_kib_python": 2197192,
+    "elapsed_seconds_python": 1045.8388646799722,
+    "measured_phase_seconds": {
+      "assembly_and_flush_seconds": 978.1463038569782,
+      "sequential_solve_seconds": 62.182608743954916,
+      "observations_all_rows_checks_seconds": 0.967022813973017
+    },
+    "original_matrix_file_bytes": [
+      1073741952,
+      1073741952
+    ],
+    "maximum_same_rule_residual": 6.399461466857619e-14,
+    "maximum_cross_rule_residual": 6.399406068629348e-14,
+    "maximum_direct_row_difference": 2.575539559788524e-12
+  },
+  "comparisons": {
+    "joint_from_M16N64": {
+      "maxima": {
+        "amplitude_pct": 1.3764419053643895,
+        "phase_degrees": 0.8576346061142676,
+        "complex_relative": 0.01878892646954492
+      },
+      "counts": {
+        "amplitude_exceeds_budget": 5,
+        "phase_exceeds_budget": 8,
+        "common_limit_excluded": 0
+      }
+    },
+    "span_at_M32": {
+      "maxima": {
+        "amplitude_pct": 0.8008465169348167,
+        "phase_degrees": 0.10115873593315051,
+        "complex_relative": 0.008131550693933426
+      },
+      "counts": {
+        "amplitude_exceeds_budget": 0,
+        "phase_exceeds_budget": 0,
+        "common_limit_excluded": 0
+      }
+    },
+    "chord_at_N128": {
+      "maxima": {
+        "amplitude_pct": 0.5649695827873558,
+        "phase_degrees": 0.8229851575035255,
+        "complex_relative": 0.01524258955403287
+      },
+      "counts": {
+        "amplitude_exceeds_budget": 0,
+        "phase_exceeds_budget": 8,
+        "common_limit_excluded": 0
+      }
+    }
+  },
+  "observations": [
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "main-heave",
+      "joint_from_M16N64": {
+        "amplitude_pct": -0.6600677037041702,
+        "phase_degrees": -0.37410154822643554,
+        "complex_relative": 0.009299569408762485,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.263176953262767,
+        "phase_degrees": 0.056603704374604005,
+        "complex_relative": 0.0028115417995963547,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.3886372402209348,
+        "phase_degrees": -0.42959297537479857,
+        "complex_relative": 0.00845809019298908,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "main-pitch",
+      "joint_from_M16N64": {
+        "amplitude_pct": -0.7320995478637071,
+        "phase_degrees": -0.4217915510028053,
+        "complex_relative": 0.010401316830962617,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.33873906196366654,
+        "phase_degrees": -0.009785502157952961,
+        "complex_relative": 0.003391707973607928,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.38618229099296464,
+        "phase_degrees": -0.4115742380370728,
+        "complex_relative": 0.00816779593283587,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "tail-heave",
+      "joint_from_M16N64": {
+        "amplitude_pct": -1.2026328025421362,
+        "phase_degrees": -0.6107995702401893,
+        "complex_relative": 0.016113463251627404,
+        "amplitude_exceeds_budget": true,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.6444278310849372,
+        "phase_degrees": 0.09357400416089698,
+        "complex_relative": 0.006649298440329859,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.5484581021003798,
+        "phase_degrees": -0.7035851848616314,
+        "complex_relative": 0.013479657935108538,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "drive": "tail-pitch",
+      "joint_from_M16N64": {
+        "amplitude_pct": -1.2029722539747212,
+        "phase_degrees": -0.6328802433535637,
+        "complex_relative": 0.01637655010915755,
+        "amplitude_exceeds_budget": true,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.6518351750006923,
+        "phase_degrees": 0.0729505415121321,
+        "complex_relative": 0.006642332693838539,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.5414246221127517,
+        "phase_degrees": -0.7049689320583502,
+        "complex_relative": 0.013472970322055758,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "main-heave",
+      "joint_from_M16N64": {
+        "amplitude_pct": -0.9669032858779625,
+        "phase_degrees": -0.5172428960117073,
+        "complex_relative": 0.013258018262044478,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.49415244709807293,
+        "phase_degrees": 0.05972964284153008,
+        "complex_relative": 0.005050821376528977,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.46098111078307635,
+        "phase_degrees": -0.5788591593681929,
+        "complex_relative": 0.011126121771580112,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "main-pitch",
+      "joint_from_M16N64": {
+        "amplitude_pct": -1.0462735514947363,
+        "phase_degrees": -0.4779543818490468,
+        "complex_relative": 0.013408333930533218,
+        "amplitude_exceeds_budget": true,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.5422470853618799,
+        "phase_degrees": 0.027857541894047565,
+        "complex_relative": 0.005444342762117284,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.4932017106540787,
+        "phase_degrees": -0.5067341374297557,
+        "complex_relative": 0.010145420878071522,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "tail-heave",
+      "joint_from_M16N64": {
+        "amplitude_pct": -1.3752921986843747,
+        "phase_degrees": -0.7056133873255049,
+        "complex_relative": 0.018517365234478892,
+        "amplitude_exceeds_budget": true,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.7934009166149725,
+        "phase_degrees": 0.10115873593315051,
+        "complex_relative": 0.008129600837368089,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.5649695827873558,
+        "phase_degrees": -0.807873152878662,
+        "complex_relative": 0.015226630751031393,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "drive": "tail-pitch",
+      "joint_from_M16N64": {
+        "amplitude_pct": -1.3764419053643895,
+        "phase_degrees": -0.7277824683405602,
+        "complex_relative": 0.01878892646954492,
+        "amplitude_exceeds_budget": true,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.8008465169348167,
+        "phase_degrees": 0.08043518175622318,
+        "complex_relative": 0.008131550693933426,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.5587219384510789,
+        "phase_degrees": -0.8092483620630901,
+        "complex_relative": 0.01522553827505939,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "main-heave",
+      "joint_from_M16N64": {
+        "amplitude_pct": -0.7780865583743468,
+        "phase_degrees": -0.7109925398784412,
+        "complex_relative": 0.014687590113217974,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.2823618282288942,
+        "phase_degrees": 0.09464278004858365,
+        "complex_relative": 0.0032724700275663116,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.48423914200379503,
+        "phase_degrees": -0.8011475944887536,
+        "complex_relative": 0.014829267910871724,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "main-pitch",
+      "joint_from_M16N64": {
+        "amplitude_pct": -0.897329634899946,
+        "phase_degrees": -0.8413391770613651,
+        "complex_relative": 0.017264846564099174,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.39781854372766823,
+        "phase_degrees": -0.03309280552237927,
+        "complex_relative": 0.004020060111448258,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.49159000120684304,
+        "phase_degrees": -0.8063993818116957,
+        "complex_relative": 0.01494065478560539,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "tail-heave",
+      "joint_from_M16N64": {
+        "amplitude_pct": -0.5303371699207249,
+        "phase_degrees": -0.2798741379627182,
+        "complex_relative": 0.007218918566150012,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.3281864831457204,
+        "phase_degrees": 0.03709585416559672,
+        "complex_relative": 0.0033453246817470514,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.19846576694970697,
+        "phase_degrees": -0.3173217661525908,
+        "complex_relative": 0.005888338982297096,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "drive": "tail-pitch",
+      "joint_from_M16N64": {
+        "amplitude_pct": -0.5348198103271473,
+        "phase_degrees": -0.29448749721953743,
+        "complex_relative": 0.007427095746212368,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.33493625744556166,
+        "phase_degrees": 0.019433674335298957,
+        "complex_relative": 0.003366550035037827,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.19624921049781197,
+        "phase_degrees": -0.31413370622024317,
+        "complex_relative": 0.005828373200062411,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "main-heave",
+      "joint_from_M16N64": {
+        "amplitude_pct": -0.8002530299316524,
+        "phase_degrees": -0.7301256260761414,
+        "complex_relative": 0.015090536040221007,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.2984365593052596,
+        "phase_degrees": 0.0928986854407508,
+        "complex_relative": 0.0033975258403235414,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.4900547651875087,
+        "phase_degrees": -0.8187693162972313,
+        "complex_relative": 0.0151401128307714,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "main-pitch",
+      "joint_from_M16N64": {
+        "amplitude_pct": -0.9225479284151961,
+        "phase_degrees": -0.8576346061142676,
+        "complex_relative": 0.017641703488633528,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.41442470512240703,
+        "phase_degrees": -0.032946917231917915,
+        "complex_relative": 0.004184114717622939,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.49989943565269535,
+        "phase_degrees": -0.8229851575035255,
+        "complex_relative": 0.01524258955403287,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": true,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "tail-heave",
+      "joint_from_M16N64": {
+        "amplitude_pct": -0.5571712592875588,
+        "phase_degrees": -0.29435858368277606,
+        "complex_relative": 0.007588488769948105,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.34855740080670383,
+        "phase_degrees": 0.03855259617276569,
+        "complex_relative": 0.003550149002494124,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.2047267425700383,
+        "phase_degrees": -0.3333087067819376,
+        "complex_relative": 0.006172671194611049,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "drive": "tail-pitch",
+      "joint_from_M16N64": {
+        "amplitude_pct": -0.5628842827873681,
+        "phase_degrees": -0.30609403060356244,
+        "complex_relative": 0.007770787831366117,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "span_at_M32": {
+        "amplitude_pct": -0.3547149087659074,
+        "phase_degrees": 0.021908470316980153,
+        "complex_relative": 0.0035677718361267698,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      },
+      "chord_at_N128": {
+        "amplitude_pct": -0.20433453163932747,
+        "phase_degrees": -0.32824114847315844,
+        "complex_relative": 0.006087889596437452,
+        "amplitude_exceeds_budget": false,
+        "phase_exceeds_budget": false,
+        "common_limit_excluded": false
+      }
+    }
+  ]
+}

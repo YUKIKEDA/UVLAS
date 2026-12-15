@@ -1,0 +1,108 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "mixed-shell-wake-window-comparison-v1",
+  "ids": [
+    "IM-03",
+    "IM-02",
+    "V-PG",
+    "V-AERO",
+    "J1-D01",
+    "J1-D02",
+    "J1-D03",
+    "UW-D03",
+    "UW-D04",
+    "UW-D08"
+  ],
+  "package": "IM-03",
+  "base_commit": "0c4e767caa0dc135e401bbfc9667076392ec9001",
+  "scope": "Compare three mixed-shell wake retention policies at three common clocks, including exact interval arithmetic on produced observations. No engineering cutoff claim.",
+  "provenance": {
+    "python": "3.12.3",
+    "compiler": "GCC 14.2.0 Release",
+    "platform": "Ubuntu 24.04 x86-64",
+    "rng_seed": 19,
+    "executable_sha256": "8b0ba21d43d84c15c9e96fc125f006550134d58215c29fcc3721e3800c4b5a23",
+    "independent_check": "integer interval endpoints"
+  },
+  "verification": {
+    "profiles": 3,
+    "stored_components": 2259,
+    "exact_matches": 1004,
+    "independent_intervals": 1240,
+    "engineering_cutoff_certified": false
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "acceptance-criteria",
+      "hint": "docs/requirements/acceptance-criteria.md",
+      "sha256": "82acc12b597e53f2d7cba4af51ab1c76e239e27d6ff8833957c02e69057e8610"
+    },
+    {
+      "id": "case_pg_support_motion_test.cpp",
+      "hint": "tests/coupling/case_pg_support_motion_test.cpp",
+      "sha256": "2b5566ecb3d97b941c35c8e8f9861dc9fb7fc0f9076cbdd79bec2b70c4a07d25"
+    },
+    {
+      "id": "uvlm-wake-adopted-specification.md",
+      "hint": "docs/specs/aero/uvlm-wake-adopted-specification.md",
+      "sha256": "073ca933cfea839498234c11f13fb7ae838d79ea81633ee9677edaaaf552b5ca"
+    },
+    {
+      "id": "pg-case-j1-window.md",
+      "hint": "docs/verification/IM-02/pg-case-j1-window.md",
+      "sha256": "e943dee309a121fc0a0293c55e73ec372c1580cb00382699216445c4420573a7"
+    },
+    {
+      "id": "pg-case-j1-three-steps.md",
+      "hint": "docs/verification/IM-02/pg-case-j1-three-steps.md",
+      "sha256": "03ad1258d896ce98e8badcd42414e7e8e491855554e12bb9bcecc81729ac771e"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "mixed-wake-retention-capture.sh",
+      "file": "capture.sh",
+      "sha256": "ef6fb592dc0e4bd84af6092fbb206fa6af36d68f411bb518da0510b40768e4f5"
+    },
+    {
+      "id": "mixed-wake-retention-check_windows.py",
+      "file": "check_windows.py",
+      "sha256": "e701b992b4931cb693929419996e46d1d390f3d0db1bde0372674a860f0cd395"
+    },
+    {
+      "id": "mixed-wake-retention-comparison.json",
+      "file": "comparison.json",
+      "sha256": "7d0f3efdf0cb2b419de00bde1c470fc5c238bd6fc1dfb356bdb6de476a72ab2d"
+    },
+    {
+      "id": "mixed-wake-retention-verification.md",
+      "file": "verification.md",
+      "sha256": "7a672835bf1713b6d9f83958926d2af3c526431e91e85b604a6e51d5b82e759b"
+    },
+    {
+      "id": "mixed-wake-retention-window-1.txt",
+      "file": "window-1.txt",
+      "sha256": "ad10d53bf8212f2bb1e3888da8baea0fbc3b80217b15f0bb7c595cc1b55ce55d"
+    },
+    {
+      "id": "mixed-wake-retention-window-2.txt",
+      "file": "window-2.txt",
+      "sha256": "d0f356fa52f3c8a955c3349f9c5a77ab05c6d4a6c6f59d37f0a12161dfa83092"
+    },
+    {
+      "id": "mixed-wake-retention-window-3.txt",
+      "file": "window-3.txt",
+      "sha256": "29685b598d841b60e5620f7e0076a40ac861485bbe4997639109c2baf9986bbb"
+    },
+    {
+      "id": "mixed-wake-retention-windows.py",
+      "file": "windows.py",
+      "sha256": "157252149020ff23bd74d787655c0a9e8fc641c83e433268ea168f00bd7cda7a"
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "selection": {
+    "vector_bytes_sha256": "1384db7ee392c273498688e16617d0c81fd147f44a08a0df0c5fcba69c2e8931",
+    "original_rows": 8192,
+    "selected_representative_rows": [
+      3756,
+      7845
+    ],
+    "selected_original_rows": [
+      3756,
+      3795,
+      7845,
+      7898
+    ],
+    "selected_dual_l1_mass_fraction_upper": "[0.002001259162645576804351738039 +/- 4.15e-31]",
+    "dual_zero_selects_different_rows": true
+  },
+  "preflight": [
+    {
+      "row": 3756,
+      "static_sample_edges": 522,
+      "wake_sample_strips": 32,
+      "wake_sample_counts": {
+        "closed": 98,
+        "variable": 96830,
+        "integrals": 66,
+        "terminal": 0
+      },
+      "static_sample_seconds": 0.0033402779954485595,
+      "wake_sample_seconds": 0.8559941159910522,
+      "linear_forecast_seconds": 6.773267314330124,
+      "allowed": true
+    },
+    {
+      "row": 7845,
+      "static_sample_edges": 522,
+      "wake_sample_strips": 32,
+      "wake_sample_counts": {
+        "closed": 98,
+        "variable": 208559,
+        "integrals": 66,
+        "terminal": 0
+      },
+      "static_sample_seconds": 0.004036579979583621,
+      "wake_sample_seconds": 1.8242970060091466,
+      "linear_forecast_seconds": 14.33657451523609,
+      "allowed": true
+    }
+  ]
+}

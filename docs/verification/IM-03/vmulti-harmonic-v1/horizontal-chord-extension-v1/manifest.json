@@ -1,0 +1,115 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-horizontal-fixed-n64-chord-continuation-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "25e177a95ef53b9d1c14340175c74ca23366c1fe",
+  "scope": "M32/N64 finite ideal-core horizontal calculation at fixed 128 m straight wake. Fixed-span chord comparison, conditional tail bounds, and a reference-disk rejection criterion. No continuous-limit certification.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "openblas_threads": 1,
+    "quadrature_order_and_subdivision": [
+      [
+        24,
+        2
+      ],
+      [
+        48,
+        4
+      ]
+    ],
+    "read_only_cross_references": [
+      {
+        "id": "vmulti-horizontal-ideal-grid-axes-v1",
+        "sha256": "a3edb98b7ecf076b5032f1bcf0e8196e616d74465f9757d23bdc399aab3ca343",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/manifest.json"
+      },
+      {
+        "id": "vmulti-horizontal-ideal-m8-n64",
+        "sha256": "e214dd0299cdb49ac76d72f959fb10c828736629b560eed473a2e9da0fc46081",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m8-n64.json"
+      },
+      {
+        "id": "vmulti-horizontal-ideal-m16-n64",
+        "sha256": "10d2352283c209e42d20f0a74c9125ee1632bd2114697c70ddb1c65382deb2d4",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m16-n64.json"
+      },
+      {
+        "id": "vmulti-horizontal-closed-wake-driver",
+        "sha256": "5bfda7238f6308449dff0238929e8d803d41dd2ae7973c1a2e1ef0824080407e",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/horizontal_wake.py"
+      },
+      {
+        "id": "vmulti-grid-refinement-driver",
+        "sha256": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/refine_grid.py"
+      },
+      {
+        "id": "vmulti-dihedral-ideal-finer-axis-continuation-v1",
+        "sha256": "6b2993480d6c47ef8658af9e319db8948f6a8e5fc56e5ff84a4bfb258cd6cf7c",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/manifest.json"
+      },
+      {
+        "id": "vmulti-exact-grid-comparison-driver",
+        "sha256": "f845030bcd12a837b764b1af6c20fea4db7a301f26ac9c5f77b2b7d44cf4ea93",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/axis_extension.py"
+      },
+      {
+        "id": "vmulti-harmonic-finite-core-v1-independent-generator",
+        "sha256": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/reference.py"
+      },
+      {
+        "id": "uvlas.vmulti-harmonic-ideal-observations/1",
+        "sha256": "847cc69595dfddd66f4acb445f74c13f1bdc8f5423ac867e18241b603b580115",
+        "hint": "tests/aero/fixtures/vmulti-harmonic-ideal-v1.json"
+      }
+    ]
+  },
+  "verification": {
+    "new_grid": [
+      0,
+      32,
+      64
+    ],
+    "original_rows": 4096,
+    "direct_ring_receiver_rows_per_rule": 6,
+    "observations": 16,
+    "phase_over_full_budget_against_M16N64": 8,
+    "maximum_phase_witness_ref_radius_fraction_excluding_M16N64": "3921/1000000",
+    "witness": [
+      "tail",
+      "My",
+      "main-pitch"
+    ],
+    "reference_radius_qualification": "Sufficient rejection conditional on an independently certified disk about M32/N64 containing the limit. No upper bound on the actual reference uncertainty is assigned.",
+    "reproduced_in_separate_directory": [
+      "result.json"
+    ]
+  },
+  "sources": {
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/manifest.json": "a3edb98b7ecf076b5032f1bcf0e8196e616d74465f9757d23bdc399aab3ca343",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m8-n64.json": "e214dd0299cdb49ac76d72f959fb10c828736629b560eed473a2e9da0fc46081",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m16-n64.json": "10d2352283c209e42d20f0a74c9125ee1632bd2114697c70ddb1c65382deb2d4",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/horizontal_wake.py": "5bfda7238f6308449dff0238929e8d803d41dd2ae7973c1a2e1ef0824080407e",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/refine_grid.py": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/manifest.json": "6b2993480d6c47ef8658af9e319db8948f6a8e5fc56e5ff84a4bfb258cd6cf7c",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/axis_extension.py": "f845030bcd12a837b764b1af6c20fea4db7a301f26ac9c5f77b2b7d44cf4ea93",
+    "docs/verification/IM-03/vmulti-harmonic-v1/reference.py": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332",
+    "tests/aero/fixtures/vmulti-harmonic-ideal-v1.json": "847cc69595dfddd66f4acb445f74c13f1bdc8f5423ac867e18241b603b580115",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/axis_high.py": "9c2191c3e1596732b74356189276d0ce80b543ad41c59067a7fcf2c5f6014051"
+  },
+  "artifacts": {
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/plan.md": "6901b05fc345d008e480538d287cc9094b4f5b16a031aecfe18e815c8faf1dea",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/method.md": "aa4a31f767dab283fe7c5ca7e0ee46a559ba4dd4ad2fb2926f04b6e50711c202",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/verification.md": "cab34c5fcf3ba9d470aa04822b790734ad63899b3f5a84ccf9ac2ace7cf647a5",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/d0-m32-n64.json": "1428b07b1f2f2da25752202ac891ab3668c1395ef66118e6a656cc254fc207d9",
+    "docs/verification/IM-03/vmulti-harmonic-v1/horizontal-chord-extension-v1/result.json": "5fc0eb5d88545bcaa7af04a76b7fea76b22014e05b7acd8411e798efcdb2d5d3"
+  }
+}

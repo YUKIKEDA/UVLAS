@@ -8,7 +8,10 @@
 
 namespace uvlas::structure::detail {
 
+struct ReferenceArithmetic;
 struct PgFlatColumnScratch;
+struct PgFlatNativeStiffnessEntry;
+class PgFlatDirectionScratch;
 
 /// Apply the original elastic tangent of one immutable flat-shell trial.
 /// Input and output use the full chart's exact coefficient triples, in XYZ order.
@@ -26,6 +29,12 @@ public:
 
 private:
     friend class PgFlatReducedSystem;
+    // An empty view supplies no structural bound. Only exact actions can
+    // use the absence of an entry to exclude a reduced pair.
+    [[nodiscard]] virtual std::span<const PgFlatNativeStiffnessEntry>
+    exact_pattern(PgSparseChartIdentity, std::size_t) const noexcept {
+        return {};
+    }
     // Scratch belongs to this reduction of one immutable tangent only.
     [[nodiscard]] virtual std::uint64_t column_rationals() const noexcept {
         return 0;
@@ -62,7 +71,7 @@ public:
     virtual ~PgFlatResidualZeroCheck() = default;
     [[nodiscard]] virtual core::Result<PgFlatResidualZeroProof>
     certify_zero_virtual_work(PgSparseChartInput, const PgReferenceLimits&, core::ResourcePlan&,
-                              bool classify_tangent = false) const = 0;
+                              bool classify_tangent, PgFlatDirectionScratch&) const = 0;
 };
 
 struct PgFlatOriginalResidual {
@@ -143,6 +152,9 @@ private:
           original_lower_(std::move(lower)),
           lower_count_(lower_count),
           original_radius_(std::move(radius)) {}
+
+    static void lift_support(const PgSparseChart&, std::span<std::uint64_t>, std::size_t,
+                             ReferenceArithmetic&);
 
     [[nodiscard]] static PgFlatReducedSystem reduce(const PgSparseChart&, PgFlatOriginalResidual,
                                                     const PgFlatOriginalTangent&,

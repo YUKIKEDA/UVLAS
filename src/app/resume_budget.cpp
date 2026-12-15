@@ -1,6 +1,7 @@
 #include "resume_budget.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace uvlas::app {
 namespace {
@@ -10,10 +11,10 @@ using core::FailureCode;
 using core::ResourceKind;
 constexpr auto operation = core::Operation::Recover;
 
-std::unexpected<Failure> exhausted(ResourceKind kind, std::uint64_t used,
+std::unexpected<Failure> exhausted(ResourceKind kind, std::uint64_t required,
                                    std::uint64_t cap) noexcept {
     core::FailureDetails details;
-    details.resources.emplace(kind, used, cap);
+    details.resources.emplace(kind, required, cap);
     return std::unexpected(Failure{FailureCode::ResourceExceeded, operation, details});
 }
 
@@ -63,9 +64,14 @@ core::Result<void> ResumeBudget::enter_newton(std::uint64_t elapsed_ns,
         continuing_ = false;
         return {};
     }
-    if (state_.started_iterations >= state_.iteration_limit)
-        return exhausted(ResourceKind::Iterations, state_.started_iterations,
+    if (state_.started_iterations >= state_.iteration_limit) {
+        // Resuming in flight above consumes no additional step. A new start
+        // requires one more, even though rejection leaves the count intact.
+        if (state_.started_iterations == std::numeric_limits<std::uint64_t>::max())
+            return std::unexpected(Failure{FailureCode::ResourceExceeded, operation});
+        return exhausted(ResourceKind::Iterations, state_.started_iterations + 1,
                          state_.iteration_limit);
+    }
     ++state_.started_iterations;
     return {};
 }

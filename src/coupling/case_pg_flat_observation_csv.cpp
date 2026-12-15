@@ -1,5 +1,6 @@
 #include "case_pg_flat_observation_csv.hpp"
 
+#include "case_beam_static.hpp"
 #include "case_pg_flat_observation_budget.hpp"
 #include "io/observation_csv.hpp"
 #include "structure/pg_reference_projection.hpp"
@@ -140,13 +141,10 @@ void append_observation(const io::SiCase& source, const io::schema::ObservationB
                          io::detail::ObservationSide::None};
     }
 }
-} // namespace
-
 core::Result<core::PlannedBuffer<char>>
-encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAccepted& accepted,
-                         std::uint64_t checkpoint_number,
-                         const structure::PgReferenceLimits& limits,
-                         core::ResourcePlan& plan) noexcept {
+encode_rows(const io::SiCase& source, const CasePgFlatEquilibriumAccepted* accepted,
+            std::span<const CasePgFlatEquilibriumObservation> rows, std::uint64_t checkpoint_number,
+            const structure::PgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<core::PlannedBuffer<char>> {
@@ -154,13 +152,12 @@ encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAc
                 ReferenceArithmetic math{limits, plan};
                 math.cancel();
                 const auto& checked = partition_take(source.source_case()).get();
-                if (!io::detail::same_identity(accepted.identity().source,
-                                               partition_take(checked.identity())))
+                if (accepted && !io::detail::same_identity(accepted->identity().source,
+                                                           partition_take(checked.identity())))
                     partition_fail(FailureCode::StaleGeneration);
                 const auto root = partition_take(checked.root());
                 const auto precision =
                     root.numerics.record().precision.record().returned.selected();
-                const auto rows = accepted.observations();
                 if (precision != decltype(precision)::ItemRetained ||
                     root.observations.size() != rows.size() || rows.empty())
                     partition_fail(FailureCode::Unsupported);
@@ -227,6 +224,25 @@ encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAc
                     core::Failure{error.failure.code, operation, error.failure.details});
             }
         });
+}
+
+} // namespace
+
+core::Result<core::PlannedBuffer<char>>
+encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAccepted& accepted,
+                         std::uint64_t checkpoint_number,
+                         const structure::PgReferenceLimits& limits,
+                         core::ResourcePlan& plan) noexcept {
+    return encode_rows(source, &accepted, accepted.observations(), checkpoint_number, limits, plan);
+}
+
+core::Result<core::PlannedBuffer<char>>
+run_beam_observations(const io::SiCase& source, const io::detail::ReferencedCase& references,
+                      const CasePgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
+    const auto rows = static_axial::solve(source, references, limits, plan);
+    if (!rows)
+        return std::unexpected(rows.error());
+    return encode_rows(source, nullptr, rows->values(), 0, limits.geometry, plan);
 }
 
 } // namespace uvlas::coupling::detail

@@ -9,6 +9,8 @@
 
 namespace uvlas::coupling::detail {
 
+class CaseNastranReferenceInputs;
+
 enum class CaseBeamSectionKind : std::uint8_t { Matrix, Circle, Rectangle };
 
 struct CaseBeamReferenceEndpoint {
@@ -77,15 +79,20 @@ private:
     explicit CaseBeamReference(
         core::PlannedBuffer<std::optional<CaseBeamReferenceData>> data) noexcept
         : data_(std::move(data)) {}
-    friend core::Result<CaseBeamReference> prepare_case_beam_reference_input(
-        const io::SiCase&, std::uint64_t, structure::detail::BeamSectionSymmetry,
-        const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+    friend core::Result<CaseBeamReference>
+    prepare_case_beam_reference_input(const io::SiCase&, std::uint64_t,
+                                      structure::detail::BeamSectionSymmetry,
+                                      const structure::PgReferenceLimits&, core::ResourcePlan&,
+                                      const CaseNastranReferenceInputs*) noexcept;
     core::PlannedBuffer<std::optional<CaseBeamReferenceData>> data_;
 };
 
-[[nodiscard]] core::Result<CaseBeamReference> prepare_case_beam_reference_input(
-    const io::SiCase&, std::uint64_t beam, structure::detail::BeamSectionSymmetry,
-    const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
+/// With imported inputs, require one matching authenticated CBEAM before returning a member.
+[[nodiscard]] core::Result<CaseBeamReference>
+prepare_case_beam_reference_input(const io::SiCase&, std::uint64_t beam,
+                                  structure::detail::BeamSectionSymmetry,
+                                  const structure::PgReferenceLimits&, core::ResourcePlan&,
+                                  const CaseNastranReferenceInputs* imported = nullptr) noexcept;
 
 [[nodiscard]] core::Result<structure::detail::BeamReferenceLog>
 qualify_case_beam_reference_log(const CaseBeamReference&,

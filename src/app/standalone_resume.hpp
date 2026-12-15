@@ -3,6 +3,7 @@
 #include "resolved_case_document.hpp"
 #include "validate_case.hpp"
 
+#include <atomic>
 #include <uvlas/io/si_case.hpp>
 
 namespace uvlas::app {
@@ -32,7 +33,7 @@ convert_resume_case(const ValidatedCase&, const std::filesystem::path&, core::Re
 
 [[nodiscard]] std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
 run_case(const std::filesystem::path& original, const std::filesystem::path& requirements,
-         const std::stop_token& = {}) noexcept;
+         const std::stop_token& = {}, const std::atomic_flag* interrupt = nullptr) noexcept;
 
 [[nodiscard]] std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
 run_case(const ValidatedCase&, const std::filesystem::path& requirements,
@@ -47,17 +48,18 @@ check_static_case(const std::filesystem::path& original, const std::filesystem::
 check_static_case(const ValidatedCase&, const std::filesystem::path& requirements,
                   const std::stop_token& = {}) noexcept;
 
-int prepare_static(const std::filesystem::path& original,
-                   const std::filesystem::path& requirements);
+int prepare_static(const std::filesystem::path& original, const std::filesystem::path& requirements,
+                   const std::stop_token& stop, const std::atomic_flag& interrupt);
 
-int run_static(const std::filesystem::path& original, const std::filesystem::path& requirements);
+int run_static(const std::filesystem::path& original, const std::filesystem::path& requirements,
+               const std::stop_token& stop, const std::atomic_flag* interrupt);
 
 [[nodiscard]] std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
 resume_case(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
-            const std::filesystem::path& requirements, const std::stop_token& = {}) noexcept;
-
-[[nodiscard]] std::string resume_diagnostic(const CaseValidationFailure&);
+            const std::filesystem::path& requirements, const std::stop_token& = {},
+            const std::atomic_flag* interrupt = nullptr) noexcept;
 
 int resume(const std::filesystem::path& checkpoint, const std::filesystem::path& original,
-           const std::filesystem::path& requirements);
+           const std::filesystem::path& requirements, const std::stop_token& stop,
+           const std::atomic_flag* interrupt);
 } // namespace uvlas::app

@@ -1,0 +1,138 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-dihedral-ideal-finer-axis-continuation-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "25fac79999d8c4fe1291b01e06e360a438f85f8c",
+  "scope": "Fixed straight-wake ideal-core comparison of chord and span across three grid levels at five degrees. No continuous-limit or free-wake error certification.",
+  "provenance": {
+    "python": "3.12.3",
+    "numpy": "2.3.5",
+    "openblas_threads": 1,
+    "quadrature_order_and_subdivision": [
+      [
+        24,
+        2
+      ],
+      [
+        48,
+        4
+      ]
+    ],
+    "read_only_cross_references": [
+      {
+        "id": "vmulti-horizontal-ideal-grid-axes-v1",
+        "sha256": "a3edb98b7ecf076b5032f1bcf0e8196e616d74465f9757d23bdc399aab3ca343",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/manifest.json"
+      },
+      {
+        "id": "vmulti-dihedral-ideal-grid-axes-v1",
+        "sha256": "dd94a6b6e107d2accaa9c9a02de768d75f9660ddc4c31cc04104938d76301824",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-grid-axes-v1/manifest.json"
+      },
+      {
+        "id": "uvlas.vmulti-harmonic-ideal-observations/1",
+        "sha256": "847cc69595dfddd66f4acb445f74c13f1bdc8f5423ac867e18241b603b580115",
+        "hint": "tests/aero/fixtures/vmulti-harmonic-ideal-v1.json"
+      },
+      {
+        "id": "vmulti-harmonic-finite-core-v1-independent-generator",
+        "sha256": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/reference.py"
+      },
+      {
+        "id": "vmulti-grid-refinement-driver",
+        "sha256": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/refine_grid.py"
+      },
+      {
+        "id": "vmulti-horizontal-ideal-m4-n32",
+        "sha256": "3724a99db62e52f12fd1921eced13e2e509af4b6e6be7733d198a64323362eae",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m4-n32.json"
+      },
+      {
+        "id": "vmulti-horizontal-ideal-m8-n16",
+        "sha256": "fa415761e2fa4e1da049f1a60e6094fbe7651d5ece2fa80783ad658676efeef3",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m8-n16.json"
+      },
+      {
+        "id": "vmulti-horizontal-ideal-m8-n32",
+        "sha256": "c93c89c79f3c52465991cdcf95505a397bf9e6779bece063f9006d3d0fb9a9ed",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m8-n32.json"
+      },
+      {
+        "id": "vmulti-horizontal-ideal-m16-n32",
+        "sha256": "2608af1becb233e6d47b789c0f142ebd137aa093860d320c272ef9c3bab49363",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m16-n32.json"
+      },
+      {
+        "id": "vmulti-horizontal-ideal-m8-n64",
+        "sha256": "e214dd0299cdb49ac76d72f959fb10c828736629b560eed473a2e9da0fc46081",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m8-n64.json"
+      },
+      {
+        "id": "vmulti-dihedral-coarse-ideal-m4-n32",
+        "sha256": "2455434db21a7bbe7ac4d38834a17a6685681998ff961c8032ca82784ad742ef",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-grid-axes-v1/d5-m4-n32.json"
+      },
+      {
+        "id": "vmulti-dihedral-coarse-ideal-m8-n16",
+        "sha256": "c5143bac4efbb437978cf47c4649d94281a8004d8ce7c486f8a06557efa53305",
+        "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-grid-axes-v1/d5-m8-n16.json"
+      }
+    ]
+  },
+  "verification": {
+    "new_grids": [
+      [
+        5,
+        16,
+        32
+      ],
+      [
+        5,
+        8,
+        64
+      ]
+    ],
+    "original_rows_per_grid": 1024,
+    "direct_ring_receiver_rows_per_grid_and_rule": 6,
+    "observations_per_grid": 16,
+    "common_limit_phase_disjoint_at_5_degree_chord_count": 8,
+    "reproduced_in_separate_directory": [
+      "result.json",
+      "d0-m2-n8.json",
+      "d5-m2-n8.json"
+    ],
+    "negative_control": "Reversing the fixed terminal-edge orientation exceeds the same-grid comparison threshold in all six checked receiver rows."
+  },
+  "sources": {
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/manifest.json": "a3edb98b7ecf076b5032f1bcf0e8196e616d74465f9757d23bdc399aab3ca343",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-grid-axes-v1/manifest.json": "dd94a6b6e107d2accaa9c9a02de768d75f9660ddc4c31cc04104938d76301824",
+    "tests/aero/fixtures/vmulti-harmonic-ideal-v1.json": "847cc69595dfddd66f4acb445f74c13f1bdc8f5423ac867e18241b603b580115",
+    "docs/verification/IM-03/vmulti-harmonic-v1/reference.py": "86a5226879f6a39e93dbc285d1ece4ba80023b37ad453f120ea0061f62f6c332",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/refine_grid.py": "7985e69fc20b9d9a6decd7dc07b7a53d7ce9a16b1f6602fb1dba38b18b286f17",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m4-n32.json": "3724a99db62e52f12fd1921eced13e2e509af4b6e6be7733d198a64323362eae",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m8-n16.json": "fa415761e2fa4e1da049f1a60e6094fbe7651d5ece2fa80783ad658676efeef3",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m8-n32.json": "c93c89c79f3c52465991cdcf95505a397bf9e6779bece063f9006d3d0fb9a9ed",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m16-n32.json": "2608af1becb233e6d47b789c0f142ebd137aa093860d320c272ef9c3bab49363",
+    "docs/verification/IM-03/vmulti-harmonic-v1/grid-axes-v1/d0-m8-n64.json": "e214dd0299cdb49ac76d72f959fb10c828736629b560eed473a2e9da0fc46081",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-grid-axes-v1/d5-m4-n32.json": "2455434db21a7bbe7ac4d38834a17a6685681998ff961c8032ca82784ad742ef",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-grid-axes-v1/d5-m8-n16.json": "c5143bac4efbb437978cf47c4649d94281a8004d8ce7c486f8a06557efa53305",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/axis_extension.py": "f845030bcd12a837b764b1af6c20fea4db7a301f26ac9c5f77b2b7d44cf4ea93",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/dihedral_wake.py": "c1aee157df76b7c5025de13e2ff290611b36051ce3cddc56e3998ffe38ba34bb"
+  },
+  "artifacts": {
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/verification.md": "005b9981b9a6fce8f5fa68952004106d58b643d7e83f93ac12a6fa95f3af2704",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/d0-m2-n8.json": "4cc1a9cd3c3ca16e8741c4a9f3693c96471b33a3f02e50a284fef795bbd4166e",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/d5-m16-n32.json": "1353e0de13c69e7aa66a64c559c1bef0589d1f3aa3e31a48068e5d049b74b742",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/d5-m2-n8.json": "9a1477c6e3444cea9ff26b2fd3dc3a7ca8afb6f464e963e7598fa3c661d14ce8",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/d5-m8-n64.json": "26d5fdf100f268865fa6d612c32d8451e83cbfdde1ce96c16ab4d1b2a2d3fc33",
+    "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-axis-extension-v1/result.json": "946eb5d391ca20f7c7afcae17d343ea1e15ee10d529858f036ebeec6442f4cda"
+  }
+}

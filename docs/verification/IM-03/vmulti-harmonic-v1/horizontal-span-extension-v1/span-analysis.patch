@@ -1,0 +1,95 @@
+--- a/axis_span.py
++++ b/axis_span.py
+@@ -1,6 +1,6 @@
+-"""Check the next chord step and conditional spatial-tail bounds at fixed N64."""
++"""Check the next span step and conditional spatial-tail bounds at fixed M16."""
+ from fractions import Fraction as Q
+ from hashlib import sha256
+ import importlib.util
+ import json
+ from math import atan2, degrees, log, log1p, sqrt
+@@ -76,19 +76,19 @@
+ def main(repo, fine):
+     driver=load_driver(repo)
+     verify_radius_controls(driver)
+     manifest_path=BASE/'grid-axes-v1/manifest.json'
+     manifest=driver.read(repo/manifest_path,driver.INPUT_HASHES[manifest_path])
+-    prior = [BASE/'grid-axes-v1'/f'd0-m{m}-n64.json' for m in (8,16)]
++    prior = [BASE/'grid-axes-v1'/f'd0-m16-n{n}.json' for n in (32,64)]
+     records=[driver.read(repo/path, manifest['artifacts'][str(path)]) for path in prior]
+     raw=fine.read_bytes()
+     records.append(json.loads(raw))
+     metadata=('core_radius_m','flows_mps','omega_rad_s','moment_origin_m','wake_length_m',
+               'reference_sha256','frozen_observations_sha256','motions','quantities')
+-    for m,entry in zip((8,16,32),records,strict=True):
+-        if entry['case'] != [0,m,64] or any(entry[k]!=records[0][k] for k in metadata):
+-            raise ValueError(f'Unmatched grid or physical condition: {m}')
++    for n,entry in zip((32,64,128),records,strict=True):
++        if entry['case'] != [0,16,n] or any(entry[k]!=records[0][k] for k in metadata):
++            raise ValueError(f'Unmatched grid or physical condition: {n}')
+
+     rows=[]
+     for w,wing in enumerate(('main','tail')):
+         for field,quantity in enumerate(driver.QUANTITIES):
+             for drive,motion in enumerate(driver.MOTIONS):
+@@ -97,30 +97,35 @@
+                 e1 = driver.diff(candidate,coarse)
+                 e2 = driver.diff(centre,candidate)
+                 delta = sqrt(float(driver.norm2(e2)/driver.norm2(centre)))
+                 observed_q = sqrt(float(driver.norm2(e2)/driver.norm2(e1)))
+                 # Diagnostic requirements assuming one could prove a global
+-                # bound q for every future increment of this N64 sequence.
++                # bound q for every future increment of this M16 sequence.
+                 fine_q = 1/(1+101*delta)
+                 prior_q = (1-100*delta)/(1+delta) if delta<=0.01 else None
+                 angle_step = abs(diagnostics['phase_degrees'])
+                 logarithmic_step = abs(log(float(driver.norm2(candidate)/driver.norm2(centre))))/2
+                 phase_q = 0.6/(0.6+angle_step)
+                 amplitude_q = log1p(0.01)/(log1p(0.01)+logarithmic_step)
+                 prior_angle_step = abs(degrees(atan2(float(driver.cross(coarse,candidate)),
+                                                       float(driver.dot(coarse,candidate)))))
+                 phase_ratio = angle_step/prior_angle_step if prior_angle_step>0 else None
++                prior_logarithmic_step = abs(log(float(driver.norm2(coarse)/driver.norm2(candidate))))/2
++                amplitude_ratio = logarithmic_step/prior_logarithmic_step if prior_logarithmic_step>0 else None
++                prior_amplitude_q = log1p(0.01)/(log1p(0.01)+prior_logarithmic_step)
+                 rows.append(dict(
+                     wing=wing, quantity=quantity, motion=motion,
+                     **diagnostics,
+                     current_complex_grid_step_relative=delta,
+                     observed_shrink_factor=observed_q,
+                     sufficient_uniform_q_ceiling_for_fine_candidate=fine_q,
+                     sufficient_uniform_q_ceiling_for_prior_candidate=prior_q,
+                     phase_tail_q_ceiling_for_fine_candidate=phase_q,
+                     observed_phase_shrink_factor=phase_ratio,
+                     log_amplitude_tail_q_ceiling_for_fine_candidate=amplitude_q,
++                    log_amplitude_tail_q_ceiling_for_prior_candidate=prior_amplitude_q,
++                    observed_log_amplitude_shrink_factor=amplitude_ratio,
+                     observed_rate_exceeds_fine_sufficient_ceiling=observed_q>fine_q,
+                     reference_radius_ppm_amplitude_needed=find_exclusion_floor(driver,candidate,centre,0),
+                     reference_radius_ppm_phase_needed=find_exclusion_floor(driver,candidate,centre,1),
+                 ))
+     high=max(row['observed_shrink_factor'] for row in rows)
+@@ -131,14 +136,22 @@
+         observed_phase_rates_exceed_fine_q_ceiling_count=sum(
+             row['observed_phase_shrink_factor'] is not None and
+             row['observed_phase_shrink_factor']>row['phase_tail_q_ceiling_for_fine_candidate']
+             for row in rows),
+         fine_log_amplitude_tail_q_ceiling_min=min(row['log_amplitude_tail_q_ceiling_for_fine_candidate'] for row in rows),
++        observed_amplitude_rates_exceed_fine_q_ceiling_count=sum(
++            row['observed_log_amplitude_shrink_factor'] is not None and
++            row['observed_log_amplitude_shrink_factor']>row['log_amplitude_tail_q_ceiling_for_fine_candidate']
++            for row in rows),
++        observed_amplitude_rates_exceed_prior_q_ceiling_count=sum(
++            row['observed_log_amplitude_shrink_factor'] is not None and
++            row['observed_log_amplitude_shrink_factor']>row['log_amplitude_tail_q_ceiling_for_prior_candidate']
++            for row in rows),
+         prior_candidate_no_complex_disk_ceiling_count=sum(row['sufficient_uniform_q_ceiling_for_prior_candidate'] is None for row in rows),
+         reference_radius_ppm_phase_needed_max=max(row['reference_radius_ppm_phase_needed'] for row in rows))
+     print(json.dumps(dict(summary=summary, fine_sha256=sha256(raw).hexdigest(),
+-        axis='chord only with fixed N64; no uniform-tail or continuum certificate',
++        axis='span only with fixed M16; no uniform-tail or continuum certificate',
+         old_grids={str(p):manifest['artifacts'][str(p)] for p in prior},
+         observations=rows),indent=2,allow_nan=False))
+
+
+ if __name__=='__main__':

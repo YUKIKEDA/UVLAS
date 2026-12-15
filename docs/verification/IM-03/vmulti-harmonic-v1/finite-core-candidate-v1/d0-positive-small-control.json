@@ -1,0 +1,35 @@
+{
+  "case": [
+    0,
+    2,
+    8
+  ],
+  "direct_sample": [
+    {
+      "gauss_order": 24,
+      "direct_row_relative": 1.0322735083643023e-14,
+      "absolute": 6.412590167136192e-16,
+      "receiver_indices": [
+        0,
+        7,
+        15,
+        16,
+        23,
+        31
+      ]
+    },
+    {
+      "gauss_order": 48,
+      "direct_row_relative": 7.935225641961566e-15,
+      "absolute": 7.784140321679653e-16,
+      "receiver_indices": [
+        0,
+        7,
+        15,
+        16,
+        23,
+        31
+      ]
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "scope": "D5 M128/N256 ideal Q48 pilot only",
+  "source": "a57e726e83e7cd875c3659dd587247afb12c23b7",
+  "target_sha256": "48617daeb39145e3cd77a372e225a10cfb24f0d683920af55acac9efe79a98eb",
+  "recipe": {
+    "block_rows": 64,
+    "expected_sha256": "48617daeb39145e3cd77a372e225a10cfb24f0d683920af55acac9efe79a98eb",
+    "id": "V-MULTI-D5-M128-N256-Q48",
+    "numpy": "2.3.5",
+    "script_sha256": "a4b2e00ae08aff28c119c627fc27853d0245a12a8ff6e6d7ea1e939cfedf1719",
+    "wake_sha256": "c1aee157df76b7c5025de13e2ff290611b36051ce3cddc56e3998ffe38ba34bb"
+  },
+  "probe": {
+    "columns": 65536,
+    "max_relative_l2": 2.6356607133885976e-15,
+    "receivers": [
+      0,
+      27146,
+      32768,
+      255,
+      27381,
+      33023
+    ],
+    "representative_words_sha256": "ceca018f61a986798619a09156d767848aa49dec7b919e40e9ef3367cf66cac7",
+    "reversed_terminal_min": 1.2410954288313314e-09
+  },
+  "resumed_prefix": [
+    {
+      "begin": 0,
+      "count": 64,
+      "owner": "c007330b7b9f7a057310645cb2729f681122e9c72f2f438abb2f2978e5b407a4",
+      "sha256": "9c7071ccbacf959fc0541b5102cc5844dd3ccd4c0e3c210af4addc15137d4017"
+    },
+    {
+      "begin": 64,
+      "count": 64,
+      "owner": "c007330b7b9f7a057310645cb2729f681122e9c72f2f438abb2f2978e5b407a4",
+      "sha256": "472c17bb8de8bef3754d3149c3a95c439187c60b52e608353b71dfd2bf922ecf"
+    }
+  ],
+  "limits": {
+    "relative_l2_strict_max": 1e-09,
+    "terminal_mutation_strict_min": 1e-10
+  },
+  "legacy_exact_rows": [
+    0,
+    63,
+    64,
+    127
+  ],
+  "rejected": [
+    "truncated campaign",
+    "changed coefficient",
+    "missing first block",
+    "different owner"
+  ],
+  "sources": [
+    {
+      "id": "check_pilot",
+      "sha256": "691b23c15bc1758f5a413a1fc63d5cafa478fee3552c05dd4950fee9b24eac62"
+    },
+    {
+      "id": "recover",
+      "sha256": "a4b2e00ae08aff28c119c627fc27853d0245a12a8ff6e6d7ea1e939cfedf1719"
+    }
+  ]
+}

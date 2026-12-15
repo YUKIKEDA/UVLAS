@@ -11,6 +11,12 @@
 #include <algorithm>
 
 namespace uvlas::app {
+namespace {
+// Four environment records and the two planes of pg-flat-rhs-v2. Only
+// standalone recovery carries the additional resume-budget-v1 record.
+constexpr core::Index flat_chunks = 6;
+constexpr core::Index standalone_chunks = flat_chunks + 1;
+} // namespace
 
 core::Result<numerics::PrecisionBuffer<double>>
 recover_flat_rhs(const FlatRhsRecoveryInput& input, io::SourceId manifest_source,
@@ -54,6 +60,8 @@ recover_flat_rhs(const FlatRhsRecoveryInput& input, io::SourceId manifest_source
     if (!loaded)
         return std::unexpected(loaded.error());
 
+    if (loaded->manifest.size() != flat_chunks)
+        return fail(Code::CheckpointCorrupt);
     const auto acquired = launch.validated.input.view();
     if (!acquired)
         return fail(Code::StaleGeneration);
@@ -128,13 +136,13 @@ core::Result<PendingFlatRhs> admit_standalone_flat_rhs(const StaticCaseRecoveryL
     // constructing a basis or tangent. Never expose physical bytes here.
     using Type = cp::CheckpointDtype;
     const auto length = [&](std::string_view name, Type type = Type::U64) {
-        return snapshot->required_vector_length(name, type, stop);
+        return snapshot->required_finite_vector_length(name, type, stop);
     };
     const auto high = length(coupling::detail::checkpoint_flat_projected_rhs_high_name, Type::F64);
     const auto low = length(coupling::detail::checkpoint_flat_projected_rhs_low_name, Type::F64);
     const auto build = length(cp::checkpoint_build_record_name);
-    if (!high || !low || *high != *low || !build ||
-        *build <= cp::checkpoint_build_record_header_words ||
+    if (snapshot->chunk_count() != standalone_chunks || !high || !low || *high != *low ||
+        *high % 3 != 0 || !build || *build <= cp::checkpoint_build_record_header_words ||
         length(cp::checkpoint_pg_gram_execution_name) != cp::checkpoint_pg_gram_execution_words ||
         length(cp::checkpoint_thread_controls_name) != cp::checkpoint_thread_controls_words ||
         length(cp::checkpoint_runtime_images_name) != cp::checkpoint_runtime_images_words)
@@ -301,6 +309,7 @@ core::Result<void> save_standalone_flat_rhs(
         cp::NamedCheckpointChunk{flat::checkpoint_flat_projected_rhs_high_name, projected->high},
         cp::NamedCheckpointChunk{flat::checkpoint_flat_projected_rhs_low_name, projected->low},
         cp::NamedCheckpointChunk{cp::checkpoint_resume_budget_name, *record}};
+    static_assert(chunks.size() == standalone_chunks);
     if (const auto admitted = clock.admit(budget.execution_limit_ns()); !admitted)
         return fail(admitted.error().code);
     const auto deadline = clock.publication_deadline(budget.execution_limit_ns());
@@ -330,8 +339,15 @@ core::Result<InitialFlatSystem> initial_system(const StaticCaseView& run,
     const auto policy = clock.resume_limits();
     if (!policy)
         return std::unexpected(policy.error());
+    const auto exhausted = [operation](core::ResourceKind kind, std::uint64_t required,
+                                       std::uint64_t admitted) {
+        core::FailureDetails details;
+        details.resources.emplace(kind, required, admitted);
+        return std::unexpected(
+            core::Failure{core::FailureCode::ResourceExceeded, operation, details});
+    };
     if (policy->iterations == 0)
-        return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation});
+        return exhausted(core::ResourceKind::Iterations, 1, policy->iterations);
     if (operation == core::Operation::SaveCheckpoint) {
         // Reject provably impossible saves before the expensive primary-rule preparation.
         // The complete manifest and all chunk sizes are still checked at publication.
@@ -341,9 +357,11 @@ core::Result<InitialFlatSystem> initial_system(const StaticCaseView& run,
         const auto schema = input->schema.root();
         if (!schema)
             return std::unexpected(schema.error());
-        if (schema->resources.record().checkpoint_temporary_bytes.unsigned_value() <
-            io::detail::checkpoint_resume_budget_bytes)
-            return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, operation});
+        const auto available =
+            schema->resources.record().checkpoint_temporary_bytes.unsigned_value();
+        if (available < io::detail::checkpoint_resume_budget_bytes)
+            return exhausted(core::ResourceKind::Bytes, io::detail::checkpoint_resume_budget_bytes,
+                             available);
     }
     auto budget = ResumeBudget::restore({policy->wall_ns, 0, policy->iterations, 0}, {0, false},
                                         *policy, clock.elapsed_ns(), stop);

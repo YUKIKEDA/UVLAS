@@ -156,8 +156,11 @@ forecast(const PgReferenceBasis& basis, const PgIntegrationPartition& partition,
         cap.bytes = partition_add(scratch, partition_mul(cap.scalar, sizeof(RationalStorage)));
         result.sum.add(cap);
     }
-    const Count finalize_integer =
-        partition_mul(entries, partition_add(2 * workers * accum_words, 3 + 2 * M));
+    // Compact merges additionally subtract endpoints, reconstruct the upper
+    // sum on promotion and reconstruct it once on the final read.
+    const Count merge_words =
+        compact_parent ? (3 * workers + 2) * accum_words : 2 * workers * accum_words;
+    const Count finalize_integer = partition_mul(entries, partition_add(merge_words, 3 + 2 * M));
     auto all = result.sum;
     // Parent promotion happens after worker settlement. Include every possible
     // wider interval in admission without charging it to the child reservation.

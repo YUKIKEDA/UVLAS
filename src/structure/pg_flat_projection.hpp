@@ -15,7 +15,8 @@ namespace uvlas::structure::detail {
     // The leading exponent is either the bit-count difference or one less.
     // Use the general search at both ends of the binary64 range. Aligning
     // either integer to 53 bits needs at most 53 extra bits, plus a carry.
-    constexpr auto capacity = std::numeric_limits<RankWide>::digits;
+    using Word = RankInteger<16384>;
+    constexpr auto capacity = std::numeric_limits<Word>::digits;
     if (value.sign() == 0 || width > capacity - 54 ||
         value.numerator_bits() > value.denominator_bits() + 1022 ||
         value.denominator_bits() > value.numerator_bits() + 1021 ||
@@ -27,7 +28,6 @@ namespace uvlas::structure::detail {
     // Two copies, sign, four alignment steps, quotient and remainder,
     // doubling, two comparisons, parity, increment, conversion and scaling.
     arithmetic.charge(16);
-    using Word = RankWide;
     auto [n, d] = rank_fraction<Word>(value);
     if (n < 0)
         n = -n;

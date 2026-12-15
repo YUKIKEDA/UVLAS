@@ -70,6 +70,34 @@ struct CasePgFlatChartMassAction {
     structure::PgReferenceCallInfo work;
 };
 
+/// Storage for one solve, independent of the assembled matrices. An
+/// interrupted assembly never returns a partially written buffer here.
+class CasePgFlatTangentScratch {
+public:
+    explicit CasePgFlatTangentScratch(core::ResourcePlan& plan) noexcept
+        : plan_(plan), matrix_(plan) {}
+
+    void retire(structure::detail::PgFlatSparseTangent& tangent) noexcept {
+        matrix_.retire(tangent);
+    }
+
+private:
+    friend class CasePgFlatTrial;
+    core::ResourcePlan& plan_;
+    structure::detail::PgFlatSparseTangent::Workspace matrix_;
+    std::uint64_t capacity_{};
+    std::optional<structure::detail::PgFlatOriginalBasisWorkspace> basis_;
+    std::optional<structure::detail::PgFlatNativeTangentWorkspace> tangent_;
+};
+
+/// One Newton solve owns both workspaces. Trial data never borrows their buffers.
+struct CasePgFlatStepScratch {
+    explicit CasePgFlatStepScratch(core::ResourcePlan& plan) noexcept
+        : action(plan), energy(plan) {}
+    structure::detail::PgFlatActionScratch action;
+    structure::detail::PgFlatEnergyScratch energy;
+};
+
 /// Own the gradients and original residual of one admissible fixed-chart trial.
 /// The chart's patches and prepared material/rule owners remain borrowed and
 /// immutable for the life of this object. The trial owns the dead load bounds.
@@ -79,11 +107,19 @@ public:
     CasePgFlatTrial(CasePgFlatTrial&&) noexcept = default;
     CasePgFlatTrial& operator=(CasePgFlatTrial&&) noexcept = default;
 
-    [[nodiscard]] static core::Result<CasePgFlatTrial> prepare(
-        const CasePgChart&, std::span<const CasePgFlatTrialPatch>,
-        structure::PgSparseChartInput placement_metres, const CasePgFlatTrialLimits&,
-        core::Workspace&, core::ResourcePlan&,
-        structure::detail::PgFlatForceGrid = structure::detail::PgFlatForceGrid::Standard) noexcept;
+    [[nodiscard]] static core::Result<CasePgFlatTrial>
+    prepare(const CasePgChart&, std::span<const CasePgFlatTrialPatch>,
+            structure::PgSparseChartInput placement_metres, const CasePgFlatTrialLimits&,
+            core::Workspace&, core::ResourcePlan&,
+            structure::detail::PgFlatForceGrid = structure::detail::PgFlatForceGrid::Standard,
+            structure::detail::PgFlatActionScratch* = nullptr) noexcept;
+
+    /// Evaluate a line-search candidate after the directional energy is complete.
+    [[nodiscard]] static core::Result<CasePgFlatTrial>
+    prepare_candidate(const CasePgChart&, std::span<const CasePgFlatTrialPatch>,
+                      structure::PgSparseChartInput, const CasePgFlatTrialLimits&, core::Workspace&,
+                      core::ResourcePlan&, structure::detail::PgFlatForceGrid,
+                      CasePgFlatStepScratch*) noexcept;
 
     [[nodiscard]] structure::detail::PgFlatOriginalResidual residual() const& noexcept {
         return {chart_, residual_.values(), reflection_invariant_ ? this : nullptr};
@@ -93,8 +129,8 @@ public:
     /// Certify vanishing internal and applied work in an odd thickness direction.
     [[nodiscard]] core::Result<structure::detail::PgFlatResidualZeroProof>
     certify_zero_virtual_work(structure::PgSparseChartInput, const structure::PgReferenceLimits&,
-                              core::ResourcePlan&,
-                              bool classify_tangent = false) const noexcept override;
+                              core::ResourcePlan&, bool classify_tangent,
+                              structure::detail::PgFlatDirectionScratch&) const noexcept override;
 
     [[nodiscard]] const structure::PgMaterialEnclosure& potential() const& noexcept {
         return potential_;
@@ -113,15 +149,15 @@ public:
     /// The linear coefficient preserves the full original residual interval.
     [[nodiscard]] core::Result<CasePgFlatDirectionalPotential>
     directional_potential(structure::PgSparseChartInput direction,
-                          const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+                          const structure::PgReferenceLimits&, core::ResourcePlan&,
+                          structure::detail::PgFlatEnergyScratch* = nullptr) const noexcept;
 
     /// Assemble one original upper triangle for every native scalar column.
     /// The result can be reused by the chart reducer without reintegrating elasticity.
-    [[nodiscard]] core::Result<structure::detail::PgFlatSparseTangent>
-    assemble_native_tangent(std::uint64_t maximum_entries, const structure::PgReferenceLimits&,
-                            core::ResourcePlan&,
-                            structure::detail::PgFlatTangentAssembly =
-                                structure::detail::PgFlatTangentAssembly::Exact) const noexcept;
+    [[nodiscard]] core::Result<structure::detail::PgFlatSparseTangent> assemble_native_tangent(
+        std::uint64_t maximum_entries, const structure::PgReferenceLimits&, core::ResourcePlan&,
+        structure::detail::PgFlatTangentAssembly = structure::detail::PgFlatTangentAssembly::Exact,
+        CasePgFlatTangentScratch* = nullptr) const noexcept;
 
     /// The same Case's consistent mass in the original Cartesian chart, with
     /// constant reference geometry and the qualified SI density of each layer.
@@ -185,8 +221,8 @@ public:
             const structure::detail::PgFlatReducedSystem&,
             const structure::detail::PgFlatNewtonCorrection&, const CasePgFlatTrialLimits&,
             core::Workspace&, core::ResourcePlan&,
-            structure::detail::PgFlatForceGrid =
-                structure::detail::PgFlatForceGrid::Standard) const noexcept;
+            structure::detail::PgFlatForceGrid = structure::detail::PgFlatForceGrid::Standard,
+            CasePgFlatStepScratch* = nullptr) const noexcept;
 
     [[nodiscard]] structure::PgSparseChartInput placement() const& noexcept {
         return {trial_.residual().chart, position_.values()};

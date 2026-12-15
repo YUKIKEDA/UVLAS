@@ -48,7 +48,7 @@ TEST_CASE("Reduced flat tangent rounds signed coefficients at both sides of a bi
         check(sign * 3, Z{1} << 1075, sign * 0x1p-1073);
         check(sign, Z{1} << 1021, sign * 0x1p-1021);
         check(sign * (Z{1} << 1022), 1, sign * 0x1p1022);
-        for (const unsigned shift : {64U, 1024U, 7200U, 8084U, 8085U}) {
+        for (const unsigned shift : {64U, 1024U, 7200U, 8084U, 8085U, 16276U, 16277U}) {
             CAPTURE(sign, shift);
             const Z denominator = scale << shift;
             const Z middle = (scale + 1) << shift;
@@ -208,6 +208,43 @@ TEST_CASE("The first planned original triangle transfers coefficient storage",
     CHECK(original.entries().empty());
 }
 
+TEST_CASE("A frozen tangent counts live integer limbs in both buffers and its radius",
+          "[V-JOINT][N4-05][verification]") {
+    constexpr auto bytes = std::uint64_t{64} << 20;
+    core::ResourcePlan memory{bytes};
+    const PgReferenceLimits arithmetic{{256, 256, 256, 8, 8, 8192, 32768,
+                                        ExactEstimateAdmission{bytes}, ExactTimingMode::Disabled},
+                                       10000,
+                                       1000,
+                                       {}};
+    using Z = boost::multiprecision::cpp_int;
+    const Z big = Z{1} << 300, divisor = (Z{1} << 281) + 1;
+    const auto large = [&] {
+        return take(
+            ExactRational::from_integer_pair(big.str(), divisor.str(), arithmetic.algebra, memory));
+    };
+    const auto payload = [](const ExactRational& value) {
+        const auto& raw = ExactFactory::value(value).backend();
+        REQUIRE(raw.num().capacity() > IntegerBackend::internal_limb_count);
+        REQUIRE(raw.denom().capacity() > IntegerBackend::internal_limb_count);
+        return (raw.num().capacity() + raw.denom().capacity()) *
+               sizeof(boost::multiprecision::limb_type);
+    };
+    auto tangent = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+    CHECK(take(tangent.frozen_payload()) == 0);
+    const std::array first{PgFlatNativeStiffnessEntry{0, 0, large()}};
+    REQUIRE(tangent.append(0, 1, first, arithmetic, memory));
+    const auto held = payload(tangent.entries().front().newtons_per_metre);
+    CHECK(take(tangent.frozen_payload()) == held);
+    const std::array second{PgFlatNativeStiffnessEntry{1, 1, large()}};
+    REQUIRE(tangent.append(0, 1, second, arithmetic, memory, large()));
+    REQUIRE(tangent.entries().size() == 2);
+    const auto active = payload(tangent.entries()[0].newtons_per_metre) +
+                        payload(tangent.entries()[1].newtons_per_metre);
+    const auto radius = payload(*tangent.absolute_entry_radius());
+    CHECK(take(tangent.frozen_payload()) == held + active + radius);
+}
+
 TEST_CASE("Whole patch assembly stages overlaps before publishing every sparsity pattern",
           "[R-05][N4-05][negative][verification]") {
     constexpr auto bytes = std::uint64_t{64} << 20;
@@ -253,6 +290,78 @@ TEST_CASE("Whole patch assembly stages overlaps before publishing every sparsity
         CHECK(slot == tangent.entries().size());
         CHECK(*tangent.absolute_entry_radius() == rational(radius));
     };
+    // A compact pattern gives up its coefficient slots when a dense pattern
+    // replaces it. A second dense pattern then reuses the entire allocation.
+    {
+        PgFlatSparseTangent::Workspace workspace{memory};
+        auto compact = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        fill(5, values, 1);
+        REQUIRE(compact.append_owned(0, 1, input, arithmetic, memory, &workspace));
+        workspace.retire(compact);
+        CHECK(compact.entries().empty());
+        fill(63, values, 1);
+        auto dense = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        core::ResourcePlan foreign{bytes};
+        const auto wrong = dense.append_owned(0, 1, input, arithmetic, foreign, &workspace);
+        REQUIRE_FALSE(wrong);
+        CHECK(wrong.error().code == core::FailureCode::InvalidInput);
+        CHECK(foreign.allocated_bytes() == 0);
+        REQUIRE(input.entries().size() == 6);
+        REQUIRE(dense.append_owned(0, 1, input, arithmetic, memory, &workspace));
+        verify(dense, 63, 0, 1);
+        for (std::size_t i = 0; i < 6; ++i)
+            CHECK(input.storage.values()[i].newtons_per_metre.sign() == (i < 2 ? 1 : 0));
+        const auto* slots = dense.entries().data();
+        auto transferred = std::move(dense);
+        PgFlatSparseTangent::Workspace unrelated{memory};
+        unrelated.retire(transferred);
+        verify(transferred, 63, 0, 1);
+        auto destination = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        destination = std::move(transferred);
+        workspace.retire(destination);
+        CHECK(destination.entries().empty());
+        auto replay = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        fill(51, increments, 1);
+        input.entry_radius = {};
+        const auto start = memory.allocated_bytes();
+        REQUIRE(replay.append_owned(0, 1, input, arithmetic, memory, &workspace));
+        CHECK(memory.allocated_bytes() == start);
+        CHECK(replay.entries().data() == slots);
+        verify(replay, 0, 51, 0);
+        fill(12, increments, 1);
+        REQUIRE(replay.append_owned(0, 1, input, arithmetic, memory, &workspace));
+        verify(replay, 0, 63, 1);
+    }
+    // Live results survive a second checkout, a different merge allocation
+    // and destruction of the issuing workspace.
+    {
+        auto first = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        auto second = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+        {
+            PgFlatSparseTangent::Workspace workspace{memory};
+            fill(1, values, 1);
+            REQUIRE(first.append_owned(0, 1, input, arithmetic, memory, &workspace));
+            fill(5, values, 1);
+            REQUIRE(second.append_owned(0, 1, input, arithmetic, memory, &workspace));
+            workspace.retire(first);
+            verify(first, 1, 0, 1);
+            fill(10, increments, 1);
+            REQUIRE(second.append_owned(0, 1, input, arithmetic, memory, &workspace));
+            workspace.retire(second);
+            verify(second, 5, 10, 2);
+            auto third = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+            fill(7, values, 1);
+            REQUIRE(third.append_owned(0, 1, input, arithmetic, memory, &workspace));
+            const auto fixed = std::move(third);
+            fill(7, values, 1);
+            auto fourth = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+            REQUIRE(fourth.append_owned(0, 1, input, arithmetic, memory, &workspace));
+            verify(fixed, 7, 0, 1);
+            first = std::move(fourth);
+        }
+        verify(first, 7, 0, 1);
+        verify(second, 5, 10, 2);
+    }
     // A compact first pattern covers later subsets, but not new keys.
     {
         auto compact = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));

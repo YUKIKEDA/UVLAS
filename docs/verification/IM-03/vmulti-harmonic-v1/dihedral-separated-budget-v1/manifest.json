@@ -1,0 +1,137 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-dihedral-separated-budget-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "eb07768aa0e6dd14335c45d073553478bb72335a",
+  "scope": "Separate four absolute contributions using a common nonzero reference, without assuming convergence to a spatial limit.",
+  "provenance": {
+    "python": "3.12.3",
+    "python_flint": "0.8.0",
+    "platform": "Ubuntu 24.04 x86-64",
+    "arb_bits": 192,
+    "decimal_digits": 80
+  },
+  "verification": {
+    "comparisons": 16,
+    "absolute_terms": 64,
+    "coarse_replay_terms": 32,
+    "negative_controls": 7,
+    "detected_mutations": 4,
+    "spatial_limit_certified": false
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "direct-reader",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/compare_direct.py",
+      "sha256": "825498f86d97374cb7df56df4f8ee7d6c1791b4eaca578241cea2391d863da52"
+    },
+    {
+      "id": "finite-positive-and-ideal",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-positive-observations-v1/product-u.json",
+      "sha256": "24cf5126904a1319fad4afb873a854365c6e2702f387320e36ff07bb2a8a1d2f"
+    },
+    {
+      "id": "positive-control",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-positive-observations-v1/positive-observations.json",
+      "sha256": "45d726be0f6caaee31f4802fcaaed0aeb1ddec593b11a1030272d9b219675292"
+    },
+    {
+      "id": "ideal-control",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-positive-observations-v1/ideal-observations.json",
+      "sha256": "c16d390181cd7b3148c54cf847216eaccc5378a00db221ab8144bfdc762d70f9"
+    },
+    {
+      "id": "product",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-positive-observations-v1/formal-product-observations.json",
+      "sha256": "19dff44a2f9f653a450d602140f58515a07717dcd89eb6426c191e1f20494029"
+    },
+    {
+      "id": "formal-actions-observations.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/actions/observations.json",
+      "sha256": "d8cd2cf8bd5c836111da74f24c30e637015a4a3db78822d150b473bbe2691996"
+    },
+    {
+      "id": "formal-actions-ticket.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/actions/ticket.json",
+      "sha256": "7d06613f0cd75d1ab8a55fcaf1bfffbb57fbafc3d10d609ed094202c5421ee0f"
+    },
+    {
+      "id": "formal-age-owner.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/age/owner.json",
+      "sha256": "39cd117bda96d61f58772ccb5fbf9768f06f6959a9f2d89b531d81918b1107a2"
+    },
+    {
+      "id": "formal-age-summary.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/age/summary.json",
+      "sha256": "1ba1529d0cfd4f1fc8ae74c6a2b060f11ad12ee36449adc2efe2cf8fd1b84f65"
+    },
+    {
+      "id": "formal-defect-owner.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/defect/owner.json",
+      "sha256": "afdac7b4c09502f37a563b1b97231e07b20cd724eccf2ab1732d74273af08707"
+    },
+    {
+      "id": "formal-defect-summary.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/defect/summary.json",
+      "sha256": "ddeeb0335be1833cf9ff0afa1b9226ec74893b1147592f9d17773e0620017065"
+    },
+    {
+      "id": "formal-even-columns-complete.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/even/columns-complete.json",
+      "sha256": "b46e41a7a1a04d1c50536b9ea7834b47d405c107b260180a6c323c98fdd51764"
+    },
+    {
+      "id": "formal-even-lu.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/even/lu.json",
+      "sha256": "89570532ed32fa9391bdc8146cb99fc892b3178b8f465fdac6ff1222619923ad"
+    },
+    {
+      "id": "formal-even-system.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/even/system.json",
+      "sha256": "a5df7ad90162a989b406e9f46e966e2281986511eeb46274f269bc8738be831c"
+    },
+    {
+      "id": "formal-matrix-archive.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/matrix/archive.json",
+      "sha256": "face0b6a240d93621831434f4a13cdcdcfa549533e34422d46ecb87783aa5304"
+    },
+    {
+      "id": "formal-matrix-ticket.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/matrix/ticket.json",
+      "sha256": "c007330b7b9f7a057310645cb2729f681122e9c72f2f438abb2f2978e5b407a4"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-separated-check_separate.py",
+      "file": "check_separate.py",
+      "sha256": "690600cb6b0198db405073bae5c8f5b4e0cb4ccc4930f0d554da135c61fe7792"
+    },
+    {
+      "id": "vmulti-separated-separate.py",
+      "file": "separate.py",
+      "sha256": "f4e4b4018226f3640fc2b6fdd46dfff813de77c2f52ccd400a87c1344c5ed8cf"
+    },
+    {
+      "id": "vmulti-separated-separated.json",
+      "file": "separated.json",
+      "sha256": "d5e20ba20f5d4803033923f4c10024620d0faa8cfde20efaf7d8c60961f64286"
+    },
+    {
+      "id": "vmulti-separated-verification.md",
+      "file": "verification.md",
+      "sha256": "985011362ac4a0504110bf0e98fdb60ffa0ff921e1672983fd047ca8e36c7005"
+    }
+  ]
+}

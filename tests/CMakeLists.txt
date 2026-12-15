@@ -395,8 +395,25 @@ add_test(NAME cli.inspect
         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cli_inspect.cmake")
 set_tests_properties(cli.inspect PROPERTIES TIMEOUT 30 LABELS "integration")
 
-# QA-04: results must equal the baseline of this platform bit for bit.
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+add_executable(uvlas_test_io_curved_visualization io/curved_visualization_test.cpp)
+uvlas_configure_target(uvlas_test_io_curved_visualization)
+target_include_directories(uvlas_test_io_curved_visualization PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure")
+target_link_libraries(uvlas_test_io_curved_visualization PRIVATE
+    Catch2::Catch2WithMain uvlas_io uvlas_structure Boost::multiprecision)
+add_test(NAME io.curved_visualization COMMAND "${Python3_EXECUTABLE}" -I
+    "${CMAKE_CURRENT_SOURCE_DIR}/io/check_curved_visualization.py" "$<TARGET_FILE:uvlas_test_io_curved_visualization>")
+set_tests_properties(io.curved_visualization PROPERTIES TIMEOUT 60
+    LABELS "integration;verification;IO4-05;V-MAT;V-USE")
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME cli.read_interrupt
+        COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tests/python/test_read_interrupt.py"
+            "$<TARGET_FILE:uvlas_cli>" "${PROJECT_SOURCE_DIR}/docs/specs/foundation/case-schema-examples.json")
+    set_tests_properties(cli.read_interrupt PROPERTIES TIMEOUT 90 LABELS "integration;negative;IO4-01")
+endif()
+
 add_test(NAME tools.trace
     COMMAND "${Python3_EXECUTABLE}" -m unittest tools.qa.trace_test)
 set_tests_properties(tools.trace PROPERTIES TIMEOUT 30 LABELS "unit;verification"
@@ -1059,13 +1076,76 @@ if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 uvlas_add_test(structure.pg_joint_fold
-    LABELS verification V-PG V-JOINT CN-D01 CN-D07 CN-D08
+    TEST_SPEC "~[pg-layer-assembly]~[pg-refined]~[pg-two-response]~[pg-refinement]"
+    LABELS verification negative V-PG V-JOINT CN-D01 CN-D03 CN-D07 CN-D08 N4-04 N4-05
     CONFIGURATIONS Release
     TIMEOUT 240
     SOURCES structure/pg_joint_fold_basis.cpp structure/pg_joint_fold_reference.cpp
-            structure/pg_joint_fold_solve.cpp
+            structure/pg_joint_fold_solve.cpp structure/pg_flat_joint_response_test.cpp
     LIBS uvlas_structure Boost::headers uvlas::eigen)
 target_include_directories(uvlas_test_structure_pg_joint_fold PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
+
+if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
+    foreach(mesh IN ITEMS 2 4)
+        foreach(depth IN ITEMS 1 2)
+            set(series "structure.pg_joint_fold_n${mesh}_h${depth}")
+            add_test(NAME ${series}
+                COMMAND uvlas_test_structure_pg_joint_fold "[pg-n${mesh}-h${depth}]" ${pg_joint_configs})
+            set_tests_properties(${series} PROPERTIES
+                LABELS "verification;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08"
+                TIMEOUT 360)
+        endforeach()
+    endforeach()
+    foreach(layers IN ITEMS 2 4)
+        foreach(depth IN ITEMS 1 2)
+            set(series "structure.pg_joint_fold_n4_l${layers}_h${depth}")
+            add_test(NAME ${series}
+                COMMAND uvlas_test_structure_pg_joint_fold "[pg-n4-l${layers}-h${depth}]" ${pg_joint_configs})
+            set_tests_properties(${series} PROPERTIES
+                LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08"
+                RESOURCE_LOCK pg_joint_large_assembly TIMEOUT 1500)
+        endforeach()
+    endforeach()
+    foreach(depth IN ITEMS 1 2)
+        set(series "structure.pg_joint_response_n2_h${depth}")
+        add_test(NAME ${series}
+            COMMAND uvlas_test_structure_pg_joint_fold "[pg-n2-response-h${depth}]" ${pg_joint_configs})
+        set_tests_properties(${series} PROPERTIES
+            LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08;N4-04;N4-05"
+            TIMEOUT 2100)
+        set(series "structure.pg_joint_response_n2_l2_h${depth}")
+        add_test(NAME ${series}
+            COMMAND uvlas_test_structure_pg_joint_fold "[pg-n2-l2-response-h${depth}]" ${pg_joint_configs})
+        set_tests_properties(${series} PROPERTIES
+            LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08;N4-04;N4-05"
+            TIMEOUT 4200)
+    endforeach()
+    add_test(NAME structure.pg_joint_four_response
+        COMMAND uvlas_test_structure_pg_joint_fold "[pg-l4-response-h2]" ${pg_joint_configs})
+    set_tests_properties(structure.pg_joint_four_response PROPERTIES
+        LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08;N4-04;N4-05"
+        TIMEOUT 1500)
+    add_test(NAME structure.pg_joint_four_thin_response
+        COMMAND uvlas_test_structure_pg_joint_fold "[pg-l4-response-h1]" ${pg_joint_configs})
+    set_tests_properties(structure.pg_joint_four_thin_response PROPERTIES
+        LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08;N4-04;N4-05"
+        TIMEOUT 1500)
+    add_test(NAME structure.pg_joint_refinement
+        COMMAND uvlas_test_structure_pg_joint_fold "[pg-refinement]" ${pg_joint_configs})
+    set_tests_properties(structure.pg_joint_refinement PROPERTIES
+        LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08;N4-04;N4-05"
+        TIMEOUT 420)
+    add_test(NAME structure.pg_joint_two_response
+        COMMAND uvlas_test_structure_pg_joint_fold "[pg-two-response]" ${pg_joint_configs})
+    set_tests_properties(structure.pg_joint_two_response PROPERTIES
+        LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08;N4-04;N4-05"
+        TIMEOUT 420)
+    add_test(NAME structure.pg_joint_layers
+        COMMAND uvlas_test_structure_pg_joint_fold "[pg-layer-assembly]" ${pg_joint_configs})
+    set_tests_properties(structure.pg_joint_layers PROPERTIES
+        LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08"
+        TIMEOUT 240)
+endif()
 
 uvlas_add_test(structure.pg_joint_mass
     LABELS verification negative V-PG V-JOINT CN-D01 CN-D03 CN-D07 CN-D08 CN-D09
@@ -1313,19 +1393,32 @@ if(TARGET uvlas_app_recovery)
         set(static_run_test "${Python3_EXECUTABLE}" -I
             "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_run.py"
             "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
+        add_test(NAME python.static_beam_run COMMAND ${static_run_test}
+            StaticRun.test_static_chain_run StaticRun.test_static_chain_rejection
+            StaticRun.test_static_chain_frames)
+        set_tests_properties(python.static_beam_run PROPERTIES
+            LABELS "IO4-01;IO4-02;IO4-03;IO4-05;FD-09;FD-11;BM-D06;CN-D04;integration;negative;verification" TIMEOUT 240)
+        add_test(NAME python.static_beam_preparation COMMAND ${static_run_test}
+            StaticRun.test_static_chain_preparation)
+        set_tests_properties(python.static_beam_preparation PROPERTIES
+            LABELS "IO4-01;IO4-02;IO4-03;BM-D06;CN-D04;integration;negative;verification" TIMEOUT 240)
         add_test(NAME python.static_run_inputs COMMAND ${static_run_test}
             StaticRun.test_inputs StaticRun.test_exhausted StaticRun.test_prepare_inputs
             StaticRun.test_owned_prepare_inputs StaticRun.test_owned_run_roots
             StaticRun.test_si_file_precision
             StaticRun.test_inspection StaticRun.test_external_reference_admission
-            StaticRun.test_loaded_reference)
+            StaticRun.test_loaded_reference StaticRun.test_split_reference_diagnostics)
         set(import_test "${Python3_EXECUTABLE}" -I
             "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_import.py"
             "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>")
+        add_test(NAME python.static_import_si COMMAND ${static_run_test}
+            StaticRun.test_r05_si_conversion)
+        set_tests_properties(python.static_import_si PROPERTIES
+            LABELS "IO4-01;IO4-02;IO4-04;FD-10;V-USE;integration;negative;verification" TIMEOUT 240)
         add_test(NAME python.static_import_consistency COMMAND ${import_test}
             LoadedImport.test_thickness_mismatch LoadedImport.test_material_mismatch)
         set_tests_properties(python.static_import_consistency PROPERTIES
-            LABELS "IO4-01;IO4-02;IO4-04;integration;negative;verification" TIMEOUT 240)
+            LABELS "IO4-01;IO4-02;IO4-03;IO4-04;IO4-05;FD-11;integration;negative;verification" TIMEOUT 240)
         add_test(NAME python.static_inspection_capacity COMMAND ${static_run_test}
             StaticRun.test_inspection_capacity)
         set_tests_properties(python.static_inspection_capacity PROPERTIES
@@ -1428,12 +1521,18 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
                 LABELS "IO4-01;IO4-02;FD-08;FD-11;integration;verification"
                 PROCESSORS 2 TIMEOUT 7200)
             # Link the accepted-state comparator separately from the wheel and CSV oracle.
-            add_executable(uvlas_test_static_observation_probe EXCLUDE_FROM_ALL
+            add_executable(uvlas_test_static_observation_probe
                 app/static_observation_probe.cpp ../src/app/compare_static_observation.cpp)
             uvlas_configure_target(uvlas_test_static_observation_probe)
             target_include_directories(uvlas_test_static_observation_probe PRIVATE
                 "${PROJECT_SOURCE_DIR}/src")
             target_link_libraries(uvlas_test_static_observation_probe PRIVATE uvlas_app_recovery)
+            add_test(NAME python.static_split_references COMMAND ${static_run_test}
+                --probe "$<TARGET_FILE:uvlas_test_static_observation_probe>"
+                StaticRun.test_split_reference_comparison)
+            set_tests_properties(python.static_split_references PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;FD-09;V-USE;integration;negative;verification"
+                PROCESSORS 3 TIMEOUT 7500)
             # The producer must live in the same executable image as the receiver.
             # Keep both fixture writers out of the normal CLI, extension and packages.
             add_library(uvlas_test_resume_main OBJECT "${PROJECT_SOURCE_DIR}/src/app/main.cpp")
@@ -1452,6 +1551,7 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
                 "${PROJECT_SOURCE_DIR}/src/python/case_dictionary.cpp"
                 python/static_resume_writer.cpp)
             uvlas_configure_target(uvlas_test_resume_python)
+            target_include_directories(uvlas_test_resume_python PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
             target_link_libraries(uvlas_test_resume_python PRIVATE uvlas_core uvlas_numerics
                 Boost::multiprecision uvlas_app_recovery)
             set_target_properties(uvlas_test_resume_python PROPERTIES OUTPUT_NAME _uvlas
@@ -1471,16 +1571,45 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
             set_tests_properties(python.static_loaded_resume PROPERTIES
                 LABELS "IO4-01;IO4-02;IO4-05;IO4-06;FD-11;V-STATE;integration;verification"
                 PROCESSORS 4 TIMEOUT 7500)
+            add_test(NAME python.static_visualization COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_visualization.py"
+                "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>"
+                StaticVisualization.test_static_layer_series)
+            set_tests_properties(python.static_visualization PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;IO4-06;FD-11;V-STATE;integration;verification"
+                PROCESSORS 4 TIMEOUT 11000)
+            add_test(NAME python.static_imported_surfaces COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_visualization.py"
+                "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>"
+                StaticVisualization.test_imported_surfaces)
+            set_tests_properties(python.static_imported_surfaces PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-03;IO4-04;IO4-05;FD-11;V-USE;integration;verification"
+                PROCESSORS 4 TIMEOUT 7500)
+            add_test(NAME python.static_laminate_surfaces COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/python/test_static_visualization.py"
+                "$<TARGET_FILE_DIR:uvlas_python>" "$<TARGET_FILE:uvlas_cli>"
+                StaticVisualization.test_laminate_surfaces)
+            set_tests_properties(python.static_laminate_surfaces PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;FD-11;V-USE;integration;verification"
+                PROCESSORS 3 TIMEOUT 7500)
             add_test(NAME python.static_import_recovery COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_import.py"
                 "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>"
                 LoadedImport.test_moved_checkpoint)
             set_tests_properties(python.static_import_recovery PROPERTIES
-                LABELS "IO4-01;IO4-02;IO4-04;IO4-06;FD-09;V-STATE;integration;verification"
-                PROCESSORS 2 TIMEOUT 7500)
+                LABELS "IO4-01;IO4-02;IO4-04;IO4-05;IO4-06;FD-09;V-STATE;V-USE;integration;verification"
+                PROCESSORS 4 TIMEOUT 7500)
+            add_test(NAME python.static_split_recovery COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_checkpoint.py"
+                "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>"
+                LoadedCheckpoint.test_split_recovery)
+            set_tests_properties(python.static_split_recovery PROPERTIES
+                LABELS "IO4-01;IO4-02;IO4-05;IO4-06;FD-09;V-STATE;integration;negative;verification"
+                PROCESSORS 4 TIMEOUT 11000)
             add_test(NAME python.static_loaded_checkpoint_boundaries COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_CURRENT_SOURCE_DIR}/python/test_loaded_checkpoint.py"
-                "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>")
+                "$<TARGET_FILE_DIR:uvlas_test_resume_python>" "$<TARGET_FILE:uvlas_test_resume_cli>"
+                LoadedCheckpoint.test_loaded_boundaries)
             set_tests_properties(python.static_loaded_checkpoint_boundaries PROPERTIES
                 LABELS "IO4-01;IO4-02;IO4-06;FD-11;V-STATE;integration;negative;verification"
                 PROCESSORS 4 TIMEOUT 7500)
@@ -1745,7 +1874,7 @@ uvlas_add_test(coupling.case_beam_reference
     TEST_SPEC "~${beam_bdf2_reference}"
     TIMEOUT ${beam_reference_timeout}
     SOURCES coupling/case_beam_reference_test.cpp
-    LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
+    LIBS uvlas_coupling uvlas_app_io Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_beam_reference PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
 set(beam_pg_sources
@@ -1848,6 +1977,12 @@ add_test(NAME coupling.case_beam_transverse
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-transverse]")
 set_tests_properties(coupling.case_beam_transverse PROPERTIES
     LABELS "V-BEAM;V-RECOVER;BM-D01;BM-D06;BM-D08;SI-D06;CN-D04;FD-05;verification;negative" TIMEOUT ${beam_endpoint_timeout})
+target_compile_definitions(uvlas_test_coupling_case_beam_reference PRIVATE
+    UVLAS_NASTRAN_BEAM_DIR="${PROJECT_SOURCE_DIR}/tests/io/fixtures/nastran-weld-v1")
+add_test(NAME coupling.case_nastran_weld
+    COMMAND uvlas_test_coupling_case_beam_reference "[.nastran-weld]")
+set_tests_properties(coupling.case_nastran_weld PROPERTIES
+    LABELS "V-BEAM;IO4-03;BM-D06;CN-D04;FD-05;verification;negative" TIMEOUT ${beam_endpoint_timeout})
 add_test(NAME coupling.case_beam_reference_weld
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-weld]")
 set_tests_properties(coupling.case_beam_reference_weld PROPERTIES
@@ -2042,6 +2177,16 @@ if(UVLAS_VERIFY_MIXED_NEWTON)
     add_test(NAME coupling.mixed_three_steps
         COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-three-steps]")
     set_tests_properties(coupling.mixed_three_steps PROPERTIES
+        LABELS "integration;verification;negative;V-PG;V-AERO;J1-D01;J1-D02;J1-D03"
+        TIMEOUT 28800)
+    add_test(NAME coupling.mixed_sliding_retirement
+        COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-sliding-retirement]")
+    set_tests_properties(coupling.mixed_sliding_retirement PROPERTIES
+        LABELS "integration;verification;negative;V-PG;V-AERO;J1-D01;J1-D02;J1-D03"
+        TIMEOUT 28800)
+    add_test(NAME coupling.mixed_repeated_retirement
+        COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-repeated-retirement]")
+    set_tests_properties(coupling.mixed_repeated_retirement PROPERTIES
         LABELS "integration;verification;negative;V-PG;V-AERO;J1-D01;J1-D02;J1-D03"
         TIMEOUT 28800)
     add_test(NAME coupling.mixed_one_retirement

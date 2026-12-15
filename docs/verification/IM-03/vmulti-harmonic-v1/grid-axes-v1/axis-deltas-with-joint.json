@@ -1,0 +1,717 @@
+{
+  "scope": "Ideal core and finite 128 m wake; observed sensitivity, no limit bound",
+  "provenance_sha256": {
+    "d0-m8-n32.json": "c93c89c79f3c52465991cdcf95505a397bf9e6779bece063f9006d3d0fb9a9ed",
+    "d0-m16-n32.json": "2608af1becb233e6d47b789c0f142ebd137aa093860d320c272ef9c3bab49363",
+    "d0-m8-n64.json": "e214dd0299cdb49ac76d72f959fb10c828736629b560eed473a2e9da0fc46081",
+    "d0-m4-n32.json": "3724a99db62e52f12fd1921eced13e2e509af4b6e6be7733d198a64323362eae",
+    "d0-m8-n16.json": "fa415761e2fa4e1da049f1a60e6094fbe7651d5ece2fa80783ad658676efeef3",
+    "d0-m16-n64.json": "10d2352283c209e42d20f0a74c9125ee1632bd2114697c70ddb1c65382deb2d4"
+  },
+  "maximums": {
+    "chord": {
+      "complex_relative": 0.02810768792348392,
+      "amplitude_change_pct": 0.99488062090137,
+      "phase_change_deg": 1.5142982867404777,
+      "increment_projection_cosine": 0.9997555379319811,
+      "apparent_increment_order": 0.8163891344562744,
+      "amplitude_over_1pct_count": 0,
+      "phase_over_point6deg_count": 13,
+      "apparent_order_range": [
+        0.7517067832424783,
+        0.8163891344562744
+      ],
+      "minimum_increment_direction_cosine": 0.9949104043977194
+    },
+    "span": {
+      "complex_relative": 0.015538298555714723,
+      "amplitude_change_pct": 1.5298715237475602,
+      "phase_change_deg": 0.1940514277696414,
+      "increment_projection_cosine": 0.9999863503149314,
+      "apparent_increment_order": 0.8223517864714389,
+      "amplitude_over_1pct_count": 5,
+      "phase_over_point6deg_count": 0,
+      "apparent_order_range": [
+        0.4897922131192662,
+        0.8223517864714389
+      ],
+      "minimum_increment_direction_cosine": 0.9874051149583457
+    },
+    "diagonal": {
+      "complex_relative": 0.03442952908201218,
+      "amplitude_change_pct": 2.501298246741278,
+      "phase_change_deg": 1.6034901386552987,
+      "amplitude_over_1pct_count": 14,
+      "phase_over_point6deg_count": 12
+    },
+    "chord_at_n64": {
+      "complex_relative": 0.028003071595734712,
+      "amplitude_change_pct": 0.9729103733347987,
+      "phase_change_deg": 1.5093323147082187
+    },
+    "span_at_m16": {
+      "complex_relative": 0.015294047436868435,
+      "amplitude_change_pct": 1.5058409684539122,
+      "phase_change_deg": 0.19152317524792134
+    },
+    "mixed_relative": 0.0005708852670525494
+  },
+  "observations": [
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "motion": "main-heave",
+      "chord": {
+        "complex_relative": 0.015563041575012634,
+        "amplitude_change_pct": -0.7239865960643701,
+        "phase_change_deg": -0.7865009129439057,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.9997555379319811,
+        "apparent_increment_order": 0.7696341106335103
+      },
+      "span": {
+        "complex_relative": 0.005191094529696999,
+        "amplitude_change_pct": -0.4874561672144296,
+        "phase_change_deg": 0.10202279313002172,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9990804631225083,
+        "apparent_increment_order": 0.6977408133177528
+      },
+      "diagonal": {
+        "complex_relative": 0.016982762934873025,
+        "amplitude_change_pct": -1.2034580631385157,
+        "phase_change_deg": -0.6824631327495904,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.00019516611263444965,
+      "chord_at_n64": {
+        "complex_relative": 0.015478036265404956,
+        "amplitude_change_pct": -0.7125286311682876,
+        "phase_change_deg": -0.7844859258796122
+      },
+      "span_at_m16": {
+        "complex_relative": 0.005096353691689769,
+        "amplitude_change_pct": -0.47602510909043,
+        "phase_change_deg": 0.1040377801943155
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "motion": "main-pitch",
+      "chord": {
+        "complex_relative": 0.014976201052418122,
+        "amplitude_change_pct": -0.7019975942314618,
+        "phase_change_deg": -0.7553250157724328,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.999137574751685,
+        "apparent_increment_order": 0.7666405975789296
+      },
+      "span": {
+        "complex_relative": 0.006329480336391788,
+        "amplitude_change_pct": -0.6315145004417073,
+        "phase_change_deg": -0.024317139794934866,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9996965856032274,
+        "apparent_increment_order": 0.7534003694333113
+      },
+      "diagonal": {
+        "complex_relative": 0.019073561362852928,
+        "amplitude_change_pct": -1.329603932737461,
+        "phase_change_deg": -0.7783900502583968,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.0001621825731398743,
+      "chord_at_n64": {
+        "complex_relative": 0.014917627370174134,
+        "amplitude_change_pct": -0.6937085621350649,
+        "phase_change_deg": -0.7540729104634566
+      },
+      "span_at_m16": {
+        "complex_relative": 0.006245381233984292,
+        "amplitude_change_pct": -0.6232312699842116,
+        "phase_change_deg": -0.02306503448595752
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "motion": "tail-heave",
+      "chord": {
+        "complex_relative": 0.024670352541813916,
+        "amplitude_change_pct": -0.9822528970076285,
+        "phase_change_deg": -1.2903437422980224,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.9981889320613027,
+        "apparent_increment_order": 0.7699824609464112
+      },
+      "span": {
+        "complex_relative": 0.012432442901367647,
+        "amplitude_change_pct": -1.2063628426352415,
+        "phase_change_deg": 0.17118711899846792,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9999357925487646,
+        "apparent_increment_order": 0.8074608249363534
+      },
+      "diagonal": {
+        "complex_relative": 0.029469613624752623,
+        "amplitude_change_pct": -2.1910100452060948,
+        "phase_change_deg": -1.1170327857740245,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.0003952694166852724,
+      "chord_at_n64": {
+        "complex_relative": 0.02459812973665269,
+        "amplitude_change_pct": -0.9729103733347987,
+        "phase_change_deg": -1.288219904772492
+      },
+      "span_at_m16": {
+        "complex_relative": 0.012350709038516434,
+        "amplitude_change_pct": -1.196999585096685,
+        "phase_change_deg": 0.17331095652399764
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "Fz",
+      "motion": "tail-pitch",
+      "chord": {
+        "complex_relative": 0.02471334535886924,
+        "amplitude_change_pct": -0.9633103208598679,
+        "phase_change_deg": -1.2977624433849326,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.997695828235147,
+        "apparent_increment_order": 0.7773848783642412
+      },
+      "span": {
+        "complex_relative": 0.012421221029311428,
+        "amplitude_change_pct": -1.2203983762126973,
+        "phase_change_deg": 0.13171820320475996,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9999832212667263,
+        "apparent_increment_order": 0.8068815725064157
+      },
+      "diagonal": {
+        "complex_relative": 0.02999190368728705,
+        "amplitude_change_pct": -2.1860686173943136,
+        "phase_change_deg": -1.1638506925113452,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.00039323982657249207,
+      "chord_at_n64": {
+        "complex_relative": 0.02464087500388154,
+        "amplitude_change_pct": -0.9540273074133184,
+        "phase_change_deg": -1.2955688957161087
+      },
+      "span_at_m16": {
+        "complex_relative": 0.01233705712158709,
+        "amplitude_change_pct": -1.2110917249528947,
+        "phase_change_deg": 0.1339117508735853
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "motion": "main-heave",
+      "chord": {
+        "complex_relative": 0.020603617957968823,
+        "amplitude_change_pct": -0.872274072787873,
+        "phase_change_deg": -1.0648692894124003,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.9994565178953392,
+        "apparent_increment_order": 0.8163891344562744
+      },
+      "span": {
+        "complex_relative": 0.009698059561464719,
+        "amplitude_change_pct": -0.9465249665939242,
+        "phase_change_deg": 0.12045171768727407,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9999541590399778,
+        "apparent_increment_order": 0.7991268445505029
+      },
+      "diagonal": {
+        "complex_relative": 0.024645479327162795,
+        "amplitude_change_pct": -1.809929597724481,
+        "phase_change_deg": -0.9498786781155557,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.0002958253406841301,
+      "chord_at_n64": {
+        "complex_relative": 0.020617996586983114,
+        "amplitude_change_pct": -0.8553089186738047,
+        "phase_change_deg": -1.0703303958028296
+      },
+      "span_at_m16": {
+        "complex_relative": 0.009511633425843487,
+        "amplitude_change_pct": -0.9295473246295709,
+        "phase_change_deg": 0.11499061129684454
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "motion": "main-pitch",
+      "chord": {
+        "complex_relative": 0.018514897573767522,
+        "amplitude_change_pct": -0.8974539574774694,
+        "phase_change_deg": -0.9237458324775054,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.9988050548954321,
+        "apparent_increment_order": 0.7614471816602791
+      },
+      "span": {
+        "complex_relative": 0.01036131007012171,
+        "amplitude_change_pct": -1.030549763057806,
+        "phase_change_deg": 0.061220729048872394,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9996137424460436,
+        "apparent_increment_order": 0.8003857244969879
+      },
+      "diagonal": {
+        "complex_relative": 0.02453644634842691,
+        "amplitude_change_pct": -1.9235899689663758,
+        "phase_change_deg": -0.8644694270167164,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.00027260054067738043,
+      "chord_at_n64": {
+        "complex_relative": 0.018478698723967464,
+        "amplitude_change_pct": -0.8839308585402879,
+        "phase_change_deg": -0.9256901560655839
+      },
+      "span_at_m16": {
+        "complex_relative": 0.010223106781226201,
+        "amplitude_change_pct": -1.0170088255362364,
+        "phase_change_deg": 0.059276405460789605
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "motion": "tail-heave",
+      "chord": {
+        "complex_relative": 0.027891696378825177,
+        "amplitude_change_pct": -0.99488062090137,
+        "phase_change_deg": -1.4856269384635714,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.995513913644383,
+        "apparent_increment_order": 0.7801110832990311
+      },
+      "span": {
+        "complex_relative": 0.015536333725849463,
+        "amplitude_change_pct": -1.5156950755110057,
+        "phase_change_deg": 0.1940514277696414,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9999582778472695,
+        "apparent_increment_order": 0.8221672533158016
+      },
+      "diagonal": {
+        "complex_relative": 0.033889990688887504,
+        "amplitude_change_pct": -2.501298246741278,
+        "phase_change_deg": -1.294103763215654,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.0005708852670525494,
+      "chord_at_n64": {
+        "complex_relative": 0.02784566688307282,
+        "amplitude_change_pct": -0.9708874775443791,
+        "phase_change_deg": -1.4881551909852995
+      },
+      "span_at_m16": {
+        "complex_relative": 0.015291203938653372,
+        "amplitude_change_pct": -1.491578203349198,
+        "phase_change_deg": 0.19152317524792134
+      }
+    },
+    {
+      "wing": "main",
+      "quantity": "My",
+      "motion": "tail-pitch",
+      "chord": {
+        "complex_relative": 0.027949020237246904,
+        "amplitude_change_pct": -0.9774927410554894,
+        "phase_change_deg": -1.4929922921335186,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.9949104043977194,
+        "apparent_increment_order": 0.7874767539506218
+      },
+      "span": {
+        "complex_relative": 0.015538298555714723,
+        "amplitude_change_pct": -1.5298715237475602,
+        "phase_change_deg": 0.15455757358742384,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9999863503149314,
+        "apparent_increment_order": 0.8223517864714389
+      },
+      "diagonal": {
+        "complex_relative": 0.03442952908201218,
+        "amplitude_change_pct": -2.4980531956678784,
+        "phase_change_deg": -1.340903711814311,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.0005624183888434099,
+      "chord_at_n64": {
+        "complex_relative": 0.02790410345007573,
+        "amplitude_change_pct": -0.9535929253036267,
+        "phase_change_deg": -1.4954612854017353
+      },
+      "span_at_m16": {
+        "complex_relative": 0.015294047436868435,
+        "amplitude_change_pct": -1.5058409684539122,
+        "phase_change_deg": 0.15208858031921002
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "motion": "main-heave",
+      "chord": {
+        "complex_relative": 0.02745541300360906,
+        "amplitude_change_pct": -0.903803596558398,
+        "phase_change_deg": -1.4787755535279203,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.9992693989715942,
+        "apparent_increment_order": 0.7761498144077991
+      },
+      "span": {
+        "complex_relative": 0.005616101485292062,
+        "amplitude_change_pct": -0.49847125476948195,
+        "phase_change_deg": 0.14786354610344876,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9975071294521995,
+        "apparent_increment_order": 0.4897922131192662
+      },
+      "diagonal": {
+        "complex_relative": 0.027055607197628173,
+        "amplitude_change_pct": -1.3911495293203573,
+        "phase_change_deg": -1.3204302584851941,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.00039288472202278664,
+      "chord_at_n64": {
+        "complex_relative": 0.027228966602953045,
+        "amplitude_change_pct": -0.8882506006363857,
+        "phase_change_deg": -1.4682938045886424
+      },
+      "span_at_m16": {
+        "complex_relative": 0.005567914008811743,
+        "amplitude_change_pct": -0.48298073550379184,
+        "phase_change_deg": 0.1583452950427259
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "motion": "main-pitch",
+      "chord": {
+        "complex_relative": 0.02749523390391323,
+        "amplitude_change_pct": -0.9053266028915747,
+        "phase_change_deg": -1.4808670958280672,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.9993174149575665,
+        "apparent_increment_order": 0.776474516432188
+      },
+      "span": {
+        "complex_relative": 0.007362732651818546,
+        "amplitude_change_pct": -0.7167904082176243,
+        "phase_change_deg": -0.0960595147353759,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9874051149583457,
+        "apparent_increment_order": 0.7272867087781294
+      },
+      "diagonal": {
+        "complex_relative": 0.03205812143592619,
+        "amplitude_change_pct": -1.6224534557849257,
+        "phase_change_deg": -1.5715443416014447,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.0003058942557806179,
+      "chord_at_n64": {
+        "complex_relative": 0.027385298869881905,
+        "amplitude_change_pct": -0.8992175424738388,
+        "phase_change_deg": -1.4754848268660683
+      },
+      "span_at_m16": {
+        "complex_relative": 0.007282231472593034,
+        "amplitude_change_pct": -0.71069276225186,
+        "phase_change_deg": -0.0906772457733756
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "motion": "tail-heave",
+      "chord": {
+        "complex_relative": 0.010740971883459887,
+        "amplitude_change_pct": -0.3642449002164777,
+        "phase_change_deg": -0.5778964815035434,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9997390314881041,
+        "apparent_increment_order": 0.7612447541896954
+      },
+      "span": {
+        "complex_relative": 0.00630135323961567,
+        "amplitude_change_pct": -0.6177552364259831,
+        "phase_change_deg": 0.07099625745824441,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9999037191903071,
+        "apparent_increment_order": 0.7941393498182361
+      },
+      "diagonal": {
+        "complex_relative": 0.013229975536296524,
+        "amplitude_change_pct": -0.979039529398504,
+        "phase_change_deg": -0.5073612726141525,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false
+      },
+      "mixed_relative": 9.982555921002037e-05,
+      "chord_at_n64": {
+        "complex_relative": 0.010730870980151783,
+        "amplitude_change_pct": -0.35906614307146417,
+        "phase_change_deg": -0.5783575300723972
+      },
+      "span_at_m16": {
+        "complex_relative": 0.006248856894558423,
+        "amplitude_change_pct": -0.6125633982433323,
+        "phase_change_deg": 0.07053520888939083
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "Fz",
+      "motion": "tail-pitch",
+      "chord": {
+        "complex_relative": 0.01060324087920991,
+        "amplitude_change_pct": -0.3529743337836964,
+        "phase_change_deg": -0.5718647813022477,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.99935850143035,
+        "apparent_increment_order": 0.7517067832424783
+      },
+      "span": {
+        "complex_relative": 0.006337181958207069,
+        "amplitude_change_pct": -0.6303439701082159,
+        "phase_change_deg": 0.03730177027934107,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9999682944629915,
+        "apparent_increment_order": 0.7934008851401969
+      },
+      "diagonal": {
+        "complex_relative": 0.013567675714371749,
+        "amplitude_change_pct": -0.9804486183580662,
+        "phase_change_deg": -0.5347281525442047,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false
+      },
+      "mixed_relative": 9.79404734885772e-05,
+      "chord_at_n64": {
+        "complex_relative": 0.010588983770821124,
+        "amplitude_change_pct": -0.34791160840496316,
+        "phase_change_deg": -0.5720299228235443
+      },
+      "span_at_m16": {
+        "complex_relative": 0.006286385857711977,
+        "amplitude_change_pct": -0.6252672516584608,
+        "phase_change_deg": 0.037136628758042814
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "motion": "main-heave",
+      "chord": {
+        "complex_relative": 0.02808222935380753,
+        "amplitude_change_pct": -0.9165058227251954,
+        "phase_change_deg": -1.5140129422994726,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.999206876666509,
+        "apparent_increment_order": 0.7840383582762116
+      },
+      "span": {
+        "complex_relative": 0.0059028388642680405,
+        "amplitude_change_pct": -0.5321127760118645,
+        "phase_change_deg": 0.14601491009037135,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9982972254834557,
+        "apparent_increment_order": 0.51762178903034
+      },
+      "diagonal": {
+        "complex_relative": 0.027866189254841457,
+        "amplitude_change_pct": -1.4373379394610382,
+        "phase_change_deg": -1.3581408617131512,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.0004001451428529323,
+      "chord_at_n64": {
+        "complex_relative": 0.02786460315796408,
+        "amplitude_change_pct": -0.9004338399472801,
+        "phase_change_deg": -1.5041557718035234
+      },
+      "span_at_m16": {
+        "complex_relative": 0.005837408486002467,
+        "amplitude_change_pct": -0.5161020117469799,
+        "phase_change_deg": 0.1558720805863202
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "motion": "main-pitch",
+      "chord": {
+        "complex_relative": 0.02810768792348392,
+        "amplitude_change_pct": -0.9226081446528576,
+        "phase_change_deg": -1.5142982867404777,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.9992626248496831,
+        "apparent_increment_order": 0.7840605124943238
+      },
+      "span": {
+        "complex_relative": 0.007693244920837916,
+        "amplitude_change_pct": -0.7514324927433317,
+        "phase_change_deg": -0.09415782394708076,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9896205923464073,
+        "apparent_increment_order": 0.733041942336829
+      },
+      "diagonal": {
+        "complex_relative": 0.03281208381179243,
+        "amplitude_change_pct": -1.6743490301163144,
+        "phase_change_deg": -1.6034901386552987,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": true
+      },
+      "mixed_relative": 0.0003141971202477009,
+      "chord_at_n64": {
+        "complex_relative": 0.028003071595734712,
+        "amplitude_change_pct": -0.9160331665154797,
+        "phase_change_deg": -1.5093323147082187
+      },
+      "span_at_m16": {
+        "complex_relative": 0.007610799644109104,
+        "amplitude_change_pct": -0.7448686664795493,
+        "phase_change_deg": -0.08919185191482121
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "motion": "tail-heave",
+      "chord": {
+        "complex_relative": 0.01129301793958356,
+        "amplitude_change_pct": -0.37744971692130075,
+        "phase_change_deg": -0.6086864243650227,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": true,
+        "increment_projection_cosine": 0.9997402020749344,
+        "apparent_increment_order": 0.7705247096727809
+      },
+      "span": {
+        "complex_relative": 0.00670860756364269,
+        "amplitude_change_pct": -0.6581716333190667,
+        "phase_change_deg": 0.07416205081374715,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9999131062175395,
+        "apparent_increment_order": 0.8027382258707465
+      },
+      "diagonal": {
+        "complex_relative": 0.013955511838716171,
+        "amplitude_change_pct": -1.0325783831996718,
+        "phase_change_deg": -0.5351388273425001,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": false
+      },
+      "mixed_relative": 0.00010789865031326357,
+      "chord_at_n64": {
+        "complex_relative": 0.011284651889354994,
+        "amplitude_change_pct": -0.3719586237315203,
+        "phase_change_deg": -0.609300878156247
+      },
+      "span_at_m16": {
+        "complex_relative": 0.006652494999279216,
+        "amplitude_change_pct": -0.652665183391217,
+        "phase_change_deg": 0.07354759702252277
+      }
+    },
+    {
+      "wing": "tail",
+      "quantity": "My",
+      "motion": "tail-pitch",
+      "chord": {
+        "complex_relative": 0.011077655075716427,
+        "amplitude_change_pct": -0.3686346637044046,
+        "phase_change_deg": -0.5974317484820908,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9993991627084478,
+        "apparent_increment_order": 0.7518037186670862
+      },
+      "span": {
+        "complex_relative": 0.006736751997753779,
+        "amplitude_change_pct": -0.6695620939849958,
+        "phase_change_deg": 0.042445813652305875,
+        "amplitude_over_1pct": false,
+        "phase_over_point6deg": false,
+        "increment_projection_cosine": 0.9999557698021874,
+        "apparent_increment_order": 0.8019566468933297
+      },
+      "diagonal": {
+        "complex_relative": 0.014214648133307979,
+        "amplitude_change_pct": -1.0352663651272136,
+        "phase_change_deg": -0.5552287133020154,
+        "amplitude_over_1pct": true,
+        "phase_over_point6deg": false
+      },
+      "mixed_relative": 0.0001063148870592429,
+      "chord_at_n64": {
+        "complex_relative": 0.011063670869186665,
+        "amplitude_change_pct": -0.3632719399343336,
+        "phase_change_deg": -0.5976745269543199
+      },
+      "span_at_m16": {
+        "complex_relative": 0.006682821329705198,
+        "amplitude_change_pct": -0.664183291579514,
+        "phase_change_deg": 0.04220303518007306
+      }
+    }
+  ]
+}

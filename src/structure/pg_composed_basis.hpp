@@ -28,7 +28,7 @@ public:
     evaluate(const PgConditioningCertificate&, const PgReferenceVolumePoint&,
              ReferenceArithmetic&) const;
 
-private:
+    /// The two spans borrow the same immutable rank preparation.
     struct SourceColumn {
         std::span<const std::uint32_t> rows;
         std::span<const RankFraction<RankCell>> values;
@@ -36,6 +36,7 @@ private:
 
     [[nodiscard]] static SourceColumn source_column(const PgRankPreparation&, PgRankBasisColumn);
 
+private:
     using Units = RankInteger<512>;
     static constexpr std::size_t groups = 12;
     static constexpr std::uint64_t coefficient_bits = 512;

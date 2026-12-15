@@ -1,0 +1,61 @@
+{
+  "scope": "quantized defect against the stored operator; no supplied age error",
+  "m4n16": {
+    "n": 64,
+    "checked_components": 8192,
+    "rejected": 7,
+    "input_sha256": "12530f39f20ced764077e5f2ec7c0b68912e0f38a6b469d91c236545cc9c9e18",
+    "result": {
+      "complete": true,
+      "elements": 4096,
+      "owner": "df96086159e6360bedf0ec1b5fc5b19d7bc269a44b4fd1e071053793cfcaa919",
+      "groups": "45df6ca034739ecffc9de919b94a1eb911c02c46fa91aa43f26bdbf4ce779a18",
+      "exact_integer_cap": 5007394568280,
+      "quantization_upper": "[3.725290298461914062500000000e-9 +/- 9.41e-38]",
+      "fold_upper": "[3.143384059482968680352397380e-13 +/- 2.04e-41]",
+      "age_upper": "0",
+      "quantized_defect_upper": "[1.295771272534187478334283264e-9 +/- 1.09e-37]",
+      "quantized_inverse_norm_upper": "[3.378248363409511512145400047 +/- 4.04e-28]",
+      "stored": {
+        "eta_upper": "[1.388072712653847934112531504e-8 +/- 1.91e-37]",
+        "inverse_norm_upper": "[3.378248410302055861210641672 +/- 8.36e-29]"
+      },
+      "continuous": {
+        "eta_upper": "[1.388178903974393092967833838e-8 +/- 2.15e-36]",
+        "inverse_norm_upper": "[3.378248410305643267858636884 +/- 3.25e-28]"
+      }
+    },
+    "independent_acb_inverse_norm_upper": "[2.815559813467843182366970016 +/- 1.81e-28]"
+  },
+  "boundary": {
+    "inner": 8193,
+    "checked_components": 30,
+    "cap": 6692168293416960
+  },
+  "split_518": {
+    "n": 518,
+    "checked_components": 536648,
+    "rejected": 7,
+    "input_sha256": "1b4c2546f239c4dd7b25d5082eabfcb7032ff7fc77b395e92a1bc6c5f9ce6b56",
+    "result": {
+      "complete": true,
+      "elements": 268324,
+      "owner": "d0c28ed5aa49bbcc5a3acea974832e58edbeb43ff5b06614fef2f1bebe9fe44f",
+      "groups": "91bc2e38c61655d3536e96f75972489181a4aaa2ed12d179de6965b2938dbf6b",
+      "exact_integer_cap": 52203108460097,
+      "quantization_upper": "[3.768946044147014617919921875e-9 +/- 9.41e-38]",
+      "fold_upper": "[2.312450536419713157223448313e-13 +/- 6.00e-42]",
+      "age_upper": "0",
+      "quantized_defect_upper": "[2.681221768074783990402839271e-9 +/- 3.20e-37]",
+      "quantized_inverse_norm_upper": "[2.710782016933080740272998810 +/- 2.19e-28]",
+      "stored": {
+        "eta_upper": "[1.289801292733958424167096167e-8 +/- 2.96e-36]",
+        "inverse_norm_upper": "[2.710782051896782688837825668 +/- 1.13e-28]"
+      },
+      "continuous": {
+        "eta_upper": "[1.289863978227250162312224638e-8 +/- 3.62e-36]",
+        "inverse_norm_upper": "[2.710782051898481955961039302 +/- 4.73e-29]"
+      }
+    }
+  }
+}

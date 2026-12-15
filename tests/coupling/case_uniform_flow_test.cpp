@@ -4974,6 +4974,13 @@ TEST_CASE("Free wake motion uses all sources at attached and inherited material 
         REQUIRE(current_loads.bdf2_rate_count() == 1);
         const auto rate = take(current_loads.bdf2_rate(0));
         CHECK(rate.face == fixture.faces[0].id);
+        const auto& material_history = take(current_loads.bdf2_history()).get();
+        REQUIRE(material_history.verify(take(material_history.step_seconds()), std::array{rate},
+                                        4096, 100000));
+        CHECK(sum_words(rate.current) == sum_words(gamma_words(current_loads)));
+        CHECK(sum_words(rate.previous) == sum_words(gamma_words(parent_loads)));
+        CHECK(sum_words(std::get<a::ScalarWords>(rate.older)) ==
+              sum_words(gamma_words(initial_loads)));
         const Rat expected_rate =
             4 * (3 * sum_words(gamma_words(current_loads)) -
                  4 * sum_words(gamma_words(parent_loads)) + sum_words(gamma_words(initial_loads)));
@@ -6775,6 +6782,16 @@ TEST_CASE("Fixed case BDF2 circulation feeds loads and the live-history dual pai
     const auto rate = take(result.bdf2_rate(0));
     CHECK(rate.face == face);
     residual_expected(rate.rate, bdf2, rational_word(1e-20));
+    const auto& trace = result.bdf2_history();
+    const auto duration = take(trace.step_seconds());
+    REQUIRE(duration.numerator.size() == 1);
+    REQUIRE(duration.denominator.size() == 1);
+    CHECK(duration.numerator[0] == 1);
+    CHECK(duration.denominator[0] == 10);
+    REQUIRE(trace.verify(duration, std::array{rate}, 4096, 100000));
+    CHECK(sum_words(rate.current) == solution_word(result.primal().solution(), 0));
+    CHECK(sum_words(rate.previous) == solution_word(previous.solution(), 0));
+    CHECK(sum_words(std::get<a::ScalarWords>(rate.older)) == solution_word(earlier.solution(), 0));
     const Rat half_density{5, 8};
     for (std::size_t i = 0; i < 2; ++i)
         residual_expected(take(result.facet(i)).force[2], bdf2 * half_density,

@@ -1,0 +1,341 @@
+{
+  "schema": "uvlas.verification/1",
+  "id": "vmulti-dihedral-wake-extension-v1",
+  "ids": [
+    "IM-03",
+    "A5-01",
+    "PHY-02",
+    "V-MULTI"
+  ],
+  "package": "IM-03",
+  "base_commit": "bf07bb15c7c1c57b284e819b3ebadedce35cb9e2",
+  "scope": "Bound the effect of wake extension on the harmonic response differences between two finite grids without asserting a spatial limit.",
+  "provenance": {
+    "python": "3.12.3",
+    "python_flint": "0.8.0",
+    "platform": "Ubuntu 24.04 x86-64",
+    "numpy": "2.3.5",
+    "scipy": "1.16.3",
+    "arb_bits": 192,
+    "decimal_digits": 80
+  },
+  "verification": {
+    "original_rows": 16384,
+    "continuous_age_groups": 512,
+    "inverse_elements": 67108864,
+    "grid_comparisons": 16,
+    "integer_checks": 64,
+    "decimal_checks": 64,
+    "probe_rows": 40,
+    "spatial_limit_certified": false
+  },
+  "sources": [
+    {
+      "id": "A5-01",
+      "hint": "docs/requirements/practical-acceptance-plan.md",
+      "sha256": "050213606ad95a1cab93ece3a0500f5b7444cafcb24f9b5e064f4f0466890c0f"
+    },
+    {
+      "id": "earlier-semi-infinite",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-even-chord-v1/result.json",
+      "sha256": "ce0a76e231b34d781461070c02e7912ba140e69487a2bb755998ad5d085d6eee"
+    },
+    {
+      "id": "earlier-grid",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-even-chord-v1/archive.json",
+      "sha256": "b6e1a74f0a13da180095aab269c8f4bd76bb04f9fc410df74ff0c7d7893e98d7"
+    },
+    {
+      "id": "earlier-finite",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-positive-observations-v1/ideal-observations.json",
+      "sha256": "c16d390181cd7b3148c54cf847216eaccc5378a00db221ab8144bfdc762d70f9"
+    },
+    {
+      "id": "leg-comparison",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-separated-budget-v1/separate.py",
+      "sha256": "f4e4b4018226f3640fc2b6fdd46dfff813de77c2f52ccd400a87c1344c5ed8cf"
+    },
+    {
+      "id": "wake-correction",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-signed-tail-v1/signed_tail.py",
+      "sha256": "92f38ff3c483a5d621273c3a9daaebbf2b29dc158256e4b4101e16881ad6669d"
+    },
+    {
+      "id": "inputs",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m64-even-chord-v1/input-SHA256SUMS",
+      "sha256": "fafb96bed054ae4e3e54ef722d97f5f71122263f1a63db87010931b5bb507946"
+    },
+    {
+      "id": "formal-actions-observations.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/actions/observations.json",
+      "sha256": "d8cd2cf8bd5c836111da74f24c30e637015a4a3db78822d150b473bbe2691996"
+    },
+    {
+      "id": "formal-actions-ticket.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/actions/ticket.json",
+      "sha256": "7d06613f0cd75d1ab8a55fcaf1bfffbb57fbafc3d10d609ed094202c5421ee0f"
+    },
+    {
+      "id": "formal-age-owner.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/age/owner.json",
+      "sha256": "39cd117bda96d61f58772ccb5fbf9768f06f6959a9f2d89b531d81918b1107a2"
+    },
+    {
+      "id": "formal-age-summary.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/age/summary.json",
+      "sha256": "1ba1529d0cfd4f1fc8ae74c6a2b060f11ad12ee36449adc2efe2cf8fd1b84f65"
+    },
+    {
+      "id": "formal-defect-owner.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/defect/owner.json",
+      "sha256": "afdac7b4c09502f37a563b1b97231e07b20cd724eccf2ab1732d74273af08707"
+    },
+    {
+      "id": "formal-defect-summary.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/defect/summary.json",
+      "sha256": "ddeeb0335be1833cf9ff0afa1b9226ec74893b1147592f9d17773e0620017065"
+    },
+    {
+      "id": "formal-even-columns-complete.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/even/columns-complete.json",
+      "sha256": "b46e41a7a1a04d1c50536b9ea7834b47d405c107b260180a6c323c98fdd51764"
+    },
+    {
+      "id": "formal-even-lu.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/even/lu.json",
+      "sha256": "89570532ed32fa9391bdc8146cb99fc892b3178b8f465fdac6ff1222619923ad"
+    },
+    {
+      "id": "formal-even-system.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/even/system.json",
+      "sha256": "a5df7ad90162a989b406e9f46e966e2281986511eeb46274f269bc8738be831c"
+    },
+    {
+      "id": "formal-matrix-archive.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/matrix/archive.json",
+      "sha256": "face0b6a240d93621831434f4a13cdcdcfa549533e34422d46ecb87783aa5304"
+    },
+    {
+      "id": "formal-matrix-ticket.json",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal/matrix/ticket.json",
+      "sha256": "c007330b7b9f7a057310645cb2729f681122e9c72f2f438abb2f2978e5b407a4"
+    },
+    {
+      "id": "frozen-advance.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/advance.py",
+      "sha256": "08f08f18ad844459e1d9106e3b9fdc6a28a08676d8eb4fef7354de2282a48c8a"
+    },
+    {
+      "id": "frozen-age_blocks.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/age_blocks.py",
+      "sha256": "8b3a2f14675c7069cf08ab96047c708f69be96c5746cda2fbcf5abe5e1b8a90e"
+    },
+    {
+      "id": "frozen-age_proof.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/age_proof.py",
+      "sha256": "3139e174bb8ca77491962325f4a8cfbb0e9a117f57a004b4afb6e65c4f05adb9"
+    },
+    {
+      "id": "frozen-audit_formal.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/audit_formal.py",
+      "sha256": "bdce8aaa81684887005c65af300e34e3866ec1c9c93f5433faf5b0c85df1935b"
+    },
+    {
+      "id": "frozen-check_actions.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/check_actions.py",
+      "sha256": "65f4114a75d14331b32d33cd47c35da05dcdb1f623b7d27c23ad9798b2de98ef"
+    },
+    {
+      "id": "frozen-check_advance.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/check_advance.py",
+      "sha256": "c7dd26b19701fa5002b6275f2fb568cb7d9574dc0fa15777e3448f43aea0f2c8"
+    },
+    {
+      "id": "frozen-check_age.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/check_age.py",
+      "sha256": "b20e36060a68d084b4b1726a5d6e8a5284708393e22f9c937944285b9a207c6b"
+    },
+    {
+      "id": "frozen-check_defect.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/check_defect.py",
+      "sha256": "52a505098a541b1614e63f38c4f3706cc77a4952cc8e1301c3e8a25d9eb57a30"
+    },
+    {
+      "id": "frozen-check_defect_batch.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/check_defect_batch.py",
+      "sha256": "e1cb5d4aff5f27da3af154a59a86b4a083cb742e40f78e673176ccf6b24aa632"
+    },
+    {
+      "id": "frozen-check_direct.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/check_direct.py",
+      "sha256": "be62f989646c9e84e80cc8af13a01726be9ca67329a16f6269d6872eca93cdc5"
+    },
+    {
+      "id": "frozen-check_handoff.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/check_handoff.py",
+      "sha256": "548eb88a80201e0ff577a4429845b8136e7e6d181e173387838f73155bb943dc"
+    },
+    {
+      "id": "frozen-check_lu.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/check_lu.py",
+      "sha256": "33d59ac1c5a84430ad42ef25bdf536d2c0330ada8f3cf7564579d91edb12c3f7"
+    },
+    {
+      "id": "frozen-check_pilot.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/check_pilot.py",
+      "sha256": "691b23c15bc1758f5a413a1fc63d5cafa478fee3552c05dd4950fee9b24eac62"
+    },
+    {
+      "id": "frozen-compare_direct.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/compare_direct.py",
+      "sha256": "825498f86d97374cb7df56df4f8ee7d6c1791b4eaca578241cea2391d863da52"
+    },
+    {
+      "id": "frozen-even_lu.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/even_lu.py",
+      "sha256": "f7a5e9272ee9bbbd0b1db8c91061c0ac235574c38bf413c3847397056f468562"
+    },
+    {
+      "id": "frozen-formal_lu.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/formal_lu.py",
+      "sha256": "f6304d69e56764ad6e1686044ec76d66669adb5b72a6dd609524469253f2e28b"
+    },
+    {
+      "id": "frozen-inverse_defect.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/inverse_defect.py",
+      "sha256": "0c0867ab3fb0e91d6a97f52aaa7568b1059ebe50f2e47540b5249b343a156d4e"
+    },
+    {
+      "id": "frozen-original_actions.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/original_actions.py",
+      "sha256": "433f228cee1f33cebdb485a2b5826e595c0c9ea6a93538af8879dda8f100a844"
+    },
+    {
+      "id": "frozen-recover.py",
+      "hint": "docs/verification/IM-03/vmulti-harmonic-v1/dihedral-m128n256-recovery-v1/recover.py",
+      "sha256": "a4b2e00ae08aff28c119c627fc27853d0245a12a8ff6e6d7ea1e939cfedf1719"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "vmulti-extension-age_axis.py",
+      "file": "age_axis.py",
+      "sha256": "8b072f72790958f0d913e491695790282398cd224ac20595380f778d410aeaa0"
+    },
+    {
+      "id": "vmulti-extension-audit.json",
+      "file": "audit.json",
+      "sha256": "eb43f0cca45edb0d0342d0ace717845caf2453063232cfd8e6ed9764b678ced2"
+    },
+    {
+      "id": "vmulti-extension-audit_axis.py",
+      "file": "audit_axis.py",
+      "sha256": "df679add2ce23df3fa4039a73c5ba73358fea95f67ac906bb0c19a3cf13b9b11"
+    },
+    {
+      "id": "vmulti-extension-check_axis.py",
+      "file": "check_axis.py",
+      "sha256": "c915fa93f1164466c8869e831195e459b34c9095151d930201fca89a197e2aea"
+    },
+    {
+      "id": "vmulti-extension-check_grids.py",
+      "file": "check_grids.py",
+      "sha256": "d9c9206da686d761d74b6087cea7aba84f725b8e65bfc59d6705387c83ee91bc"
+    },
+    {
+      "id": "vmulti-extension-coefficients.py",
+      "file": "coefficients.py",
+      "sha256": "c062e3130a604db2bc3d55416d0153e7073d7dd88a4e8b0c815c3add2d4ea7a5"
+    },
+    {
+      "id": "vmulti-extension-compare_grids.py",
+      "file": "compare_grids.py",
+      "sha256": "28fc857452b2a072b6cf0c9ceeb14efb068d5b44237ff5db65a4c0ef0b6dc9cb"
+    },
+    {
+      "id": "vmulti-extension-comparison.json",
+      "file": "comparison.json",
+      "sha256": "b01d8512fbc0eca921830e357c7a49460cec986fa4d3dfbd0c18ba1a87cbd2cd"
+    },
+    {
+      "id": "vmulti-extension-probe.json",
+      "file": "probe.json",
+      "sha256": "6027300dbe01cd92c6b35d5d31b5ee4306e043e0bf3bbdae3d231e293c840e5a"
+    },
+    {
+      "id": "vmulti-extension-probe.py",
+      "file": "probe.py",
+      "sha256": "3799a578a745036c3297ef69fb0c20eb07af637db8e2fd92522262b325d8b89b"
+    },
+    {
+      "id": "vmulti-extension-replay.sh",
+      "file": "replay.sh",
+      "sha256": "115c7ff6c8b86abbe42e44ba744b26066b61c7b7b701c0cd1aaf6bb2f955478a"
+    },
+    {
+      "id": "vmulti-extension-saved-actions-observations.json",
+      "file": "saved/actions/observations.json",
+      "sha256": "a3f007ef27fbffd5fd4e2a298af9a7e3791ddb6e8c32ffda93ed290a9c7dda8c"
+    },
+    {
+      "id": "vmulti-extension-saved-actions-ticket.json",
+      "file": "saved/actions/ticket.json",
+      "sha256": "826a3db3c02d7e2fc44a144dc1db7c18f04e19f432309a8f91fe97ccd6cd26c3"
+    },
+    {
+      "id": "vmulti-extension-saved-age-owner.json",
+      "file": "saved/age/owner.json",
+      "sha256": "e67465b9dca1d9568a4c7b225e4327923f7a7c502cf5af60256188d9425d3ed2"
+    },
+    {
+      "id": "vmulti-extension-saved-age-summary.json",
+      "file": "saved/age/summary.json",
+      "sha256": "b3a4e4a049016b16053ac0264c7c7e73e030fa0c31871611cc3b04134e7dc7e2"
+    },
+    {
+      "id": "vmulti-extension-saved-defect-owner.json",
+      "file": "saved/defect/owner.json",
+      "sha256": "fb8daecda087afd45030c2dfbe143390410520eb90e2ef5bc58babb9f30dcb85"
+    },
+    {
+      "id": "vmulti-extension-saved-defect-summary.json",
+      "file": "saved/defect/summary.json",
+      "sha256": "d2a92884ecbdd0010ec343160a7cc55810f138b64e84f158d63613524d8f9a98"
+    },
+    {
+      "id": "vmulti-extension-saved-even-columns-complete.json",
+      "file": "saved/even/columns-complete.json",
+      "sha256": "841b5e4cdbcf4d51f4900e1817d361c85b26e569433287c5daeecdff111235e0"
+    },
+    {
+      "id": "vmulti-extension-saved-even-lu.json",
+      "file": "saved/even/lu.json",
+      "sha256": "778b6cedb440b5ea715df29fb12d1cf59cc3057fd7cf85f27a2b2750e5cafbbf"
+    },
+    {
+      "id": "vmulti-extension-saved-even-system.json",
+      "file": "saved/even/system.json",
+      "sha256": "f0e22553f24035503c96932ff416ba493768a6e849a5450a4d228152b5fca229"
+    },
+    {
+      "id": "vmulti-extension-saved-matrix-archive.json",
+      "file": "saved/matrix/archive.json",
+      "sha256": "748949f40e3960ec524f8bad1a8b65e7e449dbd929d307a21c87cc249568d8d2"
+    },
+    {
+      "id": "vmulti-extension-saved-matrix-ticket.json",
+      "file": "saved/matrix/ticket.json",
+      "sha256": "b5b15200d1e5ec939db1e13509275e6095ec56e538009ece06547c2067ea535f"
+    },
+    {
+      "id": "vmulti-extension-solve_axis.py",
+      "file": "solve_axis.py",
+      "sha256": "fd7361ad7272e4e1c7fcc69f994156a9ad23bee4b6e5e7ac0cd2d16fe5675b8a"
+    },
+    {
+      "id": "vmulti-extension-verification.md",
+      "file": "verification.md",
+      "sha256": "1ef1c2acc350c8fba2b5f87b28eb7a6d3afb0e27cb971967f46524f49f8aaf5c"
+    }
+  ]
+}

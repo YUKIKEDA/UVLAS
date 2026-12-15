@@ -161,21 +161,23 @@ void uncondition_displacement(const PgPreparedPatch& patch, std::span<const Cart
 void sum_basis(const PgRankPreparation& rank, std::span<const Cartesian> raw, core::Index axis,
                std::span<const R, 3> scale, std::span<Cartesian> cells, ReferenceArithmetic& math) {
     R factor, product;
+    R coefficient;
     const auto rows = partition_take(rank.rows());
     for (std::size_t i = 0; i < raw.size(); ++i) {
         math.visit(1);
         if (zero(raw[i]))
             continue;
         const PgRankBasisColumn column{partition_index(i)};
-        for (auto index : partition_take(rank.basis_indices(column))) {
+        const auto source = PgComposedBasis::source_column(rank, column);
+        for (std::size_t entry = 0; entry < source.rows.size(); ++entry) {
             math.charge();
-            const auto row_index = static_cast<core::Index>(index);
+            const auto row_index = static_cast<core::Index>(source.rows[entry]);
             const auto& row = reference_at(rows, row_index);
             const auto depth = static_cast<unsigned>(row.field);
             const auto u = static_cast<unsigned>(row.powers.first);
             const auto v = static_cast<unsigned>(row.powers.second);
-            const auto coefficient =
-                partition_take(rank.basis(column, row_index, math.leaf_limits, math.plan));
+            coefficient =
+                rank_exact(source.values[entry], math.leaf_limits, math.plan, &coefficient);
             store_product(coefficient, scale[depth], factor, math);
             const auto slot =
                 cell_index(row.cell, axis) * placement_slots + placement_key(u, v, depth);
@@ -457,6 +459,28 @@ auto planar_volume_powers(const VolumeDomain& domain, const R& axis_scale,
     fill_volume_powers<gradient_degree>(domain, axis_scale, math, powers.values());
     return powers;
 }
+
+// Reuse only the array. Release the temporary numbers on all exits, including
+// a cancelled pullback or a retry on the rational path.
+template <class T>
+struct PullbackRows {
+    core::PlannedBuffer<T>& storage;
+
+    PullbackRows(core::PlannedBuffer<T>& buffer, std::size_t count, ReferenceArithmetic& math)
+        : storage(buffer) {
+        if (storage.size() < count)
+            storage = allocate<T>(math, count);
+        else
+            clear();
+    }
+    ~PullbackRows() {
+        clear();
+    }
+    void clear() noexcept {
+        for (auto& row : storage.values())
+            row = {};
+    }
+};
 
 // Integer tables share one resource policy. A width overflow may still
 // fit term-by-term rational evaluation. All outputs start empty and are
@@ -747,12 +771,14 @@ void pull_shape_dual(std::span<const Tensor> gradient, const std::array<Cartesia
 void raw_rows(const PgRankPreparation& rank, PgCellIndex cell, std::span<const Cartesian> dual,
               std::span<Cartesian> output, ReferenceArithmetic& math) {
     R scratch;
+    R coefficient;
     const auto rows = partition_take(rank.rows());
     for (std::size_t i = 0; i < output.size(); ++i) {
         const PgRankBasisColumn column{partition_index(i)};
-        for (auto index : partition_take(rank.basis_indices(column))) {
+        const auto source = PgComposedBasis::source_column(rank, column);
+        for (std::size_t entry = 0; entry < source.rows.size(); ++entry) {
             math.visit(1);
-            const auto row_index = static_cast<core::Index>(index);
+            const auto row_index = static_cast<core::Index>(source.rows[entry]);
             const auto& row = reference_at(rows, row_index);
             if (row.cell != cell)
                 continue;
@@ -762,8 +788,8 @@ void raw_rows(const PgRankPreparation& rank, PgCellIndex cell, std::span<const C
             if (zero(piece))
                 continue;
             math.charge();
-            const auto coefficient =
-                partition_take(rank.basis(column, row_index, math.leaf_limits, math.plan));
+            coefficient =
+                rank_exact(source.values[entry], math.leaf_limits, math.plan, &coefficient);
             for (unsigned axis = 0; axis < dimension; ++axis)
                 if (piece[axis].sign() != 0)
                     add_scaled(output[i][axis], coefficient, piece[axis], scratch, math);
@@ -851,10 +877,12 @@ void raw_basis_gradient(const PgRankPreparation& rank, PgRankBasisColumn column,
     // Each temporary has a distinct owner. The previous accumulator is
     // available as scratch only after its replacement has been admitted.
     R scaled, factor, product, contribution, sum;
+    R raw;
     const auto rows = partition_take(rank.rows());
-    for (auto index : partition_take(rank.basis_indices(column))) {
+    const auto source = PgComposedBasis::source_column(rank, column);
+    for (std::size_t entry = 0; entry < source.rows.size(); ++entry) {
         math.visit(1);
-        const auto row_index = static_cast<core::Index>(index);
+        const auto row_index = static_cast<core::Index>(source.rows[entry]);
         const auto& row = reference_at(rows, row_index);
         if (row.cell != cell)
             continue;
@@ -862,7 +890,7 @@ void raw_basis_gradient(const PgRankPreparation& rank, PgRankBasisColumn column,
         const std::array powers{static_cast<unsigned>(row.powers.first),
                                 static_cast<unsigned>(row.powers.second), depth};
         math.charge();
-        const auto raw = partition_take(rank.basis(column, row_index, math.leaf_limits, math.plan));
+        raw = rank_exact(source.values[entry], math.leaf_limits, math.plan, &raw);
         store_product(raw, scale[depth], scaled, math);
         for (unsigned direction = 0; direction < dimension; ++direction) {
             if (powers[direction] == 0)
@@ -1216,17 +1244,39 @@ PgFlatPlacement::centered_direction_parity(const PgPreparedPatch& patch,
     return result;
 }
 
+struct PgFlatGradientScratch::State {
+    std::array<PlanarPowers<gradient_degree>, 2> powers;
+    std::array<Tensor, gradient_slots> local;
+
+    // Both transforms accumulate. Drop exact numbers even when a volume aborts.
+    struct Reset {
+        State& state;
+        ~Reset() {
+            for (auto& axis : state.powers)
+                for (auto& row : axis)
+                    for (auto& value : row)
+                        value = {};
+            for (auto& tensor : state.local)
+                tensor = {};
+        }
+    };
+};
+
+PgFlatGradientScratch::PgFlatGradientScratch(core::ResourcePlan& memory) noexcept
+    : memory_(memory) {}
+PgFlatGradientScratch::~PgFlatGradientScratch() = default;
+
 core::Result<PgFlatVolumeGradient>
 PgFlatPlacement::gradient(const PgPreparedPatch& patch, core::Index volume,
-                          const PgReferenceLimits& limits,
-                          core::ResourcePlan& memory) const noexcept {
+                          const PgReferenceLimits& limits, core::ResourcePlan& memory,
+                          PgFlatGradientScratch* scratchpad) const noexcept {
     return core::guard_entry(
         operation, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<PgFlatVolumeGradient> {
             try {
                 ReferenceArithmetic math{limits, memory};
                 math.cancel();
-                if (cells_.size() == 0)
+                if (cells_.size() == 0 || (scratchpad && &scratchpad->memory_ != &memory))
                     partition_fail(core::FailureCode::InvalidInput);
                 if (partition_take(patch.info()).identity != patch_)
                     partition_fail(core::FailureCode::StaleGeneration);
@@ -1259,11 +1309,16 @@ PgFlatPlacement::gradient(const PgPreparedPatch& patch, core::Index volume,
                         constant[std::size_t{4} * axis] = math.constant("1");
                 } else {
                     const auto axis_scale = index_value(math, 2 * cell_axis_);
-                    const auto powers = planar_volume_powers(domain, axis_scale, math);
+                    PgFlatGradientScratch temporary{memory};
+                    auto& storage = scratchpad ? *scratchpad : temporary;
+                    if (storage.state_.size() == 0)
+                        storage.state_ = allocate<PgFlatGradientScratch::State>(math, 1);
+                    auto& state = storage.state_.values().front();
+                    const PgFlatGradientScratch::State::Reset reset{state};
+                    fill_volume_powers<gradient_degree>(domain, axis_scale, math, state.powers);
                     const auto zeta = layer_powers(domain.layer, math);
-                    auto local = allocate<Tensor>(math, gradient_slots);
-                    differentiate(cell, inverse_, local.values(), math);
-                    canonicalize(local.values(), powers.values()[0], powers.values()[1], zeta,
+                    differentiate(cell, inverse_, state.local, math);
+                    canonicalize(state.local, state.powers[0], state.powers[1], zeta,
                                  output.values(), kind_, math);
                 }
                 math.cancel();
@@ -1395,28 +1450,36 @@ void verify_pg_flat_gradient_domain(const PgPreparedPatch& patch,
 core::Result<core::PlannedBuffer<PgCartesianExactPosition>>
 scatter_pg_flat_gradient(const PgPreparedPatch& patch, const PgFlatVolumeGradient& gradient,
                          std::span<const PgFlatGradientDual> dual, const PgReferenceLimits& limits,
-                         core::ResourcePlan& memory, PgReferenceCallInfo& spent) noexcept {
+                         core::ResourcePlan& memory, PgReferenceCallInfo& spent,
+                         PgFlatActionScratch* scratch) noexcept {
     ReferenceArithmetic math{limits, memory};
     auto outcome = core::guard_entry(
         operation, core::FailureCode::InvalidInput, {},
         [&]() -> core::Result<core::PlannedBuffer<PgCartesianExactPosition>> {
             try {
                 math.cancel();
-                if (dual.size() != gradient_slots)
+                if (dual.size() != gradient_slots || (scratch && &scratch->memory != &memory))
                     partition_fail(core::FailureCode::InvalidInput);
+                // The fixed-size cell array is overwritten before any input is read.
+                if (scratch && scratch->cell_dual.size() != 0) {
+                    const auto cells = scratch->cell_dual.values();
+                    if (cells.size() != gradient_slots || cells.data() == dual.data())
+                        partition_fail(core::FailureCode::InvalidInput);
+                }
                 const auto owned_domain = placement_domain(patch, gradient, math);
                 const auto& [rank, graph, frame, domain, thickness, count] = owned_domain;
-                constexpr std::uint64_t scratch =
+                constexpr std::uint64_t live =
                     2 * gradient_slots * components + 2 * (gradient_degree + 1) * plane_slots +
                     dimension * placement_slots + reference_live_rationals;
-                math.admit(
-                    partition_add(scratch, partition_mul(std::uint64_t{2} * dimension, count)));
+                math.admit(partition_add(live, partition_mul(std::uint64_t{2} * dimension, count)));
                 const auto axis_scale = index_value(math, 4 * graph.n);
                 const auto powers = planar_volume_powers(domain, axis_scale, math);
                 const auto zeta = layer_powers(domain.layer, math);
-                auto local = allocate<Tensor>(math, gradient_slots);
-                pull_cell_dual(dual, powers.values()[0], powers.values()[1], zeta, local.values(),
-                               math);
+                PgFlatActionScratch temporary{memory};
+                auto& work = scratch ? *scratch : temporary;
+                const PullbackRows local{work.cell_dual, gradient_slots, math};
+                pull_cell_dual(dual, powers.values()[0], powers.values()[1], zeta,
+                               work.cell_dual.values().first(gradient_slots), math);
 
                 const auto two = math.constant("2");
                 require_measure(owned_domain, gradient, two, math);
@@ -1424,12 +1487,15 @@ scatter_pg_flat_gradient(const PgPreparedPatch& patch, const PgFlatVolumeGradien
                 const std::array scales{math.constant("1"), math.copy(h),
                                         math.div(math.square(h), two)};
                 const auto inverse = inverse_cell(frame, graph, thickness, axis_scale, math);
-                auto shapes = allocate<Cartesian>(math, placement_slots);
-                pull_shape_dual(local.values(), inverse, scales, shapes.values(), math);
-                auto raw = allocate<Cartesian>(math, count);
-                raw_rows(rank, domain.cell, shapes.values(), raw.values(), math);
+                const PullbackRows shapes{work.shape_dual, placement_slots, math};
+                pull_shape_dual(work.cell_dual.values().first(gradient_slots), inverse, scales,
+                                work.shape_dual.values().first(placement_slots), math);
+                const PullbackRows raw{work.raw_force, count, math};
+                raw_rows(rank, domain.cell, work.shape_dual.values().first(placement_slots),
+                         work.raw_force.values().first(count), math);
                 auto result = allocate<Cartesian>(math, count);
-                condition_force(patch.conditioning(), raw.values(), result.values(), math);
+                condition_force(patch.conditioning(), work.raw_force.values().first(count),
+                                result.values(), math);
                 return result;
             } catch (const PartitionAbort& error) {
                 return std::unexpected(error.failure);

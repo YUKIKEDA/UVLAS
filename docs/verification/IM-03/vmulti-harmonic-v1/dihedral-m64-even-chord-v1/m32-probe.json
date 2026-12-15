@@ -1,0 +1,45 @@
+{
+  "case": [
+    5,
+    32,
+    128
+  ],
+  "full_archive_sha256": "b07447b8b45f0b6ee2459c13969a14cbcdbcdbccd890a3768b4a6d8669cb7191",
+  "original_mirror_l1_upper": "[1.529445377933555733397409884e-9 +/- 3.67e-37]",
+  "reflection_probe": {
+    "full_original_primal_upper": "[5.395278543374182333991484484e-9 +/- 2.97e-37]",
+    "half_bridge_primal_upper": "[2.351696536845810091058664607e-7 +/- 1.60e-35]",
+    "full_original_dual_upper": "[4.235766137063584272191387473e-9 +/- 1.28e-37]",
+    "half_bridge_dual_upper": "[3.027824341127710842678130293e-6 +/- 1.85e-34]",
+    "checked_original_rows": 8192,
+    "checked_original_cols": 8192,
+    "independent_accumulator_mantissa": 64
+  },
+  "finite_center": {
+    "real": "[1301.92569 +/- 8.31e-6]",
+    "imag": "[-8074.2488 +/- 2.39e-5]"
+  },
+  "finite_radius": "[0.01113746921992800314207154368 +/- 1.93e-30]",
+  "receipt": {
+    "fold_rounding_l1_upper": "[1.860037217360306647252717629e-13 +/- 3.27e-41]",
+    "archive_inverse_bound": "[3.436152678341093734112503216 +/- 9.08e-29]",
+    "inverse_eta": "[5.300127153453225580701446714e-5 +/- 4.51e-33]",
+    "exact_integer_cap": 1688171289403392,
+    "primal_and_dual_sha256": "24542e60203a1ccf779e17d5b4c93831d7198c0fa13b0ee20c2610c7b5873fa0",
+    "record": {
+      "wing_quantity": "tail_My",
+      "drive": "main-pitch",
+      "corrected_frozen": {
+        "real": "[1301.92569 +/- 8.30e-6]",
+        "imag": "[-8074.2488 +/- 2.38e-5]"
+      },
+      "primal_residual_inf": "[1.572385988080071683725691400e-7 +/- 4.69e-35]",
+      "dual_residual_l1": "[9.534226369396469838416104689e-7 +/- 1.03e-35]",
+      "gamma_inf": "[50.94760463938749110588028029 +/- 4.49e-27]",
+      "dual_l1": "[1356.144839250910553070060176 +/- 4.99e-25]"
+    },
+    "total_seconds": 32.1704937099712,
+    "inverse_and_residual_seconds": 24.003097245004028,
+    "peak_rss_kib": 3137492
+  }
+}

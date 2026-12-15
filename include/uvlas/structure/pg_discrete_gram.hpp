@@ -6,6 +6,9 @@
 #include <variant>
 
 namespace uvlas::structure {
+namespace detail {
+struct PgChartGram;
+}
 
 /// Weight in the unit triangle and unit depth coordinates of the selected volume.
 /// The exact physical Jacobian already includes the partition and layer map.
@@ -151,10 +154,13 @@ public:
                          core::ResourcePlan&) && noexcept;
 
 private:
+    friend struct detail::PgChartGram;
     using RuleInput = std::variant<std::span<const PgDiscreteVolumePoint>, PgVolumeProductRule>;
-    [[nodiscard]] static core::Result<PgDiscreteGram>
+    template <class Output = PgDiscreteGram>
+    [[nodiscard]] static core::Result<Output>
     prepare_rule(PgReferenceBasis&&, RuleInput, PgDiscreteGramGrid, const PgDiscreteGramLimits&,
-                 core::Workspace&, core::ResourcePlan&) noexcept;
+                 core::Workspace&, core::ResourcePlan&,
+                 const detail::PgChartGram* = nullptr) noexcept;
 
     PgDiscreteGram(PgReferenceBasis&&, core::PlannedBuffer<PgGramEntry>, std::uint32_t,
                    core::PlannedBuffer<PgOwnedDiscreteVolumePoint>, PgDiscreteGramExecution,

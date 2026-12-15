@@ -77,7 +77,7 @@ set(UVLAS_STRUCTURE_SOURCES src/structure/exact_polynomial.cpp src/structure/pg_
     src/structure/pg_flat_placement.cpp src/structure/pg_flat_orientation.cpp
     src/structure/pg_flat_line_search.cpp src/structure/pg_flat_correction.cpp
     src/structure/pg_flat_elastic_action.cpp src/structure/pg_flat_reduction.cpp
-    src/structure/pg_flat_sparse_tangent.cpp
+    src/structure/pg_flat_sparse_tangent.cpp src/structure/pg_flat_joint_response.cpp
     src/structure/pg_shell_material.cpp src/structure/beam_section.cpp
     src/structure/beam_reference_log.cpp)
 find_package(Threads REQUIRED)
@@ -191,6 +191,7 @@ add_library(uvlas_coupling STATIC src/coupling/case_flow_clock.cpp
                          src/coupling/case_pg_flat_newton_policy.cpp
                          src/coupling/case_pg_flat_convergence.cpp
                          src/coupling/case_pg_flat_observation_csv.cpp
+                         src/coupling/case_pg_flat_visualization.cpp
                          src/coupling/case_pg_flat_equilibrium.cpp
                          src/coupling/case_pg_flat_replay.cpp
                          src/coupling/case_pg_flat_modal_two_word.cpp

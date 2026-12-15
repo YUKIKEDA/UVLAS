@@ -1,0 +1,498 @@
+{
+  "chord": {
+    "coarse_increment": {
+      "signed_amplitude_relative_percent": {
+        "owner": [
+          "main_Fz",
+          "tail-heave"
+        ],
+        "upper": "[0.963813439022488 +/- 2.73e-16]"
+      },
+      "signed_phase_deg": {
+        "owner": [
+          "tail_My",
+          "main-pitch"
+        ],
+        "upper": "[1.51599322073184 +/- 3.40e-15]"
+      }
+    },
+    "new_increment": {
+      "signed_amplitude_relative_percent": {
+        "owner": [
+          "main_My",
+          "tail-heave"
+        ],
+        "upper": "[0.574243068705982 +/- 2.96e-16]"
+      },
+      "signed_phase_deg": {
+        "owner": [
+          "tail_My",
+          "main-pitch"
+        ],
+        "upper": "[0.828269369900454 +/- 3.34e-17]"
+      }
+    },
+    "semi_infinite_new_increment": {
+      "signed_amplitude_relative_percent": {
+        "owner": [
+          "main_My",
+          "tail-heave"
+        ],
+        "upper": "[0.858409611508250 +/- 2.37e-16]"
+      },
+      "signed_phase_deg": {
+        "owner": [
+          "main_My",
+          "tail-pitch"
+        ],
+        "upper": "[0.968556154053658 +/- 2.47e-16]"
+      }
+    },
+    "phase_contraction": {
+      "latest_increment_exceeds_whole_axis_budget": 8,
+      "candidate_single_q_cannot_prove_budget": 16,
+      "finer_single_q_cannot_prove_budget": 10,
+      "strict_pair_excludes_common_limit": 0
+    },
+    "log_amplitude_contraction": {
+      "latest_increment_exceeds_whole_axis_budget": 0,
+      "candidate_single_q_cannot_prove_budget": 10,
+      "finer_single_q_cannot_prove_budget": 0,
+      "strict_pair_excludes_common_limit": 0
+    },
+    "semi_infinite_phase_contraction": {
+      "latest_increment_exceeds_whole_axis_budget": 6,
+      "candidate_single_q_cannot_prove_budget": 16,
+      "finer_single_q_cannot_prove_budget": 5,
+      "strict_pair_excludes_common_limit": 0
+    },
+    "semi_infinite_log_amplitude_contraction": {
+      "latest_increment_exceeds_whole_axis_budget": 0,
+      "candidate_single_q_cannot_prove_budget": 1,
+      "finer_single_q_cannot_prove_budget": 0,
+      "strict_pair_excludes_common_limit": 0
+    },
+    "semi_infinite_first_increment_exceeds_joint_headroom_count": 10,
+    "primary": {
+      "wing_quantity": "tail_My",
+      "drive": "main-pitch",
+      "coarse_increment": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.8997534401717075525084510446 +/- 4.06e-29]",
+          "upper": "[-0.8994754403827300848206505179 +/- 4.06e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[-1.515993220731616020202636719 +/- 2.50e-28]",
+          "upper": "-1.515833057463169097900390625"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.009035456322409984863952558953 +/- 3.16e-31]",
+          "upper": "[0.009038252223200871071639994625 +/- 2.2e-33]"
+        },
+        "absolute_complex_si": {
+          "lower": "[231.7720506878815740492427722 +/- 4.13e-26]",
+          "upper": "[231.7952189041955080028856173 +/- 1.26e-26]"
+        }
+      },
+      "new_increment": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.4985610023143181024352088571 +/- 4.06e-29]",
+          "upper": "[-0.4982809536156764806946739554 +/- 4.06e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "-0.8282693699002265930175781250",
+          "upper": "[-0.8281087772920727729797363281 +/- 2.50e-29]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.004995269675606373027676454512 +/- 4.03e-31]",
+          "upper": "[0.004998075121714684598828171147 +/- 3.36e-32]"
+        },
+        "absolute_complex_si": {
+          "lower": "[125.8950668590696295723319054 +/- 3.67e-26]",
+          "upper": "[125.9181314689485589042305946 +/- 3.34e-26]"
+        }
+      },
+      "phase_contraction": {
+        "early": {
+          "lower": "1.515833057463169097900390625",
+          "upper": "[1.515993220731616020202636719 +/- 2.50e-28]"
+        },
+        "late": {
+          "lower": "[0.8281087772920727729797363281 +/- 2.50e-29]",
+          "upper": "0.8282693699002265930175781250"
+        },
+        "budget": "[0.6000000000000000000000000000 +/- 2.02e-29]",
+        "necessary_q_lower_for_observed_pair": "[0.5462483380317682013555637618 +/- 2.69e-29]",
+        "upper_observed_ratio": "[0.5464119982225360854621448203 +/- 3.72e-29]",
+        "candidate_q_ceiling": {
+          "lower": "-0.3804489560425281524658203125",
+          "upper": "-0.3801812902092933654785156250"
+        },
+        "finer_q_ceiling": {
+          "lower": "[0.4200888224877417087554931641 +/- 3.75e-29]",
+          "upper": "[0.4201360652223229408264160156 +/- 2.50e-29]"
+        },
+        "latest_increment_exceeds_whole_axis_budget": true,
+        "candidate_single_q_cannot_prove_budget": true,
+        "finer_single_q_cannot_prove_budget": true,
+        "strict_pair_excludes_common_limit": false
+      },
+      "log_amplitude_contraction": {
+        "early": {
+          "lower": "[0.009035456322409984863952558953 +/- 3.16e-31]",
+          "upper": "[0.009038252223200871071639994625 +/- 2.2e-33]"
+        },
+        "late": {
+          "lower": "[0.004995269675606373027676454512 +/- 4.03e-31]",
+          "upper": "[0.004998075121714684598828171147 +/- 3.36e-32]"
+        },
+        "budget": "[0.0099503308531680828482153575 +/- 5.23e-29]",
+        "necessary_q_lower_for_observed_pair": "[0.5526809334645136309222076787 +/- 1.61e-29]",
+        "upper_observed_ratio": "[0.5531624461864004092946546659 +/- 3.25e-29]",
+        "candidate_q_ceiling": {
+          "lower": "0.4976975917816162109375000000",
+          "upper": "[0.4979795413091778755187988281 +/- 2.50e-29]"
+        },
+        "finer_q_ceiling": {
+          "lower": "[0.6656449409201741218566894531 +/- 2.50e-29]",
+          "upper": "[0.6657698946073651313781738281 +/- 2.50e-29]"
+        },
+        "latest_increment_exceeds_whole_axis_budget": false,
+        "candidate_single_q_cannot_prove_budget": true,
+        "finer_single_q_cannot_prove_budget": false,
+        "strict_pair_excludes_common_limit": false
+      },
+      "semi_infinite_new_increment": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.5384458229527808725833892822 +/- 2.66e-29]",
+          "upper": "[-0.4583801142289303243160247803 +/- 2.66e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[-0.8512407867237925529479980469 +/- 2.50e-29]",
+          "upper": "[-0.8051373604685068130493164063 +/- 5.00e-29]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "0.004594311118125915527343750000",
+          "upper": "0.005399048328399658203125000000"
+        },
+        "absolute_complex_si": {
+          "lower": "[122.5944061726331710815429688 +/- 5.00e-26]",
+          "upper": "[129.2187921553850173950195313 +/- 5.00e-26]"
+        }
+      },
+      "semi_infinite_phase_contraction": {
+        "early": {
+          "lower": "[1.492839602753520011901855469 +/- 2.50e-28]",
+          "upper": "1.538986675441265106201171875"
+        },
+        "late": {
+          "lower": "[0.8051373604685068130493164063 +/- 5.00e-29]",
+          "upper": "[0.8512407867237925529479980469 +/- 2.50e-29]"
+        },
+        "budget": "[0.6000000000000000000000000000 +/- 2.02e-29]",
+        "necessary_q_lower_for_observed_pair": "[0.5231607091319710400831877355 +/- 1.22e-29]",
+        "upper_observed_ratio": "[0.5702158390986491977346119469 +/- 1.94e-29]",
+        "candidate_q_ceiling": {
+          "lower": "-0.4187346510589122772216796875",
+          "upper": "-0.3418955951929092407226562500"
+        },
+        "finer_q_ceiling": {
+          "lower": "[0.4134393152780830860137939453 +/- 1.25e-29]",
+          "upper": "[0.4270045189186930656433105469 +/- 2.50e-29]"
+        },
+        "latest_increment_exceeds_whole_axis_budget": true,
+        "candidate_single_q_cannot_prove_budget": true,
+        "finer_single_q_cannot_prove_budget": true,
+        "strict_pair_excludes_common_limit": false
+      },
+      "semi_infinite_log_amplitude_contraction": {
+        "early": {
+          "lower": "0.008634105324745178222656250000",
+          "upper": "0.009439602494239807128906250000"
+        },
+        "late": {
+          "lower": "0.004594311118125915527343750000",
+          "upper": "0.005399048328399658203125000000"
+        },
+        "budget": "[0.0099503308531680828482153575 +/- 5.23e-29]",
+        "necessary_q_lower_for_observed_pair": "[0.4867059943392145936500068668 +/- 7.63e-30]",
+        "upper_observed_ratio": "[0.6253164775423911636536221254 +/- 8.43e-30]",
+        "candidate_q_ceiling": {
+          "lower": "[0.4574001156724989414215087891 +/- 3.75e-29]",
+          "upper": "[0.5382755449973046779632568359 +/- 3.75e-29]"
+        },
+        "finer_q_ceiling": {
+          "lower": "0.6482562385499477386474609375",
+          "upper": "0.6841234676539897918701171875"
+        },
+        "latest_increment_exceeds_whole_axis_budget": false,
+        "candidate_single_q_cannot_prove_budget": false,
+        "finer_single_q_cannot_prove_budget": false,
+        "strict_pair_excludes_common_limit": false
+      },
+      "semi_infinite_first_increment_exceeds_joint_headroom": true,
+      "spatial_complex_remaining_si": "[80.04628938862754771956303844 +/- 3.37e-27]",
+      "spatial_budget_percent_of_baseline_lower": "[0.9700846378202989698217597095 +/- 4.25e-29]"
+    }
+  },
+  "span": {
+    "coarse_increment": {
+      "signed_amplitude_relative_percent": {
+        "owner": [
+          "main_My",
+          "tail-pitch"
+        ],
+        "upper": "[1.49999475107506 +/- 4.20e-15]"
+      },
+      "signed_phase_deg": {
+        "owner": [
+          "main_My",
+          "tail-heave"
+        ],
+        "upper": "[0.190046287378209 +/- 5.55e-17]"
+      }
+    },
+    "new_increment": {
+      "signed_amplitude_relative_percent": {
+        "owner": [
+          "main_My",
+          "tail-pitch"
+        ],
+        "upper": "[0.817777402713546 +/- 4.02e-16]"
+      },
+      "signed_phase_deg": {
+        "owner": [
+          "main_My",
+          "tail-heave"
+        ],
+        "upper": "[0.102885780979705 +/- 4.23e-16]"
+      }
+    },
+    "semi_infinite_new_increment": {
+      "signed_amplitude_relative_percent": {
+        "owner": [
+          "main_My",
+          "tail-pitch"
+        ],
+        "upper": "[1.09978933027014 +/- 1.59e-15]"
+      },
+      "signed_phase_deg": {
+        "owner": [
+          "main_My",
+          "tail-heave"
+        ],
+        "upper": "[0.266879872884601 +/- 4.11e-16]"
+      }
+    },
+    "phase_contraction": {
+      "latest_increment_exceeds_whole_axis_budget": 0,
+      "candidate_single_q_cannot_prove_budget": 0,
+      "finer_single_q_cannot_prove_budget": 0,
+      "strict_pair_excludes_common_limit": 0
+    },
+    "log_amplitude_contraction": {
+      "latest_increment_exceeds_whole_axis_budget": 0,
+      "candidate_single_q_cannot_prove_budget": 6,
+      "finer_single_q_cannot_prove_budget": 0,
+      "strict_pair_excludes_common_limit": 0
+    },
+    "semi_infinite_phase_contraction": {
+      "latest_increment_exceeds_whole_axis_budget": 0,
+      "candidate_single_q_cannot_prove_budget": 0,
+      "finer_single_q_cannot_prove_budget": 0,
+      "strict_pair_excludes_common_limit": 0
+    },
+    "semi_infinite_log_amplitude_contraction": {
+      "latest_increment_exceeds_whole_axis_budget": 0,
+      "candidate_single_q_cannot_prove_budget": 2,
+      "finer_single_q_cannot_prove_budget": 0,
+      "strict_pair_excludes_common_limit": 0
+    },
+    "semi_infinite_first_increment_exceeds_joint_headroom_count": 0,
+    "primary": {
+      "wing_quantity": "main_My",
+      "drive": "tail-pitch",
+      "coarse_increment": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-1.499994751069607445970177650 +/- 4.52e-28]",
+          "upper": "[-1.496355794366536429151892662 +/- 4.84e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.1484791706316173076629638672 +/- 1.25e-29]",
+          "upper": "[0.1505955143366008996963500977 +/- 4.38e-29]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.01507662981745738761674147099 +/- 2.57e-30]",
+          "upper": "[0.01511359959843616707075852901 +/- 2.57e-30]"
+        },
+        "absolute_complex_si": {
+          "lower": "[1.843616242218230061311601275 +/- 4.95e-28]",
+          "upper": "[1.848056682694403596300958270 +/- 1.24e-28]"
+        }
+      },
+      "new_increment": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.8177774027062696404755115509 +/- 3.33e-30]",
+          "upper": "[-0.8107238449083524756133556366 +/- 3.33e-30]"
+        },
+        "signed_phase_deg": {
+          "lower": "0.07798678427934646606445312500",
+          "upper": "[0.08206115220673382282257080078 +/- 1.25e-30]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.008140265941563029628014191985 +/- 1.31e-31]",
+          "upper": "[0.008211404085216145176673308015 +/- 1.31e-31]"
+        },
+        "absolute_complex_si": {
+          "lower": "[0.9836031092272605746984481811 +/- 3.98e-29]",
+          "upper": "[0.9920610342232976108789443970 +/- 4.00e-29]"
+        }
+      },
+      "phase_contraction": {
+        "early": {
+          "lower": "[0.1484791706316173076629638672 +/- 1.25e-29]",
+          "upper": "[0.1505955143366008996963500977 +/- 4.38e-29]"
+        },
+        "late": {
+          "lower": "0.07798678427934646606445312500",
+          "upper": "[0.08206115220673382282257080078 +/- 1.25e-30]"
+        },
+        "budget": "[0.6000000000000000000000000000 +/- 2.02e-29]",
+        "necessary_q_lower_for_observed_pair": "[0.5178559575488794761866904632 +/- 3.68e-29]",
+        "upper_observed_ratio": "[0.5526778729814620642419149492 +/- 4.01e-29]",
+        "candidate_q_ceiling": {
+          "lower": "[0.8632314121350646018981933594 +/- 2.50e-29]",
+          "upper": "[0.8700220268219709396362304688 +/- 5.00e-29]"
+        },
+        "finer_q_ceiling": {
+          "lower": "[0.8796865139156579971313476563 +/- 5.00e-29]",
+          "upper": "[0.8849730053916573524475097656 +/- 2.50e-29]"
+        },
+        "latest_increment_exceeds_whole_axis_budget": false,
+        "candidate_single_q_cannot_prove_budget": false,
+        "finer_single_q_cannot_prove_budget": false,
+        "strict_pair_excludes_common_limit": false
+      },
+      "log_amplitude_contraction": {
+        "early": {
+          "lower": "[0.01507662981745738761674147099 +/- 2.57e-30]",
+          "upper": "[0.01511359959843616707075852901 +/- 2.57e-30]"
+        },
+        "late": {
+          "lower": "[0.008140265941563029628014191985 +/- 1.31e-31]",
+          "upper": "[0.008211404085216145176673308015 +/- 1.31e-31]"
+        },
+        "budget": "[0.0099503308531680828482153575 +/- 5.23e-29]",
+        "necessary_q_lower_for_observed_pair": "[0.5386053725020820616022748550 +/- 1.23e-29]",
+        "upper_observed_ratio": "[0.5446445382447524419014049302 +/- 9.58e-30]",
+        "candidate_q_ceiling": {
+          "lower": "[0.1747606927528977394104003906 +/- 2.50e-29]",
+          "upper": "[0.1819100258871912956237792969 +/- 2.50e-29]"
+        },
+        "finer_q_ceiling": {
+          "lower": "0.5478733628988265991210937500",
+          "upper": "[0.5500277867540717124938964844 +/- 2.50e-29]"
+        },
+        "latest_increment_exceeds_whole_axis_budget": false,
+        "candidate_single_q_cannot_prove_budget": true,
+        "finer_single_q_cannot_prove_budget": false,
+        "strict_pair_excludes_common_limit": false
+      },
+      "semi_infinite_new_increment": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-1.099789329338818788528442383 +/- 1.88e-28]",
+          "upper": "[-0.5278910505585372447967529297 +/- 1.25e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[-0.08515744295436888933181762695 +/- 3.13e-30]",
+          "upper": "[0.2452053799061104655265808105 +/- 4.69e-29]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "0.005292885005474090576171875000",
+          "upper": "0.01105882972478866577148437500"
+        },
+        "absolute_complex_si": {
+          "lower": "[0.6444814070127904415130615234 +/- 3.75e-29]",
+          "upper": "[1.331182736437767744064331055 +/- 3.13e-28]"
+        }
+      },
+      "semi_infinite_phase_contraction": {
+        "early": {
+          "lower": "[-0.01396977575495839118957519531 +/- 2.50e-30]",
+          "upper": "[0.3130444618873298168182373047 +/- 1.25e-29]"
+        },
+        "late": {
+          "lower": "[-0.08515744295436888933181762695 +/- 3.13e-30]",
+          "upper": "[0.2452053799061104655265808105 +/- 4.69e-29]"
+        },
+        "budget": "[0.6000000000000000000000000000 +/- 2.02e-29]",
+        "necessary_q_lower_for_observed_pair": "[-0.2720298657927337623420255926 +/- 4.44e-29]",
+        "upper_observed_ratio": null,
+        "candidate_q_ceiling": {
+          "lower": "[0.5913243643008172512054443359 +/- 3.75e-29]",
+          "upper": "[1.141929072793573141098022461 +/- 6.25e-29]"
+        },
+        "finer_q_ceiling": {
+          "lower": "[0.7098866263404488563537597656 +/- 2.50e-29]",
+          "upper": "[1.165404832921922206878662109 +/- 3.75e-28]"
+        },
+        "latest_increment_exceeds_whole_axis_budget": false,
+        "candidate_single_q_cannot_prove_budget": false,
+        "finer_single_q_cannot_prove_budget": false,
+        "strict_pair_excludes_common_limit": false
+      },
+      "semi_infinite_log_amplitude_contraction": {
+        "early": {
+          "lower": "0.01224138587713241577148437500",
+          "upper": "0.01794888824224472045898437500"
+        },
+        "late": {
+          "lower": "0.005292885005474090576171875000",
+          "upper": "0.01105882972478866577148437500"
+        },
+        "budget": "[0.0099503308531680828482153575 +/- 5.23e-29]",
+        "necessary_q_lower_for_observed_pair": "[0.2948865096288633860773023824 +/- 2.91e-29]",
+        "upper_observed_ratio": "[0.9033968731797900318378878778 +/- 1.50e-29]",
+        "candidate_q_ceiling": {
+          "lower": "[-0.1114032249897718429565429688 +/- 5.00e-29]",
+          "upper": "0.4680694490671157836914062500"
+        },
+        "finer_q_ceiling": {
+          "lower": "[0.4736186745576560497283935547 +/- 1.25e-29]",
+          "upper": "[0.6527711092494428157806396484 +/- 3.75e-29]"
+        },
+        "latest_increment_exceeds_whole_axis_budget": false,
+        "candidate_single_q_cannot_prove_budget": false,
+        "finer_single_q_cannot_prove_budget": false,
+        "strict_pair_excludes_common_limit": false
+      },
+      "semi_infinite_first_increment_exceeds_joint_headroom": false,
+      "spatial_complex_remaining_si": "[1.010899761802954868828334891 +/- 3.07e-29]",
+      "spatial_budget_percent_of_baseline_lower": "[0.8465511304553668006914810115 +/- 8.26e-30]"
+    }
+  },
+  "spatial_complex_remaining_si": [
+    "[0.276461275312655 +/- 4.64e-16]",
+    "[190.139255262368 +/- 1.81e-13]"
+  ],
+  "spatial_budget_percent_of_baseline_lower": [
+    "[0.839551193910104 +/- 1.33e-16]",
+    "[0.987390944615657 +/- 1.30e-16]"
+  ],
+  "earlier_mixed": {
+    "128m": {
+      "owner": [
+        "main_My",
+        "tail-heave"
+      ],
+      "relative_percent_upper": "[0.0606424760844675 +/- 1.08e-17]"
+    },
+    "semi_infinite": {
+      "owner": [
+        "main_Fz",
+        "tail-heave"
+      ],
+      "relative_percent_upper": "[0.644614339340478 +/- 2.93e-16]"
+    }
+  }
+}

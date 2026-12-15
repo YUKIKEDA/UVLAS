@@ -24,7 +24,7 @@ encode_projected_rhs(const structure::detail::PgFlatReducedSystem& system,
     const auto& rhs = system.projected_rhs();
     const auto [rows, columns, stride] = rhs.shape();
     const auto* words = std::get_if<numerics::TwoWord<double>>(&rhs.storage());
-    if (!words || rows <= 0 || columns != 1 || stride < rows)
+    if (!words || rows <= 0 || rows % 3 != 0 || columns != 1 || stride < rows)
         return std::unexpected(Failure{FailureCode::InvalidInput, operation});
 
     const std::array shape{rows};
@@ -70,11 +70,14 @@ compare_plane(const cp::LoadedCheckpointDirectory& checkpoint, std::string_view 
         const auto saved = owned->get().view();
         if (!saved || saved->header.dtype != cp::CheckpointDtype::F64 ||
             saved->header.shape.size() != 1 || saved->header.shape.front() <= 0 ||
+            saved->header.shape.front() % 3 != 0 ||
             !std::ranges::equal(saved->header.shape, entry->header.shape) ||
             saved->header.dtype != entry->header.dtype ||
             saved->header.digest != entry->header.digest)
             return corrupt;
 
+        if (const auto valid = owned->get().require_finite_f64(stop); !valid)
+            return std::unexpected(valid.error());
         if (!std::ranges::equal(saved->header.shape, expected->header.shape) ||
             saved->header.digest != expected->header.digest)
             return std::unexpected(Failure{FailureCode::CheckpointIncompatible, operation});

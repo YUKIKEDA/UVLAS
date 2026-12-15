@@ -243,6 +243,21 @@ std::size_t consume_union(std::span<Entry> base, std::size_t used, std::span<Ent
 }
 } // namespace
 
+core::Result<std::uint64_t> PgFlatSparseTangent::frozen_payload() const noexcept {
+    return core::guard_entry(
+        operation, FailureCode::InvalidInput, {}, [&]() -> core::Result<std::uint64_t> {
+            try {
+                auto bytes = partition_retained(entry_radius_);
+                for (const auto& buffer : {entries_.values(), staging_.values()})
+                    for (const auto& entry : buffer)
+                        bytes = partition_add(bytes, partition_retained(entry.newtons_per_metre));
+                return bytes;
+            } catch (const PartitionAbort& error) {
+                return std::unexpected(failure(error));
+            }
+        });
+}
+
 core::Result<PgFlatSparseTangent> PgFlatSparseTangent::prepare(PgSparseChartIdentity chart,
                                                                core::Index triples,
                                                                std::uint64_t maximum_entries,
@@ -297,6 +312,7 @@ PgFlatSparseTangent::append(core::Index first, core::Index triples, std::span<co
                 auto radius = math.add(entry_radius_, entry_radius);
                 const auto size = merge_entries(entries(), addend, offset, staging_.values(), math);
                 math.cancel();
+                detach();
                 std::swap(entries_, staging_);
                 used_ = size;
                 entry_radius_ = std::move(radius);
@@ -307,15 +323,47 @@ PgFlatSparseTangent::append(core::Index first, core::Index triples, std::span<co
         });
 }
 
+void PgFlatSparseTangent::Workspace::revoke() noexcept {
+    if (issued_)
+        issued_->origin_ = nullptr;
+    issued_ = nullptr;
+}
+
+void PgFlatSparseTangent::detach() noexcept {
+    if (origin_)
+        origin_->revoke();
+}
+
+void PgFlatSparseTangent::transfer_origin(PgFlatSparseTangent& other) noexcept {
+    origin_ = std::exchange(other.origin_, nullptr);
+    if (origin_)
+        origin_->issued_ = this;
+}
+
+void PgFlatSparseTangent::Workspace::retire(PgFlatSparseTangent& tangent) noexcept {
+    if (issued_ != &tangent)
+        return;
+    revoke();
+    spare_ = std::move(tangent.entries_);
+    for (auto& item : spare_.values())
+        ExactFactory::retire(item.newtons_per_metre);
+    tangent.used_ = 0;
+    tangent.triples_ = -1;
+    tangent.entry_radius_ = {};
+}
+
 core::Result<PgReferenceCallInfo> PgFlatSparseTangent::append_owned(
     core::Index first, core::Index triples, PgFlatNativeStiffnessTriangle& triangle,
-    const PgReferenceLimits& limits, core::ResourcePlan& memory) noexcept {
+    const PgReferenceLimits& limits, core::ResourcePlan& memory, Workspace* workspace) noexcept {
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {},
         [&]() -> core::Result<PgReferenceCallInfo> {
             try {
                 ReferenceArithmetic math{limits, memory};
                 math.cancel();
+                if ((workspace && &workspace->plan_ != &memory) ||
+                    (origin_ && &origin_->plan_ != &memory))
+                    partition_fail(FailureCode::InvalidInput);
                 if (triples_ < 0)
                     partition_fail(FailureCode::StaleGeneration);
                 if (first < 0 || triples < 0 || first > triples_ || triples > triples_ - first ||
@@ -371,7 +419,8 @@ core::Result<PgReferenceCallInfo> PgFlatSparseTangent::append_owned(
                     partition_index(partition_mul(dimensions, static_cast<std::uint64_t>(first)));
                 auto capacity = triangle.used;
                 if (full_patch && triangle.used > triangle.storage.size() / 2 &&
-                    triangle.storage.size() <= memory.remaining_bytes() / sizeof(Entry)) {
+                    ((workspace && workspace->spare_.size() == triangle.storage.size()) ||
+                     triangle.storage.size() <= memory.remaining_bytes() / sizeof(Entry))) {
                     const auto previous = math.leaf_limits;
                     try {
                         math.leaf_limits = limits.algebra;
@@ -384,8 +433,10 @@ core::Result<PgReferenceCallInfo> PgFlatSparseTangent::append_owned(
                             throw;
                     }
                 }
-                auto compact =
-                    partition_take(memory.allocate<Entry>(partition_index(capacity), operation));
+                const bool reuse = workspace && workspace->spare_.size() == capacity;
+                auto compact = reuse ? std::move(workspace->spare_)
+                                     : partition_take(memory.allocate<Entry>(
+                                           partition_index(capacity), operation));
                 for (std::size_t i = 0; i < triangle.used; ++i) {
                     math.visit(1);
                     const auto& entry = triangle.storage.values()[i];
@@ -393,9 +444,21 @@ core::Result<PgReferenceCallInfo> PgFlatSparseTangent::append_owned(
                     compact.values()[i].column = entry.column + offset;
                 }
                 math.cancel();
-                for (std::size_t i = 0; i < triangle.used; ++i)
-                    compact.values()[i].newtons_per_metre =
-                        std::move(triangle.storage.values()[i].newtons_per_metre);
+                // Return retired coefficient slots to the volume builder, including
+                // on a change from a compact exact to a dense bounded pattern.
+                for (std::size_t i = 0; i < triangle.used; ++i) {
+                    auto& incoming = triangle.storage.values()[i].newtons_per_metre;
+                    std::swap(compact.values()[i].newtons_per_metre, incoming);
+                    if (!reuse && workspace && i < workspace->spare_.size())
+                        incoming = std::move(workspace->spare_.values()[i].newtons_per_metre);
+                }
+                detach();
+                if (workspace && capacity != 0) {
+                    workspace->revoke();
+                    workspace->spare_ = {};
+                    workspace->issued_ = this;
+                    origin_ = workspace;
+                }
                 entries_ = std::move(compact);
                 used_ = std::exchange(triangle.used, 0);
                 entry_radius_ = std::move(radius);

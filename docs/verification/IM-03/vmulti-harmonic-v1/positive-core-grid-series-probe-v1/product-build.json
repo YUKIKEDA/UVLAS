@@ -1,0 +1,6 @@
+{
+  "product_source_sha256": "d853bbe583a026b1cf580c99568ab7f1364dc3ca347cdf1a8b2ee4a0dd91e17e",
+  "probe_source_sha256": "a2b6c7211546fe74f30b0a1f726c362b2c8f2fa41f14f58750d9deb5deeb32f1",
+  "exe_sha256": "dd6b7c0814b2e5c7e36d3c9d3bdbf037320c68c5da28231f9ef2e0d7563a4022",
+  "reference": "94b3fc65 product Release snapshot, altered test only"
+}

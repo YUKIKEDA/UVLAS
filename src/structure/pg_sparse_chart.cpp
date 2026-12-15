@@ -1,6 +1,9 @@
 #include "pg_flat_column_scratch.hpp"
+#include "pg_flat_reduction.hpp"
 #include "pg_flat_scaled_integer.hpp"
 #include "pg_reference_hash.hpp"
+#include "pg_sparse_scaled_elimination.hpp"
+#include "pg_surface_row_translation.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -95,6 +98,8 @@ std::size_t merge_eliminated(ReferenceArithmetic& math, std::span<const Term> ac
                              std::span<const Term> upper, const ExactRational& multiplier,
                              std::span<Term> output) {
     std::size_t a = 0, b = 0, size = 0;
+    const ExactRational zero;
+    ExactRational product;
     while (a < active.size() || b < upper.size()) {
         math.visit(1);
         const bool use_a =
@@ -102,13 +107,23 @@ std::size_t merge_eliminated(ReferenceArithmetic& math, std::span<const Term> ac
         const bool use_b =
             a == active.size() || (b < upper.size() && upper[b].column < active[a].column);
         const auto column = use_b ? upper[b].column : active[a].column;
+        // The output row holds the previous iteration's private work. Keep
+        // its charged storage, including when a cancellation leaves no term.
+        // At capacity, an exact cancellation is still admissible.
         ExactRational value;
+        auto& spare = size < output.size() ? output[size].coefficient : value;
+        math.charge();
         if (use_a) {
-            value = math.copy(active[a++].coefficient);
-        } else if (use_b) {
-            value = math.neg(math.mul(multiplier, upper[b++].coefficient));
+            value = partition_take(ExactFactory::sum_or_copy(active[a++].coefficient, nullptr,
+                                                             math.leaf_limits, math.plan, &spare));
         } else {
-            value = math.sub(active[a++].coefficient, math.mul(multiplier, upper[b++].coefficient));
+            product = partition_take(ExactFactory::product(multiplier, upper[b++].coefficient,
+                                                           math.leaf_limits, math.plan, product));
+            math.charge();
+            const auto& left = use_b ? zero : active[a++].coefficient;
+            value = partition_take(
+                ExactFactory::difference(left, product, math.leaf_limits, math.plan, spare));
+            ExactFactory::retire(product);
         }
         if (value.sign() == 0)
             continue;
@@ -496,17 +511,39 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
     auto first = allocate<Term>(math, wc);
     auto second = allocate<Term>(math, wc);
     auto lower_row = allocate<Term>(math, pc);
+    const bool surface =
+        pc != 0 && std::ranges::any_of(original.overlaps(), [&](const auto& overlap) {
+            math.visit(1);
+            return overlap.left_edge == -1;
+        });
+    const auto ordinary_limits = math.leaf_limits;
+    PgScaledElimination scaled;
+    const bool use_integers = surface && scaled.prepare(math, wc, pc, fc);
     std::size_t retained = 0, retained_lower = 0;
     for (const auto source : order.values()) {
         math.visit(1);
         const auto& block = sources[static_cast<std::size_t>(source)];
         if ((block.world_components & components) == 0)
             continue;
+        core::Index next_representative = 0;
+        const auto translate = PgSurfaceTranslation::prepare(math, original, block);
         for (core::Index row = block.first_row; row < block.first_row + block.rows; ++row) {
             math.visit(1);
             const auto raw = partition_take(original.row(row));
             if (raw.size() > wc)
                 partition_fail(core::FailureCode::ResourceExceeded);
+            // A trace numbers normalized rows on first occurrence. Earlier
+            // copies span the same row even when their first copy was itself
+            // dependent. Only factorization can skip them: the full solve
+            // still checks every original right-hand side.
+            const auto representative =
+                original.original_rows()[static_cast<std::size_t>(row)].local_representative;
+            if (representative >= 0 && representative < next_representative)
+                continue;
+            if (representative == next_representative)
+                ++next_representative;
+            if (translate.dependent(math, original, row, raw))
+                continue;
             auto active = first.values();
             auto scratch = second.values();
             auto size = raw.size();
@@ -521,7 +558,12 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
             });
 
             std::size_t lower_size = 0;
-            while (size != 0) {
+            const bool converted = use_integers && size != 0 && data.rank != 0 &&
+                                   scaled.reduce(math, active, size, lower_row.values(), lower_size,
+                                                 pivot_lookup.values(), [&](std::size_t pivot) {
+                                                     return data.upper(pivot);
+                                                 });
+            while (!converted && size != 0) {
                 // Earlier U rows never contain an earlier pivot. Eliminate the
                 // least existing pivot that is actually present, from the sparse row.
                 core::Index earliest = static_cast<core::Index>(data.rank);
@@ -574,6 +616,7 @@ std::array<std::size_t, 2> PgSparseChart::Data::factor(ReferenceArithmetic& math
         if (pivot_lookup.values()[i] < 0)
             data.free.values()[data.free_size++] = data.stable_to_global.values()[i];
     }
+    math.leaf_limits = ordinary_limits;
     return {retained_lower, retained - retained_lower};
 }
 
@@ -668,6 +711,32 @@ std::span<const core::Index> PgSparseChart::free_columns() const& noexcept {
 
 const PgGlobalConstraints& PgSparseChart::original() const& noexcept {
     return original_;
+}
+
+// The homogeneous lift has zero transformed RHS. Follow the same U
+// back-substitution as solve_pivots, taking unions instead of subtracting
+// scaled rows. Ignoring cancellation gives a superset of each support.
+void detail::PgFlatReducedSystem::lift_support(const PgSparseChart& chart,
+                                               std::span<std::uint64_t> mask, std::size_t words,
+                                               ReferenceArithmetic& math) {
+    const auto& data = chart.data_.values().front();
+    const auto block = [&](std::size_t i) { return mask.subspan(i * words, words); };
+    const auto free = chart.free_columns();
+    for (std::size_t j = 0; j < free.size(); ++j) {
+        math.visit(1);
+        block(static_cast<std::size_t>(free[j]))[j / 64] |= std::uint64_t{1} << (j % 64);
+    }
+    for (std::size_t i = data.rank; i > 0;) {
+        math.visit(1);
+        const auto row = data.upper(--i);
+        auto pivot = block(data.global(row.front().column));
+        for (const auto& term : row.subspan(1)) {
+            math.visit(words);
+            const auto source = block(data.global(term.column));
+            for (std::size_t k = 0; k < words; ++k)
+                pivot[k] |= source[k];
+        }
+    }
 }
 
 core::Result<core::PlannedBuffer<Position>>

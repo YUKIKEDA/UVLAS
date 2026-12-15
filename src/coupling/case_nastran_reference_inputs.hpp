@@ -175,7 +175,8 @@ certify_case_nastran_rigid_mass(const io::SiCase&, const CaseNastranReferenceInp
                                 CaseNastranParticleDiagnostic* = nullptr) noexcept;
 
 struct CaseNastranMassSetDiagnostic {
-    CaseNastranCardSelection declaration;
+    CaseNastranCardSelection declaration{io::SchemaNamespace::Mass, 0,
+                                         io::detail::NastranElementId{0}, core::Index{0}};
     CaseNastranParticleDiagnostic comparison;
 };
 

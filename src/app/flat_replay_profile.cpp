@@ -1,5 +1,7 @@
 #include "flat_replay_profile.hpp"
 
+#include "coupling/case_pg_flat_observation_csv.hpp"
+#include "coupling/flat_external_mesh.hpp"
 #include "structure/pg_rank_storage.hpp"
 
 namespace uvlas::app {
@@ -121,10 +123,35 @@ core::Result<Value> with_flat_profile(const io::SiCase& source, core::ResourcePl
 
 } // namespace
 
-core::Result<void> check_flat_reference(const io::SiCase& source,
-                                        const io::detail::ReferencedCase& references,
-                                        core::Workspace& workspace, core::ResourcePlan& plan,
-                                        const std::stop_token& stop) noexcept {
+core::Result<core::PlannedBuffer<char>>
+run_static_beam(const io::SiCase& source, const io::detail::ReferencedCase& references,
+                core::ResourcePlan& plan, const std::stop_token& stop) noexcept {
+    const auto work = flat_replay_trial_limits(plan, stop);
+    return cf::run_beam_observations(
+        source, references, chart_limits(work.arithmetic, plan.byte_limit()).reference, plan);
+}
+
+core::Result<void> check_static_reference(const io::SiCase& source,
+                                          const io::detail::ReferencedCase& references,
+                                          core::Workspace& workspace, core::ResourcePlan& plan,
+                                          const std::stop_token& stop) noexcept {
+    const auto input = source.source_case();
+    if (!input)
+        return std::unexpected(input.error());
+    const auto root = input->get().root();
+    if (!root)
+        return std::unexpected(root.error());
+    if (root->model.record().beams.size()) {
+        // Mesh and beam geometry use the reference limits. The larger PG Gram
+        // factorization workspace is neither used nor charged for this path.
+        const auto work = flat_replay_trial_limits(plan, stop);
+        const auto chain = cf::prepare_static_beam_chain(
+            source, references, chart_limits(work.arithmetic, plan.byte_limit()).reference,
+            workspace, plan, stop);
+        if (!chain)
+            return std::unexpected(chain.error());
+        return {};
+    }
     return with_flat_profile<void>(
         source, plan, stop, core::Operation::PrepareModel,
         [&](const cf::CasePgRuleBinding& binding, const cf::CasePgFlatReplayLimits& limits,

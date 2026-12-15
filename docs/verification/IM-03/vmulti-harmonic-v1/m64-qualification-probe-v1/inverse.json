@@ -1,0 +1,68 @@
+{
+  "scope": "Principal restrictions only",
+  "cases": [
+    {
+      "n": 512,
+      "sign": 1,
+      "projection_seconds": 0.0867255589691922,
+      "total_seconds": 0.23689312097849324,
+      "approximate_inverse_seconds": 0.03422030695946887,
+      "verification_seconds": 0.11499521601945162,
+      "input_integer_quantization_upper": "[7.629394531250000000000000000e-6 +/- 1.93e-34]",
+      "input_projection_roundoff_upper": "[1.848735940055095287565542465e-12 +/- 3.32e-40]",
+      "quantized_preconditioner_norm_inf_upper": "[0.04797611942740331869572401047 +/- 2.48e-30]",
+      "max_exact_integer_recombination_sum_cap": 202237331807744,
+      "exact_quantized_defect_inf_upper": "[9.172801464000150828571884127e-8 +/- 4.84e-36]",
+      "original_defect_inf_upper": "[4.577568465252055191469707337e-7 +/- 2.01e-36]",
+      "inverse_bound_inf_upper": "[0.04797614138881050928501667721 +/- 5.67e-31]"
+    },
+    {
+      "n": 512,
+      "sign": -1,
+      "projection_seconds": 0.046271565021015704,
+      "total_seconds": 0.17870018002577126,
+      "approximate_inverse_seconds": 0.02764633297920227,
+      "verification_seconds": 0.10394935100339353,
+      "input_integer_quantization_upper": "[7.629394531250000000000000000e-6 +/- 1.93e-34]",
+      "input_projection_roundoff_upper": "[1.848734337182273478233543283e-12 +/- 3.71e-40]",
+      "quantized_preconditioner_norm_inf_upper": "[0.04792139664095884654670953751 +/- 3.90e-30]",
+      "max_exact_integer_recombination_sum_cap": 199916135783936,
+      "exact_quantized_defect_inf_upper": "[8.422690170454831930914984370e-8 +/- 3.99e-36]",
+      "original_defect_inf_upper": "[4.498382317608733187808033992e-7 +/- 2.59e-35]",
+      "inverse_bound_inf_upper": "[0.04792141819784487213858333763 +/- 3.80e-30]"
+    },
+    {
+      "n": 1024,
+      "sign": 1,
+      "projection_seconds": 0.3160760329919867,
+      "total_seconds": 1.1699449829757214,
+      "approximate_inverse_seconds": 0.1818049499997869,
+      "verification_seconds": 0.6707179200020619,
+      "input_integer_quantization_upper": "[1.525878906250000000000000000e-5 +/- 3.86e-34]",
+      "input_projection_roundoff_upper": "[1.849334530450292410339106164e-12 +/- 1.66e-40]",
+      "quantized_preconditioner_norm_inf_upper": "[0.04876403660227879299782216549 +/- 8.04e-31]",
+      "max_exact_integer_recombination_sum_cap": 411175898769408,
+      "exact_quantized_defect_inf_upper": "[1.815430058956711248743755011e-7 +/- 3.55e-36]",
+      "original_defect_inf_upper": "[9.256232444268891667813701033e-7 +/- 2.22e-35]",
+      "inverse_bound_inf_upper": "[0.04876408173944634416216823543 +/- 2.18e-30]"
+    },
+    {
+      "n": 1024,
+      "sign": -1,
+      "projection_seconds": 0.19032700499519706,
+      "total_seconds": 1.0517400779644959,
+      "approximate_inverse_seconds": 0.19973864301573485,
+      "verification_seconds": 0.6600462539936416,
+      "input_integer_quantization_upper": "[1.525878906250000000000000000e-5 +/- 3.86e-34]",
+      "input_projection_roundoff_upper": "[1.849329846646552329520872078e-12 +/- 1.69e-41]",
+      "quantized_preconditioner_norm_inf_upper": "[0.04858073049717859248630702496 +/- 4.26e-30]",
+      "max_exact_integer_recombination_sum_cap": 415292792267776,
+      "exact_quantized_defect_inf_upper": "[1.658691717210812492054563838e-7 +/- 1.98e-35]",
+      "original_defect_inf_upper": "[9.071523807214850236694370473e-7 +/- 4.82e-35]",
+      "inverse_bound_inf_upper": "[0.04858077456734389854609615813 +/- 3.65e-30]"
+    }
+  ],
+  "maximum_uniform_cap_full_inner_dim": 13510798882111488,
+  "maximum_uniform_cap_at_split_dim_4096": 6755399441055744,
+  "total_seconds": 5.005126987991389
+}

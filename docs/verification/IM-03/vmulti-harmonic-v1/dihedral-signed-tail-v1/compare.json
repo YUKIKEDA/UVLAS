@@ -1,0 +1,453 @@
+{
+  "cases": [
+    [
+      5,
+      16,
+      64
+    ],
+    [
+      5,
+      16,
+      128
+    ]
+  ],
+  "observations": [
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-heave",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.2687406726199697004631161690 +/- 2.42e-29]",
+          "upper": "[-0.2658407203834940446540713310 +/- 2.42e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.05447529564844444394111633301 +/- 2.19e-30]",
+          "upper": "[0.05614069901639595627784729004 +/- 9.38e-31]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.002661950617891761794453486800 +/- 1.94e-31]",
+          "upper": "[0.002691020821117717787274159491 +/- 6.22e-32]"
+        },
+        "absolute_complex_si": {
+          "lower": "[7.689124555385205894708633423 +/- 2.50e-28]",
+          "upper": "[7.768088019394781440496444702 +/- 4.75e-29]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "main-pitch",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.3427317366022180067375302315 +/- 2.42e-29]",
+          "upper": "[-0.3398917615395475877448916435 +/- 2.42e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[-0.01141653682861942797899246216 +/- 1.80e-30]",
+          "upper": "[-0.009784127731109037995338439941 +/- 4.07e-31]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.003404708857843274927290622145 +/- 6.25e-32]",
+          "upper": "[0.003433199490970650913368444890 +/- 2.17e-31]"
+        },
+        "absolute_complex_si": {
+          "lower": "[30.21715082647278904914855957 +/- 9.16e-29]",
+          "upper": "[30.46963087795302271842956543 +/- 7.17e-28]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-heave",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.6983347237692214548587799072 +/- 2.66e-29]",
+          "upper": "[-0.6124775856151245534420013428 +/- 2.66e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.06658021942712366580963134766 +/- 3.75e-30]",
+          "upper": "[0.1160969285992905497550964355 +/- 4.69e-29]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "0.006143603473901748657226562500",
+          "upper": "0.007007848471403121948242187500"
+        },
+        "absolute_complex_si": {
+          "lower": "[0.2081972512532956898212432861 +/- 2.97e-29]",
+          "upper": "[0.2366011123522184789180755615 +/- 2.03e-29]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "main_Fz",
+      "drive": "tail-pitch",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.7053564303205348551273345947 +/- 2.66e-29]",
+          "upper": "[-0.6200063973083160817623138428 +/- 2.66e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.04602779791457578539848327637 +/- 2.82e-30]",
+          "upper": "[0.09525588277028873562812805176 +/- 2.19e-30]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "0.006219349801540374755859375000",
+          "upper": "0.007078573107719421386718750000"
+        },
+        "absolute_complex_si": {
+          "lower": "[0.6010974899400025606155395508 +/- 3.14e-29]",
+          "upper": "[0.6826434766408056020736694336 +/- 1.89e-29]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-heave",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.5009844899213931057602167130 +/- 4.84e-29]",
+          "upper": "[-0.4979206249081471469253301620 +/- 4.84e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.06046998332021757960319519043 +/- 3.13e-31]",
+          "upper": "[0.06223306583706289529800415039 +/- 6.25e-31]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.004991646478430311617557890713 +/- 2.15e-31]",
+          "upper": "[0.005022433028813111377530731261 +/- 2.24e-31]"
+        },
+        "absolute_complex_si": {
+          "lower": "[15.79233979084528982639312744 +/- 1.21e-27]",
+          "upper": "[15.88758106133900582790374756 +/- 1.61e-27]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "main-pitch",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.5474253557640622602775692940 +/- 2.42e-29]",
+          "upper": "[-0.5445712245982576860114932060 +/- 2.42e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.02758254815125837922096252441 +/- 4.07e-30]",
+          "upper": "[0.02922646078513935208320617676 +/- 2.19e-30]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.005460596759235158970113843679 +/- 4.29e-31]",
+          "upper": "[0.005489289620584258955204859376 +/- 4.64e-32]"
+        },
+        "absolute_complex_si": {
+          "lower": "[58.16931380727328360080718994 +/- 5.99e-28]",
+          "upper": "[58.47371063730679452419281006 +/- 2.22e-27]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-heave",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.8480965160415507853031158447 +/- 2.66e-29]",
+          "upper": "[-0.7658153771772049367427825928 +/- 2.66e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.07706755620893090963363647461 +/- 6.25e-31]",
+          "upper": "[0.1245944136753678321838378906 +/- 2.50e-29]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "0.007687620818614959716796875000",
+          "upper": "0.008517138659954071044921875000"
+        },
+        "absolute_complex_si": {
+          "lower": "[0.3249379778862930834293365478 +/- 4.53e-29]",
+          "upper": "[0.3591541204950772225856781006 +/- 2.04e-29]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "main_My",
+      "drive": "tail-pitch",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.8551522158668376505374908447 +/- 2.66e-29]",
+          "upper": "[-0.7733287289156578481197357178 +/- 2.66e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.05639105703448876738548278809 +/- 4.07e-30]",
+          "upper": "[0.1036572215962223708629608154 +/- 2.97e-29]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "0.007763326168060302734375000000",
+          "upper": "0.008588314056396484375000000000"
+        },
+        "absolute_complex_si": {
+          "lower": "[0.9386591046350076794624328613 +/- 1.56e-29]",
+          "upper": "[1.036892943899147212505340576 +/- 1.72e-28]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-heave",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.2921769395543378777801990509 +/- 3.33e-30]",
+          "upper": "[-0.2809618599640089087188243866 +/- 3.33e-30]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.09139312361367046833038330078 +/- 1.25e-30]",
+          "upper": "[0.09783633600454777479171752930 +/- 3.13e-30]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "0.002813555300235748291015625000",
+          "upper": "0.002926059067249298095703125000"
+        },
+        "absolute_complex_si": {
+          "lower": "[1.665899788175011053681373596 +/- 1.67e-28]",
+          "upper": "[1.723461373563623055815696716 +/- 2.84e-28]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "main-pitch",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.4024960100723546929657459259 +/- 3.33e-30]",
+          "upper": "[-0.3909093327747541479766368866 +/- 3.33e-30]"
+        },
+        "signed_phase_deg": {
+          "lower": "[-0.03242790876538492739200592041 +/- 1.57e-31]",
+          "upper": "[-0.02576333968318067491054534912 +/- 1.10e-30]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "0.003916740417480468750000000000",
+          "upper": "0.004033096134662628173828125000"
+        },
+        "absolute_complex_si": {
+          "lower": "[6.249004095909185707569122314 +/- 3.53e-28]",
+          "upper": "[6.433071322622708976268768310 +/- 4.46e-28]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-heave",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.3311502747255872236564755440 +/- 2.42e-29]",
+          "upper": "[-0.3295418806355883134528994560 +/- 2.42e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "0.03694833442568778991699218750",
+          "upper": "[0.03787252795882523059844970703 +/- 1.25e-30]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.003300863328682623887289082631 +/- 4.69e-31]",
+          "upper": "[0.003316993742849660975480219349 +/- 2.66e-31]"
+        },
+        "absolute_complex_si": {
+          "lower": "[4.295360378286567026862030616 +/- 7.09e-29]",
+          "upper": "[4.315952057810498843082314124 +/- 2.30e-28]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "tail_Fz",
+      "drive": "tail-pitch",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.3377947956341813551262021065 +/- 2.42e-29]",
+          "upper": "[-0.3361972048860479844734072685 +/- 2.42e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.01915144376107491552829742432 +/- 3.60e-30]",
+          "upper": "[0.02006932228687219321727752686 +/- 4.54e-30]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.003367639287077395238156896085 +/- 4.53e-31]",
+          "upper": "[0.003383662738301040917576756328 +/- 3.45e-31]"
+        },
+        "absolute_complex_si": {
+          "lower": "[12.49232566403225064277648926 +/- 2.39e-27]",
+          "upper": "[12.55145859671756625175476074 +/- 1.99e-27]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-heave",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.3077779896630090661346912384 +/- 3.33e-30]",
+          "upper": "[-0.2965609542952734045684337616 +/- 3.33e-30]"
+        },
+        "signed_phase_deg": {
+          "lower": "0.08992095477879047393798828125",
+          "upper": "[0.09636752714868634939193725586 +/- 6.25e-31]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "0.002970002591609954833984375000",
+          "upper": "0.003082536160945892333984375000"
+        },
+        "absolute_complex_si": {
+          "lower": "[9.000343506922945380210876465 +/- 3.59e-28]",
+          "upper": "[9.300019690999761223793029785 +/- 4.59e-29]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "main-pitch",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.4186267964614671654999256134 +/- 3.33e-30]",
+          "upper": "[-0.4070363938735681585967540741 +/- 3.33e-30]"
+        },
+        "signed_phase_deg": {
+          "lower": "[-0.03193986459518782794475555420 +/- 7.82e-31]",
+          "upper": "[-0.02527303362148813903331756592 +/- 2.04e-30]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "0.004078641533851623535156250000",
+          "upper": "0.004195079207420349121093750000"
+        },
+        "absolute_complex_si": {
+          "lower": "[33.83956409292295575141906738 +/- 2.01e-27]",
+          "upper": "[34.79802345437929034233093262 +/- 3.63e-27]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-heave",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.3515192307550023542717099190 +/- 2.42e-29]",
+          "upper": "[-0.3499098122101713670417666435 +/- 2.42e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.03845199826173484325408935547 +/- 1.25e-30]",
+          "upper": "[0.03937656688503921031951904297 +/- 1.25e-30]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.003505235692188080065534450114 +/- 2.27e-31]",
+          "upper": "[0.003521382950395945954369381070 +/- 1.38e-31]"
+        },
+        "absolute_complex_si": {
+          "lower": "[23.71773205895442515611648560 +/- 4.71e-27]",
+          "upper": "[23.82499418954830616712570190 +/- 3.90e-27]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    },
+    {
+      "wing_quantity": "tail_My",
+      "drive": "tail-pitch",
+      "relative": {
+        "signed_amplitude_relative_percent": {
+          "lower": "[-0.3575649112481187330558896065 +/- 2.42e-29]",
+          "upper": "[-0.3559679724257875932380557060 +/- 2.42e-29]"
+        },
+        "signed_phase_deg": {
+          "lower": "[0.02165405458072200417518615723 +/- 3.44e-30]",
+          "upper": "[0.02257170798839069902896881104 +/- 4.85e-30]"
+        },
+        "absolute_log_amplitude_delta": {
+          "lower": "[0.003566033176127803017152473330 +/- 4.98e-31]",
+          "upper": "[0.003582052158520809825859032571 +/- 3.16e-31]"
+        },
+        "absolute_complex_si": {
+          "lower": "[68.94879241194576025009155273 +/- 2.77e-27]",
+          "upper": "[69.25670723710209131240844726 +/- 4.02e-27]"
+        }
+      },
+      "amplitude_one_percent_band": "inside",
+      "phase_0p6_deg_band": true
+    }
+  ],
+  "amplitude_band_counts": {
+    "inside": 16,
+    "crosses": 0,
+    "outside": 0
+  },
+  "absolute_max_amplitude_observation": {
+    "wing_quantity": "main_My",
+    "drive": "tail-pitch",
+    "relative": {
+      "signed_amplitude_relative_percent": {
+        "lower": "[-0.8551522158668376505374908447 +/- 2.66e-29]",
+        "upper": "[-0.7733287289156578481197357178 +/- 2.66e-29]"
+      },
+      "signed_phase_deg": {
+        "lower": "[0.05639105703448876738548278809 +/- 4.07e-30]",
+        "upper": "[0.1036572215962223708629608154 +/- 2.97e-29]"
+      },
+      "absolute_log_amplitude_delta": {
+        "lower": "0.007763326168060302734375000000",
+        "upper": "0.008588314056396484375000000000"
+      },
+      "absolute_complex_si": {
+        "lower": "[0.9386591046350076794624328613 +/- 1.56e-29]",
+        "upper": "[1.036892943899147212505340576 +/- 1.72e-28]"
+      }
+    },
+    "amplitude_one_percent_band": "inside",
+    "phase_0p6_deg_band": true
+  },
+  "absolute_max_phase_observation": {
+    "wing_quantity": "main_My",
+    "drive": "tail-heave",
+    "relative": {
+      "signed_amplitude_relative_percent": {
+        "lower": "[-0.8480965160415507853031158447 +/- 2.66e-29]",
+        "upper": "[-0.7658153771772049367427825928 +/- 2.66e-29]"
+      },
+      "signed_phase_deg": {
+        "lower": "[0.07706755620893090963363647461 +/- 6.25e-31]",
+        "upper": "[0.1245944136753678321838378906 +/- 2.50e-29]"
+      },
+      "absolute_log_amplitude_delta": {
+        "lower": "0.007687620818614959716796875000",
+        "upper": "0.008517138659954071044921875000"
+      },
+      "absolute_complex_si": {
+        "lower": "[0.3249379778862930834293365478 +/- 4.53e-29]",
+        "upper": "[0.3591541204950772225856781006 +/- 2.04e-29]"
+      }
+    },
+    "amplitude_one_percent_band": "inside",
+    "phase_0p6_deg_band": true
+  }
+}

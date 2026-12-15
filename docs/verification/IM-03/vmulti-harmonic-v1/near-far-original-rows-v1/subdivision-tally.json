@@ -1,0 +1,99 @@
+{
+  "scope": "Analytic eligibility only; no extra quadrature or rows executed.",
+  "widths": [
+    16,
+    8,
+    4,
+    2,
+    1
+  ],
+  "rows": [
+    {
+      "row": 7845,
+      "remaining_direct_columns_by_width": [
+        48,
+        32,
+        24,
+        18,
+        17
+      ]
+    },
+    {
+      "row": 3756,
+      "remaining_direct_columns_by_width": [
+        16,
+        8,
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "row": 0,
+      "remaining_direct_columns_by_width": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "row": 1983,
+      "remaining_direct_columns_by_width": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "row": 4095,
+      "remaining_direct_columns_by_width": [
+        16,
+        8,
+        4,
+        2,
+        1
+      ]
+    },
+    {
+      "row": 4096,
+      "remaining_direct_columns_by_width": [
+        16,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "row": 6079,
+      "remaining_direct_columns_by_width": [
+        32,
+        32,
+        32,
+        28,
+        28
+      ]
+    },
+    {
+      "row": 8127,
+      "remaining_direct_columns_by_width": [
+        64,
+        48,
+        40,
+        36,
+        34
+      ]
+    }
+  ],
+  "totals": [
+    192,
+    128,
+    104,
+    86,
+    81
+  ]
+}

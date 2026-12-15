@@ -1,0 +1,36 @@
+[
+  {
+    "rows": 8192,
+    "results": [
+      {
+        "space": "full",
+        "index": 8127,
+        "margin": "[-0.10576426271938894897144 +/- 4.17e-24]",
+        "rules_out_unweighted_strict_row_dominance": true
+      },
+      {
+        "space": "even",
+        "index": 4095,
+        "margin": "[-0.105754408341223812595575 +/- 5.76e-25]",
+        "rules_out_unweighted_strict_row_dominance": true
+      }
+    ]
+  },
+  {
+    "rows": 16384,
+    "results": [
+      {
+        "space": "full",
+        "index": 16319,
+        "margin": "[-0.10597839317538786224687 +/- 4.23e-24]",
+        "rules_out_unweighted_strict_row_dominance": true
+      },
+      {
+        "space": "even",
+        "index": 8191,
+        "margin": "[-0.10596322536637771347161 +/- 3.20e-24]",
+        "rules_out_unweighted_strict_row_dominance": true
+      }
+    ]
+  }
+]

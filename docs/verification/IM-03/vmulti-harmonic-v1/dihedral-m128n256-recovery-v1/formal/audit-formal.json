@@ -1,0 +1,18 @@
+{
+  "age_digest": "ff7a9b161c8ed9bb9c6f9a85c759cfb8e986a9bef69fa459ad5721750721f85b",
+  "integer_dot_controls": 64,
+  "record_digest": "0cd7ed688d4a16e56842f2751b24aeb749cc770d4eb0c1e28e20fbf3dc5643d1",
+  "reflected_tail": 32768,
+  "residual_exchanges_separated": 64,
+  "rows": 65536,
+  "selected_rows": [
+    0,
+    255,
+    27146,
+    27381,
+    32768,
+    33023,
+    65280,
+    65535
+  ]
+}

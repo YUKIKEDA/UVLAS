@@ -134,10 +134,18 @@ TEST_CASE("Reference reading owns the exact bytes across short reads and owner d
 
 TEST_CASE("Reference reading handles zero length and crosses the fixed read chunk boundary",
           "[IO4-01][N4-02][verification]") {
+    // Distinct bytes across the block boundary catch a repeated prefix.
+    // hashlib.sha256(b"A" * 65536 + suffix) with suffix b"" and b"B".
     const std::string large(65537, 'A');
-    const std::array payloads{std::span<const std::byte>{}, std::as_bytes(std::span{large})};
-    constexpr std::array digests{empty_hash, large_hash};
-    constexpr std::array<std::size_t, 2> calls{1, 3};
+    const std::string changed = large.substr(0, 65536) + "B";
+    const auto bytes = std::as_bytes(std::span{large});
+    const std::array payloads{std::span<const std::byte>{}, bytes, bytes.first(65536),
+                              std::as_bytes(std::span{changed})};
+    constexpr std::array digests{
+        empty_hash, large_hash,
+        digest_literal("156c38442089c1323d3e3ba549a6ac24341c47e8b6367bec4740c9b8c865826e"),
+        digest_literal("8d311d77166ea3c4d4d1055c760f4062ba06dea737a31353c595a5670438fe88")};
+    constexpr std::array<std::size_t, 4> calls{1, 3, 2, 3};
     for (std::size_t i = 0; i < payloads.size(); ++i) {
         const auto payload = payloads[i];
         auto info = binary_info;

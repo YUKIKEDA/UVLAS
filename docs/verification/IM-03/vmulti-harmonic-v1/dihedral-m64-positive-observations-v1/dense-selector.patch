@@ -1,0 +1,53 @@
+diff --git a/src/numerics/dense_solve.cpp b/src/numerics/dense_solve.cpp
+index 1958dbbc..f1c56fda 100644
+--- a/src/numerics/dense_solve.cpp
++++ b/src/numerics/dense_solve.cpp
+@@ -143,0 +144,35 @@ bool selects_trailing_columns(const DenseComplex& v) noexcept {
++// Each nonzero column of V names one physical column of the update.
++// A failed optional allocation leaves the ordinary rank-ordered action available.
++core::PlannedBuffer<Index> selected_column_inverse(const DenseComplex& v,
++                                                   core::ResourcePlan& plan) noexcept {
++    const auto [rows, rank, stride] = v.shape();
++    if (rank == 0 || rank > rows)
++        return {};
++    const auto selected_row = [&](Index column) {
++        const auto start = static_cast<std::size_t>(column * stride);
++        Index selected = -1;
++        for (Index row = 0; row < rows; ++row) {
++            const auto value = v.values()[start + static_cast<std::size_t>(row)];
++            if (value == Complex{})
++                continue;
++            if (selected >= 0 || value != Complex{1.})
++                return Index{-1};
++            selected = row;
++        }
++        return selected;
++    };
++    for (Index column = 0; column < rank; ++column)
++        if (selected_row(column) < 0)
++            return {};
++    auto inverse = plan.allocate<Index>(rows, operation);
++    if (!inverse)
++        return {};
++    std::ranges::fill(inverse->values(), Index{-1});
++    for (Index column = 0; column < rank; ++column) {
++        auto& slot = inverse->values()[static_cast<std::size_t>(selected_row(column))];
++        if (slot >= 0)
++            return {};
++        slot = column;
++    }
++    return std::move(*inverse);
++}
+@@ -337,0 +373 @@ struct UpdatedData : CommonData<Complex> {
++    core::PlannedBuffer<Index> column_selector;
+@@ -600,0 +637,2 @@ Result<UpdatedPrepared> UpdatedPrepared::prepare(const ColumnUpdatedOperator& op
++            if (!data->trailing_column_selector)
++                data->column_selector = selected_column_inverse(data->v, plan);
+@@ -624,2 +662,5 @@ Complex coefficient(const detail::UpdatedData& data, Index row, Index col) noexc
+-    if (data.trailing_column_selector && !(base == 0 && std::signbit(base))) {
+-        const Index selected = col - (data.original.shape().columns - rank);
++    if ((data.trailing_column_selector || data.column_selector.size() != 0) &&
++        !(base == 0 && std::signbit(base))) {
++        const Index selected = data.trailing_column_selector
++                                   ? col - (data.original.shape().columns - rank)
++                                   : data.column_selector.values()[static_cast<std::size_t>(col)];

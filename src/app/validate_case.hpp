@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cli_read_control.hpp"
 #include "reference_resolution.hpp"
 
 #include <cstddef>
@@ -20,6 +21,9 @@ struct CaseValidationFailure {
     std::optional<std::size_t> byte;
     std::optional<io::InputNodeOrdinal> reference_node{};
 };
+
+/// Preserve the reference-internal location alongside the declaring Case pointer.
+[[nodiscard]] std::string case_diagnostic(const CaseValidationFailure&);
 
 struct ValidatedCase {
     io::detail::ReferenceInput input;
@@ -43,6 +47,6 @@ validate_case_file(const std::filesystem::path&, const std::stop_token& = {}) no
 validate_case_memory(std::span<const std::byte>, const std::optional<std::filesystem::path>&,
                      const std::stop_token& = {}) noexcept;
 
-int validate_case(const std::filesystem::path&);
+int validate_case(const std::filesystem::path&, const CliReadControl&);
 
 } // namespace uvlas::app

@@ -1,0 +1,17 @@
+{
+  "schema": "uvlas.nastran-sidecar/1",
+  "geometry": "3",
+  "generator": "V-BEAM four-member axial chain",
+  "units": {"length":"m","mass":"kg","time":"s","angle":"rad"},
+  "shells": [],
+  "materials": [],
+  "beams": [
+    {"element":"104","beam":"4"},
+    {"element":"103","beam":"3"},
+    {"element":"102","beam":"2"},
+    {"element":"101","beam":"1"}
+  ],
+  "masses": [],
+  "joints": [],
+  "supports": []
+}

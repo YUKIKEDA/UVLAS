@@ -1,0 +1,43 @@
+{
+  "scope": "64 M64 representative rows only",
+  "sampled_chord_span_centers": [
+    [
+      63,
+      0
+    ],
+    [
+      63,
+      48
+    ],
+    [
+      127,
+      0
+    ],
+    [
+      127,
+      48
+    ]
+  ],
+  "statics": 2097152,
+  "dynamics": 32768,
+  "worst_static": [
+    16258,
+    "[1.711922845866234803348664324e-8 +/- 2.30e-36]"
+  ],
+  "worst_dynamic": [
+    16305,
+    "[1.500775871041131653038816164e-7 +/- 4.64e-35]"
+  ],
+  "worst_combined": [
+    16258,
+    "[1.648361113812784864961269977e-7 +/- 2.16e-35]"
+  ],
+  "individual_near_columns": 72,
+  "moving_edge_node_calls": 11562651,
+  "static_worker_seconds": 17.630517039971892,
+  "dynamic_worker_seconds": 11.637251931009814,
+  "worker_peak_rss_kib": 201184,
+  "setup_seconds": 2.5575767039554194,
+  "parallel_proof_seconds": 7.474141384998802,
+  "total_seconds": 10.031718248967081
+}

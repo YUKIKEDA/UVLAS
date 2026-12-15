@@ -1,0 +1,11 @@
+{
+  "independent_rhs_l2_m_s": [
+    647.3402663147757,
+    2148.489258833241,
+    649.8130009673763,
+    1858.9854289677126
+  ],
+  "failed_row_absolute_m_s": 2e-11,
+  "existing_case_acceptance_implied_row_absolute_m_s": 6.408668636516279e-09,
+  "tolerance_ratio": 320.433431825814
+}

@@ -631,6 +631,7 @@ struct KnownBoundary {
     const DiscreteKnownFlowInput& source;
     std::span<KnownRowData> rows;
     p::Interval time_direction;
+    std::span<const FrozenWakeTrace> wake{};
 };
 
 KnownRowData evaluate_known_row(const a::OwnedGeometry& geometry, const a::ResolvedQuery& query,
@@ -740,6 +741,7 @@ struct PullbackData {
     const DiscreteCirculationRequest& request;
     std::span<const CirculationLinearRhs> seed;
     std::optional<DiscreteCirculationLinearization> transpose{};
+    std::span<p::Interval> wake{};
     core::PlannedBuffer<std::uint64_t> point_ids;
     core::PlannedBuffer<Vector> point_covectors;
     core::PlannedBuffer<std::optional<CirculationCollocationCovector>> rows;
@@ -818,6 +820,7 @@ struct LoadTangentData {
     const DiscreteImplicitVectorLoadDirection& input;
     const DiscreteCirculationRequest& request;
     std::optional<DiscreteCirculationLinearization> result{};
+    std::span<const Bdf2HistoryDirection> history{};
 };
 
 struct LoadDirections {
@@ -862,6 +865,7 @@ Vector induction_direction(const a::P1ActionValue& induced, p::Work& work) {
 struct LoadPullbackData {
     explicit LoadPullbackData(const DiscreteVectorLoadWeights& weights) noexcept : input(weights) {}
     const DiscreteVectorLoadWeights& input;
+    std::span<p::Interval> wake{};
     Vector force{}, moment{}, ambient{};
     p::Interval flow_time{};
     core::PlannedBuffer<Vector> node_weights, position;
@@ -1186,7 +1190,7 @@ struct LoadValues {
     core::PlannedBuffer<std::optional<DiscreteNoncirculatoryLoad>> facets;
     core::PlannedBuffer<std::optional<DiscreteNodalLoad>> points;
     DiscreteLoadVector force, moment, origin;
-    core::PlannedBuffer<std::optional<RetainedBdf2Rate>> bdf2_rates;
+    RetainedBdf2History bdf2_rates;
     core::PlannedBuffer<std::optional<DiscreteOriginalLoadContribution>> original;
     std::size_t original_count{};
     core::PlannedBuffer<std::optional<DiscreteLoadVector>> original_direction;
@@ -1235,6 +1239,8 @@ struct KnownWakePointDirection {
 
 struct KnownWakeDirection {
     core::PlannedBuffer<KnownWakePointDirection> points;
+    core::PlannedBuffer<FrozenWakeTrace> previous;
+    core::PlannedBuffer<FrozenWakeTrace> wake;
     NonpenetrationVector flow{a::SingleWord{0}, a::SingleWord{0}, a::SingleWord{0}};
     a::ScalarWords time{a::SingleWord{0}};
 };
@@ -1256,6 +1262,8 @@ struct KnownLoadRun {
     core::PlannedBuffer<std::optional<CirculationPointCovector>> points_dual;
     core::PlannedBuffer<std::optional<LoadEdgeVelocityCovector>> edges_dual;
     core::PlannedBuffer<std::optional<LoadCirculationCovector>> rates_dual;
+    core::PlannedBuffer<std::optional<Bdf2HistoryCovector>> history_dual;
+    core::PlannedBuffer<std::optional<FreeWakeStrengthCovector>> wake_dual;
     core::PlannedBuffer<std::optional<CirculationCollocationCovector>> rows_dual;
     std::optional<a::ScaledEnclosure> flow_time;
     std::uint64_t steps = 0;
@@ -1732,6 +1740,28 @@ struct NonpenetrationBuilder {
         }
     }
 
+    // Trace order is sorted by ID. Reversed front columns are transferred
+    // to a bound face, so skipping all transfers leaves exactly the old IDs.
+    static void scatter_wake_strengths(const a::P1ActionAdjoint& dual, const p::Interval& seed,
+                                       const Assembly& assembly, std::span<p::Interval> target,
+                                       p::Work& work) {
+        if (target.empty())
+            return;
+        std::size_t next = 0;
+        for (std::size_t i = 0; i < assembly.ids.size(); ++i) {
+            work.step();
+            if (assembly.traces.values()[i].transfer)
+                continue;
+            if (next == target.size())
+                reject(core::FailureCode::InvalidInput);
+            const auto value = import(require(dual.strength(i)).real, work);
+            auto& item = target[next++];
+            item = p::add(item, p::multiply(value, seed, work), work);
+        }
+        if (next != target.size())
+            reject(core::FailureCode::InvalidInput);
+    }
+
     static CirculationCollocationCovector
     pullback_row(PullbackData& target, std::size_t i, const PanelRow& panel,
                  const DiscreteCollocation& row, const CirculationRowData& data,
@@ -1766,6 +1796,7 @@ struct NonpenetrationBuilder {
             target.flow[axis] = p::add(target.flow[axis], velocity_dual[axis], work);
             const auto dual = adjoint_axis(action, source, assembly.values.values(), axis, limits,
                                            shared, memory, work);
+            scatter_wake_strengths(dual, velocity_dual[axis], assembly, target.wake, work);
             scatter_geometry(dual, velocity_dual[axis], target.point_covectors.values(), query,
                              work);
         }
@@ -3085,7 +3116,8 @@ struct NonpenetrationBuilder {
                 reject(core::FailureCode::InvalidInput);
             match_flow(input, *flow, work);
         }
-        auto assembly = assemble(input, limits, memory, work, true);
+        auto assembly = assemble(input, limits, memory, work, true,
+                                 known ? known->wake : std::span<const FrozenWakeTrace>{});
         if (request.certified_closed_contour) {
             if (flow == nullptr || known != nullptr || direction != nullptr ||
                 pullback != nullptr || order == 0 || input.wake.empty() ||
@@ -3866,7 +3898,10 @@ struct NonpenetrationBuilder {
             direction.gamma.values()[i] = import(gamma(i), work);
             if (loads.fixed_bdf2 != nullptr) {
                 direction.rate.values()[i] =
-                    loads.fixed_bdf2->current_action(direction.gamma.values()[i], work);
+                    tangent && !tangent->history.empty()
+                        ? loads.fixed_bdf2->full_action(i, direction.gamma.values()[i],
+                                                        tangent->history[i], work)
+                        : loads.fixed_bdf2->current_action(direction.gamma.values()[i], work);
                 continue;
             }
             const auto rate = [&] {
@@ -3936,6 +3971,7 @@ struct NonpenetrationBuilder {
         for (std::size_t axis = 0; axis < velocity_dual.size(); ++axis) {
             const auto dual = adjoint_axis(action, source, assembly.values.values(), axis, limits,
                                            shared, memory, work);
+            scatter_wake_strengths(dual, velocity_dual[axis], assembly, pullback.wake, work);
             scatter_geometry(dual, velocity_dual[axis], pullback.position.values(), free_query,
                              work);
             for (std::size_t i = 0; i < assembly.ids.size(); ++i) {
@@ -4072,19 +4108,6 @@ struct NonpenetrationBuilder {
         auto gamma = target.gamma.values();
         for (std::size_t i = 0; i < rate.size(); ++i)
             gamma[i] = p::add(gamma[i], stencil.current_action(rate[i], work), work);
-    }
-
-    static core::PlannedBuffer<std::optional<RetainedBdf2Rate>>
-    retain_bdf2_rates(std::span<const PanelRow> bound, std::span<const p::Interval> rates,
-                      core::Precision precision, a::LocalRootScratch& rounding,
-                      core::ResourcePlan& memory, p::Work& work) {
-        auto output = allocate<std::optional<RetainedBdf2Rate>>(memory, rates.size());
-        for (std::size_t i = 0; i < rates.size(); ++i) {
-            work.step();
-            output.values()[i].emplace(RetainedBdf2Rate{
-                bound[i].panel.face, a::enclose_p1_value(rates[i], precision, rounding)});
-        }
-        return output;
     }
 
     static ComputedLoads
@@ -4586,10 +4609,10 @@ struct NonpenetrationBuilder {
         const auto force = finish(totals.force);
         const auto moment = finish(totals.moment);
         const auto reference = finish(origin);
-        core::PlannedBuffer<std::optional<RetainedBdf2Rate>> bdf2_rates;
+        RetainedBdf2History bdf2_rates;
         if (stencil != nullptr)
-            bdf2_rates =
-                retain_bdf2_rates(bound, rates.values(), representation, rounding, memory, work);
+            bdf2_rates = stencil->retain_rates(primal.solution.values(), rates.values(),
+                                               representation, rounding, memory, work);
         work.step();
         return {std::move(primal),
                 {std::move(edge_loads), std::move(facet_loads), std::move(point_loads), force,
@@ -5536,13 +5559,28 @@ struct NonpenetrationBuilder {
             direct.emplace(s.stamp, s.circulation, s.state.points, s.state.displacements, s.edges,
                            std::span<const BoundLoadDirection>{}, s.state.uniform_flow);
             direction.emplace(*direct);
+            if (!tangent->history.empty() &&
+                (!loads.fixed_bdf2 || tangent->history.size() != order))
+                reject(core::FailureCode::InvalidInput);
             implicit_tangent.emplace(s, tangent->request);
+            implicit_tangent->history = tangent->history;
+            boundary.wake = tangent->wake;
         }
         std::optional<LoadPullbackData> pullback;
         std::optional<PullbackData> implicit;
+        core::PlannedBuffer<p::Interval> wake_dual;
         if (adjoint != nullptr) {
+            if (adjoint->history != Bdf2HistoryPullback::Fixed &&
+                (adjoint->history != Bdf2HistoryPullback::Include || !loads.fixed_bdf2))
+                reject(core::FailureCode::InvalidInput);
             pullback.emplace(adjoint->weights);
             implicit.emplace(adjoint->request, std::span<const CirculationLinearRhs>{});
+            if (adjoint->wake == KnownWakeSensitivity::Include) {
+                wake_dual = allocate<p::Interval>(memory, input.history.columns.size());
+                pullback->wake = wake_dual.values();
+                implicit->wake = wake_dual.values();
+            } else if (adjoint->wake != KnownWakeSensitivity::Fixed)
+                reject(core::FailureCode::InvalidInput);
         }
         auto admitted = limits;
         admitted.steps = remaining(admission);
@@ -5561,6 +5599,21 @@ struct NonpenetrationBuilder {
             auto& saved = result.tangent.values().front();
             saved.flow = state.uniform_flow;
             saved.time = tangent->flow_time;
+            if (!tangent->history.empty()) {
+                saved.previous = allocate<FrozenWakeTrace>(memory, tangent->history.size());
+                for (std::size_t i = 0; i < tangent->history.size(); ++i) {
+                    admission.step();
+                    saved.previous.values()[i] = {a::P1StrengthId::bound(tangent->history[i].face),
+                                                  tangent->history[i].previous};
+                }
+            }
+            if (!tangent->wake.empty()) {
+                saved.wake = allocate<FrozenWakeTrace>(memory, tangent->wake.size());
+                for (std::size_t i = 0; i < tangent->wake.size(); ++i) {
+                    admission.step();
+                    saved.wake.values()[i] = tangent->wake[i];
+                }
+            }
             if (state.points.size() != state.displacements.size())
                 reject(core::FailureCode::InvalidInput);
             saved.points = allocate<KnownWakePointDirection>(memory, state.points.size());
@@ -5586,6 +5639,24 @@ struct NonpenetrationBuilder {
             result.rows_dual = std::move(implicit->rows);
             result.uniform = pullback->flow;
             a::LocalRootScratch rounding;
+            if (wake_dual.size() != 0) {
+                result.wake_dual =
+                    allocate<std::optional<FreeWakeStrengthCovector>>(memory, wake_dual.size());
+                for (std::size_t i = 0; i < wake_dual.size(); ++i) {
+                    admission.step();
+                    result.wake_dual.values()[i].emplace(FreeWakeStrengthCovector{
+                        input.history.columns[i].id,
+                        a::enclose_p1_value(wake_dual.values()[i],
+                                            limits.induction_accuracy.representation, rounding)});
+                }
+            }
+            if (adjoint && adjoint->history == Bdf2HistoryPullback::Include) {
+                result.history_dual = allocate<std::optional<Bdf2HistoryCovector>>(memory, order);
+                for (std::size_t i = 0; i < order; ++i)
+                    result.history_dual.values()[i].emplace(loads.fixed_bdf2->history_pullback(
+                        i, pullback->rate.values()[i], limits.induction_accuracy.representation,
+                        rounding, admission));
+            }
             result.flow_time.emplace(a::enclose_p1_value(
                 pullback->flow_time, limits.induction_accuracy.representation, rounding));
         }
@@ -6177,8 +6248,7 @@ DiscreteCirculationLoads::DiscreteCirculationLoads(
     DiscreteCirculation&& primal, core::PlannedBuffer<std::optional<DiscreteCirculatoryLoad>> edges,
     core::PlannedBuffer<std::optional<DiscreteNoncirculatoryLoad>> facets,
     core::PlannedBuffer<std::optional<DiscreteNodalLoad>> points, const DiscreteLoadVector& force,
-    const DiscreteLoadVector& moment, const DiscreteLoadVector& origin,
-    core::PlannedBuffer<std::optional<RetainedBdf2Rate>> rates,
+    const DiscreteLoadVector& moment, const DiscreteLoadVector& origin, RetainedBdf2History rates,
     core::PlannedBuffer<std::optional<DiscreteOriginalLoadContribution>> original,
     std::size_t original_count, DiscreteLoadSource source, std::uint64_t steps) noexcept
     : primal_(std::move(primal)),
@@ -6228,7 +6298,11 @@ DiscreteCirculationLoads::original(std::size_t i) const noexcept {
 }
 
 core::Result<RetainedBdf2Rate> DiscreteCirculationLoads::bdf2_rate(std::size_t i) const noexcept {
-    return load_row(bdf2_rates_, i);
+    return bdf2_rates_.row(i);
+}
+
+core::Result<RetainedBdf2Rate> RetainedBdf2History::row(std::size_t i) const noexcept {
+    return load_row(rows_, i);
 }
 
 core::Result<DiscreteCirculationLoads> solve_discrete_circulation_loads(
@@ -6666,6 +6740,71 @@ core::Result<BareKnownTimeDerivative> DiscreteKnownLoads::bare_known_time_deriva
                              });
 }
 
+core::Result<std::uint64_t> DiscreteKnownLoads::verify_previous_circulation(
+    const DiscreteKnownLoads& parent, std::span<const FrozenWakeTrace> previous_direction,
+    bool differentiated, std::uint64_t maximum_steps, const std::stop_token& stop) const noexcept {
+    return core::guard_entry(
+        evaluate, core::FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<std::uint64_t> {
+            try {
+                p::Work work{0, maximum_steps, stop};
+                work.step();
+                if (!differentiated && !previous_direction.empty())
+                    reject(core::FailureCode::InvalidInput);
+                const auto records = data_.values();
+                if (records.empty() || !records.front().values)
+                    reject(core::FailureCode::StaleGeneration);
+                const auto& retained = records.front();
+                const auto count = bdf2_rate_count();
+                if (!count)
+                    return work.used;
+                const auto& old = require(parent.circulation()).get();
+                const auto& values = require(old.solution()).get().values();
+                const auto check = differentiated && retained.tangent.size() != 0;
+                if (!std::cmp_equal(values.shape().rows, count) || values.shape().columns != 1 ||
+                    (check && !previous_direction.empty() && previous_direction.size() != count))
+                    reject(core::FailureCode::StaleGeneration);
+                const auto saved = check ? retained.tangent.values().front().previous.values()
+                                         : std::span<const FrozenWakeTrace>{};
+                if (!saved.empty() && saved.size() != count)
+                    reject(core::FailureCode::StaleGeneration);
+                for (std::size_t i = 0; i < count; ++i) {
+                    work.step();
+                    const auto row = require(bdf2_rate(i));
+                    if (require(old.row(i)).face != row.face ||
+                        !a::same_retained_scalar(row.previous, retained_word(values, i)))
+                        reject(core::FailureCode::StaleGeneration);
+                    if (!check)
+                        continue;
+                    if ((!previous_direction.empty() &&
+                         previous_direction[i].id != a::P1StrengthId::bound(row.face)) ||
+                        (!saved.empty() && saved[i].id != a::P1StrengthId::bound(row.face)))
+                        reject(core::FailureCode::StaleGeneration);
+                    // An omitted direction fixes the previous circulation. An explicitly
+                    // supplied pair must match both words, not just its projected sum.
+                    if (saved.empty() && previous_direction.empty())
+                        continue;
+                    if (!saved.empty() && !previous_direction.empty()) {
+                        if (!a::same_retained_scalar(saved[i].strength,
+                                                     previous_direction[i].strength))
+                            reject(core::FailureCode::StaleGeneration);
+                    } else {
+                        const auto zero = import(saved.empty() ? previous_direction[i].strength
+                                                               : saved[i].strength,
+                                                 work);
+                        if (p::compare(zero.lower, {}) != 0 || p::compare(zero.upper, {}) != 0)
+                            reject(core::FailureCode::StaleGeneration);
+                    }
+                }
+                work.step();
+                return work.used;
+            } catch (const core::Failure& failure) {
+                return std::unexpected(failure);
+            } catch (const p::ArithmeticFailure& failure) {
+                return std::unexpected(core::Failure{failure.code, evaluate});
+            }
+        });
+}
+
 core::Result<std::uint64_t>
 DiscreteKnownLoads::verify_wake_endpoint(const DiscreteNonpenetrationInput& input,
                                          std::uint64_t maximum_steps, core::ResourcePlan& memory,
@@ -6734,20 +6873,26 @@ DiscreteKnownLoads::verify_wake_endpoint(const DiscreteNonpenetrationInput& inpu
                                          saved.points.values()[i].displacement))
                             reject(core::FailureCode::StaleGeneration);
                     }
-                    // The implicit circulation action holds the core and history fixed.
+                    // Core is fixed. Omitted wake directions mean all old strengths are fixed.
                     const auto require_zero = [&](const a::ScalarWords& value) {
                         const auto held = import(value, work);
                         if (p::compare(held.lower, {}) != 0 || p::compare(held.upper, {}) != 0)
                             reject(core::FailureCode::StaleGeneration);
                     };
                     require_zero(direction->core_radius);
-                    if (direction->history.size() != original.history.size())
+                    if (direction->history.size() != original.history.size() ||
+                        (saved.wake.size() && saved.wake.size() != direction->history.size()))
                         reject(core::FailureCode::StaleGeneration);
                     for (std::size_t i = 0; i < direction->history.size(); ++i) {
                         work.step();
                         if (direction->history[i].id != original.history.values()[i].id)
                             reject(core::FailureCode::StaleGeneration);
-                        require_zero(direction->history[i].strength);
+                        if (!saved.wake.size())
+                            require_zero(direction->history[i].strength);
+                        else if (direction->history[i].id != saved.wake.values()[i].id ||
+                                 !a::same_retained_scalar(direction->history[i].strength,
+                                                          saved.wake.values()[i].strength))
+                            reject(core::FailureCode::StaleGeneration);
                     }
                 }
                 const auto same_frame = [&](const auto& left, const auto& right) {
@@ -6885,6 +7030,14 @@ DiscreteKnownLoads::original_direction(std::size_t i) const noexcept {
     return row;
 }
 
+core::Result<std::reference_wrapper<const RetainedBdf2History>>
+DiscreteKnownLoads::bdf2_history() const& noexcept {
+    const auto records = data_.values();
+    if (records.empty() || !records.front().values)
+        return std::unexpected(absent());
+    return std::cref(records.front().values->bdf2_rates);
+}
+
 std::size_t DiscreteKnownLoads::bdf2_rate_count() const noexcept {
     const auto records = data_.values();
     if (records.empty() || !records.front().values)
@@ -6896,7 +7049,7 @@ core::Result<RetainedBdf2Rate> DiscreteKnownLoads::bdf2_rate(std::size_t i) cons
     const auto records = data_.values();
     if (records.empty() || !records.front().values)
         return std::unexpected(absent());
-    return known_load_item(records.front().values->bdf2_rates, i);
+    return records.front().values->bdf2_rates.row(i);
 }
 
 core::Result<DiscreteNoncirculatoryLoad> DiscreteKnownLoads::facet(std::size_t i) const noexcept {
@@ -6967,6 +7120,21 @@ DiscreteKnownLoads::circulation_dual(std::size_t i) const noexcept {
     if (!dual)
         return std::unexpected(dual.error());
     return LoadCirculationRateCovector{dual->face, dual->circulation_rate};
+}
+
+core::Result<Bdf2HistoryCovector> DiscreteKnownLoads::history_dual(std::size_t i) const noexcept {
+    const auto records = data_.values();
+    if (records.empty())
+        return std::unexpected(absent());
+    return known_load_item(records.front().history_dual, i);
+}
+
+core::Result<FreeWakeStrengthCovector>
+DiscreteKnownLoads::wake_strength_dual(std::size_t i) const noexcept {
+    const auto records = data_.values();
+    if (records.empty())
+        return std::unexpected(absent());
+    return known_load_item(records.front().wake_dual, i);
 }
 
 core::Result<CirculationCollocationCovector>

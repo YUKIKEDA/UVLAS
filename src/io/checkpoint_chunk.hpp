@@ -60,6 +60,9 @@ public:
     [[nodiscard]] std::optional<CheckpointChunkView> view() const& noexcept;
     [[nodiscard]] std::optional<CheckpointChunkView> view() const&& = delete;
 
+    /// Opt-in physical plane check. Generic authentication and decoding preserve all bits.
+    [[nodiscard]] core::Result<void> require_finite_f64(const std::stop_token&) const noexcept;
+
     /// Materialize an independent typed array with the original 64-bit words.
     [[nodiscard]] core::Result<CheckpointValues> decode(core::ResourcePlan& plan,
                                                         const std::stop_token& stop) const noexcept;

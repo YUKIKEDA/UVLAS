@@ -773,9 +773,42 @@ struct DiscreteOriginalLoadContribution {
     DiscreteLoadVector force;
 };
 
+/// A Taylor start stores the initial derivative instead of a fictitious circulation.
+struct InitialCirculationRate {
+    aero::detail::ScalarWords value;
+};
+using EarlierCirculation = std::variant<aero::detail::ScalarWords, InitialCirculationRate>;
+
 struct RetainedBdf2Rate {
     aero::detail::PhysicalFaceId face{0};
-    aero::detail::ScaledEnclosure rate; ///< Same D_h Gamma used in the load, m²/s².
+    aero::detail::ScaledEnclosure rate;          ///< Same D_h Gamma used in the load, m²/s².
+    aero::detail::ScalarWords current, previous; ///< Stored Gamma words in m²/s.
+    EarlierCirculation older;                    ///< Gamma at n-2 or Gamma-dot at startup.
+};
+
+/// Own the inputs for replaying the current load's derivative after the solver
+/// and both previous solutions have been released. This does not commit a step.
+class RetainedBdf2History {
+public:
+    [[nodiscard]] std::size_t size() const noexcept {
+        return rows_.size();
+    }
+    [[nodiscard]] core::Result<RetainedBdf2Rate> row(std::size_t) const noexcept;
+    [[nodiscard]] core::Result<aero::detail::pchip::RationalView> step_seconds() const& noexcept;
+    [[nodiscard]] core::Result<aero::detail::pchip::RationalView> step_seconds() const&& = delete;
+
+    /// Match all input and output words, including the startup tag. Replay
+    /// the original difference order and compare the rounded enclosure.
+    [[nodiscard]] core::Result<std::uint64_t> verify(aero::detail::pchip::RationalView,
+                                                     std::span<const RetainedBdf2Rate>,
+                                                     std::uint64_t maximum_integer_bits,
+                                                     std::uint64_t maximum_steps,
+                                                     const std::stop_token& = {}) const noexcept;
+
+private:
+    friend class FixedBdf2Circulation;
+    core::PlannedBuffer<std::uint32_t> numerator_, denominator_;
+    core::PlannedBuffer<std::optional<RetainedBdf2Rate>> rows_;
 };
 
 /// Exact adopted trial identity retained with assembled nodal forces.
@@ -873,6 +906,10 @@ public:
     [[nodiscard]] std::size_t original_count() const noexcept;
     [[nodiscard]] core::Result<DiscreteOriginalLoadContribution>
     original(std::size_t) const noexcept;
+    [[nodiscard]] const RetainedBdf2History& bdf2_history() const& noexcept {
+        return bdf2_rates_;
+    }
+    [[nodiscard]] const RetainedBdf2History& bdf2_history() const&& = delete;
     [[nodiscard]] std::size_t bdf2_rate_count() const noexcept {
         return bdf2_rates_.size();
     }
@@ -891,8 +928,7 @@ private:
                              core::PlannedBuffer<std::optional<DiscreteNoncirculatoryLoad>>,
                              core::PlannedBuffer<std::optional<DiscreteNodalLoad>>,
                              const DiscreteLoadVector& force, const DiscreteLoadVector& moment,
-                             const DiscreteLoadVector& origin,
-                             core::PlannedBuffer<std::optional<RetainedBdf2Rate>>,
+                             const DiscreteLoadVector& origin, RetainedBdf2History,
                              core::PlannedBuffer<std::optional<DiscreteOriginalLoadContribution>>,
                              std::size_t original_count, DiscreteLoadSource,
                              std::uint64_t) noexcept;
@@ -901,7 +937,7 @@ private:
     core::PlannedBuffer<std::optional<DiscreteNoncirculatoryLoad>> facets_;
     core::PlannedBuffer<std::optional<DiscreteNodalLoad>> points_;
     DiscreteLoadVector force_, moment_, origin_;
-    core::PlannedBuffer<std::optional<RetainedBdf2Rate>> bdf2_rates_;
+    RetainedBdf2History bdf2_rates_;
     core::PlannedBuffer<std::optional<DiscreteOriginalLoadContribution>> original_;
     std::size_t original_count_{};
     DiscreteLoadSource source_;
@@ -1292,14 +1328,45 @@ private:
     aero::detail::LocalPacketWorkspace&, aero::detail::P1Workspace&, core::ResourcePlan&,
     const std::stop_token& = {}) noexcept;
 
+/// Derivatives of past physical samples, in the same face order and units as
+/// RetainedBdf2Rate. At startup the final entry is an initial rate, not Γ(-h).
+struct Bdf2HistoryDirection {
+    aero::detail::PhysicalFaceId face;
+    aero::detail::ScalarWords previous;
+    EarlierCirculation older;
+};
+
+struct InitialRateCovector {
+    aero::detail::ScaledEnclosure value;
+};
+
+struct Bdf2HistoryCovector {
+    aero::detail::PhysicalFaceId face;
+    aero::detail::ScaledEnclosure previous;
+    std::variant<aero::detail::ScaledEnclosure, InitialRateCovector> older;
+};
+
+struct FreeWakeStrengthCovector {
+    aero::detail::P1StrengthId id; ///< Bound circulation or independent old wake trace.
+    aero::detail::ScaledEnclosure value;
+};
+
+enum class KnownWakeSensitivity : std::uint8_t { Fixed, Include };
+
+enum class Bdf2HistoryPullback : std::uint8_t { Fixed, Include };
+
 struct KnownLoadTangent {
     const DiscreteImplicitVectorLoadDirection& state;
     aero::detail::ScalarWords flow_time; ///< Ambient-time direction only, in seconds.
     const DiscreteCirculationRequest& request;
+    std::span<const Bdf2HistoryDirection> history{}; ///< Empty holds earlier samples fixed.
+    std::span<const FrozenWakeTrace> wake{}; ///< All old strengths in original ID order or none.
 };
 struct KnownLoadAdjoint {
     const DiscreteVectorLoadWeights& weights;
     const DiscreteCirculationRequest& request;
+    Bdf2HistoryPullback history = Bdf2HistoryPullback::Fixed;
+    KnownWakeSensitivity wake = KnownWakeSensitivity::Fixed;
 };
 using KnownLoadDerivative = std::variant<std::monostate, KnownLoadTangent, KnownLoadAdjoint>;
 
@@ -1354,11 +1421,19 @@ public:
     verify_wake_endpoint(const DiscreteNonpenetrationInput&, std::uint64_t maximum_steps,
                          core::ResourcePlan&, const std::stop_token& = {}) const noexcept;
     /// When the loads include a tangent solve, check its retained circulation
-    /// direction and shared point and flow directions against this wake action.
+    /// direction and shared point, old strength and flow directions against this wake action.
     [[nodiscard]] core::Result<std::uint64_t>
     verify_wake_endpoint(const DiscreteNonpenetrationInput&, const DiscreteFreeWakeDirection*,
                          std::uint64_t maximum_steps, core::ResourcePlan&,
                          const std::stop_token& = {}) const noexcept;
+    /// Match the previous sample used for D_h Gamma to the checked parent.
+    /// For a tangent, supply just the parent's bound directions in face order;
+    /// an empty span fixes the previous circulation.
+    [[nodiscard]] core::Result<std::uint64_t>
+    verify_previous_circulation(const DiscreteKnownLoads& parent,
+                                std::span<const FrozenWakeTrace> previous_direction,
+                                bool differentiated, std::uint64_t maximum_steps,
+                                const std::stop_token& = {}) const noexcept;
     [[nodiscard]] std::size_t original_count() const noexcept;
     [[nodiscard]] core::Result<DiscreteOriginalLoadContribution>
     original(std::size_t) const noexcept;
@@ -1366,6 +1441,10 @@ public:
     /// Available only for a tangent solve retaining original rows.
     [[nodiscard]] core::Result<DiscreteOriginalLoadContribution>
     original_direction(std::size_t) const noexcept;
+    [[nodiscard]] core::Result<std::reference_wrapper<const RetainedBdf2History>>
+    bdf2_history() const& noexcept;
+    [[nodiscard]] core::Result<std::reference_wrapper<const RetainedBdf2History>>
+    bdf2_history() const&& = delete;
     [[nodiscard]] std::size_t bdf2_rate_count() const noexcept;
     /// Retained D_h Gamma in the same physical face order and precision as the load evaluation.
     [[nodiscard]] core::Result<RetainedBdf2Rate> bdf2_rate(std::size_t) const noexcept;
@@ -1385,6 +1464,11 @@ public:
     /// Dual to independent Γdot. The solved Γ response is included in the other covectors.
     [[nodiscard]] core::Result<LoadCirculationRateCovector>
     circulation_dual(std::size_t) const noexcept;
+    /// Only available for an explicit pullback through a checked BDF2 stencil.
+    [[nodiscard]] core::Result<Bdf2HistoryCovector> history_dual(std::size_t) const noexcept;
+    /// Independent wake strengths only, including direct induction and the circulation solve.
+    [[nodiscard]] core::Result<FreeWakeStrengthCovector>
+    wake_strength_dual(std::size_t) const noexcept;
     [[nodiscard]] core::Result<CirculationCollocationCovector>
     collocation_dual(std::size_t) const noexcept;
     [[nodiscard]] core::Result<DiscreteLoadVector> uniform_component_dual() const noexcept;
@@ -1399,7 +1483,9 @@ private:
 
 /// One nominal circulation solve, then fixed-chart loads and the selected implicit action.
 /// The rates can be independent inputs or a qualified fixed-BDF2 history. In the latter
-/// case the implicit JVP/VJP differentiates the current solve with the past values held fixed.
+/// case the implicit solve differentiates the current circulation. The past samples can
+/// also vary through the load's time derivative. Independent old wake strengths may vary
+/// through the implicit circulation and the induced edge velocity. Core radius stays fixed.
 /// Midpoint wing velocity remains an explicit independent input.
 [[nodiscard]] core::Result<DiscreteKnownLoads>
 solve_discrete_known_loads(const DiscreteNonpenetrationInput&, const DiscreteVectorLoadInput&,
@@ -1438,10 +1524,6 @@ struct FreeWakeVelocityRow {
     bool includes_wake_quadrature{};
 };
 
-struct FreeWakeStrengthCovector {
-    aero::detail::P1StrengthId id; ///< Bound circulation or independent old wake trace.
-    aero::detail::ScaledEnclosure value;
-};
 struct FreeWakeFieldCovector {
     DiscreteLoadVector uniform_flow;
     aero::detail::ScaledEnclosure flow_time, core_radius;

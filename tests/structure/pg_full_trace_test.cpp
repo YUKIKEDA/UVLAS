@@ -5,6 +5,7 @@
 #include "pg_trace_test_support.hpp"
 
 #include <algorithm>
+#include <set>
 #include <string>
 #include <uvlas/structure/pg_flat_gram.hpp>
 #include <uvlas/structure/pg_full_trace.hpp>
@@ -576,7 +577,11 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
     CHECK_FALSE(take(empty_chart.preparation()).timing.has_value());
     check_failure(prepare_chart(global, no_pivots), core::FailureCode::ResourceExceeded);
     REQUIRE(global.info().has_value());
-    auto chart = take(PgSparseChart::prepare(std::move(global), chart_limits, workspace, plan));
+    // This limit covers just the chart, including all eliminated rows.
+    // The preassembled original constraints have a separate owner.
+    core::ResourcePlan chart_budget{3ULL << 20};
+    auto chart =
+        take(PgSparseChart::prepare(std::move(global), chart_limits, workspace, chart_budget));
     auto permuted =
         take(PgSparseChart::prepare(std::move(reordered), chart_limits, workspace, plan));
     auto preferred =
@@ -592,6 +597,7 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
     CHECK(report.pivot_capacity <= chart_limits.maximum_pivots);
     CHECK(report.work_row_capacity <= chart_limits.maximum_row_terms);
     CHECK(report.arithmetic.allocated_owned_payload_bytes > 0);
+    CHECK(report.arithmetic.allocated_owned_payload_bytes == chart_budget.allocated_bytes());
     auto actual_limits = chart_limits;
     const auto factor_terms = report.lower_terms + report.upper_terms;
     REQUIRE(factor_terms > 0);
@@ -599,6 +605,14 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
     check_failure(prepare_chart(just_enough, actual_limits), core::FailureCode::ResourceExceeded);
     REQUIRE(just_enough.info().has_value());
     actual_limits.maximum_factor_terms = factor_terms;
+    // Bound all arithmetic through the original RHS compatibility check.
+    // Re-eliminating proportional rows exceeded this operation count.
+    constexpr std::uint64_t operations = 585776;
+    REQUIRE(report.arithmetic.scalar_operations == operations);
+    actual_limits.arithmetic.maximum_scalar_operations = operations - 1;
+    check_failure(prepare_chart(just_enough, actual_limits), core::FailureCode::ResourceExceeded);
+    REQUIRE(just_enough.info().has_value());
+    actual_limits.arithmetic.maximum_scalar_operations = operations;
     core::ResourcePlan factor_budget{report.arithmetic.allocated_owned_payload_bytes};
     const auto budgeted = take(
         PgSparseChart::prepare(std::move(just_enough), actual_limits, workspace, factor_budget));
@@ -764,6 +778,28 @@ TEST_CASE("PG global constraints retain original rows, right-hand sides and exac
     const auto kkt_primal = take(chart.lift_rhs(
         {identity, kkt_free_exact}, {identity, kkt_rhs_exact}, limits_for_action, workspace, plan));
     CHECK(std::ranges::equal(kkt_primal.values(), values));
+
+    // Perturb only a repeated normalized row within the same physical source.
+    // It participates in compatibility even though it supplied no pivot.
+    std::optional<std::size_t> repeated;
+    std::set<std::pair<core::Index, core::Index>> seen;
+    for (std::size_t i = 0; i < original.original_rows().size(); ++i) {
+        const auto& row = original.original_rows()[i];
+        if (row.local_representative >= 0 &&
+            !seen.emplace(row.source, row.local_representative).second) {
+            repeated = i;
+            break;
+        }
+    }
+    REQUIRE(repeated.has_value());
+    CHECK(std::ranges::none_of(chart.pivots(), [&](const auto& pivot) {
+        return static_cast<std::size_t>(pivot.original_row) == *repeated;
+    }));
+    auto single_change = exact_kkt(kkt_rhs);
+    single_change[*repeated][1] = f.r(q(single_change[*repeated][1]) == 0 ? "1" : "0");
+    check_failure(chart.lift_rhs(rb, {identity, single_change}, limits_for_action, workspace, plan),
+                  core::FailureCode::InvalidInput);
+    CHECK(take(chart.identity()) == identity);
 
     std::vector<PgCartesianExactPosition> inconsistent(static_cast<std::size_t>(info.rows));
     const auto original_ab = original.sources().back();

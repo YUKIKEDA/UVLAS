@@ -55,13 +55,18 @@ struct PgFlatEnergyScratch {
     };
     Terms green, mixed, gram;
     Terms projected_green, projected_mixed, projected_gram;
+    core::PlannedBuffer<PgFlatGradientTerm> placement, direction;
+    // Gram products finish before integration of the energy coefficients.
+    core::PlannedBuffer<Integer> products;
 };
 
 /// Reuse storage only. Exact and projected evaluations never share values.
 struct PgFlatActionScratch {
     explicit PgFlatActionScratch(core::ResourcePlan& plan) noexcept : memory(plan) {}
     core::ResourcePlan& memory;
-    PgFlatEnergyScratch::Terms green;
+    // Exact strain remains live while the energy uses its own projection.
+    PgFlatEnergyScratch::Terms green, projected_green;
+    core::PlannedBuffer<PgFlatGradientTerm> gradient;
     // Strain and stress moments never overlap. Keep only the allocated slots.
     core::PlannedBuffer<Integer> products;
     struct Powers {
@@ -69,6 +74,9 @@ struct PgFlatActionScratch {
     };
     core::PlannedBuffer<Powers> active_stress;
     core::PlannedBuffer<PgFlatGradientDual> piola, dual;
+    // Pull back a volume force without retaining any coefficients between calls.
+    core::PlannedBuffer<PgFlatGradientDual> cell_dual;
+    core::PlannedBuffer<PgCartesianExactPosition> shape_dual, raw_force;
     std::optional<PgFlatOriginalBasisWorkspace> basis;
     struct Stress {
         core::PlannedBuffer<std::array<ExactRational, 6>> values;

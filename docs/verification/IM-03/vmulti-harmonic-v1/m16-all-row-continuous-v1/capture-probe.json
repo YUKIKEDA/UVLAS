@@ -1,0 +1,13 @@
+{
+  "mode": "probe",
+  "rule_batches": {
+    "24": 1,
+    "48": 1
+  },
+  "projection_and_two_rules_seconds": 6.228398223000113,
+  "moving_seconds": {
+    "24": 1.254408748995047,
+    "48": 4.85721168195596
+  },
+  "worker_peak_rss_kib": 137568
+}

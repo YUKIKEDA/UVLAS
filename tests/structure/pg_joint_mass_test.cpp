@@ -1,5 +1,5 @@
 #include "pg_flat_elastic_action.hpp"
-#include "pg_trace_test_support.hpp"
+#include "pg_joint_panel.hpp"
 
 namespace {
 using namespace pg_trace_test;
@@ -18,9 +18,8 @@ Point cross(const Point& a, const Point& b) {
 Point point(const PgCartesianExactPosition& r) {
     return {q(r[0]), q(r[1]), q(r[2])};
 }
-ExactRational exact(Fixture& f, const Q& x) {
-    return rat(f, numerator(x), denominator(x));
-}
+using pg_joint_panel::exact;
+using pg_joint_panel::panel_at;
 
 // Integrate the child's mass action on the actual conditioned volume coordinates.
 void accumulate(Inertia& sum, const PgPreparedPatch& patch, Fixture& f, const RigidMotion& motion,
@@ -69,27 +68,6 @@ void accumulate(Inertia& sum, const PgPreparedPatch& patch, Fixture& f, const Ri
     CHECK(take(patch.info()).identity == identity);
 }
 
-PgPreparedPatch panel_at(const Q& length, const Q& thickness, const Q& x, const Q& z, bool rib,
-                         core::Workspace& workspace, core::ResourcePlan& plan) {
-    Fixture f;
-    const auto zero = f.r("0"), width = exact(f, 5 * length), scale = f.r("1", "5");
-    const ExactChartPolynomial flat;
-    f.graph = take(PgGraph::prepare({zero, width, zero, flat, 1, PgGraphConvention::Version1},
-                                    {exact_limits(), 64, {}}, f.input_plan));
-    for (auto& h : f.heights)
-        h = exact(f, thickness);
-    std::array<ExactRational, 9> rotation{};
-    rotation[4] = f.r("1");
-    if (rib) {
-        rotation[6] = f.r("1");
-        rotation[2] = f.r("-1");
-    } else {
-        rotation[0] = f.r("1");
-        rotation[8] = f.r("1");
-    }
-    const PgCartesianExactPosition origin{exact(f, x), {}, exact(f, z)};
-    return patch(f, {rotation, origin, scale}, workspace, plan);
-}
 void child(Inertia& sum, const Q& length, const Q& thickness, const Q& x, const Q& z, bool rib,
            const RigidMotion& motion) {
     Fixture f;
