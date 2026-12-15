@@ -1029,7 +1029,7 @@ target_include_directories(uvlas_test_structure_pg_prepared_patch
     PRIVATE "${PROJECT_SOURCE_DIR}/src/structure")
 
 uvlas_add_test(structure.pg_full_trace
-    LABELS property negative verification V-PG
+    LABELS property negative verification V-PG V-JOINT
     TIMEOUT 240
     SOURCES structure/pg_full_trace_test.cpp
     LIBS uvlas_structure Boost::headers)

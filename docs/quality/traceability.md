@@ -67,14 +67,14 @@
 | BM-D08 | [beam-adopted-specification.md:16](../specs/structure/beam-adopted-specification.md) | 6 | 0 | 0 |
 | BM-D09 | [beam-adopted-specification.md:17](../specs/structure/beam-adopted-specification.md) | 4 | 0 | 0 |
 | CN-D01 | [connection-adopted-specification.md:9](../specs/structure/connection-adopted-specification.md) | 0 | 2 | 0 |
-| CN-D02 | [connection-adopted-specification.md:10](../specs/structure/connection-adopted-specification.md) | 1 | 0 | 0 |
-| CN-D03 | [connection-adopted-specification.md:11](../specs/structure/connection-adopted-specification.md) | 11 | 1 | 0 |
+| CN-D02 | [connection-adopted-specification.md:10](../specs/structure/connection-adopted-specification.md) | 2 | 0 | 0 |
+| CN-D03 | [connection-adopted-specification.md:11](../specs/structure/connection-adopted-specification.md) | 12 | 1 | 0 |
 | CN-D04 | [connection-adopted-specification.md:12](../specs/structure/connection-adopted-specification.md) | 27 | 0 | 0 |
 | CN-D05 | [connection-adopted-specification.md:13](../specs/structure/connection-adopted-specification.md) | 7 | 0 | 0 |
 | CN-D06 | [connection-adopted-specification.md:14](../specs/structure/connection-adopted-specification.md) | 7 | 0 | 0 |
 | CN-D07 | [connection-adopted-specification.md:15](../specs/structure/connection-adopted-specification.md) | 0 | 0 | 0 |
 | CN-D08 | [connection-adopted-specification.md:16](../specs/structure/connection-adopted-specification.md) | 0 | 0 | 0 |
-| CN-D09 | [connection-adopted-specification.md:17](../specs/structure/connection-adopted-specification.md) | 0 | 0 | 0 |
+| CN-D09 | [connection-adopted-specification.md:17](../specs/structure/connection-adopted-specification.md) | 1 | 0 | 0 |
 | EIG-01 | [eigen-extraction-contract.md:7](../specs/foundation/eigen-extraction-contract.md) | 18 | 3 | 0 |
 | EIG-02 | [eigen-extraction-contract.md:28](../specs/foundation/eigen-extraction-contract.md) | 12 | 4 | 0 |
 | EIG-03 | [eigen-extraction-contract.md:49](../specs/foundation/eigen-extraction-contract.md) | 28 | 5 | 2 |
@@ -154,7 +154,7 @@
 | SH-D02 | [main-shell-adopted-specification.md:12](../specs/structure/main-shell-adopted-specification.md) | 32 | 26 | 0 |
 | SH-D03 | [main-shell-adopted-specification.md:13](../specs/structure/main-shell-adopted-specification.md) | 64 | 52 | 0 |
 | SH-D04 | [main-shell-adopted-specification.md:14](../specs/structure/main-shell-adopted-specification.md) | 5 | 0 | 0 |
-| SH-D05 | [main-shell-adopted-specification.md:15](../specs/structure/main-shell-adopted-specification.md) | 20 | 27 | 0 |
+| SH-D05 | [main-shell-adopted-specification.md:15](../specs/structure/main-shell-adopted-specification.md) | 21 | 27 | 0 |
 | SH-D06 | [main-shell-adopted-specification.md:16](../specs/structure/main-shell-adopted-specification.md) | 9 | 13 | 0 |
 | SH-D07 | [main-shell-adopted-specification.md:17](../specs/structure/main-shell-adopted-specification.md) | 48 | 32 | 0 |
 | SH-D08 | [main-shell-adopted-specification.md:18](../specs/structure/main-shell-adopted-specification.md) | 0 | 0 | 0 |
@@ -208,7 +208,7 @@
 | V-AERO | [practical-acceptance-plan.md:36](../requirements/practical-acceptance-plan.md) | 17 | 11 | 0 |
 | V-BEAM | [practical-acceptance-plan.md:32](../requirements/practical-acceptance-plan.md) | 58 | 0 | 0 |
 | V-J1 | [practical-acceptance-plan.md:38](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
-| V-JOINT | [practical-acceptance-plan.md:33](../requirements/practical-acceptance-plan.md) | 5 | 0 | 0 |
+| V-JOINT | [practical-acceptance-plan.md:33](../requirements/practical-acceptance-plan.md) | 6 | 0 | 0 |
 | V-LOAD | [practical-acceptance-plan.md:34](../requirements/practical-acceptance-plan.md) | 4 | 1 | 0 |
 | V-MAT | [practical-acceptance-plan.md:31](../requirements/practical-acceptance-plan.md) | 21 | 0 | 0 |
 | V-MULTI | [practical-acceptance-plan.md:37](../requirements/practical-acceptance-plan.md) | 11 | 5 | 0 |
