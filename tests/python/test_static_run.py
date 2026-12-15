@@ -58,7 +58,7 @@ def flat_input(iterations):
     return case
 
 
-def uniaxial_plate(*, young=200, imported=None):
+def uniaxial_plate(*, young=200, imported=None, separate=False):
     case = flat_input(4)
     case["resources"]["checkpoint_temporary_bytes"] = 1 << 20
     case["observations"][0]["budget"].update(
@@ -117,9 +117,26 @@ def uniaxial_plate(*, young=200, imported=None):
             replacements[encode(marker)] = dyadic_token(number)
             components.append({"name": name, "unit": unit, "value": marker, "uncertainty": 0})
         row["components"] = components
-    data = reference_document(source(), rows)
-    for marker, token in replacements.items():
-        data = data.replace(marker, token)
+
+    def serialize(records):
+        data = reference_document(source(), records)
+        for marker, token in replacements.items():
+            data = data.replace(marker, token)
+        return data
+
+    if separate:
+        documents = {}
+        for item, row, path, source_id in zip(
+            case["observations"], rows, ("motion.json", "wrench.json"), ("11", "12"), strict=True
+        ):
+            data = serialize([row])
+            documents[path] = data
+            bind_reference(item, data, [entry["name"] for entry in reversed(row["components"])])
+            item["comparison"]["reference"]["source"].update(path=path, source_id=source_id)
+        case["output"]["observations"]["observations"] = ["2", "1"]
+        return source(), pressure, documents
+
+    data = serialize(rows)
     # One external file, two observations. The declaration order deliberately
     # differs from the reference order, including across the force/moment units.
     for item, row in zip(case["observations"], rows, strict=True):
@@ -1739,7 +1756,11 @@ class StaticRun(unittest.TestCase):
         data = continuous["observations.csv"]
         rows = list(csv.DictReader(data.decode().splitlines()))
         self.assertEqual(len(rows), len(expected))
-        for i, (row, exact) in enumerate(zip(rows, expected, strict=True)):
+        order = json.loads(source)["output"]["observations"]["observations"]
+        self.assertCountEqual(order, ["1", "2"])
+        indices = [i for key in order for i in (range(3) if key == "1" else range(3, 9))]
+        for i, row in zip(indices, rows, strict=True):
+            exact = expected[i]
             declaration = 0 if i < 3 else 1
             self.assertEqual(row["observation"], str(declaration + 1))
             self.assertEqual(int(row["component"]), i if i < 3 else i - 3)
