@@ -3,6 +3,7 @@
 #include "checkpoint_manifest.hpp"
 #include "checkpoint_publication.hpp"
 #include "reference_input.hpp"
+#include "reference_path.hpp"
 
 #include <filesystem>
 
@@ -32,7 +33,8 @@ save_checkpoint_directory(const std::filesystem::path& parent, std::uint64_t num
                           std::span<const NamedCheckpointChunk>, const CheckpointFingerprints&,
                           const CheckpointManifestLimits&, CheckpointPublicationLimits,
                           core::ResourcePlan&, const std::stop_token&,
-                          std::optional<CheckpointPublicationDiagnostic>* = nullptr) noexcept;
+                          std::optional<CheckpointPublicationDiagnostic>* = nullptr,
+                          const PublicationDeadline* = nullptr) noexcept;
 
 /// Read a selected completed checkpoint on Windows or Linux. The last path component
 /// must be its canonical checkpoint number. Every child is opened under one root handle.
@@ -54,6 +56,7 @@ enum class CaseCheckpointDirectoryStage : std::uint8_t {
     Open,
     ManifestDigest,
     Envelope,
+    Compatibility,
 };
 
 struct CaseCheckpointDirectoryDiagnostic {
@@ -63,6 +66,18 @@ struct CaseCheckpointDirectoryDiagnostic {
 
     [[nodiscard]] std::string_view pointer() const noexcept;
 };
+
+struct CaseCheckpointLocation {
+    NormalizedReferencePath directory;
+    SourceDigest manifest;
+    std::uint64_t number;
+};
+
+/// Check the Case-relative declaration and its acquisition root without opening the checkpoint.
+[[nodiscard]] core::Result<CaseCheckpointLocation>
+locate_case_checkpoint(const ReferenceInputView&, ReferencePathLimits, core::ResourcePlan&,
+                       const std::stop_token&,
+                       CaseCheckpointDirectoryDiagnostic* = nullptr) noexcept;
 
 /// Open only the canonical checkpoint named by the Case under its acquired root.
 /// Authenticate the original manifest bytes before parsing or opening payloads.
