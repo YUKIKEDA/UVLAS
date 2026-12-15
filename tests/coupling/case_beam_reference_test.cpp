@@ -3427,6 +3427,7 @@ enum class WeldCheck : std::uint8_t {
     ParticleTime,
     PlanarTime,
     ParticleBend,
+    RigidBend,
     Preload,
     SidePreload,
     Compression,
@@ -3700,7 +3701,7 @@ void verify_spin(const c::CaseBeamWeldInterval& result, WeldCheck check,
     }
 }
 
-void verify_planar_step(const c::CaseBeamWeldFrame& frame, bool particles) {
+void verify_planar_step(const c::CaseBeamWeldFrame& frame, WeldCheck check, bool initial = false) {
     namespace m = aero::detail::p1;
     using I = m::Interval;
     m::Work work{0, 1000000, {}};
@@ -3718,48 +3719,83 @@ void verify_planar_step(const c::CaseBeamWeldFrame& frame, bool particles) {
     };
     // Independently integrated in beam-weld-motion-oracle.py. The six
     // planar DOFs are repeated for displacement, speed and acceleration.
-    const auto reference = particles ? std::array{"-9.6086554223626307991576819174713e-7",
-                                                  "-0.00017761925557745244920911579470773",
-                                                  "-0.00054708356151458673668775651489444",
-                                                  "-0.000013178787619789111554883146984114",
-                                                  "0.0028081769493007183069652138503082",
-                                                  "0.012352163272879029440668067403296",
-                                                  "-0.00073794473643745004537530997126180",
-                                                  "-0.13641158828348348099260093033553",
-                                                  "-0.42016017524320261377619700343893",
-                                                  "-0.010121308891998037674150256883799",
-                                                  "2.1566798970629516597492842370367",
-                                                  "9.4864613935710946104330757657313",
-                                                  "-0.56674155758396163484823805792906",
-                                                  "-139.38464970392470740104300919127",
-                                                  "181.86462926945524662728890058559",
-                                                  "-7.7731652290544929337473972867579",
-                                                  "811.01935319891968091399286371757",
-                                                  "759.66153452458583525715124963049",
-                                                  "0.034262589101609526937238057716981",
-                                                  "-0.46104570018002774270762381868246",
-                                                  "0.051054610140429461002621921631716"}
-                                     : std::array{"-4.6162214854888016216228292542572e-7",
-                                                  "-0.00019678294425348729546360778040341",
-                                                  "-0.00060584692148542633584757701661820",
-                                                  "-0.000012719058948148889478135221535322",
-                                                  "0.0028048310546710214638264475908577",
-                                                  "0.012469969955518397282429622239015",
-                                                  "-0.00035452581008553996454063328672696",
-                                                  "-0.15112930118667824291605077534982",
-                                                  "-0.46529043570080742593093914876277",
-                                                  "-0.0097682372721783471192078501391276",
-                                                  "2.1541102499873444842187117497787",
-                                                  "9.5769369258381291129059498795638",
-                                                  "-0.27227582214569469276720636420630",
-                                                  "-109.00370641290459220664847461949",
-                                                  "740.03717782176910527866607996104",
-                                                  "-7.5020062250329705875516289068500",
-                                                  "755.76623797850089484592450723162",
-                                                  "392.39918770030335373151324189134",
-                                                  "0.015996684729673261680845709018612",
-                                                  "-0.19141113697797180452392055511894",
-                                                  "0.080128425394448320016376644587721"};
+    constexpr std::array body_initial{"0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "0",
+                                      "2.4123106844472794356931251992735",
+                                      "-10.223642421785253557883008486939",
+                                      "0",
+                                      "2.2189218150810475831195362586970",
+                                      "-1.0546835770386773928637035536709",
+                                      "0",
+                                      "-0.0088539803825133281666907451694596",
+                                      "-0.00030354378872806031961394296245997"};
+    constexpr std::array body_step{
+        "-8.7208631280895068975735608844737e-12",   "0.0000039314610718924081171817317721396",
+        "0.000010633529600086023189234565262263",   "-1.0829960769758318691316381050537e-11",
+        "0.0000055046650102680255827661336544749",  "-0.0000031603299244216626601246957278647",
+        "-6.6976228823727412973364947592758e-9",    "0.0030193621032133694339955700010032",
+        "0.0081665507328660658093321461214179",     "-8.3174098711743887549309806468123e-9",
+        "0.0042275827278858436475643906466368",     "-0.0024271333819558369229757663190001",
+        "-0.0000051437743736622653163544279751238", "1.1127147530442280074620351611337",
+        "11.383732173733765320508592464719",        "-0.0000063877707810619305637869931367519",
+        "2.1373226274758041297696838872685",        "-1.3366966488227440604135367561566",
+        "-1.7728939390428593683104487687503e-7",    "-0.040510819882439240446591088534118",
+        "-0.0063274279927955335611494159787861"};
+    const auto reference = check == WeldCheck::RigidBend ? (initial ? body_initial : body_step)
+                           : check == WeldCheck::ParticleBend
+                               ? std::array{"-9.6086554223626307991576819174713e-7",
+                                            "-0.00017761925557745244920911579470773",
+                                            "-0.00054708356151458673668775651489444",
+                                            "-0.000013178787619789111554883146984114",
+                                            "0.0028081769493007183069652138503082",
+                                            "0.012352163272879029440668067403296",
+                                            "-0.00073794473643745004537530997126180",
+                                            "-0.13641158828348348099260093033553",
+                                            "-0.42016017524320261377619700343893",
+                                            "-0.010121308891998037674150256883799",
+                                            "2.1566798970629516597492842370367",
+                                            "9.4864613935710946104330757657313",
+                                            "-0.56674155758396163484823805792906",
+                                            "-139.38464970392470740104300919127",
+                                            "181.86462926945524662728890058559",
+                                            "-7.7731652290544929337473972867579",
+                                            "811.01935319891968091399286371757",
+                                            "759.66153452458583525715124963049",
+                                            "0.034262589101609526937238057716981",
+                                            "-0.46104570018002774270762381868246",
+                                            "0.051054610140429461002621921631716"}
+                               : std::array{"-4.6162214854888016216228292542572e-7",
+                                            "-0.00019678294425348729546360778040341",
+                                            "-0.00060584692148542633584757701661820",
+                                            "-0.000012719058948148889478135221535322",
+                                            "0.0028048310546710214638264475908577",
+                                            "0.012469969955518397282429622239015",
+                                            "-0.00035452581008553996454063328672696",
+                                            "-0.15112930118667824291605077534982",
+                                            "-0.46529043570080742593093914876277",
+                                            "-0.0097682372721783471192078501391276",
+                                            "2.1541102499873444842187117497787",
+                                            "9.5769369258381291129059498795638",
+                                            "-0.27227582214569469276720636420630",
+                                            "-109.00370641290459220664847461949",
+                                            "740.03717782176910527866607996104",
+                                            "-7.5020062250329705875516289068500",
+                                            "755.76623797850089484592450723162",
+                                            "392.39918770030335373151324189134",
+                                            "0.015996684729673261680845709018612",
+                                            "-0.19141113697797180452392055511894",
+                                            "0.080128425394448320016376644587721"};
     const auto entry = [&](std::size_t i) { return from(exact_decimal(reference.at(i))); };
     REQUIRE(frame.states.size() == 2);
     REQUIRE(frame.physical.size() == 4);
@@ -3798,6 +3834,8 @@ void verify_planar_step(const c::CaseBeamWeldFrame& frame, bool particles) {
     }
     for (std::size_t k = 0; k < 6; ++k)
         near(frame.reaction[k], k < 2 ? entry(18 + k) : k == 5 ? entry(20) : m::integer(0));
+    if (initial)
+        return;
     REQUIRE(frame.observations.size() == 1);
     const auto& point = frame.observations.values().front();
     if (!point) {
@@ -4037,7 +4075,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                          check == WeldCheck::SpinChart;
     const bool timed = torsion ||
                        (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime) ||
-                       check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend;
+                       check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend ||
+                       check == WeldCheck::RigidBend;
     const bool dynamic = timed || rest_chain || check == WeldCheck::InitialAcceleration ||
                          check == WeldCheck::ColdMismatch;
     const bool stronger = check == WeldCheck::CompressionModes;
@@ -4426,9 +4465,12 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 verify_spin(*run, check, generations.chart);
                 return;
             }
-            if (check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend) {
+            if (check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend ||
+                check == WeldCheck::RigidBend) {
                 REQUIRE(run->frames.size() == 2);
-                verify_planar_step(run->frames.values()[1], check == WeldCheck::ParticleBend);
+                if (check == WeldCheck::RigidBend)
+                    verify_planar_step(run->frames.values()[0], check, true);
+                verify_planar_step(run->frames.values()[1], check);
                 return;
             }
             // The axial oracles use independent velocity unknowns.
@@ -5250,6 +5292,16 @@ TEST_CASE(
     verify_weld(input, section, 0, WeldCheck::Damping);
 }
 
+namespace {
+void add_rigid_scales(a::JsonToken& input) {
+    auto& scales = input.field("numerics").field("scales").elements;
+    scales.push_back(a::parse(
+        R"({"kind":"uniform_components","field":"rigid_translation","targets":[],"values":[1,1,1]})"));
+    scales.push_back(a::parse(
+        R"({"kind":"uniform_components","field":"rigid_rotation","targets":[],"values":[1,1,1]})"));
+}
+} // namespace
+
 TEST_CASE("A rigid body attached in the same tip frame adds central and offset inertia",
           "[.beam-tip-body][V-BEAM][V-JOINT][CN-D05][CN-D06][BM-D06][EIG-03][FD-05][verification]["
           "negative]") {
@@ -5259,11 +5311,7 @@ TEST_CASE("A rigid body attached in the same tip frame adds central and offset i
     auto& model = input.field("model");
     clamp_chain(model);
     configure_beam_wall_budget(input);
-    auto& scales = input.field("numerics").field("scales").elements;
-    scales.push_back(a::parse(
-        R"({"kind":"uniform_components","field":"rigid_translation","targets":[],"values":[1,1,1]})"));
-    scales.push_back(a::parse(
-        R"({"kind":"uniform_components","field":"rigid_rotation","targets":[],"values":[1,1,1]})"));
+    add_rigid_scales(input);
     auto body = a::parse(
         R"({"kind":"rigid","id":"19","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"mass":0.00002,"center":[0.1,0,0],"inertia":[[1.2e-7,0,0],[0,1.5e-7,0],[0,0,2e-7]],"frame":{"origin":[1,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},"ledger":{"kind":"add","source":"tip","owner":{"kind":"beam","id":"4"}}})");
     auto initial = a::parse(
@@ -5517,7 +5565,7 @@ void add_moving_particles(a::JsonToken& input, bool bend) {
         ])"));
 }
 
-void advance_transverse_weld(bool particle) {
+a::JsonToken transverse_weld_input(WeldCheck check) {
     const auto& section = bend_sections.front();
     auto input = weld_input(section, true, 2);
     clamp_chain(input.field("model"));
@@ -5528,22 +5576,129 @@ void advance_transverse_weld(bool particle) {
     auto& point = input.field("observations").elements.front().field("point");
     point.field("target").set("id", a::string("2"));
     point.set("coordinates", a::parse("[0.5,0,0]"));
-    if (particle)
+    if (check == WeldCheck::ParticleBend)
         add_moving_particles(input, true);
-    verify_weld(input, section, 0, particle ? WeldCheck::ParticleBend : WeldCheck::PlanarTime);
+    if (check == WeldCheck::RigidBend) {
+        add_rigid_scales(input);
+        input.field("analysis")
+            .set(
+                "loads",
+                a::parse(
+                    R"([{"kind":"gravity","id":"1","acceleration":{"kind":"constant","value":[0,2,0]}}])"));
+        input.field("model").set(
+            "masses",
+            a::parse(
+                R"([{"kind":"rigid","id":"19","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.5,0,0],"side":"interior"},"mass":0.01,"center":[0.1,0,0],"inertia":[[0.00012,0,0],[0,0.00015,0],[0,0,0.0002]],"frame":{"origin":[1,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]},"ledger":{"kind":"add","source":"tip","owner":{"kind":"beam","id":"2"}}}])"));
+        input.field("initial").field("state").set(
+            "rigids",
+            a::parse(
+                R"([{"rigid":"19","state":{"position":[1,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]],"linear_velocity":[0,0,0],"angular_velocity":[0,0,0]}}])"));
+    }
+    return input;
+}
+
+void advance_transverse_weld(WeldCheck check) {
+    const auto input = transverse_weld_input(check);
+    verify_weld(input, bend_sections.front(), 0, check);
 }
 } // namespace
 
 TEST_CASE("Welded members bend under a transverse step force",
           "[.beam-weld-bend-time][V-BEAM][BM-D01][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05]["
           "verification][negative]") {
-    advance_transverse_weld(false);
+    advance_transverse_weld(WeldCheck::PlanarTime);
 }
 
 TEST_CASE("Welded particles accelerate through rotation of the loaded centreline",
           "[.beam-particle-bend][V-BEAM][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06][FD-05][J1-"
           "D01][N4-05][verification][negative]") {
-    advance_transverse_weld(true);
+    advance_transverse_weld(WeldCheck::ParticleBend);
+}
+
+TEST_CASE("Unequal principal moments contribute all three gyroscopic torque components",
+          "[.beam-tip-gyro][V-BEAM][V-JOINT][BM-D05][CN-D05][CN-D06][FD-05][N4-05][verification]") {
+    namespace m = aero::detail::p1;
+    const auto evaluate = [](const a::JsonToken& input) {
+        const auto source = checked_case_root(input);
+        core::ResourcePlan plan{take(take(source.source_case()).get().root())
+                                    .resources.record()
+                                    .maximum_memory_bytes.unsigned_value()};
+        const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83},
+                                           pchip::PchipInputGeneration{9}};
+        const c::CaseFlowClockLimits clock_limits{
+            {exact_limits,
+             {{256, 100000, budget, 10000}, numerics::linear::EstimateAdmission{budget}},
+             100},
+            1,
+            3};
+        const auto clock =
+            take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
+        const auto width = exact_decimal("1e-35");
+        const structure::detail::BeamLogPrecision log{width, width};
+        const c::CaseBeamMassGenerations generations{
+            core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
+        const c::CaseBeamMassLimits mass{768, 280'000'000, {}};
+        auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
+        const auto beam = take(c::prepare_case_beam_reference_input(
+            source, 2, BeamSectionSymmetry::Exact, limits, plan));
+        const auto law = take(c::CaseBeamConstitutiveReference::prepare(
+            beam, {generations.reference, generations.precision}, log, limits, mass, plan));
+        const core::AcceptancePlan assessments{
+            {{core::ObservationId{101}, core::ScopeId{1}, 1, core::Precision::TwoWord},
+             {core::ObservationId{102}, core::ScopeId{2}, 1, core::Precision::TwoWord},
+             {core::ObservationId{103}, core::ScopeId{3}, 1, core::Precision::TwoWord},
+             {core::ObservationId{104}, core::ScopeId{4}, 1, core::Precision::TwoWord}}};
+        const auto model = take(
+            c::prepare_case_beam_step_model(beam, core::ModelGeneration{1}, assessments, plan));
+        auto nodes = take(c::prepare_case_weld_member_nodes(source, beam, limits, plan));
+        // An uncommitted operator probe, not an admitted cold initial state.
+        constexpr std::array omega{"2", "-3", "5"};
+        for (std::size_t i = 0; i < 3; ++i)
+            nodes[1].velocity.spatial_rotation_radians_per_second[i] = {q(omega[i]), q(omega[i])};
+        const auto candidate = take(c::CaseBeamStepTrial::initial(
+            model, core::TrialId{1}, core::NumericalGeneration{1}, beam, generations,
+            {stamp, 0, 0, pchip::RequestedSide::Right}, std::move(nodes), core::Precision::TwoWord,
+            limits, plan));
+        const auto target = candidate.trial().target();
+        const auto result = take(c::CaseBeamInertiaNewton::evaluate_initial(
+            source, beam, law, candidate.placement(), generations, clock, candidate.trial(),
+            candidate.velocity(), {}, clock_limits, log, limits, mass, workspace, plan));
+        CHECK(candidate.trial().target() == target);
+        return result.residual_at_zero_acceleration;
+    };
+    auto input = transverse_weld_input(WeldCheck::RigidBend);
+    const auto base = evaluate(input);
+    input.field("model").field("masses").elements.front().set(
+        "inertia", a::parse("[[0.00024,0,0],[0,0.00030,0],[0,0,0.0004]]"));
+    const auto doubled = evaluate(input);
+    // Delta I = diag(12,15,20) * 1e-5. The three products are
+    // (Iz - Iy) wy wz, (Ix - Iz) wz wx and (Iy - Ix) wx wy.
+    constexpr std::array gyro{"-0.00075", "-0.0008", "-0.00018"};
+    m::Work work{0, 100000, {}};
+    const auto from = [&](const char* value) {
+        return c::case_pg_intervals::rational(exact_decimal(value),
+                                              limits.algebra.maximum_value_bits, work);
+    };
+    const auto threshold = from("1e-12");
+    const auto compare = [&](const auto& first, const auto& second, const char* expected) {
+        const auto difference = m::subtract(second, first, work);
+        const auto error = m::absolute(m::subtract(difference, from(expected), work));
+        CAPTURE(c::enclosed_linear::outward_word(error.upper));
+        CHECK(m::compare(error.upper, threshold.lower) < 0);
+    };
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t j = 0; j < 3; ++j) {
+            CAPTURE(i, j);
+            compare(base[i].world_newtons[j], doubled[i].world_newtons[j], "0");
+            compare(base[i].right_chart_newton_metres[j], doubled[i].right_chart_newton_metres[j],
+                    i ? gyro[j] : "0");
+        }
+}
+
+TEST_CASE("Gravity alone bends welded members carrying an eccentric tip body",
+          "[.beam-body-gravity][V-BEAM][V-JOINT][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06]["
+          "FD-05][J1-D01][N4-05][verification][negative]") {
+    advance_transverse_weld(WeldCheck::RigidBend);
 }
 
 namespace {

@@ -1110,7 +1110,15 @@ core::Result<CaseBeamWeldAcceleration> recover_case_weld_acceleration(
             connect_clamped(source, model, partition_take(checked.identity()), members, math, plan,
                             balance.nodes, balance.edges);
             // Qualify every owner before projecting the ledger onto individual members.
-            static_cast<void>(particle_ledger(source, model, chain, math));
+            if (model.masses.size() == 1) {
+                const auto only = partition_take(model.masses.at(0)).record();
+                if (const auto* body = std::get_if<io::schema::MassRigid>(&only))
+                    static_cast<void>(partition_take(
+                        case_beam_tip_body(source, root, *body, reference(chain.back()), math)));
+                else
+                    static_cast<void>(particle_ledger(source, model, chain, math));
+            } else
+                static_cast<void>(particle_ledger(source, model, chain, math));
             auto nodes = balance.nodes.values();
             balance.graph_work = math.info();
             const auto order = q::partition_mul(6, chain.size());
@@ -1432,6 +1440,16 @@ void add_rest_blocks(std::span<CaseBeamWeldRest::Block> blocks, std::span<const 
         }
 }
 } // namespace
+core::Result<CaseBeamWeldTipBody> case_beam_tip_body(const io::SiCase& source,
+                                                     const io::schema::Case& root,
+                                                     const io::schema::MassRigid& body,
+                                                     const CaseBeamReferenceData& ref,
+                                                     q::ReferenceArithmetic& math) noexcept {
+    return q::partition_entry([&]() -> core::Result<CaseBeamWeldTipBody> {
+        return tip_body_ledger(source, root, body, ref, math);
+    });
+}
+
 core::Result<CaseBeamWeldRest>
 CaseBeamWeldRest::assemble(const io::SiCase& source, Chain chain,
                            CaseBeamMassGenerations generations, const q::BeamLogPrecision& log,

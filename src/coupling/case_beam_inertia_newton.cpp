@@ -868,7 +868,38 @@ struct Particle {
     Interval coordinate, mass;
 };
 
+struct TipBody {
+    Interval mass;
+    LoadVector lever;
+    Matrix<Interval, 3, 3> inertia;
+};
+
+// End-frame velocity v and angular velocity w produce centre velocity
+// R^T v + w x c in the body frame. Use its material acceleration, including
+// transport, for the gravity-corrected force. The couple is about the tip.
+std::array<Jet, 6> tip_action(const TipBody& body, const Rot& frame, const Vector& theta,
+                              const Vector& acceleration, const Vector& spin, const Vector& alpha,
+                              const JetMath& m) {
+    Vector c{};
+    Rot inertia{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        c[i] = constant(body.lever[i]);
+        for (std::size_t j = 0; j < 3; ++j)
+            inertia[i][j] = constant(body.inertia[i][j]);
+    }
+    const auto offset = m.plus(m.cross(alpha, c), m.cross(spin, m.cross(spin, c)));
+    const auto force =
+        m.act(constant(body.mass), m.plus(m.value(transpose(frame), acceleration), offset));
+    const auto torque = m.plus(
+        m.cross(c, force), m.plus(m.value(inertia, alpha), m.cross(spin, m.value(inertia, spin))));
+    const auto world = m.value(frame, force);
+    // J_r(theta)^T = J_r(-theta). Differentiate the pullback too.
+    const auto chart = right_action(m.act(m.c(-1), theta), torque, m);
+    return {world[0], world[1], world[2], chart[0], chart[1], chart[2]};
+}
+
 struct PrescribedLoads {
+    std::optional<TipBody> tip;
     core::PlannedBuffer<Particle> particles;
     std::size_t particle_count{};
     [[nodiscard]] std::span<const Particle> attached() const noexcept {
@@ -1138,6 +1169,20 @@ ElementAction solve(const FiniteStage& step, const Section& mass, Polynomials& o
             }
         }
     }
+    if (loads && loads->tip) {
+        auto acceleration_world = step.world_a[1];
+        if (material_response)
+            for (std::size_t i = 0; i < 3; ++i)
+                acceleration_world[i][0] =
+                    m.s.subtract(acceleration_world[i][0], loads->gravity[i]);
+        const auto tip = tip_action(*loads->tip, rotation(step.orientation[1], m), step.theta[1],
+                                    acceleration_world, step.body_w[1], step.body_alpha[1], m);
+        for (std::size_t i = 0; i < 6; ++i) {
+            if (material_response)
+                answer.force[6 + i] = m.s.add(answer.force[6 + i], tip[i][0]);
+            answer.derivative[6 + i] = m.s.add(answer.derivative[6 + i], tip[i][direction]);
+        }
+    }
     return answer;
 }
 
@@ -1145,7 +1190,8 @@ constexpr std::size_t original_beam_columns = 12;
 
 std::array<Interval, original_beam_columns * original_beam_columns>
 assemble_mass_columns(const FiniteStage& step, const Section& mass, Polynomials& ops,
-                      core::ResourcePlan& plan, std::span<const Particle> particles = {}) {
+                      core::ResourcePlan& plan, const PrescribedLoads* loads = nullptr) {
+    const auto particles = loads ? loads->attached() : std::span<const Particle>{};
     auto storage =
         take(plan.allocate<Interval>(original_beam_columns * 6 * twist_columns, operation));
     std::array<B6, original_beam_columns> columns;
@@ -1187,6 +1233,21 @@ assemble_mass_columns(const FiniteStage& step, const Section& mass, Polynomials&
                 auto& entry = result[i * original_beam_columns + j];
                 entry = m.s.add(entry, m.s.product(point.mass, dot));
             }
+    }
+    if (loads && loads->tip) {
+        const auto frame = rotation(step.orientation[1], m);
+        // At a fixed pose the mass column has zero velocity, no gravity
+        // and a unit chart acceleration. No angular curvature bias remains.
+        for (std::size_t j = 0; j < 6; ++j) {
+            Vector world{}, angular{};
+            (j < 3 ? world : angular)[j % 3] = m.c(1);
+            const auto column = tip_action(*loads->tip, frame, step.theta[1], world, {},
+                                           right_action(step.theta[1], angular, m), m);
+            for (std::size_t i = 0; i < 6; ++i) {
+                auto& entry = result[(i + 6) * original_beam_columns + j + 6];
+                entry = m.s.add(entry, column[i][0]);
+            }
+        }
     }
     // Both contractions enclose the same bilinear form because the prepared
     // section mass is symmetric. Intersect their independent roundoff bounds.
@@ -1472,6 +1533,28 @@ PrescribedLoads qualify_loads(const io::SiCase& source, const CaseBeamReferenceD
         // The checked Case owns one LoadId namespace across both declarations.
         add_list(beam.loads, false);
         add_list(case_beam_analysis_loads(root), true);
+        if (has_gravity) {
+            for (std::size_t j = 0; j < result.centre.size(); ++j)
+                result.centre[j] = from_case(ref.section.center[j], m);
+        }
+        if (model.masses.size() == 1) {
+            const auto only = take(model.masses.at(0)).record();
+            if (const auto* body = std::get_if<schema::MassRigid>(&only)) {
+                const auto target = body->target.record().target.record();
+                if (case_beam_matches_target(target, ref.beam)) {
+                    const auto exact = take(case_beam_tip_body(source, root, *body, ref, a));
+                    auto& tip = result.tip.emplace();
+                    tip.mass = from_case(exact.mass_kg, m);
+                    for (std::size_t j = 0; j < 3; ++j) {
+                        tip.lever[j] = from_case(exact.centre_metres[j], m);
+                        for (std::size_t k = 0; k < 3; ++k)
+                            tip.inertia[j][k] =
+                                from_case(exact.central_inertia_kg_m2[3 * j + k], m);
+                    }
+                }
+                return result;
+            }
+        }
         if (ref.has_case_masses) {
             const auto ledger = take(case_beam_member_particles(source, model, ref, a));
             result.particles =
@@ -1481,10 +1564,6 @@ PrescribedLoads qualify_loads(const io::SiCase& source, const CaseBeamReferenceD
                     result.particles.values()[result.particle_count++] = {
                         from_case(a.div(row.station_metres, ref.material_length_metres), m),
                         from_case(row.mass_kg, m)};
-        }
-        if (has_gravity) {
-            for (std::size_t j = 0; j < result.centre.size(); ++j)
-                result.centre[j] = from_case(ref.section.center[j], m);
         }
         return result;
     }
@@ -3368,8 +3447,7 @@ core::Result<CaseBeamInitialStructureResult> CaseBeamInertiaNewton::evaluate_acc
         result.residual_at_zero_acceleration = original_rows(original.force);
         if (result.dense_mass) {
             const auto matrix =
-                assemble_mass_columns(stage, mass, polynomials, plan,
-                                      loads ? loads->attached() : std::span<const Particle>{});
+                assemble_mass_columns(stage, mass, polynomials, plan, loads ? &*loads : nullptr);
             auto coefficients = take(
                 plan.allocate<BeamMassInterval>(sd::partition_index(matrix.size()), operation));
             std::ranges::transform(matrix, coefficients.values().begin(), from_grid);

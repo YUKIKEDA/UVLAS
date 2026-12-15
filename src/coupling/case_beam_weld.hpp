@@ -117,6 +117,11 @@ struct CaseBeamWeldTipBody {
     structure::detail::BeamMatrix3 central_inertia_kg_m2;
 };
 
+/// Qualify the single body against the explicitly named member and cold tip state.
+[[nodiscard]] core::Result<CaseBeamWeldTipBody>
+case_beam_tip_body(const io::SiCase&, const io::schema::Case&, const io::schema::MassRigid&,
+                   const CaseBeamReferenceData&, structure::detail::ReferenceArithmetic&) noexcept;
+
 /// Row-major 6x6 endpoint blocks in node order, with the fixed start retained.
 /// Block 3*i is the diagonal at node i, 3*i+1 and 3*i+2 are the upper and
 /// lower neighbors (i,i+1) and (i+1,i). The first six coordinates are fixed.
