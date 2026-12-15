@@ -19,8 +19,8 @@ using pg::detail::partition_index;
 using pg::detail::partition_mul;
 using pg::detail::partition_take;
 constexpr auto operation = core::Operation::AdvanceTrial;
-using Observation =
-    std::variant<std::monostate, CasePgFlatDisplacement, CasePgFlatReactionObservation>;
+using Observation = std::variant<std::monostate, CasePgFlatDisplacement, CasePgFlatPosition,
+                                 CasePgFlatReactionObservation>;
 
 core::PlannedBuffer<Observation>
 prepare_observations(const io::SiCase& source, const CasePgChart& chart,
@@ -33,6 +33,9 @@ prepare_observations(const io::SiCase& source, const CasePgChart& chart,
         const auto& declaration = observations[index];
         if (declaration.kind == CasePgFlatObservationKind::Displacement) {
             prepared.values()[index] = partition_take(CasePgFlatDisplacement::prepare(
+                source, chart, declaration.id, limits.trial.arithmetic, plan));
+        } else if (declaration.kind == CasePgFlatObservationKind::Position) {
+            prepared.values()[index] = partition_take(CasePgFlatPosition::prepare(
                 source, chart, declaration.id, limits.trial.arithmetic, plan));
         } else {
             prepared.values()[index] = partition_take(CasePgFlatReactionObservation::prepare(
@@ -65,6 +68,13 @@ Observations recover_observations(const CasePgChart& chart, const CasePgFlatIter
             std::move(observed.displacement_metres.begin(), observed.displacement_metres.end(),
                       value.values.begin());
             views.values()[index] = {value.id, std::span{value.values}.first(3)};
+        } else if (const auto* position = std::get_if<CasePgFlatPosition>(&observer)) {
+            auto observed =
+                partition_take(position->recover(chart, iterate.placement(), limits, plan));
+            value.id = position->id();
+            value.kind = CasePgFlatObservationKind::Position;
+            std::move(observed.begin(), observed.end(), value.values.begin());
+            views.values()[index] = {value.id, std::span{value.values}.first(3)};
         } else {
             const auto* reaction = std::get_if<CasePgFlatReactionObservation>(&observer);
             if (!reaction)
@@ -78,9 +88,10 @@ Observations recover_observations(const CasePgChart& chart, const CasePgFlatIter
     return {std::move(values), std::move(views)};
 }
 
-ls::Context linear_context(const CasePgFlatEquilibriumLinear& linear, std::uint64_t iteration) {
+ls::Context linear_context(const CasePgFlatEquilibriumLinear& linear, std::uint64_t iteration,
+                           core::TrialId trial) {
     auto context = linear.seed;
-    context.trial = core::TrialId{partition_add(context.trial.value(), iteration)};
+    context.trial = trial;
     context.cache.matrix =
         core::NumericalGeneration{partition_add(context.cache.matrix.value(), iteration)};
     context.cache.sparsity =
@@ -792,8 +803,7 @@ CasePgFlatEquilibriumAccepted::compare_observation(
                     }
                 }
                 if (observation == retained.end() || observation->kind != kind ||
-                    reference.size() !=
-                        (kind == CasePgFlatObservationKind::Displacement ? 3U : 6U) ||
+                    reference.size() != (kind == CasePgFlatObservationKind::Reaction ? 6U : 3U) ||
                     std::ranges::none_of(reference,
                                          [](const auto& value) { return value.has_value(); }))
                     partition_fail(FailureCode::InvalidInput);
@@ -839,6 +849,13 @@ struct InitialReplay {
     pg::detail::PgFlatSparseTangent& tangent;
     pg::detail::PgFlatReducedSystem& reduced;
     CasePgFlatReplayAdmission admission;
+};
+
+struct CorrectionAttempt {
+    ls::Context context;
+    pg::detail::PgFlatSparseTangent tangent;
+    pg::detail::PgFlatReducedSystem reduced;
+    core::Result<pg::detail::PgFlatNewtonCorrection> correction;
 };
 
 struct EquilibriumChecks {
@@ -896,6 +913,7 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                                        : partition_take(CasePgFlatIterate::reference(
                                              source, owner, inputs, limits.trial, workspace, plan));
                 auto trial_id = linear.seed.trial;
+                std::uint64_t attempt_id = 0;
                 std::optional<Observations> previous;
                 std::optional<core::TrialId> previous_id;
                 std::optional<CasePgFlatConvergenceReport> report;
@@ -908,41 +926,63 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                             partition_fail(FailureCode::Cancelled);
                         admit(i != 0);
                         const bool restored = restart && i == 0;
-                        const auto context = linear_context(linear, i);
-                        auto pattern =
-                            restored
-                                ? std::move(restart->tangent)
-                                : partition_take(current.trial().assemble_native_tangent(
-                                      limits.maximum_original_stiffness_entries, arithmetic, plan,
-                                      i == 0 ? pg::detail::PgFlatTangentAssembly::Exact
-                                             : pg::detail::PgFlatTangentAssembly::BoundedDyadic));
-                        stage = Stage::ReduceSystem;
-                        admit();
-                        auto reduced =
-                            restored ? std::move(restart->reduced)
-                                     : partition_take(pg::detail::PgFlatReducedSystem::prepare(
-                                           chart, current.trial().residual(), pattern,
-                                           core::NumericalGeneration{
-                                               partition_add(linear.first_rhs_buffer.value(), i)},
-                                           reduction_limits, workspace, plan));
-                        admit();
-                        stage = Stage::SolveCorrection;
-                        const ls::SparseOperator matrix{reduced.center(), context};
-                        const ls::Rhs<double> rhs{
-                            reduced.projected_rhs(), context,
-                            core::RhsGeneration{partition_add(linear.first_rhs.value(), i)}};
-                        const auto scales =
-                            partition_take(policy.scales(policy.chart_identity(), context));
-                        const ls::Precision<double> precision{
-                            ls::RetainedPrecision{core::NumericalGeneration{
-                                partition_add(linear.first_correction.value(), i)}},
-                            {},
-                            linear.evaluator};
-                        const auto correction = partition_take(pg::detail::solve_pg_flat_correction(
-                            {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(), scales},
-                            precision,
-                            policy.linear_accuracy(linear.residual, linear.backward_error),
-                            policy.linear_limits(), arithmetic, plan));
+                        using Assembly = pg::detail::PgFlatTangentAssembly;
+                        bool uncertain_tangent = false;
+                        const auto solve_attempt = [&](Assembly mode) {
+                            stage = Stage::AssembleTangent;
+                            const auto context = linear_context(linear, attempt_id, trial_id);
+                            auto pattern =
+                                restored ? std::move(restart->tangent)
+                                         : partition_take(current.trial().assemble_native_tangent(
+                                               limits.maximum_original_stiffness_entries,
+                                               arithmetic, plan, mode));
+                            stage = Stage::ReduceSystem;
+                            admit();
+                            auto reduced =
+                                restored ? std::move(restart->reduced)
+                                         : partition_take(pg::detail::PgFlatReducedSystem::prepare(
+                                               chart, current.trial().residual(), pattern,
+                                               core::NumericalGeneration{partition_add(
+                                                   linear.first_rhs_buffer.value(), attempt_id)},
+                                               reduction_limits, workspace, plan));
+                            admit();
+                            stage = Stage::SolveCorrection;
+                            const ls::SparseOperator matrix{reduced.center(), context};
+                            const ls::Rhs<double> rhs{reduced.projected_rhs(), context,
+                                                      core::RhsGeneration{partition_add(
+                                                          linear.first_rhs.value(), attempt_id)}};
+                            const auto scales =
+                                partition_take(policy.scales(policy.chart_identity(), context));
+                            const ls::Precision<double> precision{
+                                ls::RetainedPrecision{core::NumericalGeneration{
+                                    partition_add(linear.first_correction.value(), attempt_id)}},
+                                {},
+                                linear.evaluator};
+                            auto correction = pg::detail::solve_pg_flat_correction(
+                                {matrix, reduced.tangent_radii(), rhs, reduced.original_rhs(),
+                                 scales},
+                                precision,
+                                policy.linear_accuracy(linear.residual, linear.backward_error),
+                                policy.linear_limits(), arithmetic, plan, &uncertain_tangent);
+                            return CorrectionAttempt{context, std::move(pattern),
+                                                     std::move(reduced), std::move(correction)};
+                        };
+                        std::optional<CorrectionAttempt> attempt;
+                        attempt.emplace(
+                            solve_attempt(i == 0 ? Assembly::Exact : Assembly::BoundedDyadic));
+                        // A wide enclosure can dominate a nearly zero row. Retry once on the same
+                        // trial with new matrix and buffer generations, without charging another
+                        // Newton step.
+                        if (i != 0 && uncertain_tangent &&
+                            arithmetic.algebra.maximum_value_bits >
+                                pg::detail::refined_tangent_bits) {
+                            attempt.reset();
+                            admit();
+                            attempt_id = partition_add(attempt_id, 1);
+                            attempt.emplace(solve_attempt(Assembly::RefinedDyadic));
+                        }
+                        auto& [context, pattern, reduced, result] = *attempt;
+                        const auto correction = partition_take(std::move(result));
                         admit();
                         stage = Stage::RecoverObservations;
                         auto physical = recover_observations(owner, current, prepared.values(),
@@ -975,13 +1015,17 @@ core::Result<CasePgFlatEquilibriumOutcome> iterate_equilibrium(
                         admit();
                         stage = Stage::AdvanceCandidate;
                         const auto next_id = core::TrialId{partition_add(trial_id.value(), 1)};
+                        using ForceGrid = pg::detail::PgFlatForceGrid;
+                        const auto force_grid =
+                            attempt_id == i ? ForceGrid::Standard : ForceGrid::Refined;
                         auto next = partition_take(current.advance(source, owner, inputs, reduced,
                                                                    correction, limits.trial,
-                                                                   workspace, plan));
+                                                                   workspace, plan, force_grid));
                         previous = std::move(physical);
                         previous_id = trial_id;
                         current = std::move(next);
                         trial_id = next_id;
+                        attempt_id = partition_add(attempt_id, 1);
                         report.reset();
                     }
                     stage = Stage::IterationLimit;
@@ -1007,14 +1051,13 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
                                plan, nullptr);
 }
 
-core::Result<void> CasePgFlatReplay::check_reference(const io::SiCase& source,
-                                                     const CasePgRuleBinding& gram,
-                                                     const CasePgFlatReplayLimits& limits,
-                                                     const CasePgFlatEquilibriumLimits& equilibrium,
-                                                     core::Workspace& workspace,
-                                                     core::ResourcePlan& plan) noexcept {
+core::Result<void> CasePgFlatReplay::check_reference(
+    const io::SiCase& source, const CasePgRuleBinding& gram, const CasePgFlatReplayLimits& limits,
+    const CasePgFlatEquilibriumLimits& equilibrium, core::Workspace& workspace,
+    core::ResourcePlan& plan, const io::detail::ReferencedCase* references) noexcept {
     CasePgFlatReplay owner;
-    if (auto ready = owner.prepare_reference(source, gram, limits, workspace, plan); !ready)
+    if (auto ready = owner.prepare_reference(source, gram, limits, workspace, plan, references);
+        !ready)
         return ready;
     constexpr auto check = core::Operation::PrepareModel;
     return core::guard_entry(

@@ -23,7 +23,7 @@ int main() {
     if (!run)
         return 2;
     coupling::detail::CasePgFlatReplay replay;
-    const auto solved = app::run_flat_equilibrium(*run, replay, {});
+    const auto solved = app::run_flat_equilibrium(run->view(), replay, {});
     if (!solved)
         return 3;
     auto& plan = *run->memory;

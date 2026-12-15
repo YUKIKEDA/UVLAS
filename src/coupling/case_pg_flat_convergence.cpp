@@ -4,6 +4,15 @@
 #include "structure/pg_reference_projection.hpp"
 
 namespace uvlas::coupling::detail {
+CasePgFlatObservationKind flat_point_kind(const io::schema::ObservationPoint& point) {
+    const auto quantity = point.quantity.selected();
+    if (quantity == decltype(quantity)::ItemPosition)
+        return CasePgFlatObservationKind::Position;
+    if (quantity == decltype(quantity)::ItemDisplacement)
+        return CasePgFlatObservationKind::Displacement;
+    structure::detail::partition_fail(core::FailureCode::Unsupported);
+}
+
 namespace {
 namespace pg = structure;
 namespace ls = numerics::linear;
@@ -24,9 +33,8 @@ void fill_limit(const io::SiCase& source, const Observation& observation,
                 ReferenceArithmetic& math) {
     using namespace flat_observation_budget;
     const auto basis = observation.basis.record();
-    require_case_pg_flat_observation_condition(source,
-                                               std::get_if<schema::BasisWorldMaterial>(&basis),
-                                               observation.comparison.record(), math);
+    require_case_pg_flat_observation_condition(source, basis, observation.comparison.record(),
+                                               math);
 
     result.id = core::ObservationId{observation.id.unsigned_value()};
     result.kind = kind;
@@ -36,9 +44,9 @@ void fill_limit(const io::SiCase& source, const Observation& observation,
     if (!iterative || !algebra)
         partition_fail(core::FailureCode::Unsupported);
     for (core::Index i = 0; std::cmp_less(i, result.components()); ++i) {
-        const auto units = kind == CasePgFlatObservationKind::Displacement ? metres
-                           : i < 3                                         ? force
-                                                                           : moment;
+        const auto units = kind != CasePgFlatObservationKind::Reaction ? metres
+                           : i < 3                                     ? force
+                                                                       : moment;
         const auto scale = nonnegative_si(source, partition_take(budget.scale.at(i)), units, math);
         if (scale.sign() <= 0)
             partition_fail(core::FailureCode::InvalidInput);
@@ -159,10 +167,7 @@ CasePgFlatConvergence::prepare(const io::SiCase& source, const CasePgFlatNewtonP
                     math.visit(1);
                     const auto observation = partition_take(observations.at(i)).record();
                     if (const auto* point = std::get_if<schema::ObservationPoint>(&observation)) {
-                        if (point->quantity.selected() !=
-                            decltype(point->quantity.selected())::ItemDisplacement)
-                            partition_fail(core::FailureCode::Unsupported);
-                        fill_limit(source, *point, CasePgFlatObservationKind::Displacement, twenty,
+                        fill_limit(source, *point, flat_point_kind(*point), twenty,
                                    tolerances.values()[count++], math);
                     } else if (const auto* reaction =
                                    std::get_if<schema::ObservationReaction>(&observation)) {

@@ -79,10 +79,11 @@ public:
     CasePgFlatTrial(CasePgFlatTrial&&) noexcept = default;
     CasePgFlatTrial& operator=(CasePgFlatTrial&&) noexcept = default;
 
-    [[nodiscard]] static core::Result<CasePgFlatTrial>
-    prepare(const CasePgChart&, std::span<const CasePgFlatTrialPatch>,
-            structure::PgSparseChartInput placement_metres, const CasePgFlatTrialLimits&,
-            core::Workspace&, core::ResourcePlan&) noexcept;
+    [[nodiscard]] static core::Result<CasePgFlatTrial> prepare(
+        const CasePgChart&, std::span<const CasePgFlatTrialPatch>,
+        structure::PgSparseChartInput placement_metres, const CasePgFlatTrialLimits&,
+        core::Workspace&, core::ResourcePlan&,
+        structure::detail::PgFlatForceGrid = structure::detail::PgFlatForceGrid::Standard) noexcept;
 
     [[nodiscard]] structure::detail::PgFlatOriginalResidual residual() const& noexcept {
         return {chart_, residual_.values(), reflection_invariant_ ? this : nullptr};
@@ -183,7 +184,9 @@ public:
     advance(const io::SiCase&, const CasePgChart&, std::span<const CasePgFlatTrialPatch>,
             const structure::detail::PgFlatReducedSystem&,
             const structure::detail::PgFlatNewtonCorrection&, const CasePgFlatTrialLimits&,
-            core::Workspace&, core::ResourcePlan&) const noexcept;
+            core::Workspace&, core::ResourcePlan&,
+            structure::detail::PgFlatForceGrid =
+                structure::detail::PgFlatForceGrid::Standard) const noexcept;
 
     [[nodiscard]] structure::PgSparseChartInput placement() const& noexcept {
         return {trial_.residual().chart, position_.values()};
