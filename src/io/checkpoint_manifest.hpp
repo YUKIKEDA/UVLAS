@@ -50,6 +50,12 @@ public:
     [[nodiscard]] core::Result<CheckpointManifestEntry> at(core::Index) const&& = delete;
 
 private:
+    friend struct CheckpointDirectoryReader;
+    // The staged reader withholds every physical payload until all groups match.
+    [[nodiscard]] static core::Result<CheckpointManifest>
+    read_checked(std::span<const std::byte>, SourceId, const CheckpointFingerprints&,
+                 const CheckpointManifestLimits&, core::ResourcePlan&, const std::stop_token&,
+                 CheckpointFingerprints* pending) noexcept;
     explicit CheckpointManifest(core::PlannedBuffer<CheckpointManifestStorage>) noexcept;
     core::PlannedBuffer<CheckpointManifestStorage> storage_;
 };

@@ -489,6 +489,60 @@ core::Result<core::PlannedBuffer<FrozenWakeTrace>> apply_wake_strength_transfer(
         });
 }
 
+namespace {
+template <class Result, class Read>
+core::Result<Result> material_entry(const FreeWakeTrial& trial, std::size_t i,
+                                    Read fetch) noexcept {
+    const auto& links = trial.strength.material();
+    const auto point = links.row(i);
+    if (!point)
+        return std::unexpected(point.error());
+    const bool first = links.binding().destination.step == 1 || !point->parent;
+    const auto& part = first ? trial.trapezoid : trial.bdf2;
+    if (!part)
+        return std::unexpected(core::Failure{StaleGeneration, operation});
+
+    // Each partition preserves release-key order. Locate the exact epoch even
+    // when the same trailing-edge point has released several particles.
+    const auto key = point->current.release;
+    std::size_t lower = 0, upper = part->size();
+    while (lower < upper) {
+        const auto mid = lower + (upper - lower) / 2;
+        const auto row = part->row(mid);
+        if (!row)
+            return std::unexpected(row.error());
+        if (row->release < key)
+            lower = mid + 1;
+        else if (row->release > key)
+            upper = mid;
+        else
+            return fetch(*part, mid, *row);
+    }
+    return std::unexpected(core::Failure{StaleGeneration, operation});
+}
+} // namespace
+
+core::Result<WakeTransportRow> FreeWakeTrial::material_row(std::size_t i) const noexcept {
+    return material_entry<WakeTransportRow>(
+        *this, i, [](const auto&, std::size_t, const WakeTransportRow& row) { return row; });
+}
+
+core::Result<WakeTransportCorrection>
+FreeWakeTrial::material_correction(std::size_t i, std::uint64_t maximum_steps,
+                                   const std::stop_token& stop) const noexcept {
+    return material_entry<WakeTransportCorrection>(
+        *this, i, [&](const auto& part, std::size_t index, const auto&) {
+            return part.free_correction(index, maximum_steps, stop);
+        });
+}
+
+core::Result<WakeTransportPositionDual>
+FreeWakeTrial::material_position_dual(std::size_t i) const noexcept {
+    return material_entry<WakeTransportPositionDual>(
+        *this, i,
+        [](const auto& part, std::size_t index, const auto&) { return part.position_dual(index); });
+}
+
 core::Result<FreeWakeStrengthCovector> WakeStrengthPullback::row(std::size_t i) const noexcept {
     const auto rows = rows_.values();
     if (i < rows.size()) {
@@ -584,17 +638,19 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial_impl(
                 Work dispatch{0, limits.transport.maximum_steps, stop};
                 const auto match_endpoint = [&](const DiscreteKnownLoads& loads,
                                                 const DiscreteNonpenetrationInput& input,
-                                                const DiscreteKnownFlowInput& flow) {
+                                                const DiscreteKnownFlowInput& flow,
+                                                const DiscreteFreeWakeDirection* direction) {
                     const auto& circulation = read(loads.circulation()).get();
                     const auto identity = read(circulation.case_identity());
                     if (!io::detail::same_identity(identity, read(flow.source.case_identity())) ||
                         !io::detail::same_identity(identity, read(flow.current.case_identity())))
                         reject(StaleGeneration);
                     dispatch.used += read(loads.verify_wake_endpoint(
-                        input, dispatch.limit - dispatch.used, memory, stop));
+                        input, direction, dispatch.limit - dispatch.used, memory, stop));
                 };
                 if (checked_loads)
-                    match_endpoint(checked_loads->parent, parent.wake.source, parent.flow);
+                    match_endpoint(checked_loads->parent, parent.wake.source, parent.flow,
+                                   parent.direction);
                 auto strength = read(prepare_wake_strength_transition(
                     si, clock, parent.wake, trial.wake, epoch, limits.material, memory, stop));
                 const auto& links = strength.material();
@@ -740,7 +796,8 @@ core::Result<FreeWakeTrial> evaluate_free_wake_trial_impl(
                     trial.wake.source.flow_stamp,
                     trial.wake.source.flow_side};
                 if (checked_loads)
-                    match_endpoint(checked_loads->trial, source, trial.flow);
+                    match_endpoint(checked_loads->trial, source, trial.flow,
+                                   current_direction ? &*current_direction : nullptr);
                 evaluation.maximum_steps = dispatch.limit - dispatch.used;
                 std::optional<WakeTransportResult> trapezoid, bdf2;
                 if (first_count != 0) {

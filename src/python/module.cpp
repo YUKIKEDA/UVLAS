@@ -1,5 +1,7 @@
 #include "case_dictionary.hpp"
 #include "inspect_result.hpp"
+#include "si_catalog_preview.hpp"
+#include "standalone_resume.hpp"
 #include "validate_case.hpp"
 
 #include <pybind11/complex.h>
@@ -20,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <uvlas/core/state.hpp>
@@ -34,6 +37,7 @@ namespace {
 
 struct Reply {
     std::variant<py::object, core::Failure> outcome;
+    std::optional<std::string> diagnostic;
     explicit Reply(py::object value) : outcome(std::move(value)) {}
     explicit Reply(core::Failure failure) : outcome(failure) {}
 };
@@ -719,6 +723,8 @@ PYBIND11_MODULE(_uvlas, module) {
     module.doc() = "UVLAS owning storage, state protocols, and verified case and result inputs.";
     py::class_<Reply>(module, "Result",
                       "An owned success value or Failure. Inspect ok before value.")
+        .def_readonly("diagnostic", &Reply::diagnostic,
+                      "Owned input diagnostic when available, otherwise None.")
         .def_property_readonly(
             "ok",
             [](const Reply& value) { return std::holds_alternative<py::object>(value.outcome); },
@@ -926,15 +932,54 @@ PYBIND11_MODULE(_uvlas, module) {
         py::arg("document"), py::arg("reference_root") = py::none(),
         "Copy a schema dictionary and validate it with an optional external-reference root.");
     module.def(
+        "resume",
+        [](const std::filesystem::path& checkpoint_dir, const std::filesystem::path& original,
+           const std::filesystem::path& requirements) {
+            return boundary(core::Operation::Recover, [&] {
+                const auto result = [&] {
+                    const py::gil_scoped_release release;
+                    return uvlas::app::resume_case(checkpoint_dir, original, requirements);
+                }();
+                if (!result) {
+                    Reply failure{result.error().failure};
+                    failure.diagnostic = uvlas::app::resume_diagnostic(result.error());
+                    return failure;
+                }
+                const auto status = result->result.status();
+                return Reply{py::bytes(status.data(), status.size())};
+            });
+        },
+        py::arg("checkpoint_dir").none(false), py::kw_only(), py::arg("case").none(false),
+        py::arg("si_requirements").none(false),
+        "Resume one static checkpoint and return its published status as owned UTF-8 bytes.");
+    module.def(
+        "si_catalog",
+        [](const uvlas::app::ValidatedCase& input) {
+            return boundary(core::Operation::PrepareModel, [&] {
+                const auto result = [&] {
+                    const py::gil_scoped_release release;
+                    return uvlas::app::si_catalog_preview(input);
+                }();
+                if (!result)
+                    return Reply{result.error()};
+                return Reply{py::bytes(result->values().data(), result->size())};
+            });
+        },
+        py::arg("case").none(false),
+        "Return the owned Case's SI quantity paths and dimensions as UTF-8 JSON bytes.");
+    module.def(
         "inspect_result",
-        [](const std::filesystem::path& directory, bool provenance) {
+        [](const std::filesystem::path& directory, bool provenance, bool resolved_case) {
             return boundary(core::Operation::WriteResults, [&] {
+                if (provenance && resolved_case)
+                    return invalid(core::Operation::WriteResults);
                 const auto result = [&] {
                     const py::gil_scoped_release release;
                     using uvlas::app::InspectionOutput;
-                    return uvlas::app::inspect_result_file(directory,
-                                                           provenance ? InspectionOutput::Provenance
-                                                                      : InspectionOutput::Status);
+                    const auto output = provenance      ? InspectionOutput::Provenance
+                                        : resolved_case ? InspectionOutput::ResolvedCase
+                                                        : InspectionOutput::Status;
+                    return uvlas::app::inspect_result_file(directory, output);
                 }();
                 if (!result) {
                     return Reply{result.error().failure};
@@ -948,5 +993,6 @@ PYBIND11_MODULE(_uvlas, module) {
             });
         },
         py::arg("directory").none(false), py::kw_only(), py::arg("provenance").noconvert() = false,
-        "Return the verified original status or provenance bytes.");
+        py::arg("resolved_case").noconvert() = false,
+        "Return the verified original status, provenance or resolved Case bytes.");
 }

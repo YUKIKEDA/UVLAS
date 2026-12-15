@@ -190,6 +190,20 @@ uvlas_add_test(io.observation_csv
 target_include_directories(uvlas_test_io_observation_csv PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    uvlas_add_test(io.si_catalog_preview
+        LABELS IO4-01 FD-10 integration negative verification
+        SOURCES io/si_catalog_preview_test.cpp
+        LIBS uvlas_app_io nlohmann_json::nlohmann_json)
+    target_compile_definitions(uvlas_test_io_si_catalog_preview PRIVATE
+        UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1")
+    uvlas_add_test(io.saved_static_case
+        LABELS IO4-01 IO4-05 QA-06 FD-11 integration negative verification
+        SOURCES io/saved_static_case_test.cpp
+        LIBS uvlas_app_recovery Boost::hash2 nlohmann_json::nlohmann_json)
+    target_compile_definitions(uvlas_test_io_saved_static_case PRIVATE
+        UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1"
+        UVLAS_STATIC_OBSERVATION_FILE="${PROJECT_SOURCE_DIR}/docs/verification/IM-06/parametric-observations.json"
+        UVLAS_STATIC_OBSERVATION_CASE="${PROJECT_SOURCE_DIR}/docs/verification/IM-06/static-observation-case.json")
     uvlas_add_test(io.checkpoint_publication
         LABELS integration negative verification
         SOURCES io/checkpoint_publication_test.cpp
@@ -200,6 +214,8 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         SOURCES io/checkpoint_directory_test.cpp
         LIBS uvlas_app_io nlohmann_json::nlohmann_json)
     target_include_directories(uvlas_test_io_checkpoint_directory PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
+    target_compile_definitions(uvlas_test_io_checkpoint_directory PRIVATE
+        UVLAS_R05_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/io/fixtures/r05-dead-traction-v1")
 
     add_executable(uvlas_checkpoint_pg_gram_probe io/checkpoint_pg_gram_process.cpp)
     uvlas_configure_target(uvlas_checkpoint_pg_gram_probe)
@@ -1228,10 +1244,24 @@ uvlas_add_test(coupling.case_pg_flat_quadrature
 target_include_directories(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/io")
 if(TARGET uvlas_app_recovery)
-    target_link_libraries(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE uvlas_app_recovery Boost::hash2)
+    target_link_libraries(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE
+        uvlas_app_recovery Boost::hash2 nlohmann_json::nlohmann_json)
     target_compile_definitions(uvlas_test_coupling_case_pg_flat_quadrature PRIVATE UVLAS_FLAT_RHS_CHECKPOINT)
+    add_test(NAME coupling.case_pg_flat_quadrature.recovery-launch
+        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-recovery-wall-budget]")
+    set_tests_properties(coupling.case_pg_flat_quadrature.recovery-launch PROPERTIES
+        LABELS "FD-08;FD-11;IO4-06;integration;negative;verification"
+        TIMEOUT ${pg_flat_case_timeout})
+    add_dependencies(uvlas_test_coupling_case_pg_flat_quadrature uvlas_cli)
+    set(recovery_python)
+    if(TARGET uvlas_python)
+        add_dependencies(uvlas_test_coupling_case_pg_flat_quadrature uvlas_python)
+        set(recovery_python "$<TARGET_FILE_DIR:uvlas_python>")
+    endif()
     add_test(NAME coupling.case_pg_flat_quadrature.recovery
-        COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[flat-recovery]")
+        COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/coupling/check_flat_recovery.py"
+            "$<TARGET_FILE:uvlas_test_coupling_case_pg_flat_quadrature>"
+            "$<TARGET_FILE:uvlas_cli>" ${recovery_python})
     # Six independent chart preparations took 104 s in Linux Release under load.
     # Keep the longer limits for debug, sanitizer and MSVC configurations.
     set(recovery_timeout "${pg_flat_case_timeout}")
@@ -1239,7 +1269,7 @@ if(TARGET uvlas_app_recovery)
         set(recovery_timeout "$<IF:$<CONFIG:Debug>,${pg_flat_case_timeout},360>")
     endif()
     set_tests_properties(coupling.case_pg_flat_quadrature.recovery PROPERTIES
-        LABELS "FD-08;IO4-06;R-05;integration;negative;verification"
+        LABELS "FD-08;FD-09;IO4-06;R-05;integration;negative;verification"
         TIMEOUT ${recovery_timeout})
 endif()
 add_test(NAME coupling.case_pg_flat_quadrature.gram-workers
@@ -1269,6 +1299,25 @@ set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
     TIMEOUT ${pg_flat_owner_timeout})
 option(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED "Run the full flat Case equilibrium seed verification" OFF)
 if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
+    if(TARGET uvlas_app_recovery)
+        add_test(NAME coupling.case_pg_flat_quadrature.resume-equilibrium
+            COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-resume-equilibrium]")
+        set_tests_properties(coupling.case_pg_flat_quadrature.resume-equilibrium PROPERTIES
+            LABELS "FD-08;IO4-06;R-05;integration;negative;verification"
+            TIMEOUT 7200)
+        add_test(NAME coupling.case_pg_flat_quadrature.replay-profile
+            COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-replay-profile]")
+        set_tests_properties(coupling.case_pg_flat_quadrature.replay-profile PROPERTIES
+            LABELS "FD-08;FD-10;IO4-06;integration;negative;verification"
+            TIMEOUT 7200)
+        add_test(NAME coupling.case_pg_flat_quadrature.physical-recovery
+            COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/coupling/check_flat_recovery.py"
+                "$<TARGET_FILE:uvlas_test_coupling_case_pg_flat_quadrature>"
+                "$<TARGET_FILE:uvlas_cli>" --physical ${recovery_python})
+        set_tests_properties(coupling.case_pg_flat_quadrature.physical-recovery PROPERTIES
+            LABELS "FD-08;FD-09;IO4-06;R-05;integration;negative;verification"
+            TIMEOUT 7200)
+    endif()
     add_test(NAME coupling.case_pg_flat_equilibrium_seed
         COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-equilibrium-reference]")
     set_tests_properties(coupling.case_pg_flat_equilibrium_seed PROPERTIES
@@ -1583,11 +1632,28 @@ set_tests_properties(
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
     TIMEOUT 180
-    TEST_SPEC "~[case-pg-chart-entry]"
+    TEST_SPEC "~[case-pg-chart-entry]~[mixed-gust-newton]~[mixed-jvp-newton]~[mixed-kinematic]~[mixed-displacement]"
     SOURCES coupling/case_pg_support_motion_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_pg_support_motion PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/tests")
+# The Schur test re-solves circulation for 24 directions. The joint tests probe
+# their 26 or 27 actions only after the solve, as an independent LU comparison.
+# Keep their independent time allowances separate from the short assembly checks.
+add_test(NAME coupling.mixed_displacement
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-displacement]")
+add_test(NAME coupling.mixed_kinematic
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-kinematic]")
+add_test(NAME coupling.mixed_jvp_newton
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-jvp-newton]")
+add_test(NAME coupling.mixed_gust_newton
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-gust-newton]")
+set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic coupling.mixed_displacement PROPERTIES
+    LABELS "integration;negative;verification;V-PG;V-AERO"
+    TIMEOUT "$<IF:$<CONFIG:Debug>,3600,900>")
+if(UVLAS_SANITIZERS AND NOT MSVC)
+    set_tests_properties(coupling.mixed_gust_newton coupling.mixed_jvp_newton coupling.mixed_kinematic coupling.mixed_displacement PROPERTIES TIMEOUT 5400)
+endif()
 add_test(NAME coupling.case_pg_chart_entry
     COMMAND uvlas_test_coupling_case_pg_support_motion "[case-pg-chart-entry]")
 set_tests_properties(coupling.case_pg_chart_entry PROPERTIES
