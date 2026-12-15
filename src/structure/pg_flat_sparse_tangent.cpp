@@ -1,10 +1,12 @@
 #include "pg_flat_sparse_tangent.hpp"
 
+#include "exact_polynomial_detail.hpp"
 #include "pg_flat_column_scratch.hpp"
 #include "pg_flat_scaled_integer.hpp"
 #include "pg_reference_arithmetic.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace uvlas::structure::detail {
 namespace {
@@ -159,6 +161,68 @@ std::size_t merge_entries(std::span<const Entry> base, std::span<const Entry> ad
     }
     return size;
 }
+// The union of both patterns fits in base. Stage all overlapping sums in
+// the consumed input, then publish backwards. At each step the number of
+// remaining union keys is at least the number of unread base entries.
+std::size_t consume_union(std::span<Entry> base, std::size_t used, std::span<Entry> incoming,
+                          ReferenceArithmetic& math) {
+    struct RetireInput {
+        std::span<Entry> entries;
+        ~RetireInput() {
+            for (auto& item : entries)
+                ExactFactory::retire(item.newtons_per_metre);
+        }
+    };
+    const RetireInput clear{incoming};
+    ExactRational scratch;
+    auto count = used;
+    std::size_t cursor = 0;
+    for (auto& next : incoming) {
+        math.visit(1);
+        while (cursor < used && key(base[cursor]) < key(next)) {
+            math.visit(1);
+            ++cursor;
+        }
+        if (cursor == used || key(base[cursor]) != key(next)) {
+            ++count;
+            continue;
+        }
+        math.charge();
+        auto& value = next.newtons_per_metre;
+        auto sum = partition_take(ExactFactory::sum_or_copy(base[cursor].newtons_per_metre, &value,
+                                                            math.leaf_limits, math.plan, &scratch));
+        scratch = std::move(value);
+        value = std::move(sum);
+        ++cursor;
+    }
+    if (count > base.size())
+        partition_fail(FailureCode::InvalidInput);
+    math.visit(partition_mul(2, count));
+    math.cancel();
+    auto a = used;
+    auto b = incoming.size();
+    for (auto pos = count; pos > 0; --pos) {
+        auto& dest = base[pos - 1];
+        if (b == 0 || (a > 0 && key(base[a - 1]) > key(incoming[b - 1]))) {
+            --a;
+            if (a != pos - 1)
+                dest = std::move(base[a]);
+        } else {
+            auto& item = incoming[--b];
+            if (a > 0 && key(base[a - 1]) == key(item))
+                --a;
+            std::swap(dest, item);
+        }
+    }
+    std::size_t nonzero = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        if (base[i].newtons_per_metre.sign() != 0) {
+            if (i != nonzero)
+                base[nonzero] = std::move(base[i]);
+            ++nonzero;
+        }
+    return nonzero;
+}
 } // namespace
 
 core::Result<PgFlatSparseTangent> PgFlatSparseTangent::prepare(PgSparseChartIdentity chart,
@@ -245,27 +309,73 @@ core::Result<PgReferenceCallInfo> PgFlatSparseTangent::append_owned(
                 if (triangle.native_order != order)
                     partition_fail(FailureCode::InvalidInput);
 
+                const auto rows = static_cast<std::uint64_t>(order);
+                const bool full_patch = first == 0 && triples == triples_ && rows != 0 &&
+                                        rows <= std::numeric_limits<std::uint32_t>::max() &&
+                                        rows * (rows + 1) / 2 == triangle.storage.size() &&
+                                        triangle.storage.size() <= maximum_entries_;
+                if (full_patch && entries_.size() != 0 && staging_.size() == 0) {
+                    verify_triangle(triangle.entries(), order, math);
+                    if (entries_.size() < triangle.storage.size() &&
+                        merge_capacity(entries(), triangle.entries(), 0, triangle.storage.size(),
+                                       math) > entries_.size()) {
+                        auto available = limits;
+                        available.maximum_partition_visits -= math.partition_visits;
+                        auto result = append(first, triples, triangle.entries(), available, memory,
+                                             triangle.entry_radius);
+                        if (result)
+                            result->partition_visits += math.partition_visits;
+                        return result;
+                    }
+                    math.admit(partition_add(
+                        reference_live_rationals,
+                        partition_add(retained_rational_slots(), triangle.storage.size())));
+                    auto radius = math.add(entry_radius_, triangle.entry_radius);
+                    auto input = triangle.storage.values().first(triangle.used);
+                    triangle.used = 0;
+                    used_ = consume_union(entries_.values(), used_, input, math);
+                    entry_radius_ = std::move(radius);
+                    return math.info();
+                }
                 if (entries_.size() != 0 || staging_.size() != 0)
                     return append(first, triples, triangle.entries(), limits, memory,
                                   triangle.entry_radius);
                 verify_triangle(triangle.entries(), order, math);
                 if (triangle.used > maximum_entries_)
                     partition_fail(FailureCode::ResourceExceeded);
+                // For a dense first volume the whole triangle costs less
+                // than two compact copies. Sparse and partial patches retain
+                // compact storage. Always admit the radius before sizing it.
                 math.admit(partition_add(reference_live_rationals,
                                          partition_add(triangle.storage.size(), triangle.used)));
                 auto radius = math.add(entry_radius_, triangle.entry_radius);
                 const auto offset =
                     partition_index(partition_mul(dimensions, static_cast<std::uint64_t>(first)));
-                auto compact = partition_take(
-                    memory.allocate<Entry>(partition_index(triangle.used), operation));
-                for (std::size_t i = 0; i < compact.size(); ++i) {
+                auto capacity = triangle.used;
+                if (full_patch && triangle.used > triangle.storage.size() / 2 &&
+                    triangle.storage.size() <= memory.remaining_bytes() / sizeof(Entry)) {
+                    const auto previous = math.leaf_limits;
+                    try {
+                        math.leaf_limits = limits.algebra;
+                        math.admit(partition_add(reference_live_rationals,
+                                                 partition_mul(2, triangle.storage.size())));
+                        capacity = triangle.storage.size();
+                    } catch (const PartitionAbort& error) {
+                        math.leaf_limits = previous;
+                        if (error.failure.code != FailureCode::ResourceExceeded)
+                            throw;
+                    }
+                }
+                auto compact =
+                    partition_take(memory.allocate<Entry>(partition_index(capacity), operation));
+                for (std::size_t i = 0; i < triangle.used; ++i) {
                     math.visit(1);
                     const auto& entry = triangle.storage.values()[i];
                     compact.values()[i].row = entry.row + offset;
                     compact.values()[i].column = entry.column + offset;
                 }
                 math.cancel();
-                for (std::size_t i = 0; i < compact.size(); ++i)
+                for (std::size_t i = 0; i < triangle.used; ++i)
                     compact.values()[i].newtons_per_metre =
                         std::move(triangle.storage.values()[i].newtons_per_metre);
                 entries_ = std::move(compact);

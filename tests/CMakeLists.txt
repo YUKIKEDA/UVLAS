@@ -1200,6 +1200,12 @@ uvlas_add_test(aero.uniform_flow
     LIBS uvlas_aero)
 target_include_directories(uvlas_test_aero_uniform_flow PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
+uvlas_add_test(coupling.j1_initial_system
+    LABELS verification negative
+    SOURCES coupling/j1_initial_system_test.cpp
+    LIBS uvlas_coupling Boost::multiprecision)
+target_include_directories(uvlas_test_coupling_j1_initial_system PRIVATE "${PROJECT_SOURCE_DIR}/src")
+
 uvlas_add_test(coupling.case_pg_shell_material
     LABELS V-MAT integration negative verification
     SOURCES coupling/case_pg_shell_material_test.cpp
@@ -1923,7 +1929,7 @@ set_tests_properties(
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
     TIMEOUT 180
-    TEST_SPEC "~[case-pg-chart-entry]~[mixed-gust-newton]~[mixed-jvp-newton]~[mixed-kinematic]~[mixed-displacement]"
+    TEST_SPEC "~[case-pg-chart-entry]~[mixed-gust-newton]~[mixed-jvp-newton]~[mixed-kinematic]~[mixed-displacement]~[.mixed-dynamic]~[mixed-step-inputs]~[mixed-startup]"
     SOURCES coupling/case_pg_support_motion_test.cpp
     LIBS uvlas_coupling Boost::multiprecision nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_pg_support_motion PRIVATE
@@ -1931,6 +1937,29 @@ target_include_directories(uvlas_test_coupling_case_pg_support_motion PRIVATE
 # The Schur test re-solves circulation for 24 directions. The joint tests probe
 # their 26 or 27 actions only after the solve, as an independent LU comparison.
 # Keep their independent time allowances separate from the short assembly checks.
+add_test(NAME coupling.mixed_startup
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-startup]")
+set_tests_properties(coupling.mixed_startup PROPERTIES
+    LABELS "integration;negative;verification;V-PG;V-AERO;J1-D03"
+    TIMEOUT "$<IF:$<CONFIG:Debug>,1800,600>")
+add_test(NAME coupling.mixed_step_inputs
+    COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-step-inputs]")
+set_tests_properties(coupling.mixed_step_inputs PROPERTIES
+    LABELS "integration;negative;verification;V-PG;V-AERO"
+    TIMEOUT "$<IF:$<CONFIG:Debug>,1800,600>")
+option(UVLAS_VERIFY_MIXED_NEWTON "Run the complete mixed Case Newton and direct force verification" OFF)
+if(UVLAS_VERIFY_MIXED_NEWTON)
+    add_test(NAME coupling.mixed_first
+        COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-first]")
+    set_tests_properties(coupling.mixed_first PROPERTIES
+        LABELS "integration;verification;V-PG;V-AERO;J1-D01;J1-D02;J1-D03"
+        TIMEOUT 28800)
+    add_test(NAME coupling.mixed_dynamic
+        COMMAND uvlas_test_coupling_case_pg_support_motion "[.mixed-dynamic]")
+    set_tests_properties(coupling.mixed_dynamic PROPERTIES
+        LABELS "integration;verification;V-PG;V-AERO;J1-D01;J1-D02"
+        TIMEOUT 28800)
+endif()
 add_test(NAME coupling.mixed_displacement
     COMMAND uvlas_test_coupling_case_pg_support_motion "[mixed-displacement]")
 add_test(NAME coupling.mixed_kinematic

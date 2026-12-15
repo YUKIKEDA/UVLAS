@@ -45,7 +45,8 @@ public:
            core::ResourcePlan&, const ExactRational& entry_radius = {}) noexcept;
 
     /// Install the first triangle by moving coefficients out of the caller's scratch.
-    /// Later triangles are merged with the same rules as a borrowed assembly.
+    /// A full patch can consume later scratch inputs (used becomes zero)
+    /// even on arithmetic failure. Only success changes the published matrix.
     [[nodiscard]] core::Result<PgReferenceCallInfo> append_owned(core::Index first_triple,
                                                                  core::Index patch_triples,
                                                                  PgFlatNativeStiffnessTriangle&,

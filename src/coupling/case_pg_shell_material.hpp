@@ -1,11 +1,14 @@
 #pragma once
 
 #include <uvlas/io/si_case.hpp>
+#include <uvlas/numerics/storage.hpp>
 #include <uvlas/structure/pg_shell_material.hpp>
 
 namespace uvlas::coupling::detail {
 
+class CasePgMaterialPatch;
 class CaseStaticPgPointPatch;
+class PgAeroTrial;
 struct CheckpointPreparedHashLimits;
 
 struct CasePgShellLayer {
@@ -102,6 +105,7 @@ public:
                                                             core::ResourcePlan&) const noexcept;
 
 private:
+    friend class CasePgShellVolume;
     friend class CaseFlatCheckpointGroups;
 
     /// Complete material input of the qualified single-shell flat static route.
@@ -161,26 +165,74 @@ struct CasePgInterfaceStress {
     structure::PgReferenceCallInfo work;
 };
 
+/// A finite-rule shell mass with the Case and Shell supplying the densities.
+class CasePgShellMassMatrix {
+public:
+    [[nodiscard]] io::SchemaIdentity source() const noexcept {
+        return source_;
+    }
+    [[nodiscard]] numerics::PatchId shell() const noexcept {
+        return shell_;
+    }
+    [[nodiscard]] const structure::PgShellMassMatrix& assembled() const& noexcept {
+        return assembled_;
+    }
+    [[nodiscard]] const structure::PgShellMassMatrix& assembled() const&& = delete;
+
+private:
+    friend class CasePgShellVolume;
+    CasePgShellMassMatrix(io::SchemaIdentity source, numerics::PatchId shell,
+                          structure::PgShellMassMatrix&& assembled) noexcept
+        : source_(source), shell_(shell), assembled_(std::move(assembled)) {}
+
+    io::SchemaIdentity source_;
+    numerics::PatchId shell_;
+    structure::PgShellMassMatrix assembled_;
+};
+
 /// Own the rule and sampled fixed Case fields for one authenticated shell.
 class CasePgShellVolume {
 public:
     /// Every field coordinate comes from the owning reference point and frame.
     [[nodiscard]] static core::Result<CasePgShellVolume>
-    prepare(const io::SiCase&, const CaseStaticPgPointPatch&,
+    prepare(const io::SiCase&, const CasePgMaterialPatch&,
             std::span<const structure::PgOwnedDiscreteVolumePoint>,
             const structure::PgReferenceLimits&, core::ResourcePlan&) noexcept;
 
     [[nodiscard]] core::Result<structure::PgShellElasticVolumeAction>
-    elastic(const CaseStaticPgPointPatch&, const structure::PgShellPatchState&,
+    elastic(const CasePgMaterialPatch&, const structure::PgShellPatchState&,
             const std::optional<structure::PgShellPatchDirection>&,
             const structure::PgShellVolumeResolution&, const structure::PgReferenceLimits&,
             core::ResourcePlan&) const noexcept;
 
+    /// Evaluate internal force on the original words actually used by the bare J1 trial.
+    [[nodiscard]] core::Result<structure::PgShellElasticVolumeAction>
+    elastic_from_trial(const CasePgMaterialPatch&, const PgAeroTrial&,
+                       const structure::PgShellVolumeResolution&,
+                       const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
+    /// Evaluate objective material viscosity using the actual J1 trial q and v.
+    [[nodiscard]] core::Result<structure::PgShellViscousVolumeAction>
+    viscous_from_trial(const io::SiCase&, const CasePgMaterialPatch&, const PgAeroTrial&,
+                       const structure::PgShellViscousVolumeResolution&,
+                       const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
     /// Use the Case's SI layer densities and the separately selected mass rule.
     [[nodiscard]] core::Result<structure::PgShellMassVolumeAction>
-    mass(const CaseStaticPgPointPatch&, std::span<const structure::PgOwnedDiscreteVolumePoint>,
+    mass(const CasePgMaterialPatch&, std::span<const structure::PgOwnedDiscreteVolumePoint>,
          const structure::PgShellPatchDirection&, const structure::PgShellMassResolution&,
          const structure::PgReferenceLimits&, core::ResourcePlan&) const noexcept;
+
+    /// Read a common positive density for the authenticated Case layers.
+    [[nodiscard]] core::Result<structure::ExactRational>
+    common_density(const CasePgMaterialPatch&, const structure::PgReferenceLimits&,
+                   core::ResourcePlan&) const noexcept;
+
+    /// Assemble the original scalar mass coefficients from the selected SI mass rule.
+    [[nodiscard]] core::Result<CasePgShellMassMatrix>
+    mass_matrix(const CasePgMaterialPatch&, std::span<const structure::PgOwnedDiscreteVolumePoint>,
+                const structure::PgShellMassMatrixResolution&, const structure::PgReferenceLimits&,
+                core::ResourcePlan&) const noexcept;
 
     /// Return the selected layer's elastic stresses at an interior reference volume point.
     [[nodiscard]] core::Result<CasePgVolumeStress>
@@ -204,8 +256,7 @@ private:
     };
     CasePgShellVolume(io::SchemaIdentity, structure::PgPreparedPatchIdentity, std::uint64_t,
                       CasePgShellMaterials&&, core::PlannedBuffer<Sample>&&) noexcept;
-    [[nodiscard]] const structure::PgPreparedPatch&
-    checked_patch(const CaseStaticPgPointPatch&) const;
+    [[nodiscard]] const structure::PgPreparedPatch& checked_patch(const CasePgMaterialPatch&) const;
     [[nodiscard]] std::uint64_t retained_slots() const;
 
     io::SchemaIdentity source_;

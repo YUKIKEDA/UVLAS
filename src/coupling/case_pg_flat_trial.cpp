@@ -240,12 +240,12 @@ core::Result<CasePgFlatPreparedPatch> CasePgFlatPreparedPatch::prepare_unloaded_
                 const auto root = partition_take(typed.root());
                 const auto analysis = root.analysis.record();
                 const auto* transient = std::get_if<io::schema::AnalysisTransient>(&analysis);
-                if (!chart.transient_source_ || !transient ||
+                if (!chart.fixed_transient_ || !transient ||
                     transient->physics.selected() ==
                         decltype(transient->physics.selected())::ItemAerodynamic)
                     partition_fail(FailureCode::Unsupported);
                 const auto identity = partition_take(typed.identity());
-                if (!io::detail::same_identity(identity, *chart.transient_source_) ||
+                if (!io::detail::same_identity(identity, chart.source()) ||
                     !io::detail::same_identity(identity, rules.source()))
                     partition_fail(FailureCode::StaleGeneration);
                 const auto model = root.model.record();
@@ -383,7 +383,7 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                                 plan));
                         account(math, certificate.work);
                         subdivisions -= certificate.subdivisions;
-                        const auto action = partition_take(input.elasticity.volume_actions(
+                        auto action = partition_take(input.elasticity.volume_actions(
                             input.bound, gradient, nullptr, remaining(math, live), plan,
                             &action_scratch));
                         account(math, action.work);
@@ -402,6 +402,7 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                                 row.lower = math.add(row.lower, elastic.lower);
                                 row.upper = math.add(row.upper, elastic.upper);
                             }
+                        action_scratch.retired_force = std::move(action.original_force);
                         retained_rationals = partition_add(retained_rationals, slots);
                         saved.volumes.values()[static_cast<std::size_t>(k)].emplace(
                             std::move(gradient));

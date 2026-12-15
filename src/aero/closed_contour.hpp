@@ -49,6 +49,17 @@ struct StraightWakeAgeQuadrature {
     const ContourVector& point, const ContourVector& normal, std::span<const StraightWakeAgeSample>,
     std::uint64_t maximum_samples, std::stop_token = {}) noexcept;
 
+/// Enclose the J1 material-birth contribution (circulation times the strip
+/// derivative projected onto normal). Slip is fluid minus structural velocity
+/// and is affine on the directed trailing edge first-to-second. Core radius
+/// must be positive. The caller qualifies the edge, flow and projection frame.
+[[nodiscard]] AeroResult<ContourInterval>
+project_material_wake_birth(const GeometryContext&, const ContourVector& first,
+                            const ContourVector& second, const ContourVector& first_slip,
+                            const ContourVector& second_slip, ContourInterval core_radius,
+                            ContourInterval circulation, const ContourVector& point,
+                            const ContourVector& normal, std::stop_token = {}) noexcept;
+
 struct ClosedContourData;
 struct ClosedContourEndpoint;
 

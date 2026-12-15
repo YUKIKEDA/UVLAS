@@ -252,6 +252,10 @@ public:
     [[nodiscard]] bool active() const noexcept {
         return data_ != nullptr;
     }
+    /// Compare the actual immutable current snapshot owner, rather than its content digest.
+    [[nodiscard]] bool same_snapshot(const OwnedGeometry& other) const noexcept {
+        return data_ && data_ == other.data_;
+    }
     [[nodiscard]] GeometryContext context() const noexcept {
         return context_;
     }

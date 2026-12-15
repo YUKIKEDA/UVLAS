@@ -44,8 +44,9 @@ struct Shell {
     }
 };
 
-void tangent_block(const Shell& x, core::NumericalGeneration generation,
-                   const sd::PgFlatRestViscosity* viscosity, std::span<BeamMassInterval> out) {
+sd::PgFlatSparseTangent tangent_block(const Shell& x, core::NumericalGeneration generation,
+                                      const sd::PgFlatRestViscosity* viscosity,
+                                      std::span<BeamMassInterval> out) {
     const auto& limits = x.limits;
     auto& plan = x.plan;
     const auto native = triangle(partition_mul(x.count, 3));
@@ -112,6 +113,7 @@ void tangent_block(const Shell& x, core::NumericalGeneration generation,
     }
     if (packed && next != lower.size())
         partition_fail(FailureCode::InvalidInput);
+    return tangent;
 }
 
 core::PlannedBuffer<V> mass_action(const Shell& x, std::span<const V> seed,
@@ -137,11 +139,12 @@ core::PlannedBuffer<V> mass_action(const Shell& x, std::span<const V> seed,
     return sum;
 }
 
-void mass(const Shell& x, sd::BeamReferenceFrame frame, std::span<BeamMassInterval> out) {
+void mass(const Shell& x, sd::BeamReferenceFrame frame, std::span<BeamMassInterval> out,
+          std::array<core::PlannedBuffer<V>, 6>& rigid, std::span<R> exact) {
     sd::ReferenceArithmetic math{x.limits, x.plan};
-    math.admit(partition_add(sd::reference_live_rationals, partition_mul(36, x.count)));
+    math.admit(partition_add(sd::reference_live_rationals,
+                             partition_add(partition_mul(36, x.count), exact.size())));
     const auto multipliers = buffer<V>(x.support.rows().size(), x.plan);
-    std::array<core::PlannedBuffer<V>, 6> rigid;
     const auto coords = x.patch.reference_coordinates();
     const auto b = x.patch.translation();
     // World translations and infinitesimal rotations about the right axes.
@@ -206,12 +209,14 @@ void mass(const Shell& x, sd::BeamReferenceFrame frame, std::span<BeamMassInterv
         const auto size = std::min<std::size_t>(3, x.count - first);
         for (std::size_t j = 0; j < size; ++j)
             native.values()[first + j][j] = math.constant("1");
-        const auto action = mass_action(x, native.values(), math);
+        auto action = mass_action(x, native.values(), math);
         for (std::size_t j = 0; j < size; ++j) {
             const auto col = first + j;
             native.values()[col][j] = {};
-            for (std::size_t i = col; i < x.count; ++i)
+            for (std::size_t i = col; i < x.count; ++i) {
                 matrix.values()[triangle(i) + col] = x.enclose(action.values()[i][j]);
+                exact[triangle(i) + col] = std::move(action.values()[i][j]);
+            }
         }
         first += size;
     }
@@ -295,8 +300,9 @@ PgBeamRestShell::prepare(const pg::PgPreparedPatch& patch, const pg::PgRigidSupp
             const auto source =
                 partition_take(partition_take(patch.conditioning().reference_basis())->source());
             p::Work work{0, interval_steps, limits.cancellation};
-            const Shell x{patch,         support,          law,       limits, moments, basis,
-                          result.chart_, source.partition, workspace, plan,   work,    count,
+            auto kernel_limits = limits;
+            const Shell x{patch,         support,          law,       kernel_limits, moments, basis,
+                          result.chart_, source.partition, workspace, plan,          work,    count,
                           free};
             for (std::size_t i = 0; i < 9; ++i)
                 result.frame_.rotation[i] = math.copy(frame.rotation[i]);
@@ -306,10 +312,17 @@ PgBeamRestShell::prepare(const pg::PgPreparedPatch& patch, const pg::PgRigidSupp
             result.stiffness_ = buffer<BeamMassInterval>(triangle(order), plan);
             if (viscosity) {
                 result.damping_ = buffer<BeamMassInterval>(triangle(order), plan);
-                tangent_block(x, generation, viscosity, result.damping_.values());
+                result.native_c_.emplace(
+                    tangent_block(x, generation, viscosity, result.damping_.values()));
+                math.reserve_nested_rationals(kernel_limits.algebra,
+                                              result.native_c_->retained_rational_slots());
             }
-            tangent_block(x, generation, nullptr, result.stiffness_.values());
-            mass(x, frame, result.mass_.values());
+            result.native_k_.emplace(
+                tangent_block(x, generation, nullptr, result.stiffness_.values()));
+            math.reserve_nested_rationals(kernel_limits.algebra,
+                                          result.native_k_->retained_rational_slots());
+            result.native_mass_ = buffer<R>(triangle(count), plan);
+            mass(x, frame, result.mass_.values(), result.rigid_, result.native_mass_.values());
             math.cancel();
             return result;
         } catch (const p::ArithmeticFailure& error) {
@@ -330,5 +343,118 @@ PgBeamRestShell::bind(pg::PgSparseChartIdentity chart, numerics::linear::Context
                                 stiffness_.values(),
                                 mass_.values(),
                                 PgBeamRestViscousBlock{stiffness_.values(), damping_.values()}};
+}
+core::Result<PgBeamRestRecovery>
+PgBeamRestShell::recover(const pg::PgPreparedPatch& patch, const pg::PgRigidSupportRows& support,
+                         const PgBeamRestState& state, const pg::PgReferenceLimits& limits,
+                         core::Workspace& workspace, core::ResourcePlan& plan) const noexcept {
+    return sd::partition_entry([&]() -> core::Result<PgBeamRestRecovery> {
+        sd::ReferenceArithmetic math{limits, plan};
+        math.cancel();
+        const auto& chart = support.chart();
+        const auto layout = chart.original().layout();
+        const auto coords = patch.reference_coordinates();
+        const auto count = coords.size();
+        if (!native_k_ || !native_mass_.size() || chart_ != state.chart ||
+            generation_ != state.generation || partition_take(chart.identity()) != chart_ ||
+            layout.size() != 1 || layout.front().basis != partition_take(patch.info()).identity ||
+            rigid_.front().size() != count)
+            partition_fail(FailureCode::StaleGeneration);
+        if (state.external_force.size() != count || state.displacement.free.size() != order_ / 3 ||
+            state.velocity.free.size() != order_ / 3 ||
+            state.acceleration.free.size() != order_ / 3)
+            partition_fail(FailureCode::InvalidInput);
+        const auto slots = partition_add(
+            sd::reference_live_rationals,
+            partition_add(partition_add(native_mass_.size(), partition_mul(48, count)),
+                          partition_mul(3, support.rows().size())));
+        auto nested = limits;
+        const auto k_slots = native_k_->retained_rational_slots();
+        const auto c_slots = native_c_ ? native_c_->retained_rational_slots() : 0;
+        math.admit(partition_add(slots, partition_add(k_slots, c_slots)));
+        math.reserve_nested_rationals(nested.algebra, slots);
+        const auto apply = [&](const sd::PgFlatSparseTangent& op, const auto& field,
+                               std::uint64_t other) {
+            auto budget = nested;
+            math.reserve_nested_rationals(budget.algebra, other);
+            return partition_take(op.apply({chart_, field.values()}, budget, plan));
+        };
+        auto lookup = nested;
+        math.reserve_nested_rationals(lookup.algebra, partition_add(k_slots, c_slots));
+        const auto lift = [&](const PgBeamRestVariation& variation) {
+            auto field =
+                partition_take(chart.tangent({chart_, variation.free}, lookup, workspace, plan));
+            if (field.size() != count)
+                partition_fail(FailureCode::StaleGeneration);
+            for (std::size_t i = 0; i < count; ++i)
+                for (std::size_t j = 0; j < 6; ++j)
+                    for (std::size_t axis = 0; axis < 3; ++axis) {
+                        auto& v = field.values()[i][axis];
+                        v = math.add(v,
+                                     math.mul(variation.endpoint[j], rigid_[j].values()[i][axis]));
+                    }
+            return field;
+        };
+        PgBeamRestRecovery out;
+        out.displacement = lift(state.displacement);
+        out.velocity = lift(state.velocity);
+        out.acceleration = lift(state.acceleration);
+        out.residual = apply(*native_k_, out.displacement, c_slots);
+        const auto viscous =
+            native_c_ ? apply(*native_c_, out.velocity, k_slots) : core::PlannedBuffer<V>{};
+        for (std::size_t i = 0; i < count; ++i) {
+            math.visit(count);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                auto& r = out.residual.values()[i][axis];
+                r = math.sub(r, state.external_force[i][axis]);
+                if (native_c_)
+                    r = math.add(r, viscous.values()[i][axis]);
+                for (std::size_t j = 0; j < count; ++j) {
+                    const auto& m =
+                        native_mass_.values()[triangle(std::max(i, j)) + std::min(i, j)];
+                    r = math.add(r, math.mul(m, out.acceleration.values()[j][axis]));
+                }
+                for (std::size_t j = 0; j < 6; ++j)
+                    out.endpoint_residual[j] = math.add(out.endpoint_residual[j],
+                                                        math.mul(rigid_[j].values()[i][axis], r));
+            }
+        }
+        auto dual = partition_take(
+            chart.transpose({chart_, out.residual.values()}, lookup, workspace, plan));
+        out.free_residual = std::move(dual.independent_force);
+        out.multipliers = std::move(dual.original_multipliers);
+        const sd::BeamReferenceFrame frame{frame_.rotation, frame_.origin_metres};
+        const auto& rate = state.velocity.endpoint;
+        V velocity, spin;
+        for (std::size_t i = 0; i < 3; ++i) {
+            velocity[i] = math.copy(rate[i]);
+            spin[i] = math.copy(rate[i + 3]);
+        }
+        auto trace = partition_take(sd::evaluate_pg_beam_trace(
+            support,
+            {chart_, coords, out.velocity.values(), out.multipliers.values(), frame, frame, frame,
+             frame, velocity, spin},
+            lookup, plan));
+        for (const auto& delta : trace.differential.values())
+            for (const auto& entry : delta)
+                if (entry.sign() != 0)
+                    partition_fail(FailureCode::InvalidInput);
+        out.shell_force = std::move(trace.shell_force);
+        out.world_force = std::move(trace.world_force);
+        out.local_moment = std::move(trace.local_moment);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            out.endpoint_power = math.add(out.endpoint_power,
+                                          math.add(math.mul(out.world_force[axis], velocity[axis]),
+                                                   math.mul(out.local_moment[axis], spin[axis])));
+            for (std::size_t i = 0; i < count; ++i)
+                out.shell_power =
+                    math.add(out.shell_power, math.mul(out.shell_force.values()[i][axis],
+                                                       out.velocity.values()[i][axis]));
+        }
+        if (math.add(out.shell_power, out.endpoint_power).sign() != 0)
+            partition_fail(FailureCode::InvalidInput);
+        math.cancel();
+        return out;
+    });
 }
 } // namespace uvlas::coupling::detail
