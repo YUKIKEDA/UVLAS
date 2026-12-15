@@ -69,7 +69,7 @@
 | CN-D01 | [connection-adopted-specification.md:9](../specs/structure/connection-adopted-specification.md) | 0 | 2 | 0 |
 | CN-D02 | [connection-adopted-specification.md:10](../specs/structure/connection-adopted-specification.md) | 1 | 0 | 0 |
 | CN-D03 | [connection-adopted-specification.md:11](../specs/structure/connection-adopted-specification.md) | 10 | 1 | 0 |
-| CN-D04 | [connection-adopted-specification.md:12](../specs/structure/connection-adopted-specification.md) | 1 | 0 | 0 |
+| CN-D04 | [connection-adopted-specification.md:12](../specs/structure/connection-adopted-specification.md) | 2 | 0 | 0 |
 | CN-D05 | [connection-adopted-specification.md:13](../specs/structure/connection-adopted-specification.md) | 0 | 0 | 0 |
 | CN-D06 | [connection-adopted-specification.md:14](../specs/structure/connection-adopted-specification.md) | 0 | 0 | 0 |
 | CN-D07 | [connection-adopted-specification.md:15](../specs/structure/connection-adopted-specification.md) | 0 | 0 | 0 |
@@ -93,20 +93,20 @@
 | FD-02 | [case-schema-fields.md:18](../specs/foundation/case-schema-fields.md) | 6 | 6 | 0 |
 | FD-03 | [case-schema-fields.md:46](../specs/foundation/case-schema-fields.md) | 14 | 23 | 0 |
 | FD-04 | [case-schema-fields.md:63](../specs/foundation/case-schema-fields.md) | 3 | 1 | 1 |
-| FD-05 | [case-schema-fields.md:83](../specs/foundation/case-schema-fields.md) | 7 | 6 | 1 |
+| FD-05 | [case-schema-fields.md:83](../specs/foundation/case-schema-fields.md) | 9 | 6 | 1 |
 | FD-06 | [case-schema-fields.md:108](../specs/foundation/case-schema-fields.md) | 16 | 7 | 1 |
 | FD-07 | [case-schema-fields.md:136](../specs/foundation/case-schema-fields.md) | 6 | 5 | 0 |
-| FD-08 | [case-schema-fields.md:161](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
+| FD-08 | [case-schema-fields.md:161](../specs/foundation/case-schema-fields.md) | 7 | 0 | 0 |
 | FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 9 | 0 | 5 |
 | FD-10 | [case-schema-fields.md:233](../specs/foundation/case-schema-fields.md) | 15 | 0 | 5 |
 | FD-11 | [case-schema-fields.md:321](../specs/foundation/case-schema-fields.md) | 0 | 0 | 0 |
 | FD-12 | [case-schema-fields.md:335](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
-| IO4-01 | [case-schema-contract.md:93](../specs/foundation/case-schema-contract.md) | 190 | 56 | 0 |
-| IO4-02 | [io-execution-adoption-specification.md:27](../specs/foundation/io-execution-adoption-specification.md) | 0 | 14 | 0 |
+| IO4-01 | [case-schema-contract.md:93](../specs/foundation/case-schema-contract.md) | 193 | 56 | 0 |
+| IO4-02 | [io-execution-adoption-specification.md:27](../specs/foundation/io-execution-adoption-specification.md) | 1 | 14 | 0 |
 | IO4-03 | [io-execution-adoption-specification.md:35](../specs/foundation/io-execution-adoption-specification.md) | 80 | 35 | 0 |
 | IO4-04 | [io-execution-adoption-specification.md:54](../specs/foundation/io-execution-adoption-specification.md) | 43 | 21 | 0 |
 | IO4-05 | [io-execution-adoption-specification.md:66](../specs/foundation/io-execution-adoption-specification.md) | 17 | 7 | 0 |
-| IO4-06 | [io-execution-adoption-specification.md:72](../specs/foundation/io-execution-adoption-specification.md) | 26 | 9 | 0 |
+| IO4-06 | [io-execution-adoption-specification.md:72](../specs/foundation/io-execution-adoption-specification.md) | 30 | 9 | 0 |
 | IO4-07 | [io-execution-adoption-specification.md:82](../specs/foundation/io-execution-adoption-specification.md) | 1 | 8 | 0 |
 | J1-D01 | [j1-discrete-equilibrium-and-chart-contract.md:5](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 7 | 3 | 0 |
 | J1-D02 | [j1-discrete-equilibrium-and-chart-contract.md:10](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 0 | 0 | 0 |
@@ -189,7 +189,7 @@
 | UW-D04 | [uvlm-wake-adopted-specification.md:12](../specs/aero/uvlm-wake-adopted-specification.md) | 4 | 4 | 0 |
 | UW-D05 | [uvlm-wake-adopted-specification.md:13](../specs/aero/uvlm-wake-adopted-specification.md) | 9 | 13 | 0 |
 | UW-D06 | [uvlm-wake-adopted-specification.md:14](../specs/aero/uvlm-wake-adopted-specification.md) | 16 | 21 | 0 |
-| UW-D07 | [uvlm-wake-adopted-specification.md:15](../specs/aero/uvlm-wake-adopted-specification.md) | 29 | 13 | 0 |
+| UW-D07 | [uvlm-wake-adopted-specification.md:15](../specs/aero/uvlm-wake-adopted-specification.md) | 30 | 13 | 0 |
 | UW-D08 | [uvlm-wake-adopted-specification.md:16](../specs/aero/uvlm-wake-adopted-specification.md) | 4 | 3 | 0 |
 
 ## 受入計画とケース

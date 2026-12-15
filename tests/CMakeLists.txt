@@ -179,8 +179,8 @@ target_include_directories(uvlas_test_io_checkpoint_chunk PRIVATE "${PROJECT_SOU
 
 uvlas_add_test(io.checkpoint_manifest
     LABELS unit property negative verification
-    SOURCES io/checkpoint_manifest_test.cpp
-    LIBS uvlas_io)
+    SOURCES io/checkpoint_manifest_test.cpp io/checkpoint_fingerprints_test.cpp
+    LIBS uvlas_io Boost::hash2)
 target_include_directories(uvlas_test_io_checkpoint_manifest PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
 uvlas_add_test(io.observation_csv
@@ -198,15 +198,15 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     uvlas_add_test(io.checkpoint_directory
         LABELS integration negative verification
         SOURCES io/checkpoint_directory_test.cpp
-        LIBS uvlas_io nlohmann_json::nlohmann_json)
+        LIBS uvlas_app_io nlohmann_json::nlohmann_json)
     target_include_directories(uvlas_test_io_checkpoint_directory PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
 
     add_executable(uvlas_checkpoint_pg_gram_probe io/checkpoint_pg_gram_process.cpp)
     uvlas_configure_target(uvlas_checkpoint_pg_gram_probe)
     target_include_directories(uvlas_checkpoint_pg_gram_probe PRIVATE
-        "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure")
+        "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src/structure" "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(uvlas_checkpoint_pg_gram_probe PRIVATE
-        uvlas_io Catch2::Catch2 Boost::headers Boost::hash2 Threads::Threads)
+        uvlas_coupling Catch2::Catch2 Boost::headers Boost::hash2 Threads::Threads)
     add_test(NAME io.checkpoint_pg_gram_process COMMAND "${CMAKE_COMMAND}"
         "-DPROBE=$<TARGET_FILE:uvlas_checkpoint_pg_gram_probe>"
         "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
@@ -241,8 +241,8 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             endif()
         endif()
         uvlas_configure_target(${image})
-        target_include_directories(${image} PRIVATE "${PROJECT_SOURCE_DIR}/src/io")
-        target_link_libraries(${image} PRIVATE uvlas_io uvlas_numerics Boost::hash2 Threads::Threads)
+        target_include_directories(${image} PRIVATE "${PROJECT_SOURCE_DIR}/src/io" "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(${image} PRIVATE uvlas_coupling uvlas_numerics Boost::hash2 Threads::Threads)
         target_compile_definitions(${image} PRIVATE UVLAS_RUNTIME_PROCESS_MARKER="UVLAS runtime probe ${variant}")
     endforeach()
     add_test(NAME io.checkpoint_runtime_process COMMAND "${CMAKE_COMMAND}"
@@ -997,6 +997,11 @@ elseif(MSVC)
     # Debug evaluates the curved Gram paths and all three worker admission cases.
     set_tests_properties(structure.pg_product_quadrature PROPERTIES
         TIMEOUT "$<IF:$<CONFIG:Debug>,1800,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The same curved Gram and worker checks took 246 s on one Debug runner
+    # and reached the former 300 s limit on another. Keep the full comparison.
+    set_tests_properties(structure.pg_product_quadrature PROPERTIES
+        TIMEOUT "$<IF:$<CONFIG:Debug>,600,300>")
 endif()
 
 uvlas_add_test(structure.pg_prepared_patch
@@ -1240,6 +1245,9 @@ set(pg_flat_owner_timeout "$<IF:$<CONFIG:Release>,300,${pg_flat_case_timeout}>")
 if(WIN32 AND NOT UVLAS_SANITIZERS)
     # The owner check includes two complete, independently prepared solves.
     set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,5400,300>")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT UVLAS_SANITIZERS)
+    # Two independent solves exceeded one 900 s Debug slot on the Linux runner.
+    set(pg_flat_owner_timeout "$<IF:$<CONFIG:Debug>,1800,${pg_flat_owner_timeout}>")
 endif()
 set_tests_properties(coupling.case_pg_flat_equilibrium_owner PROPERTIES
     LABELS "FD-09;R-05;integration;negative;verification"
