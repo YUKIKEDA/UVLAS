@@ -9,13 +9,14 @@
 | 対象 | 残り | 提出済みの到達点 | 次の判定 |
 |---|---|---|---|
 | [IM-02 構造](#im-02-構造) | 4成果群すべてに未完の項目あり | 平板の接合では面拘束と転置が18条件すべてで通り、連立求解と反力は8条件で通った。R-05は3入力とも64 MiBで初回の線探索を終え、次の候補の評価に進んだ | R-05の3入力で64 MiB・10秒以内に平衡を求め、9観測を照合できるか。梁はV-BEAMの全系列に合格するか |
-| [IM-03 空力](#im-03-空力) | 13段階中6段階 | 混在Caseで後流を3回連続で放出した。後流を2行保持し、古い1行を除きながら残る点と新しい点を異なる積分法で移流した。V-MULTIの16観測で、格子・コア・後流長・計算方法の差を足しても振幅と位相が許容差内だった | 全履歴を残した場合と比べ、保持する行数で荷重と変位がどれだけ変わるか。格子をさらに細かくしたときの誤差と時間刻みの影響を評価できるか |
+| [IM-03 空力](#im-03-空力) | 13段階中6段階 | 混在Caseで後流を3回連続で放出した。後流を2行保持し、古い1行を除きながら残る点と新しい点を異なる積分法で移流した。V-MULTIの16観測で、格子・コア・後流長・計算方法の差を足しても振幅と位相が許容差内だった | 同じ時刻で時間刻みを半分ずつにすると荷重と変位はどう変わるか。さらに細かい格子で誤差を評価できるか |
 | [IM-06 入出力](#im-06-入出力) | 18段階中12段階 | 一様引張の平板を内部関数で保存し、CLIとPythonで移設後に再開した。GmshとNastranでも移設後の9成分を解析解と照合した。CLIとPythonで観測ごとの軸に位置・変位・反力・モーメントを変換した | 配布版で保存を指定し、外部参照を含む載荷計算を再開できるか |
 
 [提出済みのPR一覧](#提出済みのpr一覧)と[並行作業と先行条件](#並行作業と先行条件)を参照。
 
 ## 12月15日の進捗
 
+- **再開元の保護** [#652](https://github.com/YUKIKEDA/UVLAS/pull/652)で、CLIとPythonの両方で再開元の下に結果を書き込む指定を求解前に拒否した。変更前は結果の追加で次の再開が失敗した。変更後は元の8ファイルの内容がすべて一致した。Linuxでは結果の確定直前に出力先の親を再開元の下へ移す場合も検出した。
 - **混在Caseでの後流の保持行数** [#651](https://github.com/YUKIKEDA/UVLAS/pull/651)で1行、2行、全履歴の3条件について3時刻分の2,259成分を記録した。3.75秒時点で全履歴と比較した合力の成分差の上限は、1行では最大0.0041245 N、2行では最大0.0014707 Nだった。2.5秒では2行と全履歴の251成分がすべて一致した。
 - **移設後のCase検査** [#650](https://github.com/YUKIKEDA/UVLAS/pull/650)で、検査に必要な入力と補助スクリプトを一緒に複製した。変更前は16件中6件でファイルが足りなかった。同じLinux版のCLIとPython拡張を使い、配置時と移設後のそれぞれでCaseの16件と所有権の10件が通った。別の仮想環境に検証用wheelを入れた場合も16件が通った。
 - **読み取り中の中断** [#649](https://github.com/YUKIKEDA/UVLAS/pull/649)で、Linuxの `validate`、`si-catalog`、`inspect` も標準出力に書き出す前に中断できるようになった。20回繰り返した試験で、3コマンドとも毎回終了コード130を返した。書き出しが始まると元の割り込み処理に戻り、途中までの出力が残ることがある。
@@ -289,7 +290,7 @@
 
 ### IM-06の提出分
 
-- [観測参照のエラー位置 #638](https://github.com/YUKIKEDA/UVLAS/pull/638)、[検証用wheelでの参照先の移設 #639](https://github.com/YUKIKEDA/UVLAS/pull/639)、[再開時の観測条件 #643](https://github.com/YUKIKEDA/UVLAS/pull/643)、[右辺の成分数と余分な状態 #645](https://github.com/YUKIKEDA/UVLAS/pull/645)、[CLIの中断 #647](https://github.com/YUKIKEDA/UVLAS/pull/647)、[右辺の非有限値の検出 #648](https://github.com/YUKIKEDA/UVLAS/pull/648)、[読み取り中の中断 #649](https://github.com/YUKIKEDA/UVLAS/pull/649)、[移設後のCase検査 #650](https://github.com/YUKIKEDA/UVLAS/pull/650)
+- [観測参照のエラー位置 #638](https://github.com/YUKIKEDA/UVLAS/pull/638)、[検証用wheelでの参照先の移設 #639](https://github.com/YUKIKEDA/UVLAS/pull/639)、[再開時の観測条件 #643](https://github.com/YUKIKEDA/UVLAS/pull/643)、[右辺の成分数と余分な状態 #645](https://github.com/YUKIKEDA/UVLAS/pull/645)、[CLIの中断 #647](https://github.com/YUKIKEDA/UVLAS/pull/647)、[右辺の非有限値の検出 #648](https://github.com/YUKIKEDA/UVLAS/pull/648)、[読み取り中の中断 #649](https://github.com/YUKIKEDA/UVLAS/pull/649)、[移設後のCase検査 #650](https://github.com/YUKIKEDA/UVLAS/pull/650)、[再開元への書き込みの防止 #652](https://github.com/YUKIKEDA/UVLAS/pull/652)
 - [SI変換と反復上限 #614](https://github.com/YUKIKEDA/UVLAS/pull/614)、[4経路の移設再開 #618](https://github.com/YUKIKEDA/UVLAS/pull/618)、[配布版での結果確認 #620](https://github.com/YUKIKEDA/UVLAS/pull/620)、[円筒の層境界の可視化 #623](https://github.com/YUKIKEDA/UVLAS/pull/623)、[Nastranの連結梁 #627](https://github.com/YUKIKEDA/UVLAS/pull/627)、[辞書入力の出力先 #628](https://github.com/YUKIKEDA/UVLAS/pull/628)、[連結梁の静解析の準備 #629](https://github.com/YUKIKEDA/UVLAS/pull/629)、[連結梁の静解析と観測 #632](https://github.com/YUKIKEDA/UVLAS/pull/632)、[梁の観測軸 #633](https://github.com/YUKIKEDA/UVLAS/pull/633)
 - [取得したCaseの準備 #583](https://github.com/YUKIKEDA/UVLAS/pull/583)、[SI変換の境界 #590](https://github.com/YUKIKEDA/UVLAS/pull/590)、[材料点の位置 #593](https://github.com/YUKIKEDA/UVLAS/pull/593)、[観測軸の指定 #609](https://github.com/YUKIKEDA/UVLAS/pull/609)
 - [Pythonで取得したCaseの準備と出力先 #571](https://github.com/YUKIKEDA/UVLAS/pull/571)
