@@ -375,6 +375,40 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     CHECK(unanchored.error().code == core::FailureCode::RankUnresolved);
     CHECK(take(chart.identity()) == id);
     auto solve_limits = limits;
+    if (mesh == 1 && layers == 1 && twentieths == 2) {
+        // Round the earlier per-volume forecasts up to whole GiB. Charging
+        // work-width slots for immutable matrices would reject these caps.
+        std::get<ExactEstimateAdmission>(solve_limits.algebra.external_memory).bytes = 54ULL << 30;
+        auto anchored = take(PgGlobalConstraints::prepare(
+            single, std::span{traces}.first(1), {limits, 1, 1, 8192, 200000}, workspace, plan));
+        auto anchored_chart = take(PgSparseChart::prepare(
+            std::move(anchored), {limits, 400, 400, 100000}, workspace, plan));
+        const auto size = 3 * (n + anchored_chart.pivots().size());
+        sparse_test::Fixture plate(static_cast<core::Index>(size));
+        for (std::size_t i = 0; i < size; ++i) {
+            plate.unknown_units[i] = i < 3 * n ? m : force;
+            plate.residual_units[i] = i < 3 * n ? force : m;
+        }
+        const auto local_scales = plate.scales();
+        const auto local_precision = plate.precision();
+        const PgFlatJointRequest local{
+            local_scales, local_precision, accuracy, backend, request.rhs, request.load_generation,
+            165000,       1000000,         gap,      balance, work};
+        auto local_limits = limits;
+        std::get<ExactEstimateAdmission>(local_limits.algebra.external_memory).bytes = 32ULL << 30;
+        const auto same = take(anchored_chart.identity());
+        const auto unloaded = take(solve_pg_flat_joint_response(
+            anchored_chart, single, law, {same, std::span{load}.first(n)}, local, local_limits,
+            workspace, plan));
+        REQUIRE(unloaded.displacement_metres.size() == n);
+        REQUIRE(unloaded.reaction_newtons.size() == n);
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t d = 0; d < 3; ++d) {
+                CHECK(unloaded.displacement_metres.values()[i][d].sign() == 0);
+                CHECK(unloaded.reaction_newtons.values()[i][d].sign() == 0);
+            }
+        CHECK(take(anchored_chart.identity()) == same);
+    }
     if (mesh == 2) {
         // Recovered work can combine denominators from all four times as many cells.
         solve_limits.algebra.maximum_value_bits *= 4;

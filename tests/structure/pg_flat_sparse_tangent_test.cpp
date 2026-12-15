@@ -208,6 +208,43 @@ TEST_CASE("The first planned original triangle transfers coefficient storage",
     CHECK(original.entries().empty());
 }
 
+TEST_CASE("A frozen tangent counts live integer limbs in both buffers and its radius",
+          "[V-JOINT][N4-05][verification]") {
+    constexpr auto bytes = std::uint64_t{64} << 20;
+    core::ResourcePlan memory{bytes};
+    const PgReferenceLimits arithmetic{{256, 256, 256, 8, 8, 8192, 32768,
+                                        ExactEstimateAdmission{bytes}, ExactTimingMode::Disabled},
+                                       10000,
+                                       1000,
+                                       {}};
+    using Z = boost::multiprecision::cpp_int;
+    const Z big = Z{1} << 300, divisor = (Z{1} << 281) + 1;
+    const auto large = [&] {
+        return take(
+            ExactRational::from_integer_pair(big.str(), divisor.str(), arithmetic.algebra, memory));
+    };
+    const auto payload = [](const ExactRational& value) {
+        const auto& raw = ExactFactory::value(value).backend();
+        REQUIRE(raw.num().capacity() > IntegerBackend::internal_limb_count);
+        REQUIRE(raw.denom().capacity() > IntegerBackend::internal_limb_count);
+        return (raw.num().capacity() + raw.denom().capacity()) *
+               sizeof(boost::multiprecision::limb_type);
+    };
+    auto tangent = take(PgFlatSparseTangent::prepare({}, 1, 6, memory));
+    CHECK(take(tangent.frozen_payload()) == 0);
+    const std::array first{PgFlatNativeStiffnessEntry{0, 0, large()}};
+    REQUIRE(tangent.append(0, 1, first, arithmetic, memory));
+    const auto held = payload(tangent.entries().front().newtons_per_metre);
+    CHECK(take(tangent.frozen_payload()) == held);
+    const std::array second{PgFlatNativeStiffnessEntry{1, 1, large()}};
+    REQUIRE(tangent.append(0, 1, second, arithmetic, memory, large()));
+    REQUIRE(tangent.entries().size() == 2);
+    const auto active = payload(tangent.entries()[0].newtons_per_metre) +
+                        payload(tangent.entries()[1].newtons_per_metre);
+    const auto radius = payload(*tangent.absolute_entry_radius());
+    CHECK(take(tangent.frozen_payload()) == held + active + radius);
+}
+
 TEST_CASE("Whole patch assembly stages overlaps before publishing every sparsity pattern",
           "[R-05][N4-05][negative][verification]") {
     constexpr auto bytes = std::uint64_t{64} << 20;

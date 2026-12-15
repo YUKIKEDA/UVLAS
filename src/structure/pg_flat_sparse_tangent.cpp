@@ -243,6 +243,21 @@ std::size_t consume_union(std::span<Entry> base, std::size_t used, std::span<Ent
 }
 } // namespace
 
+core::Result<std::uint64_t> PgFlatSparseTangent::frozen_payload() const noexcept {
+    return core::guard_entry(
+        operation, FailureCode::InvalidInput, {}, [&]() -> core::Result<std::uint64_t> {
+            try {
+                auto bytes = partition_retained(entry_radius_);
+                for (const auto& buffer : {entries_.values(), staging_.values()})
+                    for (const auto& entry : buffer)
+                        bytes = partition_add(bytes, partition_retained(entry.newtons_per_metre));
+                return bytes;
+            } catch (const PartitionAbort& error) {
+                return std::unexpected(failure(error));
+            }
+        });
+}
+
 core::Result<PgFlatSparseTangent> PgFlatSparseTangent::prepare(PgSparseChartIdentity chart,
                                                                core::Index triples,
                                                                std::uint64_t maximum_entries,

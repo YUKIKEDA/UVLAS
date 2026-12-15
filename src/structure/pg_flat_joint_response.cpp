@@ -144,16 +144,45 @@ PgFlatSparseTangent assemble(const Problem& p, std::span<const PgConstraintPatch
     }
     if (total > p.request.maximum_native_entries)
         partition_fail(FailureCode::ResourceExceeded);
+    // Two buffers for each accumulator, one incoming triangle and three
+    // radii. If the full slot forecast does not fit, count the external
+    // limbs of each immutable accumulator instead. Updated matrices always
+    // retain the ordinary admission for arithmetic at maximum work width.
+    const auto slots =
+        partition_add(3, partition_add(partition_mul(2, total), partition_mul(3, largest)));
+    const auto per = p.math.external_integer_payload(2);
+    const auto bytes = std::get<ExactEstimateAdmission>(limits.algebra.external_memory).bytes;
+    const auto capacity_fits = per <= bytes / slots;
+    const auto frozen = [&](const PgFlatSparseTangent& matrix) {
+        if (capacity_fits)
+            return matrix.retained_rational_slots();
+        p.math.visit(matrix.retained_rational_slots());
+        const auto payload = partition_take(matrix.frozen_payload());
+        return payload / per + (payload % per != 0);
+    };
+    const auto moments = partition_take(PgFlatMoments::prepare(limits, plan));
+    const auto moment_slots = partition_add(moments.plane().size(), moments.depth().size());
+    const auto with_retained = [&](std::uint64_t live) {
+        auto available = limits;
+        p.math.reserve_nested_rationals(available.algebra, partition_add(moment_slots, live));
+        return available;
+    };
     auto tangent = partition_take(PgFlatSparseTangent::prepare(
         p.load.identity, partition_index(p.load.values.size()), total, plan));
-    const auto moments = partition_take(PgFlatMoments::prepare(limits, plan));
-    auto tw = partition_take(PgFlatNativeTangentWorkspace::prepare(largest, limits, plan));
-    auto bw = partition_take(PgFlatOriginalBasisWorkspace::prepare(limits, plan));
+    auto tw =
+        partition_take(PgFlatNativeTangentWorkspace::prepare(largest, with_retained(0), plan));
+    auto bw = partition_take(PgFlatOriginalBasisWorkspace::prepare(with_retained(0), plan));
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const auto& patch = patches[i].patch;
         const auto& slot = layout[i];
+        // Earlier patches occupy disjoint diagonal blocks. Keep them out
+        // of the volume merges, retaining their budget until publication.
+        const auto previous = frozen(tangent);
+        auto block = partition_take(
+            PgFlatSparseTangent::prepare(p.load.identity, slot.count, largest, plan));
         const auto placement = partition_take(PgFlatPlacement::prepare(
-            patch, {slot.basis, patch.reference_coordinates()}, limits, plan));
+            patch, {slot.basis, patch.reference_coordinates()}, with_retained(previous), plan));
+        const auto placed = partition_add(previous, placement.rational_slots());
         const auto& source =
             partition_take(partition_take(patch.conditioning().reference_basis())->source())
                 .partition;
@@ -162,25 +191,54 @@ PgFlatSparseTangent assemble(const Problem& p, std::span<const PgConstraintPatch
         for (std::size_t j = 0; j < columns.size(); ++j)
             columns.values()[j] = partition_index(j);
         for (std::size_t j = 0; j < volumes.size(); ++j) {
-            const auto state =
-                partition_take(placement.gradient(patch, partition_index(j), limits, plan));
-            const auto elastic = partition_take(integrate_pg_flat_original_elastic_action(
-                patch, moments, law, state, nullptr, limits, plan));
-            for (const auto& row : elastic.original_force.values())
-                for (const auto& x : row)
-                    if (x.lower.sign() || x.upper.sign())
-                        partition_fail(FailureCode::Unsupported);
-            const auto basis = partition_take(PgFlatOriginalBasisVolume::prepare(
-                patch, state, columns.values(), limits, plan, &bw));
-            const auto kernel =
-                partition_take(PgFlatTangentMoments::prepare(moments, law, state, limits, plan));
-            auto local = partition_take(kernel.assemble_native(basis, largest, limits, plan,
-                                                               PgFlatTangentAssembly::Exact, &tw));
+            auto local = [&] {
+                const auto retained = frozen(block);
+                // gradient admits its own placement. Only later calls need it reserved.
+                const auto state = partition_take(
+                    placement.gradient(patch, partition_index(j),
+                                       with_retained(partition_add(previous, retained)), plan));
+                const auto live =
+                    partition_add(partition_add(placed, retained),
+                                  partition_add(1, partition_mul(9, state.terms.size())));
+                const auto available = with_retained(live);
+                {
+                    const auto elastic = partition_take(integrate_pg_flat_original_elastic_action(
+                        patch, moments, law, state, nullptr, available, plan));
+                    for (const auto& row : elastic.original_force.values())
+                        for (const auto& x : row)
+                            if (x.lower.sign() || x.upper.sign())
+                                partition_fail(FailureCode::Unsupported);
+                }
+                const auto basis = partition_take(PgFlatOriginalBasisVolume::prepare(
+                    patch, state, columns.values(), available, plan, &bw));
+                const auto kernel = partition_take(PgFlatTangentMoments::prepare(
+                    moments, law, state,
+                    with_retained(partition_add(live, basis.retained_rational_slots())), plan));
+                return partition_take(kernel.assemble_native(basis, largest, available, plan,
+                                                             PgFlatTangentAssembly::Exact, &tw));
+            }();
             if (local.entry_radius.sign())
                 partition_fail(FailureCode::PrecisionUnresolved);
-            partition_take(tangent.append(slot.first, slot.count, local.entries(), limits, plan));
+            const auto count = local.used;
+            partition_take(block.append_owned(0, slot.count, local, with_retained(placed), plan));
+            // A consumed input can hold displaced entries beyond its new
+            // zero length. recycle() only clears the remaining active prefix.
+            if (local.used == 0) {
+                p.math.visit(count);
+                for (auto& entry : local.storage.values().first(count))
+                    ExactFactory::retire(entry.newtons_per_metre);
+            }
             partition_take(tw.recycle(std::move(local)));
         }
+        if (patches.size() == 1)
+            return block;
+        // append admits the published tangent and all active input entries.
+        // When measuring capacity, conservatively count the active input again.
+        const auto spare = capacity_fits ? block.retained_rational_slots() - block.entries().size()
+                                         : frozen(block);
+        partition_take(
+            tangent.append(slot.first, slot.count, block.entries(),
+                           with_retained(partition_add(placement.rational_slots(), spare)), plan));
     }
     return tangent;
 }

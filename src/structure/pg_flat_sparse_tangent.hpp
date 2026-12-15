@@ -62,6 +62,9 @@ public:
         return std::uint64_t{1} + entries_.size() + staging_.size();
     }
 
+    /// External limb payload of both buffers while neither one is modified.
+    [[nodiscard]] core::Result<std::uint64_t> frozen_payload() const noexcept;
+
     [[nodiscard]] const ExactRational* absolute_entry_radius() const noexcept override {
         return &entry_radius_;
     }
