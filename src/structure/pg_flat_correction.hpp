@@ -33,9 +33,11 @@ struct ReferenceArithmetic;
 /// on its unshifted center. Recheck normalized residual and componentwise
 /// backward bounds of the actual returned correction against the physical
 /// interval system, retaining both words. Failures leave the trial unchanged.
+/// The optional diagnostic identifies a failed row bound with tangent uncertainty.
 [[nodiscard]] core::Result<PgFlatNewtonCorrection>
 solve_pg_flat_correction(const PgFlatNewtonSystem&, const numerics::linear::Precision<double>&,
                          const numerics::linear::Accuracy&, const numerics::linear::Limits&,
-                         const PgReferenceLimits&, core::ResourcePlan&) noexcept;
+                         const PgReferenceLimits&, core::ResourcePlan&,
+                         bool* uncertain_tangent = nullptr) noexcept;
 
 } // namespace uvlas::structure::detail

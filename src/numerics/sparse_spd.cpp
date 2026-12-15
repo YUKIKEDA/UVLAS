@@ -45,57 +45,31 @@ qualify_sparse_positive_definite(const SparseReal& matrix, core::ResourcePlan& p
             ordering(input->template selfadjointView<Eigen::Lower>(), permutation);
             Matrix reordered = permutation * *input * permutation.transpose();
             reordered.makeCompressed();
-            auto permuted = SparseReal::copy_csc(
-                n, n, {reordered.outerIndexPtr(), static_cast<std::size_t>(n + 1)},
-                {reordered.innerIndexPtr(), static_cast<std::size_t>(reordered.nonZeros())},
-                {reordered.valuePtr(), static_cast<std::size_t>(reordered.nonZeros())}, plan,
-                operation);
-            if (!permuted) {
-                return std::unexpected(permuted.error());
-            }
-            const auto bound = rump_sparse_shift(*permuted);
-            if (!bound) {
+            // The permutation owns this compressed copy. Read its checked
+            // envelope before shifting the same private matrix in place.
+            const auto count = static_cast<std::size_t>(reordered.nonZeros());
+            const auto bound = rump_sparse_shift(
+                n, {reordered.outerIndexPtr(), static_cast<std::size_t>(n + 1)},
+                {reordered.innerIndexPtr(), count}, {reordered.valuePtr(), count});
+            if (!bound)
                 return std::unexpected(bound.error());
-            }
-            auto shifted = plan.allocate<double>(
-                static_cast<core::Index>(permuted->values().size()), operation);
-            if (!shifted) {
-                return std::unexpected(shifted.error());
-            }
-            std::copy(permuted->values().begin(), permuted->values().end(),
-                      shifted->values().begin());
             for (core::Index column = 0; column < n; ++column) {
-                for (auto entry = permuted->column_offsets()[static_cast<std::size_t>(column)];
-                     entry < permuted->column_offsets()[static_cast<std::size_t>(column + 1)];
-                     ++entry) {
-                    const auto index = static_cast<std::size_t>(entry);
-                    if (permuted->row_indices()[index] == column) {
-                        const double diagonal =
-                            std::nextafter(shifted->values()[index] - *bound,
-                                           -std::numeric_limits<double>::infinity());
-                        if (!std::isfinite(diagonal) || diagonal <= 0) {
-                            return SparseSpdQualification{false, *bound};
-                        }
-                        shifted->values()[index] = diagonal;
-                    }
+                for (Matrix::InnerIterator entry(reordered, column); entry; ++entry) {
+                    if (entry.row() != column)
+                        continue;
+                    const auto diagonal = std::nextafter(entry.value() - *bound,
+                                                         -std::numeric_limits<double>::infinity());
+                    if (!std::isfinite(diagonal) || diagonal <= 0)
+                        return SparseSpdQualification{false, *bound};
+                    entry.valueRef() = diagonal;
+                    break;
                 }
-            }
-            auto candidate =
-                SparseReal::copy_csc(n, n, permuted->column_offsets(), permuted->row_indices(),
-                                     shifted->values(), plan, operation);
-            if (!candidate) {
-                return std::unexpected(candidate.error());
-            }
-            const auto mapped =
-                uvlas::numerics::detail::eigen_read_map(*candidate, n, n, operation);
-            if (!mapped) {
-                return std::unexpected(mapped.error());
             }
             // Natural ordering preserves the exact envelope used for the bound.
             using Factor =
                 Eigen::SimplicialLLT<Matrix, Eigen::Lower, Eigen::NaturalOrdering<core::Index>>;
             Factor factor;
-            factor.compute(*mapped);
+            factor.compute(reordered);
             if (factor.info() != Eigen::Success) {
                 return SparseSpdQualification{false, *bound};
             }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "exact_polynomial_detail.hpp"
 #include "pg_flat_placement.hpp"
 
 namespace uvlas::structure::detail {
@@ -61,6 +62,8 @@ struct PgFlatActionScratch {
     explicit PgFlatActionScratch(core::ResourcePlan& plan) noexcept : memory(plan) {}
     core::ResourcePlan& memory;
     PgFlatEnergyScratch::Terms green;
+    // Strain and stress moments never overlap. Keep only the allocated slots.
+    core::PlannedBuffer<Integer> products;
     struct Powers {
         unsigned u, v, depth;
     };
@@ -125,7 +128,8 @@ struct PgFlatNativeStiffnessEntry {
     ExactRational newtons_per_metre;
 };
 
-enum class PgFlatTangentAssembly : std::uint8_t { Exact, BoundedDyadic };
+enum class PgFlatTangentAssembly : std::uint8_t { Exact, BoundedDyadic, RefinedDyadic };
+inline constexpr std::uint32_t refined_tangent_bits = 384;
 
 struct PgFlatNativeStiffnessTriangle {
     PgPreparedPatchIdentity patch;
@@ -233,6 +237,8 @@ private:
     const core::ResourcePlan* table_plan_ = nullptr;
 };
 
+enum class PgFlatForceGrid : std::uint8_t { Standard, Refined };
+
 struct PgFlatOriginalElasticVolumeAction {
     PgPreparedPatchIdentity patch;
     core::Index volume;
@@ -255,7 +261,8 @@ integrate_pg_flat_original_elastic_action(const PgPreparedPatch&, const PgFlatMo
                                           const PgFlatVolumeGradient& placement,
                                           const PgFlatVolumeGradient* tangent_direction,
                                           const PgReferenceLimits&, core::ResourcePlan&,
-                                          PgFlatActionScratch* = nullptr) noexcept;
+                                          PgFlatActionScratch* = nullptr,
+                                          PgFlatForceGrid = PgFlatForceGrid::Standard) noexcept;
 
 /// Exact isotropic StVK with zero initial Green strain. The three gradients
 /// must use the same original patch, volume and material side. Both direction

@@ -21,14 +21,13 @@ constexpr auto operation = core::Operation::WriteResults;
 // Fixed path syntax plus all decimal digits of an unsigned 64-bit Case index.
 using PointLabel = std::array<char, sizeof("/observations//origin") +
                                         std::numeric_limits<std::uint64_t>::digits10 + 1>;
-std::string_view point_label(PointLabel& storage, std::uint64_t index, Kind kind) {
+std::string_view point_label(PointLabel& storage, std::uint64_t index, std::string_view suffix) {
     constexpr std::string_view prefix = "/observations/";
     auto* start = std::ranges::copy(prefix, storage.data()).out;
     auto* end = storage.data() + storage.size();
     const auto result = std::to_chars(start, end, index);
     if (result.ec != std::errc{})
         partition_fail(FailureCode::ResourceExceeded);
-    const std::string_view suffix = kind == Kind::Displacement ? "/point" : "/origin";
     auto* last = std::ranges::copy(suffix, result.ptr).out;
     return {storage.data(), last};
 }
@@ -108,15 +107,15 @@ io::ScaledTwoWord enclose(const structure::PgMaterialEnclosure& interval, const 
 namespace {
 void append_observation(const io::SiCase& source, const io::schema::ObservationBudget& budget,
                         const CasePgFlatEquilibriumObservation& observed, std::string_view point,
-                        std::span<Column> columns, std::span<io::SiEnclosure> values,
-                        ReferenceArithmetic& math) {
+                        std::string_view basis, std::span<Column> columns,
+                        std::span<io::SiEnclosure> values, ReferenceArithmetic& math) {
     const auto algebra = group_budget(budget.groups, Group::ItemAlgebra, math);
     if (!algebra)
         partition_fail(FailureCode::Unsupported);
-    const bool displacement = observed.kind == Kind::Displacement;
+    const bool material_point = observed.kind != Kind::Reaction;
     for (std::size_t axis = 0; axis < columns.size(); ++axis) {
         math.visit(1);
-        const auto units = displacement ? metres : axis < 3 ? force : moment;
+        const auto units = material_point ? metres : axis < 3 ? force : moment;
         const auto index = partition_index(axis);
         const auto scale =
             nonnegative_si(source, partition_take(budget.scale.at(index)), units, math);
@@ -128,13 +127,14 @@ void append_observation(const io::SiCase& source, const io::schema::ObservationB
             enclose(observed.values[axis], math.compare(full, share) < 0 ? full : share, math);
         columns[axis] = {observed.id,
                          axis,
-                         displacement ? "displacement"
-                         : axis < 3   ? "reaction_force"
-                                      : "reaction_moment",
-                         displacement ? "m"
-                         : axis < 3   ? "N"
-                                      : "N*m",
-                         "world",
+                         observed.kind == Kind::Position ? "position"
+                         : material_point                ? "displacement"
+                         : axis < 3                      ? "reaction_force"
+                                                         : "reaction_moment",
+                         material_point ? "m"
+                         : axis < 3     ? "N"
+                                        : "N*m",
+                         basis,
                          point,
                          {},
                          io::detail::ObservationSide::None};
@@ -172,7 +172,7 @@ encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAc
                 for (const auto index : selected.values()) {
                     const auto& row = rows[index];
                     math.visit(1);
-                    count = partition_add(count, row.kind == Kind::Displacement ? 3 : 6);
+                    count = partition_add(count, row.kind == Kind::Reaction ? 6 : 3);
                 }
                 auto columns =
                     partition_take(plan.allocate<Column>(partition_index(count), operation));
@@ -180,6 +180,7 @@ encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAc
                     plan.allocate<io::SiEnclosure>(partition_index(count), operation));
                 auto labels = partition_take(
                     plan.allocate<PointLabel>(partition_index(selected.size()), operation));
+                core::PlannedBuffer<PointLabel> frames;
                 std::size_t offset = 0;
                 for (std::size_t slot = 0; slot < selected.size(); ++slot) {
                     const auto i = selected.values()[slot];
@@ -190,17 +191,24 @@ encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAc
                     const auto add = [&](const auto& observation, Kind kind, std::size_t width) {
                         if (row.id.value() != observation.id.unsigned_value() || row.kind != kind)
                             partition_fail(FailureCode::StaleGeneration);
-                        append_observation(source, observation.budget.record(), row,
-                                           point_label(labels.values()[slot], i, kind),
-                                           columns.values().subspan(offset, width),
-                                           values.values().subspan(offset, width), math);
+                        std::string_view basis = "world";
+                        if (std::holds_alternative<schema::BasisExplicit>(
+                                observation.basis.record())) {
+                            if (frames.size() == 0)
+                                frames = partition_take(plan.allocate<PointLabel>(
+                                    partition_index(selected.size()), operation));
+                            basis = point_label(frames.values()[slot], i, "/basis");
+                        }
+                        append_observation(
+                            source, observation.budget.record(), row,
+                            point_label(labels.values()[slot], i,
+                                        kind == Kind::Reaction ? "/origin" : "/point"),
+                            basis, columns.values().subspan(offset, width),
+                            values.values().subspan(offset, width), math);
                         offset += width;
                     };
                     if (const auto* point = std::get_if<schema::ObservationPoint>(&definition)) {
-                        if (point->quantity.selected() !=
-                            decltype(point->quantity.selected())::ItemDisplacement)
-                            partition_fail(FailureCode::Unsupported);
-                        add(*point, Kind::Displacement, 3);
+                        add(*point, flat_point_kind(*point), 3);
                     } else if (const auto* support =
                                    std::get_if<schema::ObservationReaction>(&definition)) {
                         add(*support, Kind::Reaction, 6);

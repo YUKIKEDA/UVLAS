@@ -296,12 +296,11 @@ core::Result<CasePgFlatPreparedPatch> CasePgFlatPreparedPatch::prepare_unloaded_
         });
 }
 
-core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
-                                                       std::span<const CasePgFlatTrialPatch> inputs,
-                                                       pg::PgSparseChartInput placement_metres,
-                                                       const CasePgFlatTrialLimits& limits,
-                                                       core::Workspace& workspace,
-                                                       core::ResourcePlan& plan) noexcept {
+core::Result<CasePgFlatTrial>
+CasePgFlatTrial::prepare(const CasePgChart& owner, std::span<const CasePgFlatTrialPatch> inputs,
+                         pg::PgSparseChartInput placement_metres,
+                         const CasePgFlatTrialLimits& limits, core::Workspace& workspace,
+                         core::ResourcePlan& plan, pg::detail::PgFlatForceGrid grid) noexcept {
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<CasePgFlatTrial> {
             try {
@@ -385,7 +384,7 @@ core::Result<CasePgFlatTrial> CasePgFlatTrial::prepare(const CasePgChart& owner,
                         subdivisions -= certificate.subdivisions;
                         auto action = partition_take(input.elasticity.volume_actions(
                             input.bound, gradient, nullptr, remaining(math, live), plan,
-                            &action_scratch));
+                            &action_scratch, grid));
                         account(math, action.work);
                         if (action.original_force.size() != q.size())
                             partition_fail(FailureCode::InvalidInput);
@@ -874,7 +873,8 @@ core::Result<CasePgFlatIterate> CasePgFlatIterate::advance(
     const io::SiCase& source, const CasePgChart& owner,
     std::span<const CasePgFlatTrialPatch> inputs, const pg::detail::PgFlatReducedSystem& reduced,
     const pg::detail::PgFlatNewtonCorrection& correction, const CasePgFlatTrialLimits& limits,
-    core::Workspace& workspace, core::ResourcePlan& plan) const noexcept {
+    core::Workspace& workspace, core::ResourcePlan& plan,
+    pg::detail::PgFlatForceGrid grid) const noexcept {
     return core::guard_entry(
         operation, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<CasePgFlatIterate> {
             try {
@@ -949,7 +949,7 @@ core::Result<CasePgFlatIterate> CasePgFlatIterate::advance(
                     }
                     auto evaluated = CasePgFlatTrial::prepare(owner, inputs,
                                                               {parent.identity, candidate.values()},
-                                                              limits, workspace, plan);
+                                                              limits, workspace, plan, grid);
                     if (!evaluated) {
                         switch (evaluated.error().code) {
                         case FailureCode::GeometryInvalid:

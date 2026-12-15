@@ -27,7 +27,7 @@ recover_flat_rhs(const FlatRhsRecoveryInput&, io::SourceId, core::NumericalGener
                  io::detail::CaseCheckpointDirectoryDiagnostic* = nullptr) noexcept;
 
 struct StandaloneFlatInput {
-    const StaticCaseRecoveryLaunch& launch;
+    StaticCaseView launch;
     const coupling::detail::CasePgFlatReplayState& state;
 };
 
@@ -74,12 +74,12 @@ struct ResumedFlatEquilibrium {
 };
 
 [[nodiscard]] core::Result<ResumedFlatEquilibrium>
-run_flat_equilibrium(const StaticCaseRecoveryLaunch&, coupling::detail::CasePgFlatReplay&,
+run_flat_equilibrium(const StaticCaseView&, coupling::detail::CasePgFlatReplay&,
                      const std::stop_token&) noexcept;
 
 /// Keep the replay owner and launch live while using borrowed physical actions.
 [[nodiscard]] core::Result<ResumedFlatEquilibrium>
-resume_flat_equilibrium(const StaticCaseRecoveryLaunch&, PendingFlatRhs&&,
+resume_flat_equilibrium(const StaticCaseView&, PendingFlatRhs&&,
                         const CaseCheckpointEnvelopeLimits&, coupling::detail::CasePgFlatReplay&,
                         const std::stop_token&, bool* authenticated = nullptr) noexcept;
 

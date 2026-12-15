@@ -1,11 +1,13 @@
 #pragma once
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <vector>
 
 namespace uvlas::coupling::detail {
 class PgBeamRestShell;
-}
+struct PgBeamRestSpectrum;
+} // namespace uvlas::coupling::detail
 namespace uvlas::structure {
 struct PgSparseChartIdentity;
 }
@@ -14,6 +16,7 @@ namespace pg_mixed {
 struct Prepared {
     const uvlas::coupling::detail::PgBeamRestShell& owner;
     const uvlas::structure::PgSparseChartIdentity& chart;
+    std::function<void(uvlas::coupling::detail::PgBeamRestSpectrum&, std::size_t)> recover;
 };
 struct Chain {
     using Blocks = std::vector<std::array<double, 36>>;

@@ -819,8 +819,27 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             auto& x = direction.terms.values()[0].tensor[axis];
             x = own(exact(x) + 1, work, memory);
         }
-        const auto dense_force =
-            fixture::take(elastic.volume_actions(bound, direction, nullptr, work, memory));
+        pg::detail::PgFlatActionScratch repeated{memory};
+        const auto dense_force = fixture::take(
+            elastic.volume_actions(bound, direction, nullptr, work, memory, &repeated));
+        REQUIRE(repeated.products.size() > 0);
+        const auto* initial_slots = repeated.products.values().data();
+        CHECK(
+            std::ranges::all_of(repeated.products.values(), [](const auto& x) { return x == 0; }));
+        const auto replayed = fixture::take(
+            elastic.volume_actions(bound, direction, nullptr, work, memory, &repeated));
+        CHECK(initial_slots == repeated.products.values().data());
+        CHECK(
+            std::ranges::all_of(repeated.products.values(), [](const auto& x) { return x == 0; }));
+        REQUIRE(replayed.original_force.size() == dense_force.original_force.size());
+        for (std::size_t row = 0; row < replayed.original_force.size(); ++row) {
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const auto& original = dense_force.original_force.values()[row][axis];
+                const auto& copy = replayed.original_force.values()[row][axis];
+                CHECK(exact(copy.lower) == exact(original.lower));
+                CHECK(exact(copy.upper) == exact(original.upper));
+            }
+        }
         REQUIRE_FALSE(dense_force.force_projection_fractional_bits);
         const auto affine_work = enclosed_pairing(dense_force.original_force.values(), v.values());
         const Q analytic = 6 * factor / (9 * 3 * 11 * 12);
@@ -871,6 +890,25 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                     CHECK(moment(2, 7) == 0);
                 }
             }
+
+        // Shift only the mean stretch. The odd depth moments still vanish,
+        // leaving b^3-b and three times b times the second moment of r.
+        const Q mean = 1 + Q{1, (Z{1} << 520) + 1};
+        direction.terms.values().front().tensor[0] = own(mean + Q{1, 3}, work, memory);
+        auto limited = work;
+        limited.algebra.maximum_value_bits = 1536;
+        limited.maximum_scalar_operations = 2'400'000;
+        const Q at_origin = mean + Q{1, 3};
+        const Q p00 = (lambda + two_mu) * at_origin * (at_origin * at_origin - 1) / 2;
+        REQUIRE(denominator(p00) > (Z{1} << limited.algebra.maximum_value_bits));
+        const auto shifted = fixture::take(
+            elastic.volume_actions(bound, direction, nullptr, limited, memory, &repeated));
+        REQUIRE(shifted.force_projection_fractional_bits);
+        const auto interval = enclosed_pairing(shifted.original_force.values(), v.values());
+        const Q expected_shift = factor * (mean * mean * mean - mean) + mean * analytic;
+        CHECK(interval[0] <= expected_shift);
+        CHECK(interval[1] >= expected_shift);
+        CHECK(interval[1] - interval[0] < Q{1, Z{1} << 100});
     }
     const auto polynomial = [&](const Q& step) -> Q {
         const Q a = amplitude + direction_scale * step;
@@ -1071,6 +1109,49 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
         }));
     CHECK(exceeds_force_cap);
     CHECK(nonzero_force_width);
+    // A second odd denominator forces projection at both grid widths. Keep the
+    // exact force from the full-width evaluation as an independent grid check.
+    {
+        std::vector<pg::PgCartesianExactPosition> expanded_position(q.size());
+        const Z large = Z{1} << 1300;
+        const Q fraction{large + 5, 8 * (large + 25)};
+        for (std::size_t i = 0; i < expanded_position.size(); ++i)
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                expanded_position[i][axis] =
+                    own(exact(q.values()[i][axis]) + exact(scaled_h.values()[i][axis]) * fraction,
+                        work, memory);
+        const auto placement = fixture::take(pg::detail::PgFlatPlacement::prepare(
+            patch, {identity, expanded_position}, work, memory));
+        const auto gradient = fixture::take(placement.gradient(patch, 0, work, memory));
+        const auto reference =
+            fixture::take(elastic.volume_actions(bound, gradient, nullptr, work, memory));
+        REQUIRE_FALSE(reference.force_projection_fractional_bits);
+        auto caps = work;
+        caps.algebra.maximum_value_bits = 4096;
+        const auto ordinary =
+            fixture::take(elastic.volume_actions(bound, gradient, nullptr, caps, memory));
+        REQUIRE(ordinary.force_projection_fractional_bits == 384);
+        const auto tighter = fixture::take(elastic.volume_actions(
+            bound, gradient, nullptr, caps, memory, nullptr, pg::detail::PgFlatForceGrid::Refined));
+        REQUIRE(tighter.force_projection_fractional_bits == 512);
+        REQUIRE(tighter.original_force.size() == reference.original_force.size());
+        REQUIRE(ordinary.original_force.size() == reference.original_force.size());
+        bool improved = false;
+        for (std::size_t row = 0; row < reference.original_force.size(); ++row)
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                const auto& before = ordinary.original_force.values()[row][axis];
+                const auto& after = tighter.original_force.values()[row][axis];
+                const auto& value = reference.original_force.values()[row][axis];
+                CHECK(value.lower == value.upper);
+                CHECK(exact(after.lower) <= exact(value.lower));
+                CHECK(exact(after.upper) >= exact(value.upper));
+                const Q prior_width = exact(before.upper) - exact(before.lower);
+                const Q width = exact(after.upper) - exact(after.lower);
+                CHECK(width <= prior_width);
+                improved |= width < prior_width;
+            }
+        CHECK(improved);
+    }
     const auto candidate_probe = fixture::take(h_owner.gradient(patch, 0, work, memory));
     const auto independent_work =
         fixture::take(elastic.volume_work(gradients, candidate_probe, nullptr, work, memory));
@@ -1346,12 +1427,29 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
             const auto radius = exact(bounded.entry_radius);
             const Z grid = Z{1} << 128;
             CHECK(radius == Q{1, grid});
+            const auto refined = fixture::take(triangle.assemble_native(
+                native_basis, 45, work, memory, pg::detail::PgFlatTangentAssembly::RefinedDyadic));
+            const auto refined_radius = exact(refined.entry_radius);
+            CHECK(refined_radius == Q{1, Z{1} << 384});
+            auto narrow_grid = work;
+            narrow_grid.algebra.maximum_value_bits = 384;
+            const auto too_narrow =
+                triangle.assemble_native(native_basis, 45, narrow_grid, memory,
+                                         pg::detail::PgFlatTangentAssembly::RefinedDyadic);
+            REQUIRE_FALSE(too_narrow);
+            CHECK(too_narrow.error().code == core::FailureCode::ResourceExceeded);
             const auto projected_moments = fixture::take(elastic.volume_tangent_moments(
                 bound, f, work, memory, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
             const auto projected = fixture::take(projected_moments.assemble_native(
                 native_basis, 45, work, memory, pg::detail::PgFlatTangentAssembly::BoundedDyadic));
             const auto projection_radius = exact(projected.entry_radius);
             CHECK(projection_radius > radius);
+            const auto finer_moments = fixture::take(elastic.volume_tangent_moments(
+                bound, f, work, memory, pg::detail::PgFlatTangentAssembly::RefinedDyadic));
+            const auto finer = fixture::take(finer_moments.assemble_native(
+                native_basis, 45, work, memory, pg::detail::PgFlatTangentAssembly::RefinedDyadic));
+            const auto finer_radius = exact(finer.entry_radius);
+            CHECK(finer_radius < projection_radius);
             const auto inaccessible = projected_moments.moment({0, 0, 0, 0, 0});
             REQUIRE_FALSE(inaccessible);
             CHECK(inaccessible.error().code == core::FailureCode::PrecisionUnresolved);
@@ -1409,9 +1507,18 @@ TEST_CASE("Case flat moments retain the nonaffine terms of elasticity and consis
                             if (units < lower_units)
                                 --lower_units;
                             CHECK(bounded_center == Q{lower_units, grid});
+                            const auto refined_center =
+                                matrix_at(refined, 3 * target + b, native_column);
+                            CHECK(bounded_center <= refined_center);
+                            CHECK(refined_center <= expected);
+                            CHECK(expected < refined_center + refined_radius);
+                            CHECK(refined_center + refined_radius <= bounded_center + radius);
                             const auto projected_center =
                                 matrix_at(projected, 3 * target + b, native_column);
                             CHECK(abs(projected_center - expected) <= projection_radius);
+                            const auto finer_center =
+                                matrix_at(finer, 3 * target + b, native_column);
+                            CHECK(abs(finer_center - expected) <= finer_radius);
                         }
                     unit[row][axis] = {};
                 }

@@ -789,8 +789,13 @@ TEST_CASE("Flat Case reduces the full tangent and force to exact-work sparse col
     auto wide =
         fixture::take(pg::detail::PgFlatSparseTangent::prepare(id, triples, star.size(), memory));
     REQUIRE(wide.append(0, triples, star, work, memory));
-    for (const auto bits : {8192U, 65536U}) {
+    // Force the rational tangent fallback as well as the chart fallback.
+    // After the first column, retired slots must not leak into empty rows.
+    for (const auto& [bits, tangent_bits] :
+         {std::pair{8192U, 65536U}, std::pair{65536U, 65536U}, std::pair{65536U, 8192U}}) {
         auto bounded = retain_original;
+        bounded.tangent_call.algebra.maximum_value_bits = 4096;
+        bounded.tangent_call.algebra.maximum_work_bits = tangent_bits;
         bounded.chart_call.algebra.maximum_value_bits = 4096;
         bounded.chart_call.algebra.maximum_work_bits = bits;
         const auto result = fixture::take(pg::detail::PgFlatReducedSystem::prepare(
@@ -1002,8 +1007,11 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
     observe("6", "[-1250,4500,2125]");
     observe("7", "[0,0,0]");
     observe("9", "[0,0,0]").field("comparison").set("side", fixture::string("left"));
-    observe("10", "[0,0,0]").set("basis", fixture::json(R"({
-        "kind":"explicit", "rotation":[[0,0,1],[1,0,0],[0,1,0]]
+    observe("10", "[-1250,4500,2125]").set("basis", fixture::json(R"({
+        "kind":"explicit", "rotation":[[0.6,0,-0.8],[0.8,0,0.6],[0,-1,0]]
+    })"));
+    observe("11", "[0,0,0]").set("basis", fixture::json(R"({
+        "kind":"explicit", "rotation":[[1,0,0],[0,1,0],[0,0,-1]]
     })"));
     core::ResourcePlan memory{fixture::budget};
     auto work = limits();
@@ -1113,8 +1121,40 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
         if (!result)
             CHECK(result.error().code == expected);
     };
-    for (const auto invalid : {1U, 9U, 10U})
+    for (const auto invalid : {1U, 9U})
         reject(prepare_reaction(invalid), core::FailureCode::Unsupported);
+    reject(prepare_reaction(11), core::FailureCode::GeometryInvalid);
+    const auto rotated = fixture::take(prepare_reaction(10));
+    const auto axes_result =
+        fixture::take(rotated.recover(chart, chart_input, original, work, workspace, memory));
+    const auto check_axes = [&](const auto& local, const auto& global) {
+        for (const auto first : {0U, 3U}) {
+            const auto& x = global.values[first];
+            const auto& y = global.values[first + 1];
+            const auto& z = global.values[first + 2];
+            const auto& values = local.values;
+            CHECK(exact(values[first].lower) == (3 * exact(x.lower) + 4 * exact(y.lower)) / 5);
+            CHECK(exact(values[first].upper) == (3 * exact(x.upper) + 4 * exact(y.upper)) / 5);
+            CHECK(exact(values[first + 1].lower) == -exact(z.upper));
+            CHECK(exact(values[first + 1].upper) == -exact(z.lower));
+            CHECK(exact(values[first + 2].lower) == (-4 * exact(x.upper) + 3 * exact(y.lower)) / 5);
+            CHECK(exact(values[first + 2].upper) == (-4 * exact(x.lower) + 3 * exact(y.upper)) / 5);
+        }
+    };
+    const auto global_result =
+        fixture::take(observation.recover(chart, chart_input, original, work, workspace, memory));
+    check_axes(axes_result, global_result);
+    // Five nonzero coefficients, a product and a sum for each endpoint of
+    // each of two vectors. A rejected transform must preserve the observer.
+    REQUIRE(axes_result.work.scalar_operations == global_result.work.scalar_operations + 40);
+    auto bounded_axes = work;
+    bounded_axes.maximum_scalar_operations = axes_result.work.scalar_operations - 1;
+    reject(rotated.recover(chart, chart_input, original, bounded_axes, workspace, memory),
+           core::FailureCode::ResourceExceeded);
+    bounded_axes.maximum_scalar_operations = axes_result.work.scalar_operations;
+    check_axes(fixture::take(
+                   rotated.recover(chart, chart_input, original, bounded_axes, workspace, memory)),
+               global_result);
     reject(prepare_reaction(99), core::FailureCode::InvalidInput);
     const Q small{63, 64}, large{33, 32};
     for (std::size_t i = 0; i < residual.size(); ++i) {
@@ -1128,6 +1168,9 @@ TEST_CASE("Fixed Case reactions give world wrench on structure from original int
     }
     const auto uncertain =
         fixture::take(observation.recover(chart, chart_input, original, work, workspace, memory));
+    check_axes(
+        fixture::take(rotated.recover(chart, chart_input, original, work, workspace, memory)),
+        uncertain);
     for (unsigned a = 0; a < 3; ++a) {
         const auto b = (a + 1) % 3, c = (a + 2) % 3;
         const Q moment = (point[b] - origin[b]) * force[c] - (point[c] - origin[c]) * force[b];
@@ -2639,9 +2682,15 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
     add_observation("2", "[1.125,0.25,0.5]", "interior");
     add_observation("3", "[0.75,0.25,1]", "upper");
     add_observation("4", "[0.75,0.25,0.5]", "upper");
+    add_observation("6", "[0.75,0.25,0.5]", "interior");
+    observations.back().set("quantity", fixture::string("position"));
     add_observation("5", "[0.75,0.25,0.5]", "interior");
     observations.back().set("basis", fixture::json(R"({
         "kind":"explicit", "rotation":[[0,0,1],[1,0,0],[0,1,0]]
+    })"));
+    add_observation("7", "[0.75,0.25,0.5]", "interior");
+    observations.back().set("basis", fixture::json(R"({
+        "kind":"explicit", "rotation":[[1,0,0],[0,1,0],[0,0,1.01]]
     })"));
 
     core::ResourcePlan memory{fixture::budget};
@@ -2712,11 +2761,34 @@ TEST_CASE("Typed flat Case observes exact physical world displacement in the acc
     };
     reject(prepare(2), core::FailureCode::GeometryInvalid);
     reject(prepare(4), core::FailureCode::GeometryInvalid);
-    reject(prepare(5), core::FailureCode::Unsupported);
+    const auto cyclic = fixture::take(prepare(5));
+    const auto components = fixture::take(cyclic.recover(chart, {id, q.values()}, work, memory));
+    for (std::size_t a = 0; a < 3; ++a) {
+        const Q expected = direction[(a + 1) % 3] * Q{9, 4};
+        CHECK(exact(components.displacement_metres[a].lower) == expected);
+        CHECK(exact(components.displacement_metres[a].upper) == expected);
+    }
+    reject(prepare(7), core::FailureCode::GeometryInvalid);
+    using coupling::detail::CasePgFlatPosition;
+    reject(prepare(6), core::FailureCode::Unsupported);
+    reject(CasePgFlatPosition::prepare(source, chart, core::ObservationId{1}, work, memory),
+           core::FailureCode::Unsupported);
+    const auto position = fixture::take(
+        CasePgFlatPosition::prepare(source, chart, core::ObservationId{6}, work, memory));
+    const auto point = fixture::take(position.recover(chart, {id, q.values()}, work, memory));
+    // X=1+h*zeta/2, Y=2+3*s+t/4, Z=3+2*t in this rotated skew plate.
+    const std::array<Q, 3> world{1 + Q{127, 200'000}, 2 + Q{9, 4} + Q{1, 16}, Q{7, 2}};
+    for (std::size_t a = 0; a < 3; ++a) {
+        const Q expected = world[a] + direction[a] * Q{9, 4};
+        CHECK(exact(point[a].lower) == expected);
+        CHECK(exact(point[a].upper) == expected);
+    }
     reject(prepare(80), core::FailureCode::InvalidInput);
 
     auto wrong_chart_id = id;
     wrong_chart_id.bytes.back() ^= std::byte{1};
+    reject(position.recover(chart, {wrong_chart_id, q.values()}, work, memory),
+           core::FailureCode::StaleGeneration);
     reject(displacement.recover(chart, {wrong_chart_id, q.values()}, work, memory),
            core::FailureCode::StaleGeneration);
     reject(displacement.recover(chart, {id, q.values().first(1)}, work, memory),
@@ -3118,7 +3190,8 @@ TEST_CASE("Standalone recovery consumes the authenticated first system in the eq
         app::admit_standalone_flat_rhs(run, tree.root / "checkpoint-7", io::SourceId{1}, caps, {});
     REQUIRE(pending);
     flat::CasePgFlatReplay owner;
-    const auto solved = app::resume_flat_equilibrium(run, std::move(*pending), caps, owner, {});
+    const auto solved =
+        app::resume_flat_equilibrium(run.view(), std::move(*pending), caps, owner, {});
     if (build_info().uncommitted_changes || build_info().commit == "unknown") {
         REQUIRE_FALSE(solved);
         CHECK(solved.error().code == core::FailureCode::CheckpointIncompatible);
@@ -3603,7 +3676,7 @@ void flat_recovery_process(bool save, bool physical = false) {
         CHECK(exact(seed.trial().potential().upper) >= Q{-1, 25});
         const auto order = 3 * seed.placement().values.size();
         std::optional<numerics::PrecisionBuffer<double>> projection;
-        const app::StandaloneFlatInput accepted_input{run, state};
+        const app::StandaloneFlatInput accepted_input{run.view(), state};
         if (launch) {
             auto restored = app::recover_standalone_flat_rhs(accepted_input, std::move(*pending),
                                                              core::NumericalGeneration{72},

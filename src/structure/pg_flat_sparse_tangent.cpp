@@ -82,9 +82,27 @@ bool grid_action(std::span<const Entry> entries, PgSparseChartInput x,
         }
     }
     common *= scratch.denominator;
+    // Support can move between axes. Redistribute retired slots from zero
+    // rows before overwriting any row. The cursor never scans a row twice.
+    const auto slot = [&](std::size_t i) -> ExactRational& {
+        return output[i / dimensions][i % dimensions];
+    };
+    std::size_t spare = 0;
     for (std::size_t i = 0; i < rows.size(); ++i) {
-        output[i / dimensions][i % dimensions] =
-            reduced_integer(std::move(rows[i].sum), common, math);
+        math.visit(1);
+        if (rows[i].sum == 0 || slot(i).sign() != 0)
+            continue;
+        while (spare < rows.size() && (rows[spare].sum != 0 || slot(spare).sign() == 0)) {
+            math.visit(1);
+            ++spare;
+        }
+        if (spare == rows.size())
+            break;
+        slot(i) = std::move(slot(spare));
+        ++spare;
+    }
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        slot(i) = reduced_integer(std::move(rows[i].sum), common, math, &slot(i));
         rows[i] = {};
     }
     return true;
@@ -420,6 +438,10 @@ PgFlatSparseTangent::apply_column(PgSparseChartInput direction, const PgReferenc
                     math.cancel();
                     return output;
                 }
+                // A width fallback must start from zero, never retired slots.
+                if (scratch)
+                    for (auto& triple : output.values())
+                        triple = {};
                 for (const auto& entry : entries()) {
                     math.visit(1);
                     const auto row = static_cast<std::size_t>(entry.row);

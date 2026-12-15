@@ -11,15 +11,17 @@ flat_replay_trial_limits(const core::ResourcePlan&, const std::stop_token&) noex
 [[nodiscard]] coupling::detail::CasePgFlatEquilibriumLimits
 flat_replay_equilibrium_limits(const core::ResourcePlan&, const std::stop_token&) noexcept;
 
-[[nodiscard]] core::Result<void> check_flat_reference(const io::SiCase&, core::Workspace&,
-                                                      core::ResourcePlan&,
+[[nodiscard]] core::Result<void> check_flat_reference(const io::SiCase&,
+                                                      const io::detail::ReferencedCase&,
+                                                      core::Workspace&, core::ResourcePlan&,
                                                       const std::stop_token&) noexcept;
 
-/// Rebuild a single parametric shell using the primary Case rule for the Gram
+/// Rebuild a single qualified shell using the primary Case rule for the Gram
 /// matrix. The caller owns the chart, the clock boundary and the shared ledger.
 [[nodiscard]] core::Result<coupling::detail::CasePgFlatReplayState>
 prepare_flat_replay(coupling::detail::CasePgFlatReplay&, const io::SiCase&,
                     core::NumericalGeneration, core::Workspace&, core::ResourcePlan&,
                     const std::stop_token&,
-                    const coupling::detail::CasePgFlatReplayBoundary* = nullptr) noexcept;
+                    const coupling::detail::CasePgFlatReplayBoundary* = nullptr,
+                    const io::detail::ReferencedCase* = nullptr) noexcept;
 } // namespace uvlas::app

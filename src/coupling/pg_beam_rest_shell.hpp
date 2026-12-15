@@ -58,6 +58,12 @@ public:
             const PgBeamRestState&, const structure::PgReferenceLimits&, core::Workspace&,
             core::ResourcePlan&) const noexcept;
 
+    /// One retained undamped mode at unit amplitude and zero speed.
+    [[nodiscard]] core::Result<PgBeamRestRecovery>
+    recover_mode(const structure::PgPreparedPatch&, const structure::PgRigidSupportRows&,
+                 const PgBeamRestSpectrum&, core::EvaluationTarget, core::NumericalGeneration,
+                 std::size_t column, const structure::PgReferenceLimits&, core::Workspace&,
+                 core::ResourcePlan&) const noexcept;
     /// The returned operators borrow this immutable owner for the solve.
     [[nodiscard]] core::Result<PgBeamRestAttachment> bind(structure::PgSparseChartIdentity,
                                                           numerics::linear::Context,
@@ -72,6 +78,7 @@ private:
     core::NumericalGeneration generation_;
     structure::PgSparseChartIdentity chart_;
     CaseBeamReferenceEndpoint frame_;
+    PgBeamShellIdentity identity_;
     std::size_t order_{};
     std::optional<structure::detail::PgFlatSparseTangent> native_k_, native_c_;
     core::PlannedBuffer<structure::ExactRational> native_mass_;

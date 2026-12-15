@@ -74,10 +74,11 @@ private:
 
     [[nodiscard]] core::Result<RelativeEntry>
     open_relative(const NormalizedReferencePath&, bool directory, core::ResourcePlan&,
-                  const std::stop_token&,
-                  std::optional<WindowsReferenceOpenDiagnostic>*) const noexcept;
+                  const std::stop_token&, std::optional<WindowsReferenceOpenDiagnostic>*,
+                  bool output_parent = false) const noexcept;
 
     friend struct CheckpointDirectoryReader;
+    friend struct ResultDirectoryAccess;
     explicit WindowsReferenceRoot(WindowsHandle directory,
                                   core::PlannedBuffer<WindowsHandle> parents = {}) noexcept;
     core::PlannedBuffer<WindowsHandle> parents_;
