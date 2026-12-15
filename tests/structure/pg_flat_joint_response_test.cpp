@@ -236,17 +236,22 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     backend.backend_memory = ls::EstimateAdmission{profile};
     const auto gap = f.r("1", "1000000000"), balance = f.r("1", "100000000"),
                work = f.r("1", "100000000");
-    const PgFlatJointRequest request{scales,
-                                     precision,
-                                     accuracy,
-                                     backend,
-                                     core::RhsGeneration{21},
-                                     core::NumericalGeneration{22},
-                                     165000 * layers,
-                                     1000000 * layers,
-                                     gap,
-                                     balance,
-                                     work};
+    PgFlatJointRequest request{scales,
+                               precision,
+                               accuracy,
+                               backend,
+                               core::RhsGeneration{21},
+                               core::NumericalGeneration{22},
+                               165000 * layers,
+                               1000000 * layers,
+                               gap,
+                               balance,
+                               work};
+    const bool corrected = layers == 2 && twentieths == 1;
+    const PgFlatJointRefinement correction_ids{
+        core::RhsGeneration{23}, core::NumericalGeneration{24}, core::NumericalGeneration{25}};
+    if (corrected)
+        request.refinement = correction_ids;
     const auto reject = [&](PgSparseChartIdentity identity, const auto& input,
                             const auto& parameters, const auto& arithmetic, std::uint64_t bytes) {
         core::ResourcePlan memory{bytes};
@@ -255,6 +260,50 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
         REQUIRE_FALSE(result);
         return result.error().code;
     };
+    if (corrected) {
+        auto wrong = request;
+        auto reused = correction_ids;
+        reused.rhs = request.rhs;
+        wrong.refinement = reused;
+        CHECK(reject(id, patches, wrong, limits, profile) == core::FailureCode::InvalidInput);
+        reused = correction_ids;
+        reused.correction = reused.residual;
+        wrong.refinement = reused;
+        CHECK(reject(id, patches, wrong, limits, profile) == core::FailureCode::InvalidInput);
+        reused.correction = core::NumericalGeneration{100};
+        wrong.refinement = reused;
+        CHECK(reject(id, patches, wrong, limits, profile) == core::FailureCode::InvalidInput);
+        reused.correction = request.load_generation;
+        wrong.refinement = reused;
+        CHECK(reject(id, patches, wrong, limits, profile) == core::FailureCode::InvalidInput);
+        const auto ambiguous = [&](const ls::Precision<double>& policy) {
+            const PgFlatJointRequest unsupported{scales,
+                                                 policy,
+                                                 accuracy,
+                                                 backend,
+                                                 request.rhs,
+                                                 request.load_generation,
+                                                 request.maximum_native_entries,
+                                                 request.maximum_kkt_entries,
+                                                 gap,
+                                                 balance,
+                                                 work,
+                                                 request.refinement};
+            CHECK(reject(id, patches, unsupported, limits, profile) ==
+                  core::FailureCode::PrecisionUnsupported);
+        };
+        auto projected = precision;
+        projected.returned =
+            ls::Binary64Projection{core::NumericalGeneration{100}, core::NumericalGeneration{101}};
+        ambiguous(projected);
+        const std::array checks{ls::ConsumerCheck{ls::CheckKind::Reaction, core::ObservationId{80},
+                                                  core::ScopeId{90}, 1e-8}};
+        ambiguous(model.precision(checks));
+        wrong.refinement.reset();
+        CHECK(reject(id, patches, wrong, limits, profile) ==
+              core::FailureCode::PrecisionUnresolved);
+        CHECK(take(chart.identity()) == id);
+    }
     auto stale = id;
     stale.bytes[0] ^= std::byte{1};
     CHECK(reject(stale, patches, request, limits, profile) == core::FailureCode::StaleGeneration);
@@ -291,12 +340,48 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     const auto response = take(solve_pg_flat_joint_response(chart, patches, law, {id, load},
                                                             request, limits, workspace, plan));
     CHECK(response.chart == id);
+    REQUIRE(response.correction.has_value() == corrected);
+    if (response.correction) {
+        const auto& certificate = response.correction->certificate();
+        CHECK(certificate.rhs_generation() == core::RhsGeneration{23});
+        CHECK(certificate.rhs_buffer_generation() == core::NumericalGeneration{24});
+        CHECK(response.correction->values().generation() == core::NumericalGeneration{25});
+        CHECK(certificate.refinements() + response.initial_solution.certificate().refinements() +
+                  1 <=
+              backend.maximum_refinements);
+    }
     REQUIRE(response.displacement_metres.size() == load.size());
     REQUIRE(response.reaction_newtons.size() == load.size());
     const auto& original = chart.original();
     REQUIRE(response.original_multipliers_newtons.size() == original.original_rows().size());
     REQUIRE(response.gap_metres.size() == original.original_rows().size());
     REQUIRE(response.pivot_row_divisors.size() == chart.pivots().size());
+    if (response.correction) {
+        const auto word = [](const ls::Solution<double>& answer, std::size_t j) -> Q {
+            const auto& values = answer.values().storage();
+            if (const auto* binary = std::get_if<numerics::Binary64<double>>(&values))
+                return Q{binary->values.values()[j]};
+            const auto& pair = std::get<numerics::TwoWord<double>>(values);
+            return Q{pair.hi.values()[j]} + Q{pair.lo.values()[j]};
+        };
+        const auto sum = [&](std::size_t j) {
+            return word(response.initial_solution, j) + word(*response.correction, j);
+        };
+        const auto native = 3 * load.size();
+        CAPTURE(response.initial_solution.certificate().refinements(),
+                response.correction->certificate().refinements());
+        for (std::size_t j = 0; j < native; ++j)
+            CHECK(q(response.displacement_metres.values()[j / 3][j % 3]) == sum(j));
+        for (std::size_t i = 0; i < chart.pivots().size(); ++i) {
+            const auto position = static_cast<std::size_t>(chart.pivots()[i].original_row);
+            for (std::size_t d = 0; d < 3; ++d) {
+                const auto& multiplier =
+                    response.original_multipliers_newtons.values()[position][d];
+                CHECK(q(multiplier) * q(response.pivot_row_divisors.values()[i]) ==
+                      -sum(native + 3 * i + d));
+            }
+        }
+    }
     const auto& reaction = response.reaction_newtons;
     const auto& u = response.displacement_metres;
     using Triple = std::array<Q, 3>;
@@ -416,5 +501,10 @@ TEST_CASE("Folded panels in two layers recover reactions across all original int
           "[pg-two-response][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04][N4-05]["
           "verification][negative]") {
     verify(2, 2, 1, Check::Response);
+}
+TEST_CASE("Original residual corrects the thinner two-layer response",
+          "[pg-refinement][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04][N4-05]["
+          "verification][negative]") {
+    verify(1, 2, 1, Check::Response);
 }
 } // namespace

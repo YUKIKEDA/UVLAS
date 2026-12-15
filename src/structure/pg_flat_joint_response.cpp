@@ -17,10 +17,6 @@ auto buffer(std::uint64_t size, core::ResourcePlan& plan) {
     return partition_take(plan.allocate<T>(partition_index(size), operation));
 }
 
-void check_limit(ReferenceArithmetic& math, const R& value, const R& limit) {
-    if (math.compare(math.abs(value), limit) > 0)
-        partition_fail(FailureCode::PrecisionUnresolved);
-}
 struct Problem {
     const PgSparseChart& chart;
     PgSparseChartInput load;
@@ -96,6 +92,18 @@ void validate(const Problem& p, std::span<const PgConstraintPatchBinding> patche
         math.visit(1);
         if (scales.unknown_units[i] != (i < p.native ? m : force) ||
             scales.residual_units[i] != (i < p.native ? force : m))
+            partition_fail(FailureCode::InvalidInput);
+    }
+    if (request.refinement) {
+        const auto* retained = std::get_if<ls::RetainedPrecision>(&request.precision.returned);
+        if (!retained || !request.precision.required_checks.empty())
+            partition_fail(FailureCode::PrecisionUnsupported);
+        const auto& next = *request.refinement;
+        for (const auto g : {next.residual, next.correction})
+            if (g == request.load_generation || g == retained->generation ||
+                g == scales.context.cache.matrix)
+                partition_fail(FailureCode::InvalidInput);
+        if (next.rhs == request.rhs || next.residual == next.correction)
             partition_fail(FailureCode::InvalidInput);
     }
     check_anchors(original, math);
@@ -232,47 +240,88 @@ numerics::SparseReal matrix(const Problem& p, const PgFlatSparseTangent& tangent
                                             storage.values().first(used), math.plan, operation));
 }
 
-ls::Solution<double> solve(const Problem& p, const numerics::SparseReal& kkt) {
+// Start both solves in two words when the caller reserves a physical
+// correction. The high word is rounded before the low residual is formed.
+template <class Value>
+numerics::PrecisionBuffer<double>
+projected_rhs(const Problem& p, core::NumericalGeneration generation, const Value& value) {
+    auto& math = p.math;
+    const auto n = partition_index(p.order);
+    auto hi = partition_take(numerics::DenseReal::zeroed({n, 1, n}, math.plan, operation));
+    if (!p.request.refinement) {
+        for (std::size_t j = 0; j < p.native; ++j)
+            hi.values()[j] = project(math, value(j));
+        return partition_take(
+            numerics::PrecisionBuffer<double>::binary64(std::move(hi), generation));
+    }
+    auto lo = partition_take(numerics::DenseReal::zeroed({n, 1, n}, math.plan, operation));
+    for (std::size_t j = 0; j < p.order; ++j) {
+        const auto& exact = value(j);
+        const auto high = project(math, exact);
+        hi.values()[j] = high;
+        lo.values()[j] = pg_flat_round_word(math, math.sub(exact, reference_binary64(math, high)));
+    }
+    return partition_take(
+        numerics::PrecisionBuffer<double>::two_word(std::move(hi), std::move(lo), generation));
+}
+
+ls::Solution<double> solve(const Problem& p, const ls::SparseOperator& op,
+                           ls::SparsePrepared& factors) {
     auto& math = p.math;
     const auto& request = p.request;
     const auto& scales = request.scales;
-    const auto n = partition_index(p.order);
-    auto data = partition_take(numerics::DenseReal::zeroed({n, 1, n}, math.plan, operation));
-    for (std::size_t j = 0; j < p.native; ++j)
-        data.values()[j] = project(math, p.load.values[j / 3][j % 3]);
-    const auto projected = partition_take(
-        numerics::PrecisionBuffer<double>::binary64(std::move(data), request.load_generation));
+    const R zero;
+    const auto projected =
+        projected_rhs(p, request.load_generation, [&](std::size_t j) -> const R& {
+            return j < p.native ? p.load.values[j / 3][j % 3] : zero;
+        });
     const ls::Rhs<double> rhs{projected, scales.context, request.rhs};
-    const ls::SparseOperator op{kkt, scales.context};
-    math.cancel();
-    auto factors = partition_take(ls::SparsePrepared::prepare(
-        op, scales, ls::SparseMethod::GeneralLu, request.linear_limits, math.plan));
     math.cancel();
     return partition_take(ls::solve_linear(op, rhs, scales, request.precision, request.accuracy,
                                            request.linear_limits, factors, math.plan));
 }
 
-PgFlatJointResponse recover(const Problem& p, const PgFlatSparseTangent& tangent,
-                            core::PlannedBuffer<R> divisors, ls::Solution<double> solution) {
+struct State {
+    PgFlatJointResponse::Field u, multipliers, reaction, gap, balance;
+    R external, internal, constraint;
+    bool accepted;
+};
+State recover(const Problem& p, const PgFlatSparseTangent& tangent, std::span<const R> divisors,
+              const ls::Solution<double>& solution,
+              const std::optional<ls::Solution<double>>& correction) {
     auto& math = p.math;
     const auto& original = p.chart.original();
     const auto pivots = p.chart.pivots();
     auto u = buffer<V>(p.load.values.size(), math.plan),
          multipliers = buffer<V>(original.original_rows().size(), math.plan);
+    const auto entry = [&](std::size_t j) {
+        auto x = pg_flat_correction_entry(solution.values(), j, math);
+        if (correction)
+            x = math.add(x, pg_flat_correction_entry(correction->values(), j, math));
+        return x;
+    };
+    bool accepted = true;
+    const auto check = [&](const R& value, const R& limit) {
+        if (math.compare(math.abs(value), limit) > 0) {
+            if (!p.request.refinement)
+                partition_fail(FailureCode::PrecisionUnresolved);
+            accepted = false;
+        }
+    };
     for (std::size_t j = 0; j < p.native; ++j)
-        u.values()[j / 3][j % 3] = pg_flat_correction_entry(solution.values(), j, math);
+        u.values()[j / 3][j % 3] = entry(j);
     for (std::size_t i = 0; i < pivots.size(); ++i) {
         auto& row = multipliers.values()[static_cast<std::size_t>(pivots[i].original_row)];
         for (std::size_t d = 0; d < 3; ++d) {
-            const auto x = pg_flat_correction_entry(solution.values(), p.native + 3 * i + d, math);
-            row[d] = math.div(math.neg(x), divisors.values()[i]);
+            const auto x = entry(p.native + 3 * i + d);
+            row[d] = math.div(math.neg(x), divisors[i]);
         }
     }
     auto gap = partition_take(
         original.apply({original.layout(), u.values()}, math.limits, p.workspace, math.plan));
     for (const auto& row : gap.values())
         for (const auto& x : row)
-            check_limit(math, x, p.request.maximum_gap_metres);
+            check(x, p.request.maximum_gap_metres);
     auto reaction = partition_take(
         original.transpose(multipliers.values(), math.limits, p.workspace, math.plan));
     auto balance =
@@ -288,13 +337,40 @@ PgFlatJointResponse recover(const Problem& p, const PgFlatSparseTangent& tangent
             internal = math.add(internal, math.mul(x, result));
             constraint = math.add(constraint, math.mul(x, force));
             result = math.sub(math.sub(result, load), force);
-            check_limit(math, result, p.request.maximum_imbalance_newtons);
+            check(result, p.request.maximum_imbalance_newtons);
         }
-    check_limit(math, constraint, p.request.maximum_constraint_work_joules);
+    check(constraint, p.request.maximum_constraint_work_joules);
     math.cancel();
-    return {p.load.identity,        std::move(solution), std::move(divisors),  std::move(u),
-            std::move(multipliers), std::move(reaction), std::move(gap),       std::move(balance),
-            std::move(external),    std::move(internal), std::move(constraint)};
+    return {std::move(u),        std::move(multipliers), std::move(reaction),
+            std::move(gap),      std::move(balance),     std::move(external),
+            std::move(internal), std::move(constraint),  accepted};
+}
+
+ls::Solution<double> refine(const Problem& p, const ls::SparseOperator& op,
+                            ls::SparsePrepared& factors, std::span<const R> divisors,
+                            const State& state, unsigned consumed) {
+    auto& math = p.math;
+    const auto& request = p.request;
+    auto limits = request.linear_limits;
+    if (!request.refinement || consumed >= limits.maximum_refinements)
+        partition_fail(FailureCode::PrecisionUnresolved);
+    limits.maximum_refinements -= 1 + consumed;
+    const auto& next = *request.refinement;
+    // Top rows: f + C^T lambda - K u. Bottom rows: -D^-1 C_s u.
+    const auto pivots = p.chart.pivots();
+    const auto projected = projected_rhs(p, next.residual, [&](std::size_t j) {
+        if (j < p.native)
+            return math.neg(state.balance.values()[j / 3][j % 3]);
+        const auto i = (j - p.native) / 3;
+        const auto& row = state.gap.values()[static_cast<std::size_t>(pivots[i].original_row)];
+        return math.neg(math.div(row[(j - p.native) % 3], divisors[i]));
+    });
+    const ls::Rhs<double> rhs{projected, request.scales.context, next.rhs};
+    const ls::Precision<double> precision{
+        ls::RetainedPrecision{next.correction}, {}, request.precision.evaluator};
+    math.cancel();
+    return partition_take(ls::solve_linear(op, rhs, request.scales, precision, request.accuracy,
+                                           limits, factors, math.plan));
 }
 } // namespace
 
@@ -320,8 +396,27 @@ solve_pg_flat_joint_response(const PgSparseChart& chart,
                 const auto tangent = assemble(p, patches, law);
                 auto divisors = buffer<R>(chart.pivots().size(), plan);
                 const auto kkt = matrix(p, tangent, divisors.values());
-                auto answer = solve(p, kkt);
-                return recover(p, tangent, std::move(divisors), std::move(answer));
+                const ls::SparseOperator op{kkt, request.scales.context};
+                math.cancel();
+                auto factors = partition_take(ls::SparsePrepared::prepare(
+                    op, request.scales, ls::SparseMethod::GeneralLu, request.linear_limits, plan));
+                auto initial = solve(p, op, factors);
+                std::optional<ls::Solution<double>> correction;
+                auto state = recover(p, tangent, divisors.values(), initial, correction);
+                if (!state.accepted) {
+                    correction.emplace(refine(p, op, factors, divisors.values(), state,
+                                              initial.certificate().refinements()));
+                    state = {};
+                    state = recover(p, tangent, divisors.values(), initial, correction);
+                    if (!state.accepted)
+                        partition_fail(FailureCode::PrecisionUnresolved);
+                }
+                return PgFlatJointResponse{p.load.identity,           std::move(initial),
+                                           std::move(correction),     std::move(divisors),
+                                           std::move(state.u),        std::move(state.multipliers),
+                                           std::move(state.reaction), std::move(state.gap),
+                                           std::move(state.balance),  std::move(state.external),
+                                           std::move(state.internal), std::move(state.constraint)};
             } catch (const PartitionAbort& failure) {
                 return std::unexpected(
                     core::Failure{failure.failure.code, operation, failure.failure.details});

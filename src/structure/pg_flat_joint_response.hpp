@@ -1,10 +1,17 @@
 #pragma once
 
+#include <optional>
 #include <uvlas/numerics/sparse_solve.hpp>
 #include <uvlas/structure/pg_shell_material.hpp>
 #include <uvlas/structure/pg_sparse_chart.hpp>
 
 namespace uvlas::structure::detail {
+
+/// Names for a single correction against the unprojected operator.
+struct PgFlatJointRefinement {
+    core::RhsGeneration rhs;
+    core::NumericalGeneration residual, correction;
+};
 
 /// Linear verification at the undeformed state. The first 3*N entries are
 /// displacement (m), followed by 3*rank scaled KKT multipliers (N).
@@ -20,6 +27,7 @@ struct PgFlatJointRequest {
     const ExactRational& maximum_gap_metres;
     const ExactRational& maximum_imbalance_newtons;
     const ExactRational& maximum_constraint_work_joules;
+    std::optional<PgFlatJointRefinement> refinement{};
 };
 
 /// Recovered fields are in original, unscaled chart order. The multipliers
@@ -28,7 +36,10 @@ struct PgFlatJointRequest {
 struct PgFlatJointResponse {
     using Field = core::PlannedBuffer<PgCartesianExactPosition>;
     PgSparseChartIdentity chart;
-    numerics::linear::Solution<double> solution;
+    // Each certificate refers to its own projected RHS. The fields below
+    // include both increments and are checked against the original equations.
+    numerics::linear::Solution<double> initial_solution;
+    std::optional<numerics::linear::Solution<double>> correction;
     core::PlannedBuffer<ExactRational> pivot_row_divisors;
     Field displacement_metres, original_multipliers_newtons, reaction_newtons;
     Field gap_metres, imbalance_newtons;
