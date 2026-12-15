@@ -2214,16 +2214,16 @@ core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_first_candid
                                          projection, limits, mass, plan);
 }
 
-core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_second_candidate(
-    const CaseBeamStepState& first, const CaseBeamStepState& initial,
+core::Result<std::array<CaseBeamPhysicalNode, 2>> resolve_case_beam_bdf2_candidate(
+    const CaseBeamStepState& parent, const CaseBeamStepState& older,
     const structure::ExactRational& step_seconds,
     const std::array<CaseBeamFirstChartCoordinates, 2>& increment, core::Precision representation,
     const CaseBeamFirstProjectionLimits& projection, const structure::PgReferenceLimits& limits,
     const CaseBeamMassLimits& mass, core::ResourcePlan& plan) noexcept {
-    if (!first.accepted().active() ||
-        first.history().velocity.predecessor != initial.history().velocity.accepted)
+    if (!parent.accepted().active() || !older.accepted().active() ||
+        parent.history().velocity.predecessor != older.history().velocity.accepted)
         return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, operation});
-    return resolve_loaded_beam_candidate(first.placement(), first.velocity(), &initial,
+    return resolve_loaded_beam_candidate(parent.placement(), parent.velocity(), &older,
                                          step_seconds, &increment, nullptr, representation,
                                          projection, limits, mass, plan);
 }

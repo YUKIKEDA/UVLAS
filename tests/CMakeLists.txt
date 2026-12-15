@@ -1463,14 +1463,19 @@ target_include_directories(uvlas_test_coupling_case_structural_pg_support PRIVAT
 # cover the same arithmetic, including a rejected solve before the supported step.
 set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,900,120>")
 set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,2400,480>")
+# The eccentric free beam now advances three loaded steps instead of two.
+# Scale only the complete CTest run, keeping the per-step Case budget.
+set(beam_free_series_timeout "$<IF:$<CONFIG:Debug>,3600,720>")
 set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,2280,0>")
 if(UVLAS_SANITIZERS)
     set(beam_reference_timeout 1800)
     set(beam_endpoint_timeout 3600)
+    set(beam_free_series_timeout 5400)
     set(beam_wall_seconds 3480)
 elseif(WIN32)
     set(beam_reference_timeout "$<IF:$<CONFIG:Debug>,2400,180>")
     set(beam_endpoint_timeout "$<IF:$<CONFIG:Debug>,7200,480>")
+    set(beam_free_series_timeout "$<IF:$<CONFIG:Debug>,10800,720>")
     set(beam_wall_seconds "$<IF:$<CONFIG:Debug>,7080,0>")
 endif()
 set(beam_bdf2_reference "Physical beam BDF2 uses the committed Case history and its exact clock")
@@ -1546,7 +1551,7 @@ set_tests_properties(coupling.case_beam_supported_second PROPERTIES
 add_test(NAME coupling.case_beam_loaded_second
     COMMAND uvlas_test_coupling_case_beam_reference "[.beam-loaded-second]")
 set_tests_properties(coupling.case_beam_loaded_second PROPERTIES
-    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_endpoint_timeout})
+    LABELS "V-BEAM;N4-05;verification" TIMEOUT ${beam_free_series_timeout})
 
 uvlas_add_test(coupling.case_pg_support_motion
     LABELS V-PG V-AERO property negative verification
