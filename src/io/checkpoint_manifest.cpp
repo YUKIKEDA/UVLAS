@@ -320,6 +320,13 @@ core::Result<CheckpointManifest> CheckpointManifest::read(std::span<const std::b
                                                           const CheckpointManifestLimits& limits,
                                                           core::ResourcePlan& plan,
                                                           const std::stop_token& stop) noexcept {
+    return read_checked(bytes, source, expected, limits, plan, stop, nullptr);
+}
+
+core::Result<CheckpointManifest> CheckpointManifest::read_checked(
+    std::span<const std::byte> bytes, SourceId source, const CheckpointFingerprints& expected,
+    const CheckpointManifestLimits& limits, core::ResourcePlan& plan, const std::stop_token& stop,
+    CheckpointFingerprints* pending) noexcept {
     const Scope scope{recover, corrupt, stop};
     return guarded<CheckpointManifest>(scope, [&] {
         std::optional<InputDiagnostic> diagnostic;
@@ -347,7 +354,12 @@ core::Result<CheckpointManifest> CheckpointManifest::read(std::span<const std::b
         for (const auto& field : checkpoint_fingerprint_members)
             actual.*field.digest =
                 read_digest(text_field(fingerprint_object, field.name, scope), scope);
-        scope.require(actual == expected, incompatible);
+        if (pending) {
+            scope.require(actual.version == expected.version, incompatible);
+            *pending = actual;
+        } else {
+            scope.require(actual == expected, incompatible);
+        }
         const auto series = scope.get(root.find("chunks"));
         const auto chunks = scope.get(series.array());
         const auto count = count_chunks(static_cast<std::uint64_t>(chunks.size()), limits, scope);

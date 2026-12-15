@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import json
 import runpy
+import struct
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,210 @@ class CaseFileOperations(unittest.TestCase):
             path.write_bytes(b" " * (8 * 1024 * 1024 + 1))
             self.assertEqual(cli("validate", path).returncode, 5)
             self.assert_failure(uvlas.load_case(path), uvlas.FailureCode.ResourceExceeded)
+
+    def test_original_case_and_exact_requirements_are_bound_before_recovery(self):
+        # IO4-01, IO4-02, IO4-06, FD-08, FD-11, CS-03
+        inputs = Path(__file__).resolve().parents[1] / "io/fixtures/r05-dead-traction-v1"
+        invalid = uvlas.FailureCode.InvalidInput
+        unsupported = uvlas.FailureCode.Unsupported
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            checkpoint = root / "checkpoint-3"
+            checkpoint.mkdir()
+            requirements = root / "変換要求.json"
+            case = inputs / "gmsh" / "case.json"
+            args = ["resume", checkpoint, "--case", case, "--si-requirements", requirements]
+            for command in (
+                args[:2],
+                args[:4],
+                args + args[2:4],
+                args + args[4:],
+                args[:2] + args[4:],
+            ):
+                refusal = cli(*command)
+                self.assertEqual(refusal.returncode, 2)
+                self.assertIn(b"Usage:", refusal.stderr)
+                self.assertFalse(refusal.stdout)
+            with self.assertRaises(TypeError):
+                uvlas.resume(checkpoint, case, requirements)
+            with self.assertRaises(TypeError):
+                uvlas.resume(checkpoint, case=case)
+            with self.assertRaises(TypeError):
+                uvlas.resume(checkpoint, si_requirements=requirements)
+
+            def check(path, payload, code, stage, exit_code=2):
+                data = payload if isinstance(payload, bytes) else json_bytes(payload)
+                requirements.write_bytes(data)
+                output = cli(
+                    "resume",
+                    checkpoint.name,
+                    "--case",
+                    path.relative_to(root) if path.is_relative_to(root) else path,
+                    "--si-requirements",
+                    requirements.name,
+                    directory=root,
+                )
+                self.assertEqual(output.returncode, exit_code, output.stderr)
+                self.assertIn(stage, output.stderr)
+                self.assertFalse(output.stdout)
+                result = uvlas.resume(checkpoint, case=path, si_requirements=requirements)
+                self.assert_failure(result, code)
+                self.assertEqual(result.failure.operation, uvlas.Operation.Recover)
+                self.assertEqual(output.stderr.rstrip(), b"resume: " + result.diagnostic.encode())
+                self.assertEqual(requirements.read_bytes(), data)
+
+            for kind in ("gmsh", "nastran", "parametric"):
+                case = inputs / kind / "case.json"
+                original = case.read_bytes()
+                for child in case.parent.iterdir():
+                    if child.is_file():
+                        (root / child.name).write_bytes(b"decoy")
+                document = json.loads(uvlas.si_catalog(uvlas.load_case(case).value).value)
+                document["schema"] = "uvlas.si-requirements/1"
+                for row in document["quantities"]:
+                    row.update(si_scale="1", absolute="1e-25", relative="1e-25")
+                check(
+                    case, document, uvlas.FailureCode.CheckpointCorrupt, b"checkpoint admission", 6
+                )
+                document["quantities"].reverse()
+                document["quantities"][0]["si_scale"] = {"numerator": "2", "denominator": "2"}
+                check(
+                    case, document, uvlas.FailureCode.CheckpointCorrupt, b"checkpoint admission", 6
+                )
+                self.assertEqual(case.read_bytes(), original)
+            self.assertEqual(list(checkpoint.iterdir()), [])
+
+            # Version framing is computed from the names, without a UVLAS writer.
+            def frame(text):
+                return struct.pack("<Q", len(text)) + text
+
+            codec = hashlib.sha256(
+                b"pg-flat-rhs-v2" + frame(b"flat-rhs-hi-v2") + frame(b"flat-rhs-lo-v2")
+            ).digest()
+            version = hashlib.sha256(
+                frame(b"uvlas.checkpoint.fingerprint")
+                + frame(b"version")
+                + struct.pack("<QQ", 2, 3)
+                + frame(b"container.schema")
+                + frame(b"uvlas.checkpoint/1")
+                + frame(b"pg-flat-rhs-v2")
+                + frame(codec)
+                + frame(b"resume.budget")
+                + frame(b"resume-budget-v1")
+            ).hexdigest()
+            groups = dict.fromkeys(
+                ("model", "basis", "material", "constraint", "algorithm", "precision", "version"),
+                "0" * 64,
+            )
+            groups["version"] = version
+            manifest = {
+                "schema": "uvlas.checkpoint/1",
+                "byte_order": "little",
+                "fingerprints": groups,
+            }
+            for elapsed, iterations, code, exit_code in (
+                (10, 1, uvlas.FailureCode.ResourceExceeded, 5),
+                (11, 1, uvlas.FailureCode.CheckpointCorrupt, 6),
+                (5, 0, uvlas.FailureCode.CheckpointCorrupt, 6),
+            ):
+                raw = struct.pack("<4Q", 10, elapsed, 20, iterations)
+                manifest["chunks"] = [
+                    {
+                        "name": "resume-budget-v1",
+                        "dtype": "u64",
+                        "shape": [4],
+                        "bytes": 32,
+                        "sha256": hashlib.sha256(raw).hexdigest(),
+                    }
+                ]
+                (checkpoint / "chunk-resume-budget-v1.bin").write_bytes(raw)
+                (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+                before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
+                check(case, document, code, b"checkpoint admission", exit_code)
+                self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
+            # A valid budget admits the container, but the second shell rules out replay.
+            # Even this failure after admission must not publish a status or touch the Case.
+            incompatible = json.loads(original)
+            shells = incompatible["model"]["shells"]
+            extra = copy.deepcopy(shells[0])
+            extra.update(id="2", loads=[])
+            extra["layers"][0]["id"] = "100"
+            shells.append(extra)
+            incompatible["observations"] = []
+            incompatible["output"]["observations"]["observations"] = []
+            copied = root / "unrelated"
+            copied.mkdir()
+            other = copied / "case.json"
+            other.write_bytes(json_bytes(incompatible))
+            request = json.loads(uvlas.si_catalog(uvlas.load_case(other).value).value)
+            request["schema"] = "uvlas.si-requirements/1"
+            for row in request["quantities"]:
+                row.update(si_scale="1", absolute="1e-25", relative="1e-25")
+            raw = struct.pack("<4Q", 10_000_000_000, 10, 20, 1)
+            manifest["chunks"][0]["sha256"] = hashlib.sha256(raw).hexdigest()
+            (checkpoint / "chunk-resume-budget-v1.bin").write_bytes(raw)
+            (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+            before = {f.name: f.read_bytes() for f in checkpoint.iterdir()}
+            check(other, request, unsupported, b"checkpoint recovery")
+            self.assertEqual(list(copied.iterdir()), [other])
+            self.assertEqual(other.read_bytes(), json_bytes(incompatible))
+            self.assertFalse((root / "results").exists())
+            self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
+            incompatible["output"]["observations"]["every_steps"] = 2
+            other.write_bytes(json_bytes(incompatible))
+            request["source_byte_count"] = len(other.read_bytes())
+            request["source_sha256"] = hashlib.sha256(other.read_bytes()).hexdigest()
+            check(other, request, unsupported, b"static output policy")
+            self.assertEqual(list(copied.iterdir()), [other])
+            self.assertEqual(before, {f.name: f.read_bytes() for f in checkpoint.iterdir()})
+            groups["version"] = "0" * 64
+            (checkpoint / "manifest.json").write_bytes(json_bytes(manifest))
+            check(
+                case, document, uvlas.FailureCode.CheckpointIncompatible, b"checkpoint admission", 6
+            )
+            row = document["quantities"][0]
+            for field, wrong in (
+                ("si_scale", "0"),
+                ("absolute", "-1e-6"),
+                ("relative", 0),
+                ("si_scale", "01"),
+                ("si_scale", "+1"),
+                ("absolute", "1."),
+                ("absolute", ".5"),
+                ("relative", {"numerator": "1", "denominator": "0"}),
+                ("relative", {"numerator": "01", "denominator": "2"}),
+                ("relative", {"numerator": "1", "denominator": "02"}),
+                ("path", "/nonexistent"),
+                ("dimension", [1, 1, 1, 1]),
+                ("dimension", [32768, 0, 0, 0]),
+            ):
+                with self.subTest(field=field, wrong=wrong):
+                    modified = copy.deepcopy(document)
+                    modified["quantities"][0][field] = wrong
+                    check(case, modified, invalid, b"SI requirements")
+            for payload in (
+                {**document, "unknown": True},
+                {**document, "source_sha256": "0" * 64},
+                {**document, "source_byte_count": len(original) + 1},
+                {**document, "quantities": document["quantities"][1:]},
+                {**document, "quantities": [row, row, *document["quantities"][2:]]},
+                b'{"schema":null,' + json_bytes(document)[1:],
+                b"\xef\xbb\xbf" + json_bytes(document),
+            ):
+                check(case, payload, invalid, b"SI requirements")
+            check(
+                case,
+                {**document, "schema": "uvlas.si-requirements/2"},
+                unsupported,
+                b"SI requirements",
+            )
+            check(case, b" " * 1_000_001, uvlas.FailureCode.ResourceExceeded, b"SI requirements", 5)
+            old = copy.deepcopy(EXAMPLES["schema_examples"]["structural_static"])
+            old["restart"] = copy.deepcopy(EXAMPLES["fragments"]["Restart"])
+            old["restart"]["directory"] = "checkpoint-1"
+            path = root / "old.json"
+            path.write_bytes(json_bytes(old))
+            check(path, document, invalid, b"/restart")
 
     def test_si_catalog_agrees_with_independent_r05_declarations(self):
         # IO4-01, FD-10. No product code supplies the expected dimensions.
