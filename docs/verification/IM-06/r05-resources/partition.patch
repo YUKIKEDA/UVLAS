@@ -1,0 +1,27 @@
+--- a/src/structure/pg_partition_plan.hpp
++++ b/src/structure/pg_partition_plan.hpp
+@@ -16 +16 @@
+-        partition_fail(core::FailureCode::ResourceExceeded);
++        { std::fprintf(stderr,"REJECT %d\n",__LINE__); partition_fail(core::FailureCode::ResourceExceeded); }
+@@ -44 +44 @@
+-        partition_fail(core::FailureCode::ResourceExceeded);
++        { std::fprintf(stderr,"REJECT %d\n",__LINE__); partition_fail(core::FailureCode::ResourceExceeded); }
+@@ -77 +77 @@
+-            partition_fail(core::FailureCode::ResourceExceeded);
++            { std::fprintf(stderr,"REJECT %d\n",__LINE__); partition_fail(core::FailureCode::ResourceExceeded); }
+@@ -107 +107 @@
+-        partition_fail(core::FailureCode::ResourceExceeded);
++        { std::fprintf(stderr,"REJECT %d\n",__LINE__); partition_fail(core::FailureCode::ResourceExceeded); }
+@@ -115 +115 @@
+-            partition_fail(core::FailureCode::ResourceExceeded);
++            { std::fprintf(stderr,"REJECT %d\n",__LINE__); partition_fail(core::FailureCode::ResourceExceeded); }
+@@ -156,0 +157 @@
++    std::fprintf(stderr,"BITS %llu %llu %llu %llu\n",(unsigned long long)o.value_bits,(unsigned long long)limits.algebra.maximum_value_bits,(unsigned long long)o.planned_work_bits,(unsigned long long)limits.algebra.maximum_work_bits);
+@@ -159 +160 @@
+-        partition_fail(core::FailureCode::ResourceExceeded);
++        { std::fprintf(stderr,"REJECT %d\n",__LINE__); partition_fail(core::FailureCode::ResourceExceeded); }
+@@ -289,0 +291 @@
++    std::fprintf(stderr,"EXTERNAL %llu %llu\n",(unsigned long long)o.estimated_external_bytes,(unsigned long long)admission->bytes);
+@@ -291 +293 @@
+-        partition_fail(core::FailureCode::ResourceExceeded);
++        { std::fprintf(stderr,"REJECT %d\n",__LINE__); partition_fail(core::FailureCode::ResourceExceeded); }

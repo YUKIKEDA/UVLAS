@@ -1,0 +1,3 @@
+export PYTHONPATH="$PWD/env/lib/python3.12/site-packages:$PWD/site"
+export LD_LIBRARY_PATH="$PWD/env/lib"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1

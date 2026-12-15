@@ -1,0 +1,33 @@
+--- a/src/app/standalone_resume.cpp
++++ b/src/app/standalone_resume.cpp
+@@ -0,0 +1,20 @@
++#include <chrono>
++#include <cstdio>
++
++static void mark_phase(const char* name, unsigned long long payload) {
++    const auto stamp = std::chrono::steady_clock::now().time_since_epoch();
++    long peak = 0;
++    long resident = 0;
++    if (auto* file = std::fopen("/proc/self/status", "r")) {
++        char line[256];
++        while (std::fgets(line, sizeof line, file)) {
++            if (std::sscanf(line, "VmHWM: %ld", &peak) == 1)
++                continue;
++            std::sscanf(line, "VmRSS: %ld", &resident);
++        }
++        std::fclose(file);
++    }
++    std::fprintf(stderr, "PHASE %s %lld %llu %ld %ld\n", name,
++        static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(stamp).count()),
++        payload, peak, resident);
++}
+@@ -267,0 +288 @@
++        mark_phase("prepared", memory.allocated_bytes());
+@@ -270,0 +292 @@
++        mark_phase("solved", memory.allocated_bytes());
+@@ -324,0 +347 @@
++    mark_phase("published", memory.allocated_bytes());
+@@ -441,0 +465 @@
++    mark_phase("entry", 0);
+@@ -499,0 +524 @@
++    mark_phase("entry", 0);

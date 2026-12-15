@@ -1,0 +1,6 @@
+lib/python3.12/site-packages/pychrono/_fea.so
+lib/python3.12/site-packages/pychrono/fea.py
+lib/python3.12/site-packages/pychrono/__init__.py
+lib/libChrono_core.so
+lib/python3.12/site-packages/pychrono/_core.so
+lib/python3.12/site-packages/pychrono/core.py
