@@ -5,9 +5,9 @@
 #include "local_geometry_bounds_private.hpp"
 #include "p1_interval_private.hpp"
 #include "p1_shared_kernel.hpp"
+#include "query_coordinates_private.hpp"
 #include "shared_p1_reuse_private.hpp"
 
-#include <bit>
 #include <tuple>
 
 namespace uvlas::aero::detail {
@@ -154,51 +154,6 @@ struct CoordinateResult {
 finish(const std::array<Complex, 3>& value, core::Precision precision, LocalRootScratch& scratch) {
     return {finish(value[0], precision, scratch), finish(value[1], precision, scratch),
             finish(value[2], precision, scratch)};
-}
-
-[[nodiscard]] bool same_word(double a, double b) noexcept {
-    return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
-}
-[[nodiscard]] bool same_words(const ScalarWords& a, const ScalarWords& b) noexcept {
-    if (const auto* left = std::get_if<SingleWord>(&a)) {
-        const auto* right = std::get_if<SingleWord>(&b);
-        return right != nullptr && same_word(left->value, right->value);
-    }
-    const auto* left = std::get_if<DoubleWord>(&a);
-    const auto* right = std::get_if<DoubleWord>(&b);
-    return left != nullptr && right != nullptr && same_word(left->high, right->high) &&
-           same_word(left->low, right->low);
-}
-[[nodiscard]] bool same_words(const PointWords& a, const PointWords& b) noexcept {
-    if (const auto* left = std::get_if<FreeSingle>(&a)) {
-        const auto* right = std::get_if<FreeSingle>(&b);
-        return right != nullptr && std::ranges::equal(left->words, right->words, same_word);
-    }
-    const auto* left = std::get_if<FreeDouble>(&a);
-    const auto* right = std::get_if<FreeDouble>(&b);
-    return left != nullptr && right != nullptr &&
-           std::ranges::equal(left->high, right->high, same_word) &&
-           std::ranges::equal(left->low, right->low, same_word);
-}
-[[nodiscard]] bool same_query(const QueryRequest& a, const QueryRequest& b) noexcept {
-    if (a.id != b.id)
-        return false;
-    if (const auto* left = std::get_if<FreePoint>(&a.definition)) {
-        const auto* right = std::get_if<FreePoint>(&b.definition);
-        return right != nullptr && same_words(left->words, right->words);
-    }
-    if (const auto* left = std::get_if<SourceVertex>(&a.definition)) {
-        const auto* right = std::get_if<SourceVertex>(&b.definition);
-        return right != nullptr && left->point == right->point;
-    }
-    if (const auto* left = std::get_if<SourceEdgePoint>(&a.definition)) {
-        const auto* right = std::get_if<SourceEdgePoint>(&b.definition);
-        return right != nullptr && left->edge == right->edge && same_words(left->t, right->t);
-    }
-    const auto* left = std::get_if<SourceFacePoint>(&a.definition);
-    const auto* right = std::get_if<SourceFacePoint>(&b.definition);
-    return left != nullptr && right != nullptr && left->facet == right->facet &&
-           same_words(left->u, right->u) && same_words(left->v, right->v);
 }
 
 template <class T, class Id, class Key>
@@ -507,7 +462,7 @@ class SharedP1Engine {
             !same_owner(expected.geometry->data_, action.data_->geometry->data_) ||
             !same_owner(expected.topology, action.data_->topology) ||
             source.stamp != action.data_->stamp ||
-            !same_query(needed(source.query.definition()), action.data_->query))
+            !same_query_request(needed(source.query.definition()), action.data_->query))
             throw ArithmeticFailure{stale};
         return *action.data_;
     }
@@ -1080,7 +1035,8 @@ public:
                                            std::span<const P1ComplexWords> strengths,
                                            const std::optional<P1ActionDirection>& direction,
                                            std::uint64_t steps, SharedP1Workspace& workspace,
-                                           const std::stop_token& stop) noexcept {
+                                           const std::stop_token& stop,
+                                           bool projected = false) noexcept {
         const auto context = source.query.context();
         if (workspace.entered_.test_and_set(std::memory_order_acquire))
             return std::unexpected(failure(invalid, context));
@@ -1109,11 +1065,12 @@ public:
                         direction ? coefficient(data, facet, k, direction->strengths, work)
                                   : Complex{};
                     for (std::size_t a = 0; a < 3; ++a) {
-                        const auto value = enclosure(needed(facet.basis->basis(k, a)).get(), work);
+                        const auto value = coefficient_interval(
+                            needed(facet.basis->basis(k, a)).get(), projected, work);
                         primal[a] = add(primal[a], multiply(mu, value, work), work);
                         if (direction) {
-                            const auto delta =
-                                basis_direction(facet, k, a, delta_query, *direction, work);
+                            const auto delta = basis_direction(facet, k, a, delta_query, *direction,
+                                                               projected, work);
                             const auto term = add(multiply(delta_mu, value, work),
                                                   multiply(mu, delta, work), work);
                             jvp[a] = add(jvp[a], term, work);
@@ -1335,16 +1292,23 @@ private:
         return result;
     }
 
+    static Interval coefficient_interval(const ScaledEnclosure& value, bool projected, Work& work) {
+        if (projected)
+            return p1::scale(words(value.center(), work), value.exponent());
+        return enclosure(value, work);
+    }
+
     static Interval basis_direction(const Facet& facet, std::size_t basis, std::size_t axis,
                                     const std::array<Interval, 3>& query,
-                                    const P1ActionDirection& direction, Work& work) {
+                                    const P1ActionDirection& direction, bool projected,
+                                    Work& work) {
         if (!facet.basis)
             throw ArithmeticFailure{invalid};
         const auto& owner = *facet.basis;
         Interval result{};
         const auto append = [&](std::size_t variable, const Interval& delta) {
-            const auto jacobian =
-                enclosure(needed(owner.derivative(basis, axis, variable)).get(), work);
+            const auto jacobian = coefficient_interval(
+                needed(owner.derivative(basis, axis, variable)).get(), projected, work);
             result = p1::add(result, p1::multiply(jacobian, delta, work), work);
         };
         for (std::size_t a = 0; a < 3; ++a) {
@@ -1560,6 +1524,21 @@ AeroResult<P1ActionAdjoint> adjoint_shared_p1(const SharedP1Action& action,
                                               const std::stop_token& stop) noexcept {
     return SharedP1Engine::adjoint(action, source, strengths, dual, max_steps, workspace, memory,
                                    stop);
+}
+
+AeroResult<ProjectedP1Tangent>
+apply_projected_p1_tangent(const SharedP1Action& action, const P1ActionSource& source,
+                           std::span<const P1ComplexWords> strengths,
+                           const P1ActionDirection& direction, std::uint64_t max_steps,
+                           SharedP1Workspace& workspace, const std::stop_token& stop) noexcept {
+    const auto value = SharedP1Engine::apply(action, source, strengths, direction, max_steps,
+                                             workspace, stop, true);
+    if (!value)
+        return std::unexpected(value.error());
+    const auto& tangent = value->jvp();
+    if (!tangent)
+        return std::unexpected(failure(invalid, source.query.context()));
+    return ProjectedP1Tangent{*tangent, value->used_steps()};
 }
 
 } // namespace uvlas::aero::detail

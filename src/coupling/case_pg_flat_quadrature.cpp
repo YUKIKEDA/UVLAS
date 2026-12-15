@@ -124,9 +124,12 @@ io::SchemaIdentity validate_case(const io::SiCase& source) {
     const auto declared = numerics.quadrature.record().structure.record();
     const auto* statics = std::get_if<schema::AnalysisStatic>(&analysis);
     const auto* quadrature = std::get_if<schema::StructuralQuadratureActive>(&declared);
-    if (statics == nullptr ||
-        statics->physics.selected() != decltype(statics->physics.selected())::ItemStructural ||
-        quadrature == nullptr)
+    const auto* transient = std::get_if<schema::AnalysisTransient>(&analysis);
+    const bool structure = statics && statics->physics.selected() ==
+                                          decltype(statics->physics.selected())::ItemStructural;
+    const bool evolving = transient && transient->physics.selected() !=
+                                           decltype(transient->physics.selected())::ItemAerodynamic;
+    if ((!structure && !evolving) || quadrature == nullptr)
         partition_fail(core::FailureCode::Unsupported);
     // The first flat equilibrium profile has one qualified pair of FD-10 rule requests.
     if (quadrature->surface_degree.unsigned_value() != 36 ||

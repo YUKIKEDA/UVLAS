@@ -1,5 +1,6 @@
 #include "validate_case.hpp"
 
+#include "checkpoint_directory.hpp"
 #include "reference_resolution.hpp"
 #include "result_documents.hpp"
 
@@ -26,6 +27,7 @@ constexpr std::uint64_t maximum_references = 1024;
 constexpr std::uint64_t maximum_work = 64 * mib;
 constexpr auto maximum_nodes = case_manifest_max_nodes;
 constexpr std::size_t maximum_path = 4096;
+constexpr std::size_t maximum_path_components = 128;
 
 ReferenceInputLimits input_limits() noexcept {
     return {
@@ -83,8 +85,12 @@ MeshSidecarLimits sidecar_limits() noexcept {
     };
 }
 
-int report(FailedResultExit exit, std::string_view message, std::string_view location = {}) {
+int report(FailedResultExit exit, std::string_view message, std::string_view stage = {},
+           std::string_view location = {}) {
     std::cerr << "validate: " << message;
+    if (!stage.empty()) {
+        std::cerr << " at " << stage;
+    }
     if (!location.empty()) {
         std::cerr << " at " << location;
     }
@@ -94,7 +100,7 @@ int report(FailedResultExit exit, std::string_view message, std::string_view loc
 
 int reject(const core::Failure& failure, std::string_view stage, std::string_view location = {}) {
     if (failure.code == core::FailureCode::ResourceExceeded) {
-        return report(FailedResultExit::Resources, "resource limit exceeded", stage);
+        return report(FailedResultExit::Resources, "resource limit exceeded", stage, location);
     }
     if (failure.code == core::FailureCode::Cancelled) {
         return report(FailedResultExit::Interrupted, "validation interrupted");
@@ -140,7 +146,7 @@ validate_references(const ReferenceInput& input, const ReferenceInputView& view,
     auto prepared =
         prepare_root_references(std::move(*declarations),
                                 {maximum_references, maximum_references, maximum_references,
-                                 manifest_cap, 128, maximum_work, maximum_path},
+                                 manifest_cap, maximum_path_components, maximum_work, maximum_path},
                                 plan, stop, &plan_diagnostic);
     if (!prepared) {
         return validation_failure(prepared.error(), "reference paths",
@@ -228,6 +234,21 @@ validate_case_input(Acquire acquire, const std::stop_token& stop) noexcept {
         const auto identity = view->schema.identity();
         if (!identity) {
             return validation_failure(identity.error(), "manifest identity");
+        }
+        const auto root = view->schema.root();
+        if (!root)
+            return validation_failure(root.error(), "manifest identity");
+        if (root->restart) {
+            CaseCheckpointDirectoryDiagnostic checkpoint_diagnostic;
+            const auto checkpoint =
+                locate_case_checkpoint(*view, {maximum_path, maximum_path, maximum_path_components},
+                                       plan, stop, &checkpoint_diagnostic);
+            if (!checkpoint) {
+                auto failure = checkpoint.error();
+                failure.operation = core::Operation::PrepareModel;
+                return validation_failure(failure, "checkpoint declaration",
+                                          checkpoint_diagnostic.pointer());
+            }
         }
         ObservationLeafResults observations;
         auto references = validate_references(*input, *view, observations, plan, stop);

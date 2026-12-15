@@ -122,26 +122,82 @@ kernelの計測は [benchmarks/README.md](../benchmarks/README.md) の独立し�
 | `--version` | 開発版、コンパイラ、プラットフォーム、ビルド構成、命令セット | 空 | 0 |
 | `--build-info` | 来歴のJSON：版、commit、未commitの変更の有無、コンパイラ、浮動小数点の設定、命令セット、プラットフォームの鍵、依存の版 | 空 | 0 |
 | `validate case.json` | 構文・スキーマ・ケース内参照の検査完了を表示 | 失敗した工程と、取得できた元入力上の位置 | 成功は0、入力不正・未対応は2、資源上限は5 |
-| `inspect result-dir` | 照合済みの `status.json` | 取得や照合に失敗したファイル、または資源上限の診断 | 照合成功は0、引数不正は2、資源上限は5、保存結果の不整合は6 |
+| `prepare case.json --si-requirements requirements.json` | 準備の検査完了を表示 | 検査が止まった工程と、取得できた入力位置 | 成功は0、入力不正・未対応は2、幾何・拘束の不適格は3、精度未解決は4、資源上限は5、中断は130 |
+| `run case.json --si-requirements requirements.json` | 空 | 失敗した工程と、取得できた入力位置 | 成功は0、入力不正・未対応は2、幾何・拘束の不適格は3、数値未収束・精度未解決は4、資源上限は5、保存失敗は6、中断は130 |
+| `inspect result-dir` | 既定では `status.json`、`--provenance` で `provenance.json`、`--resolved-case` で `resolved-case.json` | 取得や照合に失敗したファイル、または資源上限の診断 | 照合成功は0、引数不正は2、資源上限は5、保存結果の不整合は6 |
 | 引数なし・余分な引数 | 空 | 引数個数の診断と利用方法 | 2 |
 | 想定外の例外 | 不定 | 不定 | 1 |
 | 未知のオプション | 空 | 未知のオプションの診断と利用方法 | 2 |
 
 `validate` は読取り専用のコマンドである。全スキーマとケース内の参照を検査し、外部参照があればマニフェスト直下のファイルを宣言順に処理する。ファイルごとに元バイト列の SHA-256 を照合する。
 
-MSH 4.1 ASCII は節とタグを検査し、Nastran の単一ファイル Bulk Data は採用カード名と継続行を検査する。どちらも照合したバイト列を使い、本体に子参照がないことを確かめてから次のファイルへ進む。Nastran の `INCLUDE` と採用範囲外のカードはデッキ内の位置を示して拒否する。Gmsh や Nastran の sidecar など、形式別の依存関係を検査できない宣言は、その位置を診断して終了コード 2 を返す。物理準備、実行、再開、結果の確認と実行終了時の状態記録は IM-06 の後続工程で扱う。
+再開を指定する場合は、`restart.directory` に `saved/checkpoint-17` のような相対パスを書く。ファイル入力では Case ファイルの親ディレクトリが基準になる。Python の辞書入力では、ほかに外部参照がなくても `reference_root` に基準ディレクトリを指定する。
+
+入力検査では、基準ディレクトリの有無、パスの正規形、末尾のチェックポイント番号を確認する。パスの長さは UTF-8 で最大 4096 バイト、正規化後の成分数は最大 128 とする。チェックポイントのファイルはこの段階では開かない。保存内容と実行環境の照合は復元時に行う。
+
+MSH 4.1 ASCII は節とタグを検査し、Nastran の単一ファイル Bulk Data は採用カード名と継続行を検査する。どちらも照合したバイト列を使い、本体に子参照がないことを確かめてから次のファイルへ進む。Nastran の `INCLUDE` と採用範囲外のカードはデッキ内の位置を示して拒否する。Gmsh や Nastran の sidecar など、形式別の依存関係を検査できない宣言は、その位置を診断して終了コード 2 を返す。外部メッシュを使った通常実行は IM-06 に残る。
 
 開発用の入力受入上限は、マニフェスト 8 MiB、外部参照 1 ファイル 32 MiB、外部ファイル全体 64 MiB、所有ペイロードの累積確保 256 MiB。パーサーの外部確保には別に 256 MiB の見積もり上限を適用する。ケースの入力制限も型検査時に適用する。
 
-`inspect` は一つの結果ディレクトリから `status.json` と `provenance.json` を読み、状態の各項目と来歴の SHA-256 を照合する。来歴が `resolved-case.json` の指紋を持つ場合は、そのファイルのバイト列も照合する。照合できた状態は、元の JSON をそのまま標準出力へ返す。出力の `exit_code` は保存された解析の終了コードで、コマンド自身の終了コードは読取りと照合の結果を表す。状態・来歴は各 1 MiB、解決済みケースは 64 MiB、所有ペイロードの累積確保は 128 MiB を上限とする。
+`inspect` は一つの結果ディレクトリから `status.json` と `provenance.json` を読み、状態の各項目と来歴の SHA-256 を照合する。来歴が `resolved-case.json` の指紋を持つ場合は、そのファイルのバイト列も照合する。照合に成功すると、選んだファイルの元のバイト列を標準出力へ返す。`uvlas inspect result-dir --provenance` で、結果を保存したときのビルド情報や元の Case の識別情報を確認できる。`uvlas inspect result-dir --resolved-case` は、来歴に解決済み Case の SHA-256 があり、ファイルと一致する場合だけ原本を返す。SHA-256 の記録がない場合は、同名のファイルが残っていても終了コード 6 を返す。二つの出力指定を併用すると終了コード 2 を返す。`status.json` の `exit_code` は保存された解析の終了コードで、コマンド自身の終了コードは読取りと照合の結果を表す。
+
+状態・来歴は各 1 MiB、解決済み Case は書出しと読込みの両方で 256 MiB を上限とする。`inspect` で C++ 側が所有するデータの累積確保上限は 320 MiB である。Python で結果を受け取るときは、返却する `bytes` の容量も必要になる。
 
 ## 開発用 Python のケース検査
 
-`_uvlas.load_case(path)` は CLI の `validate` と同じ C++ 処理を呼ぶ。成功値の `ValidatedCase` は検査済み入力と外部参照を所有し、入力バイト数と SHA-256 を返す。`_uvlas.inspect_result(directory)` は CLI の `inspect` と同じ照合を行い、`status.json` のバイト列を返す。
+`_uvlas.load_case(path)` は CLI の `validate` と同じ C++ 処理を呼ぶ。成功値の `ValidatedCase` は検査済み入力と外部参照を所有し、入力バイト数と SHA-256 を返す。`_uvlas.inspect_result(directory)` は CLI の `inspect` と同じ照合を行い、`status.json` のバイト列を返す。`_uvlas.inspect_result(directory, provenance=True)` は、照合済みの `provenance.json` を Python が所有する `bytes` として返す。`_uvlas.inspect_result(directory, resolved_case=True)` では、照合済みの `resolved-case.json` を同じ形式で取得できる。来歴に解決済み Case の SHA-256 がない場合や、両方の引数に `True` を指定した場合は `InvalidInput` を返す。
 
 `_uvlas.case_from_dict(document, reference_root=None)` は組み込みの辞書とリスト、文字列キー、JSON に対応する組み込みの値と標準の `decimal.Decimal` から UTF-8 の入力を作り、同じ検査へ渡す。有限の `float` は、binary64 が表す値と厳密に等しい有限十進数で渡す。 CPython 標準の有限 `decimal.Decimal` は十進値として保持する。`Decimal(1)` も小数型のまま扱い、整数専用の欄へ暗黙に変換しない。辞書・リスト・数値のサブクラスは受け取らない。入力バイト数と SHA-256 は、キーの挿入順を保って生成した入力の値である。外部参照がある場合は `reference_root` に読み取り元のディレクトリを指定する。呼び出し後に元の辞書やリストを書き換えても、検査済み入力は変わらない。
 
+`uvlas si-catalog case.json` は、検査したCaseのSI変換対象をUTF-8のJSONで標準出力に書く。
+Pythonでは `checked = _uvlas.load_case(path)` または `checked = _uvlas.case_from_dict(...)` の成功を確認し、`result = _uvlas.si_catalog(checked.value)` を呼ぶ。
+`result.ok` が真なら `result.value` に同じ形式の `bytes` が入る。
+[一覧](specs/foundation/public-si-requirements-contract.md)には、入力のバイト数とSHA-256、各数量のJSON Pointerと次元を記載する。尺度と許容差は補わない。
+一覧の出力上限は8 MiBで、超過時に部分的な結果は返さない。
+
 非公開ランタイムの配置検査に `--case-validation-suite tests/python/test_case_file_operations.py docs/specs/foundation/case-schema-examples.json` を加えると、移設した CLI と新規仮想環境に導入した Python 拡張で、この入口を再検証する。
+
+## 静的平板の準備
+
+[通常実行](#静的平板の通常実行)の前に、Caseと数量別のSI変換要求を使って参照配置を検査できる。
+
+```sh
+uvlas prepare case.json --si-requirements requirements.json
+```
+
+```python
+import _uvlas as uvlas
+
+checked = uvlas.prepare("case.json", si_requirements="requirements.json")
+if not checked.ok:
+    print(checked.failure.code, checked.diagnostic)
+```
+
+`validate` で調べる構文や外部参照に加え、主求積での参照基底の階数、幾何、拘束、材料と層、初期荷重、尺度と観測の準備を検査する。準備中はCaseのメモリ上限と時間上限を適用する。Newton反復を開始せず、結果ファイルもチェックポイントも書かない。成功時はCLIに `Case preparation succeeded.` と表示し、Pythonでは `checked.ok` が真、`checked.value` が `None` となる。
+
+`prepare` の成功は、接線の組立てや求解に必要な容量、平衡計算の収束を保証しない。準備結果は保存せず、`run` は同じ処理で参照配置を組み立てる。
+
+## 静的平板の通常実行
+
+パラメトリックな平板1枚の静解析を、CLIとPythonから同じC++の処理で実行できる。元のCaseには `restart` を書かない。Caseの主求積を使い、荷重係数を固定し、Newton法の相対許容差をゼロにした場合が対象である。[数量別のSI変換要求](specs/foundation/public-si-requirements-contract.md)をファイルで渡す。
+
+```sh
+uvlas run case.json --si-requirements requirements.json
+```
+
+```python
+import _uvlas as uvlas
+
+result = uvlas.run("case.json", si_requirements="requirements.json")
+if result.ok:
+    print(result.value.decode("utf-8"))
+else:
+    print(result.failure.code, result.diagnostic)
+```
+
+`output.checkpoint.kind` は `off`、`overwrite` は `reject_existing`、`resume` は `explicit_only` とする。可視化は無効、観測の出力間隔は1とする。相対パスの `output.directory` はCaseの親ディレクトリを起点とする。出力先の親ディレクトリを用意し、出力先にはまだ存在しない名前を指定する。SI変換要求の相対パスは呼出し時の作業ディレクトリを起点とする。
+
+計算結果の `status.json`、`provenance.json`、`resolved-case.json` をまとめて保存する。収束し、出力対象の観測がある場合は `observations.csv` も保存する。静解析で最初に確定した状態の番号は0となる。Pythonの成功値は、保存した `status.json` と同じ内容の `bytes` である。入力の照合に失敗したときは、結果を作らずに診断を返す。[実行例の検証](verification/IM-06/standalone-flat-resume.md#cliとpythonによる通常実行)では、総反復上限に達して計算を進められなかったときの失敗記録も確認した。
 
 ## 確認の記録
 
@@ -155,7 +211,7 @@ MSH 4.1 ASCII は節とタグを検査し、Nastran の単一ファイル Bulk D
 
 ## Python結合の任意構成
 
-`UVLAS_BUILD_PYTHON=ON` とvcpkgの `tests;python` featureを、通常構成とは別の導入prefixへ指定する。外部CPython 3.12のInterpreter・Development.ModuleとNumPy 2.xを使う。構築例とAPIの使い方は [Python拡張](../src/python/README.md)。通常の `just lint` は任意moduleを除き、その構成のcompile databaseを使う専用のclang-tidyと `python.ownership` をWindows/LinuxのCIで実行する。ケースのrun/resumeとwheel配布はIM-06。
+`UVLAS_BUILD_PYTHON=ON` とvcpkgの `tests;python` featureを、通常構成とは別の導入prefixへ指定する。外部CPython 3.12のInterpreter・Development.ModuleとNumPy 2.xを使う。構築例とAPIの使い方は [Python拡張](../src/python/README.md)。通常の `just lint` は任意moduleを除き、その構成のcompile databaseを使う専用のclang-tidyと `python.ownership` をWindows/LinuxのCIで実行する。静的平板の対応範囲は[通常実行](#静的平板の通常実行)と[単独再開](verification/IM-06/standalone-flat-resume.md)を参照。
 
 ## 非公開のランタイム用ディレクトリ
 

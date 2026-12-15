@@ -37,9 +37,9 @@ private:
     Line radial_, transverse_, depth_;
 };
 
-/// Own the V1 line rules for both FD-10 physical quadratures from a structural-static Case.
-/// Preparation proves exact positive line factors before a solve can borrow them. The geometric
-/// and material degree bounds, membership, physical error budgets and det F must still be
+/// Own the V1 line rules for both FD-10 physical quadratures from a structural static or transient
+/// Case. Preparation proves exact positive line factors before a solve can borrow them. The
+/// geometric and material degree bounds, membership, physical error budgets and det F must still be
 /// established by the flat shell action owner for each cell and layer.
 class CasePgFlatQuadrature {
 public:
