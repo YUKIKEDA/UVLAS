@@ -1059,7 +1059,7 @@ if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 uvlas_add_test(structure.pg_joint_mass
-    LABELS verification V-PG V-JOINT CN-D07 CN-D08
+    LABELS verification negative V-PG V-JOINT CN-D01 CN-D03 CN-D07 CN-D08 CN-D09
     CONFIGURATIONS Release
     TIMEOUT 240
     SOURCES structure/pg_joint_mass_test.cpp
