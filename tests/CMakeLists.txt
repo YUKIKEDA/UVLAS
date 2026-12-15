@@ -1059,7 +1059,7 @@ if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 uvlas_add_test(structure.pg_joint_fold
-    TEST_SPEC "~[pg-layer-assembly]~[pg-refined]"
+    TEST_SPEC "~[pg-layer-assembly]~[pg-refined]~[pg-two-response]"
     LABELS verification negative V-PG V-JOINT CN-D01 CN-D03 CN-D07 CN-D08 N4-04 N4-05
     CONFIGURATIONS Release
     TIMEOUT 240
@@ -1079,6 +1079,11 @@ if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
                 TIMEOUT 360)
         endforeach()
     endforeach()
+    add_test(NAME structure.pg_joint_two_response
+        COMMAND uvlas_test_structure_pg_joint_fold "[pg-two-response]" ${pg_joint_configs})
+    set_tests_properties(structure.pg_joint_two_response PROPERTIES
+        LABELS "verification;negative;V-PG;V-JOINT;CN-D01;CN-D03;CN-D07;CN-D08;N4-04;N4-05"
+        TIMEOUT 420)
     add_test(NAME structure.pg_joint_layers
         COMMAND uvlas_test_structure_pg_joint_fold "[pg-layer-assembly]" ${pg_joint_configs})
     set_tests_properties(structure.pg_joint_layers PROPERTIES

@@ -255,9 +255,9 @@ TEST_CASE("Non-affine folded shell converges to independent P2 elasticity",
 }
 } // namespace
 
-pg_fold::Result pg_fold::single_layer_response(int twentieths) {
+pg_fold::Result pg_fold::layer_response(int twentieths, int layers) {
     const std::array<Span, 3> spaces{plane(1, 20 - twentieths), plane(1, twentieths), plane(1, 10)};
-    Assembly system(1, 1, twentieths, spaces);
+    Assembly system(1, layers, twentieths, spaces);
     system.join();
-    return solve({1, 1, twentieths, system.kernel()});
+    return solve({1, layers, twentieths, system.kernel()});
 }
