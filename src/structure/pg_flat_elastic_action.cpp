@@ -1242,15 +1242,15 @@ bool integer_material(unsigned first, unsigned second,
         }
         for (std::size_t n = 0; n < sums.size(); ++n) {
             math.visit(1);
-            if (sums[n] != 0)
-                coefficient[n] = reduced_integer(std::move(sums[n]), denominator, math);
+            // The preceding component can leave a retired slot even
+            // where the new polynomial has no support.
+            coefficient[n] =
+                reduced_integer(std::move(sums[n]), denominator, math, &coefficient[n]);
         }
         return true;
     } catch (const PartitionAbort& error) {
         if (!exact_width_exceeded(error.failure))
             throw;
-        for (auto& value : coefficient)
-            value = {};
         return false;
     }
 }
@@ -1262,6 +1262,9 @@ void tangent_polynomial(unsigned first, unsigned second,
     const unsigned i = first / dim, j = first % dim;
     const unsigned k = second / dim, l = second % dim;
     if (!integer_material(first, second, gradient, law.lambda, mu, coefficient, math, workspace)) {
+        // Rational accumulation needs true zeros even after a partial integer result.
+        for (auto& value : coefficient)
+            value = {};
         R product;
         const auto add = [&](R& q, const R& x, const R& y) {
             if (x.sign() == 0 || y.sign() == 0)
@@ -2603,7 +2606,7 @@ PgFlatTangentMoments::prepare(const PgFlatMoments& moments, const PgShellElastic
                             workspace, previous.empty() ? nullptr : &previous[index]);
                         for (auto& slot : scratch.values()) {
                             math.visit(1);
-                            slot = {};
+                            ExactFactory::retire(slot);
                         }
                     }
                 }
