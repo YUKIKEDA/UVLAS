@@ -41,6 +41,7 @@ struct CaseBeamReferenceData {
     std::uint64_t beam{}, applicable_load_count{};
     CaseBeamSectionKind section_kind{};
     structure::detail::BeamSectionSymmetry section_symmetry_policy{};
+    bool has_case_masses{};
     structure::PgReferenceCallInfo work;
 };
 

@@ -1,6 +1,12 @@
 #include "aero/certified_trigonometry_private.hpp"
 #include "aero/p1_shared_kernel.hpp"
+#include "beam_curved_reference.hpp"
 #include "beam_fixed_free_test_support.hpp"
+#include "beam_frame_reference.hpp"
+#include "beam_preload_reference.hpp"
+#include "beam_section_poisson.hpp"
+#include "beam_tip_linear.hpp"
+#include "beam_weld_spectrum_reference.hpp"
 #include "coupling/case_beam_bdf2.hpp"
 #include "coupling/case_beam_first_newton.hpp"
 #include "coupling/case_beam_inertia_newton.hpp"
@@ -9,6 +15,7 @@
 #include "coupling/case_beam_modal.hpp"
 #include "coupling/case_beam_uniform_translation.hpp"
 #include "coupling/case_beam_weld.hpp"
+#include "coupling/case_beam_weld_interval.hpp"
 #include "coupling/case_pg_interval_private.hpp"
 #include "coupling/enclosed_linear_private.hpp"
 #include "io/case_schema_test_adapter.hpp"
@@ -20,6 +27,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 
@@ -727,8 +735,11 @@ TEST_CASE("Beam initial support qualifies the retained state on the right clock 
                 placement.ends[n].origin_metres[i] =
                     exact_decimal(endpoints[n].field("origin").elements[i].wire());
                 for (std::size_t j = 0; j < 3; ++j) {
-                    placement.ends[n].rotation[3 * i + j] = exact_decimal(
-                        endpoints[n].field("rotation").elements[i].elements[j].wire());
+                    const auto& scalar = endpoints[n].field("rotation").elements[i].elements[j];
+                    placement.ends[n].rotation[3 * i + j] =
+                        scalar.kind == a::JsonToken::Kind::Array
+                            ? q(scalar.elements.at(0).text(), scalar.elements.at(1).text())
+                            : exact_decimal(scalar.wire());
                     placement.chart_anchors[n][3 * i + j] = q(i == j ? "1" : "0");
                 }
             }
@@ -766,6 +777,47 @@ TEST_CASE("Beam initial support qualifies the retained state on the right clock 
     const auto wire = held.wire();
     CHECK(std::ranges::equal(valid.trial.payload(),
                              std::as_bytes(std::span{wire.data(), wire.size()})));
+
+    // A coincident physical frame has exactly zero rotation residual but
+    // the gradient in the original identity chart is J_r(pi/2 e_z).
+    m::Work angular_work{0, 10000, {}};
+    const auto two_over_pi = m::divide(m::integer(2), m::pi_constant(angular_work), angular_work);
+    const auto zero = m::integer(0);
+    const std::array gradient{two_over_pi,  two_over_pi, zero, m::negate(two_over_pi, angular_work),
+                              two_over_pi,  zero,        zero, zero,
+                              m::integer(1)};
+    for (const auto& row : accepted.constraints.rows.values()) {
+        if (row.component < 3)
+            continue;
+        CHECK(m::exact_zero(row.position));
+        for (std::size_t col = 0; col < row.chart_gradient.size(); ++col) {
+            const auto expected =
+                col >= 3 && col < 6
+                    ? gradient[3 * (static_cast<std::size_t>(row.component) - 3) + col - 3]
+                    : zero;
+            const auto error =
+                m::absolute(m::subtract(row.chart_gradient[col], expected, angular_work));
+            CHECK(m::compare(error.upper, tiny.lower) < 0);
+        }
+    }
+    // Rz(pi/2 + 2 atan(10^-50)). The 144-bit grid cannot resolve the
+    // angle away from zero. Rational input matrices still differ exactly.
+    auto tilted = held;
+    auto& matrix = tilted.elements[2].elements[0].field("rotation").elements;
+    const auto fraction = [](const std::string& numerator) {
+        auto number = a::array();
+        number.elements = {a::string(numerator), a::string("1" + std::string(99, '0') + "1")};
+        return number;
+    };
+    matrix[0].elements[0] = fraction("-2" + std::string(50, '0'));
+    matrix[1].elements[1] = matrix[0].elements[0];
+    matrix[1].elements[0] = fraction(std::string(100, '9'));
+    matrix[0].elements[1] = fraction("-" + std::string(100, '9'));
+    const auto unresolved = take(qualify(candidate(tilted, right), accuracy));
+    const auto& spin = unresolved.constraints.rows.values()[5];
+    REQUIRE(spin.component == 5);
+    encloses(spin.position, zero);
+    CHECK_FALSE(m::exact_zero(spin.position));
 
     // The first supported endpoint has R*=Rz(+pi/2) and anchor I. Its
     // y-world angular velocity is the x-reference angle rate at R=R*.
@@ -2744,6 +2796,195 @@ void verify_pure_bend(
                      small.lower) <= 0);
 }
 
+void verify_patch(const io::SiCase& source, const c::CaseBeamReference& beam,
+                  const c::CaseBeamConstitutiveReference& law,
+                  const c::case_clock_detail::Grid& clock, c::CaseBeamMassGenerations generations,
+                  const c::CaseBeamLoadedInitial& initial,
+                  const c::CaseFlowClockLimits& clock_limits,
+                  const structure::detail::BeamLogPrecision& log, const c::CaseBeamMassLimits& mass,
+                  c::CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan) {
+    namespace m = aero::detail::p1;
+    namespace sd = structure::detail;
+    m::Work work{0, 100000, {}};
+    const auto& ref = take(beam.view()).get();
+    const auto from = [&](const R& x) {
+        return c::case_pg_intervals::rational(x, limits.algebra.maximum_value_bits, work);
+    };
+    const auto near = [&](const m::Interval& value, const m::Interval& expected) {
+        const auto delta = m::absolute(m::subtract(value, expected, work));
+        CAPTURE(c::enclosed_linear::outward_word(delta.upper));
+        CHECK(m::compare(delta.upper, from(exact_decimal("1e-10")).lower) < 0);
+    };
+    for (const bool twist : {false, true}) {
+        CAPTURE(twist);
+        auto nodes = take(c::prepare_case_beam_cold_start_nodes(source, beam, limits, plan));
+        auto& tip = nodes[1].pose;
+        if (twist) {
+            // tan(0.02 / 2), rounded to 30 places. Rational Cayley rotation about x.
+            const auto t = exact_decimal("0.010000333346667206371076724102");
+            const auto t2 = take(t.multiply(t, exact_limits, plan));
+            const auto den = take(q("1").add(t2, exact_limits, plan));
+            tip.rotation[4] =
+                take(take(q("1").subtract(t2, exact_limits, plan)).divide(den, exact_limits, plan));
+            tip.rotation[8] = take(tip.rotation[4].clone(exact_limits, plan));
+            tip.rotation[7] =
+                take(take(t.add(t, exact_limits, plan)).divide(den, exact_limits, plan));
+            tip.rotation[5] = take(R{}.subtract(tip.rotation[7], exact_limits, plan));
+        } else {
+            tip.origin_metres[0] = q("51", "50");
+        }
+        const std::uint64_t id = twist ? 3 : 2;
+        const auto trial = take(c::CaseBeamStepTrial::begin(
+            initial.state(), core::TrialId{id}, core::NumericalGeneration{id}, beam, generations,
+            {clock.stamp, 0, 1, aero::detail::pchip::RequestedSide::Left}, std::move(nodes),
+            core::Precision::TwoWord, limits, plan, &clock));
+        const auto stage = take(c::CaseBeamInertiaNewton::prepare_first(
+            beam, trial.placement(), generations, clock, trial.trial(), trial.velocity(),
+            initial.state(), initial.physical(), clock_limits, log, limits, mass, plan, source));
+        const auto response =
+            take(stage.apply_structure(trial.trial(), generations, law, {}, mass, workspace));
+        const auto& ends = trial.placement().ends;
+        const auto increment = take(sd::qualify_beam_reference_log(
+            {ends[0].rotation, ends[0].origin_metres}, {ends[1].rotation, ends[1].origin_metres},
+            ref.material_length_metres, ref.section.envelope, sd::BeamTubeShape::Rectangle, log,
+            limits, plan));
+        const auto strain = from(q("1", "50"));
+        const auto zero = m::integer(0);
+        const auto torque =
+            m::multiply(from(q("100000", "13")), from(exact_decimal("4.573633542401426e-5")), work);
+        const auto load = twist ? torque : m::integer(400);
+        near(response.stored_energy_joules, m::divide(load, m::integer(100), work));
+        for (std::size_t k = 0; k < 3; ++k) {
+            CAPTURE(k);
+            const auto hull = [&](const sd::BeamLogInterval& v) {
+                return m::Interval{from(v.lower).lower, from(v.upper).upper};
+            };
+            near(m::subtract(hull(increment.translation_metres[k]), m::integer(k == 0 ? 1 : 0),
+                             work),
+                 !twist && k == 0 ? strain : zero);
+            near(hull(increment.rotation_radians[k]), twist && k == 0 ? strain : zero);
+            for (std::size_t end = 0; end < 2; ++end) {
+                CAPTURE(end);
+                const auto signed_load = end == 0 ? m::subtract(zero, load, work) : load;
+                near(response.ends[end].world_newtons[k], !twist && k == 0 ? signed_load : zero);
+                near(response.ends[end].right_chart_newton_metres[k],
+                     twist && k == 0 ? signed_load : zero);
+            }
+        }
+        if (twist) {
+            const auto recovered = m::divide(response.ends[1].right_chart_newton_metres[0],
+                                             from(q("100000", "13")), work);
+            test::beam_section::verify_torsion(c::enclosed_linear::outward_word(recovered.upper));
+        }
+    }
+}
+
+struct OriginResponse {
+    using I = c::BeamMassInterval;
+    I energy{};
+    std::array<I, 12> force{};
+    std::array<I, 144> tangent{}, mass{};
+    std::array<I, 36> section_mass{};
+};
+
+void set_origin_case(a::JsonToken& input, bool shifted) {
+    input.field("analysis").set("loads", a::array());
+    auto& member = input.field("model").field("beams").elements.front();
+    auto& section = member.field("section");
+    auto& nodes = input.field("initial")
+                      .field("state")
+                      .field("beams")
+                      .elements.front()
+                      .field("nodes")
+                      .elements;
+    for (auto& node : nodes) {
+        node.set("linear_velocity", a::parse("[0,0,0]"));
+        node.set("angular_velocity", a::parse("[0,0,0]"));
+    }
+    nodes[1].set("rotation", a::parse("[[1,0,0],[0,0.8,-0.6],[0,0.6,0.8]]"));
+    nodes[1].set("position", a::parse(shifted ? "[1.8,0.15,-0.05]" : "[1.8,0.1,-0.05]"));
+    member.set("initial_strain",
+               a::parse(shifted ? "[0,0.0006,0.0008,0.02,0,0]" : "[0,0,0,0.02,0,0]"));
+    if (!shifted)
+        return;
+    // Fixed section offset a = (0,.04,-.03). Current tip R*a = (0,.05,0).
+    member.field("nodes").elements[0].set("origin", a::parse("[0,0.04,-0.03]"));
+    member.field("nodes").elements[1].set("origin", a::parse("[1.75,0.04,-0.03]"));
+    nodes[0].set("position", a::parse("[0,0.04,-0.03]"));
+    section.set("center", a::parse("[0,0.01,0.06]"));
+    section.set("envelope", a::parse("[0.1025,0.0925]"));
+    section.set("source", a::string("same-eccentric-beam-shifted-section-origin"));
+    section.set("stiffness", a::parse(R"([[50,0,0,0,1.5,2],[0,40,0,-1.2,0,0],[0,0,30,-1.2,0,0],
+        [0,-1.2,-1.2,20.084,0,0],[1.5,0,0,0,15.045,0.06],[2,0,0,0,0.06,10.08]])"));
+}
+
+void probe_origin(OriginResponse& out, const io::SiCase& source, const c::CaseBeamReference& beam,
+                  const c::CaseBeamConstitutiveReference& law,
+                  const c::case_clock_detail::Grid& clock, c::CaseBeamMassGenerations generations,
+                  const c::CaseBeamLoadedInitial& initial,
+                  const c::CaseFlowClockLimits& clock_limits,
+                  const structure::detail::BeamLogPrecision& log, const c::CaseBeamMassLimits& mass,
+                  c::CaseBeamInertiaWorkspace& workspace, core::ResourcePlan& plan,
+                  const core::Model& model) {
+    namespace m = aero::detail::p1;
+    using Side = aero::detail::pchip::RequestedSide;
+    const auto& section = take(beam.view()).get().section;
+    m::Work work{0, 10000, {}};
+    for (std::size_t i = 0; i < 36; ++i) {
+        REQUIRE_FALSE(section.spatial_inertia[i].times_pi);
+        out.section_mass[i] = c::case_pg_intervals::rational(
+            section.spatial_inertia[i].rational, limits.algebra.maximum_value_bits, work);
+    }
+    const auto nodes = [&] {
+        return take(c::prepare_case_beam_cold_start_nodes(source, beam, limits, plan));
+    };
+    const auto trial = take(c::CaseBeamStepTrial::initial(
+        model, core::TrialId{2}, core::NumericalGeneration{2}, beam, generations,
+        {clock.stamp, 0, 0, Side::Right}, nodes(), core::Precision::TwoWord, limits, plan));
+    const auto evaluate = [&](const c::CaseBeamInitialDenseScales* dense,
+                              const std::array<c::BeamMassInterval, 12>* seed) {
+        return take(c::CaseBeamInertiaNewton::evaluate_initial(
+            source, beam, law, trial.placement(), generations, clock, trial.trial(),
+            trial.velocity(), {}, clock_limits, log, limits, mass, workspace, plan, dense, nullptr,
+            seed));
+    };
+    c::CaseBeamInitialDenseScales scales{};
+    scales.acceleration.fill(m::integer(1));
+    const auto physical = evaluate(&scales, nullptr);
+    if (!physical.dense_mass) {
+        FAIL("missing dense mass in the shifted-origin check");
+        return;
+    }
+    REQUIRE(physical.dense_mass->row_major.size() == 144);
+    std::ranges::copy(physical.dense_mass->row_major.values(), out.mass.begin());
+    const auto component = [](const auto& rows, std::size_t i) {
+        const auto& end = rows[i / 6];
+        return i % 6 < 3 ? end.world_newtons[i % 3] : end.right_chart_newton_metres[i % 3];
+    };
+    for (std::size_t j = 0; j < 12; ++j) {
+        CAPTURE(j);
+        std::array<c::BeamMassInterval, 12> unit{};
+        unit[j] = m::integer(1);
+        const auto response = evaluate(nullptr, &unit);
+        if (!response.stationary_tangent) {
+            FAIL("missing stationary tangent column in the shifted-origin check");
+            return;
+        }
+        out.force[j] = component(physical.residual_at_zero_acceleration, j);
+        for (std::size_t i = 0; i < 12; ++i)
+            out.tangent[12 * i + j] = component(*response.stationary_tangent, i);
+    }
+    // Sample stored energy at this same pose. No transient force is used.
+    const auto step = take(c::CaseBeamStepTrial::begin(
+        initial.state(), core::TrialId{3}, core::NumericalGeneration{3}, beam, generations,
+        {clock.stamp, 0, 1, Side::Left}, nodes(), core::Precision::TwoWord, limits, plan, &clock));
+    const auto stage = take(c::CaseBeamInertiaNewton::prepare_first(
+        beam, step.placement(), generations, clock, step.trial(), step.velocity(), initial.state(),
+        initial.physical(), clock_limits, log, limits, mass, plan, source));
+    out.energy = take(stage.apply_structure(step.trial(), generations, law, {}, mass, workspace))
+                     .stored_energy_joules;
+}
+
 enum class FreeSeries : std::uint8_t {
     First,
     Continuous,
@@ -2752,15 +2993,21 @@ enum class FreeSeries : std::uint8_t {
     Material,
     Shifted,
     Bending,
-    BendChain
+    BendChain,
+    Patch,
+    Origin,
+    OriginShift
 };
 
 void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positions = {},
-                                 std::size_t section_index = 0) {
+                                 std::size_t section_index = 0,
+                                 OriginResponse* origin_response = nullptr) {
     const bool interior = series == FreeSeries::Material || series == FreeSeries::Shifted;
     const bool chain = series == FreeSeries::BendChain;
     const bool bending = series == FreeSeries::Bending || chain;
-    const bool continue_series = series != FreeSeries::First && !interior && !bending;
+    const bool prescribed = bending || series == FreeSeries::Patch;
+    const bool continue_series =
+        !origin_response && series != FreeSeries::First && !interior && !prescribed;
     const bool chart = series == FreeSeries::Chart || series == FreeSeries::UnequalChart;
     namespace linear = numerics::linear;
     namespace pchip = aero::detail::pchip;
@@ -2768,7 +3015,9 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
     std::ifstream fixture_file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
     REQUIRE(fixture_file.good());
     auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
-    if (bending)
+    if (origin_response)
+        set_origin_case(input, series == FreeSeries::OriginShift);
+    if (prescribed)
         prescribe_bend_reference(input, bend_sections.at(section_index), chain);
     if (interior) {
         extend_beam_observations(input, {"0.001953125", "0.001953125", "0.001953125", "0.001953125",
@@ -2880,6 +3129,16 @@ void check_loaded_beam_endpoints(FreeSeries series, std::span<WorldPoint> positi
         log, limits, mass, recovery, workspace, plan));
     REQUIRE(initial.physical().physical.original_residual.size() == 12);
     CHECK(initial.physical().supports.target == initial.state().placement().target);
+    if (origin_response) {
+        probe_origin(*origin_response, source, beam, law, clock, generations, initial, clock_limits,
+                     log, mass, workspace, plan, model);
+        return;
+    }
+    if (series == FreeSeries::Patch) {
+        verify_patch(source, beam, law, clock, generations, initial, clock_limits, log, mass,
+                     workspace, plan);
+        return;
+    }
     if (bending) {
         for (std::size_t axis = 1; axis <= 2; ++axis)
             verify_pure_bend(source, beam, law, clock, generations, initial, clock_limits, log,
@@ -3164,6 +3423,28 @@ enum class WeldCheck : std::uint8_t {
     Transverse,
     IterationLimit,
     InitialAcceleration,
+    WeldTime,
+    ParticleTime,
+    PlanarTime,
+    ParticleBend,
+    Preload,
+    SidePreload,
+    Compression,
+    Follower,
+    Curved,
+    CompressionModes,
+    Damping,
+    Spectrum,
+    ParticleSpectrum,
+    ParticleInvalid,
+    ParticleUnsupported,
+    RestChain,
+    BrokenChain,
+    ChangedLast,
+    WrongClamp,
+    SpinStep,
+    SpinEvent,
+    SpinChart,
     ColdMismatch,
     Unsupported
 };
@@ -3256,24 +3537,510 @@ void check_tip_balance(const c::CaseBeamChainEquilibrium& result, std::size_t ax
     CHECK(upper <= 1e-8);
 }
 
+// This independent reference stays strictly inside (-pi/2,pi/2).
+// The certified atan_two primitive expects a positive sine.
+c::BeamMassInterval motion_angle(const c::BeamMassInterval& sine, const c::BeamMassInterval& cosine,
+                                 aero::detail::p1::Work& work) {
+    namespace m = aero::detail::p1;
+    REQUIRE(m::compare(cosine.lower, {}) > 0);
+    if (m::exact_zero(sine))
+        return m::integer(0);
+    const auto angle = m::atan_two(m::absolute(sine), cosine, m::pi_constant(work), work);
+    return m::compare(sine.upper, {}) < 0 ? m::negate(angle, work) : angle;
+}
+
+void verify_spin(const c::CaseBeamWeldInterval& result, WeldCheck check,
+                 core::ChartGeneration first) {
+    namespace m = aero::detail::p1;
+    using I = m::Interval;
+    m::Work work{0, 2000000, {}};
+    const auto from = [&](const R& value) {
+        return c::case_pg_intervals::rational(value, limits.algebra.maximum_value_bits, work);
+    };
+    const auto threshold = from(exact_decimal("1e-12"));
+    const auto near = [&](const I& actual, const I& expected) {
+        const auto difference = m::absolute(m::subtract(actual, expected, work));
+        CAPTURE(c::enclosed_linear::outward_word(difference.upper));
+        CHECK(m::compare(difference.upper, threshold.lower) < 0);
+    };
+    // beam-weld-spin-oracle.py independently solves the four torsional rows.
+    constexpr std::array reference{
+        std::array{"0", "0", "0", "0", "-447.20496894409937888198757763975155",
+                   "1788.8198757763975155279503105590062",
+                   "-0.0071428571428571428571428571428571429"},
+        std::array{"0.00037346137987166996597649582674423637",
+                   "0.0015663720314883272502643205189260950",
+                   "0.28681833974144253386994879493957353", "1.2029737201830353282029981585352410",
+                   "443.87896939347755545311446333346825", "29.473879212372374295927430475561962",
+                   "-0.0060493087208655580007300078869219490"},
+        std::array{"0.00094900855814922640879665737463296306",
+                   "0.0025587083953303853728520166922170982",
+                   "0.74063129596360542923679374008729744", "0.92274179476988361219320224290736041",
+                   "475.11721606050342955691660408016980", "-445.17317704078722293901024164220552",
+                   "-0.025799148194072809099956399521006075"},
+        std::array{"0.0020812758344343978706050764330949782",
+                   "0.0053719228901154416248727831642541630",
+                   "1.1681923312334537638197755082075830", "2.3211761993341061755978002323443357",
+                   "454.95574076912584687490968412309715", "844.04256438183622365124427744760378",
+                   "-0.065956368632995787291199033643838842"},
+        std::array{"0.0014903934870282270288567756629233086",
+                   "0.0032666843164471885366694245351859793",
+                   "0.76219774504908831300207198253900297", "0.90484859478739369189145383164251081",
+                   "291.66588830246266970276371657183099", "-536.92136867070982070723357163863846",
+                   "-0.047776167953152173062373419136217623"}};
+    const bool chart = check == WeldCheck::SpinChart;
+    const auto frames = result.frames.values();
+    REQUIRE(frames.size() == (chart ? 3 : 4));
+    using Side = aero::detail::pchip::RequestedSide;
+    for (std::size_t t = 0; t < frames.size(); ++t) {
+        const auto& frame = frames[t];
+        const bool final = t + 1 == frames.size();
+        const bool right = !chart && t == 2;
+        CAPTURE(t, frame.iterations);
+        const auto& ref = reference[final ? (chart                          ? 4
+                                             : check == WeldCheck::SpinStep ? 2
+                                                                            : 3)
+                                    : t   ? 1
+                                          : 0];
+        REQUIRE(frame.states.size() == 2);
+        REQUIRE(frame.physical.size() == 4);
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto& state = frame.states.values()[i];
+            if (!state) {
+                FAIL("missing member");
+                continue;
+            }
+            REQUIRE(state->accepted().active());
+            const auto& at = state->velocity().time;
+            CHECK(at.step == ((!t || right) ? 0 : 1));
+            CHECK(at.interval == (t > 1 ? 1 : 0));
+            CHECK(at.side == ((!t || right) ? Side::Right : Side::Left));
+            CHECK(state->placement().generations.chart.value() ==
+                  first.value() + (chart && final ? 1U : 0U));
+            if (t) {
+                const auto& parent = frames[t - 1].states.values()[i];
+                if (!parent) {
+                    FAIL("missing ancestor");
+                    continue;
+                }
+                CHECK(state->history().velocity.predecessor == parent->history().velocity.accepted);
+                if (right || chart) {
+                    for (std::size_t n = 0; n < 2; ++n) {
+                        CHECK(state->placement().chart_anchors[n] ==
+                              parent->placement().ends[n].rotation);
+                        if (right) {
+                            CHECK(state->placement().ends[n].rotation ==
+                                  parent->placement().ends[n].rotation);
+                            CHECK(state->placement().ends[n].origin_metres ==
+                                  parent->placement().ends[n].origin_metres);
+                            for (std::size_t j = 0; j < 3; ++j) {
+                                const auto& x = state->velocity()
+                                                    .ends[n]
+                                                    .spatial_rotation_radians_per_second[j];
+                                const auto& y = parent->velocity()
+                                                    .ends[n]
+                                                    .spatial_rotation_radians_per_second[j];
+                                CHECK(x.lower == y.lower);
+                                CHECK(x.upper == y.upper);
+                            }
+                        }
+                    }
+                }
+            }
+            for (std::size_t n = 0; n < 2; ++n) {
+                const auto& r = state->placement().ends[n].rotation;
+                const auto& rate = state->velocity().ends[n].spatial_rotation_radians_per_second;
+                const auto& accel =
+                    frame.physical.values()[2 * i + n].spatial_rotation_radians_per_second_squared;
+                const auto expected = [&](std::size_t base) {
+                    return i + n ? from(exact_decimal(ref[base + i + n - 1])) : m::integer(0);
+                };
+                near(motion_angle(from(r[7]), from(r[4]), work), expected(0));
+                near(from(r[0]), m::integer(1));
+                for (std::size_t j = 0; j < 3; ++j) {
+                    near({from(rate[j].lower).lower, from(rate[j].upper).upper},
+                         j ? m::integer(0) : expected(2));
+                    near(accel[j], j ? m::integer(0) : expected(4));
+                }
+            }
+        }
+        for (std::size_t j = 0; j < 6; ++j)
+            near(frame.reaction[j], j == 3 ? from(exact_decimal(ref[6])) : m::integer(0));
+        if (!t)
+            continue;
+        const auto points = frame.observations.values();
+        REQUIRE(points.size() == (chart ? 2 : 4));
+        CHECK(points[0].has_value() == (t == 1));
+        CHECK(points[1].has_value() == final);
+        if (!chart) {
+            CHECK(points[2].has_value() == right);
+            CHECK(points[3].has_value() == !final);
+        }
+        // Pure torsion leaves the centreline at its reference position.
+        for (std::size_t j = 0; j < points.size(); ++j) {
+            const auto& point = points[j];
+            if (!point)
+                continue;
+            CHECK(point->observation.value() == j + 1);
+            CHECK(point->quantity == (j == 2 ? c::CaseBeamPointQuantity::Acceleration
+                                             : c::CaseBeamPointQuantity::Position));
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto& x = std::get<io::ScaledTwoWord>(point->world_components[k]);
+                const auto words = c::enclosed_linear::word_enclosure(
+                    aero::detail::DoubleWord{x.high, x.low}, work);
+                const auto radius = c::enclosed_linear::finite_word(x.radius);
+                const I bound{m::subtract(words, radius, work).lower,
+                              m::add(words, radius, work).upper};
+                near(m::scale(bound, m::exponent(x.exponent2)),
+                     j != 2 && k == 0 ? from(q("1", "100")) : m::integer(0));
+            }
+        }
+    }
+}
+
+void verify_planar_step(const c::CaseBeamWeldFrame& frame, bool particles) {
+    namespace m = aero::detail::p1;
+    using I = m::Interval;
+    m::Work work{0, 1000000, {}};
+    const auto from = [&](const R& value) {
+        return c::case_pg_intervals::rational(value, limits.algebra.maximum_value_bits, work);
+    };
+    const auto hull = [&](const auto& value) -> I {
+        return {from(value.lower).lower, from(value.upper).upper};
+    };
+    const auto threshold = from(exact_decimal("1e-12"));
+    const auto near = [&](const I& actual, const I& expected) {
+        const auto difference = m::absolute(m::subtract(actual, expected, work));
+        CAPTURE(c::enclosed_linear::outward_word(difference.upper));
+        CHECK(m::compare(difference.upper, threshold.lower) < 0);
+    };
+    // Independently integrated in beam-weld-motion-oracle.py. The six
+    // planar DOFs are repeated for displacement, speed and acceleration.
+    const auto reference = particles ? std::array{"-9.6086554223626307991576819174713e-7",
+                                                  "-0.00017761925557745244920911579470773",
+                                                  "-0.00054708356151458673668775651489444",
+                                                  "-0.000013178787619789111554883146984114",
+                                                  "0.0028081769493007183069652138503082",
+                                                  "0.012352163272879029440668067403296",
+                                                  "-0.00073794473643745004537530997126180",
+                                                  "-0.13641158828348348099260093033553",
+                                                  "-0.42016017524320261377619700343893",
+                                                  "-0.010121308891998037674150256883799",
+                                                  "2.1566798970629516597492842370367",
+                                                  "9.4864613935710946104330757657313",
+                                                  "-0.56674155758396163484823805792906",
+                                                  "-139.38464970392470740104300919127",
+                                                  "181.86462926945524662728890058559",
+                                                  "-7.7731652290544929337473972867579",
+                                                  "811.01935319891968091399286371757",
+                                                  "759.66153452458583525715124963049",
+                                                  "0.034262589101609526937238057716981",
+                                                  "-0.46104570018002774270762381868246",
+                                                  "0.051054610140429461002621921631716"}
+                                     : std::array{"-4.6162214854888016216228292542572e-7",
+                                                  "-0.00019678294425348729546360778040341",
+                                                  "-0.00060584692148542633584757701661820",
+                                                  "-0.000012719058948148889478135221535322",
+                                                  "0.0028048310546710214638264475908577",
+                                                  "0.012469969955518397282429622239015",
+                                                  "-0.00035452581008553996454063328672696",
+                                                  "-0.15112930118667824291605077534982",
+                                                  "-0.46529043570080742593093914876277",
+                                                  "-0.0097682372721783471192078501391276",
+                                                  "2.1541102499873444842187117497787",
+                                                  "9.5769369258381291129059498795638",
+                                                  "-0.27227582214569469276720636420630",
+                                                  "-109.00370641290459220664847461949",
+                                                  "740.03717782176910527866607996104",
+                                                  "-7.5020062250329705875516289068500",
+                                                  "755.76623797850089484592450723162",
+                                                  "392.39918770030335373151324189134",
+                                                  "0.015996684729673261680845709018612",
+                                                  "-0.19141113697797180452392055511894",
+                                                  "0.080128425394448320016376644587721"};
+    const auto entry = [&](std::size_t i) { return from(exact_decimal(reference.at(i))); };
+    REQUIRE(frame.states.size() == 2);
+    REQUIRE(frame.physical.size() == 4);
+    for (std::size_t k = 0; k < 4; ++k) {
+        CAPTURE(k);
+        const auto& slot = frame.states.values()[k / 2];
+        if (!slot) {
+            FAIL("missing member");
+            continue;
+        }
+        REQUIRE(slot->accepted().active());
+        const auto& pose = slot->placement().ends[k % 2];
+        const auto& rate = slot->velocity().ends[k % 2];
+        const auto& acceleration = frame.physical.values()[k];
+        const auto node = (k + 1) / 2;
+        const auto expected = [&](std::size_t j) {
+            return node ? entry(j + 3 * (node - 1)) : m::integer(0);
+        };
+        near(m::subtract(from(pose.origin_metres[0]),
+                         m::scale(m::integer(static_cast<int>(node)), -1), work),
+             expected(0));
+        near(from(pose.origin_metres[1]), expected(1));
+        near(from(pose.origin_metres[2]), m::integer(0));
+        near(motion_angle(from(pose.rotation[3]), from(pose.rotation[0]), work), expected(2));
+        near(from(pose.rotation[8]), m::integer(1));
+        for (std::size_t i = 0; i < 3; ++i) {
+            near(hull(rate.translation_metres_per_second[i]),
+                 i == 2 ? m::integer(0) : expected(6 + i));
+            near(hull(rate.spatial_rotation_radians_per_second[i]),
+                 i == 2 ? expected(8) : m::integer(0));
+            near(acceleration.translation_metres_per_second_squared[i],
+                 i == 2 ? m::integer(0) : expected(12 + i));
+            near(acceleration.spatial_rotation_radians_per_second_squared[i],
+                 i == 2 ? expected(14) : m::integer(0));
+        }
+    }
+    for (std::size_t k = 0; k < 6; ++k)
+        near(frame.reaction[k], k < 2 ? entry(18 + k) : k == 5 ? entry(20) : m::integer(0));
+    REQUIRE(frame.observations.size() == 1);
+    const auto& point = frame.observations.values().front();
+    if (!point) {
+        FAIL("missing tip position");
+        return;
+    }
+    CHECK(point->quantity == c::CaseBeamPointQuantity::Position);
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& x = std::get<io::ScaledTwoWord>(point->world_components[i]);
+        const auto center =
+            c::enclosed_linear::word_enclosure(aero::detail::DoubleWord{x.high, x.low}, work);
+        const auto error = c::enclosed_linear::finite_word(x.radius);
+        const I enclosure{m::subtract(center, error, work).lower,
+                          m::add(center, error, work).upper};
+        near(m::scale(enclosure, m::exponent(x.exponent2)),
+             i == 0   ? m::add(m::integer(1), entry(3), work)
+             : i == 1 ? entry(4)
+                      : m::integer(0));
+    }
+}
+
+void verify_rest_damping(const c::CaseBeamWeldRest& result) {
+    namespace m = aero::detail::p1;
+    // In the straight reference frame B gives du/dx, dv/dx-rz,
+    // dw/dx+ry and the three rotation gradients. Work in twice B
+    // for integer coefficients at L=1/4; the nodal multiplier is 1/16.
+    using Row = std::array<std::int64_t, 30>;
+    std::array<Row, 30> expected{};
+    constexpr std::array<std::int64_t, 6> a{1, 2, -3, 4, -5, 6};
+    for (std::size_t e = 0; e < 4; ++e) {
+        if (e == 2)
+            continue;
+        std::array<Row, 6> b{};
+        for (std::size_t d = 0; d < 6; ++d) {
+            b[d][6 * e + d] = -8;
+            b[d][6 * e + d + 6] = 8;
+        }
+        for (const auto n : {e, e + 1}) {
+            b[1][6 * n + 5] = -1;
+            b[2][6 * n + 4] = 1;
+        }
+        for (std::size_t row = 0; row < 30; ++row)
+            for (std::size_t col = 0; col < 30; ++col) {
+                std::int64_t x{}, y{};
+                for (std::size_t d = 0; d < 6; ++d) {
+                    x += a[d] * b[d][row];
+                    y += a[d] * b[d][col];
+                    if (e == 3)
+                        expected[row][col] +=
+                            static_cast<std::int64_t>(d + 1) * b[d][row] * b[d][col];
+                }
+                expected[row][col] += x * y;
+            }
+    }
+    m::Work work{0, 100000, {}};
+    const auto threshold = m::divide(m::integer(1), m::integer(1000000000000LL), work);
+    const auto near = [&](const auto& value, const auto& reference) {
+        CHECK(m::compare(m::absolute(m::subtract(value, reference, work)).upper, threshold.lower) <
+              0);
+    };
+    const auto blocks = result.damping.values();
+    REQUIRE(blocks.size() == 13);
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        const auto start = 6 * (i / 3);
+        for (std::size_t j = 0; j < 36; ++j) {
+            const auto row = start + (i % 3 == 2 ? 6U : 0U) + j / 6;
+            const auto col = start + (i % 3 == 1 ? 6U : 0U) + j % 6;
+            CAPTURE(row, col);
+            near(blocks[i][j], m::scale(m::integer(expected[row][col]), -4));
+        }
+    }
+    const auto apply = [&](const Row& velocity) {
+        std::array<m::Interval, 30> force{};
+        for (std::size_t i = 0; i < 30; ++i)
+            for (std::size_t j = 0; j < 30; ++j) {
+                const auto row = i / 6, col = j / 6;
+                if (row > col + 1 || col > row + 1 || !velocity[j])
+                    continue;
+                const auto index = 3 * std::min(row, col) + (row == col ? 0U : row < col ? 1U : 2U);
+                const auto term =
+                    m::multiply(blocks[index][6 * (i % 6) + j % 6], m::integer(velocity[j]), work);
+                force[i] = m::add(force[i], term, work);
+            }
+        return force;
+    };
+    // Use the original rows, including the clamped end, for rigid motions.
+    for (std::size_t d = 0; d < 6; ++d) {
+        Row rigid{};
+        for (std::size_t n = 0; n < 5; ++n) {
+            rigid[6 * n + d] = 4;
+            if (d == 4)
+                rigid[6 * n + 2] = -static_cast<std::int64_t>(n);
+            if (d == 5)
+                rigid[6 * n + 1] = static_cast<std::int64_t>(n);
+        }
+        for (const auto& value : apply(rigid))
+            near(value, m::integer(0));
+    }
+    constexpr Row mixed{0, 0, 0,  0, 0,  0, 1, 3, -1, -2, 1, 1, 3, 1, 2,
+                        0, 2, -1, 2, -1, 4, 3, 0, 2,  4,  1, 1, 0, 2, 3};
+    const auto forces = apply(mixed);
+    auto power = m::integer(0);
+    for (std::size_t i = 0; i < mixed.size(); ++i)
+        power = m::add(power, m::multiply(m::integer(mixed[i]), forces[i], work), work);
+    near(power, m::scale(m::integer(4427), -1));
+}
+
 struct TipError {
-    double position{}, angle{};
+    double position{}, angle{}, force{1.}, moment{1.};
+};
+
+void check_weld_cuts(const c::CaseBeamChainEquilibrium& equilibrium,
+                     std::span<const c::CaseBeamWeldMember> members,
+                     const c::CaseBeamMassGenerations& generations,
+                     const structure::detail::BeamLogPrecision& log,
+                     const c::CaseBeamMassLimits& mass, c::CaseBeamInertiaWorkspace& workspace,
+                     core::ResourcePlan& plan, const TipError& previous, TipError& current) {
+    namespace m = aero::detail::p1;
+    namespace en = coupling::detail::enclosed_linear;
+    using Triple = std::array<m::Interval, 3>;
+    const auto count = members.size();
+    REQUIRE(count == equilibrium.trials.size());
+    const auto& last = equilibrium.trials.values().back();
+    if (!last)
+        FAIL("missing free end");
+    m::Work work{0, 100000, {}};
+    const auto from = [&](const R& value) {
+        return c::case_pg_intervals::rational(value, limits.algebra.maximum_value_bits, work);
+    };
+    const auto& tip = last->placement().ends[1].origin_metres;
+    const auto load = m::integer(6);
+    const Triple force{m::integer(0), load, m::integer(0)};
+    const Triple moment{m::negate(m::multiply(from(tip[2]), load, work), work), m::integer(0),
+                        m::multiply(from(tip[0]), load, work)};
+    const auto norm_squared = [&](const Triple& terms) {
+        auto squared = m::integer(0);
+        for (const auto& term : terms) {
+            const auto abs = m::absolute(term);
+            squared = m::add(squared, m::multiply(abs, abs, work), work);
+        }
+        return squared;
+    };
+    const auto collect = [&](m::Bound& maximum, const Triple& actual, const Triple& expected) {
+        Triple delta{};
+        for (std::size_t i = 0; i < 3; ++i)
+            delta[i] = m::subtract(actual[i], expected[i], work);
+        const auto upper = norm_squared(delta).upper;
+        if (m::compare(maximum, upper) < 0)
+            maximum = upper;
+    };
+    m::Bound max_force{}, max_moment{};
+    for (std::size_t member = 0; member < count; ++member) {
+        const auto& solved = equilibrium.trials.values()[member];
+        if (!solved)
+            FAIL("missing equilibrium member");
+        const auto& owner = members[member];
+        for (const int station : {23, 51, 79}) {
+            CAPTURE(member, station);
+            const c::CaseBeamSectionCut cut{q(std::to_string(station), "100"),
+                                            c::CaseBeamCutNormal::Increasing,
+                                            {m::integer(0), m::integer(0), m::integer(0)}};
+            const auto result = take(c::CaseBeamInertiaNewton::recover_section(
+                owner.reference, owner.law, *solved, generations, cut, log, limits, mass, workspace,
+                plan));
+            REQUIRE(result.target == solved->trial().target());
+            collect(max_force, result.total.world_newtons, force);
+            collect(max_moment, result.total.world_newton_metres, moment);
+        }
+    }
+    // The denominator is common to all cuts of one solved chain.
+    const auto relative = [&](const m::Bound& maximum, const Triple& expected) {
+        const auto ratio = m::divide({maximum, maximum}, norm_squared(expected), work);
+        return en::outward_word(m::square_root(ratio, work).upper);
+    };
+    current.force = relative(max_force, force);
+    current.moment = relative(max_moment, moment);
+    CAPTURE(count, current.force, current.moment, work.used);
+    CHECK(current.force < previous.force);
+    CHECK(current.moment < previous.moment);
+    if (count == 32) {
+        CHECK(current.force < .01);
+        CHECK(current.moment < .01);
+    }
+
+    // The external balance is independent. The archived discrete errors
+    // additionally reject replacing recovered resultants by that balance.
+    std::ifstream stream(UVLAS_BEAM_CUT_RECORD);
+    REQUIRE(stream.good());
+    const auto frozen = nlohmann::json::parse(stream);
+    REQUIRE(frozen.at("passed").get<bool>());
+    std::size_t matches = 0;
+    for (const auto& row : frozen.at("records")) {
+        if (row.at("case") != "nonlinear_beam_cut_wrench_vs_boundary_balance")
+            continue;
+        REQUIRE(row.at("no_equilibrium_correction").get<bool>());
+        REQUIRE(row.at("cases").size() == 3);
+        for (const auto& entry : row.at("cases")) {
+            if (entry.at("n").get<std::size_t>() != count)
+                continue;
+            ++matches;
+            CHECK(std::abs(current.force - entry.at("force_error").get<double>()) < 1.e-10);
+            CHECK(std::abs(current.moment - entry.at("moment_error").get<double>()) < 1.e-10);
+        }
+    }
+    REQUIRE(matches == 1);
+}
+struct LinearTip {
+    std::int64_t inverse_height{};
+    double relative{};
 };
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
-                 WeldCheck check = WeldCheck::Normal, TipError* previous = nullptr) {
+                 WeldCheck check = WeldCheck::Normal, TipError* previous = nullptr,
+                 LinearTip* linear_tip = nullptr) {
     namespace m = aero::detail::p1;
     namespace pchip = aero::detail::pchip;
     namespace linear = numerics::linear;
     CAPTURE(section.height, axis);
     const bool axial = check == WeldCheck::Stretch || check == WeldCheck::Stretched;
-    const bool mixed = check == WeldCheck::MixedLoads;
+    const bool follower = check == WeldCheck::Follower;
+    const bool mixed = follower || check == WeldCheck::MixedLoads;
     const bool member_loads = check == WeldCheck::MemberLoads;
     const bool junction = check == WeldCheck::BendJunction;
-    const bool bend = junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
+    const bool curved_case = check == WeldCheck::Curved;
+    const bool bend =
+        curved_case || junction || check == WeldCheck::Bend || check == WeldCheck::BendBranch;
     const bool transverse = check == WeldCheck::Transverse || check == WeldCheck::IterationLimit;
-    const bool dynamic =
-        check == WeldCheck::InitialAcceleration || check == WeldCheck::ColdMismatch;
-    const bool solve = dynamic || transverse || bend || check == WeldCheck::Solve ||
+    const bool particles = check == WeldCheck::ParticleSpectrum;
+    const bool bad_particle =
+        check == WeldCheck::ParticleInvalid || check == WeldCheck::ParticleUnsupported;
+    const bool rest_chain = particles || bad_particle || linear_tip ||
+                            check == WeldCheck::Damping || check == WeldCheck::Spectrum ||
+                            check == WeldCheck::ChangedLast || check == WeldCheck::WrongClamp ||
+                            check == WeldCheck::RestChain || check == WeldCheck::BrokenChain;
+    const bool torsion = check == WeldCheck::SpinStep || check == WeldCheck::SpinEvent ||
+                         check == WeldCheck::SpinChart;
+    const bool timed = torsion ||
+                       (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime) ||
+                       check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend;
+    const bool dynamic = timed || rest_chain || check == WeldCheck::InitialAcceleration ||
+                         check == WeldCheck::ColdMismatch;
+    const bool stronger = check == WeldCheck::CompressionModes;
+    const bool compression = stronger || check == WeldCheck::Compression;
+    const bool preload = curved_case || follower || compression || check == WeldCheck::Preload ||
+                         check == WeldCheck::SidePreload;
+    const bool solve = preload || dynamic || transverse || bend || check == WeldCheck::Solve ||
                        check == WeldCheck::Unsupported || mixed || member_loads ||
                        check == WeldCheck::WrongLoadOwner || check == WeldCheck::WrongOrder;
     const auto source = checked_case_root(input);
@@ -3284,7 +4051,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
     const c::CaseFlowClockLimits clock_limits{
         {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
-        1,
+        torsion ? 2U : 1U,
         3};
     const auto clock =
         take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
@@ -3375,11 +4142,402 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         for (std::size_t i = 0; i < members.size(); ++i)
             CHECK(members[i].trial.trial().target() == original[i]);
     };
+    std::vector<double> components;
+    std::vector<linear::UnitDimensions> modal_units;
+    const auto modes_request = [&](const core::EvaluationTarget& first) {
+        namespace eig = numerics::eigen;
+        const linear::Context context{
+            {first.model, first.model_generation, generations.reference, generations.chart,
+             core::SparsityGeneration{4}, first.numerical_generation, core::ScaleGeneration{6},
+             generations.precision, core::Precision::TwoWord, core::WakePolicyGeneration{8},
+             core::TimeIntervalGeneration{9}, core::BackendGeneration{10}},
+            first.trial,
+            core::ScopeId{12},
+            core::ScopeId{13},
+            0.};
+        const auto order = static_cast<core::Index>(6 * count);
+        components.resize(6 * count);
+        modal_units.resize(6 * count);
+        for (std::size_t i = 0; i < components.size(); ++i) {
+            modal_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
+            components[i] = i % 6 < 3 ? 1. : 2.;
+        }
+        return eig::GeneralizedRequest{
+            {{components, 4.},
+             1.,
+             modal_units,
+             {0, 0, -2, 0, 0, 0, 0},
+             {2, 1, 0, 0, 0, 0, 0},
+             context},
+            {{1e-10, core::ObservationId{20}, core::ScopeId{21}},
+             {1e-8, core::ObservationId{22}, core::ScopeId{23}},
+             {1e-8, core::ObservationId{24}, core::ScopeId{25}},
+             eig::NotRequested{}},
+            {core::Precision::TwoWord,
+             linear::RetainedPrecision{core::NumericalGeneration{52}},
+             {},
+             nullptr},
+            {order, order, {6 * count, 0, 0, 1}, linear::EstimateAdmission{1U << 28U}},
+            {},
+            false};
+    };
+    if (check == WeldCheck::Spectrum || particles) {
+        const auto request = modes_request(original.front());
+        const auto extract = [&](const auto& policy, const auto& ids) {
+            return c::solve_case_weld_rest_modes(source, members, ids, generations, policy, log,
+                                                 chain_limits, mass, 5000000, workspace, plan);
+        };
+        auto above_ceiling = request;
+        above_ceiling.accuracy.residual.budget = std::nextafter(1e-10, 1.);
+        const auto invalid = extract(above_ceiling, original);
+        REQUIRE_FALSE(invalid);
+        CHECK(invalid.error().code == core::FailureCode::InvalidInput);
+        auto stale = original;
+        ++stale.back().revision;
+        const auto wrong = extract(request, stale);
+        REQUIRE_FALSE(wrong);
+        CHECK(wrong.error().code == core::FailureCode::StaleGeneration);
+        auto limited = request;
+        --limited.limits.maximum_results;
+        const auto clipped = extract(limited, original);
+        REQUIRE_FALSE(clipped);
+        CHECK(clipped.error().code == core::FailureCode::ResourceExceeded);
+        unchanged();
+        const auto modes = extract(request, original);
+        unchanged();
+        if (!modes) {
+            FAIL("Weld rest modes failure " << static_cast<int>(modes.error().code) << " at "
+                                            << plan.allocated_bytes());
+            return;
+        }
+        CAPTURE(plan.allocated_bytes(), modes->residual_upper, modes->normalization_upper,
+                modes->orthogonality_upper);
+        REQUIRE(modes->free_coordinates.size() == 6 * count);
+        for (std::size_t i = 0; i < 6 * count; ++i)
+            CHECK(modes->free_coordinates.values()[i] == i + 6);
+        CHECK(modes->residual_upper <= request.accuracy.residual.budget);
+        CHECK(modes->normalization_upper <= 1e-8);
+        CHECK(modes->orthogonality_upper <= 1e-8);
+        const auto& values = std::get<numerics::TwoWord<double>>(modes->eigenvalues.storage());
+        REQUIRE(values.hi.values().size() == 6 * count);
+        const auto& basis = std::get<numerics::TwoWord<double>>(modes->basis.storage());
+        REQUIRE(basis.hi.values().size() == 36 * count * count);
+        const test::weld_spectrum::Reference<50> reference(count, particles);
+        const test::weld_spectrum::Reference<75> refined(count, particles);
+        if (particles) {
+            namespace en = coupling::detail::enclosed_linear;
+            const auto& assembly = modes->original;
+            REQUIRE(assembly.added_particles.size() == 2 * count);
+            CHECK(assembly.evaluations == 1);
+            for (std::size_t k = 0; k < 2 * count; ++k) {
+                const auto& row = assembly.added_particles.values()[k];
+                CHECK(row.mass_id == k + 1);
+                CHECK(row.beam == k / 2 + 1);
+                CHECK(row.member == k / 2);
+                CHECK(row.station_metres == q("1", k % 2 ? "4" : "16"));
+                CHECK(row.mass_kg == q("1", k % 2 ? "50000" : "25000"));
+                CHECK(std::ranges::equal(row.source.values(),
+                                         std::string_view{k % 2 ? "end" : "quarter"}));
+            }
+            REQUIRE(assembly.mass.size() == 3 * count + 1);
+            for (std::size_t k = 0; k < assembly.mass.size(); ++k) {
+                const auto node = k / 3;
+                for (std::size_t r = 0; r < 6; ++r)
+                    for (std::size_t col = 0; col < 6; ++col) {
+                        auto expected = reference.particle_element_mass(r + (k % 3 == 2 ? 6 : 0),
+                                                                        col + (k % 3 == 1 ? 6 : 0));
+                        if (k % 3 == 0) {
+                            if (node == count)
+                                expected = 0;
+                            if (node > 0)
+                                expected += reference.particle_element_mass(r + 6, col + 6);
+                        }
+                        const auto& actual = assembly.mass.values()[k][6 * r + col];
+                        const auto delta = m::subtract(
+                            actual, en::finite_word(expected.convert_to<double>()), work);
+                        CAPTURE(k, r, col);
+                        CHECK(en::outward_word(m::absolute(delta).upper) < 1.e-18);
+                    }
+            }
+        } else
+            CHECK(modes->original.added_particles.size() == 0);
+        using ModeReal = test::weld_spectrum::Reference<75>::Real;
+        ModeReal prior_upper{};
+        for (std::size_t i = 0; i < 6 * count; ++i) {
+            const auto lambda = values.hi.values()[i] + values.lo.values()[i];
+            CAPTURE(i, lambda);
+            REQUIRE(lambda > 0.);
+            const ModeReal retained =
+                ModeReal{values.hi.values()[i]} + ModeReal{values.lo.values()[i]};
+            const auto delta = retained * ModeReal{"1e-8"};
+            CHECK(prior_upper < retained - delta);
+            prior_upper = retained + delta;
+            reference.verify(i, values.hi.values()[i], values.lo.values()[i]);
+            refined.verify(i, values.hi.values()[i], values.lo.values()[i]);
+        }
+        return;
+    }
+    if (rest_chain) {
+        const auto result = c::CaseBeamWeldRest::assemble(source, members, generations, log,
+                                                          chain_limits, mass, workspace, plan);
+        unchanged();
+        if (bad_particle) {
+            REQUIRE_FALSE(result);
+            const auto expected = check == WeldCheck::ParticleInvalid
+                                      ? core::FailureCode::InvalidInput
+                                      : core::FailureCode::Unsupported;
+            CHECK(result.error().code == expected);
+            return;
+        }
+        if (check == WeldCheck::WrongClamp || check == WeldCheck::BrokenChain) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == core::FailureCode::Unsupported);
+            return;
+        }
+        if (!result) {
+            FAIL("Rest assembly failure " << static_cast<int>(result.error().code) << " at "
+                                          << plan.allocated_bytes());
+            return;
+        }
+        CAPTURE(plan.allocated_bytes(), result->scalar_work, result->evaluations);
+        const bool changed = check == WeldCheck::ChangedLast;
+        const bool damping = check == WeldCheck::Damping;
+        CHECK(result->evaluations == (damping ? 3U : changed ? 2U : 1U));
+        REQUIRE(result->nodes.size() == 2 * count);
+        REQUIRE(result->edges.size() == count - 1);
+        REQUIRE(result->stiffness.size() == 3 * count + 1);
+        REQUIRE(result->mass.size() == 3 * count + 1);
+        for (std::size_t i = 0; i < 2 * count; ++i) {
+            const auto& node = result->nodes.values()[i];
+            CHECK(node.target == original[i / 2]);
+            CHECK(node.representative == ((i && i % 2 == 0) ? i - 1 : i));
+        }
+        if (linear_tip) {
+            linear_tip->relative =
+                test::beam_tip::verify(*result, count, linear_tip->inverse_height);
+            return;
+        }
+        // Axial rows including the clamped coordinate. EA/L and rho*A*L/6
+        // use independent exact SI values for each element. The last
+        // member of a nonuniform chain has twice E and three times rho.
+        const auto stiffness = m::integer(static_cast<std::int64_t>(200 * count));
+        const auto mass_unit = from(q("23", std::to_string(300000 * count)));
+        const auto bound = from(exact_decimal("1e-12"));
+        for (std::size_t i = 0; i < 3 * count + 1; ++i) {
+            const auto node = i / 3;
+            const auto factor = [&](std::int64_t last) {
+                const auto weight = [&](std::size_t e) {
+                    return changed && e + 1 == count ? last : 1;
+                };
+                if (i % 3)
+                    return weight(node);
+                return (node ? weight(node - 1) : 0) + (node < count ? weight(node) : 0);
+            };
+            const auto near = [&](const auto& value, const auto& expected) {
+                CHECK(m::compare(m::absolute(m::subtract(value, expected, work)).upper,
+                                 bound.lower) < 0);
+            };
+            CAPTURE(i);
+            near(result->stiffness.values()[i][0],
+                 m::multiply(stiffness, m::integer((i % 3 ? -1 : 1) * factor(2)), work));
+            near(result->mass.values()[i][0],
+                 m::multiply(mass_unit, m::integer((i % 3 ? 1 : 2) * factor(3)), work));
+        }
+        if (damping)
+            verify_rest_damping(*result);
+        else if (!changed)
+            test::fixed_free::verify(*result, count);
+        return;
+    }
     if (dynamic) {
         const auto threshold = from(exact_decimal("1e-12"));
         const c::CaseBeamInitialStateAccuracy accuracy{
             threshold, threshold,
             c::CaseBeamCaseTranslationRateScales{{m::integer(1), m::integer(1), m::integer(1)}}};
+        if (timed) {
+            const auto& model = members.front().trial.trial().model();
+            const BeamAlgebraicConsumer consumer;
+            std::array<double, 12> scale{};
+            scale.fill(1.);
+            std::array<linear::UnitDimensions, 12> chart_units{}, force_units{};
+            for (std::size_t i = 0; i < 12; ++i) {
+                chart_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 0), 0, 0, 0, 0, 0, 0};
+                force_units[i] = {static_cast<std::int8_t>(i % 6 < 3 ? 1 : 2), 1, -2, 0, 0, 0, 0};
+            }
+            const linear::Context context{
+                {model.fingerprint(), model.generation(), generations.reference, generations.chart,
+                 core::SparsityGeneration{4}, core::NumericalGeneration{1},
+                 core::ScaleGeneration{6}, generations.precision, core::Precision::Binary64,
+                 core::WakePolicyGeneration{8}, core::TimeIntervalGeneration{9},
+                 core::BackendGeneration{10}},
+                core::TrialId{1},
+                core::ScopeId{12},
+                core::ScopeId{13},
+                0.};
+            const c::CaseBeamEndpointBalanceRequest correction{
+                {scale, scale, chart_units, force_units, context},
+                {linear::RetainedPrecision{core::NumericalGeneration{31}}, {}, consumer},
+                {linear::Norm::Infinity, 1e-12, 0., 1e-12, core::ObservationId{20},
+                 core::ObservationId{21}},
+                {12, 1, 5, 5, linear::EstimateAdmission{1U << 20U}},
+                {1e-12, 1e-12, 5e-13, 0.},
+                core::RhsGeneration{32},
+                20'000'000,
+                c::J1EndpointRefinement{core::RhsGeneration{33}, core::NumericalGeneration{34}}};
+            auto too_short = clock_limits;
+            too_short.maximum_steps_per_interval =
+                (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime) ? 1 : 0;
+            const auto rejected = c::run_case_beam_weld_interval(
+                source, members, generations, clock, too_short, log, chain_limits, mass, accuracy,
+                correction, workspace, plan);
+            REQUIRE_FALSE(rejected);
+            CHECK(rejected.error().code == core::FailureCode::ResourceExceeded);
+            unchanged();
+            const auto run = c::run_case_beam_weld_interval(source, members, generations, clock,
+                                                            clock_limits, log, chain_limits, mass,
+                                                            accuracy, correction, workspace, plan);
+            unchanged();
+            if (!run)
+                FAIL("weld step failure " << static_cast<int>(run.error().code) << " at "
+                                          << plan.allocated_bytes() << " bytes");
+            CAPTURE(run->iterations, plan.allocated_bytes());
+            if (torsion) {
+                verify_spin(*run, check, generations.chart);
+                return;
+            }
+            if (check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend) {
+                REQUIRE(run->frames.size() == 2);
+                verify_planar_step(run->frames.values()[1], check == WeldCheck::ParticleBend);
+                return;
+            }
+            // The axial oracles use independent velocity unknowns.
+            const auto reference =
+                check == WeldCheck::ParticleTime
+                    ? std::array{std::array{q("0"), q("0"), q("0"), q("0"), q("-6352848", "84313"),
+                                            q("24995088", "84313"), q("-9867017", "21078250")},
+                                 std::array{q("226332081", "5509259661824"),
+                                            q("558032139", "5509259661824"),
+                                            q("678996243", "21520545554"),
+                                            q("1674096417", "21520545554"),
+                                            q("56162501426056104", "907230878647201"),
+                                            q("-80276115459255624", "907230878647201"),
+                                            q("-301179825661389959", "226807719661800250")},
+                                 std::array{
+                                     q("2549152035992077395", "29640568380274506682624"),
+                                     q("4535072669304737505", "29640568380274506682624"),
+                                     q("2776666248484114311", "115783470235447291729"),
+                                     q("1596061939968652509", "115783470235447291729"),
+                                     q("-1608286933254146736384", "115783470235447291729"),
+                                     q("-7997256290286264957696", "115783470235447291729"),
+                                     q("-102971353850842044418661", "28945867558861822932250")}}
+                    : std::array{
+                          std::array{q("0"), q("0"), q("0"), q("0"), q("-12000", "161"),
+                                     q("48000", "161"), q("-2", "7")},
+                          std::array{q("27640875", "620161473088"), q("32608875", "310080736544"),
+                                     q("331690500", "9690023017"), q("782613000", "9690023017"),
+                                     q("99153005046000", "1560093705737"),
+                                     q("-135792020184000", "1560093705737"),
+                                     q("-104403327284", "67830161119")},
+                          std::array{q("247885657498470625", "3004689474239673033248"),
+                                     q("224406873079230625", "1502344737119836516624"),
+                                     q("1663804340602977000", "93896546069989782289"),
+                                     q("660145929931842000", "93896546069989782289"),
+                                     q("-2013424971845637888000", "93896546069989782289"),
+                                     q("-7258550820817448448000", "93896546069989782289"),
+                                     q("-317575200931829893154", "93896546069989782289")}};
+            REQUIRE(run->frames.size() == reference.size());
+            const auto near = [&](const m::Interval& actual, const m::Interval& expected) {
+                const auto error = m::absolute(m::subtract(actual, expected, work));
+                CAPTURE(c::enclosed_linear::outward_word(error.upper));
+                CHECK(m::compare(error.upper, threshold.lower) < 0);
+            };
+            const auto frames = run->frames.values();
+            for (std::size_t t = 0; t < frames.size(); ++t) {
+                const auto& frame = frames[t];
+                const auto& exact = reference[t];
+                CAPTURE(t, frame.iterations);
+                REQUIRE(frame.states.size() == 2);
+                REQUIRE(frame.physical.size() == 4);
+                for (const auto bound : frame.qualification)
+                    CHECK(bound <= 1.);
+                for (std::size_t i = 0; i < 2; ++i) {
+                    const auto& slot = frame.states.values()[i];
+                    if (!slot) {
+                        FAIL("missing accepted member");
+                        continue;
+                    }
+                    const auto& state = *slot;
+                    REQUIRE(state.accepted().active());
+                    CHECK(state.velocity().time.step == t);
+                    if (t) {
+                        const auto& older = frames[t - 1].states.values()[i];
+                        if (!older) {
+                            FAIL("missing previous member");
+                            continue;
+                        }
+                        CHECK(state.history().velocity.predecessor ==
+                              older->history().velocity.accepted);
+                    }
+                    for (std::size_t j = 0; j < 2; ++j) {
+                        const auto index = i + j;
+                        const auto& pose = state.placement().ends[j];
+                        const auto& speed = state.velocity().ends[j];
+                        const auto& accel = frame.physical.values()[2 * i + j];
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            const auto value = [&](std::size_t base) {
+                                return index && k == 0 ? from(exact[base + index - 1])
+                                                       : m::integer(0);
+                            };
+                            const auto position = m::add(
+                                value(0),
+                                m::scale(m::integer(k == 0 ? static_cast<int>(index) : 0), -1),
+                                work);
+                            near(from(pose.origin_metres[k]), position);
+                            const auto& rate = speed.translation_metres_per_second[k];
+                            near({from(rate.lower).lower, from(rate.upper).upper}, value(2));
+                            near(accel.translation_metres_per_second_squared[k], value(4));
+                            near(accel.spatial_rotation_radians_per_second_squared[k],
+                                 m::integer(0));
+                        }
+                    }
+                }
+                for (std::size_t j = 0; j < 6; ++j)
+                    near(frame.reaction[j], j ? m::integer(0) : from(exact[6]));
+                if (t == 0)
+                    continue;
+                REQUIRE(frame.observations.size() == 3);
+                for (std::size_t j = 0; j < 3; ++j) {
+                    const auto& point = frame.observations.values()[j];
+                    if ((t == 1) != (j == 0)) {
+                        CHECK_FALSE(point);
+                        continue;
+                    }
+                    if (!point) {
+                        FAIL("missing observation");
+                        continue;
+                    }
+                    CHECK(point->observation.value() == j + 1);
+                    CHECK(point->quantity == (j == 0   ? c::CaseBeamPointQuantity::Position
+                                              : j == 1 ? c::CaseBeamPointQuantity::Velocity
+                                                       : c::CaseBeamPointQuantity::Acceleration));
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        const auto& x = std::get<io::ScaledTwoWord>(point->world_components[k]);
+                        const auto words = c::enclosed_linear::word_enclosure(
+                            aero::detail::DoubleWord{x.high, x.low}, work);
+                        const auto radius = c::enclosed_linear::finite_word(x.radius);
+                        const m::Interval bound{m::subtract(words, radius, work).lower,
+                                                m::add(words, radius, work).upper};
+                        const auto station =
+                            m::add(from(q("1", "100")),
+                                   m::divide(from(exact[0]), m::integer(50), work), work);
+                        const auto expected = j == 0 ? station : from(exact[j == 1 ? 3 : 5]);
+                        near(m::scale(bound, m::exponent(x.exponent2)),
+                             k == 0 ? expected : m::integer(0));
+                    }
+                }
+            }
+            return;
+        }
         const auto recovered =
             c::recover_case_weld_acceleration(source, members, generations, clock, clock_limits,
                                               log, chain_limits, mass, accuracy, workspace, plan);
@@ -3448,9 +4606,168 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         return;
     }
     if (solve) {
-        const auto result =
-            c::solve_case_beam_chain(source, members, generations, clock, clock_limits, log,
-                                     chain_limits, mass, workspace, plan);
+        const auto evaluate_chain = [&]() -> core::Result<c::CaseBeamChainEquilibrium> {
+            if (!preload)
+                return c::solve_case_beam_chain(source, members, generations, clock, clock_limits,
+                                                log, chain_limits, mass, workspace, plan);
+            auto loaded =
+                c::CaseBeamWeldPreload::solve(source, members, generations, clock, clock_limits,
+                                              log, chain_limits, mass, workspace, plan);
+            if (!loaded)
+                return std::unexpected(loaded.error());
+            const auto& data = loaded->view();
+            CAPTURE(data.scalar_work, plan.allocated_bytes());
+            CHECK(data.scalar_work > data.state.scalar_work);
+            CHECK(data.scalar_work <= mass.maximum_scalar_work);
+            const auto expected = std::make_unique<test::preload::Reference>();
+            for (std::size_t i = 0; i < 4; ++i) {
+                if (curved_case)
+                    test::curved::assemble(*expected, i, axis);
+                else
+                    test::preload::assemble(*expected, i, stronger ? -3 : compression ? -1 : 1);
+            }
+            if (follower)
+                test::preload::follow(*expected);
+            const auto threshold = from(exact_decimal("1e-12"));
+            const auto verify = [&](const auto& buffer, const auto& matrix, std::string_view name) {
+                REQUIRE(buffer.size() == 13);
+                for (std::size_t block = 0; block < 13; ++block)
+                    for (std::size_t i = 0; i < 36; ++i) {
+                        const auto row = 6 * ((block + 1) / 3) + i / 6;
+                        const auto column = 6 * (block / 3 + (block % 3 == 1 ? 1U : 0U)) + i % 6;
+                        const auto& entry = matrix[row][column];
+                        const auto exact =
+                            from(q(numerator(entry).str(), denominator(entry).str()));
+                        const auto diff =
+                            m::absolute(m::subtract(buffer.values()[block][i], exact, work));
+                        CAPTURE(name, row, column, c::enclosed_linear::outward_word(diff.upper));
+                        CHECK(m::compare(diff.upper, threshold.lower) < 0);
+                    }
+            };
+            verify(data.stiffness, expected->stiffness, "K");
+            verify(data.mass, expected->mass, "M");
+            verify(data.damping, expected->damping, "C");
+            std::vector<core::EvaluationTarget> solved;
+            for (const auto& trial : data.state.trials.values()) {
+                if (!trial)
+                    FAIL("missing loaded trial");
+                solved.push_back(trial->placement().target);
+            }
+            REQUIRE(solved.size() == 4);
+            const auto request = modes_request(solved.front());
+            const auto extract = [&](const auto& policy, const auto& targets) {
+                return c::solve_case_weld_preload_modes(source, *loaded, targets, generations,
+                                                        policy, chain_limits, mass, 5000000, plan);
+            };
+            if (follower || curved_case) {
+                const auto nonsymmetric = extract(request, solved);
+                REQUIRE_FALSE(nonsymmetric);
+                CHECK(nonsymmetric.error().code == core::FailureCode::Unsupported);
+            } else {
+                auto stale = solved;
+                stale.back() = original.back();
+                const auto wrong = extract(request, stale);
+                REQUIRE_FALSE(wrong);
+                CHECK(wrong.error().code == core::FailureCode::StaleGeneration);
+                auto wrong_context = request;
+                wrong_context.scales.context.trial = original.front().trial;
+                const auto previous_modes = extract(wrong_context, solved);
+                REQUIRE_FALSE(previous_modes);
+                CHECK(previous_modes.error().code == core::FailureCode::StaleGeneration);
+                auto wrong_matrix = request;
+                wrong_matrix.scales.context.cache.matrix = original.front().numerical_generation;
+                const auto old_matrix = extract(wrong_matrix, solved);
+                REQUIRE_FALSE(old_matrix);
+                CHECK(old_matrix.error().code == core::FailureCode::StaleGeneration);
+                auto above_ceiling = request;
+                above_ceiling.accuracy.residual.budget = std::nextafter(1e-10, 1.);
+                const auto invalid = extract(above_ceiling, solved);
+                REQUIRE_FALSE(invalid);
+                CHECK(invalid.error().code == core::FailureCode::InvalidInput);
+                auto insufficient = request;
+                --insufficient.limits.maximum_results;
+                const auto reduced = extract(insufficient, solved);
+                REQUIRE_FALSE(reduced);
+                CHECK(reduced.error().code == core::FailureCode::ResourceExceeded);
+                const auto start_bytes = plan.allocated_bytes();
+                const auto modes = extract(request, solved);
+                if (!modes)
+                    FAIL("loaded modes failure " << static_cast<int>(modes.error().code));
+                CAPTURE(plan.allocated_bytes(), modes->residual_upper, modes->normalization_upper,
+                        modes->orthogonality_upper);
+                CHECK(modes->residual_upper <= request.accuracy.residual.budget);
+                CHECK(modes->normalization_upper <= 1.e-8);
+                CHECK(modes->orthogonality_upper <= 1.e-8);
+                REQUIRE(modes->original.targets.size() == 4);
+                for (std::size_t i = 0; i < 4; ++i)
+                    CHECK(modes->original.targets.values()[i] == solved[i]);
+                REQUIRE(modes->free_coordinates.size() == 24);
+                const auto& values =
+                    std::get<numerics::TwoWord<double>>(modes->eigenvalues.storage());
+                REQUIRE(values.hi.values().size() == 24);
+                using Rat = test::preload::Q;
+                const auto& basis = std::get<numerics::TwoWord<double>>(modes->basis.storage());
+                REQUIRE(basis.hi.values().size() == 24 * 24);
+                REQUIRE(basis.lo.values().size() == 24 * 24);
+                REQUIRE(modes->clamp_reactions.size() == 24);
+                const auto charged = plan.allocated_bytes() - start_bytes;
+                REQUIRE(charged >= 24 * sizeof(c::CaseBeamWeldTangent));
+                core::ResourcePlan short_plan{charged - 1};
+                const auto short_result =
+                    c::solve_case_weld_preload_modes(source, *loaded, solved, generations, request,
+                                                     chain_limits, mass, 5000000, short_plan);
+                REQUIRE_FALSE(short_result);
+                CHECK(short_result.error().code == core::FailureCode::ResourceExceeded);
+                CHECK(short_plan.remaining_bytes() == 24 * sizeof(c::CaseBeamWeldTangent) - 1);
+                std::vector<test::preload::Column> expanded(24);
+                for (std::size_t row = 0; row < 24; ++row) {
+                    const auto dof = modes->free_coordinates.values()[row];
+                    REQUIRE(dof == row + 6);
+                    for (std::size_t col = 0; col < 24; ++col) {
+                        const auto slot = col * 24 + row;
+                        expanded[col][dof] =
+                            Rat{basis.hi.values()[slot]} + Rat{basis.lo.values()[slot]};
+                    }
+                }
+                const Rat tolerance = Rat{1} / 100000000;
+                const auto negative = test::preload::below(*expected, Rat{0});
+                CHECK(negative == (stronger ? 1U : 0U));
+                for (std::size_t i = 0; i < 24; ++i) {
+                    const Rat lambda = Rat{values.hi.values()[i]} + Rat{values.lo.values()[i]};
+                    const Rat delta = abs(lambda) / 100000000;
+                    CAPTURE(i, values.hi.values()[i], values.lo.values()[i]);
+                    CHECK((lambda < 0) == (i < negative));
+                    CHECK(test::preload::below(*expected, lambda - delta) == i);
+                    CHECK(test::preload::below(*expected, lambda + delta) == i + 1);
+                    const auto audit = test::preload::inspect(*expected, expanded, i, lambda);
+                    CAPTURE(charged, audit.residual.convert_to<double>(),
+                            audit.normalization.convert_to<double>(),
+                            audit.gram_row.convert_to<double>());
+                    CHECK(audit.residual <= Rat{1} / 10000000000LL);
+                    CHECK(audit.normalization <= tolerance);
+                    CHECK(audit.gram_row <= tolerance);
+                    const auto& clamp = modes->clamp_reactions.values()[i];
+                    for (std::size_t j = 0; j < 6; ++j) {
+                        const auto& entry = audit.reaction[j];
+                        const auto exact =
+                            from(q(numerator(entry).str(), denominator(entry).str()));
+                        const auto& value =
+                            j < 3 ? clamp.force_newtons[j] : clamp.moment_newton_metres[j - 3];
+                        const auto diff = m::absolute(m::subtract(value, exact, work));
+                        CAPTURE(j, c::enclosed_linear::outward_word(diff.upper));
+                        CHECK(m::compare(diff.upper, threshold.lower) < 0);
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < solved.size(); ++i) {
+                const auto& trial = data.state.trials.values()[i];
+                if (!trial)
+                    FAIL("lost loaded trial");
+                CHECK(trial->trial().target() == solved[i]);
+            }
+            return std::move(*loaded).release_state();
+        };
+        const auto result = evaluate_chain();
         unchanged();
         if (check == WeldCheck::IterationLimit) {
             REQUIRE_FALSE(result);
@@ -3462,8 +4779,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             CHECK(result.error().code == core::FailureCode::ChartSingular);
             return;
         }
-        if (check == WeldCheck::Unsupported || check == WeldCheck::WrongLoadOwner ||
-            check == WeldCheck::WrongOrder) {
+        if (check == WeldCheck::SidePreload || check == WeldCheck::Unsupported ||
+            check == WeldCheck::WrongLoadOwner || check == WeldCheck::WrongOrder) {
             REQUIRE_FALSE(result);
             const auto expected =
                 check == WeldCheck::WrongLoadOwner ? core::FailureCode::InvalidInput
@@ -3510,8 +4827,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 return en::outward_word(
                     m::absolute(m::subtract(value, en::finite_word(reference), work)).upper);
             };
-            const TipError current{std::hypot(error(x, xx), error(y, yy)) / std::hypot(xx - 1, yy),
-                                   error(angle, rotation) / rotation};
+            TipError current{std::hypot(error(x, xx), error(y, yy)) / std::hypot(xx - 1, yy),
+                             error(angle, rotation) / rotation};
             CAPTURE(current.position, current.angle);
             CHECK(current.position < previous->position);
             CHECK(current.angle < previous->angle);
@@ -3519,6 +4836,9 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 CHECK(current.position < 0.01);
                 CHECK(current.angle < 0.01);
             }
+            if (count >= 8)
+                check_weld_cuts(*result, members, generations, log, mass, workspace, plan,
+                                *previous, current);
             *previous = current;
             const auto torque = m::multiply(x, m::integer(-6), work);
             const auto reaction = axis == 1 ? 6 : -6;
@@ -3630,13 +4950,17 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             return;
         }
         // The extra 7 N at the clamp changes the reaction, but no cut force.
-        const int reaction = mixed ? -37 : -30;
-        CHECK(result->reaction_newtons[0] == q(std::to_string(reaction)));
-        CHECK(result->reaction_newtons[1] == q("0"));
+        const int reaction = mixed ? -37 : stronger ? 90 : compression ? 30 : -30;
+        const std::size_t along = follower ? 1U : 0U;
+        CHECK(result->reaction_newtons[along] == q(std::to_string(reaction)));
+        CHECK(result->reaction_newtons[1 - along] == q("0"));
         CHECK(result->reaction_newtons[2] == q("0"));
         REQUIRE(result->trials.size() == 4);
         // In millimetres the four elongations are 0.375, 0.375, 0.25, 0.125.
-        constexpr std::array positions{"0", "0.250375", "0.50075", "0.751", "1.001125"};
+        const auto positions =
+            stronger      ? std::array{"0", "0.248875", "0.49775", "0.747", "0.996625"}
+            : compression ? std::array{"0", "0.249625", "0.49925", "0.749", "0.998875"}
+                          : std::array{"0", "0.250375", "0.50075", "0.751", "1.001125"};
         const auto close = [&](const auto& measured, int expected) {
             CHECK(m::compare(m::absolute(m::subtract(measured, m::integer(expected), work)).upper,
                              from(exact_decimal("1e-12")).lower) < 0);
@@ -3651,8 +4975,8 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 const auto& node = result->equilibrium.nodes.values()[2 * i + j];
                 CHECK(node.target == placement.target);
                 CHECK(placement.target != original[i]);
-                CHECK(candidate.origin_metres[0] == exact_decimal(positions.at(i + j)));
-                CHECK(candidate.origin_metres[1].sign() == 0);
+                CHECK(candidate.origin_metres[along] == exact_decimal(positions.at(i + j)));
+                CHECK(candidate.origin_metres[1 - along].sign() == 0);
                 CHECK(candidate.origin_metres[2].sign() == 0);
                 CHECK(candidate.rotation == members[i].trial.placement().ends[j].rotation);
                 for (std::size_t k = 0; k < 3; ++k) {
@@ -3663,10 +4987,13 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                                                            ? std::array{0, 0, 0, 0, 10, 0, 0, 20}
                                                            : std::array{0, 0, 0, 10, 0, 0, 0, 20};
                     const auto force = (j == 0 ? -internal : internal) - applied[2 * i + j];
-                    close(node.original.world_newtons[k], k == 0 ? force : 0);
+                    close(node.original.world_newtons[k], k == along ? (stronger      ? -3 * force
+                                                                        : compression ? -force
+                                                                                      : force)
+                                                                     : 0);
                     close(node.original.right_chart_newton_metres[k], 0);
                     if (node.representative == 2 * i + j) {
-                        close(node.force_newtons[k], i + j == 0 && k == 0 ? reaction : 0);
+                        close(node.force_newtons[k], i + j == 0 && k == along ? reaction : 0);
                         close(node.moment_newton_metres[k], 0);
                     }
                 }
@@ -3855,6 +5182,305 @@ void clamp_chain(a::JsonToken& model) {
       "translation":{"kind":"constant","value":[0,0,0]},"rotation_vector":{"kind":"constant","value":[0,0,0]},"events":[]}}])"));
 }
 
+TEST_CASE("Fixed-free linear tip deflections converge across three thicknesses",
+          "[.beam-weld-linear-tip][V-BEAM][BM-D01][BM-D02][BM-D06][CN-D04][FD-05][verification]") {
+    constexpr std::array<std::int64_t, 3> inverse_heights{10, 100, 10000};
+    std::array<double, 3> previous{1., 1., 1.};
+    for (const auto count : {4U, 8U, 16U, 32U}) {
+        for (std::size_t i = 0; i < bend_sections.size(); ++i) {
+            const auto& section = bend_sections[i];
+            auto input = weld_input(section, true, count);
+            clamp_chain(input.field("model"));
+            input.field("resources")
+                .field("input")
+                .set("maximum_typed_bytes", a::parse(std::to_string(1000000 * (count / 4))));
+            configure_beam_wall_budget(input);
+            LinearTip tip{inverse_heights[i]};
+            verify_weld(input, section, 0, WeldCheck::RestChain, nullptr, &tip);
+            CAPTURE(count, section.height, tip.relative, previous[i]);
+            REQUIRE(tip.relative > 0.);
+            CHECK(tip.relative <= previous[i]);
+            if (count == 32)
+                CHECK(tip.relative <= .01);
+            previous[i] = tip.relative;
+        }
+        const auto spread = std::ranges::minmax(previous);
+        CAPTURE(count, spread.min, spread.max);
+        CHECK(spread.max <= 2 * spread.min);
+    }
+}
+
+TEST_CASE(
+    "Welded original damping retains mixed viscosity and vanishes on rigid motion",
+    "[.beam-weld-damping][V-BEAM][BM-D01][SI-D05][SI-D09][CN-D04][FD-05][verification][negative]") {
+    constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
+                                  "6.645658370790637867408353926e-11"};
+    auto input = weld_input(section, true, 4);
+    auto& model = input.field("model");
+    clamp_chain(model);
+    auto& beams = model.field("beams").elements;
+    const auto rank_one = a::parse(R"([[1,2,-3,4,-5,6],[2,4,-6,8,-10,12],[-3,-6,9,-12,15,-18],
+                                  [4,8,-12,16,-20,24],[-5,-10,15,-20,25,-30],[6,12,-18,24,-30,36]])");
+    beams[0].set("viscosity", rank_one);
+    beams[1].set("viscosity", rank_one);
+    beams[3].set("viscosity", a::parse(R"([[2,2,-3,4,-5,6],[2,6,-6,8,-10,12],[-3,-6,12,-12,15,-18],
+                                  [4,8,-12,20,-20,24],[-5,-10,15,-20,30,-30],[6,12,-18,24,-30,42]])"));
+    configure_beam_wall_budget(input);
+    verify_weld(input, section, 0, WeldCheck::Damping);
+}
+
+TEST_CASE("Particle masses on welded beams contribute only through centerline velocity",
+          "[.beam-particles][V-BEAM][V-JOINT][CN-D05][CN-D06][BM-D06][EIG-03][FD-05]"
+          "[verification][negative]") {
+    constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
+                                  "6.645658370790637867408353926e-11"};
+    auto input = weld_input(section, true, 4);
+    auto& model = input.field("model");
+    clamp_chain(model);
+    configure_beam_wall_budget(input);
+    auto& rows = model.field("masses").elements;
+    for (std::size_t i = 0; i < 4; ++i) {
+        for (const bool end : {false, true}) {
+            auto particle = a::parse(
+                R"({"kind":"particle","id":"1","target":{"target":{"kind":"beam","id":"1"},"coordinates":[0.0625,0,0],"side":"interior"},"mass":0.00004,"ledger":{"kind":"add","source":"quarter","owner":{"kind":"beam","id":"1"}}})");
+            particle.set("id", a::string(std::to_string(rows.size() + 1)));
+            particle.field("target").field("target").set("id", a::string(std::to_string(i + 1)));
+            particle.field("ledger").field("owner").set("id", a::string(std::to_string(i + 1)));
+            if (end) {
+                particle.field("target").set("coordinates", a::parse("[0.25,0,0]"));
+                particle.set("mass", a::parse("0.00002"));
+                particle.field("ledger").set("source", a::string("end"));
+            }
+            rows.push_back(std::move(particle));
+        }
+    }
+    auto check = WeldCheck::ParticleSpectrum;
+    SECTION("Two translational masses per member") {}
+    SECTION("Duplicate source on one owner") {
+        rows.back().field("ledger").set("source", a::string("quarter"));
+        check = WeldCheck::ParticleInvalid;
+    }
+    SECTION("Ledger owner differs from target") {
+        rows.back().field("ledger").field("owner").set("id", a::string("1"));
+        check = WeldCheck::ParticleInvalid;
+    }
+    SECTION("Station past the member end") {
+        rows.back().field("target").set("coordinates", a::parse("[0.251,0,0]"));
+        check = WeldCheck::ParticleInvalid;
+    }
+    SECTION("Replacement does not silently become addition") {
+        rows.back().field("ledger").set("kind", a::string("replace"));
+        rows.back().field("ledger").set("replaced", a::parse(R"(["7"])"));
+        check = WeldCheck::ParticleUnsupported;
+    }
+    verify_weld(input, section, 0, check);
+}
+
+TEST_CASE("Welded beams retain every free coordinate in one generalized spectrum",
+          "[.beam-weld-spectrum][N4-07][V-BEAM][BM-D01][BM-D03]"
+          "[CN-D04][FD-05][EIG-03][verification][negative]") {
+    constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
+                                  "6.645658370790637867408353926e-11"};
+    for (const auto count : {16U, 32U, 64U}) {
+        auto input = weld_input(section, true, count);
+        auto& model = input.field("model");
+        clamp_chain(model);
+        input.field("resources")
+            .field("input")
+            .set("maximum_typed_bytes", a::parse(std::to_string(1000000 * (count / 4))));
+        configure_beam_wall_budget(input);
+        verify_weld(input, section, 0, WeldCheck::Spectrum);
+        if (count == 16) {
+            // Rz * Ry with both cosines 3/5 and sines 4/5. The first
+            // material axis then projects onto all three world axes.
+            const auto rotation = a::parse("[[0.36,-0.8,0.48],[0.48,0.6,0.64],[-0.8,0,0.6]]");
+            model.field("supports")
+                .elements.front()
+                .field("motion")
+                .field("origin")
+                .set("rotation", rotation);
+            auto& members = model.field("beams").elements;
+            auto& states = input.field("initial").field("state").field("beams").elements;
+            for (std::size_t i = 0; i < count; ++i) {
+                for (std::size_t j = 0; j < 2; ++j) {
+                    const auto station = static_cast<double>(i + j) / 16.;
+                    const auto xyz = a::parse("[" + std::to_string(0.36 * station) + "," +
+                                              std::to_string(0.48 * station) + "," +
+                                              std::to_string(-0.8 * station) + "]");
+                    auto& node = members[i].field("nodes").elements[j];
+                    node.set("rotation", rotation);
+                    node.set("origin", xyz);
+                    auto& pose = states[i].field("nodes").elements[j];
+                    pose.set("rotation", rotation);
+                    pose.set("position", xyz);
+                }
+            }
+            verify_weld(input, section, 0, WeldCheck::Spectrum);
+        }
+    }
+}
+
+TEST_CASE(
+    "Explicit welded rest beams supply assembled fixed-free modal operators",
+    "[.beam-weld-rest][V-BEAM][BM-D01][BM-D03][EIG-03][CN-D04][FD-05][verification][negative]") {
+    constexpr BendSection section{"0.001", "1.666666666666666666666666667e-4",
+                                  "6.645658370790637867408353926e-11"};
+    for (const auto count : {16U, 32U, 64U}) {
+        auto input = weld_input(section, true, count);
+        auto& model = input.field("model");
+        clamp_chain(model);
+        input.field("resources")
+            .field("input")
+            .set("maximum_typed_bytes", a::parse(std::to_string(1000000 * (count / 4))));
+        configure_beam_wall_budget(input);
+        verify_weld(input, section, 0, WeldCheck::RestChain);
+        if (count == 16) {
+            auto& last = model.field("beams").elements.back().field("section");
+            last.set("young", a::parse("2000000"));
+            last.set("density", a::parse("6.9"));
+            verify_weld(input, section, 0, WeldCheck::ChangedLast);
+            auto& motion = model.field("supports").elements.front().field("motion").field("origin");
+            motion.set("origin", a::parse("[0.01,0,0]"));
+            verify_weld(input, section, 0, WeldCheck::WrongClamp);
+            motion.set("origin", a::parse("[0,0,0]"));
+            model.field("joints").elements.pop_back();
+            verify_weld(input, section, 0, WeldCheck::BrokenChain);
+        }
+    }
+}
+
+void welded_spin_input(WeldCheck check) {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true, 2);
+    clamp_chain(input.field("model"));
+    const bool chart = check == WeldCheck::SpinChart;
+    const bool event = check == WeldCheck::SpinEvent;
+    input.field("resources").set("maximum_wall_seconds", a::parse("600"));
+    configure_beam_wall_budget(input);
+    input.field("analysis").set("loads", a::parse(R"([
+        {"kind":"couple","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.5,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[0.05,0,0]}}
+    ])"));
+    if (event)
+        input.field("analysis").field("loads").elements.front().set("series", a::parse(R"({
+        "kind":"pchip","times":[0.001953125,0.00390625],"values":[[0.05,0,0],[0.15,0,0]],"outside":{"kind":"hold"}})"));
+    if (chart)
+        extend_beam_observations(input, {"0.00390625"});
+    else {
+        extend_beam_observations(
+            input, {event ? "0.00390625" : "0.0029296875", "0.001953125", "0.001953125"});
+        auto& points = input.field("observations").elements;
+        points[2].field("comparison").set("side", a::string("right"));
+        points[2].set("quantity", a::string("acceleration"));
+        points[3].field("comparison").set("side", a::string("both"));
+    }
+    auto& intervals = input.field("analysis").field("intervals");
+    intervals = a::parse(R"([
+        {"start":0,"end":0.001953125,"step":0.001953125,"restart":"initial"},
+        {"start":0.001953125,"end":0.00390625,"step":0.001953125,"restart":"event"}])");
+    if (chart)
+        intervals.elements[1].set("restart", a::string("chart_change"));
+    if (!chart && !event)
+        intervals.elements[1] = a::parse(
+            R"({"start":0.001953125,"end":0.0029296875,"step":0.0009765625,"restart":"step_change"})");
+    verify_weld(input, section, 0, check);
+}
+
+TEST_CASE("A welded shaft changes step with physical angular acceleration",
+          "[.beam-weld-step][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05][verification]["
+          "negative]") {
+    welded_spin_input(WeldCheck::SpinStep);
+}
+TEST_CASE("A welded shaft recovers the two sides of a load event",
+          "[.beam-weld-event][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05][verification]["
+          "negative]") {
+    welded_spin_input(WeldCheck::SpinEvent);
+}
+TEST_CASE("A welded shaft keeps two accepted states across a chart change",
+          "[.beam-weld-chart][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05][verification]["
+          "negative]") {
+    welded_spin_input(WeldCheck::SpinChart);
+}
+
+namespace {
+void add_moving_particles(a::JsonToken& input, bool bend) {
+    auto gravity = a::parse(
+        R"({"kind":"gravity","id":"2","acceleration":{"kind":"constant","value":[2,0,0]}})");
+    if (bend)
+        gravity.field("acceleration").set("value", a::parse("[0,2,0]"));
+    input.field("analysis").field("loads").elements.push_back(std::move(gravity));
+    input.field("model").set("masses", a::parse(R"([
+            {"kind":"particle","id":"1","target":{"target":{"kind":"beam","id":"1"},"coordinates":[0.125,0,0],"side":"interior"},"mass":0.01,"ledger":{"kind":"add","source":"quarter","owner":{"kind":"beam","id":"1"}}},
+            {"kind":"particle","id":"2","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.125,0,0],"side":"interior"},"mass":0.01,"ledger":{"kind":"add","source":"quarter","owner":{"kind":"beam","id":"2"}}}
+        ])"));
+}
+
+void advance_transverse_weld(bool particle) {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true, 2);
+    clamp_chain(input.field("model"));
+    configure_beam_wall_budget(input);
+    input.field("analysis").set("loads", a::parse(R"([
+        {"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.5,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[0,6,0]}}
+    ])"));
+    auto& point = input.field("observations").elements.front().field("point");
+    point.field("target").set("id", a::string("2"));
+    point.set("coordinates", a::parse("[0.5,0,0]"));
+    if (particle)
+        add_moving_particles(input, true);
+    verify_weld(input, section, 0, particle ? WeldCheck::ParticleBend : WeldCheck::PlanarTime);
+}
+} // namespace
+
+TEST_CASE("Welded members bend under a transverse step force",
+          "[.beam-weld-bend-time][V-BEAM][BM-D01][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05]["
+          "verification][negative]") {
+    advance_transverse_weld(false);
+}
+
+TEST_CASE("Welded particles accelerate through rotation of the loaded centreline",
+          "[.beam-particle-bend][V-BEAM][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06][FD-05][J1-"
+          "D01][N4-05][verification][negative]") {
+    advance_transverse_weld(true);
+}
+
+namespace {
+void advance_axial_weld(bool particle) {
+    const auto& section = bend_sections.front();
+    auto input = weld_input(section, true, 2);
+    clamp_chain(input.field("model"));
+    // Preserve the 300 s allocation of the single-step fixture per
+    // step for the whole two-step Case. Instrumented builds use their
+    // existing wall budget. Production checks a single Case deadline.
+    input.field("resources").set("maximum_wall_seconds", a::parse("600"));
+    configure_beam_wall_budget(input);
+    input.field("analysis").set("loads", a::parse(R"([
+        {"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.5,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[2,0,0]}}
+    ])"));
+    extend_beam_observations(input, {"0.00390625", "0.00390625"});
+    auto& observations = input.field("observations").elements;
+    for (std::size_t i = 1; i < 3; ++i) {
+        observations[i].field("point").field("target").set("id", a::string("2"));
+        observations[i].field("point").set("coordinates", a::parse("[0.5,0,0]"));
+        observations[i].set("quantity", a::string(i == 1 ? "velocity" : "acceleration"));
+    }
+    if (particle)
+        add_moving_particles(input, false);
+    verify_weld(input, section, 0, particle ? WeldCheck::ParticleTime : WeldCheck::WeldTime);
+}
+} // namespace
+
+TEST_CASE("Welded members advance the coupled BDF2 history with Case observations",
+          "[.beam-weld-time][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][J1-D01][N4-05][verification]["
+          "negative]") {
+    advance_axial_weld(false);
+}
+
+TEST_CASE("Welded particles follow BDF2 motion and receive gravity at the material station",
+          "[.beam-particle-time][V-BEAM][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06][FD-05][J1-D01][N4-"
+          "05][verification][negative]") {
+    advance_axial_weld(true);
+}
+
 TEST_CASE(
     "Welded members recover initial physical acceleration under simultaneous end loads",
     "[.beam-initial-weld][V-BEAM][BM-D05][BM-D06][CN-D04][FD-05][N4-05][verification][negative]") {
@@ -3879,9 +5505,9 @@ TEST_CASE(
     verify_weld(input, section, 0, WeldCheck::ColdMismatch);
 }
 
-TEST_CASE(
-    "A transverse tip force converges to the independent Cosserat boundary value solution",
-    "[.beam-transverse][V-BEAM][BM-D01][BM-D06][BM-D08][CN-D04][FD-05][verification][negative]") {
+TEST_CASE("A transverse tip force converges to the independent Cosserat boundary value solution",
+          "[.beam-transverse][V-BEAM][V-RECOVER][SI-D06][BM-D01][BM-D06][BM-D08]"
+          "[CN-D04][FD-05][verification][negative]") {
     const auto& section = bend_sections.front();
     TipError previous{1, 1};
     for (const std::size_t count : {4U, 8U, 16U, 32U}) {
@@ -3956,6 +5582,118 @@ TEST_CASE("End couples solve a four-member welded cantilever beyond pi",
             }
         }
     }
+}
+
+a::JsonToken preload_case(const BendSection& section) {
+    auto input = weld_input(section, true);
+    auto& model = input.field("model");
+    model.field("beams").elements.back().field("section").set("young", a::parse("2000000"));
+    clamp_chain(model);
+    input.field("analysis").set("loads", a::parse(R"([
+       {"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[10,0,0]}},
+       {"kind":"point_force","id":"2","target":{"target":{"kind":"beam","id":"4"},"coordinates":[0.25,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[20,0,0]}}
+    ])"));
+    for (auto& beam : model.field("beams").elements)
+        beam.set(
+            "viscosity",
+            a::parse(
+                R"([[1,0,0,0,0,0],[0,2,0,0,0,0],[0,0,3,0,0,0],[0,0,0,4,0,0],[0,0,0,0,5,0],[0,0,0,0,0,6]])"));
+    configure_beam_wall_budget(input);
+    return input;
+}
+
+TEST_CASE(
+    "Curved welded equilibria preserve the full three-dimensional mass damping and tangent",
+    "[.beam-weld-curved][V-BEAM][BM-D01][BM-D06][SI-D04][SI-D05][SI-D09][CN-D04][FD-05][EIG-06]["
+    "verification][negative]") {
+    const auto& section = bend_sections.front();
+    auto input = preload_case(section);
+    auto& beams = input.field("model").field("beams").elements;
+    beams.back().field("section").set("young", a::parse("1000000"));
+    auto& loads = input.field("analysis").field("loads").elements;
+    loads.resize(1);
+    loads.front().set("kind", a::string("couple"));
+    loads.front().field("target").field("target").set("id", a::string("4"));
+    for (const std::size_t axis : {1U, 2U}) {
+        loads.front().field("series").set("value", a::parse(axis == 1 ? "[0,300,0]" : "[0,0,75]"));
+        verify_weld(input, section, axis, WeldCheck::Curved);
+    }
+    loads.front().set("frame", a::string("body"));
+    verify_weld(input, section, 0, WeldCheck::SidePreload);
+}
+
+TEST_CASE("Following end forces retain the nonsymmetric tangent in a rotated welded chain",
+          "[.beam-weld-follower][V-BEAM][BM-D01][BM-D06][SI-D04][SI-D09][CN-D04][FD-05][EIG-06]["
+          "verification]["
+          "negative]") {
+    const auto& section = bend_sections.front();
+    auto input = preload_case(section);
+    auto& model = input.field("model");
+    const auto rotation = a::parse("[[0,-1,0],[1,0,0],[0,0,1]]");
+    model.field("supports")
+        .elements.front()
+        .field("motion")
+        .field("origin")
+        .set("rotation", rotation);
+    auto& beams = model.field("beams").elements;
+    auto& states = input.field("initial").field("state").field("beams").elements;
+    for (std::size_t i = 0; i < 4; ++i) {
+        for (std::size_t j = 0; j < 2; ++j) {
+            auto& node = beams[i].field("nodes").elements[j];
+            auto& pose = states[i].field("nodes").elements[j];
+            node.set("rotation", rotation);
+            pose.set("rotation", rotation);
+            auto& x = node.field("origin").elements;
+            std::swap(x[0], x[1]);
+            pose.set("position", node.field("origin"));
+        }
+    }
+    auto& loads = input.field("analysis").field("loads").elements;
+    loads.front().field("series").set("value", a::parse("[0,4,0]"));
+    loads.back().set("frame", a::string("body"));
+    const auto apply = [&](std::size_t beam, const char* id, const char* value) {
+        auto local = loads.back();
+        local.set("id", a::string(id));
+        local.field("target").field("target").set("id", a::string(std::to_string(beam + 1)));
+        local.field("target").set("coordinates", a::parse("[0,0,0]"));
+        local.field("series").set("value", a::parse(value));
+        beams[beam].field("loads").elements.push_back(std::move(local));
+    };
+    apply(2, "3", "[6,0,0]");
+    apply(0, "4", "[7,0,0]");
+    verify_weld(input, section, 0, WeldCheck::Follower);
+    auto& origin = model.field("supports").elements.front().field("motion").field("origin");
+    origin.set("rotation", a::parse("[[1,0,0],[0,1,0],[0,0,1]]"));
+    verify_weld(input, section, 0, WeldCheck::SidePreload);
+    origin.set("rotation", rotation);
+    loads.back().field("series").set("value", a::parse("[0,1,0]"));
+    verify_weld(input, section, 0, WeldCheck::SidePreload);
+}
+
+TEST_CASE("The full conservative welded spectrum retains a negative mode under compression",
+          "[.beam-weld-compression][N4-07][V-BEAM][BM-D06][SI-D09]"
+          "[CN-D04][FD-05][EIG-03][EIG-06][verification][negative]") {
+    const auto& section = bend_sections.front();
+    auto input = preload_case(section);
+    auto& loads = input.field("analysis").field("loads").elements;
+    loads.front().field("series").set("value", a::parse("[-30,0,0]"));
+    loads.back().field("series").set("value", a::parse("[-60,0,0]"));
+    verify_weld(input, section, 0, WeldCheck::CompressionModes);
+}
+
+TEST_CASE("Loaded axial welds return all original operators with the clamp wrench",
+          "[.beam-weld-preload][N4-07][V-BEAM][BM-D01][BM-D06][SI-D05][SI-D09]"
+          "[CN-D04][FD-05][EIG-03][EIG-06][verification][negative]") {
+    const auto& section = bend_sections.front();
+    auto input = preload_case(section);
+    verify_weld(input, section, 0, WeldCheck::Preload);
+    auto& loads = input.field("analysis").field("loads").elements;
+    loads.front().field("series").set("value", a::parse("[-10,0,0]"));
+    loads.back().field("series").set("value", a::parse("[-20,0,0]"));
+    verify_weld(input, section, 0, WeldCheck::Compression);
+    for (auto& load : input.field("analysis").field("loads").elements)
+        load.field("series").set("value", a::parse("[0,1,0]"));
+    verify_weld(input, section, 0, WeldCheck::SidePreload);
 }
 
 TEST_CASE("A clamped welded chain solves its position from independent tip and junction loads",
@@ -4084,6 +5822,445 @@ TEST_CASE("Pure bending matches the analytic circle and both end couples across 
           "[.beam-bending][V-BEAM][BM-D01][BM-D06][BM-D08][verification]") {
     for (std::size_t i = 0; i < bend_sections.size(); ++i)
         check_loaded_beam_endpoints(FreeSeries::Bending, {}, i);
+}
+
+TEST_CASE("Axial and torsional patches retain the physical rectangular section",
+          "[.beam-patch][V-BEAM][BM-D01][BM-D02][BM-D07][BM-D08][verification][negative]") {
+    check_loaded_beam_endpoints(FreeSeries::Patch);
+}
+
+TEST_CASE(
+    "Moving a material section origin preserves the eccentric beam mass and elastic work",
+    "[.beam-origin][V-BEAM][BM-D01][BM-D02][BM-D03][BM-D05][BM-D06][verification][negative]") {
+    namespace m = aero::detail::p1;
+    using I = c::BeamMassInterval;
+    auto base = std::make_unique<OriginResponse>();
+    auto moved = std::make_unique<OriginResponse>();
+    check_loaded_beam_endpoints(FreeSeries::Origin, {}, 0, base.get());
+    check_loaded_beam_endpoints(FreeSeries::OriginShift, {}, 0, moved.get());
+    m::Work work{0, 1000000, {}};
+    const auto add = [&](const I& x, const I& y) { return m::add(x, y, work); };
+    const auto mul = [&](const I& x, const I& y) { return m::multiply(x, y, work); };
+    const auto ratio = [&](std::int64_t num, std::int64_t den) {
+        return m::divide(m::integer(num), m::integer(den), work);
+    };
+    const auto tolerance = ratio(1, 10000000000LL);
+    const auto near = [&](const I& x, const I& y) {
+        const auto error = m::absolute(m::subtract(x, y, work));
+        CAPTURE(c::enclosed_linear::outward_word(error.upper));
+        CHECK(m::compare(error.upper, tolerance.lower) < 0);
+    };
+    near(base->energy, moved->energy);
+    // Unit spin about x. J_c + m(c_y^2+c_z^2) and the centroid momentum.
+    near(base->section_mass[21], ratio(2068, 10000));
+    near(base->section_mass[9], ratio(-6, 100));
+    near(base->section_mass[15], ratio(10, 100));
+    near(moved->section_mass[21], ratio(2074, 10000));
+    near(moved->section_mass[9], ratio(-12, 100));
+    near(moved->section_mass[15], ratio(2, 100));
+
+    // d(r+Ra) = dr + R(dtheta x a), R = I at node zero.
+    const auto transform = [&](std::size_t row, std::size_t col) -> I {
+        if (row == col)
+            return m::integer(1);
+        if (row / 6 != col / 6)
+            return {};
+        if (row % 6 == 0 && col % 6 == 4)
+            return ratio(-3, 100);
+        if (row % 6 == 0 && col % 6 == 5)
+            return ratio(-4, 100);
+        if (row == 1 && col == 3)
+            return ratio(3, 100);
+        if (row == 2 && col == 3)
+            return ratio(4, 100);
+        if (row == 8 && col == 9)
+            return ratio(5, 100);
+        return {};
+    };
+    const auto congruence = [&](const auto& matrix, std::size_t n, std::size_t i, std::size_t j) {
+        I result{};
+        for (std::size_t r = 0; r < n; ++r) {
+            const auto left = transform(r, i);
+            if (m::exact_zero(left))
+                continue;
+            for (std::size_t k = 0; k < n; ++k) {
+                const auto right = transform(k, j);
+                if (!m::exact_zero(right))
+                    result = add(result, mul(left, mul(matrix[n * r + k], right)));
+            }
+        }
+        return result;
+    };
+    const std::array offset{I{}, ratio(4, 100), ratio(-3, 100)};
+    // Second derivative of R exp(theta) a, contracted with the
+    // translational force in material axes.
+    const auto curvature = [&](std::size_t i, std::size_t j) -> I {
+        if (i / 6 != j / 6 || i % 6 < 3 || j % 6 < 3)
+            return {};
+        const auto n = 6 * (i / 6);
+        const auto& f = moved->force;
+        std::array local{f[n], f[n + 1], f[n + 2]};
+        if (n != 0) {
+            local[1] = add(mul(ratio(4, 5), f[7]), mul(ratio(3, 5), f[8]));
+            local[2] = add(mul(ratio(-3, 5), f[7]), mul(ratio(4, 5), f[8]));
+        }
+        const auto r = i % 3, k = j % 3;
+        auto value = m::scale(add(mul(local[r], offset[k]), mul(local[k], offset[r])), -1);
+        if (i == j)
+            for (std::size_t d = 0; d < 3; ++d)
+                value = m::subtract(value, mul(local[d], offset[d]), work);
+        return value;
+    };
+    bool nonzero = false;
+    for (std::size_t i = 0; i < 12; ++i) {
+        CAPTURE(i);
+        I pulled{};
+        for (std::size_t k = 0; k < 12; ++k)
+            pulled = add(pulled, mul(transform(k, i), moved->force[k]));
+        near(base->force[i], pulled);
+        for (std::size_t j = 0; j < 12; ++j) {
+            CAPTURE(j);
+            if (i < 6 && j < 6)
+                near(base->section_mass[6 * i + j], congruence(moved->section_mass, 6, i, j));
+            near(base->mass[12 * i + j], congruence(moved->mass, 12, i, j));
+            const auto geometric = curvature(i, j);
+            nonzero |= m::compare(m::absolute(geometric).lower, tolerance.upper) > 0;
+            near(base->tangent[12 * i + j], add(congruence(moved->tangent, 12, i, j), geometric));
+        }
+    }
+    CHECK(nonzero);
+}
+
+TEST_CASE(
+    "Recover the physical cut wrench without imposing nodal equilibrium",
+    "[.beam-cut][V-BEAM][V-RECOVER][BM-D02][BM-D03][BM-D07][SI-D06][verification][negative]") {
+    namespace m = aero::detail::p1;
+    namespace en = c::enclosed_linear;
+    using Normal = c::CaseBeamCutNormal;
+    using I = c::BeamMassInterval;
+    std::ifstream fixture_file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
+    REQUIRE(fixture_file.good());
+    auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
+    set_origin_case(input, false);
+    auto& states = input.field("initial")
+                       .field("state")
+                       .field("beams")
+                       .elements.front()
+                       .field("nodes")
+                       .elements;
+    states.front().set("position", a::parse("[2,-1,3]"));
+    states.back().set("position", a::parse("[3.8,-0.9,2.95]"));
+    states.back().set("linear_velocity", a::parse("[0.5,0.2,-0.1]"));
+    auto& member = input.field("model").field("beams").elements.front();
+    member.field("section").set("stiffness",
+                                a::parse(R"([[50,0,0,0,2,0],[0,40,0,3,0,0],[0,0,30,0,0,4],
+       [0,3,0,20,0,0],[2,0,0,0,15,0],[0,0,4,0,0,10]])"));
+    member.set("viscosity", a::parse(R"([[1,2,-3,4,-5,6],[2,4,-6,8,-10,12],[-3,-6,9,-12,15,-18],
+       [4,8,-12,16,-20,24],[-5,-10,15,-20,25,-30],[6,12,-18,24,-30,36]])"));
+    member.set("residual_energy", a::parse("5"));
+    const auto source = checked_case_root(input);
+    core::ResourcePlan plan{take(take(source.source_case()).get().root())
+                                .resources.record()
+                                .maximum_memory_bytes.unsigned_value()};
+    const auto beam = take(
+        c::prepare_case_beam_reference_input(source, 1, BeamSectionSymmetry::Exact, limits, plan));
+    const core::AcceptancePlan assessments{
+        {{core::ObservationId{101}, core::ScopeId{1}, 1, core::Precision::TwoWord},
+         {core::ObservationId{102}, core::ScopeId{2}, 1, core::Precision::TwoWord},
+         {core::ObservationId{103}, core::ScopeId{3}, 1, core::Precision::TwoWord},
+         {core::ObservationId{104}, core::ScopeId{4}, 1, core::Precision::TwoWord}}};
+    const auto model =
+        take(c::prepare_case_beam_step_model(beam, core::ModelGeneration{1}, assessments, plan));
+    const c::CaseBeamMassGenerations generations{
+        core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
+    namespace pchip = aero::detail::pchip;
+    const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
+    const auto step = take(c::CaseBeamStepTrial::initial(
+        model, core::TrialId{1}, core::NumericalGeneration{1}, beam, generations,
+        {stamp, 0, 0, pchip::RequestedSide::Right},
+        take(c::prepare_case_beam_cold_start_nodes(source, beam, limits, plan)),
+        core::Precision::TwoWord, limits, plan));
+    const auto before = step.trial().target();
+    auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
+    const auto width = exact_decimal("1e-35");
+    const structure::detail::BeamLogPrecision log{width, width};
+    const c::CaseBeamMassLimits mass{768, 70000000, {}};
+    const auto law = take(c::CaseBeamConstitutiveReference::prepare(
+        beam, {generations.reference, generations.precision}, log, limits, mass, plan));
+    const auto stale_law = take(c::CaseBeamConstitutiveReference::prepare(
+        beam, {generations.reference, core::PrecisionGeneration{3}}, log, limits, mass, plan));
+    c::CaseBeamSectionCut cut{q("1", "2"), Normal::Increasing, {}};
+    const auto recover = [&](const c::CaseBeamConstitutiveReference& material,
+                             const c::CaseBeamMassGenerations& ids,
+                             const c::CaseBeamMassLimits& allowance, core::ResourcePlan& resource) {
+        return c::CaseBeamInertiaNewton::recover_section(beam, material, step, ids, cut, log,
+                                                         limits, allowance, workspace, resource);
+    };
+    const auto reject = [&](const auto& outcome, core::FailureCode code) {
+        REQUIRE_FALSE(outcome);
+        CHECK(outcome.error().code == code);
+        CHECK(step.trial().active());
+        CHECK(step.trial().target() == before);
+    };
+    auto stale = generations;
+    stale.chart = core::ChartGeneration{6};
+    reject(recover(law, stale, mass, plan), core::FailureCode::StaleGeneration);
+    reject(recover(stale_law, generations, mass, plan), core::FailureCode::StaleGeneration);
+    auto short_work = mass;
+    short_work.maximum_scalar_work = 1;
+    reject(recover(law, generations, short_work, plan), core::FailureCode::ResourceExceeded);
+    core::ResourcePlan empty{0};
+    reject(recover(law, generations, mass, empty), core::FailureCode::ResourceExceeded);
+    cut.normal = Normal::Unspecified;
+    reject(recover(law, generations, mass, plan), core::FailureCode::InvalidInput);
+    cut.normal = Normal::Increasing;
+    cut.world_origin_metres[2] = {m::integer(1).lower, m::integer(0).upper};
+    reject(recover(law, generations, mass, plan), core::FailureCode::InvalidInput);
+    cut.world_origin_metres[2] = m::integer(0);
+    for (const int index : {-1, 101}) {
+        cut.fraction = q(std::to_string(index), "100");
+        reject(recover(law, generations, mass, plan), core::FailureCode::InvalidInput);
+    }
+    m::Work work{0, 100000, {}};
+    const auto near = [&](const I& actual, double expected) {
+        const auto error = en::outward_word(
+            m::absolute(m::subtract(actual, en::finite_word(expected), work)).upper);
+        CAPTURE(error, expected);
+        CHECK(error < 1.e-10);
+    };
+    const auto angle = std::atan2(3., 4.);
+    constexpr double length = 1.75;
+    const auto axial = .05 / length;
+    const auto shear = angle / (8. * length);
+    const auto twist = angle / length - .02;
+    const auto rate = .5 / length + 10. * shear;
+    using Six = std::array<double, 6>;
+    const Six elastic{50. * axial,  40. * shear + 3. * twist,
+                      -30. * shear, 3. * shear + 20. * twist,
+                      2. * axial,   -4. * shear};
+    const Six viscous{rate, 2. * rate, -3. * rate, 4. * rate, -5. * rate, 6. * rate};
+    Six total{};
+    for (std::size_t i = 0; i < 6; ++i)
+        total[i] = elastic[i] + viscous[i];
+    using Three = std::array<double, 3>;
+    for (const int index : {0, 43, 100}) {
+        const double ratio = index / 100.;
+        const auto cosine = std::cos(ratio * angle);
+        const auto sine = std::sin(ratio * angle);
+        const Three point{2. + 1.8 * ratio, -1. + (sine + 1. - cosine) / 8.,
+                          3. + (1. - cosine - sine) / 8.};
+        const auto rotate = [&](const Six& x, std::size_t j) -> Three {
+            return {x[j], cosine * x[j + 1] - sine * x[j + 2], sine * x[j + 1] + cosine * x[j + 2]};
+        };
+        cut.fraction = q(std::to_string(index), "100");
+        for (const auto normal : {Normal::Increasing, Normal::Decreasing})
+            for (const auto& origin : {Three{}, Three{1., -2., .5}}) {
+                cut.normal = normal;
+                const auto sign = normal == Normal::Increasing ? 1. : -1.;
+                CAPTURE(index, sign, origin);
+                for (std::size_t i = 0; i < 3; ++i)
+                    cut.world_origin_metres[i] = en::finite_word(origin[i]);
+                const auto result = take(recover(law, generations, mass, plan));
+                CHECK(result.target == before);
+                CHECK(result.normal == normal);
+                CHECK_FALSE(result.local_stress_available);
+                CHECK(result.used_work <= mass.maximum_scalar_work);
+                near(result.fraction, ratio);
+                for (std::size_t i = 0; i < 3; ++i) {
+                    near(result.world_origin_metres[i], origin[i]);
+                    near(result.frame.world_metres[i], point[i]);
+                }
+                const std::array<double, 9> rotation{1.,    0., 0.,   0.,    cosine,
+                                                     -sine, 0., sine, cosine};
+                for (std::size_t i = 0; i < 9; ++i)
+                    near(result.frame.rotation[i], rotation[i]);
+                const auto compare = [&](const c::CaseBeamCutWrench& out, const Six& value) {
+                    const auto force = rotate(value, 0);
+                    const auto moment = rotate(value, 3);
+                    for (std::size_t i = 0; i < 6; ++i)
+                        near(out.material[i], value[i]);
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        const auto j = (i + 1) % 3;
+                        const auto k = (i + 2) % 3;
+                        near(out.world_newtons[i], sign * force[i]);
+                        near(out.world_newton_metres[i],
+                             sign * (moment[i] + (point[j] - origin[j]) * force[k] -
+                                     (point[k] - origin[k]) * force[j]));
+                    }
+                };
+                compare(result.elastic, elastic);
+                compare(result.viscous, viscous);
+                compare(result.total, total);
+            }
+    }
+}
+
+TEST_CASE("An eccentric material point transfers the section frame wrench and its tangent",
+          "[.beam-frame][V-BEAM][BM-D01][BM-D06][BM-D08][verification][negative]") {
+    namespace m = aero::detail::p1;
+    namespace en = c::enclosed_linear;
+    namespace ref = test::frame;
+    using I = c::BeamMassInterval;
+    std::ifstream fixture_file(UVLAS_BEAM_LOADED_FIRST_FIXTURE);
+    REQUIRE(fixture_file.good());
+    auto input = a::parse(std::string{std::istreambuf_iterator<char>{fixture_file}, {}});
+    set_origin_case(input, false);
+    auto& states = input.field("initial")
+                       .field("state")
+                       .field("beams")
+                       .elements.front()
+                       .field("nodes")
+                       .elements;
+    states.front().set("position", a::parse("[2,-1,3]"));
+    states.back().set("position", a::parse("[3.8,-0.9,2.95]"));
+    bool circle = false;
+    SECTION("Declared matrix envelope") {}
+    SECTION("Circular cross section") {
+        circle = true;
+        input.field("model").field("beams").elements.front().set(
+            "section", a::parse(R"({"kind":"circle","radius":0.05,"young":1000000,"poisson":0.3,
+            "density":2,"effective_shear":[0.005,0.005],"warping":"free"})"));
+    }
+    const auto source = checked_case_root(input);
+    core::ResourcePlan plan{take(take(source.source_case()).get().root())
+                                .resources.record()
+                                .maximum_memory_bytes.unsigned_value()};
+    const auto beam = take(
+        c::prepare_case_beam_reference_input(source, 1, BeamSectionSymmetry::Exact, limits, plan));
+    const core::AcceptancePlan assessments{
+        {{core::ObservationId{101}, core::ScopeId{1}, 1, core::Precision::TwoWord},
+         {core::ObservationId{102}, core::ScopeId{2}, 1, core::Precision::TwoWord},
+         {core::ObservationId{103}, core::ScopeId{3}, 1, core::Precision::TwoWord},
+         {core::ObservationId{104}, core::ScopeId{4}, 1, core::Precision::TwoWord}}};
+    const auto model =
+        take(c::prepare_case_beam_step_model(beam, core::ModelGeneration{1}, assessments, plan));
+    const c::CaseBeamMassGenerations generations{
+        core::GeometryGeneration{81}, core::ChartGeneration{3}, core::PrecisionGeneration{2}};
+    namespace pchip = aero::detail::pchip;
+    const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
+    const auto step = take(c::CaseBeamStepTrial::initial(
+        model, core::TrialId{1}, core::NumericalGeneration{1}, beam, generations,
+        {stamp, 0, 0, pchip::RequestedSide::Right},
+        take(c::prepare_case_beam_cold_start_nodes(source, beam, limits, plan)),
+        core::Precision::TwoWord, limits, plan));
+    const auto before = step.trial().target();
+    auto workspace = take(c::CaseBeamInertiaWorkspace::create(plan));
+    const auto width = exact_decimal("1e-35");
+    const structure::detail::BeamLogPrecision log{width, width};
+    const c::CaseBeamMassLimits mass{768, 70000000, {}};
+    c::CaseBeamFrameInput request{q("43", "100"), {q("3", "100"), q("-2", "100")}};
+    for (std::size_t i = 0; i < 12; ++i)
+        request.placement_direction[i] = m::integer(ref::seed[i]);
+    for (std::size_t i = 0; i < 3; ++i) {
+        request.world_newtons[i] = en::finite_word(ref::force[i]);
+        request.body_newton_metres[i] = en::finite_word(ref::moment[i]);
+    }
+    const auto evaluate = [&](const c::CaseBeamMassGenerations& ids,
+                              const c::CaseBeamMassLimits& allowance,
+                              core::ResourcePlan& resource) {
+        return c::CaseBeamInertiaNewton::section_frame(beam, step, ids, request, log, limits,
+                                                       allowance, workspace, resource);
+    };
+    const auto reject = [&](const auto& result, core::FailureCode code) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == code);
+        CHECK(step.trial().active());
+        CHECK(step.trial().target() == before);
+    };
+    auto stale = generations;
+    stale.chart = core::ChartGeneration{9};
+    reject(evaluate(stale, mass, plan), core::FailureCode::StaleGeneration);
+    auto short_work = mass;
+    short_work.maximum_scalar_work = 1;
+    reject(evaluate(generations, short_work, plan), core::FailureCode::ResourceExceeded);
+    core::ResourcePlan empty{0};
+    reject(evaluate(generations, mass, empty), core::FailureCode::ResourceExceeded);
+    request.section_yz_metres[0] = q("1", "10");
+    reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+    request.section_yz_metres[0] = q("3", "100");
+    request.section_yz_metres[1] = q("-1", "10");
+    reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+    if (circle) {
+        request.section_yz_metres[0] = q("4", "100");
+        request.section_yz_metres[1] = q("-4", "100");
+        reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+        request.section_yz_metres[0] = q("3", "100");
+        REQUIRE(evaluate(generations, mass, plan).has_value());
+    }
+    request.section_yz_metres[1] = q("-2", "100");
+    request.world_newtons[0] = {m::integer(1).lower, m::integer(0).upper};
+    reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+    request.world_newtons[0] = en::finite_word(ref::force[0]);
+    request.fraction = q("-1", "100");
+    reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+    request.fraction = q("101", "100");
+    reject(evaluate(generations, mass, plan), core::FailureCode::InvalidInput);
+    m::Work work{0, 100000, {}};
+    const auto add = [&](const I& x, const I& y) { return m::add(x, y, work); };
+    const auto sub = [&](const I& x, const I& y) { return m::subtract(x, y, work); };
+    const auto mul = [&](const I& x, const I& y) { return m::multiply(x, y, work); };
+    const auto near = [&](const I& x, double exact) {
+        const auto error = en::outward_word(m::absolute(sub(x, en::finite_word(exact))).upper);
+        CAPTURE(error, exact);
+        CHECK(error < 1.e-10);
+    };
+    for (const auto station : {0, 43, 100}) {
+        CAPTURE(station);
+        request.fraction = q(std::to_string(station), "100");
+        const auto response = take(evaluate(generations, mass, plan));
+        REQUIRE(response.columns.size() == 12);
+        CHECK(response.target == before);
+        CAPTURE(response.used_work);
+        CHECK(response.used_work <= mass.maximum_scalar_work);
+        const auto columns = response.columns.values();
+        const auto pose = ref::solve(0, station / 100.);
+        for (std::size_t i = 0; i < 3; ++i) {
+            near(response.value.world_metres[i], pose.x[i].value);
+            for (std::size_t j = 0; j < 3; ++j)
+                near(response.value.rotation[3 * i + j], pose.frame[i][j].value);
+        }
+        I work_sum{};
+        double expected_work{};
+        for (std::size_t col = 0; col < 12; ++col) {
+            CAPTURE(col);
+            const auto expected = ref::solve(col, station / 100.);
+            const auto& actual = columns[col];
+            near(actual.generalized_load, expected.work);
+            near(actual.directional_load, expected.derivative);
+            work_sum =
+                add(work_sum, mul(request.placement_direction[col], actual.generalized_load));
+            for (std::size_t i = 0; i < 3; ++i) {
+                near(actual.gradient.world_metres[i], expected.x[i].v);
+                near(actual.directional_gradient.world_metres[i], expected.x[i].dv);
+                for (std::size_t j = 0; j < 3; ++j) {
+                    near(actual.gradient.rotation[3 * i + j], expected.frame[i][j].v);
+                    near(actual.directional_gradient.rotation[3 * i + j], expected.frame[i][j].dv);
+                }
+            }
+        }
+        const auto left = ref::pose(0, 0), right = ref::pose(6, 0);
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto j = (i + 1) % 3, k = (i + 2) % 3;
+            near(add(columns[i].generalized_load, columns[6 + i].generalized_load), ref::force[i]);
+            const auto arm = [&](const auto& at, std::size_t n) {
+                return sub(mul(en::finite_word(at[j]), columns[n + k].generalized_load),
+                           mul(en::finite_word(at[k]), columns[n + j].generalized_load));
+            };
+            auto torque = add(arm(ref::first, 0), arm(ref::last, 6));
+            auto target = pose.x[j].value * ref::force[k] - pose.x[k].value * ref::force[j];
+            expected_work += pose.x[i].d * ref::force[i];
+            for (std::size_t r = 0; r < 3; ++r) {
+                torque = add(
+                    torque,
+                    add(mul(en::finite_word(left[i][r].value), columns[3 + r].generalized_load),
+                        mul(en::finite_word(right[i][r].value), columns[9 + r].generalized_load)));
+                target += pose.frame[i][r].value * ref::moment[r];
+                expected_work += ref::moment[i] * pose.frame[r][k].value * pose.frame[r][j].d;
+            }
+            near(torque, target);
+        }
+        near(work_sum, expected_work);
+    }
 }
 
 TEST_CASE("Four prescribed beam elements balance three shared nodes through 4.5 radians",
@@ -4963,4 +7140,35 @@ TEST_CASE("Rest beam element operators reproduce all fixed-free modal families",
           "[.beam-fixed-free][V-BEAM][BM-D01][BM-D03][EIG-03][verification]") {
     for (const auto elements : {16U, 32U, 64U})
         check_supported_beam(SupportedBeamStep::FixedFree, elements);
+}
+
+TEST_CASE("Beam logarithm rounds wide composed fractions outward before narrowing",
+          "[V-BEAM][BM-D01][verification][structure]") {
+    namespace sd = structure::detail;
+    core::ResourcePlan plan{budget};
+    const sd::BeamMatrix3 identity{q("1"), q("0"), q("0"), q("0"), q("1"),
+                                   q("0"), q("0"), q("0"), q("1")};
+    const sd::BeamVector origin{q("0"), q("0"), q("0")};
+    const auto width = exact_decimal("1e-35");
+    const auto measure = [&](const sd::BeamVector& tip) {
+        return sd::qualify_beam_reference_log(
+            {identity, origin}, {identity, tip}, q("1"), {q("1", "10"), q("1", "20")},
+            sd::BeamTubeShape::Rectangle, {width, width}, limits, plan);
+    };
+    const auto decimal = [](std::size_t zeros) { return "1" + std::string(zeros, '0'); };
+    const auto n = decimal(239) + "1";
+    const auto d = decimal(240);
+    const sd::BeamVector tip{q(n, d), q("-" + n, d), q("1", d)};
+    const auto log = take(measure(tip));
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& x = log.translation_metres[i];
+        CHECK(std::is_lt(take(x.lower.compare(tip[i], exact_limits, plan))));
+        CHECK(std::is_gt(take(x.upper.compare(tip[i], exact_limits, plan))));
+    }
+    for (const auto& bad :
+         std::array{q("1", decimal(480)), q(decimal(439) + "1", decimal(440)), q(decimal(90))}) {
+        const auto result = measure({q("1"), take(bad.clone(exact_limits, plan)), q("0")});
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == core::FailureCode::ResourceExceeded);
+    }
 }
