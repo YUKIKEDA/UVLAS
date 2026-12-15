@@ -127,6 +127,7 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     }
     std::vector<PgConstraintPatchBinding> patches;
     patches.reserve(panels.size());
+    const bool layered_mesh = mesh == 2 && layers == 2 && test == Check::Response;
     // For the four-layer solve, give the tip patches the smallest physical IDs.
     // The registration, endpoint bindings, and nodal load order are unchanged.
     for (const auto& panel : panels) {
@@ -147,7 +148,12 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
         // The multilayer response numbers layer interfaces first, then the rib and
         // finally the base ends. Keep physical ID order separate from registration.
         const auto index = faces.size();
-        const auto id = test == Check::Response && layers > 1 && b ? 7 * layers - 2 - index : index;
+        // In the two-layer refined solve, process the base ends before
+        // attaching the rib. Only IDs change, never the order of the loads.
+        constexpr std::array<std::size_t, 9> layered_ids{1, 2, 7, 6, 9, 8, 5, 4, 3};
+        const auto id = layered_mesh                                 ? layered_ids.at(index - 1)
+                        : test == Check::Response && layers > 1 && b ? 7 * layers - 2 - index
+                                                                     : index;
         traces.emplace_back(PgConstraintId{id}, faces.back(), static_cast<core::Index>(a), b);
     };
     const PgTraceLimits caps{limits, mesh == 1 ? 100000ULL : 1000000ULL};
@@ -193,7 +199,7 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
         verify_assembly(global, panels, layers, mesh, f, limits, workspace, plan);
         return;
     }
-    REQUIRE((mesh == 1 || (mesh == 2 && layers == 1)));
+    REQUIRE((mesh == 1 || (mesh == 2 && layers <= 2)));
     REQUIRE((layers == 1 || layers == 2 || layers == 4));
     std::vector<PgCartesianExactPosition> load(3 * n * layers);
     // Integrate one uniform unit resultant across all end faces. For depth d
@@ -229,15 +235,25 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
         REQUIRE(moment_y == (1 + h) / (2 * layers));
         REQUIRE(moment_z == -Q{1} / (10 * layers));
     }
-    const auto pivot_cap = mesh == 1 ? 400 * layers : 672U;
-    const auto factor_cap = mesh == 1 ? 100000 * layers * layers : 672ULL * 672ULL;
+    const auto pivot_cap = mesh == 1 ? 400 * layers : 672U * layers;
+    const auto factor_cap =
+        mesh == 1 ? 100000 * layers * layers : 672ULL * 672ULL * layers * layers;
+    auto chart_limits = limits;
+    if (layered_mesh) {
+        chart_limits.algebra.maximum_value_bits *= 4;
+        chart_limits.algebra.maximum_work_bits *= 4;
+    }
     auto chart = take(PgSparseChart::prepare(
-        std::move(global), {limits, pivot_cap, pivot_cap, factor_cap}, workspace, plan));
+        std::move(global), {chart_limits, pivot_cap, pivot_cap, factor_cap}, workspace, plan));
     const auto id = take(chart.identity());
     const auto law = take(PgShellElasticLaw::prepare(PgIsotropicElasticity{f.r("1000"), zero},
                                                      f.r("2"), limits, plan));
     // Regression counts for the supplied patch and face identifiers.
-    const auto expected_rank = mesh == 2 ? 261U : layers == 1 ? 131U : layers == 2 ? 355U : 805U;
+    const auto expected_rank = layered_mesh  ? 718U
+                               : mesh == 2   ? 261U
+                               : layers == 1 ? 131U
+                               : layers == 2 ? 355U
+                                             : 805U;
     REQUIRE(chart.pivots().size() == expected_rank);
     const auto order = 3 * (load.size() + chart.pivots().size());
     sparse_test::Fixture model(static_cast<core::Index>(order));
@@ -262,12 +278,12 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
                                backend,
                                core::RhsGeneration{21},
                                core::NumericalGeneration{22},
-                               mesh == 1 ? 165000 * layers : 678384ULL,
-                               mesh == 1 ? 1000000 * layers : 4000000ULL,
+                               mesh == 1 ? 165000 * layers : 678384ULL * layers,
+                               mesh == 1 ? 1000000 * layers : 4000000ULL * layers,
                                gap,
                                balance,
                                work};
-    const bool corrected = layers == 2 && twentieths == 1;
+    const bool corrected = mesh == 1 && layers == 2 && twentieths == 1;
     const PgFlatJointRefinement correction_ids{
         core::RhsGeneration{23}, core::NumericalGeneration{24}, core::NumericalGeneration{25}};
     if (corrected || mesh > 1 || layers == 4)
@@ -365,10 +381,12 @@ void verify(int twentieths, std::size_t layers, core::Index mesh, Check test = C
     }
     auto solved = solve_pg_flat_joint_response(chart, patches, law, {id, load}, request,
                                                solve_limits, workspace, plan);
-    if (!solved && solved.error().details.resources) {
-        const auto& resource = *solved.error().details.resources;
-        CAPTURE(resource.kind, resource.required, resource.observed);
-        REQUIRE(solved.has_value());
+    if (!solved) {
+        const auto& resources = solved.error().details.resources;
+        if (resources) {
+            CAPTURE(resources->kind, resources->required, resources->observed);
+            REQUIRE(solved.has_value());
+        }
     }
     const auto response = take(std::move(solved));
     CAPTURE(plan.allocated_bytes(), response.initial_solution.certificate().refinements(),
@@ -593,6 +611,17 @@ TEST_CASE("Original residual corrects the thinner two-layer response",
           "[pg-refinement][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04][N4-05]["
           "verification][negative]") {
     verify(1, 2, 1, Check::Response);
+}
+
+TEST_CASE("Refined pairs of layers recover the thinner folded joint response",
+          "[pg-refined][pg-n2-l2-response-h1][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04]"
+          "[N4-05][verification][negative]") {
+    verify(1, 2, 2, Check::Response);
+}
+TEST_CASE("Refined pairs of layers recover the thicker folded joint response",
+          "[pg-refined][pg-n2-l2-response-h2][V-PG][V-JOINT][CN-D01][CN-D03][CN-D07][CN-D08][N4-04]"
+          "[N4-05][verification][negative]") {
+    verify(2, 2, 2, Check::Response);
 }
 
 TEST_CASE("Integer elimination preserves the original sparse LU multipliers",
