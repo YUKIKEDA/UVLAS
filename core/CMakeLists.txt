@@ -45,6 +45,7 @@ add_library(uvlas_operators STATIC
     aero/topology.cpp
     "${schema_table}"
     io/nastran.cpp
+    io/nastran_si.cpp
     io/nastran_cards.cpp
     io/nastran_selection.cpp
     io/gmsh.cpp
