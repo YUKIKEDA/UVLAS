@@ -2,6 +2,11 @@
 #include "io/references.hpp"
 
 #include <utility>
+#ifdef __linux__
+#include <cerrno>
+#include <fcntl.h>
+#include <linux/openat2.h>
+#endif
 
 namespace uvlas::io::reference_detail {
 using Size = std::size_t;
@@ -100,6 +105,27 @@ public:
 private:
     Raw data_;
 };
+#ifdef __linux__
+// Keep capability and resource failures distinct. Never retry under a
+// weaker resolution policy if the kernel cannot open this descendant.
+template <class Open>
+Handle open_beneath(const Handle& root, const std::string& path, bool as_directory, Open open) {
+    open_how policy{};
+    policy.flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY;
+    if (as_directory)
+        policy.flags |= O_DIRECTORY;
+    policy.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
+    long fd = open(root.get(), path.c_str(), policy);
+    if (fd < 0) {
+        if (errno == ENOSYS || errno == EINVAL || errno == EOPNOTSUPP)
+            throw Stop{Why::Unsupported, Code::Unsupported};
+        if (errno == ENOMEM || errno == EMFILE || errno == ENFILE)
+            throw Stop{Why::Limit, Code::ResourceExceeded};
+        throw Stop{errno == ELOOP ? Why::Link : Why::Open};
+    }
+    return Handle{static_cast<int>(fd)};
+}
+#endif
 struct Origin {
     Handle root, manifest;
     std::optional<NativeId> identity;
@@ -108,7 +134,9 @@ Info pin_manifest(const std::filesystem::path&, Origin&, DocumentBudget&, std::s
 void snapshot(const Handle&, Info, FileLimits, FileLimits&, DocumentBudget&, std::stop_token,
               std::vector<std::byte>&, const SourceDigest*);
 Handle open_root(const std::filesystem::path&);
-Handle open_descendant(const Handle&, const std::string&, DocumentBudget&, std::stop_token);
+std::string normalize(Text, SnapshotLimits&, DocumentBudget&);
+Handle open_descendant(const Handle&, const std::string&, DocumentBudget&, std::stop_token,
+                       bool as_directory = false);
 Info describe(const Handle&);
 Size pull(const Handle&, std::span<std::byte>);
 } // namespace uvlas::io::reference_detail

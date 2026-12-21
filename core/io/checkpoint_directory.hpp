@@ -2,6 +2,9 @@
 #include "io/checkpoint_manifest.hpp"
 
 #include <filesystem>
+namespace uvlas::io {
+class ReferenceInput;
+}
 namespace uvlas::io::checkpoint_detail {
 // Container layer only. The owning solver derives fingerprints on both sides.
 struct DirectoryLimits {
@@ -16,6 +19,26 @@ struct LoadedDirectory {
     SavedDirectory saved;
     std::vector<CheckpointChunk> chunks;
 };
+// Case-selected container only. The compatibility policy and observation
+// budgets still require numerical-environment validation before replay.
+enum class Compatibility { SameEnvironmentBitwise, QualifiedCrossEnvironment };
+struct CaseDirectory {
+    LoadedDirectory directory;
+    Compatibility compatibility;
+    InputDocument::Identity source;
+    // Return a view only from the same immutable Case that selected this directory.
+    [[nodiscard]] numeric::Result<NodeView> budget_for(const ReferenceInput&) const noexcept;
+};
+struct RestartLimits {
+    std::uint64_t original_bytes, normalized_bytes, components;
+    DirectoryLimits directory;
+};
+struct RestartIssue {
+    std::optional<std::int64_t> node;
+};
+[[nodiscard]] numeric::Result<CaseDirectory>
+acquire_case(const ReferenceInput&, const Fingerprints&, RestartLimits,
+             std::optional<RestartIssue>&, const std::stop_token& stop = {}) noexcept;
 // Host-selected parent, independent of the Case-relative root.
 [[nodiscard]] numeric::Result<SavedDirectory> commit(const std::filesystem::path& parent,
                                                      std::uint64_t number, const Fingerprints&,

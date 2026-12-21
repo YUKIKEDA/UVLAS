@@ -1,6 +1,7 @@
 #include "io/checkpoint_directory.hpp"
 
 #include "io/checkpoint_native.hpp"
+#include "io/external_detail.hpp"
 
 #include <boost/hash2/sha2.hpp>
 
@@ -10,6 +11,16 @@
 #include <chrono>
 #include <limits>
 
+namespace uvlas::io::reference_detail {
+class RestartAccess {
+public:
+    static const Handle& root(const ReferenceInput& input) {
+        if (!input.origin_ || !input.origin_->root.valid())
+            throw Code::InvalidInput;
+        return input.origin_->root;
+    }
+};
+} // namespace uvlas::io::reference_detail
 namespace uvlas::io::checkpoint_detail {
 namespace {
 namespace native = checkpoint_native;
@@ -143,7 +154,10 @@ struct Context {
                          const SourceDigest* expected) {
         poll();
         auto root = native::directory(parent, final_name(number), false);
-        DocumentBudget memory{cap.storage};
+        return opened(root, number, ids, expected, {cap.storage});
+    }
+    LoadedDirectory opened(const Handle& root, U number, const Fingerprints& ids,
+                           const SourceDigest* expected, DocumentBudget memory) {
         auto raw = read(root, "manifest.json", {}, memory);
         const auto bytes = std::as_bytes(std::span(raw));
         auto hash = digest(bytes);
@@ -169,6 +183,67 @@ struct Context {
     }
 };
 } // namespace
+numeric::Result<NodeView> CaseDirectory::budget_for(const ReferenceInput& input) const noexcept {
+    const auto identity = input.catalog().identity();
+    if (!identity || source.source.value != identity->source.value ||
+        source.digest != identity->digest)
+        return std::unexpected(numeric::Failure(Code::StaleGeneration, "Recover"));
+    const auto root = schema_detail::ExternalAccess::document(input.catalog()).root();
+    if (root)
+        if (auto restart = root->find("restart"))
+            if (auto budget = restart->find("budget"))
+                return *budget;
+    return std::unexpected(numeric::Failure(Code::InvalidInput, "Recover"));
+}
+numeric::Result<CaseDirectory> acquire_case(const ReferenceInput& input, const Fingerprints& ids,
+                                            RestartLimits limits,
+                                            std::optional<RestartIssue>& issue,
+                                            const std::stop_token& stop) noexcept {
+    issue.emplace();
+    auto selected = guarded([&] {
+        Context ctx{limits.directory, stop};
+        ctx.poll();
+        const auto restart =
+            schema_detail::field(schema_detail::ExternalAccess::root(input.catalog()), "restart");
+        const auto node = schema_detail::field(restart, "directory");
+        issue->node = node.ordinal();
+        const auto& parent = ref::RestartAccess::root(input);
+        const auto original = schema_detail::text(node);
+        ref::admit(original.size() <= limits.original_bytes);
+        DocumentBudget memory{limits.directory.storage};
+        SnapshotLimits paths{};
+        paths.work = limits.original_bytes;
+        paths.path_bytes = limits.normalized_bytes;
+        paths.depth = limits.components;
+        std::string path;
+        try {
+            path = ref::normalize(original, paths, memory);
+        } catch (const ref::Stop& failure) {
+            throw failure.code;
+        }
+        const auto slash = path.rfind('/');
+        const auto number = parse(Text(path).substr(slash == Text::npos ? 0 : slash + 1));
+        require(number.has_value(), Code::InvalidInput);
+        const auto digest_node = schema_detail::field(restart, "manifest_sha256");
+        const auto digest = schema_detail::parse_digest(schema_detail::text(digest_node));
+        const auto mode = schema_detail::tag(restart, "compatibility");
+        const auto identity = input.catalog().identity();
+        require(identity.has_value(), Code::StaleGeneration);
+        require(mode == "same_environment_bitwise" || mode == "qualified_cross_environment",
+                Code::InvalidInput);
+        const auto compatibility = mode == "same_environment_bitwise"
+                                       ? Compatibility::SameEnvironmentBitwise
+                                       : Compatibility::QualifiedCrossEnvironment;
+        ctx.poll();
+        auto root = ref::open_descendant(parent, path, memory, stop, true);
+        return CaseDirectory{ctx.opened(root, *number, ids, &digest, memory), compatibility,
+                             *identity};
+    });
+    if (!selected)
+        return std::unexpected(numeric::Failure(selected.error().code, "Recover"));
+    issue.reset();
+    return selected;
+}
 numeric::Result<SavedDirectory> commit(const std::filesystem::path& path, U number,
                                        const Fingerprints& ids,
                                        std::span<const CheckpointChunk> chunks,

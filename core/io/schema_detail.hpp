@@ -1,5 +1,7 @@
 #pragma once
 #include "io/schema.hpp"
+
+#include <charconv>
 namespace uvlas::io::schema_detail {
 using Text = std::string_view;
 using Size = std::size_t;
@@ -30,6 +32,17 @@ inline Text text(NodeView value) {
 }
 inline Text tag(NodeView node, Text key = "kind") {
     return text(field(node, key));
+}
+inline SourceDigest parse_digest(Text hex) {
+    SourceDigest digest{};
+    check(hex.size() == 2 * digest.size() &&
+          hex.find_first_not_of("0123456789abcdef") == Text::npos);
+    for (auto& b : digest) {
+        const auto parsed = std::from_chars(hex.data(), hex.data() + 2, b, 16);
+        check(parsed.ec == std::errc{} && parsed.ptr == hex.data() + 2);
+        hex.remove_prefix(2);
+    }
+    return digest;
 }
 struct Field {
     Text name, type;

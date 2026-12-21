@@ -13,7 +13,6 @@
 #include <cerrno>
 #include <dirent.h>
 #include <fcntl.h>
-#include <linux/openat2.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -110,14 +109,8 @@ Handle directory(const Handle& parent, const std::string& name, bool create) {
 #else
     if (create)
         success(::mkdirat(parent.get(), name.c_str(), 0700) == 0, Code::InvalidInput);
-    open_how policy{};
-    policy.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-    policy.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
-    auto fd = ::syscall(SYS_openat2, parent.get(), name.c_str(), &policy, sizeof(policy));
-    if (fd < 0 && errno == EINVAL)
-        throw Code::Unsupported;
-    success(fd >= 0);
-    return Handle{static_cast<int>(fd)};
+    DocumentBudget memory{};
+    return reference_detail::open_descendant(parent, name, memory, {}, true);
 #endif
 }
 void write_file(const Handle& root, const std::string& name, std::span<const std::byte> bytes,

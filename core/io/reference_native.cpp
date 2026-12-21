@@ -50,7 +50,7 @@ Handle open_root(const std::filesystem::path& path) {
     return held;
 }
 Handle open_descendant(const Handle& root, const std::string& path, DocumentBudget& memory,
-                       std::stop_token stop) {
+                       std::stop_token stop, bool as_directory) {
     // Keep all ancestors pinned without delete sharing through the final lookup.
     Size count = 0, largest = 0, current = 0;
     for (char c : path)
@@ -85,18 +85,23 @@ Handle open_descendant(const Handle& root, const std::string& path, DocumentBudg
                                  nullptr};
         HANDLE raw = nullptr;
         IO_STATUS_BLOCK status{};
-        const bool folder = i < count;
+        const bool folder = i < count || as_directory;
         const auto result = NtCreateFile(
             &raw, folder ? directory : (FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE),
             &object, &status, nullptr, 0, share, FILE_OPEN,
-            FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT, nullptr, 0);
-        if (result < 0)
-            throw Stop{RtlNtStatusToDosError(result) == ERROR_REPARSE_POINT_ENCOUNTERED
-                           ? Why::Link
-                           : Why::Open};
+            FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT |
+                (folder ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE),
+            nullptr, 0);
+        if (result < 0) {
+            const auto error = RtlNtStatusToDosError(result);
+            if (error == ERROR_NOT_ENOUGH_MEMORY || error == ERROR_TOO_MANY_OPEN_FILES ||
+                error == ERROR_OUTOFMEMORY)
+                throw Stop{Why::Limit, Code::ResourceExceeded};
+            throw Stop{error == ERROR_REPARSE_POINT_ENCOUNTERED ? Why::Link : Why::Open};
+        }
         Handle held{raw};
         inspect(raw, folder);
-        if (!folder)
+        if (i == count)
             return held;
         parents[i] = std::move(held);
         parent = raw;
@@ -144,20 +149,12 @@ Handle open_root(const std::filesystem::path& path) {
     return held;
 }
 Handle open_descendant(const Handle& root, const std::string& path, DocumentBudget&,
-                       std::stop_token stop) {
+                       std::stop_token stop, bool as_directory) {
     active(stop);
-    open_how policy{};
-    policy.flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY;
-    policy.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
-    long fd = ::syscall(SYS_openat2, root.get(), path.c_str(), &policy, sizeof(policy));
-    if (fd < 0) {
-        if (errno == ENOSYS || errno == EINVAL)
-            throw Stop{Why::Unsupported, Code::Unsupported};
-        if (errno == ENOMEM || errno == EMFILE || errno == ENFILE)
-            throw Stop{Why::Limit, Code::ResourceExceeded};
-        throw Stop{errno == ELOOP ? Why::Link : Why::Open};
-    }
-    return Handle{static_cast<int>(fd)};
+    return open_beneath(root, path, as_directory,
+                        [](int fd, const char* relative, const open_how& policy) {
+                            return ::syscall(SYS_openat2, fd, relative, &policy, sizeof(policy));
+                        });
 }
 Info describe(const Handle& file) {
     struct stat meta{};

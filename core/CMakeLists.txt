@@ -210,6 +210,10 @@ target_compile_definitions(mapped_wing PRIVATE
 operator_test(pg_transform structure/test_pg_transform.cpp)
 operator_test(pg_plate structure/test_pg_plate.cpp)
 operator_test(references io/test_references.cpp)
+operator_test(case_restart io/test_case_restart.cpp)
+add_dependencies(case_restart schema_fixtures)
+target_link_libraries(case_restart PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(case_restart PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
 add_dependencies(references schema_fixtures)
 target_compile_definitions(references PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
@@ -310,6 +314,13 @@ if(UVLAS_OPERATOR_PYTHON)
     pybind11_add_module(uvlas_python MODULE NO_EXTRAS app/python.cpp app/python_snapshot.cpp)
     target_link_libraries(uvlas_python PRIVATE uvlas_operators)
     set_target_properties(uvlas_python PROPERTIES OUTPUT_NAME uvlas)
+    pybind11_add_module(_restart_probe MODULE NO_EXTRAS app/test_restart_probe.cpp)
+    target_link_libraries(_restart_probe PRIVATE uvlas_operators)
+    set_target_properties(_restart_probe PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-modules")
+    add_dependencies(_restart_probe uvlas_python schema_fixtures)
+    add_test(NAME python_case_restart COMMAND "${Python3_EXECUTABLE}" -I -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/test_case_restart.py" $<TARGET_FILE_DIR:uvlas_python>
+        $<TARGET_FILE_DIR:_restart_probe> "${schema_inputs}/structural_static.json")
 endif()
 add_dependencies(uvlas_cli schema_fixtures)
 add_test(NAME catalog_cli COMMAND "${Python3_EXECUTABLE}" -I -B
