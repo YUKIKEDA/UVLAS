@@ -21,6 +21,10 @@ struct AeroGrid {
 
 enum class EdgeVelocity { Prescribed, IncludeInduction };
 
+// Finite straight filament, per unit circulation. Exclude self before evaluating.
+Eigen::Vector3d segment_velocity(const Eigen::Vector3d& first, const Eigen::Vector3d& last,
+                                 const Eigen::Vector3d& target);
+
 // Velocity per unit circulation. Vertices run counterclockwise about the positive normal.
 Eigen::Vector3d ring_velocity(const std::array<Eigen::Vector3d, 4>& ring,
                               const Eigen::Vector3d& target);

@@ -43,22 +43,23 @@ Ring panel(int w, int i, int j, int n) {
 }
 
 struct Sample {
-    std::array<Points, 2> grid, flow;
+    std::array<Points, 2> grid, flow, gust;
     explicit Sample(int n) {
         for (int w : {0, 1}) {
             grid[w].resize(25, 3);
-            flow[w].resize(4, 3);
+            flow[w] = Points::Zero(25, 3);
+            gust[w] = Points::Zero(25, 3);
             for (int i = 0; i < 5; ++i)
                 for (int j = 0; j < 5; ++j)
                     grid[w].row(5 * i + j) = point(w, i * .5, j * .5, n);
-            for (int i : {0, 1})
-                for (int j : {0, 1})
-                    flow[w].row(2 * i + j) << 16., 0.,
-                        1. - (1 - 2 * w) * (1.5 + j) * (.5 + i) * n / 16.;
+            for (int i = 0; i < 5; ++i)
+                for (int j = 0; j < 5; ++j)
+                    flow[w](5 * i + j, 2) = (1 - 2 * w) * (1 + .5 * j) * (.5 * i) * n / 16.;
         }
     }
     std::array<MovingWing, 2> wings() const {
-        return {MovingWing{12, {grid[0], 2, 2}, flow[0]}, MovingWing{7, {grid[1], 2, 2}, flow[1]}};
+        return {MovingWing{12, {grid[0], 2, 2}, {16, 0, 1}, gust[0], flow[0]},
+                MovingWing{7, {grid[1], 2, 2}, {16, 0, 1}, gust[1], flow[1]}};
     }
 };
 
@@ -188,7 +189,7 @@ void changing_step() {
     Sample invalid(0);
     invalid.flow[1].resize(3, 3);
     rejected([&] { (void)first.trial(1. + 3 * dt, invalid.wings(), speed); });
-    invalid.flow[1] = Points::Zero(4, 3);
+    invalid.flow[1] = Points::Zero(25, 3);
     invalid.flow[1](1, 2) = std::numeric_limits<double>::quiet_NaN();
     rejected([&] { (void)first.trial(1. + 3 * dt, invalid.wings(), speed); });
 }

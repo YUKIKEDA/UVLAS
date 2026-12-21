@@ -7,7 +7,9 @@ namespace uvlas {
 struct MovingWing {
     std::size_t id;
     AeroGrid grid;
-    const Points& relative_flow; // U + gust - surface velocity, m/s at each panel center
+    Eigen::Vector3d wind;
+    const Points& gust;             // m/s, one row per grid point
+    const Points& surface_velocity; // same layout as gust
 };
 
 struct WakeStrip {
@@ -19,6 +21,7 @@ struct WakeStrip {
 
 struct WingHistory {
     std::size_t id;
+    Points grid, relative_flow; // current positions and U + gust - surface velocity
     Points trailing;
     Eigen::VectorXd bound;
     std::vector<WakeStrip> strips; // newest first
@@ -34,6 +37,10 @@ public:
     PrescribedWake(double time, std::span<const MovingWing> wings);
     [[nodiscard]] PrescribedWake trial(double time, std::span<const MovingWing> wings,
                                        const Eigen::Vector3d& convection) const;
+    // Rates in m^2/s^2, one vector per wing in bound panel order.
+    // Returns N at the current grid points. Transfer to the shell with H^T.
+    [[nodiscard]] std::vector<Points>
+    loads(double density, std::span<const Eigen::VectorXd> circulation_rates) const;
     double time() const {
         return time_;
     }

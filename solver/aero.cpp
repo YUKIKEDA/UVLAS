@@ -30,7 +30,9 @@ struct Panel {
     Vec low, high;
 };
 
-Vec segment(const Vec& first, const Vec& last, const Vec& target) {
+} // namespace
+
+Vec segment_velocity(const Vec& first, const Vec& last, const Vec& target) {
     if (first == last)
         throw std::domain_error("zero-length vortex segment");
     const Vec r = target - first, s = target - last;
@@ -44,6 +46,7 @@ Vec segment(const Vec& first, const Vec& last, const Vec& target) {
     return cross * ((a + b) / denom);
 }
 
+namespace {
 Vec normal(const Ring& x) {
     Vec n = (x[2] - x[0]).cross(x[3] - x[1]);
     const double area = n.norm();
@@ -158,7 +161,7 @@ std::vector<Panel> discretize(const AeroGrid& grid) {
 Eigen::Vector3d ring_velocity(const Ring& ring, const Vec& target) {
     Vec value = Vec::Zero();
     for (std::size_t k = 0; k < 4; ++k)
-        value += segment(ring[k], ring[(k + 1) % 4], target);
+        value += segment_velocity(ring[k], ring[(k + 1) % 4], target);
     if (!value.allFinite())
         throw std::domain_error("invalid vortex velocity");
     return value;
@@ -263,8 +266,9 @@ std::vector<AirLoads> aerodynamic(std::span<const AeroGrid> surfaces, const Vec&
                         if (column >= offset && column < offset + n && std::min(u, v) == first &&
                             std::max(u, v) == last)
                             continue;
-                        velocity += gamma[column] * segment(source.ring[side],
-                                                            source.ring[(side + 1) % 4], midpoint);
+                        velocity +=
+                            gamma[column] * segment_velocity(source.ring[side],
+                                                             source.ring[(side + 1) % 4], midpoint);
                     }
                     if (source.trailing)
                         velocity +=
@@ -321,9 +325,19 @@ PrescribedWake::PrescribedWake(double time, std::span<const MovingWing> wings,
         const auto& grid = wing.grid;
         auto set = discretize(grid);
         const Index n = static_cast<Index>(set.size());
-        if (wing.relative_flow.rows() != n || !wing.relative_flow.allFinite())
+        if (wing.gust.rows() != grid.points.rows() ||
+            wing.surface_velocity.rows() != grid.points.rows())
+            throw std::invalid_argument("invalid velocity grid");
+        Points relative = (wing.gust.rowwise() + wing.wind.transpose()) - wing.surface_velocity;
+        if (!relative.allFinite())
             throw std::invalid_argument("invalid panel velocities");
-        WingHistory next{wing.id, Points(grid.ny + 1, 3), Eigen::VectorXd(n), {}, 0};
+        WingHistory next{wing.id,
+                         grid.points,
+                         std::move(relative),
+                         Points(grid.ny + 1, 3),
+                         Eigen::VectorXd(n),
+                         {},
+                         0};
         const auto last = grid.points.rows() - (2 * grid.ny + 1);
         for (int j = 0; j <= grid.ny; ++j)
             next.trailing.row(j) = grid.points.row(last + 2 * j);
@@ -349,9 +363,11 @@ PrescribedWake::PrescribedWake(double time, std::span<const MovingWing> wings,
     }
     Points known(static_cast<Index>(panels.size()), 3);
     Index offset = 0;
-    for (const auto& wing : wings) {
-        known.middleRows(offset, wing.relative_flow.rows()) = wing.relative_flow;
-        offset += wing.relative_flow.rows();
+    for (const auto& wing : wings_) {
+        const Index stride = 2 * wing.trailing.rows() - 1;
+        for (Index i = 1; i * stride < wing.grid.rows(); i += 2)
+            for (Index j = 1; j < stride; j += 2)
+                known.row(offset++) = wing.relative_flow.row(i * stride + j);
     }
     const auto [gamma, residual] = solve_bound(
         panels,
