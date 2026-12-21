@@ -147,6 +147,9 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
         !options.line_trials || options.line_trials > 12)
         throw Failure(Code::InvalidInput, "j1.newton.policy");
     Equilibrium out{};
+    const auto integration =
+        take(PlateIntegration::prepare(trial, options.primary, options.independent, 256,
+                                       limits.plate, options.certification, stop));
     const auto full = take(PlateStiffness::original(trial, 256, limits.plate, stop));
     auto test = [&](PgChartInput r) {
         return detail::projected_trial(trial, r, full, trial.chart.equations().data().id, flow,
@@ -159,7 +162,7 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
     out.history.push_back({current, 0, 0, 0, 0});
     if (current <= bound)
         return out;
-    auto assembly = take(PlateStiffness::prepare(trial, 256, limits.plate, stop));
+    const auto& assembly = integration.stiffness();
     const V scales(3 * out.free.size(), options.force_scale);
     for (unsigned it = 0; it < options.iterations; ++it) {
         auto matrix = take(assembly.assemble({seed.id, out.free}, options.assembly, stop));

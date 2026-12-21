@@ -35,6 +35,7 @@ public:
 private:
     static numeric::Result<PlateStiffness> build(const PlateTrial&, unsigned, PlateLimits, bool,
                                                  const std::stop_token&) noexcept;
+    friend class PlateIntegration;
     explicit PlateStiffness(std::shared_ptr<const stiffness_detail::Data> p)
         : data_(std::move(p)) {}
     std::shared_ptr<const stiffness_detail::Data> data_;

@@ -52,17 +52,22 @@ struct Plate {
             v[x.column][axis] += scale * x.weight;
     }
 };
-inline Plate make_plate(const Q& h) {
+inline Plate make_plate(const Q& h, bool split_tip = false) {
     const auto dictionary =
         take(PgDictionary::make({1, 0, 1, 0, {}}, {21, 933, 10'000'000, 1'000'000, 2'000'000'000}));
     const std::array<PgPoint, 4> square{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
     auto b = take(PgRank::make(dictionary, square, {4, 4, 1'000'000'000, 128, 4}));
-    const PgMesh mesh{{{0, 0}, {1, 0}, {1, 1}, {0, 1}},
-                      {h, h, h, h},
-                      {{0, 1, 2}, {0, 2, 3}},
-                      {{7, -1, 1}},
-                      {},
-                      {}};
+    PgMesh mesh{{{0, 0}, {1, 0}, {1, 1}, {0, 1}},
+                {h, h, h, h},
+                {{0, 1, 2}, {0, 2, 3}},
+                {{7, -1, 1}},
+                {},
+                {}};
+    if (split_tip) {
+        mesh.nodes.push_back({1, Q(1, 2)});
+        mesh.thickness.push_back(h);
+        mesh.triangles = {{0, 1, 4}, {0, 4, 3}, {4, 2, 3}};
+    }
     auto p = take(PgPartition::make(b, mesh, {100, 1000, 1000, 10000, 1000000, 4096, 0}));
     constexpr PgTransformLimits limits{1'000'000'000, 200'000'000'000};
     auto gram = take(PgPlate::integrate(std::move(b), {1, h}, 224, limits));

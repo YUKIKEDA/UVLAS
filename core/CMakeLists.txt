@@ -74,6 +74,7 @@ add_library(uvlas_operators STATIC
     structure/pg_quadrature.cpp
     structure/pg_plate.cpp
     structure/pg_plate_action.cpp
+    structure/pg_plate_integration.cpp
     structure/pg_equilibrium.cpp
     structure/pg_stiffness.cpp
     structure/pg_stiffness_prepare.cpp
@@ -198,3 +199,4 @@ add_custom_target(static_plate_fixtures
 add_dependencies(static_plate static_plate_fixtures)
 target_compile_definitions(static_plate PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
 operator_test(static_newton coupled/test_static_newton.cpp)
+operator_test(pg_plate_integration structure/test_pg_plate_integration.cpp)
