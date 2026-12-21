@@ -2,6 +2,7 @@
 
 #include "structure/pg_chart_detail.hpp"
 
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -95,9 +96,11 @@ Assembled assemble(const PgSparseChart& chart, PgChartInput external, const Plat
 struct FrameBuilder {
     static Owner make(const TransientModel& model, transfer::Key key, flow::WakeGrowth::Owner wake,
                       PlateHistory current, PlateHistory prior,
-                      std::span<const flow::InitialRate> rates, Work& work) {
+                      std::span<const flow::InitialRate> rates, Work& work,
+                      const Owner& source = {}) {
         work.charge();
         auto frame = std::shared_ptr<TransientParent>(new TransientParent);
+        frame->source_ = source;
         frame->grid_ = model.grid;
         frame->grid_.key = key;
         frame->wake_ = std::move(wake);
@@ -111,25 +114,34 @@ struct FrameBuilder {
         work.charge();
         return frame;
     }
-    static aero::ReleaseEpoch verify(const TransientModel& model, const TransientInput& x,
-                                     const TransientDirection& dx, Work& work) {
-        if (!x.parent || x.parent != dx.parent || x.key != dx.key || !same(model.grid.key, x.key))
-            throw Failure(Code::StaleGeneration, "j1.trial");
-        const auto& frame = *x.parent;
+    static bool from_parent(const TransientParent& next, const Owner& parent) {
+        return next.source_.lock() == parent;
+    }
+    static void verify_model(const TransientModel& model, const TransientParent& frame) {
         const auto& old = frame.grid();
         const auto& wake = *frame.wake();
         const auto& kind = wake.model();
         const auto& iso = model.plate.trial.material;
-        if (!same(old.key, x.key) || x.key.trial == old.key.trial ||
-            old.chordwise != model.grid.chordwise || old.spanwise != model.grid.spanwise ||
-            frame.density_ != model.plate.density || frame.air_density_ != model.air_density ||
-            iso.young != frame.material_.young || iso.poisson != frame.material_.poisson ||
+        if (!same(old.key, model.grid.key) || old.chordwise != model.grid.chordwise ||
+            old.spanwise != model.grid.spanwise || frame.density_ != model.plate.density ||
+            frame.air_density_ != model.air_density || iso.young != frame.material_.young ||
+            iso.poisson != frame.material_.poisson ||
             frame.current().id != model.plate.trial.chart.data().id ||
             kind.input_revision != model.growth.input_revision ||
             kind.transport != model.growth.transport ||
             exact(kind.radius) != exact(model.growth.radius) ||
             exact(kind.step) != model.plate.step)
             throw Failure(Code::StaleGeneration, "j1.model_history");
+    }
+    static aero::ReleaseEpoch verify(const TransientModel& model, const TransientInput& x,
+                                     const TransientDirection& dx, Work& work) {
+        if (!x.parent || x.parent != dx.parent || x.key != dx.key || !same(model.grid.key, x.key))
+            throw Failure(Code::StaleGeneration, "j1.trial");
+        const auto& frame = *x.parent;
+        verify_model(model, frame);
+        if (x.key.trial == frame.grid().key.trial)
+            throw Failure(Code::StaleGeneration, "j1.trial");
+        const auto& wake = *frame.wake();
         const auto epoch = wake.epoch().value;
         if (epoch == std::numeric_limits<std::uint64_t>::max())
             throw Failure(Code::ResourceExceeded, "j1.epoch");
@@ -247,7 +259,7 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
         const auto& endpoint = structure_result.value.endpoint;
         storage<PgTriple>(work, 2 * (endpoint.position.size() + endpoint.velocity.size()), 3);
         auto next = FrameBuilder::make(model, x.key, flow_result.value.candidate, endpoint,
-                                       parent.current(), {}, work);
+                                       parent.current(), {}, work, x.parent);
         return TransientAction{x.parent,
                                std::move(next),
                                std::move(structure_result),
@@ -257,6 +269,137 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
                                std::move(df.width),
                                map.error,
                                motion.direction_error};
+    });
+}
+
+namespace {
+PlateHistoryKey clock_key(const TransientModel& model, transfer::Key key, aero::ReleaseEpoch epoch,
+                          Work& work) {
+    if (!same(model.grid.key, key) || !epoch.value)
+        throw Failure(Code::StaleGeneration, "j1.history_clock");
+    Rational time = epoch.value * model.plate.step;
+    work.check(time);
+    return {
+        {epoch.value}, std::move(time), epoch.value == 1 ? PlatePhase::First : PlatePhase::Regular};
+}
+PgTraceId parent_digest(const TransientModel& model, transfer::Key key, aero::ReleaseEpoch epoch,
+                        const ParentHistory& bytes, Work& work) {
+    const auto& trial = model.plate.trial;
+    const auto& patch = trial.patch;
+    const auto& blocks = trial.chart.equations().data().blocks;
+    if (blocks.size() != 1 || blocks[0].physical != patch.physical ||
+        blocks[0].basis != identity({patch.transform, patch.partition, patch.frame, {}, {}}, work))
+        throw Failure(Code::StaleGeneration, "j1.history_basis");
+    // Domain/version, endpoint identity, then length-delimited complete
+    // blocks (including their individual checksums). Chart, dynamics
+    // step, density and growth settings are already in the blocks.
+    Identity id{work, {}};
+    id.word(0x55564a3150520001ULL);
+    id.word(key.model);
+    id.word(key.generation);
+    id.word(key.patch);
+    id.word(key.basis);
+    id.word(key.trial);
+    id.word(epoch.value);
+    id.word(model.grid.chordwise);
+    id.word(model.grid.spanwise);
+    id.word(std::bit_cast<std::uint64_t>(model.air_density));
+    for (const auto* x : {&trial.material.young, &trial.material.poisson}) {
+        if (!isfinite(*x))
+            throw Failure(Code::Nonfinite, "j1.history_material");
+        int exponent = 0;
+        const auto fraction = frexp(*x, &exponent);
+        id.word(static_cast<Size>(exponent));
+        id.rational(Rational(fraction));
+    }
+    for (const auto* block : {&bytes.plate, &bytes.wake}) {
+        id.word(block->size());
+        std::span<const unsigned char> rest(*block);
+        while (!rest.empty()) {
+            const auto part = rest.first(std::min<std::size_t>(65536, rest.size()));
+            work.charge(part.size());
+            id.hash.update(part.data(), part.size());
+            rest = rest.subspan(part.size());
+        }
+    }
+    return digest(id);
+}
+bool same_bits(numeric::WordPair a, numeric::WordPair b) {
+    return std::bit_cast<Size>(a.hi) == std::bit_cast<Size>(b.hi) &&
+           std::bit_cast<Size>(a.lo) == std::bit_cast<Size>(b.lo);
+}
+bool matches(const PlateHistory& a, const PlateHistory& b) {
+    return a.id == b.id && a.time == b.time && a.origin == b.origin && a.position == b.position &&
+           a.velocity == b.velocity;
+}
+} // namespace
+
+numeric::Result<ParentHistory> save_transient_parent(const TransientModel& model,
+                                                     const TransientAction& action,
+                                                     const TransientLimits& limits,
+                                                     ParentHistoryLimits caps,
+                                                     const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work work{limits.plate.integration, stop};
+        check_model(model, limits, work);
+        if (!action.parent || !action.candidate)
+            throw Failure(Code::InvalidInput, "j1.history_owner");
+        const auto& parent = *action.parent;
+        const auto& next = *action.candidate;
+        FrameBuilder::verify_model(model, parent);
+        FrameBuilder::verify_model(model, next);
+        const auto key = next.grid().key;
+        const auto epoch = next.wake()->epoch();
+        const auto clock = clock_key(model, key, epoch, work);
+        if (!FrameBuilder::from_parent(next, action.parent) ||
+            !same_bits(next.wake()->model().step, model.growth.step) ||
+            !same_bits(next.wake()->model().radius, model.growth.radius) ||
+            key != action.aerodynamic.key || parent.grid().key.trial == key.trial ||
+            parent.wake() != action.flow.value.parent ||
+            next.wake() != action.flow.value.candidate ||
+            parent.wake()->epoch().value != epoch.value - 1 ||
+            !matches(next.earlier(), parent.current()) ||
+            !matches(next.current(), action.structure.value.endpoint))
+            throw Failure(Code::StaleGeneration, "j1.history_owner");
+        ParentHistory result;
+        result.wake = take(flow::save_wake_history(*next.wake(), {key.generation},
+                                                   {caps.wake_bytes, limits.flow.growth}, stop));
+        result.plate =
+            take(save_plate_history(model.plate, clock, action.structure.value,
+                                    {parent.current(), parent.earlier()}, caps.plate, stop));
+        result.digest = parent_digest(model, key, epoch, result, work);
+        return result;
+    });
+}
+numeric::Result<Owner>
+restore_transient_parent(const TransientModel& model, transfer::Key key, aero::ReleaseEpoch epoch,
+                         const ParentHistory& record, const TransientLimits& limits,
+                         ParentHistoryLimits caps, const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work work{limits.plate.integration, stop};
+        check_model(model, limits, work);
+        const auto clock = clock_key(model, key, epoch, work);
+        if (record.plate.size() > caps.plate.payload_bytes || record.wake.size() > caps.wake_bytes)
+            throw Failure(Code::ResourceExceeded, "j1.history_size");
+        if (record.digest != parent_digest(model, key, epoch, record, work))
+            throw Failure(Code::CheckpointCorrupt, "j1.history_pair");
+        auto plate =
+            take(restore_plate_history(model.plate, clock, record.plate, caps.plate, stop));
+        const auto& trial = model.plate.trial;
+        auto grid = model.grid;
+        grid.key = key;
+        const auto q = take(trial.chart.position({plate.current.id, plate.current.position},
+                                                 limits.plate.chart, stop));
+        storage<PgTriple>(work, q.size(), 3);
+        const PgValues zero(q.size());
+        const auto motion =
+            take(moving_wing(trial.patch, grid, {key, q, plate.current.velocity, {1}},
+                             {key, zero, zero, {1}}, limits.mapping, stop));
+        auto wake = take(flow::restore_wake_history({model.growth, epoch, {key.generation}},
+                                                    motion.value.contact, record.wake,
+                                                    {caps.wake_bytes, limits.flow.growth}, stop));
+        return FrameBuilder::make(model, key, std::move(wake), std::move(plate.current),
+                                  std::move(plate.previous), {}, work);
     });
 }
 } // namespace uvlas::coupled::j1
