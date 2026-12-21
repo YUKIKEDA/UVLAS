@@ -1,4 +1,5 @@
 #include "app/catalog.hpp"
+#include "app/prepare.hpp"
 #include "app/python_snapshot.hpp"
 
 #include <pybind11/pybind11.h>
@@ -21,7 +22,9 @@ Reply invoke(Function work) {
     }();
     if (!result)
         return {result.error()};
-    if constexpr (std::is_same_v<typename decltype(result)::value_type, std::string>) {
+    if constexpr (std::is_void_v<typename decltype(result)::value_type>) {
+        return {py::none()};
+    } else if constexpr (std::is_same_v<typename decltype(result)::value_type, std::string>) {
         return {py::bytes(*result)};
     } else {
         return {py::cast(std::move(*result))};
@@ -37,13 +40,22 @@ PYBIND11_MODULE(uvlas, m) {
     using Code = numeric::Code;
     py::enum_<Code>(m, "FailureCode")
         .value("InvalidInput", Code::InvalidInput)
-        .value("Nonfinite", Code::Nonfinite)
         .value("Unsupported", Code::Unsupported)
+        .value("GeometryInvalid", Code::GeometryInvalid)
+        .value("RankUnresolved", Code::RankUnresolved)
+        .value("ChartSingular", Code::ChartSingular)
+        .value("Nonfinite", Code::Nonfinite)
+        .value("FactorizationFailed", Code::FactorizationFailed)
+        .value("LinearUnconverged", Code::LinearUnconverged)
+        .value("NonlinearUnconverged", Code::NonlinearUnconverged)
+        .value("EigenCoverageUnresolved", Code::EigenCoverageUnresolved)
+        .value("PrecisionUnsupported", Code::PrecisionUnsupported)
+        .value("PrecisionUnresolved", Code::PrecisionUnresolved)
         .value("ResourceExceeded", Code::ResourceExceeded)
         .value("Cancelled", Code::Cancelled)
         .value("StaleGeneration", Code::StaleGeneration)
-        .value("PrecisionUnresolved", Code::PrecisionUnresolved)
-        .value("PrecisionUnsupported", Code::PrecisionUnsupported);
+        .value("CheckpointCorrupt", Code::CheckpointCorrupt)
+        .value("CheckpointIncompatible", Code::CheckpointIncompatible);
     py::class_<Reply>(m, "Result")
         .def_property_readonly(
             "ok", [](const Reply& r) { return std::holds_alternative<py::object>(r.result); })
@@ -82,4 +94,17 @@ PYBIND11_MODULE(uvlas, m) {
         "si_catalog",
         [](const io::ReferenceInput& input) { return invoke([&] { return app::catalog(input); }); },
         py::arg("case").none(false));
+
+    m.def(
+        "prepare",
+        [](const io::ReferenceInput& source, const std::filesystem::path& si) {
+            return invoke([&] { return app::prepare(source, si); });
+        },
+        py::arg("case").none(false), py::kw_only(), py::arg("si_requirements"));
+    m.def(
+        "prepare",
+        [](const std::filesystem::path& path, const std::filesystem::path& si) {
+            return invoke([&] { return app::prepare(path, si); });
+        },
+        py::arg("path"), py::kw_only(), py::arg("si_requirements"));
 }

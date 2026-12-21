@@ -56,6 +56,7 @@ add_library(uvlas_operators STATIC
     io/schema.cpp
     io/schema_dimensions.cpp
     io/static_numerics.cpp
+    app/prepare.cpp
     io/static_input.cpp
     io/static_policy.cpp
     coupled/static_criteria.cpp
@@ -267,4 +268,13 @@ if(UVLAS_OPERATOR_PYTHON)
     add_test(NAME python_snapshot COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/app/test_python_snapshot.py")
     set_tests_properties(python_snapshot PROPERTIES ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:uvlas_python>")
+endif()
+
+add_dependencies(uvlas_cli static_plate_fixtures)
+add_test(NAME prepare_cli COMMAND "${Python3_EXECUTABLE}" -I -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/test_prepare.py" $<TARGET_FILE:uvlas_cli> "${static_plate_inputs}")
+if(UVLAS_OPERATOR_PYTHON)
+    add_test(NAME prepare_parity COMMAND "${Python3_EXECUTABLE}" -I -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/test_prepare.py" $<TARGET_FILE:uvlas_cli>
+        "${static_plate_inputs}" $<TARGET_FILE_DIR:uvlas_python>)
 endif()
