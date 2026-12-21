@@ -59,6 +59,8 @@ add_library(uvlas_operators STATIC
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
     structure/pg_rank_proof.cpp
+    structure/pg_trace.cpp
+    structure/pg_trace_rows.cpp
     structure/pg_transform.cpp
     structure/pg_volume_gram.cpp
 )
@@ -113,5 +115,6 @@ operator_test(geometry_packet aero/test_packet.cpp)
 operator_test(steady aero/test_steady.cpp)
 operator_test(pg_transform structure/test_pg_transform.cpp)
 operator_test(pg_plate structure/test_pg_plate.cpp)
+operator_test(pg_trace structure/test_pg_trace.cpp)
 operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
 operator_test(pg_material structure/test_pg_material.cpp)
