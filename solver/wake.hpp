@@ -2,6 +2,8 @@
 
 #include "aero.hpp"
 
+#include <functional>
+
 namespace uvlas {
 
 struct MovingWing {
@@ -30,6 +32,14 @@ struct WingHistory {
     bool operator==(const WingHistory&) const = default;
 };
 
+// Background velocity at world position and time, excluding bound and wake
+// induction. The callback must be deterministic across rejected trials.
+struct FreeWake {
+    double core_radius; // m, Rosenhead-Moore kernel for wake transport only
+    double retention;   // s, measured from release_time
+    std::function<Eigen::Vector3d(double, const Eigen::Vector3d&)> background;
+};
+
 // Initially no detached wake. A prescribed velocity is constant over one step.
 // The caller commits the returned value only after accepting the entire coupled step.
 class PrescribedWake {
@@ -37,6 +47,11 @@ public:
     PrescribedWake(double time, std::span<const MovingWing> wings);
     [[nodiscard]] PrescribedWake trial(double time, std::span<const MovingWing> wings,
                                        const Eigen::Vector3d& convection) const;
+    // The predictor and corrector use all strips. Commit after evaluating
+    // loads, once the coupled step succeeds. The parent is never mutated.
+    [[nodiscard]] PrescribedWake trial_free(double time, std::span<const MovingWing> wings,
+                                            const FreeWake& model) const;
+    [[nodiscard]] PrescribedWake commit(double retention) &&;
     // Rates in m^2/s^2, one vector per wing in bound panel order.
     // Returns N at the current grid points. Transfer to the shell with H^T.
     [[nodiscard]] std::vector<Points>
@@ -51,7 +66,8 @@ public:
 
 private:
     PrescribedWake(double time, std::span<const MovingWing> wings, const PrescribedWake* parent,
-                   const Eigen::Vector3d& shift);
+                   const Eigen::Vector3d& shift,
+                   std::span<const std::vector<Points>> positions = {});
     double time_;
     std::vector<WingHistory> wings_;
 };

@@ -130,8 +130,8 @@ std::vector<Panel> discretize(const AeroGrid& grid) {
         throw std::invalid_argument("invalid aerodynamic grid");
     const Index stride = 2 * ny + 1;
     std::vector<Panel> result;
-    for (int i = 0; i < nx; ++i) {
-        for (int j = 0; j < ny; ++j) {
+    for (Index i = 0; i < nx; ++i) {
+        for (Index j = 0; j < ny; ++j) {
             const Index k = 2 * i * stride + 2 * j;
             const std::array<Index, 4> ids{k, k + 2 * stride, k + 2 * stride + 2, k + 2};
             Ring ring;
@@ -313,7 +313,8 @@ PrescribedWake PrescribedWake::trial(double time, std::span<const MovingWing> wi
 }
 
 PrescribedWake::PrescribedWake(double time, std::span<const MovingWing> wings,
-                               const PrescribedWake* parent, const Vec& shift)
+                               const PrescribedWake* parent, const Vec& shift,
+                               std::span<const std::vector<Points>> positions)
     : time_(time) {
     if (wings.empty() || !std::isfinite(time) || !shift.allFinite())
         throw std::invalid_argument("invalid prescribed wake");
@@ -339,7 +340,7 @@ PrescribedWake::PrescribedWake(double time, std::span<const MovingWing> wings,
                          {},
                          0};
         const auto last = grid.points.rows() - (2 * grid.ny + 1);
-        for (int j = 0; j <= grid.ny; ++j)
+        for (Index j = 0; j <= grid.ny; ++j)
             next.trailing.row(j) = grid.points.row(last + 2 * j);
         if (parent) {
             const auto& old = parent->wings_[wings_.size()];
@@ -350,13 +351,20 @@ PrescribedWake::PrescribedWake(double time, std::span<const MovingWing> wings,
             next.strips.push_back({time, old.trailing, old.bound.tail(grid.ny)});
             for (const auto& strip : old.strips)
                 next.strips.push_back(strip);
-            for (auto& strip : next.strips) {
-                strip.downstream.rowwise() += shift.transpose();
+            for (std::size_t k = 0; k < next.strips.size(); ++k) {
+                auto& strip = next.strips[k];
+                if (positions.empty())
+                    strip.downstream.rowwise() += shift.transpose();
+                else
+                    strip.downstream = positions[wings_.size()][k];
                 if (!strip.downstream.allFinite())
                     throw std::domain_error("nonfinite wake position");
             }
-            for (int j = 0; j < grid.ny; ++j)
-                (void)normal(next.ring(0, j));
+            // A rigid shift preserves old panels. A free wake can fold any strip.
+            const auto check = positions.empty() ? std::size_t{1} : next.strips.size();
+            for (std::size_t k = 0; k < check; ++k)
+                for (int j = 0; j < grid.ny; ++j)
+                    (void)normal(next.ring(k, j));
         }
         panels.insert(panels.end(), set.begin(), set.end());
         wings_.push_back(std::move(next));

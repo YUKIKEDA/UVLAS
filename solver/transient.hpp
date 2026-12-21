@@ -3,6 +3,7 @@
 #include "wake.hpp"
 
 #include <memory>
+#include <optional>
 
 namespace uvlas {
 
@@ -41,9 +42,13 @@ class Transient {
 public:
     static Transient start(double time, double density, std::span<const InitialWing> wings,
                            const TransientLimits& limits);
+    // Optional retention in seconds. A converged trial returns a new state
+    // containing only the strips needed for the next step.
     [[nodiscard]] Transient trial(double time, std::span<const Drive> drives,
-                                  const Eigen::Vector3d& convection,
-                                  const TransientLimits& limits) const;
+                                  const Eigen::Vector3d& convection, const TransientLimits& limits,
+                                  std::optional<double> retention = std::nullopt) const;
+    [[nodiscard]] Transient trial_free(double time, std::span<const Drive> drives,
+                                       const FreeWake& model, const TransientLimits& limits) const;
     const PrescribedWake& wake() const {
         return wake_;
     }
@@ -55,6 +60,10 @@ public:
     }
 
 private:
+    [[nodiscard]] Transient trial_impl(double time, std::span<const Drive> drives,
+                                       const Eigen::Vector3d& convection,
+                                       const TransientLimits& limits, const FreeWake* free_wake,
+                                       std::optional<double> retention) const;
     struct Model;
     struct Previous {
         Points displacement, velocity;

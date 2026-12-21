@@ -26,7 +26,7 @@ struct Mesh {
 void validate(const TransientLimits& limits) {
     if (limits.iterations <= 0)
         throw std::invalid_argument("invalid iteration count");
-    for (double x :
+    for (const double x :
          {limits.force, limits.flow, limits.displacement, limits.acceleration, limits.flow_rate})
         if (!(x > 0 && std::isfinite(x)))
             throw std::invalid_argument("invalid transient tolerance");
@@ -46,7 +46,7 @@ struct Surface {
         grid.rowwise() += d.position.transpose();
         velocity.rowwise() += d.velocity.transpose();
     }
-    MovingWing view(const Mesh& m, const Drive& d) const {
+    [[nodiscard]] MovingWing view(const Mesh& m, const Drive& d) const {
         return {m.id, {grid, m.nx, m.ny}, d.wind, d.gust, velocity};
     }
 };
@@ -57,8 +57,8 @@ Points initial_flow_rate(const Mesh& m, const InitialWing& input, const Surface&
                          const WingHistory& w) {
     Points rate = input.inflow_rate;
     const Index stride = 2 * m.ny + 1;
-    for (int i = 0; i < m.nx; ++i)
-        for (int j = 0; j < m.ny; ++j) {
+    for (Index i = 0; i < m.nx; ++i)
+        for (Index j = 0; j < m.ny; ++j) {
             const Index a = 2 * i * stride + 2 * j, b = a + 2 * stride, c = b + 2, d = a + 2,
                         k = a + stride + 1;
             const Vec ac = s.grid.row(c) - s.grid.row(a), bd = s.grid.row(d) - s.grid.row(b);
@@ -90,7 +90,7 @@ Points update(const Mesh& m, const Drive& drive, DynamicWing& wing, double coeff
     Points residual = structure.internal - applied;
     if (!residual.allFinite())
         throw std::domain_error("nonfinite dynamic balance");
-    for (int i = 0; i <= 2 * m.plate.nx; ++i)
+    for (Index i = 0; i <= 2 * m.plate.nx; ++i)
         residual.middleRows(3 * i * (2 * m.plate.ny + 1), 3).setZero();
     wing.residual = residual.cwiseAbs().maxCoeff();
     return correction(m.plate, structure, applied);
@@ -112,7 +112,7 @@ struct Difference {
 } // namespace
 
 struct Transient::Model {
-    double density;
+    double density{};
     std::vector<Mesh> mesh;
 };
 
@@ -144,7 +144,7 @@ Transient Transient::start(double time, double density, std::span<const InitialW
             in.inflow_rate.rows() != m.h.rows() || !in.displacement.allFinite() ||
             !in.velocity.allFinite() || !in.inflow_rate.allFinite())
             throw std::invalid_argument("invalid initial field");
-        for (int i = 0; i <= 2 * p.nx; ++i) {
+        for (Index i = 0; i <= 2 * p.nx; ++i) {
             const Index start = 3 * i * (2 * p.ny + 1);
             if (!in.displacement.middleRows(start, 3).isZero(0) ||
                 !in.velocity.middleRows(start, 3).isZero(0))
@@ -201,8 +201,21 @@ Transient Transient::start(double time, double density, std::span<const InitialW
 }
 
 Transient Transient::trial(double time, std::span<const Drive> drives, const Vec& convection,
-                           const TransientLimits& limits) const {
+                           const TransientLimits& limits, std::optional<double> retention) const {
+    return trial_impl(time, drives, convection, limits, nullptr, retention);
+}
+
+Transient Transient::trial_free(double time, std::span<const Drive> drives, const FreeWake& model,
+                                const TransientLimits& limits) const {
+    return trial_impl(time, drives, Vec::Zero(), limits, &model, model.retention);
+}
+
+Transient Transient::trial_impl(double time, std::span<const Drive> drives, const Vec& convection,
+                                const TransientLimits& limits, const FreeWake* free_wake,
+                                std::optional<double> retention) const {
     validate(limits);
+    if (retention && !(*retention > 0 && std::isfinite(*retention)))
+        throw std::invalid_argument("invalid wake retention");
     if (drives.size() != wings_.size())
         throw std::invalid_argument("invalid drive count");
     const double h = time - wake_.time();
@@ -233,7 +246,8 @@ Transient Transient::trial(double time, std::span<const Drive> drives, const Vec
             surface.emplace_back(m, drives[w], state);
             views.push_back(surface.back().view(m, drives[w]));
         }
-        auto wake = wake_.trial(time, views, convection);
+        auto wake = free_wake ? wake_.trial_free(time, views, *free_wake)
+                              : wake_.trial(time, views, convection);
         std::vector<Eigen::VectorXd> rates;
         for (std::size_t w = 0; w < next.size(); ++w) {
             const auto& old = wake_.wings()[w].bound;
@@ -259,7 +273,8 @@ Transient Transient::trial(double time, std::span<const Drive> drives, const Vec
             }
         }
         if (done) {
-            Transient result(model_, std::move(wake), std::move(next), iter + 1);
+            auto accepted = retention ? std::move(wake).commit(*retention) : std::move(wake);
+            Transient result(model_, std::move(accepted), std::move(next), iter + 1);
             result.previous_step_ = h;
             for (std::size_t w = 0; w < wings_.size(); ++w)
                 result.previous_.push_back(
