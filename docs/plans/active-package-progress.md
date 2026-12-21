@@ -36,7 +36,7 @@
 | 1.3a | 1.2 | [完了 #721](https://github.com/YUKIKEDA/UVLAS/actions/runs/50846516496) | アンカーと30必須場、並進3列を全背景で照合 |
 | 1.3b | 1.3a | 作業中 | [有理階数、全活動行の復元と包含](../../core/structure/test_pg_rank.cpp)を独立消去と照合。CI待ち |
 | 1.3c | 1.3b | 作業中 | [条件付け](../../core/structure/test_pg_transform.cpp)と[一定厚平板の積分](../../core/structure/test_pg_plate.cpp)を接続。分割数1・2・4で33列を復元。CI待ち |
-| 1.3d | 1.3b | [作業中 #750](https://github.com/YUKIKEDA/UVLAS/issues/750) | 切断、厚さ、層と側面を同じ分割に対応付け、[面積と体積](../../core/structure/test_pg_partition.cpp)を検証。Linuxで4・16・64セルの分割を照合 |
+| 1.3d | 1.3b | [作業中 #750](https://github.com/YUKIKEDA/UVLAS/issues/750) | 切断、厚さ、層と側面を同じ分割に対応付け、[面積と体積](../../core/structure/test_pg_partition.cpp)を検証。Linuxで4・16・64セルの分割を照合し、[体積と外面の積分則](../../core/structure/test_pg_quadrature.cpp)を検証 |
 | 1.3e | 1.3c、1.3d | [作業中 #751](https://github.com/YUKIKEDA/UVLAS/issues/751) | [体積点の全列](../../core/structure/test_pg_reference.cpp)で位置、勾配、片側と重複を照合。曲面・切断領域の内積と変換の接続が残る |
 | 1.3 | 1.3e | 待ち | 共通外周の全厚位置トレース、部分接合と転置力の仕事を検査 |
 | 1.4 | 1.3 | 待ち | 層別体積積分で質量・内力・接線を独立積分と比較し、反転を検出 |
