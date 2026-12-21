@@ -59,6 +59,7 @@ add_library(uvlas_operators STATIC
     structure/pg_partition_identity.cpp
     structure/pg_quadrature.cpp
     structure/pg_plate.cpp
+    structure/pg_plate_action.cpp
     structure/pg_rank.cpp
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
@@ -139,3 +140,4 @@ operator_test(pg_chart structure/test_pg_chart.cpp)
 operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
 operator_test(pg_material structure/test_pg_material.cpp)
 operator_test(pg_transfer coupled/test_pg_transfer.cpp)
+operator_test(pg_plate_action structure/test_pg_plate_action.cpp)
