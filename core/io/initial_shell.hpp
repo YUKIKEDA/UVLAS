@@ -6,12 +6,11 @@ namespace uvlas::io {
 struct InitialShellLimits {
     QuantityLimits quantity;
     std::uint64_t actions;
-    structure::PgTraceLimits coefficients;
+    structure::PgTraceLimits coefficients; // per patch, including identity
 };
-// Read the two complete fields of one named shell. The model assembler
-// supplies its transform and checks overall entity coverage and point values.
-[[nodiscard]] numeric::Result<structure::PgInitialIncrement>
-read_initial_shell(const FieldCatalog&, const SiRows&, std::uint64_t shell,
-                   const structure::PgTransform&, InitialShellLimits, DocumentBudget&,
-                   std::optional<std::int64_t>& node, const std::stop_token& stop = {}) noexcept;
+// Require exact shell coverage and return increments in prepared patch order.
+[[nodiscard]] numeric::Result<std::vector<structure::PgPatchIncrement>>
+read_initial_shells(const FieldCatalog&, const SiRows&, std::span<const structure::PgGlobalPatch>,
+                    InitialShellLimits, DocumentBudget&, std::optional<std::int64_t>& node,
+                    const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::io
