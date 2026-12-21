@@ -70,7 +70,7 @@
 |---|---|---|---|
 | 3.1 | — | [完了 #740](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853407468) | 指定・自由輸送別に初期微分と付加質量の小系を独立に解く。[3種の後流の検証](../../core/coupled/test_startup.cpp)で独立消去解と照合 |
 | 3.2 | 1.8、3.1 | [作業中 #801](https://github.com/YUKIKEDA/UVLAS/issues/801) | [二翼の放出と物質履歴](../../core/aero/test_wake.cpp)で指定・自由移流、新生点の台形と既存点のBDF2残差を照合。CI待ち |
-| 3.3 | 1.10、3.2 | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [二翼の過渡空力](../../core/aero/test_unsteady.cpp)で循環・非循環力と移流残差を照合。[過渡接線](../../core/aero/test_unsteady_tangent.cpp)で親履歴と現在の変分を検証。[構造を固定した自由後流](../../core/aero/test_free_wake.cpp)で全翼の循環と物質点の位置を同時に求めた。強連成BDF2での始動、突風、規定運動、外力、イベント前後と受理後荷重の検査が残る |
+| 3.3 | 1.10、3.2 | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [二翼の過渡空力](../../core/aero/test_unsteady.cpp)で循環・非循環力と移流残差を照合。[過渡接線](../../core/aero/test_unsteady_tangent.cpp)で親履歴と現在の変分を検証。[構造を固定した自由後流](../../core/aero/test_free_wake.cpp)で全翼の循環と物質点の位置を同時に求めた。[固定端のPG平板](../../core/structure/test_pg_dynamics.cpp)で整合質量、物理速度の2時刻履歴、初期加速度候補と原反力の変分を照合。強連成BDF2での始動、突風、規定運動、外力、イベント前後と受理後荷重の検査が残る |
 | 3.4 | 1.1、1.5 | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [保存前後の消費時間と総反復数](../../core/numeric/test_execution.cpp)を検証。Caseと参照の指紋、破損、予算と出力位置を別プロセスで照合する作業が残る |
 | 3.5 | 3.3、3.4 | 待ち | 両入口の連続実行・中断再開・試行棄却で全履歴と出力を比較 |
 | 3.6 | 2.7、3.5 | 待ち | 時間、空間、後流長を独立に細分し、散逸・仕事と時系列誤差を判定 |
