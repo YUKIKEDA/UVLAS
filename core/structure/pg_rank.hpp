@@ -38,8 +38,9 @@ struct PgRankData {
     // full V, then the kernel of the full background anchor.
     std::vector<PgMap> maps; // L=[G,I,J]. T[k] = maps[selected[k]].
     std::vector<unsigned> selected;
-    std::vector<PgMap> basis;       // B, indexed by row ordinal
-    std::vector<PgMap> coordinates; // [W,S,Z], indexed by basis ordinal
+    std::vector<unsigned> pivot_rows; // Independent row minor certified in selected order.
+    std::vector<PgMap> basis;         // B, indexed by row ordinal
+    std::vector<PgMap> coordinates;   // [W,S,Z], indexed by basis ordinal
     unsigned required_rank{}, quadratic_rank{}, digits{}, prime{};
     std::uint64_t actions{};
 };

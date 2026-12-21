@@ -97,6 +97,7 @@ add_library(uvlas_operators STATIC
     io/checkpoint_manifest.cpp
     io/checkpoint_native.cpp
     io/checkpoint_directory.cpp
+    io/initial_shell.cpp
     io/j1_checkpoint.cpp
     io/execution_chunk.cpp
     io/si_map.cpp
@@ -125,6 +126,7 @@ add_library(uvlas_operators STATIC
     structure/pg_stiffness.cpp
     structure/pg_positive.cpp
     structure/pg_stiffness_prepare.cpp
+    structure/pg_initial.cpp
     structure/pg_rank.cpp
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
@@ -204,6 +206,7 @@ operator_test(endpoint_history coupled/test_endpoint_history.cpp)
 operator_test(known_spectrum numeric/test_known_spectrum.cpp)
 operator_test(induction aero/test_induction.cpp)
 operator_test(input_document io/test_document.cpp)
+operator_test(pg_initial structure/test_pg_initial.cpp)
 operator_test(pg_rank structure/test_pg_rank.cpp)
 operator_test(beam structure/test_beam.cpp)
 operator_test(pg_reference structure/test_pg_reference.cpp)

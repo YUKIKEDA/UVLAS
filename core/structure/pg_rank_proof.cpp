@@ -260,6 +260,7 @@ void publish(const Matrix& m, const Discovery& lu, PgRankData& out, Work& work) 
     for (const auto& f : lu.factors) {
         const auto j = f.candidate;
         out.selected.push_back(j);
+        out.pivot_rows.push_back(f.pivot);
         if (j < 33)
             ++out.required_rank;
         bool c = false, rp = false;

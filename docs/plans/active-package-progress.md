@@ -23,6 +23,7 @@
 | G1 静的平衡 | [片持ち板](../../core/io/test_static_plate.cpp)の迎角0度・±1度で7観測量を計算。CLI・Pythonでは準備まで確認 | 指定後流の刻みを公開入力に定義し、両入口で連成実行 |
 | G2 積層 | [放物筒面の2層板](../../core/structure/test_pg_laminate.cpp)で576点の物理Gramを構成。内力・接線・質量の666成分を別の基底と照合 | 曲面全域での反転検出とCaseからの組立 |
 | G3 過渡 | [空後流の初期求解](https://github.com/YUKIKEDA/UVLAS/pull/847)で加速度と循環微分を照合。[法線方向の突風](https://github.com/YUKIKEDA/UVLAS/pull/849)でPG平板と自由後流の連成反復が収束 | [物理加速度と支持反力](https://github.com/YUKIKEDA/UVLAS/pull/850)の回復まで確認。次はイベント前後の履歴と出力 |
+| G3 初期摂動 | [Caseの変位・速度](../../core/io/initial_shell.cpp)を別々にSI換算し、大域多項式と半セル入力から同じPG係数を復元。[曲面の有効な半セル](../../core/structure/test_pg_transform.cpp)で必須場30種と並進3種を照合 | 平衡への加算、拘束と指定点での照合、初期連成求解への接続 |
 | G3 再開 | [初期状態](../../core/coupled/test_initial_history.cpp)と[受理時の荷重・反力](../../core/coupled/test_endpoint_history.cpp)を照合。[別プロセスでの復元](https://github.com/YUKIKEDA/UVLAS/pull/852)後、次の受理時刻の内部記録が連続実行とバイト単位で一致。Linux上で[118チャンク](../specs/foundation/j1-fixed-fingerprint-fields.md)を確定し、第2時刻も[別の番号で保存・復元](../../core/io/j1_checkpoint.cpp) | Windowsでの確定操作と環境照合、異環境間の認定、公開Caseからの物理モデル構築と再開 |
 
 G2では梁の独立検証、G4では既知の全根との照合を終えた。G5の実測とG6の実験合否は5.3〜5.4、6.3に残る。
@@ -94,7 +95,7 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | 3.4b | 1.1d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [共通形式と3レコード](../../core/io/test_checkpoint_fields.cpp)を検証。[固定刻みJ1の7群](../specs/foundation/j1-fixed-fingerprint-fields.md)を実入力から計算。[別プロセス](../../core/coupled/endpoint_process.py)で原本の空白1バイトと将来の荷重変更を拒否。初期摂動の有無に応じて303数量と279数量の[SI変換条件](../../core/io/checkpoint_fields.cpp)を照合。外部参照、観測とイベントの検証が残る |
 | 3.4c | 3.3d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [構造](../../core/structure/test_pg_dynamics.cpp)と[後流](../../core/aero/test_unsteady.cpp)から[次の試行に必要な連成履歴](../../core/coupled/test_parent_replay.cpp)を復元。異なる履歴の混在を拒否。CI待ち |
 | 3.4d | 3.3g、3.4b、3.4c | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [履歴と強制入力10件](../../core/io/stencil_chunks.cpp)、[物理出力105件](../../core/io/test_endpoint_chunks.cpp)、[実行予算と端点との対応2件](../../core/io/execution_chunk.cpp)、[実行環境1件](../../core/io/environment_chunk.cpp)を保存。[別プロセス](../../core/coupled/endpoint_process.py)で第2時刻の全記録を比較。[同時保存、途中失敗、最新番号の選択](../../core/io/test_checkpoint_manifest.cpp)をLinuxで検証。丸めやランタイムの違いを復元前に検出。Windowsでの検証が残る |
-| 3.4 | 1.1、3.4a、3.4d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [ファイルCase](../../core/io/test_case_restart.cpp)と[Python辞書](../../core/app/test_case_restart.py)で取得時の根から指定番号を読み、宣言とチャンクを照合。[過渡Caseの残り時間・反復数と環境](../../core/io/j1_checkpoint.cpp)を照合し、別に準備した連成入力から再開。[元のCaseと移動した保存先](../../core/coupled/test_endpoint_history.cpp)でも次の時刻が連続実行と一致。初期摂動を含む物理準備、出力先の確定と両入口の再開が残る |
+| 3.4 | 1.1、3.4a、3.4d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [ファイルCase](../../core/io/test_case_restart.cpp)と[Python辞書](../../core/app/test_case_restart.py)で取得時の根から指定番号を読み、宣言とチャンクを照合。[過渡Caseの残り時間・反復数と環境](../../core/io/j1_checkpoint.cpp)を照合し、別に準備した連成入力から再開。[元のCaseと移動した保存先](../../core/coupled/test_endpoint_history.cpp)でも次の時刻が連続実行と一致。[シェル初期場 #865](https://github.com/YUKIKEDA/UVLAS/issues/865)の[全係数](../../core/structure/test_pg_initial.cpp)を照合。モデル全体の初期状態、出力先の確定と両入口の再開が残る |
 | 3.5 | 3.3、3.4 | 待ち | 両入口の連続実行・中断再開・試行棄却で全履歴と出力を比較 |
 | 3.6 | 2.7、3.5 | 待ち | 時間、空間、後流長を独立に細分し、散逸・仕事と時系列誤差を判定 |
 
