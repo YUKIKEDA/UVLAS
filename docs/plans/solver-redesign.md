@@ -6,7 +6,7 @@
 
 - 小規模な平板のNastran入力で、起動から4回目の接線組み立て直前までのCPU時間は[積分順序を変更した版](https://github.com/YUKIKEDA/UVLAS/commit/f58a0e0dc41b3eb7695bbb97c821f608bdda1bff)で174.34秒だった。[工程別の記録](../verification/IM-02/pg-flat-static-equilibrium/redesign-timing.csv)から、接線の主要な積和、縮約、ひずみの3工程で約122秒を使ったと分かる。線形補正は約0.41秒だった。線形求解だけの高速化ではこの差を埋められない。CLI全体の経過時間と、各工程のCPU時間を別々に測り直す。
 - [R-05の載荷試験](../verification/IM-02/pg-flat-static-equilibrium/verification.md)の64 MiB・10秒は個別入力の制約である。[N4-02の資源計画](../specs/foundation/dimensions-resource-contract.md)は所有配列の累積確保量を計上する。ピーク常駐量、同時に使う配列量、多倍長整数の外部領域、累積確保量、開始前の上界見積もりを区別する。上限を広げた試験は精度の証拠として扱い、資源制約の合格には使わない。
-- [構造の比較](solver-comparison-structure.md)と[空力・連成の比較](solver-comparison-aero.md)では公開資料を調べた。外部コードとの同一機での速度比は未測定である。要素、拘束、後流、モード数が異なる公開値からUVLASの目標を緩める根拠は得られていない。
+- [構造の比較](solver-comparison-structure.md)と[空力・連成の比較](solver-comparison-aero.md)では公開資料を調べた。[同一機の4題24試行](../verification/solver-comparison/report.md)では物理コアの共有と計測範囲の違いがあり、速度倍率の判定は保留した。要素、拘束、後流、モード数が異なる公開値からUVLASの目標を緩める根拠は得られていない。
 
 ### 計測記録の読み方
 

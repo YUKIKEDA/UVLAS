@@ -6,6 +6,7 @@
 #include "beam_frame_reference.hpp"
 #include "beam_preload_reference.hpp"
 #include "beam_section_poisson.hpp"
+#include "beam_spin_reference.hpp"
 #include "beam_tip_linear.hpp"
 #include "beam_weld_spectrum_reference.hpp"
 #include "coupling/case_beam_bdf2.hpp"
@@ -3442,6 +3443,8 @@ enum class WeldCheck : std::uint8_t {
     ParticleBend,
     RigidBend,
     RigidRestart,
+    SpinningTip,
+    MismatchedSpin,
     Preload,
     SidePreload,
     Compression,
@@ -3713,6 +3716,98 @@ void verify_spin(const c::CaseBeamWeldInterval& result, WeldCheck check,
             }
         }
     }
+}
+
+void check_spin_restart(const c::CaseBeamWeldFrame& left, const c::CaseBeamWeldFrame& right) {
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& l = left.states.values()[i];
+        const auto& r = right.states.values()[i];
+        if (!l || !r) {
+            FAIL("missing step change state");
+            continue;
+        }
+        for (std::size_t j = 0; j < 2; ++j) {
+            CHECK(l->placement().ends[j].origin_metres == r->placement().ends[j].origin_metres);
+            CHECK(l->placement().ends[j].rotation == r->placement().ends[j].rotation);
+            const auto& a = l->velocity().ends[j];
+            const auto& b = r->velocity().ends[j];
+            const auto same = [](const auto& x, const auto& y) {
+                CHECK(x.lower == y.lower);
+                CHECK(x.upper == y.upper);
+            };
+            for (std::size_t k = 0; k < 3; ++k) {
+                same(a.translation_metres_per_second[k], b.translation_metres_per_second[k]);
+                same(a.spatial_rotation_radians_per_second[k],
+                     b.spatial_rotation_radians_per_second[k]);
+            }
+        }
+    }
+}
+
+void verify_spinning_tip(const c::CaseBeamWeldFrame& frame, bool initial) {
+    namespace m = aero::detail::p1;
+    namespace ref = test::spin;
+    m::Work work{0, 1000000, {}};
+    const auto read = [](const m::Interval& value) {
+        const auto word = [](const m::Bound& bound) {
+            return std::ldexp(bound.mantissa.convert_to<double>(), bound.power);
+        };
+        const double low = word(value.lower), high = word(value.upper);
+        REQUIRE(std::isfinite(low));
+        REQUIRE(std::isfinite(high));
+        REQUIRE(high - low <= 1e-14 * std::max(1., std::abs(high)));
+        return .5 * (low + high);
+    };
+    const auto from = [&](const R& value) {
+        return c::case_pg_intervals::rational(value, limits.algebra.maximum_value_bits, work);
+    };
+    const auto hull = [&](const auto& value) {
+        return read({from(value.lower).lower, from(value.upper).upper});
+    };
+    REQUIRE(frame.states.size() == 2);
+    REQUIRE(frame.physical.size() == 4);
+    std::array<ref::Matrix, 4> ends{};
+    for (std::size_t k = 0; k < 4; ++k) {
+        CAPTURE(k);
+        const auto& member = frame.states.values()[k / 2];
+        if (!member) {
+            FAIL("missing member");
+            continue;
+        }
+        const auto& pose = member->placement().ends[k % 2];
+        const auto& speed = member->velocity().ends[k % 2];
+        const auto& acc = frame.physical.values()[k];
+        ref::Vector x{}, v{}, omega{}, a{}, alpha{};
+        std::array<double, 9> rotation{};
+        for (std::size_t i = 0; i < 9; ++i)
+            rotation[i] = read(from(pose.rotation[i]));
+        for (std::size_t i = 0; i < 3; ++i) {
+            x[i] = read(from(pose.origin_metres[i]));
+            v[i] = hull(speed.translation_metres_per_second[i]);
+            omega[i] = hull(speed.spatial_rotation_radians_per_second[i]);
+            a[i] = read(acc.translation_metres_per_second_squared[i]);
+            alpha[i] = read(acc.spatial_rotation_radians_per_second_squared[i]);
+            if (initial) {
+                constexpr ref::Vector prescribed{2., -3., 5.};
+                CHECK(std::abs(omega[i] - (k == 3 ? prescribed[i] : 0.)) < 1e-14);
+                CHECK(std::abs(v[i]) < 1e-14);
+            }
+        }
+        ends[k] = ref::pose(x, rotation, v, omega, a, alpha);
+    }
+    const auto coarse = ref::distributed(ends, 1);
+    const auto fine = ref::distributed(ends, 2);
+    const auto body = ref::body(ends.back(), .01, {.00012, .00015, .0002}, .1);
+    ref::Wrench recovered{};
+    for (std::size_t i = 0; i < 6; ++i) {
+        recovered[i] = read(frame.reaction[i]) - fine[i];
+        CAPTURE(i, coarse[i], fine[i], recovered[i], body.reaction[i]);
+        CHECK(std::abs(coarse[i] - fine[i]) < 1e-13);
+        CHECK(std::abs(recovered[i] - body.reaction[i]) < 1e-12);
+    }
+    const auto actual = ref::inferred_work(ends.back(), recovered);
+    CAPTURE(actual, body.inertia_work);
+    CHECK(std::abs(actual - body.inertia_work) < 1e-12);
 }
 
 void verify_planar_step(const c::CaseBeamWeldFrame& frame, WeldCheck check, bool initial = false,
@@ -4257,10 +4352,13 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                             check == WeldCheck::RestChain || check == WeldCheck::BrokenChain;
     const bool torsion = check == WeldCheck::SpinStep || check == WeldCheck::SpinEvent ||
                          check == WeldCheck::SpinChart;
+    const bool rigid_restart = check == WeldCheck::RigidRestart ||
+                               check == WeldCheck::SpinningTip ||
+                               check == WeldCheck::MismatchedSpin;
     const bool timed = torsion ||
                        (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime) ||
                        check == WeldCheck::PlanarTime || check == WeldCheck::ParticleBend ||
-                       check == WeldCheck::RigidBend || check == WeldCheck::RigidRestart;
+                       check == WeldCheck::RigidBend || rigid_restart;
     const bool dynamic = timed || rest_chain || check == WeldCheck::InitialAcceleration ||
                          check == WeldCheck::ColdMismatch;
     const bool stronger = check == WeldCheck::CompressionModes;
@@ -4285,7 +4383,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const pchip::PchipInputStamp stamp{pchip::PchipIssuerId{83}, pchip::PchipInputGeneration{9}};
     const c::CaseFlowClockLimits clock_limits{
         {exact_limits, {{256, 100000, budget, 10000}, linear::EstimateAdmission{budget}}, 100},
-        (torsion || check == WeldCheck::RigidRestart) ? 2U : 1U,
+        (torsion || rigid_restart) ? 2U : 1U,
         3};
     const auto clock =
         take(c::prepare_case_reference_clock(source, stamp, clock_limits, 100000, plan));
@@ -4813,8 +4911,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                 c::J1EndpointRefinement{core::RhsGeneration{33}, core::NumericalGeneration{34}}};
             auto too_short = clock_limits;
             too_short.maximum_steps_per_interval =
-                (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime ||
-                 check == WeldCheck::RigidRestart)
+                (check == WeldCheck::WeldTime || check == WeldCheck::ParticleTime || rigid_restart)
                     ? 1
                     : 0;
             const auto rejected = c::run_case_beam_weld_interval(
@@ -4827,11 +4924,16 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                                                             clock_limits, log, chain_limits, mass,
                                                             accuracy, correction, workspace, plan);
             unchanged();
+            if (check == WeldCheck::MismatchedSpin) {
+                REQUIRE_FALSE(run);
+                CHECK(run.error().code == core::FailureCode::InvalidInput);
+                return;
+            }
             if (!run)
                 FAIL("weld step failure " << static_cast<int>(run.error().code) << " at "
                                           << plan.allocated_bytes() << " bytes");
             CAPTURE(run->iterations, plan.allocated_bytes());
-            if (check == WeldCheck::RigidRestart) {
+            if (rigid_restart) {
                 const auto frames = run->frames.values();
                 REQUIRE(frames.size() == 5);
                 using Side = aero::detail::pchip::RequestedSide;
@@ -4840,7 +4942,12 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
                                            Side::Left};
                 for (std::size_t t = 0; t < frames.size(); ++t) {
                     CAPTURE(t, frames[t].iterations);
-                    verify_planar_step(frames[t], check, t == 0, t < 2 ? 0U : t == 4 ? 2U : 1U);
+                    if (check == WeldCheck::SpinningTip) {
+                        verify_spinning_tip(frames[t], t == 0);
+                        if (t == 3)
+                            check_spin_restart(frames[2], frames[3]);
+                    } else
+                        verify_planar_step(frames[t], check, t == 0, t < 2 ? 0U : t == 4 ? 2U : 1U);
                     for (std::size_t i = 0; i < 2; ++i) {
                         const auto& member = frames[t].states.values()[i];
                         REQUIRE(member.has_value());
@@ -6142,9 +6249,8 @@ TEST_CASE("Gravity alone bends welded members carrying an eccentric tip body",
     advance_transverse_weld(WeldCheck::RigidBend);
 }
 
-TEST_CASE("An eccentric tip body restarts after a welded BDF2 step",
-          "[.beam-tip-restart][V-BEAM][V-JOINT][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06]["
-          "FD-05][J1-D01][N4-05][verification][negative]") {
+namespace {
+a::JsonToken tip_restart_input() {
     auto input = transverse_weld_input(WeldCheck::RigidBend);
     input.field("resources").set("maximum_wall_seconds", a::parse("900"));
     configure_beam_wall_budget(input);
@@ -6153,7 +6259,34 @@ TEST_CASE("An eccentric tip body restarts after a welded BDF2 step",
     input.field("analysis").set("intervals", a::parse(R"([
         {"start":0,"end":0.00390625,"step":0.001953125,"restart":"initial"},
         {"start":0.00390625,"end":0.0048828125,"step":0.0009765625,"restart":"step_change"}])"));
-    verify_weld(input, bend_sections.front(), 0, WeldCheck::RigidRestart);
+
+    return input;
+}
+} // namespace
+
+TEST_CASE("An eccentric tip body restarts after a welded BDF2 step",
+          "[.beam-tip-restart][V-BEAM][V-JOINT][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06]["
+          "FD-05][J1-D01][N4-05][verification][negative]") {
+    verify_weld(tip_restart_input(), bend_sections.front(), 0, WeldCheck::RigidRestart);
+}
+
+TEST_CASE("Three-axis tip inertia balances the clamp before and after a step change",
+          "[.beam-tip-spin][V-BEAM][V-JOINT][BM-D01][BM-D05][BM-D06][CN-D04][CN-D05][CN-D06]["
+          "FD-05][J1-D01][N4-05][verification][negative]") {
+
+    auto input = tip_restart_input();
+    auto& initial = input.field("initial").field("state");
+    auto& rigid = initial.field("rigids").elements.front().field("state");
+    auto& tip = initial.field("beams").elements.back().field("nodes").elements.back();
+    rigid.set("angular_velocity", a::parse("[2,-3,5]"));
+    verify_weld(input, bend_sections.front(), 0, WeldCheck::MismatchedSpin);
+    tip.set("angular_velocity", a::parse("[2,-3,-5]"));
+    verify_weld(input, bend_sections.front(), 0, WeldCheck::MismatchedSpin);
+    tip.set("angular_velocity", a::parse("[2,-3,5]"));
+    tip.set("rotation", a::parse("[[1,0,0],[0,0,-1],[0,1,0]]"));
+    verify_weld(input, bend_sections.front(), 0, WeldCheck::MismatchedSpin);
+    tip.set("rotation", a::parse("[[1,0,0],[0,1,0],[0,0,1]]"));
+    verify_weld(input, bend_sections.front(), 0, WeldCheck::SpinningTip);
 }
 
 namespace {

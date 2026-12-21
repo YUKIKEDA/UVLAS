@@ -86,7 +86,8 @@ struct CaseBeamWeldAcceleration {
     std::uint64_t scalar_work{};
 };
 
-/// Initial right limit of a structural cold start at zero velocity. The first
+/// Initial right limit of a structural cold start at rest or with a matching
+/// spin on the last beam end and attached rigid body. The first
 /// start is clamped in all six components. No history is advanced or committed.
 [[nodiscard]] core::Result<CaseBeamWeldAcceleration> recover_case_weld_acceleration(
     const io::SiCase&, std::span<const CaseBeamWeldMember>, CaseBeamMassGenerations,

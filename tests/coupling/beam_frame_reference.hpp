@@ -74,8 +74,7 @@ struct Point {
     double work{}, derivative{};
 };
 
-inline Point solve(std::size_t column, double fraction) {
-    const auto left = pose(0, column), right = pose(6, column);
+inline Matrix interpolate(const Matrix& left, const Matrix& right, double fraction) {
     Matrix inverse{};
     inverse[3][3].value = 1.;
     for (std::size_t i = 0; i < 3; ++i)
@@ -98,7 +97,11 @@ inline Point solve(std::size_t column, double fraction) {
                 sum[i][j] += term[i][j];
             }
     }
-    Point result{product(left, sum), {}};
+    return product(left, sum);
+}
+
+inline Point solve(std::size_t column, double fraction) {
+    Point result{interpolate(pose(0, column), pose(6, column), fraction), {}};
     const auto& r = result.frame;
     for (std::size_t i = 0; i < 3; ++i) {
         result.x[i] = r[i][3];

@@ -76,7 +76,7 @@ void require_member(const io::schema::Model& model, const io::SchemaIdentity& so
 
 void validate_members(Members members, const io::schema::Model& model,
                       const io::SchemaIdentity& source, std::span<CaseBeamWeldNode> nodes,
-                      q::ReferenceArithmetic& math) {
+                      q::ReferenceArithmetic& math, bool allow_tip_spin = false) {
     for (std::size_t i = 0; i < members.size(); ++i) {
         math.visit(1);
         const auto& member = members.base[i];
@@ -95,7 +95,8 @@ void validate_members(Members members, const io::schema::Model& model,
             };
             if (trial.placement().chart_anchors[j] != trial.placement().ends[j].rotation ||
                 std::ranges::any_of(velocity.translation_metres_per_second, moving) ||
-                std::ranges::any_of(velocity.spatial_rotation_radians_per_second, moving))
+                (!(allow_tip_spin && i + 1 == members.size() && j == 1) &&
+                 std::ranges::any_of(velocity.spatial_rotation_radians_per_second, moving)))
                 partition_fail(FailureCode::Unsupported);
             const auto n = 2 * i + j;
             nodes[n].beam = ref.beam;
@@ -1132,13 +1133,16 @@ void connect_clamped(const io::SiCase& source, const io::schema::Model& model,
                      const io::SchemaIdentity& identity, Members members,
                      q::ReferenceArithmetic& math, core::ResourcePlan& plan,
                      core::PlannedBuffer<CaseBeamWeldNode>& node_storage,
-                     core::PlannedBuffer<CaseBeamWeldEdge>& edge_storage) {
+                     core::PlannedBuffer<CaseBeamWeldEdge>& edge_storage, bool dynamic = false) {
     node_storage = partition_take(plan.allocate<CaseBeamWeldNode>(
         partition_index(q::partition_mul(2, members.size())), operation));
     edge_storage = partition_take(
         plan.allocate<CaseBeamWeldEdge>(partition_index(model.joints.size()), operation));
     auto nodes = node_storage.values();
-    validate_members(members, model, identity, nodes, math);
+    const bool allow_tip_spin =
+        dynamic && model.masses.size() == 1 &&
+        std::holds_alternative<io::schema::MassRigid>(partition_take(model.masses.at(0)).record());
+    validate_members(members, model, identity, nodes, math, allow_tip_spin);
     connect(source, model, members, nodes, edge_storage.values(), math);
     for (std::size_t i = 0; i < nodes.size(); ++i) {
         const auto index = i > 0 && i % 2 == 0 ? i - 1 : i;
@@ -1157,7 +1161,11 @@ void check_cold_member(const io::SiCase& source, const CaseBeamWeldMember& membe
         if (declared[j].pose.origin_metres != pose.origin_metres ||
             declared[j].pose.rotation != pose.rotation ||
             std::ranges::any_of(declared[j].velocity.translation_metres_per_second, moving) ||
-            std::ranges::any_of(declared[j].velocity.spatial_rotation_radians_per_second, moving))
+            !std::ranges::equal(declared[j].velocity.spatial_rotation_radians_per_second,
+                                member.trial.velocity().ends[j].spatial_rotation_radians_per_second,
+                                [](const auto& a, const auto& b) {
+                                    return a.lower == b.lower && a.upper == b.upper;
+                                }))
             partition_fail(FailureCode::StaleGeneration);
     }
 }
@@ -1308,7 +1316,7 @@ core::Result<CaseBeamWeldAcceleration> recover_case_weld_acceleration(
             auto& balance = out.balance;
             const Members members{chain, {}};
             connect_clamped(source, model, partition_take(checked.identity()), members, math, plan,
-                            balance.nodes, balance.edges);
+                            balance.nodes, balance.edges, true);
             // Qualify every owner before projecting the ledger onto individual members.
             if (model.masses.size() == 1) {
                 const auto only = partition_take(model.masses.at(0)).record();
@@ -1564,6 +1572,23 @@ CaseBeamWeldTipBody tip_body_ledger(const io::SiCase& source, const io::schema::
     const auto rigid = partition_take(cold->state.record().rigids.at(0)).record();
     if (rigid.rigid.unsigned_value() != out.mass_id)
         partition_fail(FailureCode::InvalidInput);
+    // Both angular velocities are expressed in the common body frame.
+    // Match by beam id because the initial records need not follow model order.
+    const auto beams = cold->state.record().beams;
+    std::optional<core::Index> selected;
+    for (std::size_t i = 0; i < beams.size(); ++i) {
+        math.visit(1);
+        const auto index = partition_index(i);
+        if (partition_take(beams.at(index)).record().beam.unsigned_value() == ref.beam) {
+            if (selected)
+                partition_fail(FailureCode::InvalidInput);
+            selected = index;
+        }
+    }
+    if (!selected)
+        partition_fail(FailureCode::InvalidInput);
+    const auto tip =
+        partition_take(partition_take(beams.at(*selected)).record().nodes.at(1)).record();
     const auto state = rigid.state.record();
     for (std::size_t i = 0; i < 3; ++i) {
         const auto r = partition_index(i);
@@ -1571,17 +1596,24 @@ CaseBeamWeldTipBody tip_body_ledger(const io::SiCase& source, const io::schema::
             quantity(source, partition_take(input.center.at(r)), {{1, 0, 0, 0}}, math);
         if (quantity(source, partition_take(state.position.at(r)), {{1, 0, 0, 0}}, math) !=
                 end.origin_metres[i] ||
+            quantity(source, partition_take(tip.position.at(r)), {{1, 0, 0, 0}}, math) !=
+                end.origin_metres[i] ||
+            partition_take(tip.linear_velocity.at(r)).number().sign != 0 ||
             partition_take(state.linear_velocity.at(r)).number().sign != 0 ||
-            partition_take(state.angular_velocity.at(r)).number().sign != 0)
+            quantity(source, partition_take(state.angular_velocity.at(r)), {{0, 0, -1, 1}}, math) !=
+                quantity(source, partition_take(tip.angular_velocity.at(r)), {{0, 0, -1, 1}}, math))
             partition_fail(FailureCode::InvalidInput);
         const auto inertia = partition_take(input.inertia.at(r));
         const auto rotation = partition_take(state.rotation.at(r));
+        const auto tip_rotation = partition_take(tip.rotation.at(r));
         for (std::size_t j = 0; j < 3; ++j) {
             const auto c = partition_index(j);
             out.central_inertia_kg_m2[3 * i + j] =
                 quantity(source, partition_take(inertia.at(c)), {{2, 1, 0, 0}}, math);
             if (quantity(source, partition_take(rotation.at(c)), {{0, 0, 0, 0}}, math) !=
-                end.rotation[3 * i + j])
+                    end.rotation[3 * i + j] ||
+                quantity(source, partition_take(tip_rotation.at(c)), {{0, 0, 0, 0}}, math) !=
+                    end.rotation[3 * i + j])
                 partition_fail(FailureCode::InvalidInput);
         }
     }

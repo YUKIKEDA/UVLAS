@@ -1,0 +1,33 @@
+series,record_file,index,shape,n,h_m,basis_rank,gram_points,reference_rhs,physical_load,energy_mass_trace,equilibrium_displacement,external_work,layer_stress_axes,modes_frequency,cut_force_moment,origin_shift,recovery_budget
+R4,mass-paired-quality-result.json,0,cylinder,2,1/100,265,522,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,1,cylinder,2,1/10000,265,522,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,2,cylinder,4,1/100,571,1296,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,3,cylinder,4,1/10000,571,1296,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,4,ellipse,2,1/100,310,573,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,5,ellipse,2,1/10000,310,573,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,6,ellipse,4,1/100,662,1407,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,7,ellipse,4,1/10000,662,1407,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,8,twist,2,1/100,295,558,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,9,twist,2,1/10000,295,558,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,10,twist,4,1/100,631,1392,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,11,twist,4,1/10000,631,1392,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,12,saddle,2,1/100,325,612,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,13,saddle,2,1/10000,325,612,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,14,saddle,4,1/100,691,1488,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,15,saddle,4,1/10000,691,1488,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,16,mixed quartic,1,1/100,171,267,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,17,mixed quartic,1,1/10000,171,267,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,18,mixed quartic,2,1/100,346,585,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,19,mixed quartic,2,1/10000,346,585,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,20,skew mixed quartic,1,1/100,182,288,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,21,skew mixed quartic,1,1/10000,182,288,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,22,skew mixed quartic,2,1/100,367,624,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-quality-result.json,23,skew mixed quartic,2,1/10000,367,624,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-coefficient-input-result.json,0,explicit coefficients,1,1/100,183,285,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-coefficient-input-result.json,1,explicit coefficients,1,1/10000,183,285,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-coefficient-input-result.json,2,explicit coefficients,2,1/100,368,621,3,open,open,open,open,open,open,open,open,open
+R4,mass-paired-coefficient-input-result.json,3,explicit coefficients,2,1/10000,368,621,3,open,open,open,open,open,open,open,open,open
+R5,paired-shell-r5-domain-v2-result.json,0,r5 swept taper,1,1/100,159,282,3,geometry_integral,open,open,open,open,open,open,open,open
+R5,paired-shell-r5-domain-v2-result.json,1,r5 swept taper,1,1/10000,159,282,3,geometry_integral,open,open,open,open,open,open,open,open
+R5,paired-shell-r5-domain-v2-result.json,2,r5 swept taper,2,1/100,322,606,3,geometry_integral,open,open,open,open,open,open,open,open
+R5,paired-shell-r5-domain-v2-result.json,3,r5 swept taper,2,1/10000,322,606,3,geometry_integral,open,open,open,open,open,open,open,open
