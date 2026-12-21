@@ -62,6 +62,7 @@ add_library(uvlas_operators STATIC
     io/document.cpp
     io/document_plan.cpp
     io/si_exact.cpp
+    io/si_catalog.cpp
     io/si_map.cpp
     io/si_value.cpp
     io/si_interval.cpp
@@ -142,6 +143,9 @@ add_custom_target(schema_fixtures
     VERBATIM)
 add_dependencies(schema schema_fixtures)
 target_compile_definitions(schema PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
+operator_test(si_catalog io/test_si_catalog.cpp)
+add_dependencies(si_catalog schema_fixtures)
+target_compile_definitions(si_catalog PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
 operator_test(p1_gauss aero/test_gauss.cpp)
 operator_test(p1_query aero/test_query.cpp)
 operator_test(p1_scatter aero/test_scatter.cpp)
