@@ -2,6 +2,7 @@
 
 #include <new>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 namespace uvlas::structure::shell {
@@ -86,5 +87,24 @@ numeric::Result<Action> integrate_laminate(const PgTransform& transform, const P
     return std::unexpected(Failure(Code::ResourceExceeded, "pg.laminate.size"));
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "pg.laminate.arithmetic"));
+}
+
+numeric::Result<LaminateGram> LaminateGram::prepare(PgRank&& rank, PgFrame&& frame, PgPartition&& p,
+                                                    PgQuadrature&& q, PgGramLimits limits,
+                                                    const std::stop_token& stop) noexcept {
+    static_assert(std::is_nothrow_move_constructible_v<PgFrame>);
+    auto g = PgVolumeGram::integrate(std::move(rank), frame, p, q, limits, stop);
+    if (!g)
+        return std::unexpected(g.error());
+    return LaminateGram(std::move(*g), std::move(frame), std::move(p), std::move(q));
+}
+numeric::Result<ConditionedLaminate>
+LaminateGram::condition(unsigned factor_bits, unsigned transform_bits, PgTransformLimits limits,
+                        const std::stop_token& stop) && noexcept {
+    auto t = std::move(gram_).condition(factor_bits, transform_bits, limits, stop);
+    if (!t)
+        return std::unexpected(t.error());
+    return ConditionedLaminate(std::move(*t), std::move(frame_), std::move(partition_),
+                               std::move(rule_));
 }
 } // namespace uvlas::structure::shell
