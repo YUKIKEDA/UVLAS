@@ -1,4 +1,5 @@
 #include "app/catalog.hpp"
+#include "io/test_traction_probes.hpp"
 #include "io/traction_plate.hpp"
 #include "structure/pg_equilibrium.hpp"
 
@@ -121,6 +122,7 @@ TEST_CASE("Three R-05 inputs recover the analytical displacement and six support
                 ++j;
             }
         REQUIRE(j == 9);
+        traction_test::probes(*result, action, trace);
     }
 }
 TEST_CASE("A rotated plate still needs the exact original SI input", "[IO4-01][CS-04]") {
@@ -132,7 +134,7 @@ TEST_CASE("A rotated plate still needs the exact original SI input", "[IO4-01][C
     auto mixed = prepare(*source, *si);
     REQUIRE_FALSE(mixed);
     REQUIRE(mixed.error().code == Code::InvalidInput);
-    std::stop_source stop;
+    std::stop_source stop; // NOLINT(misc-const-correctness) MSVC requires mutable stop_source.
     stop.request_stop();
     auto cancelled = prepare(*source, *si, stop.get_token());
     REQUIRE_FALSE(cancelled);
