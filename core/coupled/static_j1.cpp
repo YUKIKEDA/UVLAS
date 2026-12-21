@@ -56,8 +56,58 @@ numeric::WordPair pack(const Q& x, Q& peak, const Q& limit) {
     peak = std::max(peak, gap);
     return {a, b};
 }
+struct Variations {
+    const PgValues& direction;
+    std::vector<aero::detail::PointVariation> points;
+    std::vector<aero::detail::Station> stations;
+    transfer::Widths error;
+};
+void propagate(Variations& delta, const PgSamples& rows, std::span<const transfer::Site> sites,
+               std::uint64_t span, const transfer::Widths& width, Work& work) {
+    for (std::size_t p = 0; p < sites.size(); ++p) {
+        const auto& geo = rows.geometry[p];
+        if (geo.g != 1)
+            throw Failure(Code::Unsupported, "j1.tangent.curved");
+        const auto real = [](const PgRadical& x) -> Q { return x.a + x.b; };
+        PgTriple position{}, chord{}, lateral{};
+        for (std::size_t i = 0; i < rows.columns; ++i) {
+            work.tick();
+            const auto& shape = rows.shapes[p * rows.columns + i];
+            const Q w = real(shape.value);
+            Q dc{}, ds{};
+            if (sites[p].kind == transfer::Kind::Collocation) {
+                for (unsigned j = 0; j < 3; ++j) {
+                    const Q g = real(shape.gradient[j]);
+                    dc -= g * real(geo.jacobian[j][1]);
+                    ds += g * real(geo.jacobian[j][0]);
+                }
+            }
+            for (unsigned j = 0; j < 3; ++j) {
+                const auto& v = delta.direction[i][j];
+                position[j] += w * v;
+                chord[j] += dc * v;
+                lateral[j] += ds * v;
+            }
+        }
+        aero::detail::Station st{{sites[p].id}, {}, {}, {}, {}};
+        for (unsigned j = 0; j < 3; ++j) {
+            st.location[j] = pack(position[j], delta.error.metres, width.metres);
+            st.chord_tangent[j] = pack(chord[j], delta.error.tangent, width.tangent);
+            st.span_tangent[j] = pack(lateral[j], delta.error.tangent, width.tangent);
+        }
+        if (sites[p].kind == transfer::Kind::Vertex)
+            delta.points.push_back({{sites[p].id}, st.location, {}});
+        else
+            delta.stations.push_back(st);
+    }
+    const auto attached = delta.points.size();
+    for (std::uint64_t j = 0; j <= span; ++j) {
+        const auto variation = delta.points[attached - (span + 1) + j].location;
+        delta.points.push_back({{attached + j}, variation, {}});
+    }
+}
 transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, const Conditions& a,
-                              const Limits& limits, Work& work) {
+                              const Limits& limits, Work& work, Variations* delta = nullptr) {
     const std::uint64_t m = a.chordwise, n = a.spanwise;
     if (!m || !n || a.step <= 0 || a.key.patch != patch.physical)
         throw Failure(Code::InvalidInput, "j1.grid");
@@ -109,6 +159,8 @@ transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, con
         }
     const auto rows = take(pg_samples(patch.transform, patch.frame, samples, limits.reference,
                                       limits.bytes, work.stop));
+    if (delta)
+        propagate(*delta, rows, sites, n, limits.conversion, work);
     Q peak = 0;
     for (std::uint64_t j = 0; j <= n; ++j) {
         const auto p = id(m, j).value;
@@ -136,16 +188,18 @@ transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, con
     prepared.error.metres = std::max(prepared.error.metres, peak);
     return prepared;
 }
-void reduce(Candidate& out, const PgSparseChart& chart, PgTraceLimits limits, Work& work) {
+void reduce(Balance& out, const PgValues& internal,
+            std::span<const aero::detail::GeneralizedLoad> forces, const PgSparseChart& chart,
+            PgTraceLimits limits, Work& work) {
     auto& balance = out.residual;
-    balance = out.structure_action.residual.internal;
-    if (out.wing.generalized.size() != 3 * balance.size())
+    balance = internal;
+    if (forces.size() != 3 * balance.size())
         throw Failure(Code::InvalidInput, "j1.columns");
     out.applied_width.resize(balance.size());
     for (std::size_t i = 0; i < balance.size(); ++i)
         for (unsigned k = 0; k < 3; ++k) {
             work.tick();
-            const auto& item = out.wing.generalized[3 * i + k];
+            const auto& item = forces[3 * i + k];
             const auto& f = item.force;
             if (item.coordinate.value != 3 * i + k || f.exponent < -32768 || f.exponent > 32768)
                 throw Failure(Code::PrecisionUnresolved, "j1.force");
@@ -194,7 +248,8 @@ numeric::Result<Candidate> evaluate(const structure::shell::PlateTrial& trial,
                                               a.core_radius,
                                               a.density},
                                              limits.wing, stop));
-    reduce(out, trial.chart, limits.plate.chart, work);
+    reduce(out, out.structure_action.residual.internal, out.wing.generalized, trial.chart,
+           limits.plate.chart, work);
     return out;
 } catch (const Failure& f) {
     return std::unexpected(f);
@@ -202,5 +257,47 @@ numeric::Result<Candidate> evaluate(const structure::shell::PlateTrial& trial,
     return std::unexpected(Failure(Code::ResourceExceeded, "j1.storage"));
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.arithmetic"));
+}
+
+numeric::Result<Linearization> linearize(const structure::shell::PlateTrial& trial,
+                                         structure::PgChartInput position, Direction direction,
+                                         const Conditions& a, const TangentLimits& budget,
+                                         const std::stop_token& stop) noexcept try {
+    const auto& limits = budget.value;
+    Work work{limits.actions, stop};
+    work.tick();
+    Linearization out{};
+    auto& base = out.value;
+    base.key = a.key;
+    base.structure_action = take(
+        structure::shell::plate_action(trial, position, direction.free, {}, limits.plate, stop));
+    Variations v{base.structure_action.direction, {}, {}, {}};
+    auto prepared = discretize(trial.patch, base.structure_action.position, a, limits, work, &v);
+    base.conversion = prepared.error;
+    out.direction_error = v.error;
+    const aero::detail::WingInput input{
+        prepared.contact, prepared.kinematics, prepared.stations, {}, a.wind,
+        a.origin,         a.core_radius,       a.density};
+    const aero::detail::WingDirection delta{
+        prepared.contact,     prepared.kinematics, v.points, v.stations, {}, {}, {}, {},
+        direction.circulation};
+    auto response = take(aero::detail::linearize_wing(
+        input, delta, {limits.wing, budget.induction, budget.residual_scale, budget.output_width},
+        stop));
+    base.wing = std::move(response.value);
+    out.rows = std::move(response.rows);
+    out.force = response.force;
+    out.moment = response.moment;
+    reduce(base, base.structure_action.residual.internal, base.wing.generalized, trial.chart,
+           limits.plate.chart, work);
+    reduce(out.derivative, base.structure_action.linearized.internal, response.generalized,
+           trial.chart, limits.plate.chart, work);
+    return out;
+} catch (const Failure& f) {
+    return std::unexpected(f);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.tangent.storage"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.tangent.arithmetic"));
 }
 } // namespace uvlas::coupled::j1

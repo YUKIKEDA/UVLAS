@@ -1,6 +1,7 @@
 #include "coupled/static_j1.hpp"
 #include "structure/pg_test_cantilever.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -111,5 +112,86 @@ TEST_CASE("Prescribed age row follows the trial trailing edge through rejection 
     REQUIRE(first.residual == again.residual);
     REQUIRE(first.free_width == again.free_width);
     REQUIRE(first.dual.free_force == again.dual.free_force);
+}
+
+TEST_CASE("Static J1 Schur action agrees with both explicit blocks and perturbed wing solves",
+          "[J1-D02][J1-D04][UW-D06]") {
+    namespace ad = uvlas::aero::detail;
+    const auto p = make_plate(Q(1, 8));
+    const auto a = conditions(1);
+    auto q = p.reference;
+    p.mode(q, 0, 2, Q(1, 32));
+    PgValues dq(q.size());
+    p.mode(dq, 0, 0, Q(1, 4));
+    p.mode(dq, 0, 2, Q(1, 2));
+    p.mode(dq, 0, 1, Q(1, 8));
+    const auto r = p.free(q), dr = p.free(dq);
+    const auto id = p.chart.data().id;
+    const j1::TangentLimits budget{
+        limits,
+        {{ad::P1Precision::TwoWord, 1e-24, 1e-24}, 1e-20, 1e-20, 1e-20, 1e-20, 1e-20},
+        20,
+        1e-15};
+    const PgValues no(dr.size());
+    auto action = [&](const PgValues& d, ad::CirculationMode mode) {
+        return j1::linearize(p.trial(), {id, r}, {{id, d}, mode}, a, budget);
+    };
+    auto implicit = take(action(dr, ad::EliminateCirculation{}));
+    const auto base = take(run(p, q, a));
+    REQUIRE(implicit.value.residual == base.residual);
+    auto explicit_column = [&](const PgValues& d, double x, double y) {
+        std::array<ad::CirculationVariation, 2> g{{{{0}, {x, 0}}, {{1}, {y, 0}}}};
+        return take(action(d, std::span<const ad::CirculationVariation>(g)));
+    };
+    auto fixed = explicit_column(dr, 0, 0);
+    auto col0 = explicit_column(no, 1, 0);
+    auto col1 = explicit_column(no, 0, 1);
+    auto f = [](const auto& value, unsigned i) { return center(value.rows.at(i).residual); };
+    const auto det = f(col0, 0) * f(col1, 1) - f(col0, 1) * f(col1, 0);
+    REQUIRE(std::abs(det) > 1e-6);
+    const double x = (f(fixed, 1) * f(col1, 0) - f(fixed, 0) * f(col1, 1)) / det;
+    const double y = (f(fixed, 0) * f(col0, 1) - f(fixed, 1) * f(col0, 0)) / det;
+    REQUIRE(std::abs(x) + std::abs(y) > 1e-6);
+    REQUIRE(std::abs(x - implicit.rows[0].circulation.hi) < 1e-10);
+    REQUIRE(std::abs(y - implicit.rows[1].circulation.hi) < 1e-10);
+    for (unsigned i = 0; i < 2; ++i)
+        REQUIRE(std::abs(f(implicit, i)) < 1e-10);
+    const Q step(1, 65536);
+    auto side = [&](const Q& h) {
+        auto trial = q;
+        for (std::size_t i = 0; i < q.size(); ++i)
+            for (unsigned j = 0; j < 3; ++j)
+                trial[i][j] += h * dq[i][j];
+        return take(run(p, trial, a));
+    };
+    const auto plus = side(step), minus = side(-step);
+    const auto& elastic = implicit.value.structure_action.linearized.dual.free_force;
+    double missing = 0;
+    for (std::size_t i = 0; i < dr.size(); ++i)
+        for (unsigned j = 0; j < 3; ++j) {
+            const auto derivative = [&](const j1::Linearization& t) {
+                return t.derivative.dual.free_force[i][j].convert_to<double>();
+            };
+            const double d = derivative(implicit);
+            const double predicted =
+                derivative(fixed) + x * derivative(col0) + y * derivative(col1);
+            const double fd =
+                Q((plus.dual.free_force[i][j] - minus.dual.free_force[i][j]) / (2 * step))
+                    .convert_to<double>();
+            REQUIRE(std::abs(d - predicted) < 1e-10 * (1 + std::abs(d)));
+            REQUIRE(std::abs(d - fd) < 1e-7 * (1 + std::abs(d)));
+            missing = std::max(missing, std::abs(d - elastic[i][j].convert_to<double>()));
+        }
+    REQUIRE(missing > 1e-4);
+    for (std::size_t i = 0; i < implicit.derivative.dual.lambda.size(); ++i)
+        for (unsigned j = 0; j < 3; ++j) {
+            const double d = implicit.derivative.dual.lambda[i][j].convert_to<double>();
+            const double fd = Q((plus.dual.lambda[i][j] - minus.dual.lambda[i][j]) / (2 * step))
+                                  .convert_to<double>();
+            REQUIRE(std::abs(d - fd) < 1e-7 * (1 + std::abs(d)));
+        }
+    REQUIRE_FALSE(action({}, ad::EliminateCirculation{}));
+    const auto retry = take(action(dr, ad::EliminateCirculation{}));
+    REQUIRE(implicit.derivative.dual.free_force == retry.derivative.dual.free_force);
 }
 } // namespace

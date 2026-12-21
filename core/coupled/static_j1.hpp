@@ -1,4 +1,5 @@
 #pragma once
+#include "aero/wing_tangent.hpp"
 #include "coupled/pg_wing.hpp"
 #include "structure/pg_plate_action.hpp"
 
@@ -20,15 +21,39 @@ struct Limits {
     aero::ContactLimits contact;
     aero::detail::WingLimits wing;
 };
-struct Candidate {
-    transfer::Key key;
-    structure::shell::PlateAction structure_action;
-    aero::detail::WingSolution wing;
-    transfer::Widths conversion;
+struct Balance {
     structure::PgValues residual, applied_width;
     structure::PgDual dual;
     structure::PgValues free_width;
 };
+struct Candidate : Balance {
+    transfer::Key key;
+    structure::shell::PlateAction structure_action;
+    aero::detail::WingSolution wing;
+    transfer::Widths conversion;
+};
+struct Direction {
+    structure::PgChartInput free;
+    aero::detail::CirculationMode circulation;
+};
+struct TangentLimits {
+    Limits value;
+    aero::detail::ScatterAccuracy induction;
+    double residual_scale, output_width;
+};
+struct Linearization {
+    Candidate value;
+    Balance derivative;
+    transfer::Widths direction_error;
+    std::vector<aero::detail::WingRowVariation> rows;
+    aero::detail::EnclosedVector force, moment;
+};
+// Only the state is varied. Prescribed transport, material map, time
+// interval and ambient flow stay fixed.
+[[nodiscard]] numeric::Result<Linearization> linearize(const structure::shell::PlateTrial&,
+                                                       structure::PgChartInput, Direction,
+                                                       const Conditions&, const TangentLimits&,
+                                                       const std::stop_token& stop = {}) noexcept;
 // Rectangular flat patch, span along +s, chord along -t, one prescribed
 // age interval. Widths enclose the algebraic load at the discrete wing
 // input, not propagated geometry, quadrature or nonlinear solution error.
