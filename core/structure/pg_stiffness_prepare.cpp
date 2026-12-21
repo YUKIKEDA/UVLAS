@@ -165,6 +165,7 @@ numeric::Result<PlateStiffness> PlateStiffness::build(const PlateTrial& trial, u
                             : static_cast<unsigned>(chart.free_columns.size());
         d.volume = dim.volume;
         d.bits = bits;
+        d.determinant_splits = limits.determinant_splits;
         d.den = Z(1) << bits;
         d.material = lcm(denominator(lambda), denominator(mu));
         d.lambda = numerator(lambda) * (d.material / denominator(lambda));
