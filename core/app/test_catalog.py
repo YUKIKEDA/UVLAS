@@ -3,10 +3,12 @@
 import gc
 import hashlib
 import json
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal
 from pathlib import Path
 
 cli = Path(sys.argv[1])
@@ -39,8 +41,77 @@ def reject(path, code):
             raise AssertionError("failure exposed a value")
 
 
+root = Path(__file__).resolve().parents[2]
+oracle = runpy.run_path(str(root / "docs/verification/IM-06/check-static-observation-example.py"))
+
+
+def condition(raw):
+    return oracle["condition"](oracle["read_json"](raw)).encode()
+
+
+def replace_digest(raw, before, after):
+    # R-05 declares only SHA-256. Keep the byte count and update every use.
+    assert len(before) == len(after) and before != after
+    old = hashlib.sha256(before).hexdigest().encode()
+    assert old in raw
+    return raw.replace(old, hashlib.sha256(after).hexdigest().encode())
+
+
+def corruptions(route):
+    yield "observations.json", b'"schema"', b'"schemX"'
+    yield "observations.json", b'"observations":[{"id":"1"', b'"observations":[{"id":"9"'
+    if route == "gmsh":
+        yield "plate.msh", b"$EndElements", b"$EndElementX"
+    elif route == "nastran":
+        yield "plate.bdf", b"GRID,10,", b"GRID,1X,"
+    if route != "parametric":
+        yield f"plate-{route}.json", b'"schema"', b'"schemX"'
+        yield f"plate-{route}.json", b'"element": "701"', b'"element": "702"'
+
+
+def check_payloads(route, case, source, raw):
+    # IO4-03/04, FD-09. An invalid binding must not be rejected merely
+    # because changing a deck or sidecar invalidated the observation condition.
+    failures = []
+    observations = case.parent / "observations.json"
+    original = observations.read_bytes()
+    digest = condition(raw)
+    assert digest in original
+    for name, old, new in corruptions(route):
+        path = case.parent / name
+        before = (source / name).read_bytes()
+        assert before.count(old) == 1
+        after = before.replace(old, new)
+        candidate = replace_digest(raw, before, after)
+        path.write_bytes(after)
+        if path != observations:
+            updated = original.replace(digest, condition(candidate))
+            observations.write_bytes(updated)
+            candidate = replace_digest(candidate, original, updated)
+        case.write_bytes(candidate)
+        label = (route, name, new)
+        result = command("si-catalog", case)
+        if result.returncode != 2 or result.stdout or not result.stderr:
+            failures.append((*label, "si-catalog", result.returncode, result.stderr))
+        if binding:
+            doc = json.loads(candidate, parse_float=Decimal)
+            for method, response in (
+                ("load_case", uvlas.load_case(case)),
+                ("case_from_dict", uvlas.case_from_dict(doc, reference_root=case.parent)),
+            ):
+                if response.ok or response.failure.code != uvlas.FailureCode.InvalidInput:
+                    failures.append(
+                        (*label, method, "accepted" if response.ok else response.failure.code)
+                    )
+        path.write_bytes(before)
+        observations.write_bytes(original)
+    case.write_bytes(raw)
+    return failures
+
+
 with tempfile.TemporaryDirectory() as tmp:
-    fixtures = Path(__file__).resolve().parents[2] / "tests/io/fixtures/r05-dead-traction-v1"
+    failures = []
+    fixtures = root / "tests/io/fixtures/r05-dead-traction-v1"
     case = Path(tmp) / "翼 01.json"
     for route in ("parametric", "nastran", "gmsh", "whitespace"):
         raw = (inputs / f"{route}.json").read_bytes()
@@ -57,8 +128,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert decoded["source_byte_count"] == len(raw)
         assert decoded["source_sha256"] == hashlib.sha256(raw).hexdigest()
         assert len(decoded["quantities"]) == (275 if route == "gmsh" else 273)
+        if route != "whitespace":
+            failures.extend(check_payloads(route, case, source, raw))
         if binding:
-            document = json.loads(raw)
+            document = json.loads(raw, parse_float=Decimal)
             assert not uvlas.case_from_dict(document).ok
             memory = uvlas.case_from_dict(document, reference_root=Path(tmp))
             assert memory.ok
@@ -96,3 +169,4 @@ with tempfile.TemporaryDirectory() as tmp:
     with case.open("wb") as stream:
         stream.truncate((8 << 20) + 1)
     reject(case, 5)
+    assert not failures, failures
