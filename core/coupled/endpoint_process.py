@@ -10,8 +10,53 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
+def word(n: int) -> bytes:
+    return struct.pack("<Q", n)
+
+
+def frame(data: bytes) -> bytes:
+    return word(len(data)) + data
+
+
+def rational(n: int, d: int = 1) -> bytes:
+    return frame(str(n).encode("ascii")) + frame(str(d).encode("ascii"))
+
+
+def fingerprint(group: bytes, key: bytes, value: bytes) -> str:
+    record = hashlib.sha256(key + value).digest()
+    prefix = frame(b"uvlas.checkpoint.fingerprint") + frame(group) + word(1) + word(1)
+    return hashlib.sha256(prefix + frame(key) + frame(record)).hexdigest()
+
+
+def verify_fingerprints(ids: dict[str, str]) -> None:
+    # Plate 87, layer 7, density 3, E = 12 = (3/4)*2**4, nu = 0.
+    material = word(87) + word(7) + rational(-1) + rational(1) + rational(3)
+    material += word(4) + rational(3, 4) + word(0) + rational(0)
+    if ids["material"] != fingerprint(b"material", b"j1-isotropic-v1", material):
+        raise RuntimeError("incorrect J1 material fingerprint")
+    algorithm = rational(1, 2) + struct.pack("<ddQ", 0.5, 0.0, 0)
+    algorithm += (word(0) + word(10000)) * 3
+    algorithm += struct.pack("<QQQQdd", 32, 128, 6, 8, 1e-8, 0.1)
+    algorithm += rational(0) * 2 + rational(*(1e-8).as_integer_ratio()) + rational(0)
+    if ids["algorithm"] != fingerprint(b"algorithm", b"j1-bdf2-v1", algorithm):
+        raise RuntimeError("incorrect J1 algorithm fingerprint")
+    versions = (
+        b"uvlas.checkpoint/1",
+        b"PG-BDF2/1",
+        b"UVWAKE1/1",
+        b"J1-INIT/1",
+        b"J1-ENDP/1",
+        b"j1-output/1",
+        b"execution_budget_ns_iterations_v1",
+    )
+    payload = b"".join(frame(v) for v in versions)
+    if ids["version"] != fingerprint(b"version", b"j1-endpoint-v1", payload):
+        raise RuntimeError("incorrect J1 codec fingerprint")
+
+
 def verify_outputs(path: Path) -> None:
     manifest = json.loads((path / "manifest.json").read_bytes())
+    verify_fingerprints(manifest["fingerprints"])
     names = [c["name"] for c in manifest["chunks"]]
     if names != sorted(set(names)) or len(names) != 106:
         raise RuntimeError("unexpected output table")
@@ -43,9 +88,11 @@ def main() -> None:
     binary = Path(sys.argv[1]).resolve(strict=True)
     with TemporaryDirectory(prefix="uvlas-j1-") as folder:
         path = Path(folder)
-        for case in ("Write continuous J1 images", "Resume J1 from the first image"):
-            subprocess.run([binary, case], cwd=path, check=True)
+        subprocess.run([binary, "Write continuous J1 images"], cwd=path, check=True)
         verify_outputs(path)
+        declaration = hashlib.sha256((path / "manifest.json").read_bytes()).digest()
+        (path / "declared.bin").write_bytes(declaration)
+        subprocess.run([binary, "Resume J1 from the first image"], cwd=path, check=True)
         expected = (path / "continuous.bin").read_bytes()
         if not expected or expected != (path / "resumed.bin").read_bytes():
             raise RuntimeError("J1 endpoint changed across processes")

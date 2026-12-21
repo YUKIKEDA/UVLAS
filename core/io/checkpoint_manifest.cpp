@@ -225,6 +225,20 @@ numeric::Result<std::string> encode_manifest(const Fingerprints& ids,
         return result;
     });
 }
+numeric::Result<void> check_declaration(std::span<const std::byte> bytes,
+                                        const SourceDigest& expected, ManifestLimits limits,
+                                        const std::stop_token& stop) noexcept {
+    return attempt_manifest([&] {
+        Work w{limits, stop};
+        w.poll();
+        check(bytes.size() <= limits.json.source, limit);
+        check(!bytes.empty());
+        const auto observed =
+            hash_bytes({reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size()}, w);
+        w.poll();
+        check(expected == observed);
+    });
+}
 numeric::Result<std::vector<ChunkSpec>> decode_manifest(const Fingerprints& ids,
                                                         std::span<const std::byte> bytes,
                                                         ManifestLimits limits,

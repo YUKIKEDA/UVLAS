@@ -4,6 +4,7 @@
 #include "io/checkpoint_manifest.hpp"
 #include "io/endpoint_chunks.hpp"
 #include "io/execution_chunk.hpp"
+#include "io/j1_fingerprints.hpp"
 #include "structure/pg_history_detail.hpp"
 
 #include <boost/hash2/sha2.hpp>
@@ -22,29 +23,40 @@ j1::EndpointPolicy policy() {
     r.acceleration_gap = 0;
     return {{r.transient, {4096, 0}, {1, 1, 1, 1, 1, 1}, cap}, r};
 }
+j1::InitialForcing initial_forcing(const Trial& t) {
+    return {{{t.id, t.r}, {t.id, t.u}, {t.id, t.zero}}, xyz(0, -2, 0), {}};
+}
 Archive start(Trial& t, const j1::EndpointPolicy& p) {
-    const j1::InitialForcing forcing{{{t.id, t.r}, {t.id, t.u}, {t.id, t.zero}}, xyz(0, -2, 0), {}};
+    const auto forcing = initial_forcing(t);
     const auto solved = take(j1::initialize_empty(t.model, forcing, p.initial));
     t.parent = solved.parent;
     return take(j1::save_initial_history(t.model, forcing, solved, p.initial, storage.start));
 }
-j1::TransientAction balanced(Trial& t, Budget* execution = nullptr) {
+void manufacture(Trial& t) {
     const auto free = t.run();
     for (std::size_t i = 0; i < t.f.size(); ++i)
         for (unsigned k = 0; k < 3; ++k)
             t.f[i][k] = -free.aerodynamic.value.force[i][k];
     // Only the manufactured external load comes from the reference trial.
     // The solver must reconstruct both types of wake positions from the parent.
-    const auto p = policy();
-    const j1::AdvanceLimits controls{{p.recovery.transient, {1ULL << 24, 32, 128}, 1e-8, .1, 6, 8},
-                                     p.recovery.max_unknowns,
-                                     p.recovery.work,
-                                     p.recovery.acceleration_gap};
+}
+j1::AdvanceLimits settings(const j1::EndpointPolicy& p) {
+    return {{p.recovery.transient, {1ULL << 24, 32, 128}, 1e-8, .1, 6, 8},
+            p.recovery.max_unknowns,
+            p.recovery.work,
+            p.recovery.acceleration_gap};
+}
+j1::TransientAction advance(Trial& t, Budget* execution) {
+    const auto controls = settings(policy());
     auto accepted = take(j1::advance_transient(t.model, {t.parent, {t.id, t.f}, t.wind, {}},
                                                controls, {}, execution));
     REQUIRE(accepted.step.fractions.empty());
     REQUIRE(accepted.recovered.candidate->grid().key == t.key);
     return std::move(accepted.step.endpoint);
+}
+j1::TransientAction balanced(Trial& t, Budget* execution = nullptr) {
+    manufacture(t);
+    return advance(t, execution);
 }
 j1::EndpointForcing forcing(const Trial& t) {
     return {{t.id, t.f}, t.wind, {}};
@@ -169,7 +181,7 @@ Archive read_image(const char* path) {
 }
 Archive next_image(Trial& t, const j1::ParentHistory& previous, Budget& running) {
     second_trial(t);
-    const auto a = balanced(t, &running);
+    const auto a = advance(t, &running);
     return take(j1::save_endpoint(t.model, std::cref(previous), forcing(t), a, policy(), storage));
 }
 namespace io = uvlas::io;
@@ -181,28 +193,119 @@ constexpr io::ManifestLimits manifest_limits{
     10000000,
     32000000};
 constexpr io::EndpointChunkLimits chunk_limits{256, 10000000, 32000000, cap};
-// Stand-ins for the seven independently prepared input groups in this
-// format test. Do not infer any of them from the saved manifest.
-constexpr io::Fingerprints identities() {
-    io::Fingerprints ids{};
-    for (std::size_t i = 0; i < ids.size(); ++i)
-        ids[i].fill(static_cast<unsigned char>(i + 1));
-    return ids;
+struct PreparedRun {
+    const Trial& trial;
+    j1::EndpointPolicy replay = policy();
+    j1::AdvanceLimits controls = settings(replay);
+    std::array<j1::EndpointForcing, 2> samples;
+    PreparedRun(const Trial& t, const PgValues& future)
+        : trial(t), samples{forcing(t), j1::EndpointForcing{{t.id, future}, xyz(0, -2, .25), {}}} {}
+    io::J1RunView view() const& {
+        return {trial.model, initial_forcing(trial), samples, replay, controls};
+    }
+};
+constexpr io::J1ManifestLimits manifest_plan{cap, manifest_limits};
+TEST_CASE("J1 fingerprints bind the prepared run including future input", "[IO4-06][J1-D08]") {
+    Trial t;
+    auto p = policy();
+    auto controls = settings(p);
+    PgValues future = t.zero;
+    std::array samples{forcing(t), j1::EndpointForcing{{t.id, future}, xyz(0, -2, .25), {}}};
+    const io::J1RunView run{t.model, initial_forcing(t), samples, p, controls};
+    const auto original = take(io::j1_fingerprints(run, cap));
+    auto only = [&](std::size_t index) {
+        const auto now = take(io::j1_fingerprints(run, cap));
+        for (std::size_t i = 0; i < now.size(); ++i)
+            REQUIRE((now[i] != original[i]) == (i == index));
+    };
+    // A different reference thickness changes the actual conditioned
+    // basis and the support chart, even for identical dimensions.
+    const auto other = make_plate(Q(1, 4));
+    const auto id = other.chart.data().id;
+
+    j1::TransientModel changed{
+        {other.trial(), 3, Q(1, 2)}, t.model.grid, t.model.growth, t.model.air_density};
+    auto start_input = initial_forcing(t);
+    start_input.structure.position.id = id;
+    start_input.structure.velocity.id = id;
+    start_input.structure.load.id = id;
+    auto loads = samples;
+    for (auto& sample : loads)
+        sample.external.id = id;
+    const auto revised = take(io::j1_fingerprints({changed, start_input, loads, p, controls}, cap));
+    for (std::size_t i = 0; i < original.size(); ++i)
+        REQUIRE((original[i] != revised[i]) == (i == 0 || i == 1 || i == 3));
+    ++t.model.grid.key.generation;
+    ++t.model.growth.input_revision;
+    REQUIRE(take(io::j1_fingerprints(run, cap)) == original);
+    future.back()[2] = Q(1, 1000000000);
+    only(0);
+    future.back()[2] = 0;
+    samples[1].wind[0].lo = -0.;
+    only(0);
+    samples[1].wind[0].lo = 0.;
+    t.model.plate.trial.material.young += 1;
+    only(2);
+    t.model.plate.trial.material.young -= 1;
+    t.model.growth.transport = flow::Transport::Free;
+    only(4);
+    t.model.growth.transport = flow::Transport::Prescribed;
+    ++controls.solve.linear.restart;
+    only(4);
+    --controls.solve.linear.restart;
+    p.initial.scales.flow *= 2;
+    only(5);
+    p.initial.scales.flow /= 2;
+    controls.solve.endpoint.flow.growth.scatter.local.basis_width *= 2;
+    only(5);
+    auto limited = cap;
+    limited.bytes = 1;
+    const auto rejected = io::j1_fingerprints(run, limited);
+    REQUIRE_FALSE(rejected);
+    REQUIRE(rejected.error().code == Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    const auto cancelled = io::j1_fingerprints(run, cap, stop.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+    samples[1].external.values = {};
+    REQUIRE_FALSE(io::j1_fingerprints(run, cap));
 }
 void write_outputs(const Trial& t, const j1::TransientAction& a, const j1::EndpointPolicy& p,
-                   Bytes image, const Budget& run) {
+                   Bytes image, const Budget& run, const PgValues& future) {
     const auto result = take(j1::recover_endpoint(t.model, t.input(), a, p.recovery));
     auto chunks = take(io::endpoint_chunks(t.model, a, result, chunk_limits));
     chunks.push_back(take(io::execution_chunk(image, run)));
-    const auto manifest = take(io::encode_manifest(identities(), chunks, manifest_limits));
+    const PreparedRun inputs(t, future);
+    const auto manifest = take(io::encode_j1_manifest(inputs.view(), chunks, manifest_plan));
     for (const auto& c : chunks)
         write_image(("chunk-" + c.name + ".bin").c_str(), c.bytes);
     write_image("manifest.json", Archive(manifest.begin(), manifest.end()));
 }
-std::vector<io::CheckpointChunk> read_outputs() {
+std::vector<io::CheckpointChunk> read_outputs(const Trial& t, const PgValues& future) {
     const auto manifest = read_image("manifest.json");
-    const auto specs = take(
-        io::decode_manifest(identities(), std::as_bytes(std::span(manifest)), manifest_limits));
+    const auto declaration = read_image("declared.bin");
+    io::SourceDigest digest{};
+    REQUIRE(declaration.size() == digest.size());
+    std::ranges::copy(declaration, digest.begin());
+    const PreparedRun inputs(t, future);
+    const auto bytes = std::as_bytes(std::span(manifest));
+    const auto specs = take(io::decode_j1_manifest(inputs.view(), bytes, digest, manifest_plan));
+    auto altered = manifest;
+    altered.push_back(' ');
+    auto restricted = manifest_plan;
+    restricted.manifest.json.nodes = 0;
+    restricted.fields.actions = 0;
+    const auto corrupt = io::decode_j1_manifest(inputs.view(), std::as_bytes(std::span(altered)),
+                                                digest, restricted);
+    REQUIRE_FALSE(corrupt);
+    REQUIRE(corrupt.error().code == Code::CheckpointCorrupt);
+    auto changed = future;
+    changed.back()[2] += 1;
+    const PreparedRun other(t, changed);
+    const auto mismatch = io::decode_j1_manifest(other.view(), bytes, digest, manifest_plan);
+    REQUIRE_FALSE(mismatch);
+    REQUIRE(mismatch.error().code == Code::CheckpointIncompatible);
     std::vector<io::CheckpointChunk> chunks;
     for (const auto& c : specs) {
         auto payload = read_image(("chunk-" + c.name + ".bin").c_str());
@@ -220,16 +323,22 @@ TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
     const auto a = balanced(t, &run);
     const auto image = take(j1::save_endpoint(t.model, Bytes(initial), forcing(t), a, p, storage));
     write_image("first.bin", image);
-    write_outputs(t, a, p, image, run);
+    auto second = t;
+    second.parent = a.candidate;
+    second_trial(second);
+    manufacture(second);
+    write_outputs(t, a, p, image, run, second.f);
     const std::stop_token stop;
     trace_detail::Work work{cap, stop};
     Archive load;
     shell::history_detail::Writer w{work, storage.bytes, &load};
     w.values(t.f);
+    w.values(second.f);
     write_image("forcing.bin", load);
     const auto previous =
         take(j1::save_transient_parent(t.model, a, p.recovery.transient, storage.start.blocks));
     t.parent = a.candidate;
+    t.f = std::move(second.f);
     write_image("continuous.bin", next_image(t, previous, run));
 }
 TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
@@ -241,9 +350,10 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     const auto load = read_image("forcing.bin");
     shell::history_detail::Reader reader{work, load};
     t.f = reader.values(t.f.size());
+    auto future = reader.values(t.f.size());
     REQUIRE(reader.bytes.empty());
+    const auto chunks = read_outputs(t, future);
     const auto image = read_image("first.bin");
-    const auto chunks = read_outputs();
     REQUIRE(chunks.size() == 106);
     const auto& saved = chunks.front();
     constexpr uvlas::numeric::ExecutionLimit current{7200000000000ULL, 30};
@@ -270,6 +380,7 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     REQUIRE(record.spent.iterations == 19);
     REQUIRE(record.spent.nanoseconds >= 6000000000ULL);
     t.parent = first.recovered.candidate;
+    t.f = std::move(future);
     write_image("resumed.bin", next_image(t, first.current, run));
     REQUIRE(run.begin_iteration({}));
     REQUIRE_FALSE(run.begin_iteration({}));
