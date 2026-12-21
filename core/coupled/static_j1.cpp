@@ -1,4 +1,4 @@
-#include "coupled/static_j1.hpp"
+#include "coupled/static_newton.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -190,7 +190,7 @@ transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, con
 }
 void reduce(Balance& out, const PgValues& internal,
             std::span<const aero::detail::GeneralizedLoad> forces, const PgSparseChart& chart,
-            PgTraceLimits limits, Work& work) {
+            PgTraceLimits limits, Work& work, const Q& error = 0) {
     auto& balance = out.residual;
     balance = internal;
     if (forces.size() != 3 * balance.size())
@@ -207,7 +207,7 @@ void reduce(Balance& out, const PgValues& internal,
                 boost::multiprecision::cpp_int(1) << static_cast<unsigned>(std::abs(f.exponent));
             const Q scale = f.exponent < 0 ? Q(1, power) : Q(power);
             balance[i][k] -= (Q(f.center.hi) + Q(f.center.lo)) * scale;
-            out.applied_width[i][k] = Q(f.radius) * scale;
+            out.applied_width[i][k] = Q(f.radius) * scale + error;
         }
     const auto id = chart.data().id;
     out.dual = take(chart.transpose({id, balance}, limits, work.stop));
@@ -224,6 +224,26 @@ void reduce(Balance& out, const PgValues& internal,
                 for (unsigned k = 0; k < 3; ++k)
                     out.free_width[j][k] += abs(column[i][0]) * out.applied_width[i][k];
     }
+}
+aero::detail::WingTangent wing_derivative(const shell::PlateTrial& trial, const PgValues& position,
+                                          const Conditions& a, const TangentLimits& budget,
+                                          Work& work, Variations& v,
+                                          aero::detail::CirculationMode circulation,
+                                          transfer::Widths& conversion) {
+    const auto& limits = budget.value;
+    const auto& stop = work.stop;
+
+    auto prepared = discretize(trial.patch, position, a, limits, work, &v);
+    conversion = prepared.error;
+
+    const aero::detail::WingInput input{
+        prepared.contact, prepared.kinematics, prepared.stations, {}, a.wind,
+        a.origin,         a.core_radius,       a.density};
+    const aero::detail::WingDirection delta{
+        prepared.contact, prepared.kinematics, v.points, v.stations, {}, {}, {}, {}, circulation};
+    return take(aero::detail::linearize_wing(
+        input, delta, {limits.wing, budget.induction, budget.residual_scale, budget.output_width},
+        stop));
 }
 } // namespace
 numeric::Result<Candidate> evaluate(const structure::shell::PlateTrial& trial,
@@ -272,18 +292,9 @@ numeric::Result<Linearization> linearize(const structure::shell::PlateTrial& tri
     base.structure_action = take(
         structure::shell::plate_action(trial, position, direction.free, {}, limits.plate, stop));
     Variations v{base.structure_action.direction, {}, {}, {}};
-    auto prepared = discretize(trial.patch, base.structure_action.position, a, limits, work, &v);
-    base.conversion = prepared.error;
+    auto response = wing_derivative(trial, base.structure_action.position, a, budget, work, v,
+                                    direction.circulation, base.conversion);
     out.direction_error = v.error;
-    const aero::detail::WingInput input{
-        prepared.contact, prepared.kinematics, prepared.stations, {}, a.wind,
-        a.origin,         a.core_radius,       a.density};
-    const aero::detail::WingDirection delta{
-        prepared.contact,     prepared.kinematics, v.points, v.stations, {}, {}, {}, {},
-        direction.circulation};
-    auto response = take(aero::detail::linearize_wing(
-        input, delta, {limits.wing, budget.induction, budget.residual_scale, budget.output_width},
-        stop));
     base.wing = std::move(response.value);
     out.rows = std::move(response.rows);
     out.force = response.force;
@@ -299,5 +310,64 @@ numeric::Result<Linearization> linearize(const structure::shell::PlateTrial& tri
     return std::unexpected(Failure(Code::ResourceExceeded, "j1.tangent.storage"));
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.tangent.arithmetic"));
+}
+
+numeric::Result<State> detail::projected_trial(const shell::PlateTrial& trial, PgChartInput free,
+                                               const shell::PlateStiffness& full, PgTraceId id,
+                                               const Conditions& a, const NewtonLimits& budget,
+                                               const std::stop_token& stop) noexcept try {
+    const auto& limits = budget.tangent.value;
+    Work work{limits.actions, stop};
+    State out{};
+    out.key = a.key;
+    out.position = take(trial.chart.position(free, limits.plate.chart, stop));
+    const auto matrix = take(full.assemble({id, out.position}, budget.assembly, stop));
+    PgValues internal(out.position.size());
+    for (std::size_t i = 0; i < internal.size(); ++i)
+        for (unsigned k = 0; k < 3; ++k)
+            internal[i][k] = matrix.force[3 * i + k] * matrix.scale;
+    auto prepared = discretize(trial.patch, out.position, a, limits, work);
+    out.conversion = prepared.error;
+    out.wing = take(aero::detail::solve_wing({prepared.contact,
+                                              prepared.kinematics,
+                                              prepared.stations,
+                                              {},
+                                              a.wind,
+                                              a.origin,
+                                              a.core_radius,
+                                              a.density},
+                                             limits.wing, stop));
+    reduce(out, internal, out.wing.generalized, trial.chart, limits.plate.chart, work,
+           matrix.force_error);
+    return out;
+} catch (const Failure& f) {
+    return std::unexpected(f);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.project.storage"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.project.arithmetic"));
+}
+numeric::Result<Balance> detail::aerodynamic_action(const structure::shell::PlateTrial& trial,
+                                                    const structure::PgValues& position,
+                                                    structure::PgChartInput increment,
+                                                    const Conditions& a,
+                                                    const TangentLimits& budget,
+                                                    const std::stop_token& stop) noexcept try {
+    Work work{budget.value.actions, stop};
+    auto dq = take(trial.chart.tangent(increment, budget.value.plate.chart, stop));
+    Variations v{dq, {}, {}, {}};
+    transfer::Widths conversion{};
+    auto response = wing_derivative(trial, position, a, budget, work, v,
+                                    aero::detail::EliminateCirculation{}, conversion);
+    Balance out{};
+    reduce(out, PgValues(dq.size()), response.generalized, trial.chart, budget.value.plate.chart,
+           work);
+    return out;
+} catch (const Failure& f) {
+    return std::unexpected(f);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.air.storage"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.air.arithmetic"));
 }
 } // namespace uvlas::coupled::j1

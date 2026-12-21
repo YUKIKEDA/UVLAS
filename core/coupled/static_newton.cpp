@@ -1,0 +1,212 @@
+#include "coupled/static_newton.hpp"
+
+#include <Eigen/SparseLU>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+namespace uvlas::coupled::j1 {
+namespace {
+using namespace structure;
+using namespace structure::shell;
+using numeric::Code;
+using numeric::Failure;
+using V = numeric::KrylovVector;
+using Input = std::span<const double>;
+using Sparse = Eigen::SparseMatrix<double, Eigen::ColMajor, numeric::Index>;
+using Q = Rational;
+template <class T>
+T take(numeric::Result<T> x) {
+    if (!x)
+        throw x.error();
+    return std::move(*x);
+}
+double finite(double x) {
+    if (!std::isfinite(x))
+        throw Failure(Code::Nonfinite, "j1.newton.scalar");
+    return x;
+}
+double as_double(const Q& x) {
+    return finite(x.convert_to<double>());
+}
+auto& entry(auto& vector, std::size_t i) {
+    return vector[i / 3][i % 3];
+}
+double norm(const Balance& b) {
+    double result = 0;
+    for (std::size_t i = 0; i < 3 * b.free_width.size(); ++i)
+        result =
+            std::max(result, as_double(abs(entry(b.dual.free_force, i)) + entry(b.free_width, i)));
+    return result;
+}
+double change(const State& a, const State& b) {
+    double result = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        auto value = [&](const State& state) {
+            const auto& f = state.wing.force[i];
+            return finite(std::ldexp(f.center.hi + f.center.lo, f.exponent));
+        };
+        result = std::max(result, std::abs(value(a) - value(b)));
+    }
+    return result;
+}
+class Linear final : public numeric::KrylovOperator {
+    const PlateTrial& trial;
+    const State& base;
+    const Conditions& flow;
+    const NewtonLimits& limits;
+    PlateSystem system;
+    Eigen::SparseLU<Sparse, Eigen::COLAMDOrdering<numeric::Index>> lu;
+    std::size_t index(std::size_t i, std::size_t j) const {
+        if (j < i)
+            std::swap(i, j);
+        return j * (j + 1) / 2 + i;
+    }
+    V action(Input x, bool residual, const std::stop_token& stop) const {
+        if (x.size() != system.order)
+            throw Failure(Code::InvalidInput, "j1.newton.order");
+        PgValues d(x.size() / 3);
+        Q magnitude{};
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            entry(d, i) = finite(x[i]);
+            magnitude += abs(entry(d, i));
+        }
+        const auto air = take(detail::aerodynamic_action(
+            trial, base.position, {trial.chart.data().id, d}, flow, limits.tangent, stop));
+        V y(x.size());
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            if (stop.stop_requested())
+                throw Failure(Code::Cancelled, "j1.newton.action");
+            Q total = 0;
+            for (std::size_t j = 0; j < x.size(); ++j)
+                total += system.tangent[index(i, j)] * entry(d, j);
+            total = total * system.scale + entry(air.dual.free_force, i);
+            if (residual) {
+                total = -entry(base.dual.free_force, i) - total;
+                const Q uncertainty = entry(base.free_width, i) + entry(air.free_width, i) +
+                                      system.tangent_error * magnitude;
+                if (uncertainty > Q(limits.force_scale) * Q(limits.force_relative) / 100)
+                    throw Failure(Code::PrecisionUnresolved, "j1.newton.width");
+            }
+            y[i] = as_double(total);
+        }
+        return y;
+    }
+
+public:
+    Linear(const PlateTrial& plate, const State& state, const Conditions& a,
+           const NewtonLimits& options, PlateSystem matrix)
+        : trial(plate), base(state), flow(a), limits(options), system(std::move(matrix)) {
+        const numeric::Index n = system.order;
+        Sparse k(n, n);
+        k.reserve(n * n);
+        for (unsigned j = 0; j < system.order; ++j) {
+            k.startVec(j);
+            for (unsigned i = 0; i < system.order; ++i) {
+                const auto& z = system.tangent[index(i, j)];
+                if (z != 0)
+                    k.insertBack(i, j) = as_double(z * system.scale);
+            }
+        }
+        k.finalize();
+        lu.compute(k);
+        if (lu.info() != Eigen::Success)
+            throw Failure(Code::FactorizationFailed, "j1.newton.factor");
+    }
+    numeric::Result<V> precondition(Input x, const std::stop_token&) const override {
+        const Eigen::Map<const Eigen::VectorXd> rhs(x.data(), static_cast<Eigen::Index>(x.size()));
+        const Eigen::VectorXd d = lu.solve(rhs);
+        if (lu.info() != Eigen::Success || !d.allFinite())
+            throw Failure(Code::LinearUnconverged, "j1.newton.solve");
+        return V(d.data(), d.data() + d.size());
+    }
+    numeric::Result<V> apply(Input x, const std::stop_token& stop) const override {
+        return action(x, false, stop);
+    }
+    numeric::Result<V> residual(Input x, const std::stop_token& stop) const override {
+        if (std::ranges::all_of(x, [](double a) { return a == 0; })) {
+            V out(x.size());
+            for (std::size_t i = 0; i < x.size(); ++i)
+                out[i] = -as_double(entry(base.dual.free_force, i));
+            return out;
+        }
+        return action(x, true, stop);
+    }
+};
+} // namespace
+numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
+                                   const Conditions& flow, const NewtonLimits& options,
+                                   const std::stop_token& stop) noexcept try {
+    const auto& limits = options.tangent.value;
+    for (double d : {options.force_scale, options.length_scale, options.force_relative,
+                     options.correction_relative, options.observation_relative})
+        if (!std::isfinite(d) || d <= 0)
+            throw Failure(Code::InvalidInput, "j1.newton.scale");
+    if (options.force_relative > 1e-10 || options.correction_relative > 1e-11 ||
+        options.observation_relative > 1e-10 || !options.iterations || options.iterations > 30 ||
+        !options.line_trials || options.line_trials > 12)
+        throw Failure(Code::InvalidInput, "j1.newton.policy");
+    Equilibrium out{};
+    const auto full = take(PlateStiffness::original(trial, 256, limits.plate, stop));
+    auto test = [&](PgChartInput r) {
+        return detail::projected_trial(trial, r, full, trial.chart.equations().data().id, flow,
+                                       options, stop);
+    };
+    out.solution = take(test(seed));
+    out.free.assign(seed.values.begin(), seed.values.end());
+    auto current = norm(out.solution);
+    const double bound = finite(options.force_relative * options.force_scale);
+    out.history.push_back({current, 0, 0, 0, 0});
+    if (current <= bound)
+        return out;
+    auto assembly = take(PlateStiffness::prepare(trial, 256, limits.plate, stop));
+    const V scales(3 * out.free.size(), options.force_scale);
+    for (unsigned it = 0; it < options.iterations; ++it) {
+        auto matrix = take(assembly.assemble({seed.id, out.free}, options.assembly, stop));
+        Linear op(trial, out.solution, flow, options, std::move(matrix));
+        const auto step =
+            take(numeric::gmres(op, scales, options.force_relative / 20, options.krylov, stop));
+        double largest = 0;
+        for (auto d : step.value)
+            largest = std::max(largest, std::abs(d));
+        const double correction = finite(largest / options.length_scale);
+        double fraction = 1;
+        bool accepted = false;
+        for (unsigned line = 0; line < options.line_trials; ++line, fraction /= 2) {
+            PgValues next = out.free;
+            for (std::size_t i = 0; i < step.value.size(); ++i)
+                entry(next, i) += Q(fraction) * Q(step.value[i]);
+            auto candidate = test({seed.id, next});
+            if (!candidate) {
+                if (candidate.error().code == Code::GeometryInvalid)
+                    continue;
+                throw candidate.error();
+            }
+            const auto error = norm(*candidate);
+            const auto observation = finite(change(out.solution, *candidate) / options.force_scale);
+            const bool done = error <= bound && correction <= options.correction_relative &&
+                              observation <= options.observation_relative && fraction == 1;
+            if (!done && error > (1 - 1e-4 * fraction) * current)
+                continue;
+            out.solution = std::move(*candidate);
+            out.free = std::move(next);
+            current = error;
+            out.history.push_back(
+                {error, correction * fraction, observation, fraction, step.actions});
+            if (done)
+                return out;
+            accepted = true;
+            break;
+        }
+        if (!accepted)
+            throw Failure(Code::NonlinearUnconverged, "j1.newton.search");
+    }
+    throw Failure(Code::NonlinearUnconverged, "j1.newton.iterations");
+} catch (const Failure& f) {
+    return std::unexpected(f);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "j1.newton.storage"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.newton.arithmetic"));
+}
+} // namespace uvlas::coupled::j1
