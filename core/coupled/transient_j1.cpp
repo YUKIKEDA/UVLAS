@@ -158,6 +158,13 @@ struct FrameBuilder {
     }
 };
 
+bool TransientParent::matches_model(const TransientModel& model) const noexcept try {
+    FrameBuilder::verify_model(model, *this);
+    return true;
+} catch (...) {
+    return false;
+}
+
 numeric::Result<Owner> start_transient(const TransientModel& model, InitialFrame initial,
                                        const TransientLimits& limits,
                                        const std::stop_token& stop) noexcept {

@@ -33,6 +33,7 @@ struct InitialFrame {
 class TransientParent final {
 public:
     using Owner = std::shared_ptr<const TransientParent>;
+    [[nodiscard]] bool matches_model(const TransientModel&) const noexcept;
     TransientParent(const TransientParent&) = delete;
     TransientParent& operator=(const TransientParent&) = delete;
     const PlateGrid& grid() const& noexcept {

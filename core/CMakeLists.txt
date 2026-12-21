@@ -73,6 +73,7 @@ add_library(uvlas_operators STATIC
     coupled/startup.cpp
     coupled/initial_mass.cpp
     coupled/initial_j1.cpp
+    coupled/recovery_j1.cpp
     coupled/static_j1.cpp
     coupled/pg_motion.cpp
     coupled/transient_j1.cpp
@@ -153,6 +154,7 @@ operator_test(pg_dictionary structure/test_pg_dictionary.cpp)
 operator_test(startup coupled/test_startup.cpp)
 operator_test(initial_mass coupled/test_initial_mass.cpp)
 operator_test(initial_j1 coupled/test_initial_j1.cpp)
+operator_test(recovery_j1 coupled/test_recovery_j1.cpp)
 operator_test(known_spectrum numeric/test_known_spectrum.cpp)
 operator_test(induction aero/test_induction.cpp)
 operator_test(input_document io/test_document.cpp)
