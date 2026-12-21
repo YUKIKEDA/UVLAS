@@ -1,9 +1,12 @@
 #include "coupled/static_j1.hpp"
 #include "structure/pg_test_cantilever.hpp"
 
+#include <cmath>
 #include <numbers>
 
 namespace {
+using namespace uvlas::structure;
+using namespace uvlas::structure::cantilever_test;
 namespace j1 = uvlas::coupled::j1;
 using uvlas::aero::Position;
 using uvlas::aero::detail::Admission;
