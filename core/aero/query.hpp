@@ -24,10 +24,11 @@ struct Resolved {
 // For internal use by evaluate_p1. Only support membership is known here.
 // Exact closed-triangle contact must still agree before assigning incidence.
 Resolved resolve(const P1Query&, std::stop_token);
-// Internal assembly stages. Exclusions only apply to exact cancelling
-// pairs selected by the shared trace assembly.
+// Internal assembly stages. The shared trace plan masks exact cancellations,
+// repeated owner evaluations and the certified straight midpoint edge.
+// With a constant trace the three local slots refer to edges, not vertices.
 using Exclusions = std::array<bool, 3>;
 P1Branch classify(const Resolved&);
-numeric::Result<P1Result> evaluate_terms(const P1Query&, P1Accuracy, Exclusions,
+numeric::Result<P1Result> evaluate_terms(const P1Query&, P1Accuracy, Exclusions, bool constant,
                                          std::stop_token) noexcept;
 } // namespace uvlas::aero::detail::p1

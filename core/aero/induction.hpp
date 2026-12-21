@@ -47,7 +47,7 @@ struct QuadratureDifference {
     std::array<double, 3> basis;
     std::array<std::array<double, 13>, 3> jacobian;
 };
-enum class P1Branch { Analytic, Gauss12 };
+enum class P1Branch { Analytic, Gauss12, Contour };
 struct P1Result {
     P1Query source;
     Support support;

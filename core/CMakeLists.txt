@@ -29,6 +29,7 @@ add_library(uvlas_operators STATIC
     aero/p1_gauss.cpp
     aero/query.cpp
     aero/scatter.cpp
+    aero/steady.cpp
     aero/packet.cpp
     aero/snapshot.cpp
     aero/topology.cpp
@@ -108,6 +109,7 @@ operator_test(p1_gauss aero/test_gauss.cpp)
 operator_test(p1_query aero/test_query.cpp)
 operator_test(p1_scatter aero/test_scatter.cpp)
 operator_test(geometry_packet aero/test_packet.cpp)
+operator_test(steady aero/test_steady.cpp)
 operator_test(pg_transform structure/test_pg_transform.cpp)
 operator_test(pg_plate structure/test_pg_plate.cpp)
 operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
