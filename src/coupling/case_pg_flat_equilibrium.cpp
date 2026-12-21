@@ -1059,16 +1059,18 @@ core::Result<CasePgFlatEquilibriumOutcome> solve_case_pg_flat_equilibrium(
 core::Result<void> CasePgFlatReplay::check_reference(
     const io::SiCase& source, const CasePgRuleBinding& gram, const CasePgFlatReplayLimits& limits,
     const CasePgFlatEquilibriumLimits& equilibrium, core::Workspace& workspace,
-    core::ResourcePlan& plan, const io::detail::ReferencedCase* references) noexcept {
-    CasePgFlatReplay owner;
-    if (auto ready = owner.prepare_reference(source, gram, limits, workspace, plan, references);
-        !ready)
+    core::ResourcePlan& plan, const io::detail::ReferencedCase* references) & noexcept {
+    if (retained_)
+        return std::unexpected(
+            core::Failure{FailureCode::StaleGeneration, core::Operation::PrepareModel});
+    if (auto ready = prepare_reference(source, gram, limits, workspace, plan, references); !ready)
         return ready;
     constexpr auto check = core::Operation::PrepareModel;
     return core::guard_entry(
         check, FailureCode::PrecisionUnresolved, {}, [&]() -> core::Result<void> {
             try {
-                (void)prepare_checks(source, *owner.chart_, equilibrium, false, workspace, plan);
+                (void)prepare_checks(source, *chart_, equilibrium, false, workspace, plan);
+                checked_ = true;
                 return {};
             } catch (const pg::detail::PartitionAbort& error) {
                 return std::unexpected(
@@ -1084,16 +1086,18 @@ CasePgFlatReplay::solve(const io::SiCase& source, CasePgFlatReplayState&& state,
                         core::ResourcePlan& plan) & noexcept {
     if (!admission.check)
         return std::unexpected(core::Failure{FailureCode::InvalidInput, operation});
-    if (state.restored_ != (origin == CasePgFlatSystemOrigin::Restored) || !chart_ || !patch_ ||
-        !seed_ || &*chart_ != &state.chart || &*patch_ != &state.patch || &*seed_ != &state.seed ||
+    const auto& reference = reference_owner();
+    if (state.restored_ != (origin == CasePgFlatSystemOrigin::Restored) || !reference.chart_ ||
+        !reference.patch_ || !seed_ || &*reference.chart_ != &state.chart ||
+        &*reference.patch_ != &state.patch || &*seed_ != &state.seed ||
         state.system().center().rows() == 0)
         return std::unexpected(core::Failure{FailureCode::StaleGeneration, operation});
     const auto linear = flat_replay_linear(source, state);
     if (!linear)
         return std::unexpected(linear.error());
-    const std::array inputs{patch_->trial_input()};
+    const std::array inputs{reference.patch_->trial_input()};
     InitialReplay restart{*seed_, state.tangent_, state.system_, admission};
-    return iterate_equilibrium(source, *chart_, inputs, {}, *linear, limits, workspace, plan,
-                               &restart);
+    return iterate_equilibrium(source, *reference.chart_, inputs, {}, *linear, limits, workspace,
+                               plan, &restart);
 }
 } // namespace uvlas::coupling::detail

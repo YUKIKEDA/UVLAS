@@ -5,6 +5,8 @@
 
 namespace uvlas::coupling::detail {
 
+struct CaseBeamChainReference;
+
 /// Encode the accepted static sample in FD-11 output order, qualified against FD-09 component
 /// budgets. An empty selection yields an empty buffer and no CSV file.
 [[nodiscard]] core::Result<core::PlannedBuffer<char>>
@@ -13,6 +15,6 @@ encode_flat_observations(const io::SiCase&, const CasePgFlatEquilibriumAccepted&
                          core::ResourcePlan&) noexcept;
 
 [[nodiscard]] core::Result<core::PlannedBuffer<char>>
-run_beam_observations(const io::SiCase& source, const io::detail::ReferencedCase& references,
+run_beam_observations(const io::SiCase& source, const CaseBeamChainReference& chain,
                       const CasePgReferenceLimits& limits, core::ResourcePlan& plan) noexcept;
 } // namespace uvlas::coupling::detail

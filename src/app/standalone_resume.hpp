@@ -4,6 +4,7 @@
 #include "validate_case.hpp"
 
 #include <atomic>
+#include <memory>
 #include <uvlas/io/si_case.hpp>
 
 namespace uvlas::app {
@@ -38,6 +39,24 @@ run_case(const std::filesystem::path& original, const std::filesystem::path& req
 [[nodiscard]] std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
 run_case(const ValidatedCase&, const std::filesystem::path& requirements,
          const std::stop_token& = {}) noexcept;
+
+#if defined(_WIN32) || defined(__linux__)
+class PreparedStaticCase;
+using PreparedStaticCaseHandle = std::shared_ptr<const PreparedStaticCase>;
+struct StaticCaseRecoveryHostLimits;
+
+/// Keep a qualified reference in this process. Nothing is published during preparation.
+[[nodiscard]] std::expected<PreparedStaticCaseHandle, CaseValidationFailure>
+prepare_static_case(const std::filesystem::path& original,
+                    const std::filesystem::path& requirements,
+                    const std::stop_token& = {}) noexcept;
+
+/// Reacquire and authenticate this invocation's inputs. Host limits can only reduce Case limits.
+[[nodiscard]] std::expected<io::detail::ResolvedResultDocuments, CaseValidationFailure>
+run_prepared_case(const PreparedStaticCaseHandle&, const std::filesystem::path& original,
+                  const std::filesystem::path& requirements, const StaticCaseRecoveryHostLimits&,
+                  const std::stop_token& = {}) noexcept;
+#endif
 
 [[nodiscard]] std::expected<void, CaseValidationFailure>
 check_static_case(const std::filesystem::path& original, const std::filesystem::path& requirements,

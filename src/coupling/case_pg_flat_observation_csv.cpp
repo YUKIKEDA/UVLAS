@@ -236,10 +236,11 @@ encode_flat_observations(const io::SiCase& source, const CasePgFlatEquilibriumAc
     return encode_rows(source, &accepted, accepted.observations(), checkpoint_number, limits, plan);
 }
 
-core::Result<core::PlannedBuffer<char>>
-run_beam_observations(const io::SiCase& source, const io::detail::ReferencedCase& references,
-                      const CasePgReferenceLimits& limits, core::ResourcePlan& plan) noexcept {
-    const auto rows = static_axial::solve(source, references, limits, plan);
+core::Result<core::PlannedBuffer<char>> run_beam_observations(const io::SiCase& source,
+                                                              const CaseBeamChainReference& chain,
+                                                              const CasePgReferenceLimits& limits,
+                                                              core::ResourcePlan& plan) noexcept {
+    const auto rows = static_axial::solve(source, chain, limits, plan);
     if (!rows)
         return std::unexpected(rows.error());
     return encode_rows(source, nullptr, rows->values(), 0, limits.geometry, plan);

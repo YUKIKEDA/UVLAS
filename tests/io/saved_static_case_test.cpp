@@ -508,4 +508,81 @@ TEST_CASE("Preparation traverses repeated child declarations even when file hash
     REQUIRE(app::match_prepared_references(base, same, clock));
 }
 
+TEST_CASE("Prepared axial references survive rejection and repeat with the current output root",
+          "[IO4-01][FD-11][verification][integration][negative]") {
+    namespace fs = std::filesystem;
+    const files::Tree first;
+    const files::Tree second;
+    const files::Tree control;
+    const auto fixture_dir = fs::path{UVLAS_R05_FIXTURE_DIR}.parent_path() / "nastran-weld-v1";
+    auto input = Json::parse(load(fixture_dir / "case.json"));
+    input.erase("initial");
+    auto& analysis = input.at("analysis");
+    analysis.erase("intervals");
+    analysis["kind"] = "static";
+    analysis["speed"] = {{"kind", "none"}};
+    auto& comparison = input.at("observations").at(0).at("comparison");
+    comparison["window"] = {0, 0};
+    comparison["side"] = "right";
+    input["resources"]["maximum_total_iterations"] = 0;
+    const auto setup = [&](const files::Tree& location) {
+        for (const auto* name : {"chain.bdf", "chain.json"})
+            files::write_file(location.root / name, load(fixture_dir / name));
+        const auto path = location.root / "case.json";
+        files::write_file(path, input.dump());
+        const auto source = app::validate_case_file(path);
+        REQUIRE(source);
+        const auto data = fixture::take(app::si_catalog_preview(*source));
+        auto request = Json::parse(data.values());
+        request["schema"] = "uvlas.si-requirements/1";
+        for (auto& row : request["quantities"]) {
+            row["si_scale"] = "1";
+            row["absolute"] = "1e-25";
+            row["relative"] = "1e-25";
+        }
+        files::write_file(location.root / "requests.json", request.dump());
+    };
+    setup(first);
+    setup(second);
+    setup(control);
+    const std::stop_source preparation;
+    auto owner = app::prepare_static_case(first.root / "case.json", first.root / "requests.json",
+                                          preparation.get_token());
+    if (!owner)
+        FAIL(app::case_diagnostic(owner.error()));
+    REQUIRE(preparation.request_stop());
+    CHECK_FALSE(fs::exists(first.root / "results"));
+    const auto run = [&](const files::Tree& location,
+                         const app::StaticCaseRecoveryHostLimits& host = {},
+                         const std::stop_token& stop = {}) {
+        return app::run_prepared_case(*owner, location.root / "case.json",
+                                      location.root / "requests.json", host, stop);
+    };
+    const auto reject = [&](const auto& attempt, Code failure) {
+        REQUIRE_FALSE(attempt);
+        CHECK(attempt.error().failure.code == failure);
+        CHECK_FALSE(fs::exists(second.root / "results"));
+    };
+    reject(run(second, {1, {}}), Code::ResourceExceeded);
+    reject(run(second, {{}, 0}), Code::ResourceExceeded);
+    reject(run(second, {}, partition_test::requested_stop_token()), Code::Cancelled);
+    const auto csv = [](const files::Tree& location) {
+        return load(location.root / "results" / "observations.csv");
+    };
+    const auto direct = app::run_case(control.root / "case.json", control.root / "requests.json");
+    if (!direct)
+        FAIL(app::case_diagnostic(direct.error()));
+    const auto expected = csv(control);
+    CHECK(std::ranges::count(expected, '\n') == 4);
+    for (const auto* place : {&first, &second}) {
+        const auto attempt = run(*place);
+        if (!attempt)
+            FAIL(app::case_diagnostic(attempt.error()));
+        CHECK(Json::parse(attempt->result.status()).at("completed") == true);
+        CHECK(csv(*place) == expected);
+    }
+    CHECK_FALSE(run(second));
+    CHECK(csv(second) == expected);
+}
+
 } // namespace

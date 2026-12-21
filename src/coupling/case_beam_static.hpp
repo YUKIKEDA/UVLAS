@@ -141,24 +141,19 @@ inline void express(const FlatObservationAxes& axes, Row& row, ReferenceArithmet
 }
 
 inline core::Result<core::PlannedBuffer<Row>> solve(const io::SiCase& source,
-                                                    const io::detail::ReferencedCase& references,
+                                                    const CaseBeamChainReference& chain,
                                                     const CasePgReferenceLimits& limits,
                                                     core::ResourcePlan& plan) noexcept {
-    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
-    const auto chain =
-        prepare_static_beam_chain(source, references, limits, workspace, plan, limits.cancellation);
-    if (!chain)
-        return std::unexpected(chain.error());
     auto result = partition_entry([&]() -> core::Result<core::PlannedBuffer<Row>> {
         ReferenceArithmetic math{limits.geometry, plan};
         const auto root = partition_take(partition_take(source.source_case()).get().root());
         const auto n = root.observations.size();
-        const auto ends = chain->axial_loads.size();
-        if (!chain->members.size() || ends != partition_add(chain->members.size(), 1))
+        const auto ends = chain.axial_loads.size();
+        if (!chain.members.size() || ends != partition_add(chain.members.size(), 1))
             partition_fail(FailureCode::StaleGeneration);
         math.admit(partition_add(reference_live_rationals,
                                  partition_add(partition_mul(12, n), partition_mul(2, ends))));
-        const auto axes = chain->observation_axes.values();
+        const auto axes = chain.observation_axes.values();
         if (!axes.empty() && axes.size() != n)
             partition_fail(FailureCode::StaleGeneration);
         for (const auto& frame : axes) {
@@ -167,7 +162,7 @@ inline core::Result<core::PlannedBuffer<Row>> solve(const io::SiCase& source,
                 math.reserve_nested_rationals(math.leaf_limits, 9);
         }
         auto u = partition_take(plan.allocate<R>(partition_index(ends), operation));
-        const auto reaction = equilibrate(*chain, u.values(), math);
+        const auto reaction = equilibrate(chain, u.values(), math);
         auto rows = partition_take(plan.allocate<Row>(partition_index(n), operation));
         for (std::size_t i = 0; i < rows.size(); ++i) {
             math.visit(1);
@@ -185,11 +180,11 @@ inline core::Result<core::PlannedBuffer<Row>> solve(const io::SiCase& source,
             };
             if (const auto* point = std::get_if<io::schema::ObservationPoint>(&definition)) {
                 qualify(*point);
-                sample_point(source, *chain, u.values(), *point, row, math);
+                sample_point(source, chain, u.values(), *point, row, math);
             } else if (const auto* support =
                            std::get_if<io::schema::ObservationReaction>(&definition)) {
                 qualify(*support);
-                sample_support(source, root, *chain, reaction, *support, row, math);
+                sample_support(source, root, chain, reaction, *support, row, math);
             } else
                 partition_fail(FailureCode::Unsupported);
             if (!axes.empty() && axes[i].size())

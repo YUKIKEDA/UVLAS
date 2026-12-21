@@ -20,6 +20,15 @@ core::Result<void> CasePgFlatReplayState::restore_rhs(numerics::PrecisionBuffer<
     return {};
 }
 
+core::Result<void> CasePgFlatReplay::borrow_reference(const CasePgFlatReplay& parent) & noexcept {
+    if (retained_ || seed_ || !parent.checked_ || parent.retained_ || !parent.seed_ ||
+        !parent.chart_ || !parent.patch_)
+        return std::unexpected(
+            core::Failure{core::FailureCode::StaleGeneration, core::Operation::PrepareModel});
+    retained_ = &parent;
+    return {};
+}
+
 core::Result<void>
 CasePgFlatReplay::prepare_reference(const io::SiCase& source, const CasePgRuleBinding& gram,
                                     const CasePgFlatReplayLimits& limits,
@@ -37,31 +46,35 @@ CasePgFlatReplay::prepare_reference(const io::SiCase& source, const CasePgRuleBi
                 if (stop.stop_requested())
                     return std::unexpected(
                         core::Failure{core::FailureCode::Cancelled, operation, {}});
-                const auto root = partition_take(partition_take(source.source_case()).get().root());
-                const auto geometry = root.model.record().geometry;
-                if (geometry.size() == 1 && std::holds_alternative<io::schema::GeometryPg>(
-                                                partition_take(geometry.at(0)).record())) {
-                    chart_.emplace(partition_take(prepare_case_pg_chart(
-                        source, {&gram, 1}, limits.chart, workspace, plan, stop)));
-                } else if (references && geometry.size() == 2) {
-                    chart_.emplace(partition_take(prepare_external_flat_chart(
-                        source, *references, gram, limits.chart, workspace, plan, stop)));
-                } else {
-                    return std::unexpected(
-                        core::Failure{core::FailureCode::Unsupported, operation});
+                if (!retained_) {
+                    const auto root =
+                        partition_take(partition_take(source.source_case()).get().root());
+                    const auto geometry = root.model.record().geometry;
+                    if (geometry.size() == 1 && std::holds_alternative<io::schema::GeometryPg>(
+                                                    partition_take(geometry.at(0)).record())) {
+                        chart_.emplace(partition_take(prepare_case_pg_chart(
+                            source, {&gram, 1}, limits.chart, workspace, plan, stop)));
+                    } else if (references && geometry.size() == 2) {
+                        chart_.emplace(partition_take(prepare_external_flat_chart(
+                            source, *references, gram, limits.chart, workspace, plan, stop)));
+                    } else {
+                        return std::unexpected(
+                            core::Failure{core::FailureCode::Unsupported, operation});
+                    }
+                    const auto rules =
+                        partition_take(CasePgFlatQuadrature::prepare(source, work, plan));
+                    auto traction = limits.traction;
+                    traction.reference.cancellation = stop;
+                    patch_.emplace(partition_take(CasePgFlatPreparedPatch::prepare(
+                        source, *chart_, numerics::PatchId{gram.shell}, 1, rules, work,
+                        limits.accuracy, traction, plan)));
                 }
-                const auto rules =
-                    partition_take(CasePgFlatQuadrature::prepare(source, work, plan));
-                auto traction = limits.traction;
-                traction.reference.cancellation = stop;
-                patch_.emplace(partition_take(CasePgFlatPreparedPatch::prepare(
-                    source, *chart_, numerics::PatchId{gram.shell}, 1, rules, work, limits.accuracy,
-                    traction, plan)));
-                const std::array inputs{patch_->trial_input()};
+                const auto& reference = reference_owner();
+                const std::array inputs{reference.patch_->trial_input()};
                 auto trial = limits.trial;
                 trial.constraint_call.cancellation = stop;
-                seed_.emplace(partition_take(
-                    CasePgFlatIterate::reference(source, *chart_, inputs, trial, workspace, plan)));
+                seed_.emplace(partition_take(CasePgFlatIterate::reference(
+                    source, *reference.chart_, inputs, trial, workspace, plan)));
                 return {};
             } catch (const structure::detail::PartitionAbort& error) {
                 return std::unexpected(error.failure);
@@ -91,6 +104,7 @@ CasePgFlatReplay::prepare(const io::SiCase& source, const CasePgRuleBinding& gra
     if (const auto ready = prepare_reference(source, gram, limits, workspace, plan, references);
         !ready)
         return std::unexpected(core::Failure{ready.error().code, operation, ready.error().details});
+    const auto& reference = reference_owner();
     const auto& work = limits.trial.arithmetic;
     const auto stop = work.cancellation;
     auto result = core::guard_entry(
@@ -110,13 +124,13 @@ CasePgFlatReplay::prepare(const io::SiCase& source, const CasePgRuleBinding& gra
                 reduction.chart_call.cancellation = stop;
                 reduction.tangent_call.cancellation = stop;
                 auto system = partition_take(structure::detail::PgFlatReducedSystem::prepare(
-                    chart_->chart(), seed_->trial().residual(), tangent, generation, reduction,
-                    workspace, plan));
+                    reference.chart_->chart(), seed_->trial().residual(), tangent, generation,
+                    reduction, workspace, plan));
                 auto width = partition_take(
                     limits.accuracy.maximum_force_width_newtons.clone(work.algebra, plan));
-                return CasePgFlatReplayState{
-                    *chart_,           *patch_, *seed_,          std::move(tangent),
-                    std::move(system), limits,  std::move(width)};
+                return CasePgFlatReplayState{*reference.chart_,  *reference.patch_, *seed_,
+                                             std::move(tangent), std::move(system), limits,
+                                             std::move(width)};
             } catch (const structure::detail::PartitionAbort& error) {
                 return std::unexpected(error.failure);
             }

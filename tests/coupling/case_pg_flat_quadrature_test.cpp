@@ -22,6 +22,7 @@
 #include "../io/reference_file_test_fixture.hpp"
 #include "app/flat_replay_profile.hpp"
 #include "app/recover_flat_rhs.hpp"
+#include "app/recover_static_case.hpp"
 #include "app/si_catalog_preview.hpp"
 #include "app/standalone_resume.hpp"
 #include "coupling/case_pg_flat_replay.hpp"
@@ -35,6 +36,7 @@
 #include <nlohmann/json.hpp>
 
 #include <bit>
+#include <cfenv>
 #include <uvlas/core/build_info.hpp>
 #endif
 
@@ -3271,6 +3273,134 @@ nlohmann::json initial_flat_request(const std::filesystem::path& path) {
         row["relative"] = "1e-25";
     }
     return request;
+}
+
+TEST_CASE(
+    "Prepared static input keeps one reference but gives each run its own budget and output",
+    "[.flat-reuse-reference][FD-08][FD-11][IO4-01][integration][IO4-05][negative][verification]") {
+    namespace files = test::reference_file_fixture;
+    namespace fs = std::filesystem;
+    using Code = core::FailureCode;
+    const files::Tree first;
+    const files::Tree second;
+    auto input = flat_trial_document(FlatCaseTrialCheck::Unloaded);
+    input.field("observations").elements.pop_back();
+    input.field("resources")
+        .set("maximum_memory_bytes", fixture::json(std::to_string(fixture::budget)));
+    input.field("resources").set("maximum_wall_seconds", fixture::json("7200"));
+    input.field("resources").set("maximum_total_iterations", fixture::json("1"));
+    const auto path = first.root / "case.json";
+    const auto request = first.root / "requirements.json";
+    const auto other = second.root / "case.json";
+    const auto other_request = second.root / "requirements.json";
+    const auto wire = input.wire();
+    files::write_file(path, wire);
+    auto doc = initial_flat_request(path);
+    files::write_file(request, doc.dump());
+    const std::stop_source preparation;
+    auto retained = app::prepare_static_case(path, request, preparation.get_token());
+    if (!retained)
+        FAIL(retained.error().stage << " " << static_cast<int>(retained.error().failure.code));
+    REQUIRE(preparation.request_stop());
+    CHECK_FALSE(fs::exists(first.root / "results"));
+
+    const auto refuse = [&](std::string_view stage) {
+        auto result = app::run_prepared_case(*retained, other, other_request, {});
+        REQUIRE_FALSE(result);
+        CHECK(result.error().failure.code == Code::StaleGeneration);
+        CHECK(result.error().stage == stage);
+        CHECK_FALSE(fs::exists(second.root / "results"));
+    };
+    files::write_file(other, wire + " ");
+    files::write_file(other_request, initial_flat_request(other).dump());
+    refuse("prepared inputs");
+    files::write_file(other, wire);
+    auto changed = doc;
+    changed.at("quantities").at(0)["absolute"] = "1.0000000000000000001e-25";
+    files::write_file(other_request, changed.dump());
+    refuse("prepared inputs");
+    auto& rows = doc.at("quantities");
+    std::reverse(rows.begin(), rows.end());
+    for (auto& row : rows)
+        row["si_scale"] = {{"numerator", "5"}, {"denominator", "5"}};
+    files::write_file(other_request, doc.dump());
+    const auto cancelled = app::run_prepared_case(*retained, other, other_request, {},
+                                                  partition_test::requested_stop_token());
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().failure.code == Code::Cancelled);
+    CHECK_FALSE(fs::exists(second.root / "results"));
+
+    for (const auto& cap :
+         {app::StaticCaseRecoveryHostLimits{1, {}}, app::StaticCaseRecoveryHostLimits{{}, 0}}) {
+        const auto refused = app::run_prepared_case(*retained, other, other_request, cap);
+        REQUIRE_FALSE(refused);
+        CHECK(refused.error().failure.code == Code::ResourceExceeded);
+        CHECK_FALSE(fs::exists(second.root / "results"));
+    }
+    const int saved = std::fegetround();
+    REQUIRE(saved == FE_TONEAREST);
+    REQUIRE(std::fesetround(FE_DOWNWARD) == 0);
+    const auto mismatch = app::run_prepared_case(*retained, other, other_request, {});
+    REQUIRE(std::fesetround(saved) == 0);
+    REQUIRE_FALSE(mismatch);
+    CHECK(mismatch.error().failure.code == Code::PrecisionUnresolved);
+    CHECK(mismatch.error().stage == "floating point environment");
+    CHECK_FALSE(fs::exists(second.root / "results"));
+
+    const auto before = app::run_prepared_case(*retained, path, request, {});
+    if (!before)
+        FAIL(before.error().stage << " " << static_cast<int>(before.error().failure.code));
+    const auto after = app::run_prepared_case(*retained, other, other_request, {});
+    if (!after)
+        FAIL(after.error().stage << " " << static_cast<int>(after.error().failure.code));
+    retained->reset();
+    const auto read = [](const fs::path& root, const char* name) {
+        std::ifstream file(root / "results" / name, std::ios::binary);
+        REQUIRE(file.good());
+        return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    };
+    CHECK(read(first.root, "status.json") == before->result.status());
+    CHECK(read(second.root, "status.json") == after->result.status());
+    // The exact SI scale spelling belongs to the ledger. An equivalent input
+    // must give the same physics but its own provenance and matching status.
+    const auto inspect = [](const io::detail::ResolvedResultDocuments& result) {
+        auto status = nlohmann::json::parse(result.result.status());
+        const auto origin = nlohmann::json::parse(result.result.provenance());
+        const auto matches = [](const nlohmann::json& node, std::string_view bytes) {
+            const auto advertised = io::detail::decode_source_digest(node.get<std::string>());
+            return advertised && *advertised == io::detail::source_digest(files::bytes_of(bytes));
+        };
+        CHECK(matches(status.at("provenance_sha256"), result.result.provenance()));
+        CHECK(matches(origin.at("resolved_case_sha256"), result.resolved_case.text()));
+        CHECK(status.at("completed") == true);
+        CHECK(status.at("exit_code") == 0);
+        status.erase("provenance_sha256");
+        return status;
+    };
+    const auto initial_status = inspect(*before);
+    const auto relocated_status = inspect(*after);
+    CHECK(initial_status == relocated_status);
+    auto ledger = nlohmann::json::parse(before->resolved_case.text());
+    REQUIRE(ledger.at("quantities").size() == rows.size());
+    for (auto& row : ledger.at("quantities")) {
+        auto& scale = row.at("requirements").at("si_scale");
+        REQUIRE(scale == "1");
+        scale = {{"numerator", "5"}, {"denominator", "5"}};
+    }
+    const bool same_ledger = ledger == nlohmann::json::parse(after->resolved_case.text());
+    CHECK(same_ledger);
+    CHECK(read(first.root, "provenance.json") == before->result.provenance());
+    CHECK(read(second.root, "provenance.json") == after->result.provenance());
+    CHECK(read(first.root, "resolved-case.json") == before->resolved_case.text());
+    CHECK(read(second.root, "resolved-case.json") == after->resolved_case.text());
+    const auto csv = read(first.root, "observations.csv");
+    CHECK(read(second.root, "observations.csv") == csv);
+    CHECK(std::ranges::count(csv, '\n') == 4);
+    for (int axis = 0; axis < 3; ++axis) {
+        CHECK(
+            csv.contains("0,0,0,0,1," + std::to_string(axis) +
+                         ",displacement,m,world,/observations/0/point,,none,two_word,0,0,0,0\r\n"));
+    }
 }
 
 TEST_CASE("Initial flat saves reject missing budget or invalid requirements before assembly",

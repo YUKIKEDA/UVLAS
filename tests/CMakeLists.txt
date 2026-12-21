@@ -1625,6 +1625,11 @@ if(UVLAS_VERIFY_FLAT_EQUILIBRIUM_SEED)
                 LABELS "IO4-01;IO4-02;IO4-05;FD-08;FD-11;integration;verification"
                 PROCESSORS 2 TIMEOUT 7200)
         endif()
+        add_test(NAME coupling.case_pg_flat_quadrature.reuse-reference
+            COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-reuse-reference]")
+        set_tests_properties(coupling.case_pg_flat_quadrature.reuse-reference PROPERTIES
+            LABELS "FD-08;FD-11;IO4-01;IO4-05;integration;negative;verification"
+            TIMEOUT 7200)
         add_test(NAME coupling.case_pg_flat_quadrature.resume-equilibrium
             COMMAND uvlas_test_coupling_case_pg_flat_quadrature "[.flat-resume-equilibrium]")
         set_tests_properties(coupling.case_pg_flat_quadrature.resume-equilibrium PROPERTIES

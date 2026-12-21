@@ -125,13 +125,24 @@ core::Result<Value> with_flat_profile(const io::SiCase& source, core::ResourcePl
 
 core::Result<core::PlannedBuffer<char>>
 run_static_beam(const io::SiCase& source, const io::detail::ReferencedCase& references,
-                core::ResourcePlan& plan, const std::stop_token& stop) noexcept {
+                core::ResourcePlan& plan, const std::stop_token& stop,
+                const StaticReference* retained) noexcept {
     const auto work = flat_replay_trial_limits(plan, stop);
-    return cf::run_beam_observations(
-        source, references, chart_limits(work.arithmetic, plan.byte_limit()).reference, plan);
+    const auto limits = chart_limits(work.arithmetic, plan.byte_limit()).reference;
+    if (retained) {
+        if (!retained->beam)
+            return std::unexpected(
+                core::Failure{core::FailureCode::StaleGeneration, core::Operation::PrepareModel});
+        return cf::run_beam_observations(source, *retained->beam, limits, plan);
+    }
+    core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
+    const auto chain =
+        cf::prepare_static_beam_chain(source, references, limits, workspace, plan, stop);
+    if (!chain)
+        return std::unexpected(chain.error());
+    return cf::run_beam_observations(source, *chain, limits, plan);
 }
-
-core::Result<void> check_static_reference(const io::SiCase& source,
+core::Result<void> check_static_reference(StaticReference& model, const io::SiCase& source,
                                           const io::detail::ReferencedCase& references,
                                           core::Workspace& workspace, core::ResourcePlan& plan,
                                           const std::stop_token& stop) noexcept {
@@ -145,19 +156,20 @@ core::Result<void> check_static_reference(const io::SiCase& source,
         // Mesh and beam geometry use the reference limits. The larger PG Gram
         // factorization workspace is neither used nor charged for this path.
         const auto work = flat_replay_trial_limits(plan, stop);
-        const auto chain = cf::prepare_static_beam_chain(
+        auto chain = cf::prepare_static_beam_chain(
             source, references, chart_limits(work.arithmetic, plan.byte_limit()).reference,
             workspace, plan, stop);
         if (!chain)
             return std::unexpected(chain.error());
+        model.beam.emplace(std::move(*chain));
         return {};
     }
     return with_flat_profile<void>(
         source, plan, stop, core::Operation::PrepareModel,
         [&](const cf::CasePgRuleBinding& binding, const cf::CasePgFlatReplayLimits& limits,
             const cf::CasePgFlatEquilibriumLimits& equilibrium) {
-            return cf::CasePgFlatReplay::check_reference(source, binding, limits, equilibrium,
-                                                         workspace, plan, &references);
+            return model.flat.check_reference(source, binding, limits, equilibrium, workspace, plan,
+                                              &references);
         });
 }
 

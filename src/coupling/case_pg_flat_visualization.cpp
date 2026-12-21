@@ -138,10 +138,12 @@ CasePgFlatReplay::visualize(const io::SiCase& source, const CasePgFlatEquilibriu
                 ReferenceArithmetic math{limits, plan};
                 const auto& schema = partition_take(source.source_case()).get();
                 const auto& id = accepted.identity();
-                if (!chart_ || !patch_ ||
+                const auto& reference = reference_owner();
+                if (!reference.chart_ || !reference.patch_ ||
                     !out::same_identity(id.source, partition_take(schema.identity())) ||
-                    !out::same_identity(id.source, chart_->source()) ||
-                    id.chart != partition_take(chart_->chart().identity()) || id.context.time != 0)
+                    !out::same_identity(id.source, reference.chart_->source()) ||
+                    id.chart != partition_take(reference.chart_->chart().identity()) ||
+                    id.context.time != 0)
                     partition_fail(FailureCode::StaleGeneration);
                 const auto selection =
                     partition_take(schema.root()).output.record().visualization.record();
@@ -150,7 +152,7 @@ CasePgFlatReplay::visualize(const io::SiCase& source, const CasePgFlatEquilibriu
                     !selection.current_geometry.boolean() ||
                     selection.every_steps.unsigned_value() != 1 || !chosen.size())
                     partition_fail(FailureCode::Unsupported);
-                const auto input = patch_->trial_input();
+                const auto input = reference.patch_->trial_input();
                 const auto& bound = input.bound;
                 const auto& patch = bound.patch();
                 const auto position = accepted.iterate().placement();

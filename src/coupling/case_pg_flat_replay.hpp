@@ -97,10 +97,16 @@ public:
     CasePgFlatReplay& operator=(const CasePgFlatReplay&) = delete;
 
     /// Check the same reference, scales and observations without entering Newton.
-    [[nodiscard]] static core::Result<void>
-    check_reference(const io::SiCase&, const CasePgRuleBinding&, const CasePgFlatReplayLimits&,
-                    const CasePgFlatEquilibriumLimits&, core::Workspace&, core::ResourcePlan&,
-                    const io::detail::ReferencedCase*) noexcept;
+    [[nodiscard]] core::Result<void> check_reference(const io::SiCase&, const CasePgRuleBinding&,
+                                                     const CasePgFlatReplayLimits&,
+                                                     const CasePgFlatEquilibriumLimits&,
+                                                     core::Workspace&, core::ResourcePlan&,
+                                                     const io::detail::ReferencedCase*) & noexcept;
+
+    /// Caller verifies the SI request, acquired references and current environment before
+    /// binding the immutable owner. The caller keeps it alive for the entire synchronous run.
+    [[nodiscard]] core::Result<void> borrow_reference(const CasePgFlatReplay&) & noexcept;
+    [[nodiscard]] core::Result<void> borrow_reference(const CasePgFlatReplay&&) & = delete;
 
     /// The Gram rule is explicit. Material and traction quadratures come from the Case.
     /// Once a state is published a second preparation cannot invalidate its parents.
@@ -126,6 +132,11 @@ private:
                       core::Workspace&, core::ResourcePlan&,
                       const io::detail::ReferencedCase*) & noexcept;
 
+    [[nodiscard]] const CasePgFlatReplay& reference_owner() const noexcept {
+        return retained_ ? *retained_ : *this;
+    }
+    const CasePgFlatReplay* retained_{};
+    bool checked_{};
     std::optional<CasePgChart> chart_;
     std::optional<CasePgFlatPreparedPatch> patch_;
     std::optional<CasePgFlatIterate> seed_;

@@ -142,6 +142,7 @@ public:
     [[nodiscard]] const ValidatedCase& validated() const&& = delete;
 
 private:
+    friend class PreparedStaticCase;
     PreparedStaticInputs(StaticCaseRecoveryLaunch&& run, io::SourceDigest precision) noexcept
         : stored_(std::move(run)), precision_(precision) {}
     StaticCaseRecoveryLaunch stored_;

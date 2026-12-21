@@ -7,6 +7,8 @@
 #include "inspect_result.hpp"
 #include "recover_flat_rhs.hpp"
 #include "result_publication.hpp"
+
+#include <uvlas/core/floating_point_environment.hpp>
 #endif
 #include "si_case_file.hpp"
 #include "si_host_limits.hpp"
@@ -15,6 +17,19 @@
 #include <iostream>
 
 namespace uvlas::app {
+#if defined(_WIN32) || defined(__linux__)
+// Stable storage: the patch borrows its chart; neither is moved once checked.
+class PreparedStaticCase final {
+public:
+    explicit PreparedStaticCase(PreparedStaticInputs&& input) noexcept : inputs(std::move(input)) {}
+    [[nodiscard]] StaticCaseView initial() const noexcept {
+        return inputs.stored_.view();
+    }
+    PreparedStaticInputs inputs;
+    const core::FloatingPointEnvironment controls = core::current_floating_point_environment();
+    StaticReference reference;
+};
+#endif
 namespace {
 constexpr auto operation = core::Operation::Recover;
 using core::FailureCode;
@@ -161,7 +176,8 @@ static_destination(const ValidatedCase& input, core::ResourcePlan& memory,
 
 std::expected<void, CaseValidationFailure>
 check_preparation(const ValidatedCase& input, const StaticCaseRecoveryInput& prepared,
-                  core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+                  core::ResourcePlan& memory, const std::stop_token& stop,
+                  StaticReference& reference) noexcept {
     if (auto dest = static_destination(input, memory, stop); !dest) {
         dest.error().failure.operation = core::Operation::PrepareModel;
         return std::unexpected(std::move(dest.error()));
@@ -174,8 +190,8 @@ check_preparation(const ValidatedCase& input, const StaticCaseRecoveryInput& pre
     if (auto ready = clock.admit(); !ready)
         return reject_stage(ready.error(), "preparation deadline");
     core::Workspace workspace{core::PlannedBuffer<std::byte>{}};
-    const auto checked =
-        check_static_reference(prepared.source, input.references, workspace, memory, stop);
+    const auto checked = check_static_reference(reference, prepared.source, input.references,
+                                                workspace, memory, stop);
     if (!checked) {
         const auto source = input.input.view();
         if (source) {
@@ -192,7 +208,7 @@ check_preparation(const ValidatedCase& input, const StaticCaseRecoveryInput& pre
 
 std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure>
 acquire_static_run(const std::filesystem::path& original, const std::filesystem::path& requirements,
-                   const std::stop_token& stop) noexcept {
+                   const std::stop_token& stop, StaticCaseRecoveryHostLimits host = {}) noexcept {
     const auto fail = [](CaseValidationFailure&& error) {
         error.failure.operation = core::Operation::PrepareModel;
         return std::unexpected(std::move(error));
@@ -205,7 +221,7 @@ acquire_static_run(const std::filesystem::path& original, const std::filesystem:
         return fail(std::move(input.error()));
     const auto si = si_host_limits(stop);
     const structure::PgReferenceLimits wall{si.exact(), si_host_bytes, si_host_bytes, stop};
-    auto run = prepare_validated_static_case(std::move(*input), files->requirements, {}, wall);
+    auto run = prepare_validated_static_case(std::move(*input), files->requirements, host, wall);
     if (!run)
         return fail(std::move(run.error()));
     return run;
@@ -213,7 +229,8 @@ acquire_static_run(const std::filesystem::path& original, const std::filesystem:
 
 Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
                      const CaseCheckpointEnvelopeLimits& limits, const std::stop_token& stop,
-                     const std::atomic_flag* interrupt) noexcept {
+                     const std::atomic_flag* interrupt,
+                     const StaticReference* retained = nullptr) noexcept {
     namespace cp = io::detail;
     namespace flat = coupling::detail;
 
@@ -263,8 +280,14 @@ Report finish_static(const StaticCaseView& run, PendingFlatRhs* pending,
             return reject(FailureCode::StaleGeneration, "beam input");
         if (const auto admitted = run.prepared.clock.admit(); !admitted)
             return failure(admitted.error(), "beam deadline");
-        observe(run_static_beam(source, run.validated.references, memory, stop));
+        observe(run_static_beam(source, run.validated.references, memory, stop, retained));
     } else {
+        if (retained) {
+            if (pending)
+                return reject(FailureCode::InvalidInput, "prepared checkpoint");
+            if (auto attached = replay.borrow_reference(retained->flat); !attached)
+                return failure(attached.error(), "prepared reference");
+        }
         auto solved = pending ? resume_flat_equilibrium(run, std::move(*pending), limits, replay,
                                                         stop, &authenticated)
                               : run_flat_equilibrium(run, replay, stop);
@@ -435,6 +458,78 @@ std::expected<void, CaseValidationFailure> save_initial_flat_case(
 #endif
 }
 
+#if defined(_WIN32) || defined(__linux__)
+std::expected<PreparedStaticCaseHandle, CaseValidationFailure>
+prepare_static_case(const std::filesystem::path& original,
+                    const std::filesystem::path& requirements,
+                    const std::stop_token& stop) noexcept {
+    const auto fail = [](core::Failure failure, std::string_view stage) {
+        failure.operation = core::Operation::PrepareModel;
+        return std::unexpected(CaseValidationFailure{failure, stage, {}, {}});
+    };
+    if (!core::current_floating_point_environment().supports_error_free_arithmetic())
+        return fail({FailureCode::PrecisionUnresolved, core::Operation::PrepareModel},
+                    "floating point environment");
+    auto run = acquire_static_run(original, requirements, stop);
+    if (!run)
+        return std::unexpected(std::move(run.error()));
+    auto inputs = PreparedStaticInputs::retain(std::move(*run), si_host_limits(stop));
+    if (!inputs)
+        return fail(inputs.error(), "preparation inputs");
+    try {
+        auto owner = std::make_shared<PreparedStaticCase>(std::move(*inputs));
+        const auto view = owner->initial();
+        if (auto ready = check_preparation(view.validated, view.prepared, *view.memory, stop,
+                                           owner->reference);
+            !ready)
+            return std::unexpected(std::move(ready.error()));
+        return owner;
+    } catch (const std::bad_alloc&) {
+        return fail({FailureCode::ResourceExceeded, core::Operation::PrepareModel},
+                    "preparation owner");
+    } catch (...) {
+        return fail({FailureCode::InvalidInput, core::Operation::PrepareModel},
+                    "preparation owner");
+    }
+}
+Report run_prepared_case(const PreparedStaticCaseHandle& owner,
+                         const std::filesystem::path& original,
+                         const std::filesystem::path& requirements,
+                         const StaticCaseRecoveryHostLimits& host,
+                         const std::stop_token& stop) noexcept {
+    const auto fail = [](core::Failure failure, std::string_view stage) {
+        failure.operation = core::Operation::PrepareModel;
+        return std::unexpected(CaseValidationFailure{failure, stage, {}, {}});
+    };
+    constexpr auto op = core::Operation::PrepareModel;
+    if (!owner)
+        return fail({FailureCode::InvalidInput, op}, "preparation owner");
+    if (stop.stop_requested())
+        return fail({FailureCode::Cancelled, op}, "prepared execution");
+    if (owner->controls != core::current_floating_point_environment())
+        return fail({FailureCode::PrecisionUnresolved, op}, "floating point environment");
+    // The plan tracks cumulative allocations, not live bytes. Reserve the entire
+    // preparation charge conservatively before converting the current SI request.
+    const auto& prior = *owner->initial().memory;
+    auto limits = host;
+    const auto cap =
+        std::min(prior.byte_limit(), host.maximum_memory_bytes.value_or(prior.byte_limit()));
+    if (prior.allocated_bytes() >= cap)
+        return fail({FailureCode::ResourceExceeded, op}, "retained memory");
+    limits.maximum_memory_bytes = cap - prior.allocated_bytes();
+    auto run = acquire_static_run(original, requirements, stop, limits);
+    if (!run)
+        return std::unexpected(std::move(run.error()));
+    if (auto match = owner->inputs.match(run->view(), si_host_limits(stop)); !match)
+        return fail(match.error(), "prepared inputs");
+    auto result =
+        finish_static(run->view(), nullptr, checkpoint_limits(), stop, nullptr, &owner->reference);
+    if (!result && result.error().failure.operation == core::Operation::Recover)
+        result.error().failure.operation = op;
+    return result;
+}
+#endif
+
 std::expected<void, CaseValidationFailure>
 check_static_case(const std::filesystem::path& original, const std::filesystem::path& requirements,
                   const std::stop_token& stop) noexcept {
@@ -443,7 +538,8 @@ check_static_case(const std::filesystem::path& original, const std::filesystem::
     if (!files)
         return std::unexpected(std::move(files.error()));
     const auto& run = *files;
-    return check_preparation(run.validated, run.prepared, *run.memory, stop);
+    StaticReference reference;
+    return check_preparation(run.validated, run.prepared, *run.memory, stop, reference);
 #else
     (void)original;
     (void)requirements;
@@ -483,7 +579,8 @@ check_static_case(const ValidatedCase& input, const std::filesystem::path& requi
     if (!run)
         return std::unexpected(std::move(run.error()));
     // Only validate the relative directory and policy; no destination is published.
-    return check_preparation(input, run->prepared, *run->memory, stop);
+    StaticReference reference;
+    return check_preparation(input, run->prepared, *run->memory, stop, reference);
 #else
     (void)input;
     (void)requirements;
