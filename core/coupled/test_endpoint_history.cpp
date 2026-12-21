@@ -1,6 +1,8 @@
 #include "coupled/advance_j1.hpp"
 #include "coupled/endpoint_history.hpp"
 #include "coupled/test_recovery_trial.hpp"
+#include "io/checkpoint_manifest.hpp"
+#include "io/endpoint_chunks.hpp"
 #include "structure/pg_history_detail.hpp"
 
 #include <boost/hash2/sha2.hpp>
@@ -155,7 +157,7 @@ Archive read_image(const char* path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     REQUIRE(file.good());
     const std::streamoff n = file.tellg();
-    REQUIRE(n > 0);
+    REQUIRE(n >= 0);
     REQUIRE(n <= static_cast<std::streamoff>(storage.bytes));
     Archive result(static_cast<std::size_t>(n));
     file.seekg(0);
@@ -168,6 +170,43 @@ Archive next_image(Trial& t, const j1::ParentHistory& previous) {
     const auto a = balanced(t);
     return take(j1::save_endpoint(t.model, std::cref(previous), forcing(t), a, policy(), storage));
 }
+namespace io = uvlas::io;
+constexpr io::ManifestLimits manifest_limits{
+    {200000, 64, 12000, 12000, 4096, 128, 200000, io::Admission::EstimateAdmission, 1ULL << 32},
+    32ULL << 20,
+    256,
+    4,
+    10000000,
+    32000000};
+constexpr io::EndpointChunkLimits chunk_limits{256, 10000000, 32000000, cap};
+// Stand-ins for the seven independently prepared input groups in this
+// format test. Do not infer any of them from the saved manifest.
+constexpr io::Fingerprints identities() {
+    io::Fingerprints ids{};
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        ids[i].fill(static_cast<unsigned char>(i + 1));
+    return ids;
+}
+void write_outputs(const Trial& t, const j1::TransientAction& a, const j1::EndpointPolicy& p) {
+    const auto result = take(j1::recover_endpoint(t.model, t.input(), a, p.recovery));
+    const auto chunks = take(io::endpoint_chunks(t.model, a, result, chunk_limits));
+    const auto manifest = take(io::encode_manifest(identities(), chunks, manifest_limits));
+    for (const auto& c : chunks)
+        write_image(("chunk-" + c.name + ".bin").c_str(), c.bytes);
+    write_image("manifest.json", Archive(manifest.begin(), manifest.end()));
+}
+void read_outputs(const Trial& t, const j1::ReplayedEndpoint& a) {
+    const auto manifest = read_image("manifest.json");
+    const auto specs = take(
+        io::decode_manifest(identities(), std::as_bytes(std::span(manifest)), manifest_limits));
+    std::vector<io::CheckpointChunk> chunks;
+    for (const auto& c : specs) {
+        auto payload = read_image(("chunk-" + c.name + ".bin").c_str());
+        chunks.push_back({c.name, c.dtype, c.shape, std::move(payload), c.sha256});
+    }
+    REQUIRE(io::verify_chunks(specs, chunks, manifest_limits));
+    REQUIRE(io::check_endpoint_chunks(t.model, a.action, a.recovered, chunks, chunk_limits));
+}
 TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
     Trial t;
     const auto p = policy();
@@ -175,6 +214,7 @@ TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
     const auto a = balanced(t);
     const auto image = take(j1::save_endpoint(t.model, Bytes(initial), forcing(t), a, p, storage));
     write_image("first.bin", image);
+    write_outputs(t, a, p);
     const std::stop_token stop;
     trace_detail::Work work{cap, stop};
     Archive load;
@@ -198,6 +238,7 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     const auto image = read_image("first.bin");
     const auto first =
         take(j1::restore_endpoint(t.model, t.key, {1}, forcing(t), image, policy(), storage));
+    read_outputs(t, first);
     t.parent = first.recovered.candidate;
     write_image("resumed.bin", next_image(t, first.current));
 }

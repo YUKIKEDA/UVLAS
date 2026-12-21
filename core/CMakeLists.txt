@@ -75,6 +75,7 @@ add_library(uvlas_operators STATIC
     coupled/initial_j1.cpp
     coupled/initial_history.cpp
     coupled/recovery_j1.cpp
+    io/endpoint_chunks.cpp
     coupled/static_j1.cpp
     coupled/pg_motion.cpp
     coupled/transient_j1.cpp
@@ -89,6 +90,7 @@ add_library(uvlas_operators STATIC
     io/si_exact.cpp
     io/si_catalog.cpp
     io/checkpoint_fields.cpp
+    io/checkpoint_manifest.cpp
     io/si_map.cpp
     io/si_value.cpp
     io/si_interval.cpp
@@ -160,6 +162,7 @@ operator_test(initial_mass coupled/test_initial_mass.cpp)
 operator_test(initial_j1 coupled/test_initial_j1.cpp)
 operator_test(initial_history coupled/test_initial_history.cpp)
 operator_test(recovery_j1 coupled/test_recovery_j1.cpp)
+operator_test(endpoint_chunks io/test_endpoint_chunks.cpp)
 operator_test(endpoint_history coupled/test_endpoint_history.cpp)
 add_test(NAME endpoint_process COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/coupled/endpoint_process.py" $<TARGET_FILE:endpoint_history>)
@@ -181,6 +184,7 @@ add_custom_target(schema_fixtures
 add_dependencies(schema schema_fixtures)
 target_compile_definitions(schema PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
 operator_test(checkpoint_fields io/test_checkpoint_fields.cpp)
+operator_test(checkpoint_manifest io/test_checkpoint_manifest.cpp)
 add_dependencies(checkpoint_fields schema_fixtures)
 target_compile_definitions(checkpoint_fields PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
 operator_test(si_catalog io/test_si_catalog.cpp)
