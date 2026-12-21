@@ -30,6 +30,7 @@ add_library(uvlas_operators STATIC
     aero/query.cpp
     aero/scatter.cpp
     aero/steady.cpp
+    aero/wing.cpp
     aero/packet.cpp
     aero/snapshot.cpp
     aero/topology.cpp
@@ -119,6 +120,12 @@ operator_test(p1_query aero/test_query.cpp)
 operator_test(p1_scatter aero/test_scatter.cpp)
 operator_test(geometry_packet aero/test_packet.cpp)
 operator_test(steady aero/test_steady.cpp)
+operator_test(mapped_wing aero/test_wing.cpp)
+target_link_libraries(mapped_wing PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(mapped_wing PRIVATE
+    UVLAS_WING_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/../docs/verification/G2/comparison/wing.json")
+target_compile_definitions(mapped_wing PRIVATE
+    UVLAS_SMALL_WING_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/aero/fixtures/finite-wing-steady-v1.json")
 operator_test(pg_transform structure/test_pg_transform.cpp)
 operator_test(pg_plate structure/test_pg_plate.cpp)
 operator_test(references io/test_references.cpp)
