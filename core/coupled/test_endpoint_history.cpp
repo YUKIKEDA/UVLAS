@@ -1,3 +1,4 @@
+#include "app/catalog.hpp"
 #include "coupled/advance_j1.hpp"
 #include "coupled/endpoint_history.hpp"
 #include "coupled/test_recovery_trial.hpp"
@@ -282,21 +283,53 @@ void write_outputs(const Trial& t, Bytes image, const Budget& run, const PgValue
     const PreparedRun inputs(t, future);
     const auto chunks = take(io::j1_chunks(inputs.view(), t.key, {1}, image, run, stencil_plan));
     REQUIRE(std::ranges::is_sorted(chunks, {}, &io::CheckpointChunk::name));
-    const auto& saved = chunks.front();
+    const auto& binding = chunks.front();
+    const auto pos = std::ranges::find(chunks, "resume-budget-v1", &io::CheckpointChunk::name);
+    REQUIRE(pos != chunks.end());
+    const auto& saved = *pos;
+    REQUIRE(saved.bytes.size() == 32);
+    REQUIRE(saved.shape == std::vector<std::int64_t>{4});
     constexpr uvlas::numeric::ExecutionLimit current{7200000000000ULL, 30};
     const auto validated = Budget::Clock::now();
-    REQUIRE_FALSE(io::resume_execution(saved, image, validated, {1, 30}));
-    REQUIRE_FALSE(io::resume_execution(saved, image.first(image.size() - 1), validated, current));
+    REQUIRE_FALSE(io::resume_execution(saved, binding, image, validated, {1, 30}));
+    REQUIRE_FALSE(
+        io::resume_execution(saved, binding, image.first(image.size() - 1), validated, current));
     auto invalid = saved;
     invalid.bytes[24] ^= 1;
-    REQUIRE_FALSE(io::resume_execution(invalid, image, validated, current));
+    boost::hash2::sha2_256 h;
+    h.update(invalid.bytes.data(), invalid.bytes.size());
+    std::ranges::copy(h.result(), invalid.sha256.begin());
+    REQUIRE_FALSE(io::resume_execution(invalid, binding, image, validated, current));
+    for (auto index : {0U, 1U, 3U}) {
+        CAPTURE(index);
+        invalid = saved;
+        std::fill_n(invalid.bytes.begin() + 8 * index, 8,
+                    static_cast<unsigned char>(index ? 0xff : 0));
+        const auto digest = [](Bytes data) {
+            boost::hash2::sha2_256 hash;
+            hash.update(data.data(), data.size());
+            io::SourceDigest result{};
+            std::ranges::copy(hash.result(), result.begin());
+            return result;
+        };
+        invalid.sha256 = digest(invalid.bytes);
+        Archive joined(image.begin(), image.end());
+        joined.insert(joined.end(), invalid.bytes.begin(), invalid.bytes.end());
+        auto rebound = binding;
+        const auto sum = digest(joined);
+        rebound.bytes.assign(sum.begin(), sum.end());
+        rebound.sha256 = digest(rebound.bytes);
+        const auto refused = io::resume_execution(invalid, rebound, image, validated, current);
+        REQUIRE_FALSE(refused);
+        REQUIRE(refused.error().code == Code::CheckpointCorrupt);
+    }
     invalid = saved;
     invalid.shape = {3, 3};
-    REQUIRE_FALSE(io::resume_execution(invalid, image, validated, current));
+    REQUIRE_FALSE(io::resume_execution(invalid, binding, image, validated, current));
     std::stop_source cancelled;
     cancelled.request_stop();
     REQUIRE_FALSE(
-        io::resume_execution(saved, image, validated, current, {}, cancelled.get_token()));
+        io::resume_execution(saved, binding, image, validated, current, {}, cancelled.get_token()));
     const auto manifest = take(io::encode_j1_manifest(inputs.view(), chunks, manifest_plan));
     const auto ids = take(io::j1_fingerprints(inputs.view(), cap));
     const auto committed = take(io::checkpoint_detail::commit(".", 1, ids, chunks, directory_plan));
@@ -360,6 +393,55 @@ TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
     t.f = std::move(second.f);
     write_image("continuous.bin", next_image(t, previous, run));
 }
+io::RestartedJ1 case_replay(const io::J1RunView& view) {
+    constexpr auto token = uvlas::app::acquisition.catalog.token;
+    constexpr io::CaseReplayLimits plan{
+        stencil_plan, cap, {512, 512, 8, directory_plan}, {token, {16384, 100000}, 100000}};
+    constexpr io::SiMapLimits rows{token,     10000,    4096,     uvlas::app::source_bytes,
+                                   100000000, 10000000, 10000000, 512};
+    std::optional<io::checkpoint_detail::RestartIssue> issue;
+    auto load = [&](const std::string& name, std::optional<std::uint64_t> host = {}) {
+        auto source = take(uvlas::app::load_case(name + ".json"));
+        const auto validated = Budget::Clock::now();
+        auto request = read_image((name + ".si").c_str());
+        io::DocumentBudget memory{uvlas::app::memory_bytes};
+        std::optional<io::InputDiagnostic> why;
+        auto document = take(io::read_document(std::as_bytes(std::span(request)), {2},
+                                               io::Envelope::SiRequirements,
+                                               uvlas::app::acquisition.input, memory, why));
+        std::optional<io::SiMapIssue> detail;
+        auto matched = take(source.input().catalog().match(document, rows, memory, {}, detail));
+        return io::resume_j1_case(source, matched, view, validated, host, plan, issue);
+    };
+    for (const auto* name : {"limited", "expired"}) {
+        CAPTURE(name);
+        auto limited = load(name);
+        REQUIRE_FALSE(limited);
+        REQUIRE(limited.error().code == Code::ResourceExceeded);
+        REQUIRE(limited.error().resource);
+        const auto& data = *limited.error().resource;
+        if (std::string_view(name) == "limited") {
+            REQUIRE(data.kind == uvlas::numeric::ResourceKind::Iterations);
+            REQUIRE(data.required == 18);
+            REQUIRE(data.observed == 19);
+        } else {
+            REQUIRE(data.kind == uvlas::numeric::ResourceKind::Nanoseconds);
+            REQUIRE(data.required == 6000000000ULL);
+            REQUIRE(data.observed >= 6000000000ULL);
+        }
+    }
+    auto cross = load("cross");
+    REQUIRE_FALSE(cross);
+    REQUIRE(cross.error().code == Code::CheckpointIncompatible);
+    REQUIRE(issue);
+    REQUIRE(issue->node);
+    auto host = load("restart", 1);
+    REQUIRE_FALSE(host);
+    REQUIRE(host.error().code == Code::ResourceExceeded);
+    auto result = take(load("restart"));
+    REQUIRE_FALSE(issue);
+    return result;
+}
 TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     Trial t;
     const auto validated = Budget::Clock::now();
@@ -372,10 +454,17 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     auto future = reader.values(t.f.size());
     REQUIRE(reader.bytes.empty());
     auto chunks = read_outputs(t, future);
-    REQUIRE(chunks.size() == 117);
+    REQUIRE(chunks.size() == 118);
     const PreparedRun inputs(t, future);
     const io::ResumeBudget resume{validated, {7200000000000ULL, 30}};
-    auto resumed = take(io::resume_j1_chunks(inputs.view(), chunks, resume, stencil_plan));
+    auto resumed = case_replay(inputs.view());
+    auto missing = chunks;
+    auto position = std::ranges::find(missing, "resume-budget-v1", &io::CheckpointChunk::name);
+    REQUIRE(position != missing.end());
+    missing.erase(position);
+    auto absent = io::resume_j1_chunks(inputs.view(), missing, resume, stencil_plan);
+    REQUIRE_FALSE(absent);
+    REQUIRE(absent.error().code == Code::CheckpointCorrupt);
     auto& environment = chunks.at(1);
     REQUIRE(environment.name == "execution_environment_v1");
     const auto original = environment;
@@ -425,7 +514,7 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     mutate("stencil_5_wake", 0);
     const auto record = take(run.inspect({}));
     REQUIRE(record.limit.iterations == 20);
-    REQUIRE(record.limit.nanoseconds == 3600000000000ULL);
+    REQUIRE(record.limit.nanoseconds == 1800125000000ULL);
     REQUIRE(record.spent.iterations == 19);
     REQUIRE(record.spent.nanoseconds >= 6000000000ULL);
     t.parent = first.recovered.candidate;

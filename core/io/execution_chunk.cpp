@@ -12,10 +12,12 @@ using numeric::ExecutionBudget;
 using numeric::Failure;
 using U = std::uint64_t;
 using Bytes = std::span<const unsigned char>;
-constexpr std::string_view name = "execution_budget_ns_iterations_v1";
-constexpr std::size_t size = 72;
+constexpr std::string_view name = "resume-budget-v1";
+constexpr std::size_t size = 32;
+constexpr std::string_view link_name = "execution_binding_v1";
 using Hash = std::array<unsigned char, 32>;
-numeric::Result<Hash> checksum(Bytes bytes, const std::stop_token& stop) noexcept {
+numeric::Result<Hash> checksum(Bytes bytes, const std::stop_token& stop,
+                               Bytes suffix = {}) noexcept {
     boost::hash2::sha2_256 hash;
     while (!bytes.empty()) {
         if (stop.stop_requested())
@@ -24,52 +26,60 @@ numeric::Result<Hash> checksum(Bytes bytes, const std::stop_token& stop) noexcep
         hash.update(part.data(), part.size());
         bytes = bytes.subspan(part.size());
     }
+    if (!suffix.empty())
+        hash.update(suffix.data(), suffix.size());
     Hash digest{};
     std::ranges::copy(hash.result(), digest.begin());
     return digest;
 }
 } // namespace
-numeric::Result<CheckpointChunk> execution_chunk(Bytes image, const ExecutionBudget& execution,
+numeric::Result<ExecutionChunks> execution_chunk(Bytes image, const ExecutionBudget& execution,
                                                  const std::stop_token& stop) noexcept try {
     if (image.empty())
         return std::unexpected(Failure(Code::InvalidInput, "execution.image"));
-    auto hash = checksum(image, stop);
-    if (!hash)
-        return std::unexpected(hash.error());
-    CheckpointChunk out{std::string(name), ChunkType::U64, {9}, {}, {}};
+    CheckpointChunk out{std::string(name), ChunkType::U64, {4}, {}, {}};
     out.bytes.reserve(size);
     auto record = execution.inspect(stop);
     if (!record)
         return std::unexpected(record.error());
-    for (auto value : std::array<U, 5>{1, record->limit.nanoseconds, record->limit.iterations,
-                                       record->spent.nanoseconds, record->spent.iterations}) {
+    for (auto value : std::array<U, 4>{record->limit.nanoseconds, record->spent.nanoseconds,
+                                       record->limit.iterations, record->spent.iterations}) {
         for (unsigned i = 0; i < 8; ++i) {
             out.bytes.push_back(static_cast<unsigned char>(value & 255U));
             value >>= 8;
         }
     }
-    out.bytes.insert(out.bytes.end(), hash->begin(), hash->end());
+
     auto digest = checksum(out.bytes, stop);
     if (!digest)
         return std::unexpected(digest.error());
     out.sha256 = *digest;
-    return out;
+    const auto hash = checksum(image, stop, out.bytes);
+    if (!hash)
+        return std::unexpected(hash.error());
+    CheckpointChunk binding{
+        std::string(link_name), ChunkType::U64, {4}, {hash->begin(), hash->end()}, {}};
+    auto bound = checksum(binding.bytes, stop);
+    if (!bound)
+        return std::unexpected(bound.error());
+    binding.sha256 = *bound;
+    return ExecutionChunks{std::move(out), std::move(binding)};
 } catch (const std::bad_alloc&) {
     return std::unexpected(Failure(Code::ResourceExceeded, "execution.chunk"));
 } catch (...) {
     return std::unexpected(Failure(Code::InvalidInput, "execution.chunk"));
 }
-numeric::Result<ExecutionBudget> resume_execution(const CheckpointChunk& chunk, Bytes image,
-                                                  ExecutionBudget::Clock::time_point validated,
-                                                  numeric::ExecutionLimit current,
-                                                  std::optional<U> host,
-                                                  const std::stop_token& stop) noexcept {
+numeric::Result<ExecutionBudget>
+resume_execution(const CheckpointChunk& chunk, const CheckpointChunk& binding, Bytes image,
+                 ExecutionBudget::Clock::time_point validated, numeric::ExecutionLimit current,
+                 std::optional<U> host, const std::stop_token& stop) noexcept {
     if (stop.stop_requested())
         return std::unexpected(Failure(Code::Cancelled, "execution.resume"));
-    if (chunk.name != name || chunk.dtype != ChunkType::U64)
-        return std::unexpected(Failure(Code::CheckpointIncompatible, "execution.schema"));
-    if (chunk.shape.size() != 1 || chunk.shape.front() != 9 || chunk.bytes.size() != size ||
-        image.empty())
+    if (chunk.name != name || binding.name != link_name || chunk.dtype != ChunkType::U64 ||
+        binding.dtype != ChunkType::U64)
+        return std::unexpected(Failure(Code::CheckpointCorrupt, "execution.schema"));
+    if (chunk.shape.size() != 1 || chunk.shape.front() != 4 || binding.shape != chunk.shape ||
+        binding.bytes.size() != size || chunk.bytes.size() != size || image.empty())
         return std::unexpected(Failure(Code::CheckpointCorrupt, "execution.shape"));
     const auto hash = checksum(chunk.bytes, stop);
     if (!hash)
@@ -82,14 +92,17 @@ numeric::Result<ExecutionBudget> resume_execution(const CheckpointChunk& chunk, 
             v |= U(chunk.bytes[j * 8 + i]) << (8 * i);
         return v;
     };
-    if (word(0) != 1)
-        return std::unexpected(Failure(Code::CheckpointIncompatible, "execution.version"));
-    const auto expected = checksum(image, stop);
+    const auto bound = checksum(binding.bytes, stop);
+    if (!bound)
+        return std::unexpected(bound.error());
+    if (!word(0) || *bound != binding.sha256)
+        return std::unexpected(Failure(Code::CheckpointCorrupt, "execution.binding"));
+    const auto expected = checksum(image, stop, chunk.bytes);
     if (!expected)
         return std::unexpected(expected.error());
-    if (!std::ranges::equal(*expected, Bytes(chunk.bytes).last(32)))
+    if (!std::ranges::equal(*expected, binding.bytes))
         return std::unexpected(Failure(Code::CheckpointCorrupt, "execution.image"));
-    const numeric::ExecutionRecord saved{{word(1), word(2)}, {word(3), word(4)}};
+    const numeric::ExecutionRecord saved{{word(0), word(2)}, {word(1), word(3)}};
     auto result = ExecutionBudget::start(validated, current, saved, host);
     if (!result)
         return result;

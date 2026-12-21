@@ -1,4 +1,7 @@
 #include "io/j1_checkpoint.hpp"
+
+#include "io/execution_limit.hpp"
+#include "io/external_detail.hpp"
 namespace uvlas::io {
 numeric::Result<checkpoint_detail::SavedDirectory>
 save_j1_checkpoint(const std::filesystem::path& parent, std::uint64_t number, const J1RunView& run,
@@ -25,5 +28,78 @@ numeric::Result<RestartedJ1> resume_j1_checkpoint(const std::filesystem::path& p
     if (!loaded)
         return std::unexpected(loaded.error());
     return resume_j1_chunks(run, loaded->chunks, budget, limits.stencil, stop);
+}
+numeric::Result<RestartedJ1> resume_j1_case(const CheckedCase& source, const SiRows& si,
+                                            const J1RunView& run,
+                                            numeric::ExecutionBudget::Clock::time_point validated,
+                                            std::optional<std::uint64_t> host,
+                                            CaseReplayLimits limits,
+                                            std::optional<checkpoint_detail::RestartIssue>& issue,
+                                            const std::stop_token& stop) noexcept try {
+    using namespace schema_detail;
+
+    issue.emplace();
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    const auto& input = source.input();
+    const auto& catalog = input.catalog();
+    const auto root = ExternalAccess::root(catalog);
+    const auto analysis = field(root, "analysis");
+    issue->node = analysis.ordinal();
+    check(tag(analysis) == "transient");
+    const auto restart = field(root, "restart");
+    const auto resources = field(root, "resources");
+    const auto wall = field(resources, "maximum_wall_seconds");
+    issue->node = wall.ordinal();
+    const auto converted = catalog.convert(si, wall, limits.conversion, stop);
+    if (!converted)
+        return std::unexpected(converted.error());
+    const auto seconds = converted->original.materialize(limits.conversion.exact);
+    if (!seconds)
+        return std::unexpected(seconds.error());
+    const auto count = field(resources, "maximum_total_iterations");
+    issue->node = count.ordinal();
+    const auto current = execution_limit(*seconds, integer(count));
+    issue.reset();
+    const auto timer = numeric::ExecutionBudget::start(validated, current, {}, host);
+    if (!timer)
+        return std::unexpected(timer.error());
+    if (auto check_time = timer->inspect(stop); !check_time)
+        return std::unexpected(check_time.error());
+    const auto ids = j1_fingerprints(run, limits.fields, stop);
+    if (!ids)
+        return std::unexpected(ids.error());
+    const auto loaded =
+        checkpoint_detail::acquire_case(input, *ids, limits.acquisition, issue, stop);
+    if (!loaded)
+        return std::unexpected(loaded.error());
+    const auto budget = loaded->budget_for(input);
+    if (!budget)
+        return std::unexpected(budget.error());
+    const auto mode = field(restart, "compatibility");
+    issue.emplace();
+    issue->node = mode.ordinal();
+    // No qualified V-STATE environment pair is installed. Never downgrade a request.
+    if (loaded->compatibility != checkpoint_detail::Compatibility::SameEnvironmentBitwise)
+        throw Code::CheckpointIncompatible;
+    if (budget->size() != 0) {
+        issue->node = budget->ordinal();
+        throw Code::InvalidInput;
+    }
+    auto result = resume_j1_chunks(run, loaded->directory.chunks, {validated, current, host},
+                                   limits.stencil, stop);
+    if (!result && result.error().code == Code::CheckpointIncompatible) {
+        if (!std::string_view(result.error().operation.data()).starts_with("environment."))
+            issue->node = field(restart, "directory").ordinal();
+        throw Code::CheckpointIncompatible;
+    }
+    issue.reset();
+    return result;
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure(code, "Recover"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "Recover"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "Recover"));
 }
 } // namespace uvlas::io

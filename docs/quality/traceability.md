@@ -215,7 +215,7 @@
 | V-PG | [practical-acceptance-plan.md:30](../requirements/practical-acceptance-plan.md) | 49 | 13 | 0 |
 | V-RECOVER | [practical-acceptance-plan.md:35](../requirements/practical-acceptance-plan.md) | 4 | 0 | 0 |
 | V-SEARCH | [practical-acceptance-plan.md:39](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
-| V-STATE | [practical-acceptance-plan.md:40](../requirements/practical-acceptance-plan.md) | 5 | 0 | 1 |
+| V-STATE | [practical-acceptance-plan.md:40](../requirements/practical-acceptance-plan.md) | 5 | 0 | 2 |
 | V-USE | [practical-acceptance-plan.md:41](../requirements/practical-acceptance-plan.md) | 10 | 4 | 0 |
 | X-S10-DECAY | [practical-acceptance-plan.md:55](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
 | X-S10-FLUTTER | [practical-acceptance-plan.md:54](../requirements/practical-acceptance-plan.md) | 0 | 0 | 0 |
