@@ -1,0 +1,61 @@
+#pragma once
+#include "io/mesh_detail.hpp"
+#include "io/nastran.hpp"
+
+namespace uvlas::io::deck_detail {
+using namespace mesh_detail;
+using Type = BulkType;
+enum class Space { Grid, Coord, Material, Property, Element, Direct, Combination };
+struct Key {
+    Space space;
+    U id;
+    auto operator<=>(const Key&) const = default;
+};
+struct Index {
+    Key key;
+    Size row;
+};
+struct Restraint {
+    U set, grid;
+    unsigned mask;
+};
+class Reader : public Plan {
+    DeckSelection out_;
+    DeckIssue& issue_;
+    DeckLimit cap_;
+    std::vector<Index> ids_;
+    std::vector<Restraint> restraints_;
+    template <class T>
+    void room(std::vector<T>& list, U count) {
+        reserve(list, count);
+        list.reserve(count);
+    }
+    template <class T>
+    void grow(std::vector<T>& list, U limit) {
+        admit(list.size() < limit);
+        if (list.size() == list.capacity()) {
+            admit(list.size() <= list.max_size() / 2);
+            room(list, std::min<U>(limit, std::max<U>(1, list.size() * 2)));
+        }
+    }
+    void locate(BulkField field) {
+        issue_.line = field.line;
+        issue_.column = field.column;
+    }
+    void parse();
+    void verify();
+    void bind(NodeView root, NodeView table);
+    Size lookup(Key key);
+    void validate(const BulkCard& card);
+    void expand(const BulkCard& card);
+
+public:
+    Reader(DeckOrigin origin, DeckLimit cap, DocumentBudget& budget, std::stop_token stop,
+           DeckIssue& issue)
+        : Plan(budget, cap.work, stop), out_(origin), issue_(issue), cap_(cap) {}
+    DeckSelection run(std::span<const std::byte> bytes, NodeView root, NodeView table);
+};
+Space domain(Type);
+U number(Text value);
+unsigned mask(Text value);
+} // namespace uvlas::io::deck_detail
