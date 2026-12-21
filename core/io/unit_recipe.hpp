@@ -36,6 +36,9 @@ struct ExactLimits {
     std::uint64_t bits, work;
 };
 
+/// Validate SI grammar and return the mathematical sign without constructing large powers.
+[[nodiscard]] numeric::Result<int> requirement_sign(SiLiteral token, TokenLimits limits) noexcept;
+
 // Retain the original spelling and dimensions independently of the source
 // document. A degree factor is symbolic even for negative powers.
 class SiRecipe final {

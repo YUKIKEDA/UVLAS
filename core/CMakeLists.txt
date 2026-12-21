@@ -16,21 +16,25 @@ add_library(uvlas_operators STATIC
     aero/kinematics.cpp
     aero/induction.cpp
     aero/p1_interval.cpp
+    aero/p1_gauss.cpp
     aero/topology.cpp
     coupled/startup.cpp
     io/document.cpp
     io/document_plan.cpp
     io/si_exact.cpp
+    io/si_map.cpp
     io/unit_recipe.cpp
     numeric/precision.cpp
     numeric/known_spectrum.cpp
     structure/beam.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
+    structure/pg_plate.cpp
     structure/pg_rank.cpp
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
     structure/pg_rank_proof.cpp
+    structure/pg_transform.cpp
 )
 target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(uvlas_operators PUBLIC EIGEN_MPL2_ONLY EIGEN_DONT_PARALLELIZE)
@@ -64,3 +68,7 @@ operator_test(input_document io/test_document.cpp)
 operator_test(pg_rank structure/test_pg_rank.cpp)
 operator_test(beam structure/test_beam.cpp)
 operator_test(pg_reference structure/test_pg_reference.cpp)
+operator_test(si_map io/test_si_map.cpp)
+operator_test(p1_gauss aero/test_gauss.cpp)
+operator_test(pg_transform structure/test_pg_transform.cpp)
+operator_test(pg_plate structure/test_pg_plate.cpp)
