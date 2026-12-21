@@ -78,6 +78,7 @@ add_library(uvlas_operators STATIC
     coupled/pg_motion.cpp
     coupled/transient_j1.cpp
     coupled/transient_newton.cpp
+    coupled/advance_j1.cpp
     coupled/static_newton.cpp
     coupled/pg_transfer.cpp
     coupled/pg_wing.cpp
@@ -227,6 +228,7 @@ target_compile_definitions(gmsh PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
 operator_test(static_j1 coupled/test_static_j1.cpp)
 operator_test(pg_motion coupled/test_pg_motion.cpp)
 operator_test(transient_j1 coupled/test_transient_j1.cpp)
+operator_test(advance_j1 coupled/test_advance_j1.cpp)
 operator_test(parent_replay coupled/test_parent_replay.cpp)
 operator_test(pg_equilibrium structure/test_pg_equilibrium.cpp)
 operator_test(wing_tangent aero/test_wing_tangent.cpp)
