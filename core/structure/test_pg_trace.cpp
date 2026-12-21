@@ -41,8 +41,7 @@ PgTriple sample(const Patch& p, const Q& y, const Q& z, std::span<const PgTriple
         }
         return out;
     }
-    FAIL("missing exterior volume");
-    return {};
+    throw std::logic_error("missing exterior volume");
 }
 PgTriple evaluate(const PgTraceData& d, const PgTraceAction& y, std::size_t piece, const Q& u,
                   const Q& z) {
