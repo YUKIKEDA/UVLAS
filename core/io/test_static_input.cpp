@@ -1,3 +1,4 @@
+#include "io/checkpoint_fields.hpp"
 #include "io/reference_native.hpp"
 #include "io/static_files.hpp"
 
@@ -399,6 +400,26 @@ TEST_CASE("A rootless memory Case can prepare independent owned results under ne
     REQUIRE(owned.numerics().maximum_iterations == 13);
     REQUIRE(owned.catalog().quantities().front().pointer.starts_with("/"));
     REQUIRE(owned.catalog().quantities().front().field.ordinal() > 0);
+}
+TEST_CASE("Static SI checkpoint value depends on exact terms rather than spelling or source order",
+          "[CS-03][IO4-06]") {
+    namespace cp = checkpoint_detail;
+    const auto root = fs::path(UVLAS_NUMERICS_INPUTS);
+    const auto expected = read(root / "si-record.bin");
+    const cp::RequirementLimits policy{290, expected.size(), 10000000, {16384, 100000}};
+    for (const auto& name : {"high", "reordered", "si_scale", "absolute", "relative"}) {
+        CAPTURE(name);
+        const auto raw =
+            read(root / (std::string_view(name) == "high" ? "high.json" : "reordered.json"));
+        const auto request = read(root / (std::string(name) + ".si"));
+        const auto input = prepare_static_input(bytes(raw), bytes(request), config);
+        REQUIRE(input);
+        const auto result = cp::si_requirements(*input, policy);
+        REQUIRE(result);
+        const bool equivalent =
+            std::string_view(name) == "high" || std::string_view(name) == "reordered";
+        REQUIRE((*result == expected) == equivalent);
+    }
 }
 #endif
 } // namespace

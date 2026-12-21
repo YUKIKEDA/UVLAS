@@ -69,6 +69,7 @@ add_library(uvlas_operators STATIC
     io/static_observations.cpp
     coupled/startup.cpp
     coupled/static_j1.cpp
+    coupled/pg_motion.cpp
     coupled/static_newton.cpp
     coupled/pg_transfer.cpp
     coupled/pg_wing.cpp
@@ -76,6 +77,7 @@ add_library(uvlas_operators STATIC
     io/document_plan.cpp
     io/si_exact.cpp
     io/si_catalog.cpp
+    io/checkpoint_fields.cpp
     io/si_map.cpp
     io/si_value.cpp
     io/si_interval.cpp
@@ -158,6 +160,9 @@ add_custom_target(schema_fixtures
     VERBATIM)
 add_dependencies(schema schema_fixtures)
 target_compile_definitions(schema PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
+operator_test(checkpoint_fields io/test_checkpoint_fields.cpp)
+add_dependencies(checkpoint_fields schema_fixtures)
+target_compile_definitions(checkpoint_fields PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
 operator_test(si_catalog io/test_si_catalog.cpp)
 add_dependencies(si_catalog schema_fixtures)
 target_compile_definitions(si_catalog PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
@@ -208,6 +213,7 @@ target_compile_definitions(gmsh_si PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
 target_compile_definitions(gmsh PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 operator_test(static_j1 coupled/test_static_j1.cpp)
+operator_test(pg_motion coupled/test_pg_motion.cpp)
 operator_test(pg_equilibrium structure/test_pg_equilibrium.cpp)
 operator_test(wing_tangent aero/test_wing_tangent.cpp)
 operator_test(nastran io/test_nastran.cpp)
