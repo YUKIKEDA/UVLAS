@@ -65,6 +65,7 @@ public:
 
 private:
     friend class reference_detail::Collector;
+    friend class static_detail::Preparation;
     ReferenceInput(FieldCatalog, std::unique_ptr<reference_detail::Origin>) noexcept;
     FieldCatalog catalog_;
     std::unique_ptr<reference_detail::Origin> origin_;

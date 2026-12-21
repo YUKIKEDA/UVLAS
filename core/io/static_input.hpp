@@ -16,9 +16,6 @@ struct StaticInputLimits {
     // have separate work and storage limits in preparation.
     std::uint64_t document_bytes;
 };
-namespace static_detail {
-class Preparation;
-}
 class StaticInput {
     FieldCatalog catalog_;
     PreparedStaticPlate plate_;
