@@ -50,8 +50,10 @@ add_library(uvlas_operators STATIC
     io/reference_native.cpp
     io/schema.cpp
     io/schema_dimensions.cpp
+    io/static_numerics.cpp
     io/static_plate.cpp
     io/prepare_static_plate.cpp
+    io/static_observations.cpp
     coupled/startup.cpp
     coupled/static_j1.cpp
     coupled/static_newton.cpp
@@ -80,6 +82,7 @@ add_library(uvlas_operators STATIC
     structure/pg_plate_integration.cpp
     structure/pg_equilibrium.cpp
     structure/pg_stiffness.cpp
+    structure/pg_positive.cpp
     structure/pg_stiffness_prepare.cpp
     structure/pg_rank.cpp
     structure/pg_reference.cpp
@@ -202,6 +205,16 @@ add_custom_target(static_plate_fixtures
 add_dependencies(static_plate static_plate_fixtures)
 target_compile_definitions(static_plate PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
 operator_test(static_newton coupled/test_static_newton.cpp)
+operator_test(pg_positive structure/test_pg_positive.cpp)
 operator_test(pg_plate_integration structure/test_pg_plate_integration.cpp)
 operator_test(unsteady aero/test_unsteady.cpp)
 operator_test(unsteady_tangent aero/test_unsteady_tangent.cpp)
+
+operator_test(static_numerics io/test_static_numerics.cpp)
+set(static_numerics_inputs "${CMAKE_CURRENT_BINARY_DIR}/numerics-inputs")
+add_custom_target(static_numerics_fixtures
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/static_numerics_fixtures.py" "${static_plate_inputs}" "${static_numerics_inputs}"
+    VERBATIM)
+add_dependencies(static_numerics_fixtures static_plate_fixtures)
+add_dependencies(static_numerics static_numerics_fixtures)
+target_compile_definitions(static_numerics PRIVATE UVLAS_NUMERICS_INPUTS="${static_numerics_inputs}")

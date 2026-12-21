@@ -170,9 +170,10 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
                      options.correction_relative, options.observation_relative})
         if (!std::isfinite(d) || d <= 0)
             throw Failure(Code::InvalidInput, "j1.newton.scale");
-    if (options.force_relative > 1e-10 || options.correction_relative > 1e-11 ||
-        options.observation_relative > 1e-10 || !options.iterations || options.iterations > 30 ||
-        !options.line_trials || options.line_trials > 12)
+    if (options.minimum_step < 0 || options.minimum_step > 1 || options.force_relative > 1e-10 ||
+        options.correction_relative > 1e-11 || options.observation_relative > 1e-10 ||
+        !options.iterations || options.iterations > 30 || !options.line_trials ||
+        options.line_trials > 12)
         throw Failure(Code::InvalidInput, "j1.newton.policy");
     Equilibrium out{};
     const auto integration =
@@ -205,6 +206,8 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
         double fraction = 1;
         bool accepted = false;
         for (unsigned line = 0; line < options.line_trials; ++line, fraction /= 2) {
+            if (Q(fraction) < options.minimum_step)
+                break;
             PgValues next = out.free;
             for (std::size_t i = 0; i < step.value.size(); ++i)
                 entry(next, i) += Q(fraction) * (Q(step.value[i]) + Q(step.low[i]));

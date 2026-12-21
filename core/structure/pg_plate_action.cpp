@@ -1,6 +1,7 @@
 #include "structure/pg_plate_action.hpp"
 
 #include "structure/pg_plate_detail.hpp"
+#include "structure/pg_positive.hpp"
 
 #include <map>
 #include <utility>
@@ -63,7 +64,7 @@ Q moment(const Poly& p, const Exponent& e, Work& work) {
     work.check(value);
     return value;
 }
-void orientation(const Field& f, Work& work) {
+void orientation(const Field& f, unsigned& splits, Work& work) {
     Poly det;
     for (unsigned i = 0; i < 3; ++i) {
         const auto j = (i + 1) % 3, k = (i + 2) % 3;
@@ -72,23 +73,11 @@ void orientation(const Field& f, Work& work) {
         multiply(minor, f[1][k], f[2][j], -1, work);
         multiply(det, f[0][i], minor, 1, work);
     }
-    // A sufficient whole-cell bound. Never accept an inconclusive sign.
-    Q middle = 0, radius = 0;
-    for (const auto& [k, v] : det) {
-        work.charge();
-        if (k == Exponent{})
-            middle = v;
-        else
-            radius += abs(v);
-    }
-    if (middle <= 0)
-        throw Code::GeometryInvalid;
-    if (middle <= radius)
-        throw Code::PrecisionUnresolved;
+    certify_det(det, splits, work);
 }
-Response stvk(const Cell& cell, const Q& lambda, const Q& mu, Work& work) {
+Response stvk(const Cell& cell, const Q& lambda, const Q& mu, unsigned& splits, Work& work) {
     const auto& [f, h] = cell;
-    orientation(f, work);
+    orientation(f, splits, work);
     Field e, s, ds;
     Poly tr, dtr;
     for (unsigned i = 0; i < 3; ++i)
@@ -210,7 +199,7 @@ void traction(PgTriple& out, const EndTraction& load, const Dimensions& d, Expon
     add(out, load.slope, v * d.area * d.half[2] * mean(k, true), work);
 }
 void integrate(PlateAction& out, const PlateTrial& trial, const PlateLoad& load,
-               const Dimensions& d, Work& work) {
+               const Dimensions& d, unsigned splits, Work& work) {
     const auto n = out.position.size();
     const auto& t = trial.patch.transform;
     const auto& iso = trial.material;
@@ -248,7 +237,7 @@ void integrate(PlateAction& out, const PlateTrial& trial, const PlateLoad& load,
     std::vector<Response> responses;
     responses.reserve(count);
     for (const auto& cell : cells) {
-        responses.push_back(stvk(cell, lambda, mu, work));
+        responses.push_back(stvk(cell, lambda, mu, splits, work));
         out.energy += d.volume * responses.back().energy;
         work.check(out.energy);
     }
@@ -306,7 +295,7 @@ numeric::Result<PlateAction> plate_action(const PlateTrial& trial, PgChartInput 
         PlateAction out;
         out.position = take(trial.chart.position(position, limits.chart, stop));
         out.direction = take(trial.chart.tangent(direction, limits.chart, stop));
-        integrate(out, trial, load, d, work);
+        integrate(out, trial, load, d, limits.determinant_splits, work);
         reduce(out.residual, trial.chart, limits.chart, work);
         reduce(out.linearized, trial.chart, limits.chart, work);
         work.charge(0);
