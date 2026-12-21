@@ -14,6 +14,10 @@ def make(root, dest, label):
     rule = policy["quadrature"]["structure"]
     newton = policy["newton"]
     scales = policy["scales"]
+    if label == "fractional-time":
+        case["resources"].update(maximum_wall_seconds=2.0000000019, maximum_total_iterations=0)
+    if label == "huge-time":
+        case["resources"]["maximum_wall_seconds"] = 18446744074
     if label == "high":
         rule.update(
             surface_degree=36,
@@ -77,6 +81,8 @@ out = Path(sys.argv[2])
 out.mkdir(exist_ok=True, parents=True)
 for name in [
     "original",
+    "fractional-time",
+    "huge-time",
     "high",
     "scales",
     "equal",

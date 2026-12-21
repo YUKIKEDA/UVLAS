@@ -1,5 +1,6 @@
 #pragma once
 #include "coupled/static_j1.hpp"
+#include "numeric/execution.hpp"
 #include "numeric/gmres.hpp"
 #include "structure/pg_plate_integration.hpp"
 
@@ -32,10 +33,10 @@ struct Equilibrium {
 };
 // Fixed-speed branch from the specified seed. No continuation across a
 // singular point; failures, including line-search failure, own no solution.
-[[nodiscard]] numeric::Result<Equilibrium> solve(const structure::shell::PlateTrial&,
-                                                 structure::PgChartInput, const Conditions&,
-                                                 const NewtonLimits&,
-                                                 const std::stop_token& stop = {}) noexcept;
+[[nodiscard]] numeric::Result<Equilibrium>
+solve(const structure::shell::PlateTrial&, structure::PgChartInput, const Conditions&,
+      const NewtonLimits&, const std::stop_token& stop = {},
+      numeric::ExecutionBudget* execution = nullptr) noexcept;
 namespace detail {
 numeric::Result<State> projected_trial(const structure::shell::PlateTrial&, structure::PgChartInput,
                                        const structure::shell::PlateStiffness&,

@@ -67,6 +67,7 @@ add_library(uvlas_operators STATIC
     io/si_interval.cpp
     io/unit_recipe.cpp
     numeric/precision.cpp
+    numeric/execution.cpp
     numeric/gmres.cpp
     numeric/known_spectrum.cpp
     structure/beam.cpp
@@ -194,6 +195,7 @@ add_custom_target(nastran_fixtures
 add_dependencies(nastran nastran_fixtures)
 target_compile_definitions(nastran PRIVATE UVLAS_DECK_INPUTS="${nastran_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
+operator_test(execution numeric/test_execution.cpp)
 operator_test(gmres numeric/test_gmres.cpp)
 operator_test(pg_stiffness structure/test_pg_stiffness.cpp)
 operator_test(wake_growth aero/test_wake.cpp)

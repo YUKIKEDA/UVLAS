@@ -178,6 +178,8 @@ def make(output, label):
         wind = [0, -7.99878156125113, 0.1396192514982681 * (1 if label == "plus" else -1)]
     flow["uniform"]["value"] = wind
     if label.startswith("solve-"):
+        # Full equilibrium, including unoptimized instrumented CI builds.
+        case["resources"].update(maximum_wall_seconds=3600, maximum_memory_bytes=48 * 2**30)
         case["numerics"]["quadrature"]["structure"].update(
             surface_degree=36,
             thickness_points=9,

@@ -55,6 +55,7 @@ class Linear final : public numeric::KrylovOperator {
     const State& base;
     const Conditions& flow;
     const NewtonLimits& limits;
+    numeric::ExecutionBudget* execution;
     PlateSystem system;
     Eigen::SparseLU<Sparse, Eigen::COLAMDOrdering<numeric::Index>> lu;
     std::size_t index(std::size_t i, std::size_t j) const {
@@ -63,6 +64,8 @@ class Linear final : public numeric::KrylovOperator {
         return j * (j + 1) / 2 + i;
     }
     V action(Input x, Input low, bool residual, const std::stop_token& stop) const {
+        if (execution)
+            (void)take(execution->inspect(stop));
         if (x.size() != system.order)
             throw Failure(Code::InvalidInput, "j1.newton.order");
         PgValues d(x.size() / 3);
@@ -107,8 +110,13 @@ class Linear final : public numeric::KrylovOperator {
 
 public:
     Linear(const PlateTrial& plate, const State& state, const Conditions& a,
-           const NewtonLimits& options, PlateSystem matrix)
-        : trial(plate), base(state), flow(a), limits(options), system(std::move(matrix)) {
+           const NewtonLimits& options, PlateSystem matrix, numeric::ExecutionBudget* budget)
+        : trial(plate),
+          base(state),
+          flow(a),
+          limits(options),
+          execution(budget),
+          system(std::move(matrix)) {
         const numeric::Index n = system.order;
         Sparse k(n, n);
         k.reserve(n * n);
@@ -164,7 +172,13 @@ public:
 } // namespace
 numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
                                    const Conditions& flow, const NewtonLimits& options,
-                                   const std::stop_token& stop) noexcept try {
+                                   const std::stop_token& stop,
+                                   numeric::ExecutionBudget* execution) noexcept try {
+    const auto check = [&]() {
+        if (execution)
+            (void)take(execution->inspect(stop));
+    };
+    check();
     const auto& limits = options.tangent.value;
     for (double d : {options.force_scale, options.length_scale, options.force_relative,
                      options.correction_relative, options.observation_relative})
@@ -181,10 +195,12 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
                                        limits.plate, options.certification, stop));
     const auto full = take(PlateStiffness::original(trial, 256, limits.plate, stop));
     auto test = [&](PgChartInput r) {
+        check();
         return detail::projected_trial(trial, r, full, trial.chart.equations().data().id, flow,
                                        options, stop);
     };
     out.solution = take(test(seed));
+    check();
     out.free.assign(seed.values.begin(), seed.values.end());
     auto current = norm(out.solution);
     const double bound = finite(options.force_relative * options.force_scale);
@@ -194,8 +210,13 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
     const auto& assembly = integration.stiffness();
     const V scales(3 * out.free.size(), options.force_scale);
     for (unsigned it = 0; it < options.iterations; ++it) {
+        if (execution) {
+            const auto started = execution->begin_iteration(stop);
+            if (!started)
+                throw started.error();
+        }
         auto matrix = take(assembly.assemble({seed.id, out.free}, options.assembly, stop));
-        Linear op(trial, out.solution, flow, options, std::move(matrix));
+        Linear op(trial, out.solution, flow, options, std::move(matrix), execution);
         const auto step =
             take(numeric::gmres(op, scales, options.force_relative / 20, options.krylov, stop));
         double largest = 0;
@@ -212,6 +233,7 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
             for (std::size_t i = 0; i < step.value.size(); ++i)
                 entry(next, i) += Q(fraction) * (Q(step.value[i]) + Q(step.low[i]));
             auto candidate = test({seed.id, next});
+            check();
             if (!candidate) {
                 if (candidate.error().code == Code::GeometryInvalid)
                     continue;

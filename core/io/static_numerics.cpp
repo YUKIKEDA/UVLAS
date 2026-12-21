@@ -118,6 +118,15 @@ struct Parameters {
             result.structural_velocity = triple(required(sets[8]));
         return result;
     }
+    numeric::ExecutionLimit execution(NodeView resources) {
+        const auto wall = value(field(resources, "maximum_wall_seconds"), true);
+        const auto total = integer(here(field(resources, "maximum_total_iterations")));
+        check(total >= 0);
+        const boost::multiprecision::cpp_int nanos =
+            numerator(wall) * 1000000000 / denominator(wall);
+        admit(nanos <= std::numeric_limits<U>::max());
+        return {nanos.convert_to<U>(), static_cast<U>(total)};
+    }
     StaticNumerics run(const FieldCatalog& catalog) {
         tick();
         const auto id = catalog.identity();
@@ -151,7 +160,8 @@ struct Parameters {
                 value(field(policy, "relative"), false),
                 value(field(policy, "correction"), false),
                 std::move(minimum),
-                scales(field(n, "scales"))};
+                scales(field(n, "scales")),
+                execution(field(ExternalAccess::root(catalog), "resources"))};
     }
 };
 } // namespace
