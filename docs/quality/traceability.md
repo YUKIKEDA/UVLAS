@@ -96,7 +96,7 @@
 | FD-05 | [case-schema-fields.md:83](../specs/foundation/case-schema-fields.md) | 39 | 6 | 1 |
 | FD-06 | [case-schema-fields.md:108](../specs/foundation/case-schema-fields.md) | 16 | 7 | 1 |
 | FD-07 | [case-schema-fields.md:136](../specs/foundation/case-schema-fields.md) | 6 | 5 | 0 |
-| FD-08 | [case-schema-fields.md:161](../specs/foundation/case-schema-fields.md) | 23 | 0 | 0 |
+| FD-08 | [case-schema-fields.md:161](../specs/foundation/case-schema-fields.md) | 24 | 0 | 0 |
 | FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 26 | 0 | 11 |
 | FD-10 | [case-schema-fields.md:233](../specs/foundation/case-schema-fields.md) | 25 | 0 | 6 |
 | FD-11 | [case-schema-fields.md:321](../specs/foundation/case-schema-fields.md) | 12 | 0 | 3 |
@@ -154,8 +154,8 @@
 | SH-D02 | [main-shell-adopted-specification.md:12](../specs/structure/main-shell-adopted-specification.md) | 42 | 26 | 0 |
 | SH-D03 | [main-shell-adopted-specification.md:13](../specs/structure/main-shell-adopted-specification.md) | 92 | 52 | 1 |
 | SH-D04 | [main-shell-adopted-specification.md:14](../specs/structure/main-shell-adopted-specification.md) | 26 | 0 | 0 |
-| SH-D05 | [main-shell-adopted-specification.md:15](../specs/structure/main-shell-adopted-specification.md) | 54 | 27 | 0 |
-| SH-D06 | [main-shell-adopted-specification.md:16](../specs/structure/main-shell-adopted-specification.md) | 20 | 13 | 0 |
+| SH-D05 | [main-shell-adopted-specification.md:15](../specs/structure/main-shell-adopted-specification.md) | 55 | 27 | 0 |
+| SH-D06 | [main-shell-adopted-specification.md:16](../specs/structure/main-shell-adopted-specification.md) | 21 | 13 | 0 |
 | SH-D07 | [main-shell-adopted-specification.md:17](../specs/structure/main-shell-adopted-specification.md) | 75 | 32 | 0 |
 | SH-D08 | [main-shell-adopted-specification.md:18](../specs/structure/main-shell-adopted-specification.md) | 0 | 0 | 0 |
 | SI-D01 | [structural-adopted-specification.md:9](../specs/structure/structural-adopted-specification.md) | 0 | 0 | 0 |

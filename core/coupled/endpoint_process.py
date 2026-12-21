@@ -1,5 +1,6 @@
 """Compare the complete second endpoint after a fresh-process restart."""
 
+import copy
 import hashlib
 import json
 import math
@@ -189,6 +190,22 @@ def restart_cases(path: Path, declaration: bytes | None) -> None:
         write("initial-units")
         doc["units"].update(length="m", time="s")
         shell = doc["initial"]["perturbation"]["shells"][0]
+        shells = doc["initial"]["perturbation"]["shells"]
+        shells.insert(
+            0, {"shell": "2", "displacement": shell["velocity"], "velocity": shell["displacement"]}
+        )
+        model = doc["model"]
+        second = copy.deepcopy(model["shells"][0])
+        second.update(id="2", geometry="2")
+        second["layers"][0]["id"] = "2"
+        model["geometry"].append(dict(model["geometry"][0], id="2"))
+        model["shells"].append(second)
+        write("initial-reversed")
+        shells[0]["shell"] = "1"
+        write("initial-duplicate")
+        model["geometry"].pop()
+        model["shells"].pop()
+        shells.pop(0)
         shell["displacement"] = {
             "kind": "half_cells",
             "cells": [

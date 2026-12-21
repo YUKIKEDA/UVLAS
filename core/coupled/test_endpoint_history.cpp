@@ -312,19 +312,53 @@ void check_initial_fields(const CaseConditions& input) {
         {uvlas::app::acquisition.catalog.token, {16384, 100000}, 100000}, 1000000, cap};
     std::optional<std::int64_t> node;
     io::DocumentBudget memory{uvlas::app::memory_bytes};
+    const auto pg = make_plate(Q(1, 8), false, 1);
+    const std::array patches{pg.trial().patch};
     auto read = [&](const CaseConditions& source) {
-        return io::read_initial_shell(source.source.input().catalog(), source.matched, 1, plate().t,
-                                      cfg, memory, node);
+        return io::read_initial_shells(source.source.input().catalog(), source.matched, patches,
+                                       cfg, memory, node);
     };
     PgPolynomialField d, v;
     d.r.push_back({{2, 0}, {0, 0, Q(1, 100)}});
     v.r.push_back({{2, 0}, {0, 0, Q(1, 50)}});
-    const auto expected = take(initial_increment(plate().t, d, v, cap));
-    for (const auto& fields : {take(read(input)), take(read(CaseConditions("initial-cells")))}) {
-        REQUIRE(fields.displacement == expected.displacement);
-        REQUIRE(fields.velocity == expected.velocity);
+    const auto expected = take(initial_increment(pg.t, d, v, cap));
+    const auto id = pg.chart.data().id;
+    const auto r = pg.free(pg.reference);
+    const PgValues u(r.size());
+    for (const auto& changes : {take(read(input)), take(read(CaseConditions("initial-cells")))}) {
+        REQUIRE(changes.size() == 1);
+        REQUIRE(changes.front().field.displacement == expected.displacement);
+        REQUIRE(changes.front().field.velocity == expected.velocity);
+        const auto state = take(initial_on_chart(pg.chart, {id, r}, {id, u}, changes, cap));
+        REQUIRE(state.velocity == expected.velocity);
+        REQUIRE(state.chart == id);
+        REQUIRE(state.position.size() == pg.reference.size());
+        for (std::size_t j = 0; j < pg.reference.size(); ++j)
+            for (unsigned k = 0; k < 3; ++k)
+                REQUIRE(state.position[j][k] - pg.reference[j][k] == expected.displacement[j][k]);
+        REQUIRE(take(pg.chart.position({id, state.free_position}, cap)) == state.position);
+        REQUIRE(take(pg.chart.tangent({id, state.free_velocity}, cap)) == state.velocity);
     }
-    const auto scaled = take(read(CaseConditions("initial-units")));
+    const std::array pair{patches.front(), PgGlobalPatch{2, pg.t, pg.p, pg.frame}};
+    auto both = [&](const CaseConditions& source) {
+        return io::read_initial_shells(source.source.input().catalog(), source.matched, pair, cfg,
+                                       memory, node);
+    };
+    const CaseConditions reversed("initial-reversed");
+    const auto ordered = take(both(reversed));
+    REQUIRE(ordered.size() == 2);
+    REQUIRE(ordered[0].physical == 1);
+    REQUIRE(ordered[1].physical == 2);
+    REQUIRE(ordered[0].field.displacement == expected.displacement);
+    REQUIRE(ordered[1].field.displacement == expected.velocity);
+    REQUIRE(ordered[0].field.velocity == expected.velocity);
+    REQUIRE(ordered[1].field.velocity == expected.displacement);
+    for (const auto& invalid :
+         {both(input), read(reversed), both(CaseConditions("initial-duplicate"))}) {
+        REQUIRE_FALSE(invalid);
+        REQUIRE(invalid.error().code == Code::InvalidInput);
+    }
+    const auto scaled = take(read(CaseConditions("initial-units"))).at(0).field;
     auto small = expected.displacement;
     for (auto& xyz_value : small)
         for (auto& component : xyz_value)
@@ -339,9 +373,9 @@ void check_initial_fields(const CaseConditions& input) {
     const auto narrow = read(CaseConditions("zero-width"));
     REQUIRE_FALSE(narrow);
     REQUIRE(narrow.error().code == Code::PrecisionUnresolved);
-    const auto stale = io::read_initial_shell(input.source.input().catalog(),
-                                              CaseConditions("initial-units").matched, 1, plate().t,
-                                              cfg, memory, node);
+    const auto stale = io::read_initial_shells(input.source.input().catalog(),
+                                               CaseConditions("initial-units").matched, patches,
+                                               cfg, memory, node);
     REQUIRE_FALSE(stale);
     REQUIRE(stale.error().code == Code::StaleGeneration);
 }
