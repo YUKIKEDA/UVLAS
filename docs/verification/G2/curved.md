@@ -21,3 +21,29 @@
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 docs/verification/G2/curved.py
 ctest --test-dir build/g1 -R 'g2.geometry|g2.vibration' -V
 ```
+
+## 追加検査　格子差が予算を超えた場合
+
+4×8×1と6×12×2では2次の差が0.927%で、[数値予算](../../requirements/acceptance-criteria.md)の0.4%を超えた。この格子を振動の判定には使わない。
+
+[追加計算](refine.txt)では面内16×32を基準とし、厚さ方向は同じ面内格子での外部FEMの2分割、面内はUVLASの20×40、求積は5点と6点で比較した。各方向で細かい方を分母にして、差の絶対値の比をモードごとに足す。厚さ方向の差には両ソルバーの実装差も含む。求積は2つの面内格子の大きい方を使った。
+
+| モード | 16×32でのUVLAS (Hz) | 外部FEM 16×32×2 (Hz) | 20×40でのUVLAS (Hz) | 変化の合計 |
+|---|---:|---:|---:|---:|
+| 1次 | 1.56598 | 1.56537 | 1.56578 | 0.0515% |
+| 2次 | 6.57642 | 6.55468 | 6.57491 | 0.3546% |
+| 3次 | 9.56159 | 9.54825 | 9.56020 | 0.1543% |
+
+## 追加検査　初期ひずみを持つ層の境界
+
+[別の外部FEM計算](prestrain.py)では曲面上の下層20 mmと上層30 mmに異なる初期Greenひずみを与えた。各層に独立の27節点要素を使い、変位ゼロと指定変位の2状態を比べた。[参照値](prestrain.json)に対する最大相対差は、中央節点の内力9成分で3.2×10⁻¹²未満、界面両側の第2 Piola–Kirchhoff応力で4.5×10⁻¹⁴未満。変位を指定した検査であり、積層構造全体の平衡は2.4で照合する。
+
+```bash
+q=docs/verification/G2
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 "$q/prestrain.py"
+cmake --build build/g1 --target refine_modes
+build/g1/refine_modes
+python3 "$q/budget.py"
+```
+
+最後のコマンドは保存済みの外部FEMとUVLASの結果を集計する。refine_modesの各行は弦方向の分割数、求積点数、1次から3次の振動数（Hz）の順。

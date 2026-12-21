@@ -78,7 +78,19 @@ print(
             "skfem": fem.__version__,
             "numpy": np.__version__,
             "scipy": scipy.__version__,
-            "results": [response(*n) for n in [(1, 2, 1), (2, 4, 1), (4, 8, 1), (6, 12, 2)]],
+            "results": [
+                response(*n)
+                for n in [
+                    (1, 2, 1),
+                    (2, 4, 1),
+                    (4, 8, 1),
+                    (6, 12, 2),
+                    (6, 12, 1),
+                    (8, 16, 1),
+                    (8, 16, 2),
+                    (16, 32, 2),
+                ]
+            ],
         },
         indent=2,
         allow_nan=False,

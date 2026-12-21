@@ -134,6 +134,90 @@ void through_thickness() {
     check((iso.global - expected(.5) * target).norm() < 1e-7, "isotropic curved stress");
 }
 
+// G2 2.2: independent layerwise Hex27 integration in
+// docs/verification/G2/prestrain.py. Test prescribed fields at both zero
+// and nonzero displacement; these states need not be in equilibrium.
+void prestrain(double amplitude, double energy, const Matrix& center, const Matrix& below,
+               const Matrix& above) {
+    Plate p{1, 1, .5, 1., .05, 0, 0, 0};
+    p.layers = {{.02,
+                 0,
+                 2700,
+                 1e8,
+                 1e8,
+                 1e8,
+                 .25,
+                 .25,
+                 .25,
+                 4e7,
+                 4e7,
+                 4e7,
+                 {.001, .002, -.001, -.0002, .0003, .0004}},
+                {.03,
+                 0,
+                 2700,
+                 1.8e8,
+                 1.8e8,
+                 1.8e8,
+                 .2,
+                 .2,
+                 .2,
+                 7.5e7,
+                 7.5e7,
+                 7.5e7,
+                 {-.0008, .0012, .0018, .0005, -.0006, .0007}}};
+    auto q = reference(p);
+    Points u = Points::Zero(q.rows(), 3);
+    const double h = .5 * p.thickness;
+    for (Eigen::Index row = 0; row < q.rows(); row += 3) {
+        const double x = q(row, 0), y = q(row, 1);
+        q(row, 2) = .1 * y * y;
+        u.row(row) << .003 * x * y, .002 * y * y, .005 * y * (1 - y) + .001 * x;
+        u.row(row + 1) << .004 * h, -.006 * h * y, 0;
+        u(row + 2, 2) = .04 * h * h;
+    }
+    p.geometry = q;
+    u *= amplitude;
+    const auto state = assemble_displacement(p, u, 6);
+    const auto lower = layer_stress(p, u, 0, 0, 0, 0, 0, 1);
+    const auto upper = layer_stress(p, u, 0, 0, 0, 0, 1, -1);
+    const Matrix force = state.internal.middleRows<3>(12);
+    const double force_error = ((force - center).array() / center.array()).abs().maxCoeff();
+    const double lower_error = (lower.global - below).norm() / below.norm();
+    const double upper_error = (upper.global - above).norm() / above.norm();
+    const double energy_error = std::abs(state.energy / energy - 1);
+    std::cout << "Hex27 scale " << amplitude << " relative errors (energy, force, lower, upper) "
+              << energy_error << ' ' << force_error << ' ' << lower_error << ' ' << upper_error
+              << '\n';
+    check(energy_error < 1e-9 && force_error < 1e-7, "prestrain energy or center forces");
+    check(lower_error < 1e-10 && upper_error < 1e-10, "prestrain interface stresses");
+}
+
+void compare_solid() {
+    // Frozen references from prestrain.json: energy, center r/d/b forces,
+    // global second Piola-Kirchhoff stress below and above zeta=-0.2.
+    prestrain(0, 13.707000000000006,
+              Matrix{{8.8554564116910115e+01, -3.4322165402267728e+02, 2.4787861258718294e+01},
+                     {1.9906167078672923e+04, -2.3596596556470624e+04, -1.0488717149912548e+05},
+                     {2.4487419163117924e+04, -7.5756017512188819e+03, -8.2591077475993356e+04}},
+              Matrix{{-1.6000000000000000e+05, 1.8308684299863802e+04, -2.2288833060703757e+04},
+                     {1.8308684299863802e+04, -2.3128712871287132e+05, -5.5128712871287142e+04},
+                     {-2.2288833060703757e+04, -5.5128712871287156e+04, -8.7128712871286989e+03}},
+              Matrix{{9.9999999999999709e+03, -8.3583123977639101e+04, 8.2090568192324121e+04},
+                     {-8.3583123977639101e+04, -2.7009900990099018e+05, -9.4009900990099020e+04},
+                     {8.2090568192324121e+04, -9.4009900990099020e+04, -3.9990099009900994e+05}});
+    prestrain(1, 77.22054584913874,
+              Matrix{{6.8058078874488274e+02, -1.3752308308970612e+04, 1.0961591488671329e+04},
+                     {1.5521089215803481e+05, -1.3324266709679572e+05, 6.7722081839099128e+03},
+                     {6.2060032572670039e+04, -4.5179020953840627e+04, 2.6405643651193102e+04}},
+              Matrix{{9.8009260000000562e+04, 3.2331284299863826e+04, 1.7793516693929583e+05},
+                     {3.2331284299863826e+04, 9.3214251287112740e+04, -1.7375295287128646e+05},
+                     {1.7793516693929583e+05, -1.7375295287128646e+05, 9.8172788712864742e+04}},
+              Matrix{{4.0759282500000932e+05, -5.7290748977639007e+04, 4.5751056819232437e+05},
+                     {-5.7290748977639007e+04, 2.5216654009898825e+05, -3.1643035099009954e+05},
+                     {4.5751056819232437e+05, -3.1643035099009954e+05, -2.8566491509899730e+05}});
+}
+
 void invalid() {
     auto p = curved();
     const auto x = reference(p);
@@ -161,6 +245,7 @@ int main() {
     try {
         rigid_and_mass();
         eigenstrain();
+        compare_solid();
         through_thickness();
         invalid();
     } catch (const std::exception& e) {
