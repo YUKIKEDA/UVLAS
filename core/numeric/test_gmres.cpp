@@ -26,12 +26,13 @@ struct Coupled final : KrylovOperator {
     Result<V> precondition(Input r, const std::stop_token&) const override {
         return V{(4 * r[0] - r[1]) / 19, (5 * r[1] - r[0]) / 19};
     }
-    Result<V> residual(Input x, const std::stop_token&) const override {
+    Result<V> residual(Input x, Input low, const std::stop_token&) const override {
         if (mode == Mode::Zero)
             return V{0, 0};
         if (mode == Mode::FalseEstimate)
             return V{2, 11.5};
-        return V{2 - 4 * x[0] + x[1], 11.5 - 1.5 * x[0] - 5 * x[1]};
+        return V{2 - 4 * x[0] + x[1] - 4 * low[0] + low[1],
+                 11.5 - 1.5 * x[0] - 5 * x[1] - 1.5 * low[0] - 5 * low[1]};
     }
 };
 constexpr std::array scale{2., 11.5};
@@ -85,5 +86,27 @@ TEST_CASE("A Krylov estimate never replaces the original physical residual", "[N
     REQUIRE(code(gmres(op, scale, 1e-12, {8192}, stop.get_token())) == Code::Cancelled);
     REQUIRE(code(gmres(op, std::array{0., 1.}, 1e-12, {8192})) == Code::InvalidInput);
     REQUIRE(gmres(op, scale, 1e-12, {8192, 64, 4}));
+}
+TEST_CASE("A physical residual can require a retained correction below one ulp", "[N4-05]") {
+    struct Third final : KrylovOperator {
+        Result<V> apply(Input x, const std::stop_token&) const override {
+            return V{3 * x[0]};
+        }
+        Result<V> precondition(Input r, const std::stop_token&) const override {
+            return V{r[0]};
+        }
+        Result<V> residual(Input x, Input low, const std::stop_token&) const override {
+            return V{std::fma(-3., x[0], 1.) - 3 * low[0]};
+        }
+    };
+    auto result = gmres(Third{}, std::array{1.}, 1e-30, {8192, 1, 5});
+    REQUIRE(result);
+    REQUIRE(result->low.size() == 1);
+    REQUIRE(result->value[0] == 1. / 3.);
+    const double lost = std::ldexp(1., -54);
+    REQUIRE(std::fma(-3., result->value[0], 1.) == lost);
+    REQUIRE(std::abs(result->low[0] - lost / 3.) < 1e-31);
+    REQUIRE(result->maximum_scaled <= 1e-30);
+    REQUIRE(result->cycles == 2);
 }
 } // namespace

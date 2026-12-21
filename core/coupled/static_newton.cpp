@@ -62,25 +62,37 @@ class Linear final : public numeric::KrylovOperator {
             std::swap(i, j);
         return j * (j + 1) / 2 + i;
     }
-    V action(Input x, bool residual, const std::stop_token& stop) const {
+    V action(Input x, Input low, bool residual, const std::stop_token& stop) const {
         if (x.size() != system.order)
             throw Failure(Code::InvalidInput, "j1.newton.order");
         PgValues d(x.size() / 3);
         Q magnitude{};
         for (std::size_t i = 0; i < x.size(); ++i) {
-            entry(d, i) = finite(x[i]);
+            entry(d, i) = Q(finite(x[i])) + (low.empty() ? Q(0) : Q(finite(low[i])));
             magnitude += abs(entry(d, i));
         }
         const auto air = take(detail::aerodynamic_action(
             trial, base.position, {trial.chart.data().id, d}, flow, limits.tangent, stop));
+        // Every finite binary64 entry is dyadic. Share its largest
+        // denominator so that the packed stiffness product stays exact
+        // without a rational reduction for each scalar multiply.
+        PlateInteger common = 1;
+        for (std::size_t j = 0; j < x.size(); ++j)
+            common = std::max(common, denominator(entry(d, j)));
+        std::vector<PlateInteger> scaled(x.size());
+        for (std::size_t j = 0; j < x.size(); ++j) {
+            const auto& value = entry(d, j);
+            scaled[j] = numerator(value) * (common / denominator(value));
+        }
+        const Q factor = system.scale / common;
         V y(x.size());
         for (std::size_t i = 0; i < x.size(); ++i) {
             if (stop.stop_requested())
                 throw Failure(Code::Cancelled, "j1.newton.action");
-            Q total = 0;
+            PlateInteger sum = 0;
             for (std::size_t j = 0; j < x.size(); ++j)
-                total += system.tangent[index(i, j)] * entry(d, j);
-            total = total * system.scale + entry(air.dual.free_force, i);
+                sum += system.tangent[index(i, j)] * scaled[j];
+            Q total = sum * factor + entry(air.dual.free_force, i);
             if (residual) {
                 total = -entry(base.dual.free_force, i) - total;
                 const Q uncertainty = entry(base.free_width, i) + entry(air.free_width, i) +
@@ -113,6 +125,19 @@ public:
         if (lu.info() != Eigen::Success)
             throw Failure(Code::FactorizationFailed, "j1.newton.factor");
     }
+    // Use one fixed nonsingular left scaling throughout a line search.
+    // This is only the merit function. Acceptance of equilibrium always
+    // uses unpreconditioned physical forces, including their radii.
+    double merit(const Balance& state, const std::stop_token& stop) const {
+        V r(system.order);
+        for (std::size_t i = 0; i < r.size(); ++i)
+            r[i] = as_double(entry(state.dual.free_force, i));
+        const auto scaled = take(precondition(r, stop));
+        double result = 0;
+        for (double d : scaled)
+            result = std::hypot(result, d);
+        return finite(result);
+    }
     numeric::Result<V> precondition(Input x, const std::stop_token&) const override {
         const Eigen::Map<const Eigen::VectorXd> rhs(x.data(), static_cast<Eigen::Index>(x.size()));
         const Eigen::VectorXd d = lu.solve(rhs);
@@ -121,16 +146,19 @@ public:
         return V(d.data(), d.data() + d.size());
     }
     numeric::Result<V> apply(Input x, const std::stop_token& stop) const override {
-        return action(x, false, stop);
+        return action(x, {}, false, stop);
     }
-    numeric::Result<V> residual(Input x, const std::stop_token& stop) const override {
-        if (std::ranges::all_of(x, [](double a) { return a == 0; })) {
+    numeric::Result<V> residual(Input x, Input low, const std::stop_token& stop) const override {
+        if (low.size() != x.size())
+            throw Failure(Code::InvalidInput, "j1.newton.order");
+        if (std::ranges::all_of(low, [](double a) { return a == 0; }) &&
+            std::ranges::all_of(x, [](double a) { return a == 0; })) {
             V out(x.size());
             for (std::size_t i = 0; i < x.size(); ++i)
                 out[i] = -as_double(entry(base.dual.free_force, i));
             return out;
         }
-        return action(x, true, stop);
+        return action(x, low, true, stop);
     }
 };
 } // namespace
@@ -170,15 +198,16 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
         const auto step =
             take(numeric::gmres(op, scales, options.force_relative / 20, options.krylov, stop));
         double largest = 0;
-        for (auto d : step.value)
-            largest = std::max(largest, std::abs(d));
+        for (std::size_t i = 0; i < step.value.size(); ++i)
+            largest = std::max(largest, std::abs(step.value[i]) + std::abs(step.low[i]));
         const double correction = finite(largest / options.length_scale);
+        const double initial_merit = op.merit(out.solution, stop);
         double fraction = 1;
         bool accepted = false;
         for (unsigned line = 0; line < options.line_trials; ++line, fraction /= 2) {
             PgValues next = out.free;
             for (std::size_t i = 0; i < step.value.size(); ++i)
-                entry(next, i) += Q(fraction) * Q(step.value[i]);
+                entry(next, i) += Q(fraction) * (Q(step.value[i]) + Q(step.low[i]));
             auto candidate = test({seed.id, next});
             if (!candidate) {
                 if (candidate.error().code == Code::GeometryInvalid)
@@ -189,7 +218,7 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
             const auto observation = finite(change(out.solution, *candidate) / options.force_scale);
             const bool done = error <= bound && correction <= options.correction_relative &&
                               observation <= options.observation_relative && fraction == 1;
-            if (!done && error > (1 - 1e-4 * fraction) * current)
+            if (!done && op.merit(*candidate, stop) > (1 - 1e-4 * fraction) * initial_merit)
                 continue;
             out.solution = std::move(*candidate);
             out.free = std::move(next);

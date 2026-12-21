@@ -49,6 +49,7 @@ add_library(uvlas_operators STATIC
     io/schema.cpp
     io/schema_dimensions.cpp
     io/static_plate.cpp
+    io/prepare_static_plate.cpp
     coupled/startup.cpp
     coupled/static_j1.cpp
     coupled/static_newton.cpp

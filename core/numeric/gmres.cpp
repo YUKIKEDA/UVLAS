@@ -1,5 +1,7 @@
 #include "numeric/gmres.hpp"
 
+#include "numeric/precision.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -53,18 +55,19 @@ Result<Correction> gmres(const KrylovOperator& op, std::span<const double> scale
     const auto m = std::min<std::size_t>(budget.restart, n);
     // Two bases, Hessenberg, rotations and live scratch including candidate.
     const auto slots = budget.bytes / sizeof(double);
-    if (n > slots / (2 * m + 12) || m + 1 > (slots - n * (2 * m + 12)) / (m + 5))
+    if (n > slots / (2 * m + 13) || m + 1 > (slots - n * (2 * m + 13)) / (m + 5))
         throw Failure(Code::ResourceExceeded, "gmres.storage");
     Correction out{};
     out.value.resize(n);
-    auto call = [&](auto method, const V& x, bool count = true) {
+    out.low.resize(n);
+    auto call = [&](auto method, const V& x, bool count, auto... extra) {
         check_stop();
         if (count) {
             if (out.actions >= budget.actions)
                 throw Failure(Code::ResourceExceeded, "gmres.actions");
             ++out.actions;
         }
-        auto r = (op.*method)(x, stop);
+        auto r = (op.*method)(x, extra..., stop);
         if (!r)
             throw r.error();
         check_stop();
@@ -75,7 +78,8 @@ Result<Correction> gmres(const KrylovOperator& op, std::span<const double> scale
         return std::move(*r);
     };
     auto certify = [&]() {
-        out.residual = call(&KrylovOperator::residual, out.value);
+        out.residual =
+            call(&KrylovOperator::residual, out.value, true, std::span<const double>(out.low));
         out.maximum_scaled = 0;
         for (std::size_t i = 0; i < n; ++i)
             out.maximum_scaled =
@@ -98,7 +102,7 @@ Result<Correction> gmres(const KrylovOperator& op, std::span<const double> scale
             if (budget.actions - out.actions < 2)
                 throw Failure(Code::ResourceExceeded, "gmres.actions");
             z[j] = call(&KrylovOperator::precondition, v[j], false);
-            auto w = call(&KrylovOperator::apply, z[j]);
+            auto w = call(&KrylovOperator::apply, z[j], true);
             for (std::size_t i = 0; i <= j; ++i)
                 H(i, j) = 0;
             for (unsigned pass = 0; pass < 2; ++pass) {
@@ -133,7 +137,19 @@ Result<Correction> gmres(const KrylovOperator& op, std::span<const double> scale
                 y[k] = checked(b / H(k, k));
             }
             for (std::size_t k = 0; k <= j; ++k)
-                add(out.value, y[k], z[k]);
+                for (std::size_t i = 0; i < n; ++i) {
+                    const auto product = two_product(y[k], z[k][i]);
+                    if (!product)
+                        throw product.error();
+                    const auto sum = two_sum(out.value[i], product->hi);
+                    if (!sum)
+                        throw sum.error();
+                    const auto pair = two_sum(sum->hi, out.low[i] + (sum->lo + product->lo));
+                    if (!pair)
+                        throw pair.error();
+                    out.value[i] = pair->hi;
+                    out.low[i] = pair->lo;
+                }
             if (certify())
                 return out;
             break;

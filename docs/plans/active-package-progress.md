@@ -1,6 +1,6 @@
 # UVLAS 製品実装のWBS
 
-**完了 17 / 50 件、残り33件。作業中12件、未着手21件。先行条件のない行は全て着手済み。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
+**完了 17 / 50 件、残り33件。作業中13件、未着手20件。先行条件のない行は全て着手済み。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
 
 **ゴール**　PG-ANCFとUVLMをJ1で連成するC++23本体を新規に構築し、WindowsとLinuxのCLI・Pythonから、同じ実務モデルの静的平衡、過渡、再開、フラッタ探索を再現する。独立比較、実験、全探索の時間・メモリを含む[実務受入](../requirements/practical-acceptance-plan.md)を全て満たす。
 
@@ -17,7 +17,7 @@
 
 ## 現在の作業
 
-静的連成までの残りはG1の13件。入力、シェル、空力を並行している。平板のPG係数を有限翼の計算に接続した。片持ち板の反力を独立計算と照合した。指定後流の片持ち板で変形と荷重を同時に更新し、迎角0度と±1度の静的平衡を求めた。Caseからの実行とCLI・Pythonの照合が残る。G2では梁の独立検証を完了した。G3では初期微分の小系を検証した。G4では既知の全根との照合を終えた。G5の計測計画とG6の実験資料の審査を完了した。実測と実験合否はそれぞれ5.3〜5.4、6.3に残る。
+静的連成までの残りはG1の13件。入力、シェル、空力を並行している。平板のPG係数を有限翼の計算に接続した。片持ち板の反力を独立計算と照合した。指定後流の片持ち板で変形と荷重を同時に更新し、迎角0度と±1度の静的平衡を求めた。平板CaseとSI別ファイルから形状、材料、流れを読み込んだ。数値設定の反映とCLI・Pythonの照合が残る。G2では梁の独立検証を完了した。G3では初期微分の小系を検証した。G4では既知の全根との照合を終えた。G5の計測計画とG6の実験資料の審査を完了した。実測と実験合否はそれぞれ5.3〜5.4、6.3に残る。
 
 ## G1　静的連成
 
@@ -31,7 +31,7 @@
 | 1.1b | 1.1a | [完了 #719](https://github.com/YUKIKEDA/UVLAS/actions/runs/50844406856) | [単位表記・有理倍率・πの累乗](../verification/G1/unit-recipes.md)を独立値と照合 |
 | 1.1c | 1.1b | [完了 #756](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853477664) | Caseと別ファイルの[原文](../../core/io/test_document.cpp)、[数量の対応](../../core/io/test_si_map.cpp)、[SI換算](../../core/io/test_si_value.cpp)を検証 |
 | 1.1d | 1.1c | [作業中 #752](https://github.com/YUKIKEDA/UVLAS/issues/752) | [196分岐・822欄の型別辞書](../../core/io/test_schema.cpp)で数量を列挙。独立参照821数量をSI変換。[直接参照8種](../../core/io/test_references.cpp)を取得。[3形式のJSON](../../core/io/test_external_json.cpp)を検査。[Gmshの本体と対応表](../../core/io/test_gmsh.cpp)を照合。[Nastranの17種](../../core/io/test_nastran.cpp)を照合。[定常平板の290数量](../../core/io/test_static_plate.cpp)を照合。外部入力の物理量の一致と履歴が残る |
-| 1.1 | 1.1d | 待ち | 独立ビルドのCLIとPythonからCaseとSI別ファイルを読み、参照解決、誤参照の拒否、資源上限を照合 |
+| 1.1 | 1.1d | [作業中 #810](https://github.com/YUKIKEDA/UVLAS/issues/810) | [平板Caseの準備](../../core/io/test_static_plate.cpp)を検証。独立ビルドのCLIとPythonからCaseとSI別ファイルを読み、参照解決、誤参照の拒否、資源上限を照合 |
 | 1.2 | — | 完了 | PGの両方向の直接持上げと基本場を独立な係数表と照合 |
 | 1.3a | 1.2 | [完了 #721](https://github.com/YUKIKEDA/UVLAS/actions/runs/50846516496) | アンカーと30必須場、並進3列を全背景で照合 |
 | 1.3b | 1.3a | [完了 #731](https://github.com/YUKIKEDA/UVLAS/actions/runs/50850676034) | [有理階数、全活動行の復元と包含](../../core/structure/test_pg_rank.cpp)を独立消去と照合 |
@@ -48,8 +48,8 @@
 | 1.7 | 1.7c | [作業中 #757](https://github.com/YUKIKEDA/UVLAS/issues/757) | [12種の幾何量の誤差上限と世代](../../core/aero/test_packet.cpp)を照合し、[共有点への微分の散布](../../core/aero/test_scatter.cpp)を独立に検証 |
 | 1.8 | 1.7 | [作業中 #760](https://github.com/YUKIKEDA/UVLAS/issues/760) | P1の全呼出しの資源上限を検査し、W-P1先頭を含む非貫通、循環と定常全荷重を独立翼計算と比較。[矩形小系](../../core/aero/test_steady.cpp)は検証済み。[有限翼の同格子6条件132量](../../core/aero/test_wing.cpp)で外部計算との最大相対差は0.00446%。[P1核の経路別予算](../../core/aero/test_packet.cpp)と定常小系の全呼出しを検査。CI待ち |
 | 1.9 | 1.3、1.7 | [作業中 #777](https://github.com/YUKIKEDA/UVLAS/issues/777) | [非一致格子の固定物質点](../../core/coupled/test_pg_transfer.cpp)で位置・法線の微分、転置の仮想仕事・合力・モーメントを照合。[平板から有限翼への2語変換](../../core/coupled/test_pg_wing.cpp)を独立な矩形翼と比較。切断曲面で根号の誤差上限と局所変形を検証。CI待ち |
-| 1.10 | 1.6、1.8、1.9 | [作業中 #795](https://github.com/YUKIKEDA/UVLAS/issues/795) | [J1の同一試行点](../../core/coupled/test_static_j1.cpp)で迎角0度と±1度の残差・仮想仕事と棄却後の再試行を検証。[全翼の陰的循環と空力接線](../../core/aero/test_wing_tangent.cpp)を独立に検証。構造と空力の接線を結合し、循環2列を明示した小系、216自由行と反力の両側差分を照合。[再始動GMRES](../../core/numeric/test_gmres.cpp)は原残差で検証。CI待ち |
-| 1.11 | 1.1、1.10 | [作業中 #807](https://github.com/YUKIKEDA/UVLAS/issues/807) | [内部の静的平衡](../../core/coupled/test_static_newton.cpp)で支持反力と翼端変位を検証。 迎角0度と±1度の片持ち翼をCLI・Pythonで解き、観測と停止理由を照合 |
+| 1.10 | 1.6、1.8、1.9 | [作業中 #795](https://github.com/YUKIKEDA/UVLAS/issues/795) | [J1の同一試行点](../../core/coupled/test_static_j1.cpp)で迎角0度と±1度の残差・仮想仕事と棄却後の再試行を検証。[全翼の陰的循環と空力接線](../../core/aero/test_wing_tangent.cpp)を独立に検証。構造と空力の接線を結合し、循環2列を明示した小系、216自由行と反力の両側差分を照合。[再始動GMRES](../../core/numeric/test_gmres.cpp)は2語で補正を保持し原残差で検証。CI待ち |
+| 1.11 | 1.1、1.10 | [作業中 #807](https://github.com/YUKIKEDA/UVLAS/issues/807) | [内部の静的平衡](../../core/coupled/test_static_newton.cpp)で支持反力と翼端変位を検証。[厚さ20 mmの平板](../../core/io/test_static_plate.cpp)は積分則・許容差・後流刻みを試験側で指定。迎角0度と±1度の片持ち翼をCLI・Pythonで解き、観測と停止理由を照合 |
 | 1.12 | 1.11、2.1 | 待ち | 構造、空力、求積、後流を個別に細分し、独立比較と合算誤差を判定 |
 
 ## G2　実構造
