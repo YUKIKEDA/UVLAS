@@ -41,7 +41,7 @@
 | 1.3 | 1.3e | [作業中 #765](https://github.com/YUKIKEDA/UVLAS/issues/765) | [共通外周の全厚位置トレース](../../core/structure/test_pg_trace.cpp)、部分接合と転置力の仕事を検証。CI待ち |
 | 1.4 | 1.3 | [作業中 #770](https://github.com/YUKIKEDA/UVLAS/issues/770) | [積層シェルの質量・内力・接線](../../core/structure/test_pg_material.cpp)を指定点で解析解と差分に照合。積分の収束と点間を含む反転検出が残る |
 | 1.5 | — | 完了 | N4の精度保持、原残差、失敗時の親状態不変を小系で検査 |
-| 1.6 | 1.4、1.5 | [作業中 #773](https://github.com/YUKIKEDA/UVLAS/issues/773) | [4パッチ閉路の疎チャート](../../core/structure/test_pg_chart.cpp)と拘束仕事を検証。[片持ち板の独立KKT](../../core/structure/test_pg_plate_action.cpp)で厚さ1/8・1/64の純曲げと反力を照合。[一様引張](../../core/structure/test_pg_equilibrium.cpp)で216自由行の非線形平衡を照合。[一般曲げの接線](https://github.com/YUKIKEDA/UVLAS/issues/798)と積分の認定が残る |
+| 1.6 | 1.4、1.5 | [作業中 #773](https://github.com/YUKIKEDA/UVLAS/issues/773) | [4パッチ閉路の疎チャート](../../core/structure/test_pg_chart.cpp)と拘束仕事を検証。[片持ち板の独立KKT](../../core/structure/test_pg_plate_action.cpp)で厚さ1/8・1/64の純曲げと反力を照合。[一様引張](../../core/structure/test_pg_equilibrium.cpp)で216自由行の非線形平衡を照合。[全216自由行の接線](../../core/structure/test_pg_stiffness.cpp)を原作用と照合。積分の認定が残る |
 | 1.7a | — | 完了 | 有向辺、別名、後縁所有、速度と全微分を独立に照合 |
 | 1.7b | 1.7a | [完了 #720](https://github.com/YUKIKEDA/UVLAS/actions/runs/50844782774) | 参照・現在配置とも全域で交差と接触を独立幾何と照合 |
 | 1.7c | 1.7b | 作業中 | [正半径の近接核](../../core/aero/test_induction.cpp)、[遠方12次・8次求積](../../core/aero/test_gauss.cpp)、[理想核と照会](../../core/aero/test_query.cpp)を検査。CI待ち |

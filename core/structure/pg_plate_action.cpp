@@ -1,6 +1,6 @@
 #include "structure/pg_plate_action.hpp"
 
-#include "structure/pg_chart_detail.hpp"
+#include "structure/pg_plate_detail.hpp"
 
 #include <map>
 #include <utility>
@@ -8,7 +8,7 @@
 namespace uvlas::structure::shell {
 namespace {
 using namespace chart_detail;
-using Exponent = std::array<unsigned, 3>;
+using namespace plate_detail;
 using Poly = std::map<Exponent, Q>;
 using Field = std::array<std::array<Poly, 3>, 3>;
 struct Cell {
@@ -124,11 +124,8 @@ Response stvk(const Cell& cell, const Q& lambda, const Q& mu, Work& work) {
     work.check(out.energy);
     return out;
 }
-struct Dimensions {
-    unsigned cells;
-    PgTriple half;
-    Q volume, area;
-};
+} // namespace
+namespace plate_detail {
 Dimensions dimensions(const PlateTrial& trial, Work& work) {
     const auto& patch = trial.patch;
     const auto& g = trial.chart.equations().data();
@@ -167,54 +164,7 @@ Dimensions dimensions(const PlateTrial& trial, Work& work) {
     const Q y = frame.length / count, x = y * graph.width;
     return {count, {x / 2, y / 2, h / 2}, x * y * h, y * h};
 }
-template <class Apply>
-void transform(const PgTransform& t, const Apply& apply, Work& work) {
-    const auto units = t.units();
-    const auto den = boost::multiprecision::cpp_int(1) << t.bits();
-    for (unsigned j = 0; j < t.basis().basis.size(); ++j)
-        for (unsigned i = 0; i <= j; ++i) {
-            work.charge();
-            const auto& u = units[j * (j + 1) / 2 + i];
-            if (u != 0)
-                apply(i, j, Q(boost::multiprecision::cpp_int(u), den));
-        }
-}
-template <class Gradient, class Face>
-void visit(const PlateTrial& trial, const Dimensions& d, const Gradient& gradient, const Face& face,
-           Work& work) {
-    const auto& b = trial.patch.transform.basis();
-    const Q scale = d.half[2] / trial.patch.frame.length;
-    const std::array<Q, 3> factor{1, scale, scale * scale / 2};
-    for (unsigned i = 0; i < b.basis.size(); ++i) {
-        for (const auto& term : b.basis[i]) {
-            work.charge();
-            const auto& r = b.rows.at(term.column);
-            const Exponent k{r.power.first, r.power.second, static_cast<unsigned>(r.field)};
-            const Q v = term.weight * factor.at(k[2]);
-            if (r.s + 1 == d.cells)
-                face(i, k, v);
-            for (unsigned j = 0; j < 3; ++j)
-                if (k[j] > 0) {
-                    auto reduced = k;
-                    --reduced[j];
-                    const Q derivative = v * k[j] / d.half[j];
-                    work.check(derivative);
-                    gradient(i, r.s * d.cells + r.t, j, reduced, derivative);
-                }
-        }
-    }
-}
-void traction(PgTriple& out, const EndTraction& load, const Dimensions& d, Exponent k, const Q& v,
-              Work& work) {
-    add(out, load.constant, v * d.area * mean(k, true), work);
-    ++k[2];
-    add(out, load.slope, v * d.area * d.half[2] * mean(k, true), work);
-}
-void integrate(PlateAction& out, const PlateTrial& trial, const PlateLoad& load,
-               const Dimensions& d, Work& work) {
-    const auto n = out.position.size();
-    const auto& t = trial.patch.transform;
-    const auto& iso = trial.material;
+std::pair<Q, Q> lame(const Isotropic& iso, Work& work) {
     if (!isfinite(iso.young) || !isfinite(iso.poisson))
         throw Code::Nonfinite;
     if (iso.young <= 0 || iso.poisson <= -1 || iso.poisson >= Scalar(1) / 2)
@@ -231,16 +181,44 @@ void integrate(PlateAction& out, const PlateTrial& trial, const PlateLoad& load,
         if (static_cast<Size>(magnitude) > work.cap.integer_bits)
             throw Code::ResourceExceeded;
     }
-    for (const auto* traction_field :
-         {&load.value.constant, &load.value.slope, &load.variation.constant, &load.variation.slope})
-        for (const auto& value : *traction_field)
-            work.check(value);
     const Q young(iso.young), nu(iso.poisson);
     work.check(young);
     work.check(nu);
     const Q lambda = young * nu / ((1 + nu) * (1 - 2 * nu)), mu = young / (2 * (1 + nu));
     work.check(lambda);
     work.check(mu);
+    return {lambda, mu};
+}
+} // namespace plate_detail
+namespace {
+template <class Apply>
+void transform(const PgTransform& t, const Apply& apply, Work& work) {
+    const auto units = t.units();
+    const auto den = boost::multiprecision::cpp_int(1) << t.bits();
+    for (unsigned j = 0; j < t.basis().basis.size(); ++j)
+        for (unsigned i = 0; i <= j; ++i) {
+            work.charge();
+            const auto& u = units[j * (j + 1) / 2 + i];
+            if (u != 0)
+                apply(i, j, Q(boost::multiprecision::cpp_int(u), den));
+        }
+}
+void traction(PgTriple& out, const EndTraction& load, const Dimensions& d, Exponent k, const Q& v,
+              Work& work) {
+    add(out, load.constant, v * d.area * mean(k, true), work);
+    ++k[2];
+    add(out, load.slope, v * d.area * d.half[2] * mean(k, true), work);
+}
+void integrate(PlateAction& out, const PlateTrial& trial, const PlateLoad& load,
+               const Dimensions& d, Work& work) {
+    const auto n = out.position.size();
+    const auto& t = trial.patch.transform;
+    const auto& iso = trial.material;
+    for (const auto* traction_field :
+         {&load.value.constant, &load.value.slope, &load.variation.constant, &load.variation.slope})
+        for (const auto& value : *traction_field)
+            work.check(value);
+    const auto [lambda, mu] = lame(iso, work);
     storage<PgTriple>(work, 10 * n, 3);
     const auto count = d.cells * d.cells;
     storage<Cell>(work, count);
