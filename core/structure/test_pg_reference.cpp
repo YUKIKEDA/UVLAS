@@ -191,7 +191,7 @@ TEST_CASE("PG point distinguishes invalid geometry, failed bounds and resource l
     REQUIRE(pg_reference(b, {0}, f, t, p, {visits, limits.integer_bits}));
     rejects(b, Code::ResourceExceeded, f, t, p, {visits - 1, limits.integer_bits});
     rejects(b, Code::ResourceExceeded, f, t, p, {limits.visits, 1});
-    const std::stop_source stop;
+    std::stop_source stop;
     stop.request_stop();
     rejects(b, Code::Cancelled, f, t, p, limits, stop.get_token());
     const auto invalid =
