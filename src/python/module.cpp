@@ -738,9 +738,11 @@ auto interruptible(core::Operation operation, const Call& call) {
     const auto failure = [operation](core::FailureCode code, std::string_view stage) -> Result {
         const core::Failure reason{code, operation};
         using Error = typename Result::error_type;
-        if constexpr (std::is_same_v<Error, core::Failure>)
+        if constexpr (std::is_same_v<Error, core::Failure>) {
+            // The core failure type has no stage field.
+            static_cast<void>(stage);
             return std::unexpected(reason);
-        else if constexpr (std::is_same_v<Error, uvlas::app::ResultInspectionFailure>)
+        } else if constexpr (std::is_same_v<Error, uvlas::app::ResultInspectionFailure>)
             return std::unexpected(Error{reason, stage});
         else
             return std::unexpected(Error{reason, stage, {}, {}});

@@ -529,12 +529,12 @@ TEST_CASE("Validated Case checks prepared records and reads its selected checkpo
         expect(load(memory, prepared, caps), Code::InvalidInput);
         records[index].key = "test";
     }
-    auto small = caps;
-    --small.fingerprints.maximum_records;
-    expect(load(memory, prepared, small), Code::ResourceExceeded);
-    small = caps;
-    --small.fingerprints.maximum_framed_bytes;
-    expect(load(memory, prepared, small), Code::ResourceExceeded);
+    auto reduced_caps = caps;
+    --reduced_caps.fingerprints.maximum_records;
+    expect(load(memory, prepared, reduced_caps), Code::ResourceExceeded);
+    reduced_caps = caps;
+    --reduced_caps.fingerprints.maximum_framed_bytes;
+    expect(load(memory, prepared, reduced_caps), Code::ResourceExceeded);
     core::ResourcePlan excessive{capacity + 1};
     const auto denied = load(excessive, prepared, caps);
     expect(denied, Code::ResourceExceeded);
@@ -578,7 +578,7 @@ TEST_CASE("Validated Case checks prepared records and reads its selected checkpo
     // NOLINTNEXTLINE(misc-const-correctness): MSVC 14.51 requires mutable request_stop().
     std::stop_source cancel;
     cancel.request_stop();
-    expect(load(excessive, prepared, small, cancel.get_token()), Code::Cancelled);
+    expect(load(excessive, prepared, reduced_caps, cancel.get_token()), Code::Cancelled);
     CHECK(diagnostic.pointer().empty());
     reference::write_file(saved / "chunk-node_id.bin", "12345678");
     expect(load(memory, prepared, caps), Code::CheckpointCorrupt);
@@ -767,11 +767,11 @@ TEST_CASE("Case restart rejects invalid relative paths and enforces bounded acqu
                                                {{21, 18, 2}, files}, plan, {}));
 
     core::ResourcePlan small_plan{18}; // Just the normalized bytes, no native scratch.
-    const auto small = cp::read_case_checkpoint_directory(
+    const auto over_budget = cp::read_case_checkpoint_directory(
         declared, input, fixture::fingerprints, limits, case_files, small_plan, {}, &diagnostic);
-    REQUIRE_FALSE(small);
-    CHECK(small.error().code == Code::ResourceExceeded);
-    CHECK(small.error().operation == core::Operation::Recover);
+    REQUIRE_FALSE(over_budget);
+    CHECK(over_budget.error().code == Code::ResourceExceeded);
+    CHECK(over_budget.error().operation == core::Operation::Recover);
     CHECK(diagnostic.stage == Stage::Open);
 
     const auto absent = acquired_case(parent, "", case_wire("", ""), false);
@@ -964,13 +964,13 @@ TEST_CASE("Resume carries the original wall and outer Newton counters across two
     reject(ResumeBudget::restore(saved, {18, false}, caps, 3 * second, cancel.get_token()),
            Code::Cancelled);
     constexpr auto max = std::numeric_limits<std::uint64_t>::max();
-    auto near = take(ResumeBudget::restore({max, max - 2, max, max - 1}, {max - 1, false},
-                                           {max, max, {}}, 1, {}));
-    REQUIRE(near.enter_newton(1, {}));
-    CHECK(take(near.snapshot(1, {})) == ResumeBudget::Record{max, max - 1, max, max});
-    const auto overflow = near.enter_newton(1, {});
+    auto near_limit = take(ResumeBudget::restore({max, max - 2, max, max - 1}, {max - 1, false},
+                                                 {max, max, {}}, 1, {}));
+    REQUIRE(near_limit.enter_newton(1, {}));
+    CHECK(take(near_limit.snapshot(1, {})) == ResumeBudget::Record{max, max - 1, max, max});
+    const auto overflow = near_limit.enter_newton(1, {});
     reject(overflow, Code::ResourceExceeded);
     CHECK_FALSE(overflow.error().details.resources);
-    CHECK(take(near.snapshot(1, {})).started_iterations == max);
-    reject(near.snapshot(max, {}), Code::ResourceExceeded);
+    CHECK(take(near_limit.snapshot(1, {})).started_iterations == max);
+    reject(near_limit.snapshot(max, {}), Code::ResourceExceeded);
 }
