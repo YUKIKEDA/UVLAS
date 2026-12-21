@@ -30,6 +30,7 @@ add_library(uvlas_operators STATIC
     structure/pg_dictionary.cpp
     structure/pg_partition.cpp
     structure/pg_partition_identity.cpp
+    structure/pg_quadrature.cpp
     structure/pg_rank.cpp
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
@@ -68,3 +69,4 @@ operator_test(pg_rank structure/test_pg_rank.cpp)
 operator_test(beam structure/test_beam.cpp)
 operator_test(pg_reference structure/test_pg_reference.cpp)
 operator_test(pg_partition structure/test_pg_partition.cpp)
+operator_test(pg_quadrature structure/test_pg_quadrature.cpp)
