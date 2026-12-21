@@ -150,7 +150,7 @@ TEST_CASE("All original traces and mandatory PG fields reconstructed exactly",
         REQUIRE(dictionary);
         const auto& data = dictionary->data();
         REQUIRE(data.cells.size() == 4 * n * n);
-        REQUIRE(data.original_columns == (n == 1 ? 122 : n == 2 ? 246 : 530));
+        REQUIRE(data.original_columns == (n == 1 ? 122U : n == 2 ? 246U : 530U));
         verify_extensions(data);
     }
 }
@@ -185,7 +185,7 @@ TEST_CASE("PG dictionary rejects short budgets and cancellation without publicat
         REQUIRE_FALSE(failed);
         CHECK(failed.error().code == Code::ResourceExceeded);
     }
-    const std::stop_source cancel;
+    std::stop_source cancel;
     cancel.request_stop();
     const auto stopped = PgDictionary::make(graph, limits, cancel.get_token());
     REQUIRE_FALSE(stopped);
