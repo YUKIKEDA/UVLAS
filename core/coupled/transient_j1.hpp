@@ -1,6 +1,8 @@
 #pragma once
+#include "aero/wake_history.hpp"
 #include "coupled/pg_motion.hpp"
 #include "structure/pg_dynamics.hpp"
+#include "structure/pg_history.hpp"
 
 namespace uvlas::coupled::j1 {
 struct TransientModel {
@@ -55,6 +57,9 @@ public:
 private:
     friend struct FrameBuilder;
     TransientParent() = default;
+    // A trial must name its actual predecessor when sealed. Do not
+    // retain an unbounded chain of prior frames for this check.
+    std::weak_ptr<const TransientParent> source_;
     PlateGrid grid_{};
     aero::detail::WakeGrowth::Owner wake_;
     structure::shell::PlateHistory current_{}, earlier_{};
@@ -98,4 +103,23 @@ struct TransientAction {
 [[nodiscard]] numeric::Result<TransientAction>
 transient_action(const TransientModel&, const TransientInput&, const TransientDirection&,
                  const TransientLimits&, const std::stop_token& stop = {}) noexcept;
+
+// Internal continuation after at least one interval. The caller still
+// owns nonlinear acceptance and whole-Case checkpoint compatibility.
+struct ParentHistory {
+    structure::shell::PlateBytes plate;
+    aero::detail::WakeBytes wake;
+    structure::PgTraceId digest{};
+};
+struct ParentHistoryLimits {
+    structure::shell::HistoryLimits plate;
+    std::uint64_t wake_bytes;
+};
+[[nodiscard]] numeric::Result<ParentHistory>
+save_transient_parent(const TransientModel&, const TransientAction&, const TransientLimits&,
+                      ParentHistoryLimits, const std::stop_token& stop = {}) noexcept;
+[[nodiscard]] numeric::Result<TransientParent::Owner>
+restore_transient_parent(const TransientModel&, transfer::Key, aero::ReleaseEpoch,
+                         const ParentHistory&, const TransientLimits&, ParentHistoryLimits,
+                         const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::coupled::j1
