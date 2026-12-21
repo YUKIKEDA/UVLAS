@@ -267,4 +267,40 @@ TEST_CASE("PG cantilever fails closed on a foreign basis, inverted state or insu
     REQUIRE(plate_action(a.trial(), x, x, {}, plan));
 }
 
+TEST_CASE("Mixed PG curvature fields preserve finite-deformation energy and every tangent row",
+          "[pg][SH-D04][SH-D05][N4-04]") {
+    const auto p = make_plate(Q(1, 64));
+    auto trial = p.trial();
+    trial.material.poisson = Scalar(1) / 4;
+    const auto id = p.chart.data().id;
+    auto x = p.reference;
+    PgValues v(x.size());
+    for (unsigned j = 0; j < 8; ++j)
+        for (unsigned k = 0; k < 3; ++k) {
+            p.mode(x, 19 + j, k, Q(1 + (j * 17 + k * 29) % 43, 400000));
+            p.mode(v, 19 + j, k, Q(1 + (j * 7 + k * 17) % 29, 131));
+            p.mode(x, 3 + j, k, Q(1 + (j * 29 + k * 7) % 43, 600000));
+            p.mode(v, 3 + j, k, Q(1 + (j * 23 + k * 19) % 29, 137));
+        }
+    const auto dr = p.free(v);
+    const Q step(1, 1048576);
+    auto shifted = [&](int offset) {
+        auto r = p.free(x);
+        for (std::size_t i = 0; i < r.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k)
+                r[i][k] += offset * step * dr[i][k];
+        return take(plate_action(trial, {id, r}, {id, dr}, {}, plan));
+    };
+    const auto a = shifted(-2), b = shifted(-1), c = shifted(0), d = shifted(1), e = shifted(2);
+    // StVK energy is quartic in the step. This derivative is exact,
+    // including the cubic internal force and arbitrary thickness powers.
+    REQUIRE(c.energy > 0);
+    REQUIRE(a.energy - 8 * b.energy + 8 * d.energy - e.energy ==
+            12 * step * dot(c.direction, c.residual.internal));
+    for (std::size_t i = 0; i < c.linearized.internal.size(); ++i)
+        for (unsigned k = 0; k < 3; ++k)
+            REQUIRE(a.residual.internal[i][k] - 8 * b.residual.internal[i][k] +
+                        8 * d.residual.internal[i][k] - e.residual.internal[i][k] ==
+                    12 * step * c.linearized.internal[i][k]);
+}
 } // namespace
