@@ -27,25 +27,37 @@ class Preparation {
 public:
     template <class Acquire>
     static numeric::Result<StaticInput> run(Acquire acquire, const StaticInputLimits& limits,
-                                            const std::stop_token& stop) noexcept try {
+                                            const std::stop_token& stop,
+                                            const ReferenceInput* source = nullptr) noexcept try {
         const auto poll = [&] {
             if (stop.stop_requested())
                 throw numeric::Failure{numeric::Code::Cancelled, "static.input"};
         };
         DocumentBudget budget{limits.document_bytes};
-        auto read = [&](SourceId source, Envelope kind, InputLimits policy) {
+        auto read = [&](SourceId id, Envelope kind, InputLimits policy) {
             poll();
             auto bytes = acquire(kind, policy.source, budget);
             std::optional<InputDiagnostic> diag;
-            return require(read_document(bytes, source, kind, policy, budget, diag));
+            return require(read_document(bytes, id, kind, policy, budget, diag));
         };
         auto si_limits = limits.si_document;
-        auto catalog = [&] {
-            auto document = read(limits.case_id, Envelope::Case, limits.case_document);
+        auto scan = [&](const InputDocument& document) {
             std::optional<CatalogIssue> issue;
             auto result = require(catalog_fields(document, limits.catalog, budget, stop, issue));
             si_limits = schema_detail::apply_quotas(document, si_limits);
             return result;
+        };
+        auto catalog = [&] {
+            if (!source)
+                return scan(read(limits.case_id, Envelope::Case, limits.case_document));
+            poll();
+            const auto& document = source->catalog_.source_;
+            const auto identity = document.identity();
+            if (!source->origin_ || !identity || identity->source.value != limits.case_id.value)
+                throw numeric::Failure{numeric::Code::InvalidInput, "static.source"};
+            if (!document.within_quotas(limits.case_document))
+                throw numeric::Failure{numeric::Code::ResourceExceeded, "static.source"};
+            return scan(document);
         }();
         if (!catalog.files().empty())
             return std::unexpected(numeric::Failure{numeric::Code::Unsupported, "static.external"});
@@ -74,6 +86,9 @@ public:
     } catch (...) {
         return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "static.input"});
     }
+    static numeric::Result<StaticInput> files(const ReferenceInput&, const std::filesystem::path&,
+                                              const StaticFileLimits&,
+                                              const std::stop_token&) noexcept;
 };
 } // namespace static_detail
 
@@ -88,40 +103,76 @@ numeric::Result<StaticInput> prepare_static_input(std::span<const std::byte> cas
         limits, stop);
 }
 
+namespace {
+using namespace reference_detail;
+void debit_path(U& paths, const std::filesystem::path& path) {
+    constexpr auto width = sizeof(std::filesystem::path::value_type);
+    const auto units = path.native().size();
+    admit(units <= paths / width);
+    debit(paths, units * width);
+}
+struct Request {
+    Origin origin;
+    Info before{};
+    std::vector<std::byte> bytes;
+    void pin(const std::filesystem::path& path, const std::optional<NativeId>& model,
+             DocumentBudget& budget, const std::stop_token& stop) {
+        before = pin_manifest(path, origin, budget, stop);
+        reference_detail::require(!model || *model != before.identity, Why::Duplicate);
+    }
+    std::span<const std::byte> read(U cap, const StaticFileLimits& limits, FileLimits total,
+                                    DocumentBudget& budget, const std::stop_token& stop) {
+        admit(before.length <= cap);
+        snapshot(origin.manifest, before, limits.si_file, total, budget, stop, bytes, nullptr);
+        return bytes;
+    }
+};
+} // namespace
+
 numeric::Result<StaticInput> prepare_static_files(const std::filesystem::path& case_path,
                                                   const std::filesystem::path& si_path,
                                                   const StaticFileLimits& limits,
                                                   const std::stop_token& stop) noexcept {
-    using namespace reference_detail;
-    Origin model, request;
-    Info before{};
+    Origin model;
+    Request request;
     auto total = limits.total;
-    std::vector<std::byte> bytes;
     return static_detail::Preparation::run(
         [&](Envelope kind, U cap, DocumentBudget& budget) -> std::span<const std::byte> {
             if (kind == Envelope::Case) {
                 auto paths = limits.path_bytes;
-                for (const auto* path : {&case_path, &si_path}) {
-                    constexpr auto width = sizeof(std::filesystem::path::value_type);
-                    const auto units = path->native().size();
-                    admit(units <= paths / width);
-                    debit(paths, units * width);
-                }
-                // Keep both identities pinned through the two snapshots. Never
-                // reopen a name to check a digest or to identify an alias.
+                debit_path(paths, case_path);
+                debit_path(paths, si_path);
+                // Pin both identities before reading either document.
                 const auto first = pin_manifest(case_path, model, budget, stop);
-                before = pin_manifest(si_path, request, budget, stop);
-                require(first.identity != before.identity, Why::Duplicate);
+                request.pin(si_path, model.identity, budget, stop);
                 admit(first.length <= cap);
-                snapshot(model.manifest, first, limits.case_file, total, budget, stop, bytes,
-                         nullptr);
-            } else {
-                admit(before.length <= cap);
-                snapshot(request.manifest, before, limits.si_file, total, budget, stop, bytes,
-                         nullptr);
+                snapshot(model.manifest, first, limits.case_file, total, budget, stop,
+                         request.bytes, nullptr);
+                return request.bytes;
             }
-            return bytes;
+            return request.read(cap, limits, total, budget, stop);
         },
         limits.input, stop);
+}
+
+numeric::Result<StaticInput> static_detail::Preparation::files(
+    const ReferenceInput& source, const std::filesystem::path& si_path,
+    const StaticFileLimits& limits, const std::stop_token& stop) noexcept {
+    Request request;
+    return run(
+        [&](Envelope, U cap, DocumentBudget& budget) {
+            auto paths = limits.path_bytes;
+            debit_path(paths, si_path);
+            request.pin(si_path, source.origin_->identity, budget, stop);
+            return request.read(cap, limits, limits.total, budget, stop);
+        },
+        limits.input, stop, &source);
+}
+
+numeric::Result<StaticInput> prepare_static_files(const ReferenceInput& source,
+                                                  const std::filesystem::path& si_path,
+                                                  const StaticFileLimits& limits,
+                                                  const std::stop_token& stop) noexcept {
+    return static_detail::Preparation::files(source, si_path, limits, stop);
 }
 } // namespace uvlas::io

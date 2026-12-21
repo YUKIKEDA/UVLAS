@@ -18,6 +18,9 @@ struct CatalogIssue {
     std::int64_t node{};
     std::string_view family; // immutable descriptor in static storage
 };
+namespace static_detail {
+class Preparation;
+}
 namespace schema_detail {
 class Scan;
 class ExternalAccess;
@@ -52,6 +55,7 @@ public:
 
 private:
     friend class schema_detail::Scan;
+    friend class static_detail::Preparation;
     friend class schema_detail::ExternalAccess;
     explicit FieldCatalog(InputDocument doc) : source_(std::move(doc)) {}
     InputDocument source_;

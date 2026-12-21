@@ -17,7 +17,7 @@
 
 ## 現在の作業
 
-静的連成までの残りはG1の13件。入力、シェル、空力を並行している。平板のPG係数を有限翼の計算に接続した。片持ち板の反力を独立計算と照合した。指定後流の片持ち板で変形と荷重を同時に更新し、迎角0度と±1度の静的平衡を求めた。平板CaseとSI別ファイルから形状、材料、流れを読み込んだ。積分則と反復上限をCaseから取得し、迎角3条件で指定の7観測量を計算した。CLIとPythonで3形式の計821数量を列挙し、独立参照との一致を確認した。後流刻みの公開仕様と、両入口からの静的連成実行が残る。G2では梁の独立検証を完了した。G3では二翼の過渡空力を検証した。構造との同時求解と再開が残る。G4では既知の全根との照合を終えた。G5の計測計画とG6の実験資料の審査を完了した。実測と実験合否はそれぞれ5.3〜5.4、6.3に残る。
+静的連成までの残りはG1の13件。入力、シェル、空力を並行している。平板のPG係数を有限翼の計算に接続した。片持ち板の反力を独立計算と照合した。指定後流の片持ち板で変形と荷重を同時に更新し、迎角0度と±1度の静的平衡を求めた。平板CaseとSI別ファイルから形状、材料、流れを読み込んだ。積分則と反復上限をCaseから取得し、迎角3条件で指定の7観測量を計算した。CLIとPythonで3形式の計821数量を列挙し、独立参照との一致を確認した。両入口で静的平板の準備を検証し、積分次数が不足する入力を拒否した。後流刻みの公開仕様と両入口からの静的連成実行が残る。G2では梁の独立検証を完了した。G3では二翼の過渡空力を検証した。構造との同時求解と再開が残る。G4では既知の全根との照合を終えた。G5の計測計画とG6の実験資料の審査を完了した。実測と実験合否はそれぞれ5.3〜5.4、6.3に残る。
 
 ## G1　静的連成
 
@@ -31,7 +31,7 @@
 | 1.1b | 1.1a | [完了 #719](https://github.com/YUKIKEDA/UVLAS/actions/runs/50844406856) | [単位表記・有理倍率・πの累乗](../verification/G1/unit-recipes.md)を独立値と照合 |
 | 1.1c | 1.1b | [完了 #756](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853477664) | Caseと別ファイルの[原文](../../core/io/test_document.cpp)、[数量の対応](../../core/io/test_si_map.cpp)、[SI換算](../../core/io/test_si_value.cpp)を検証 |
 | 1.1d | 1.1c | [作業中 #752](https://github.com/YUKIKEDA/UVLAS/issues/752) | [196分岐・822欄の型別辞書](../../core/io/test_schema.cpp)で数量を列挙。独立参照821数量をSI変換。[直接参照8種](../../core/io/test_references.cpp)を取得。[3形式のJSON](../../core/io/test_external_json.cpp)を検査。[Gmshの本体と対応表](../../core/io/test_gmsh.cpp)を照合。[Nastranの17種](../../core/io/test_nastran.cpp)を照合。[定常平板の290数量](../../core/io/test_static_plate.cpp)を照合。外部入力の物理量の一致と履歴が残る |
-| 1.1 | 1.1d | [作業中 #810](https://github.com/YUKIKEDA/UVLAS/issues/810) | [CaseとSI別ファイルからの平板の準備](../../core/io/test_static_input.cpp)と[数値条件・成分別SI尺度](../../core/io/test_static_numerics.cpp)を検証。[2ファイルの取得](../../core/io/test_static_input.cpp)、[CLI・Pythonの数量一覧](../../core/app/test_catalog.py)、[辞書の原文変換](../../core/app/test_python_snapshot.py)を検証。両入口でSI別ファイルを指定した準備と外部参照の照合が残る |
+| 1.1 | 1.1d | [作業中 #810](https://github.com/YUKIKEDA/UVLAS/issues/810) | [CaseとSI別ファイルからの平板の準備](../../core/io/test_static_input.cpp)と[数値条件・成分別SI尺度](../../core/io/test_static_numerics.cpp)を検証。[2ファイルの取得](../../core/io/test_static_input.cpp)、[CLI・Pythonの数量一覧](../../core/app/test_catalog.py)、[辞書の原文変換](../../core/app/test_python_snapshot.py)を検証。[両入口での平板の準備](../../core/app/test_prepare.py)でSI別ファイル、積分不足、辞書の所有、資源超過を照合。外部参照の照合が残る |
 | 1.2 | — | [完了 #714](../verification/G1/adopted-operators.md) | PGの両方向の直接持上げと基本場を独立な係数表と照合 |
 | 1.3a | 1.2 | [完了 #721](https://github.com/YUKIKEDA/UVLAS/actions/runs/50846516496) | アンカーと30必須場、並進3列を全背景で照合 |
 | 1.3b | 1.3a | [完了 #731](https://github.com/YUKIKEDA/UVLAS/actions/runs/50850676034) | [有理階数、全活動行の復元と包含](../../core/structure/test_pg_rank.cpp)を独立消去と照合 |
@@ -71,7 +71,7 @@
 | 3.1 | — | [完了 #740](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853407468) | 指定・自由輸送別に初期微分と付加質量の小系を独立に解く。[3種の後流の検証](../../core/coupled/test_startup.cpp)で独立消去解と照合 |
 | 3.2 | 1.8、3.1 | [作業中 #801](https://github.com/YUKIKEDA/UVLAS/issues/801) | [二翼の放出と物質履歴](../../core/aero/test_wake.cpp)で指定・自由移流、新生点の台形と既存点のBDF2残差を照合。CI待ち |
 | 3.3 | 1.10、3.2 | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [二翼の過渡空力](../../core/aero/test_unsteady.cpp)で循環・非循環力と移流残差を照合。[過渡接線](../../core/aero/test_unsteady_tangent.cpp)で親履歴と現在の変分を検証。[構造を固定した自由後流](../../core/aero/test_free_wake.cpp)で全翼の循環と物質点の位置を同時に求めた。強連成BDF2での始動、突風、規定運動、外力、イベント前後と受理後荷重の検査が残る |
-| 3.4 | 1.1、1.5 | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [保存前後の消費時間と総反復数](../../core/numeric/test_execution.cpp)を検証。 Caseと参照の指紋、破損、予算と出力位置を別プロセスで照合する作業が残る |
+| 3.4 | 1.1、1.5 | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [保存前後の消費時間と総反復数](../../core/numeric/test_execution.cpp)を検証。Caseと参照の指紋、破損、予算と出力位置を別プロセスで照合する作業が残る |
 | 3.5 | 3.3、3.4 | 待ち | 両入口の連続実行・中断再開・試行棄却で全履歴と出力を比較 |
 | 3.6 | 2.7、3.5 | 待ち | 時間、空間、後流長を独立に細分し、散逸・仕事と時系列誤差を判定 |
 
