@@ -20,7 +20,8 @@ struct CatalogIssue {
 };
 namespace schema_detail {
 class Scan;
-}
+class ExternalAccess;
+} // namespace schema_detail
 /// Owns a structurally checked Case snapshot and its logical quantity table.
 /// This is not a prepared model or a certificate of all physical constraints.
 class FieldCatalog {
@@ -51,6 +52,7 @@ public:
 
 private:
     friend class schema_detail::Scan;
+    friend class schema_detail::ExternalAccess;
     explicit FieldCatalog(InputDocument doc) : source_(std::move(doc)) {}
     InputDocument source_;
     std::unique_ptr<char[]> paths_;

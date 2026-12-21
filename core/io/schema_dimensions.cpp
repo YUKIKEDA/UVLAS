@@ -175,7 +175,13 @@ Context element(Context ctx, Size index) {
     case Components::Uniform:
         return ctx;
     case Components::Reaction:
-        if (index >= 3)
+        if (ctx.layout) {
+            auto name = text(*ctx.layout);
+            check(name == "Fx" || name == "Fy" || name == "Fz" || name == "Mx" || name == "My" ||
+                  name == "Mz");
+            if (name.front() == 'M')
+                d = dimension("energy");
+        } else if (index >= 3)
             d = dimension("energy");
         break;
     case Components::BeamLocal:
