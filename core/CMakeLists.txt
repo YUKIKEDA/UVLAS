@@ -75,6 +75,7 @@ add_library(uvlas_operators STATIC
     coupled/initial_j1.cpp
     coupled/initial_history.cpp
     coupled/recovery_j1.cpp
+    io/endpoint_chunks.cpp
     coupled/static_j1.cpp
     coupled/pg_motion.cpp
     coupled/transient_j1.cpp
@@ -161,6 +162,7 @@ operator_test(initial_mass coupled/test_initial_mass.cpp)
 operator_test(initial_j1 coupled/test_initial_j1.cpp)
 operator_test(initial_history coupled/test_initial_history.cpp)
 operator_test(recovery_j1 coupled/test_recovery_j1.cpp)
+operator_test(endpoint_chunks io/test_endpoint_chunks.cpp)
 operator_test(endpoint_history coupled/test_endpoint_history.cpp)
 add_test(NAME endpoint_process COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/coupled/endpoint_process.py" $<TARGET_FILE:endpoint_history>)
