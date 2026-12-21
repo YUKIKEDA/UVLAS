@@ -40,7 +40,7 @@ public:
     bool throwing = false;
     bool require_exact_first = false;
     core::Result<ProjectionAssessment> verify(const PrecisionBuffer<S>& source,
-                                              const DenseMatrix<S>& candidate,
+                                              [[maybe_unused]] const DenseMatrix<S>& candidate,
                                               const ProjectionContext& context) const override {
         ++calls;
         CHECK(context.source == source.generation());

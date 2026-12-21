@@ -735,7 +735,8 @@ template <class Call>
 auto interruptible(core::Operation operation, const Call& call) {
     using Result = decltype(call(std::declval<const std::stop_token&>()));
     static_assert(std::is_nothrow_move_constructible_v<Result>);
-    const auto failure = [operation](core::FailureCode code, std::string_view stage) -> Result {
+    const auto failure = [operation](core::FailureCode code,
+                                     [[maybe_unused]] std::string_view stage) -> Result {
         const core::Failure reason{code, operation};
         using Error = typename Result::error_type;
         if constexpr (std::is_same_v<Error, core::Failure>)

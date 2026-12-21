@@ -964,13 +964,13 @@ TEST_CASE("Resume carries the original wall and outer Newton counters across two
     reject(ResumeBudget::restore(saved, {18, false}, caps, 3 * second, cancel.get_token()),
            Code::Cancelled);
     constexpr auto max = std::numeric_limits<std::uint64_t>::max();
-    auto near = take(ResumeBudget::restore({max, max - 2, max, max - 1}, {max - 1, false},
-                                           {max, max, {}}, 1, {}));
-    REQUIRE(near.enter_newton(1, {}));
-    CHECK(take(near.snapshot(1, {})) == ResumeBudget::Record{max, max - 1, max, max});
-    const auto overflow = near.enter_newton(1, {});
+    auto near_limit = take(ResumeBudget::restore({max, max - 2, max, max - 1}, {max - 1, false},
+                                                 {max, max, {}}, 1, {}));
+    REQUIRE(near_limit.enter_newton(1, {}));
+    CHECK(take(near_limit.snapshot(1, {})) == ResumeBudget::Record{max, max - 1, max, max});
+    const auto overflow = near_limit.enter_newton(1, {});
     reject(overflow, Code::ResourceExceeded);
     CHECK_FALSE(overflow.error().details.resources);
-    CHECK(take(near.snapshot(1, {})).started_iterations == max);
-    reject(near.snapshot(max, {}), Code::ResourceExceeded);
+    CHECK(take(near_limit.snapshot(1, {})).started_iterations == max);
+    reject(near_limit.snapshot(max, {}), Code::ResourceExceeded);
 }
