@@ -25,8 +25,11 @@ add_library(uvlas_operators STATIC
     numeric/precision.cpp
     numeric/known_spectrum.cpp
     structure/beam.cpp
+    structure/pg_arrangement.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
+    structure/pg_partition.cpp
+    structure/pg_partition_identity.cpp
     structure/pg_rank.cpp
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
@@ -64,3 +67,4 @@ operator_test(input_document io/test_document.cpp)
 operator_test(pg_rank structure/test_pg_rank.cpp)
 operator_test(beam structure/test_beam.cpp)
 operator_test(pg_reference structure/test_pg_reference.cpp)
+operator_test(pg_partition structure/test_pg_partition.cpp)
