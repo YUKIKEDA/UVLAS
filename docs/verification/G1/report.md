@@ -4,7 +4,7 @@
 
 ## 独立計算との比較
 
-構造2×4要素、空力4×8面で[設計時のPython試作](../new-solver/report.md)と照合した。試作の複製に余弦間隔と観測量の出力を追加し、C++の結果は照合時だけに使う。[成分ごとの最大絶対差](comparison.json)は翼端変位8.79×10⁻¹¹ m以下、合力1.04×10⁻⁸ N以下、反力4.48×10⁻⁸ N以下だった。両者は同じ物理モデルを使う。外部FEMや実験との照合は未実施。
+構造2×4要素、空力4×8面で[設計時のPython試作](../new-solver/report.md)と照合した。試作の複製に余弦間隔と観測量の出力を追加し、C++の結果は照合時だけに使う。[成分ごとの最大絶対差](comparison.json)は翼端変位8.79×10⁻¹¹ m以下、合力1.04×10⁻⁸ N以下、反力4.48×10⁻⁸ N以下だった。両者は同じ物理モデルを使う。連成状態の外部FEMや実験との照合は未実施。
 
 ## 格子と求積の影響
 
@@ -37,4 +37,22 @@ python3 "$work/check.py" "$work/current.json"
 python3 solver/refinement.py build/g1/uvlas 24 32 5 prescribed
 python3 "$q/budget.py"
 python3 "$q/budget.py" build/g1/uvlas
+```
+
+## 構造単独の外部FEM比較
+
+scikit-fem 12.0.2の3次元27節点六面体で[10条件](solid.json)を計算した。弦長0.5 m、幅1 m、ヤング率100 MPa、ポアソン比0の板を根元で全厚固定し、先端面に合計1 Nの鉛直力を一様に分布させた。比較量は中面の先端中央での線形たわみを荷重で割った値。薄い板での1 N換算値は約10 m/Nになるため、実荷重1 Nでの有限変形の予測には使えない。
+
+| 厚さ | UVLAS 1×2と細分FEMの差 | UVLAS 1×8と細分FEMの差 | FEMの幅分割32→64の変化 |
+|---|---:|---:|---:|
+| 20 mm | 6.15% | 0.314% | 0.00403% |
+| 2 mm | 6.25% | 0.389% | 0.0246% |
+
+[比較結果](solid_comparison.json)は細分FEMの2×64×2を分母とする。同じ分割での差も併記した。1×2では薄板のたわみを過小評価する。検査対象は等方性平板の線形応答に限る。
+
+```bash
+q=docs/verification/G1
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 "$q/solid.py" > "$work/solid.json"
+build/g1/test_shell > "$work/shell.log"
+python3 "$q/compare_solid.py" "$work/solid.json" "$work/shell.log"
 ```

@@ -1,0 +1,34 @@
+[
+  {
+    "thickness_m": 0.02,
+    "ny": 8,
+    "product_tip_ratio": 0.997089928173,
+    "same_grid_difference_percent": 6.24157059370134e-08,
+    "refined_difference_percent": 0.31431605277750796,
+    "solid_32_to_64_percent": 0.004029434345365068
+  },
+  {
+    "thickness_m": 0.02,
+    "ny": 2,
+    "product_tip_ratio": 0.938684251939,
+    "same_grid_difference_percent": 1.1393382903790439e-07,
+    "refined_difference_percent": 6.153518332610542,
+    "solid_32_to_64_percent": 0.004029434345365068
+  },
+  {
+    "thickness_m": 0.002,
+    "ny": 8,
+    "product_tip_ratio": 0.996105678904,
+    "same_grid_difference_percent": 0.001828769558209764,
+    "refined_difference_percent": 0.3893218367348461,
+    "solid_32_to_64_percent": 0.024578684009235463
+  },
+  {
+    "thickness_m": 0.002,
+    "ny": 2,
+    "product_tip_ratio": 0.937511996442,
+    "same_grid_difference_percent": 0.001865668502243345,
+    "refined_difference_percent": 6.248696569488821,
+    "solid_32_to_64_percent": 0.024578684009235463
+  }
+]

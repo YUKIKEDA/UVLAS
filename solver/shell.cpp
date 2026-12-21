@@ -18,12 +18,58 @@ using Indices = std::array<int, 27>;
 using Sparse = Eigen::SparseMatrix<double>;
 using Entries = std::vector<Eigen::Triplet<double>>;
 
+struct Material {
+    Matrix axes;
+    Matrix normal;
+    Eigen::Vector3d shear;
+};
+
+Material material(const Layer& l) {
+    for (double x : {l.thickness, l.density, l.e1, l.e2, l.e3, l.g12, l.g13, l.g23})
+        if (!(x > 0 && std::isfinite(x)))
+            throw std::invalid_argument("invalid layer property");
+    if (!std::isfinite(l.angle))
+        throw std::invalid_argument("invalid layer angle");
+    Matrix compliance;
+    compliance << 1 / l.e1, -l.nu12 / l.e1, -l.nu13 / l.e1, -l.nu12 / l.e1, 1 / l.e2,
+        -l.nu23 / l.e2, -l.nu13 / l.e1, -l.nu23 / l.e2, 1 / l.e3;
+    if (!compliance.allFinite())
+        throw std::invalid_argument("invalid layer compliance");
+    const Eigen::LLT<Matrix> chol(compliance);
+    if (chol.info() != Eigen::Success)
+        throw std::invalid_argument("layer compliance is not positive definite");
+    const Matrix normal = chol.solve(Matrix::Identity());
+    if (!normal.allFinite())
+        throw std::invalid_argument("nonfinite layer stiffness");
+    const double c = std::cos(l.angle), s = std::sin(l.angle);
+    Matrix axes;
+    axes << c, -s, 0, s, c, 0, 0, 0, 1;
+    return {axes, normal, {l.g12, l.g13, l.g23}};
+}
+
 int rows(const Plate& p) {
-    for (const double x : {p.chord, p.span, p.thickness, p.young, p.density})
+    for (const double x : {p.chord, p.span, p.thickness})
         if (!(x > 0 && std::isfinite(x)))
             throw std::invalid_argument("invalid plate property");
-    if (!(p.poisson > -1 && p.poisson < .5) || p.nx < 1 || p.ny < 1)
-        throw std::invalid_argument("invalid plate mesh or Poisson ratio");
+    if (p.layers.empty()) {
+        if (!(p.young > 0 && std::isfinite(p.young) && p.density > 0 && std::isfinite(p.density) &&
+              p.poisson > -1 && p.poisson < .5))
+            throw std::invalid_argument("invalid isotropic plate material");
+    } else {
+        double sum = 0, correction = 0;
+        for (const auto& layer : p.layers) {
+            (void)material(layer);
+            const double addend = layer.thickness - correction;
+            const double next = sum + addend;
+            correction = (next - sum) - addend;
+            sum = next;
+        }
+        if (!(std::abs(sum - p.thickness) <=
+              8 * std::numeric_limits<double>::epsilon() * p.thickness))
+            throw std::invalid_argument("layer thicknesses do not span the plate");
+    }
+    if (p.nx < 1 || p.ny < 1)
+        throw std::invalid_argument("invalid plate mesh");
     // Sparse storage indices and the unsummed triplet count are signed int.
     if (p.nx > std::numeric_limits<int>::max() / 81 / 81 / p.ny)
         throw std::length_error("plate exceeds sparse index range");
@@ -45,6 +91,7 @@ void elements(const Plate& p, Visitor visit) {
 }
 
 struct Sample {
+    std::size_t layer{};
     double weight{};
     Eigen::Matrix<double, 27, 1> n{};
     Grad g{};
@@ -72,28 +119,42 @@ std::vector<Sample> rule(const Plate& p, int order) {
     const double dx = p.chord / p.nx, dy = p.span / p.ny, dz = p.thickness;
     std::vector<Sample> result;
     const auto count = static_cast<std::size_t>(order);
-    result.reserve(count * count * count);
-    for (int a = 0; a < order; ++a)
-        for (int b = 0; b < order; ++b)
-            for (int c = 0; c < order; ++c) {
-                const auto [x, wx] = points[a];
-                const auto [y, wy] = points[b];
-                const auto [z, wz] = points[c];
-                const auto u = basis(x), v = basis(y), du = derivative(x), dv = derivative(y);
-                const Eigen::Vector3d h{1., z, z * z}, dh{0., 1., 2 * z};
-                auto& s = result.emplace_back();
-                s.weight = wx * wy * wz * dx * dy * dz / 8;
-                for (int i = 0; i < 3; ++i)
-                    for (int j = 0; j < 3; ++j)
-                        for (int k = 0; k < 3; ++k) {
-                            const int l = 9 * i + 3 * j + k;
-                            s.n[l] = u[i] * v[j] * h[k];
-                            s.g.row(l) << du[i] * v[j] * h[k] * 2 / dx,
-                                u[i] * dv[j] * h[k] * 2 / dy, u[i] * v[j] * dh[k] * 2 / dz;
-                        }
-                if (!(s.weight > 0 && std::isfinite(s.weight)) || !s.g.allFinite())
-                    throw std::domain_error("invalid plate Jacobian");
-            }
+    const auto layers = std::max<std::size_t>(1, p.layers.size());
+    const auto per_layer = count * count * count;
+    if (layers > result.max_size() / per_layer)
+        throw std::length_error("too many layer samples");
+    result.reserve(layers * per_layer);
+    double bottom = -1.;
+    for (std::size_t layer = 0; layer < layers; ++layer) {
+        const double half = p.layers.empty() ? 1. : p.layers[layer].thickness / dz;
+        const double center = bottom + half;
+        bottom = center + half;
+        if (!(bottom > center && center > center - half))
+            throw std::domain_error("unresolved layer thickness");
+        for (int a = 0; a < order; ++a)
+            for (int b = 0; b < order; ++b)
+                for (int c = 0; c < order; ++c) {
+                    const auto [x, wx] = points[a];
+                    const auto [y, wy] = points[b];
+                    const auto [t, wt] = points[c];
+                    const double z = center + half * t, wz = half * wt;
+                    const auto u = basis(x), v = basis(y), du = derivative(x), dv = derivative(y);
+                    const Eigen::Vector3d h{1., z, z * z}, dh{0., 1., 2 * z};
+                    auto& s = result.emplace_back();
+                    s.layer = layer;
+                    s.weight = wx * wy * wz * dx * dy * dz / 8;
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j)
+                            for (int k = 0; k < 3; ++k) {
+                                const int l = 9 * i + 3 * j + k;
+                                s.n[l] = u[i] * v[j] * h[k];
+                                s.g.row(l) << du[i] * v[j] * h[k] * 2 / dx,
+                                    u[i] * dv[j] * h[k] * 2 / dy, u[i] * v[j] * dh[k] * 2 / dz;
+                            }
+                    if (!(s.weight > 0 && std::isfinite(s.weight)) || !s.g.allFinite())
+                        throw std::domain_error("invalid plate Jacobian");
+                }
+    }
     return result;
 }
 
@@ -103,6 +164,38 @@ Sparse matrix(int n, const Entries& entries) {
     if (!out.coeffs().allFinite())
         throw std::domain_error("nonfinite plate matrix");
     return out;
+}
+
+// Differentiate in the reference material frame. B_i maps a Cartesian
+// nodal increment to [E11,E22,E33,2E12,2E13,2E23] at this sample.
+Matrix layer_response(const Material& m, const Matrix& f, const Matrix& e, const Sample& s,
+                      Eigen::Matrix<double, 81, 81>& k) {
+    const Matrix strain = m.axes.transpose() * e * m.axes;
+    Matrix local = (m.normal * strain.diagonal()).asDiagonal();
+    local(0, 1) = local(1, 0) = 2 * m.shear[0] * strain(0, 1);
+    local(0, 2) = local(2, 0) = 2 * m.shear[1] * strain(0, 2);
+    local(1, 2) = local(2, 1) = 2 * m.shear[2] * strain(1, 2);
+    const Matrix stress = m.axes * local * m.axes.transpose();
+    const Matrix a = f * m.axes;
+    const Grad g = s.g * m.axes, sg = s.g * stress;
+    using B = Eigen::Matrix<double, 6, 3>;
+    std::array<B, 27> b;
+    for (int i = 0; i < 27; ++i) {
+        auto& bi = b[static_cast<std::size_t>(i)];
+        bi.topRows<3>() = g.row(i).asDiagonal() * a.transpose();
+        bi.row(3) = (a.col(0) * g(i, 1) + a.col(1) * g(i, 0)).transpose();
+        bi.row(4) = (a.col(0) * g(i, 2) + a.col(2) * g(i, 0)).transpose();
+        bi.row(5) = (a.col(1) * g(i, 2) + a.col(2) * g(i, 1)).transpose();
+        B cb;
+        cb.topRows<3>() = m.normal * bi.topRows<3>();
+        cb.bottomRows<3>() = m.shear.asDiagonal() * bi.bottomRows<3>();
+        for (int j = 0; j <= i; ++j) {
+            Matrix block = cb.transpose() * b[static_cast<std::size_t>(j)];
+            block.diagonal().array() += sg.row(i).dot(s.g.row(j));
+            k.block<3, 3>(3 * i, 3 * j) += s.weight * block;
+        }
+    }
+    return stress;
 }
 
 void check_orientation(const Grad& initial, const Grad& displacement);
@@ -124,7 +217,8 @@ Sparse mass(const Plate& p) {
     const int n = rows(p);
     Eigen::Matrix<double, 27, 27> local = Eigen::Matrix<double, 27, 27>::Zero();
     for (const auto& s : rule(p, 5))
-        local.noalias() += p.density * s.weight * s.n * s.n.transpose();
+        local.noalias() += (p.layers.empty() ? p.density : p.layers[s.layer].density) * s.weight *
+                           s.n * s.n.transpose();
     Entries entries;
     entries.reserve(static_cast<std::size_t>(p.nx) * static_cast<std::size_t>(p.ny) * 27 * 27 * 3);
     elements(p, [&](const Indices& ids) {
@@ -153,8 +247,12 @@ Assembly assemble_displacement(const Plate& p, const Points& u, int order) {
         throw std::invalid_argument("invalid plate coordinates");
     const Points initial = reference(p);
     const auto samples = rule(p, order);
-    const double mu = p.young / (2 * (1 + p.poisson));
-    const double lambda = 2 * mu * p.poisson / (1 - 2 * p.poisson);
+    std::vector<Material> materials;
+    materials.reserve(p.layers.size());
+    for (const auto& layer : p.layers)
+        materials.push_back(material(layer));
+    const double mu = materials.empty() ? p.young / (2 * (1 + p.poisson)) : 0.;
+    const double lambda = materials.empty() ? 2 * mu * p.poisson / (1 - 2 * p.poisson) : 0.;
     Assembly out{Points::Zero(n, 3), {}, 0.};
     Entries entries;
     entries.reserve(static_cast<std::size_t>(p.nx) * static_cast<std::size_t>(p.ny) * 81 * 81);
@@ -173,9 +271,15 @@ Assembly assemble_displacement(const Plate& p, const Points& u, int order) {
             if (!(f.determinant() > 0))
                 throw std::domain_error("inverted plate");
             const Matrix e = (du + du.transpose() + du.transpose() * du) * .5;
-            const Matrix stress = 2 * mu * e + lambda * e.trace() * Matrix::Identity();
+            Matrix stress;
+            if (materials.empty())
+                stress = 2 * mu * e + lambda * e.trace() * Matrix::Identity();
+            else
+                stress = layer_response(materials[s.layer], f, e, s, k);
             out.energy += .5 * s.weight * e.cwiseProduct(stress).sum();
             internal.noalias() += s.weight * s.g * (f * stress).transpose();
+            if (!materials.empty())
+                continue;
             const Grad h = s.g * f.transpose(), sg = s.g * stress;
             const Matrix metric = mu * f * f.transpose();
             for (Eigen::Index i = 0; i < 27; ++i)
