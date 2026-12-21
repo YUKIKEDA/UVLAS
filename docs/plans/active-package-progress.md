@@ -24,12 +24,12 @@
 | 1.1a | — | 完了 | 数量別のSI誤差と有理数の零幅判定を独立値と照合 |
 | 1.1 | 1.1a | [作業中 #725](https://github.com/YUKIKEDA/UVLAS/issues/725) | 独立ビルドでCase・SI別ファイルを両入口から読み、単位と誤参照を検査。[元表現と換算倍率の検査](../verification/G1/unit-recipes.md)を実施 |
 | 1.2 | — | 完了 | PGの両方向の直接持上げと基本場を独立な係数表と照合 |
-| 1.3 | 1.2 | [作業中 #723](https://github.com/YUKIKEDA/UVLAS/issues/723) | 有理階数、必須場、条件付け前後の包含と全厚トレースを照合。[アンカーと30必須場](https://github.com/YUKIKEDA/UVLAS/pull/721) はLinuxで検証済み |
+| 1.3 | 1.2 | [作業中 #723](https://github.com/YUKIKEDA/UVLAS/issues/723) | 有理階数、必須場、条件付け前後の包含と全厚トレースを照合。[アンカーと30必須場](https://github.com/YUKIKEDA/UVLAS/pull/721) と[有理階数・全行の復元](../../core/structure/test_pg_rank.cpp)をLinuxで検証。条件付けと物理全厚トレースは未了 |
 | 1.4 | 1.3 | 待ち | 層別体積積分で質量・内力・接線を独立積分と比較し、反転を検出 |
 | 1.5 | — | 完了 | N4の精度保持、原残差、失敗時の親状態不変を小系で検査 |
 | 1.6 | 1.4、1.5 | 待ち | 疎チャートと原KKTで片持ち板の反力・薄板曲げ・拘束仕事を比較 |
 | 1.7a | — | 完了 | 有向辺、別名、後縁所有、速度と全微分を独立に照合 |
-| 1.7 | 1.7a | [作業中 #726](https://github.com/YUKIKEDA/UVLAS/issues/726) | 全域の交差、接触、有限核を独立幾何と照合。[参照配置・現在配置の接触](https://github.com/YUKIKEDA/UVLAS/pull/720) はLinuxで検証済み |
+| 1.7 | 1.7a | [作業中 #726](https://github.com/YUKIKEDA/UVLAS/issues/726) | 全域の交差、接触、有限核を独立幾何と照合。[参照配置・現在配置の接触](https://github.com/YUKIKEDA/UVLAS/pull/720) は両OSで検証済み |
 | 1.8 | 1.7 | 待ち | W-P1先頭を含む非貫通、循環と定常全荷重を独立翼計算と比較 |
 | 1.9 | 1.3、1.7 | 待ち | 非一致格子で材料点写像と転置の仮想仕事・合力・モーメントを照合 |
 | 1.10 | 1.6、1.8、1.9 | 待ち | J1固定点の全ブロック作用と明示小行列を比較し、棄却後の再試行を確認 |

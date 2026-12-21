@@ -18,6 +18,9 @@ add_library(uvlas_operators STATIC
     structure/beam.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
+    structure/pg_rank.cpp
+    structure/pg_rank_activity.cpp
+    structure/pg_rank_proof.cpp
 )
 target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision)
@@ -42,4 +45,5 @@ operator_test(kinematics aero/test_kinematics.cpp)
 operator_test(unit_recipe io/test_unit_recipe.cpp)
 operator_test(contact aero/test_contact.cpp)
 operator_test(pg_dictionary structure/test_pg_dictionary.cpp)
+operator_test(pg_rank structure/test_pg_rank.cpp)
 operator_test(beam structure/test_beam.cpp)
