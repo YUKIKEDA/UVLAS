@@ -457,7 +457,8 @@ P1Branch p1::classify(const Resolved& resolved) {
 }
 numeric::Result<P1Result> p1::evaluate_terms(const P1Query& t, P1Accuracy a, Exclusions exclusions,
                                              bool constant, std::stop_token stop,
-                                             Resolved* workspace) noexcept {
+                                             Resolved* workspace,
+                                             const QueryCounts* station) noexcept {
     try {
         check(stop);
         if (a.precision != P1Precision::Binary64 && a.precision != P1Precision::TwoWord)
@@ -472,6 +473,12 @@ numeric::Result<P1Result> p1::evaluate_terms(const P1Query& t, P1Accuracy a, Exc
         std::optional<Resolved> local;
         auto& resolved = workspace ? *workspace : local.emplace();
         resolved = resolve(t, stop);
+        if (station) {
+            if (!constant || resolved.radius == 0 || !std::holds_alternative<FreePoint>(t.source))
+                throw Code::InvalidInput;
+            resolved.belongs =
+                std::ranges::find(station->interior_hits, t.target) != station->interior_hits.end();
+        }
         Meter meter(reservation->steps);
         const auto g = prepare(resolved, exclusions, constant, stop);
         const auto circle = pi(stop);

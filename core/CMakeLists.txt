@@ -31,6 +31,7 @@ add_library(uvlas_operators STATIC
     aero/scatter.cpp
     aero/steady.cpp
     aero/wing.cpp
+    aero/wing_tangent.cpp
     aero/packet.cpp
     aero/snapshot.cpp
     aero/topology.cpp
@@ -168,3 +169,4 @@ target_compile_definitions(gmsh PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 operator_test(static_j1 coupled/test_static_j1.cpp)
 operator_test(pg_equilibrium structure/test_pg_equilibrium.cpp)
+operator_test(wing_tangent aero/test_wing_tangent.cpp)

@@ -330,6 +330,20 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
         admit(*reservation, accuracy.local.budget);
         State state;
         initialize(state, input, accuracy, stop);
+        std::optional<QueryCounts> qualified;
+        if (input.station) {
+            auto* x = std::get_if<FreePoint>(&input.source);
+            require(x && !input.load_midpoint && exact(input.radius) > 0);
+            for (const auto& trace : input.faces)
+                require(std::holds_alternative<BoundColumn>(trace.columns) ||
+                        std::holds_alternative<ConstantWakeColumn>(trace.columns));
+            auto probe =
+                input.snapshot->qualify(InteriorSample{input.station->face, x->coordinates},
+                                        input.station->probe_steps, stop);
+            if (!probe)
+                return std::unexpected(probe.error().failure);
+            qualified = *probe;
+        }
         auto pieces = plan(input, state, stop);
         const auto facets = input.snapshot->topology().facets();
         MaterialMap map;
@@ -347,8 +361,8 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
             for (std::size_t j = 0; j < 3; ++j)
                 mask[j] = mask[j] || piece.midpoint[j] ||
                           (piece.constant && piece.edge_columns[j].empty());
-            auto local =
-                evaluate_terms(query(input, id), accuracy.local, mask, piece.constant, stop);
+            auto local = evaluate_terms(query(input, id), accuracy.local, mask, piece.constant,
+                                        stop, nullptr, qualified ? &*qualified : nullptr);
             if (!local)
                 return std::unexpected(local.error());
             combine(result.usage, local->usage);
