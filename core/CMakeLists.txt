@@ -15,6 +15,7 @@ add_library(uvlas_operators STATIC
     io/si_exact.cpp
     io/unit_recipe.cpp
     numeric/precision.cpp
+    structure/beam.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
     structure/pg_rank.cpp
@@ -45,3 +46,4 @@ operator_test(unit_recipe io/test_unit_recipe.cpp)
 operator_test(contact aero/test_contact.cpp)
 operator_test(pg_dictionary structure/test_pg_dictionary.cpp)
 operator_test(pg_rank structure/test_pg_rank.cpp)
+operator_test(beam structure/test_beam.cpp)
