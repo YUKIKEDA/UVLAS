@@ -58,6 +58,7 @@ add_library(uvlas_operators STATIC
     structure/pg_rank_activity.cpp
     structure/pg_rank_proof.cpp
     structure/pg_transform.cpp
+    structure/pg_volume_gram.cpp
 )
 target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(uvlas_operators PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -109,3 +110,4 @@ operator_test(p1_scatter aero/test_scatter.cpp)
 operator_test(geometry_packet aero/test_packet.cpp)
 operator_test(pg_transform structure/test_pg_transform.cpp)
 operator_test(pg_plate structure/test_pg_plate.cpp)
+operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
