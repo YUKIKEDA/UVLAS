@@ -24,6 +24,8 @@ add_library(uvlas_operators STATIC
     io/document_plan.cpp
     io/si_exact.cpp
     io/si_map.cpp
+    io/si_value.cpp
+    io/si_interval.cpp
     io/unit_recipe.cpp
     numeric/precision.cpp
     numeric/known_spectrum.cpp
@@ -70,6 +72,7 @@ operator_test(pg_rank structure/test_pg_rank.cpp)
 operator_test(beam structure/test_beam.cpp)
 operator_test(pg_reference structure/test_pg_reference.cpp)
 operator_test(si_map io/test_si_map.cpp)
+operator_test(si_value io/test_si_value.cpp)
 operator_test(p1_gauss aero/test_gauss.cpp)
 operator_test(p1_query aero/test_query.cpp)
 operator_test(pg_transform structure/test_pg_transform.cpp)
