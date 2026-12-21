@@ -44,6 +44,7 @@ add_library(uvlas_operators STATIC
     io/schema.cpp
     io/schema_dimensions.cpp
     coupled/startup.cpp
+    coupled/static_j1.cpp
     coupled/pg_transfer.cpp
     coupled/pg_wing.cpp
     io/document.cpp
@@ -164,3 +165,4 @@ add_custom_target(gmsh_fixtures
 add_dependencies(gmsh gmsh_fixtures)
 target_compile_definitions(gmsh PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
+operator_test(static_j1 coupled/test_static_j1.cpp)
