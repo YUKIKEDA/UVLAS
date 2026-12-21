@@ -1,0 +1,101 @@
+#pragma once
+#include "coupled/pg_motion.hpp"
+#include "structure/pg_dynamics.hpp"
+
+namespace uvlas::coupled::j1 {
+struct TransientModel {
+    structure::shell::DynamicPlate plate;
+    PlateGrid grid; // key.trial identifies the initial frame
+    aero::detail::GrowthModel growth;
+    double air_density;
+};
+struct ForceCaps {
+    structure::Rational original, reduced; // absolute half widths in N
+};
+struct TransientLimits {
+    structure::shell::PlateLimits plate;
+    MappingLimits mapping;
+    aero::detail::UnsteadyLimits flow;
+    double tangent_residual_scale;
+    ForceCaps value, derivative;
+};
+struct InitialFrame {
+    structure::shell::PlateEndpoint structure; // total force at t=0
+    structure::PgChartInput acceleration;
+    std::span<const aero::detail::BoundStrength> circulation;
+    std::span<const aero::detail::InitialRate> rates;
+    aero::Position wind;
+};
+class TransientParent final {
+public:
+    using Owner = std::shared_ptr<const TransientParent>;
+    TransientParent(const TransientParent&) = delete;
+    TransientParent& operator=(const TransientParent&) = delete;
+    const PlateGrid& grid() const& noexcept {
+        return grid_;
+    }
+    const aero::detail::WakeGrowth::Owner& wake() const& noexcept {
+        return wake_;
+    }
+    const structure::shell::PlateHistory& current() const& noexcept {
+        return current_;
+    }
+    const structure::shell::PlateHistory& earlier() const& noexcept {
+        return earlier_;
+    }
+    const PlateGrid& grid() const&& = delete;
+    const aero::detail::WakeGrowth::Owner& wake() const&& = delete;
+    const structure::shell::PlateHistory& current() const&& = delete;
+    const structure::shell::PlateHistory& earlier() const&& = delete;
+    std::span<const aero::detail::InitialRate> initial() const&& = delete;
+    std::span<const aero::detail::InitialRate> initial() const& noexcept {
+        return initial_;
+    }
+
+private:
+    friend struct FrameBuilder;
+    TransientParent() = default;
+    PlateGrid grid_{};
+    aero::detail::WakeGrowth::Owner wake_;
+    structure::shell::PlateHistory current_{}, earlier_{};
+    std::vector<aero::detail::InitialRate> initial_;
+    structure::shell::Isotropic material_{};
+    structure::Rational density_{};
+    double air_density_{};
+};
+// The coupled initialization must supply the consistent initial total
+// load, acceleration, circulation and rate. This constructs the empty
+// material-wake stencil and verifies its structural balance.
+[[nodiscard]] numeric::Result<TransientParent::Owner>
+start_transient(const TransientModel&, InitialFrame, const TransientLimits&,
+                const std::stop_token& stop = {}) noexcept;
+struct TransientInput {
+    TransientParent::Owner parent;
+    transfer::Key key;                         // same trial for the endpoint and its direction
+    structure::Rational time;                  // (parent epoch + 1) * exact two-word step
+    structure::shell::PlateEndpoint structure; // load excludes aerodynamics
+    std::span<const aero::detail::MaterialPosition> positions;
+    aero::Position wind, origin;
+};
+struct TransientDirection {
+    TransientParent::Owner parent;
+    transfer::Key key;
+    structure::shell::PlateEndpoint structure; // delta r, delta u, delta external load
+    std::span<const aero::detail::MaterialPosition> positions;
+    aero::Position wind, origin;
+};
+struct TransientAction {
+    TransientParent::Owner parent, candidate;
+    structure::shell::DynamicPair structure;
+    aero::detail::UnsteadyTangent flow;
+    MovingForces aerodynamic;
+    structure::PgValues reduced_width, derivative_width;
+    transfer::Widths mapping_error, direction_error;
+};
+// Fixed history. Circulation is implicitly eliminated; retain the
+// original rows and material transport residuals. Candidate is a trial
+// stencil only: the outer solver owns acceptance, output and commit.
+[[nodiscard]] numeric::Result<TransientAction>
+transient_action(const TransientModel&, const TransientInput&, const TransientDirection&,
+                 const TransientLimits&, const std::stop_token& stop = {}) noexcept;
+} // namespace uvlas::coupled::j1
