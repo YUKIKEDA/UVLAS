@@ -49,7 +49,7 @@ using Exact = boost::multiprecision::cpp_rational;
             eig::NotRequested{}};
 }
 template <numerics::StorageScalar Scalar>
-[[nodiscard]] Scalar scalar(double real, double imaginary = 0) {
+[[nodiscard]] Scalar scalar(double real, [[maybe_unused]] double imaginary = 0) {
     if constexpr (std::is_same_v<Scalar, double>)
         return real;
     else
