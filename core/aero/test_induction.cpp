@@ -26,7 +26,7 @@ constexpr P1Accuracy tight{P1Precision::TwoWord, 1e-29, 1e-29};
 Position xyz(double x, double y, double z) {
     return {{{x, 0}, {y, 0}, {z, 0}}};
 }
-NearTriangle sample() {
+P1Triangle sample() {
     return {xyz(.25, .375, .125), {xyz(0, 0, 0), xyz(1, .125, .25), xyz(.125, .75, -.125)}, {2, 0}};
 }
 Real value(WordPair w) {
@@ -43,7 +43,7 @@ const Real step = ldexp(Real(1), -115);
 // Duffy area integral of the regularized doublet. No line or solid-angle
 // evaluations. The oriented area vector carries both J and normal changes.
 template <unsigned N>
-Values reference(const NearTriangle& t, std::size_t column) {
+Values reference(const P1Triangle& t, std::size_t column) {
     using Rule = boost::math::quadrature::gauss<Real, N>;
     static_assert(N % 2 == 0);
     auto perturb = [&](WordPair w, std::size_t i) {
@@ -106,7 +106,7 @@ TEST_CASE("P1 all 126 near-field components enclose independent area and complex
     SECTION("projection beyond endpoints") {
         t.query = xyz(-.5, .2, .125);
     }
-    auto result = finite_core_near(t, tight);
+    auto result = finite_core(t, tight);
     REQUIRE(result);
     for (std::size_t j = 0; j < 13; ++j) {
         auto low = reference<32>(t, j), high = reference<42>(t, j);
@@ -128,7 +128,7 @@ TEST_CASE("P1 arithmetic on the facet, edge and vertex retains sheet and radius 
     t.radius = {.08, 0};
     for (auto q : {xyz(.25, .25, 0), xyz(.5, 0, 0), xyz(0, 0, 0)}) {
         t.query = q;
-        auto result = finite_core_near(t, tight);
+        auto result = finite_core(t, tight);
         REQUIRE(result);
         REQUIRE(abs(center(result->basis[0][2])) > .01);
         REQUIRE(abs(center(result->jacobian[0][2][12])) > .01);
@@ -141,7 +141,7 @@ TEST_CASE("P1 arithmetic on the facet, edge and vertex retains sheet and radius 
                 }
         auto flipped = t;
         std::swap(flipped.vertices[1], flipped.vertices[2]);
-        auto reverse = finite_core_near(flipped, tight);
+        auto reverse = finite_core(flipped, tight);
         REQUIRE(reverse);
         for (std::size_t k = 0; k < 3; ++k) {
             REQUIRE(abs(center(result->basis[k][2]) + center(reverse->basis[(3 - k) % 3][2])) <
@@ -149,7 +149,7 @@ TEST_CASE("P1 arithmetic on the facet, edge and vertex retains sheet and radius 
         }
     }
 }
-void rejected(const uvlas::numeric::Result<NearResult>& result, Code expected) {
+void rejected(const uvlas::numeric::Result<P1Result>& result, Code expected) {
     REQUIRE_FALSE(result);
     REQUIRE(result.error().code == expected);
 }
@@ -160,10 +160,15 @@ void check_scale(const P1Enclosure& a, const P1Enclosure& b, int delta) {
     REQUIRE(a.exponent + delta == b.exponent);
 }
 TEST_CASE("P1 exact low-word differences and scale survive extreme origins", "[AE-03][UI-D06]") {
-    auto base = finite_core_near(sample(), tight);
+    auto source = sample();
+    SECTION("analytic") {}
+    SECTION("far") {
+        source.query = xyz(.125, .25, 9);
+    }
+    auto base = finite_core(source, tight);
     REQUIRE(base);
     for (int power : {-900, 0, 900}) {
-        auto t = sample();
+        auto t = source;
         auto move = [&](Position& q) {
             for (auto& v : q)
                 v = {0x1p1000, std::ldexp(v.hi, power)};
@@ -172,8 +177,14 @@ TEST_CASE("P1 exact low-word differences and scale survive extreme origins", "[A
         for (auto& x : t.vertices)
             move(x);
         t.radius.hi = std::ldexp(t.radius.hi, power);
-        auto shifted = finite_core_near(t, tight);
+        auto shifted = finite_core(t, tight);
         REQUIRE(shifted);
+        REQUIRE(shifted->branch == base->branch);
+        if (base->difference) {
+            REQUIRE(shifted->difference);
+            REQUIRE(shifted->difference->basis == base->difference->basis);
+            REQUIRE(shifted->difference->jacobian == base->difference->jacobian);
+        }
         for (std::size_t k = 0; k < 3; ++k)
             for (std::size_t a = 0; a < 3; ++a) {
                 check_scale(shifted->basis[k][a], base->basis[k][a], power);
@@ -183,24 +194,24 @@ TEST_CASE("P1 exact low-word differences and scale survive extreme origins", "[A
         for (auto& x : t.vertices)
             for (auto& v : x)
                 v.lo = 0;
-        rejected(finite_core_near(t, tight), Code::GeometryInvalid);
+        rejected(finite_core(t, tight), Code::GeometryInvalid);
     }
 }
 TEST_CASE("P1 refuses invalid inputs and unresolved precision", "[AE-03][UI-D06]") {
     auto t = sample();
     std::stop_source source;
     source.request_stop();
-    rejected(finite_core_near(t, tight, source.get_token()), Code::Cancelled);
-    rejected(finite_core_near(t, {P1Precision::TwoWord, 0, 1}), Code::PrecisionUnresolved);
-    rejected(finite_core_near(t, {P1Precision::Binary64, 1, 0}), Code::PrecisionUnresolved);
-    const auto binary = finite_core_near(t, {P1Precision::Binary64, 1e-12, 1e-12});
+    rejected(finite_core(t, tight, source.get_token()), Code::Cancelled);
+    rejected(finite_core(t, {P1Precision::TwoWord, 0, 1}), Code::PrecisionUnresolved);
+    rejected(finite_core(t, {P1Precision::Binary64, 1, 0}), Code::PrecisionUnresolved);
+    const auto binary = finite_core(t, {P1Precision::Binary64, 1e-12, 1e-12});
     REQUIRE(binary);
     REQUIRE(binary->basis[0][0].center.lo == 0);
     t.radius = {0, 0};
-    rejected(finite_core_near(t, tight), Code::InvalidInput);
+    rejected(finite_core(t, tight), Code::InvalidInput);
     t.query[0].lo = std::numeric_limits<double>::infinity();
     t.radius.hi = 1;
-    rejected(finite_core_near(t, tight), Code::Nonfinite);
+    rejected(finite_core(t, tight), Code::Nonfinite);
 }
 
 TEST_CASE("P1 interval primitives include exact boundaries and control cancellation",
@@ -239,5 +250,87 @@ TEST_CASE("P1 interval primitives include exact boundaries and control cancellat
     REQUIRE_NOTHROW(enclose(plus, one, P1Precision::Binary64, allowed));
     REQUIRE_THROWS_AS(enclose(plus, one, P1Precision::Binary64, std::nextafter(allowed, 0.0)),
                       Code);
+}
+void check_delta(P1Enclosure x, const Real& fixed, const Real& integrated) {
+    const Real difference = abs(fixed - center(x));
+    CAPTURE(fixed, integrated, difference, error(x));
+    REQUIRE(difference <= error(x));
+    REQUIRE(abs(center(x) - integrated) < Real("1e-10"));
+}
+TEST_CASE("P1 Gauss12 encloses all discrete values separately from quadrature differences",
+          "[AE-03][UI-D02][UI-D04][UI-D06]") {
+    const P1Triangle t{
+        xyz(.375, .625, 20.125), {xyz(0, 0, 0), xyz(3, 0, 0), xyz(0, 4, 0)}, {.125, 0}};
+    auto result = finite_core(t, tight);
+    REQUIRE(result);
+    REQUIRE(result->branch == P1Branch::Gauss12);
+    REQUIRE(result->difference);
+    for (std::size_t j = 0; j < 13; ++j) {
+        const auto low = reference<8>(t, j), fixed = reference<12>(t, j),
+                   area = reference<32>(t, j);
+        for (std::size_t i = 0; i < 3; ++i) {
+            Real square_basis = 0, square_jacobian = 0;
+            for (std::size_t a = 0; a < 3; ++a) {
+                CAPTURE(i, j, a);
+                if (j == 0)
+                    check_delta(result->basis[i][a], fixed[i][a].real(), area[i][a].real());
+                check_delta(result->jacobian[i][a][j], fixed[i][a].imag() / step,
+                            area[i][a].imag() / step);
+                const Real dv = fixed[i][a].real() - low[i][a].real();
+                const Real dj = (fixed[i][a].imag() - low[i][a].imag()) / step;
+                square_basis += dv * dv;
+                square_jacobian += dj * dj;
+            }
+            const auto& diagnostics = *result->difference;
+            REQUIRE(5 * sqrt(square_basis) <= diagnostics.basis[i]);
+            REQUIRE(25 * sqrt(square_jacobian) <= diagnostics.jacobian[i][j]);
+            REQUIRE(diagnostics.basis[i] <= 1e-10);
+            REQUIRE(diagnostics.jacobian[i][j] <= 1e-10);
+        }
+    }
+}
+TEST_CASE("P1 nearest face, edge and vertex use exact distance at four longest edges",
+          "[AE-03][UI-D06]") {
+    P1Triangle t{xyz(.375, .625, 20), {xyz(0, 0, 0), xyz(3, 0, 0), xyz(0, 4, 0)}, {.125, 0}};
+    const auto equal = finite_core(t, tight);
+    REQUIRE(equal);
+    REQUIRE(equal->branch == P1Branch::Analytic);
+    REQUIRE_FALSE(equal->difference);
+    t.query[2].lo = -0x1p-60;
+    const auto below = finite_core(t, tight);
+    REQUIRE(below);
+    REQUIRE(below->branch == P1Branch::Analytic);
+    t.query[2].lo = 0x1p-60;
+    const auto above = finite_core(t, tight);
+    REQUIRE(above);
+    REQUIRE(above->branch == P1Branch::Gauss12);
+    for (std::size_t j = 0; j < 13; ++j) {
+        const auto area = reference<32>(t, j);
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t a = 0; a < 3; ++a) {
+                if (j == 0)
+                    REQUIRE(abs(center(above->basis[i][a]) - area[i][a].real()) < 1e-10);
+                REQUIRE(abs(center(above->jacobian[i][a][j]) - area[i][a].imag() / step) < 1e-10);
+                REQUIRE(abs(center(equal->jacobian[i][a][j]) - area[i][a].imag() / step) < 1e-10);
+            }
+    }
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t a = 0; a < 3; ++a) {
+            REQUIRE(abs(center(below->basis[i][a]) - center(above->basis[i][a])) < 1e-10);
+            for (std::size_t j = 0; j < 13; ++j)
+                REQUIRE(abs(center(below->jacobian[i][a][j]) - center(above->jacobian[i][a][j])) <
+                        1e-10);
+        }
+    // Outside the projected face. Distances 12,16,20 form a right triangle.
+    for (auto q : {xyz(1, -12, 16), xyz(-12, 0, 16)}) {
+        t.query = q;
+        auto on = finite_core(t, tight);
+        REQUIRE(on);
+        REQUIRE(on->branch == P1Branch::Analytic);
+        t.query[2].hi = std::nextafter(16., 17.);
+        auto far = finite_core(t, tight);
+        REQUIRE(far);
+        REQUIRE(far->branch == P1Branch::Gauss12);
+    }
 }
 } // namespace
