@@ -1,4 +1,4 @@
-#include "aero/p1_interval.hpp"
+#include "aero/p1_gauss.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -224,5 +224,34 @@ P1Enclosure enclose(const Interval& x, const Interval& scale, P1Precision precis
     if (from_grid(decode(width), -2148).low < full.high)
         throw Code::PrecisionUnresolved;
     return {{hi, lo}, radius, power};
+}
+
+double compare_rules(const Components& fine, const Components& coarse, const Interval& scale,
+                     std::stop_token stop) {
+    auto center = [](const P1Enclosure& x) {
+        return from_grid(exact(x.center), x.exponent - 2148);
+    };
+    auto radius = [](const P1Enclosure& x) {
+        return from_grid(decode(x.radius), x.exponent - 2148);
+    };
+    Interval difference, norm, round12, round8;
+    auto square = [](const Interval& x) {
+        auto a = absolute(x);
+        return a * a;
+    };
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto c = center(fine[i]);
+        norm = norm + square(c);
+        difference = difference + square(c - center(coarse[i]));
+        round12 = round12 + square(radius(fine[i]));
+        round8 = round8 + square(radius(coarse[i]));
+    }
+    const auto delta = scale * (square_root(difference, stop) + square_root(round12, stop) +
+                                square_root(round8, stop));
+    const auto relative = scale * square_root(norm, stop) / Interval(100000000);
+    const auto absolute_limit = Interval(1) / Interval(100000000) / Interval(100);
+    if (std::max(relative.low, absolute_limit.low) < delta.high)
+        throw Code::PrecisionUnresolved;
+    return word(delta.high, true);
 }
 } // namespace uvlas::aero::detail::p1

@@ -174,7 +174,7 @@ TEST_CASE("PG rank retries denominator primes and respects exact work and cancel
     fails({{0, 0}, {1, 1}, {0, 1}, {1, 0}}, budget, Code::GeometryInvalid);
     fails({{0, 0}, {1, 0}, {Q(1, 2), 0}, {0, 1}}, budget, Code::GeometryInvalid);
     fails({{0, 0}, {1, 0}, {2, 1}}, budget, Code::InvalidInput);
-    const std::stop_source cancel;
+    std::stop_source cancel;
     cancel.request_stop();
     fails(p, budget, Code::Cancelled, cancel.get_token());
     REQUIRE(rank->data().domain == p);

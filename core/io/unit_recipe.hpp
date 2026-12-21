@@ -36,6 +36,12 @@ struct ExactLimits {
     std::uint64_t bits, work;
 };
 
+/// Validate SI grammar and return the mathematical sign without constructing large powers.
+[[nodiscard]] numeric::Result<int> requirement_sign(SiLiteral token, TokenLimits limits) noexcept;
+
+struct UnitRatio {
+    unsigned numerator, denominator;
+};
 // Retain the original spelling and dimensions independently of the source
 // document. A degree factor is symbolic even for negative powers.
 class SiRecipe final {
@@ -50,6 +56,7 @@ public:
     [[nodiscard]] static numeric::Result<SiRecipe> requirement(SiLiteral, Dimension,
                                                                TokenLimits) noexcept;
     [[nodiscard]] numeric::Result<Rational> materialize(ExactLimits) const noexcept;
+    [[nodiscard]] std::array<UnitRatio, 4> unit_ratios() const noexcept;
     [[nodiscard]] std::int16_t pi_power() const noexcept;
     [[nodiscard]] Dimension dimension() const noexcept {
         return dimension_;

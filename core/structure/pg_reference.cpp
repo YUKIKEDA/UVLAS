@@ -1,6 +1,9 @@
 #include "structure/pg_reference.hpp"
 
+#include "structure/pg_transform.hpp"
+
 #include <algorithm>
+#include <limits>
 #include <new>
 
 namespace uvlas::structure {
@@ -303,7 +306,8 @@ void basis(const PgRankData& b, const PgMap& column, const PgVolumeTriangle& t, 
     const Q dz = out.thickness / (2 * length);
     out.derivative[2] = {dz * h * c.value, dz * d};
 }
-void physical(PgReferencePoint& out) {
+using Inverse = std::array<V, 3>;
+Inverse inverse_geometry(PgReferencePoint& out) {
     const Field field{out.g};
     const auto& j = out.jacobian;
     const auto column = [&](unsigned i) { return V{j[0][i], j[1][i], j[2][i]}; };
@@ -312,12 +316,99 @@ void physical(PgReferencePoint& out) {
     for (unsigned i = 0; i < 3; ++i)
         out.determinant = add(out.determinant, field.product(s[i], cofactors[0][i]));
     const auto inverse = field.positive_inverse(out.determinant);
+    auto result = cofactors;
+    for (auto& row : result)
+        for (auto& value : row)
+            value = field.product(value, inverse);
+    return result;
+}
+void physical(PgReferencePoint& out, const Inverse& inverse, Work& work) {
+    const Field field{out.g};
     for (unsigned i = 0; i < 3; ++i) {
         R sum{};
         for (unsigned k = 0; k < 3; ++k)
-            sum = add(sum, field.product(out.derivative[k], cofactors[k][i]));
-        out.gradient[i] = field.product(sum, inverse);
+            sum = add(sum, field.product(out.derivative[k], inverse[k][i]));
+        out.gradient[i] = std::move(sum);
+        work.inspect(out.gradient[i]);
+        work.inspect(out.derivative[i]);
     }
+}
+struct Local {
+    PgTriple dg;
+    Inverse inverse;
+};
+Local prepare(const PgRankData& b, const PgFrame& frame, const PgVolumeTriangle& triangle,
+              const PgVolumeLocation& point, PgReferencePoint& out, Work& work) {
+    validate(frame, work);
+
+    locate(b, triangle, point, out, work);
+    const auto& graph = b.graph;
+    work.inspect(graph.width);
+    work.inspect(graph.sweep);
+    work.inspect(graph.x0);
+    const auto h = surface(graph, out.chart, triangle, work);
+    const auto dg = geometry(graph, frame, h, out);
+    work.inspect(out.g);
+    const auto inverse = inverse_geometry(out);
+    out.lower_bound = lower_bound(h, graph, triangle, frame.length);
+    work.inspect(out.lower_bound);
+    work.inspect(out.determinant);
+
+    for (unsigned i = 0; i < 3; ++i) {
+        work.inspect(out.position[i]);
+        work.inspect(out.normal[i]);
+
+        for (const auto& x : out.jacobian[i])
+            work.inspect(x);
+    }
+
+    out.frame = frame;
+    out.triangle = triangle;
+    return {dg, inverse};
+}
+void evaluate_column(const PgRankData& b, std::size_t column, const Local& local,
+                     PgReferencePoint& out, Work& work) {
+    work.visit();
+    basis(b, b.basis[column], out.triangle, out.frame.length, local.dg, out, work);
+    work.inspect(out.value);
+    physical(out, local.inverse, work);
+}
+void accumulate(R& sum, const R& term, const Q& weight, Work& work) {
+    work.visit();
+    sum.a += term.a * weight;
+    sum.b += term.b * weight;
+    work.inspect(sum);
+}
+void change_basis(std::span<PgShape> row, const PgTransform& transform, Work& work) {
+    const auto t = transform.units();
+    const auto denominator = boost::multiprecision::cpp_int(1) << transform.bits();
+    // Traverse backwards so each product still reads the original prefix.
+    for (std::size_t j = row.size(); j-- > 0;) {
+        PgShape sum{};
+        for (std::size_t i = 0; i <= j; ++i) {
+            work.visit();
+            const auto& unit = t[j * (j + 1) / 2 + i];
+            if (unit == 0)
+                continue;
+            const Q weight(boost::multiprecision::cpp_int(unit), denominator);
+            work.inspect(weight);
+            accumulate(sum.value, row[i].value, weight, work);
+            for (unsigned k = 0; k < 3; ++k)
+                accumulate(sum.gradient[k], row[i].gradient[k], weight, work);
+        }
+        row[j] = std::move(sum);
+    }
+}
+void storage(std::size_t count, std::size_t n, std::uint64_t bits, std::uint64_t bytes) {
+    constexpr auto max = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    if (n == 0 || n > 933 || count > max / n || bits == 0 || bits > max - 63)
+        throw Code::ResourceExceeded;
+    // Two integers per rational, with room for limb rounding and growth.
+    const std::uint64_t words = (bits + 63) / 64, values = 74 + 8 * n;
+    const auto fixed = sizeof(PgGeometry) + n * sizeof(PgShape);
+    const auto per = std::min(bytes, max) / count;
+    if (per < fixed || words > (per - fixed) / (64 * values))
+        throw Code::ResourceExceeded;
 }
 } // namespace
 
@@ -330,33 +421,10 @@ pg_reference(const PgRank& rank, PgBasisIndex column, const PgFrame& frame,
     const auto& b = rank.data();
     if (column.value >= b.basis.size())
         throw Code::InvalidInput;
-    validate(frame, work);
     PgReferencePoint out{};
-    locate(b, triangle, point, out, work);
-    const auto& graph = b.graph;
-    work.inspect(graph.width);
-    work.inspect(graph.sweep);
-    work.inspect(graph.x0);
-    const auto h = surface(graph, out.chart, triangle, work);
-    const auto dg = geometry(graph, frame, h, out);
-    work.inspect(out.g);
-    basis(b, b.basis[column.value], triangle, frame.length, dg, out, work);
-    physical(out);
-    out.lower_bound = lower_bound(h, graph, triangle, frame.length);
-    work.inspect(out.lower_bound);
-    work.inspect(out.determinant);
-    work.inspect(out.value);
-    for (unsigned i = 0; i < 3; ++i) {
-        work.inspect(out.position[i]);
-        work.inspect(out.normal[i]);
-        work.inspect(out.gradient[i]);
-        work.inspect(out.derivative[i]);
-        for (const auto& x : out.jacobian[i])
-            work.inspect(x);
-    }
+    const auto local = prepare(b, frame, triangle, point, out, work);
+    evaluate_column(b, column.value, local, out, work);
     out.column = column;
-    out.frame = frame;
-    out.triangle = triangle;
     work.visit();
     out.visits = work.count;
     return out;
@@ -366,5 +434,47 @@ pg_reference(const PgRank& rank, PgBasisIndex column, const PgFrame& frame,
     return std::unexpected(numeric::Failure(Code::ResourceExceeded, "pg.reference"));
 } catch (...) {
     return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "pg.reference"));
+}
+numeric::Result<PgSamples> pg_samples(const PgTransform& transform, const PgFrame& frame,
+                                      std::span<const PgSample> points, PgReferenceLimits limits,
+                                      std::uint64_t bytes, const std::stop_token& stop) noexcept
+    try {
+    const auto& b = transform.basis();
+    const auto n = b.basis.size();
+    PgSamples result{n, {}, {}, 0};
+    if (points.empty())
+        return result;
+    Work work{limits, stop};
+    work.visit();
+    storage(points.size(), n, limits.integer_bits, bytes);
+    if (points.size() > limits.visits / (n + 1))
+        throw Code::ResourceExceeded;
+    result.geometry.reserve(points.size());
+    work.visit();
+    result.shapes.reserve(n * points.size());
+    for (const auto& p : points) {
+        const auto begin = work.count;
+        work.visit();
+        PgReferencePoint out{};
+        const auto local = prepare(b, frame, p.triangle, p.location, out, work);
+        for (std::size_t j = 0; j < n; ++j) {
+            evaluate_column(b, j, local, out, work);
+            result.shapes.push_back({std::move(out.value), std::move(out.gradient)});
+        }
+        change_basis(std::span(result.shapes).last(n), transform, work);
+        out.visits = work.count - begin;
+        result.geometry.push_back(std::move(static_cast<PgGeometry&>(out)));
+    }
+    work.visit();
+    result.visits = work.count;
+    return result;
+} catch (Code code) {
+    return std::unexpected(numeric::Failure(code, "pg.samples"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "pg.samples"));
+} catch (const std::length_error&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "pg.samples"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "pg.samples"));
 }
 } // namespace uvlas::structure

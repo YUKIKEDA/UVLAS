@@ -255,7 +255,7 @@ TEST_CASE("PG owns ordered provenance and enforces inclusive budgets", "[pg][N4-
         REQUIRE_FALSE(failed);
         REQUIRE(failed.error().code == Code::ResourceExceeded);
     }
-    const std::stop_source cancel;
+    std::stop_source cancel;
     cancel.request_stop();
     const auto stopped = PgPartition::make(b, m, budget, cancel.get_token());
     REQUIRE_FALSE(stopped);

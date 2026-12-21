@@ -1,0 +1,75 @@
+#pragma once
+
+#include "aero/induction.hpp"
+
+namespace uvlas::aero::detail {
+using StrengthId = Id<struct StrengthTag>;
+struct SignedStrength {
+    StrengthId id;
+    int sign;
+    auto operator<=>(const SignedStrength&) const = default;
+};
+struct WakeColumns {
+    SignedStrength left, right;
+};
+struct FaceTrace {
+    FaceId face;
+    std::variant<std::array<SignedStrength, 3>, WakeColumns> columns;
+};
+struct ComplexWords {
+    numeric::WordPair real, imag;
+};
+struct Strength {
+    StrengthId id;
+    ComplexWords value, direction;
+};
+struct Motion {
+    PointId point;
+    Position direction;
+};
+struct FixedRadius {};
+struct ScatterInput {
+    Contact::Owner snapshot;
+    QueryId id;
+    Source source;
+    numeric::WordPair radius;
+    std::span<const FaceTrace> faces;
+    std::span<const Strength> strengths;
+    std::span<const Motion> motions;        // one per canonical point
+    std::optional<Position> free_direction; // independent FreePoint only
+    std::variant<FixedRadius, numeric::WordPair> radius_direction;
+    std::array<ComplexWords, 3> dual;
+};
+struct ScatterAccuracy {
+    P1Accuracy local;
+    // Absolute full widths in each output's SI units, per real or imaginary component.
+    double velocity, jvp, point_dual, strength_dual, radius_dual;
+};
+struct ComplexEnclosure {
+    P1Enclosure real, imag;
+};
+struct PointDual {
+    PointId id;
+    std::array<P1Enclosure, 3> gradient;
+};
+struct StrengthDual {
+    StrengthId id;
+    ComplexEnclosure gradient;
+};
+struct FacetReport {
+    FacetId id;
+    P1Branch branch;
+    std::array<bool, 3> cancelled;
+    std::optional<QuadratureDifference> difference;
+};
+struct ScatterResult {
+    std::array<ComplexEnclosure, 3> velocity, jvp;
+    std::vector<PointDual> points;
+    std::vector<StrengthDual> strengths;
+    std::optional<std::array<P1Enclosure, 3>> free_gradient;
+    P1Enclosure radius_gradient; // partial derivative even if held fixed
+    std::vector<FacetReport> facets;
+};
+[[nodiscard]] numeric::Result<ScatterResult> scatter_p1(const ScatterInput&, ScatterAccuracy,
+                                                        std::stop_token = {}) noexcept;
+} // namespace uvlas::aero::detail
