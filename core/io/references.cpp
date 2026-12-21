@@ -42,6 +42,7 @@ Handle pin(const std::filesystem::path& root) {
             Why::Origin);
     return open_root(root);
 }
+} // namespace
 std::string normalize(Text original, SnapshotLimits& limits, DocumentBudget& budget) {
     debit(limits.work, original.size());
     require(!original.empty() && original.find_first_of("/\\") != 0 &&
@@ -72,7 +73,6 @@ std::string normalize(Text original, SnapshotLimits& limits, DocumentBudget& bud
     debit(limits.path_bytes, path.size());
     return path;
 }
-} // namespace
 Info pin_manifest(const std::filesystem::path& manifest, Origin& origin, DocumentBudget& memory,
                   std::stop_token stop) {
     require(manifest.has_filename(), Why::Path);

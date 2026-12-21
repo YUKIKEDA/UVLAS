@@ -246,13 +246,7 @@ class Scan {
             for (auto it = node.first(); it; it = it->next())
                 files(*it, argument(type));
         } else if (type.starts_with("FileRef<")) {
-            SourceDigest digest{};
-            auto hex = tag(node, "sha256");
-            for (auto& b : digest) {
-                auto parsed = std::from_chars(hex.data(), hex.data() + 2, b, 16);
-                check(parsed.ec == std::errc{} && parsed.ptr == hex.data() + 2);
-                hex.remove_prefix(2);
-            }
+            const auto digest = parse_digest(tag(node, "sha256"));
             result_.files_.push_back({{*read_id(field(node, "source_id"))},
                                       tag(node, "path"),
                                       argument(type),

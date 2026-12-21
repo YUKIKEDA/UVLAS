@@ -41,6 +41,7 @@ struct ReferenceIssue {
 };
 namespace reference_detail {
 class Collector;
+class RestartAccess;
 struct Origin;
 } // namespace reference_detail
 enum class CaseUse { Prepare, Run, Resume };
@@ -66,6 +67,7 @@ public:
 private:
     friend class reference_detail::Collector;
     friend class static_detail::Preparation;
+    friend class reference_detail::RestartAccess;
     ReferenceInput(FieldCatalog, std::unique_ptr<reference_detail::Origin>) noexcept;
     FieldCatalog catalog_;
     std::unique_ptr<reference_detail::Origin> origin_;

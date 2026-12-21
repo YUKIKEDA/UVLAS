@@ -1,6 +1,6 @@
 # UVLAS 製品実装のWBS
 
-**完了 17 / 63 件、残り46件。作業中28件、未着手18件。作業中の内訳はCI待ち18件、実装・検証中10件。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
+**完了 17 / 63 件、残り46件。作業中29件、未着手17件。作業中の内訳はCI待ち18件、実装・検証中11件。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
 
 **ゴール**　PG-ANCFとUVLMをJ1で連成するC++23本体を新規に構築し、WindowsとLinuxのCLI・Pythonから、同じ実務モデルの静的平衡、過渡、再開、フラッタ探索を再現する。独立比較、実験、全探索の時間・メモリを含む[実務受入](../requirements/practical-acceptance-plan.md)を全て満たす。
 
@@ -8,7 +8,7 @@
 |---|---:|---:|---:|---:|---:|---|
 | G1 静的連成 | 11 / 26 | 15 | 8 | 6 | 1 | 片持ち翼の変位、荷重、反力と数値誤差 |
 | G2 実構造 | 2 / 7 | 5 | 0 | 1 | 4 | 曲面積層翼、桁、リブ、支持の応力と振動 |
-| G3 過渡と再開 | 1 / 17 | 16 | 10 | 3 | 3 | 二翼の指定・自由後流と連続実行に一致する再開 |
+| G3 過渡と再開 | 1 / 17 | 16 | 10 | 4 | 2 | 二翼の指定・自由後流と連続実行に一致する再開 |
 | G4 フラッタ | 1 / 5 | 4 | 0 | 0 | 4 | 臨界区間、周波数、モード、未解決区間と過渡照合 |
 | G5 実務性能 | 1 / 4 | 3 | 0 | 0 | 3 | 精度を固定した全探索の実測 |
 | G6 配布と受入 | 1 / 4 | 3 | 0 | 0 | 3 | 両OSの導入、実験比較、全要求の判定 |
@@ -23,7 +23,7 @@
 | G1 静的平衡 | [片持ち板](../../core/io/test_static_plate.cpp)の迎角0度・±1度で7観測量を計算。CLI・Pythonでは準備まで確認 | 指定後流の刻みを公開入力に定義し、両入口で連成実行 |
 | G2 積層 | [放物筒面の2層板](../../core/structure/test_pg_laminate.cpp)で576点の物理Gramを構成。内力・接線・質量の666成分を別の基底と照合 | 曲面全域での反転検出とCaseからの組立 |
 | G3 過渡 | [空後流の初期求解](https://github.com/YUKIKEDA/UVLAS/pull/847)で加速度と循環微分を照合。[法線方向の突風](https://github.com/YUKIKEDA/UVLAS/pull/849)でPG平板と自由後流の連成反復が収束 | [物理加速度と支持反力](https://github.com/YUKIKEDA/UVLAS/pull/850)の回復まで確認。次はイベント前後の履歴と出力 |
-| G3 再開 | [初期状態](../../core/coupled/test_initial_history.cpp)と[受理時の荷重・反力](../../core/coupled/test_endpoint_history.cpp)を照合。[別プロセスでの復元](https://github.com/YUKIKEDA/UVLAS/pull/852)後、次の受理時刻の内部記録が連続実行とバイト単位で一致。Linux上で[116チャンク](../specs/foundation/j1-fixed-fingerprint-fields.md)を確定し、第2時刻も[別の番号で保存・復元](../../core/io/j1_checkpoint.cpp) | Windowsでの確定操作、実行環境の照合、公開Caseからの再開 |
+| G3 再開 | [初期状態](../../core/coupled/test_initial_history.cpp)と[受理時の荷重・反力](../../core/coupled/test_endpoint_history.cpp)を照合。[別プロセスでの復元](https://github.com/YUKIKEDA/UVLAS/pull/852)後、次の受理時刻の内部記録が連続実行とバイト単位で一致。Linux上で[116チャンク](../specs/foundation/j1-fixed-fingerprint-fields.md)を確定し、第2時刻も[別の番号で保存・復元](../../core/io/j1_checkpoint.cpp) | Windowsでの確定操作、実行環境の照合、Caseからの連成状態の復元 |
 
 G2では梁の独立検証、G4では既知の全根との照合を終えた。G5の実測とG6の実験合否は5.3〜5.4、6.3に残る。
 
@@ -94,7 +94,7 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | 3.4b | 1.1d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [共通形式と3レコード](../../core/io/test_checkpoint_fields.cpp)を検証。[固定刻みJ1の7群](../specs/foundation/j1-fixed-fingerprint-fields.md)を実入力から計算。[別プロセス](../../core/coupled/endpoint_process.py)で原本の空白1バイトと将来の荷重変更を拒否。公開CaseのSI変換要求、外部参照、観測とイベントの照合が残る |
 | 3.4c | 3.3d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [構造](../../core/structure/test_pg_dynamics.cpp)と[後流](../../core/aero/test_unsteady.cpp)から[次の試行に必要な連成履歴](../../core/coupled/test_parent_replay.cpp)を復元。異なる履歴の混在を拒否。CI待ち |
 | 3.4d | 3.3g、3.4b、3.4c | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [履歴と強制入力10件](../../core/io/stencil_chunks.cpp)、[物理出力105件](../../core/io/test_endpoint_chunks.cpp)、実行予算1件を保存。[別プロセス](../../core/coupled/endpoint_process.py)で第2時刻の全記録を比較。[同時保存、途中失敗、最新番号の選択](../../core/io/test_checkpoint_manifest.cpp)をLinuxで検証。Windowsの検証と実行環境の照合が残る |
-| 3.4 | 1.1、3.4a、3.4d | 待ち | 別プロセスでCaseと参照を再取得し、指紋、残り予算、出力位置を照合 |
+| 3.4 | 1.1、3.4a、3.4d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [ファイルCase](../../core/io/test_case_restart.cpp)と[Python辞書](../../core/app/test_case_restart.py)で取得時の根から指定番号を読み、宣言とチャンクを照合。公開Caseの物理準備、環境・残り予算の検査、出力先の確定と両入口の再開が残る |
 | 3.5 | 3.3、3.4 | 待ち | 両入口の連続実行・中断再開・試行棄却で全履歴と出力を比較 |
 | 3.6 | 2.7、3.5 | 待ち | 時間、空間、後流長を独立に細分し、散逸・仕事と時系列誤差を判定 |
 
