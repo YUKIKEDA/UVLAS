@@ -32,9 +32,9 @@ add_library(uvlas_operators STATIC
     structure/pg_rank_proof.cpp
 )
 target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision Eigen3::Eigen)
 target_compile_definitions(uvlas_operators PUBLIC EIGEN_MPL2_ONLY EIGEN_DONT_PARALLELIZE)
-target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision PRIVATE Boost::hash2 nlohmann_json::nlohmann_json)
+target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision Eigen3::Eigen
+    PRIVATE Boost::hash2 nlohmann_json::nlohmann_json)
 target_compile_features(uvlas_operators PUBLIC cxx_std_23)
 if(MSVC)
     target_compile_options(uvlas_operators PUBLIC /W4 /WX /permissive- /fp:strict /utf-8 /bigobj)
