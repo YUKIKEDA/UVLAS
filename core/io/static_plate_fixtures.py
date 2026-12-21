@@ -1,0 +1,244 @@
+"""Hand-specified FD-01 dimensions for one static plate, independent of the catalog."""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+D = (0, 0, 0, 0)
+L = (1, 0, 0, 0)
+V = (1, 0, -1, 0)
+G = (2, 0, -1, 0)
+RHO = (-3, 1, 0, 0)
+F = (1, 1, -2, 0)
+M = (2, 1, -2, 0)
+A = (0, 0, 0, 1)
+T = (0, 0, 1, 0)
+
+
+def dimensions(case):
+    rows = []
+
+    def add(path, dim=D, *shape):
+        if shape:
+            for i in range(shape[0]):
+                add(f"{path}/{i}", dim, *shape[1:])
+        else:
+            rows.append(
+                {
+                    "path": path,
+                    "dimension": dim,
+                    "si_scale": "1",
+                    "absolute": "1e-24",
+                    "relative": "1e-24",
+                }
+            )
+
+    pg = "/model/geometry/0"
+    support = "/model/supports/0/motion"
+    for frame in (pg + "/frame", support + "/origin"):
+        add(frame + "/origin", L, 3)
+        add(frame + "/rotation", D, 3, 3)
+    add(pg + "/reference_length", L)
+    for name in ("x0", "skew", "width"):
+        add(pg + "/" + name)
+    for name in ("domain", "thickness/vertices"):
+        add(pg + "/" + name, D, 4, 2)
+    add(pg + "/thickness/values", L, 4)
+    for i in range(4):
+        add(pg + f"/boundaries/{i}/vertices", D, 2, 2)
+    add(support + "/translation/value", L, 3)
+    add(support + "/rotation_vector/value", A, 3)
+    add("/model/materials/0/young", (-1, 1, -2, 0))
+    add("/model/materials/0/poisson")
+    add("/model/materials/0/density", RHO)
+    layer = "/model/shells/0/layers/0"
+    for path, dim, n in (
+        ("interval", D, 2),
+        ("axis/direction/value", D, 3),
+        ("axis/angle/value", A, 1),
+        ("initial_green/value", D, 6),
+    ):
+        add(layer + "/" + path, dim, n)
+    add(layer + "/viscosity", (-1, 1, -1, 0), 6, 6)
+    surface = "/model/aero_surfaces/0"
+    add(surface + "/chord", D, 2)
+    add(surface + "/span", D, 3)
+    if "material_map" in case["model"]["aero_surfaces"][0]["attachment"]:
+        for i in range(3):
+            add(surface + f"/attachment/material_map/pieces/0/terms/{i}/coefficient", D, 3)
+    add("/flow/uniform/value", V, 3)
+    add("/flow/density", RHO)
+    add("/flow/events", T, len(case["flow"]["events"]))
+    for name, dim in (
+        ("density", RHO),
+        ("speed", V),
+        ("area", (2, 0, 0, 0)),
+        ("chord", L),
+        ("span", L),
+    ):
+        add("/flow/reference/" + name, dim)
+    add("/flow/reference/moment_origin", L, 3)
+    add("/analysis/wake/core_radius", L)
+    if case["analysis"]["wake"]["convection"]["kind"] == "prescribed":
+        add("/analysis/wake/convection/velocity/value", V, 3)
+    add("/analysis/speed/value", V)
+    obs = "/observations/0"
+    add(obs + "/point/coordinates", D, 3)
+    add(obs + "/comparison/window", T, 2)
+    for name, dim in (("absolute", L), ("relative", D), ("scale", L)):
+        add(obs + "/budget/" + name, dim, 3)
+    for root, groups, dim, n in [
+        (obs + "/budget/groups", case["observations"][0]["budget"]["groups"], L, 3),
+        ("/numerics/error_groups", case["numerics"]["error_groups"], D, 1),
+    ]:
+        for i, g in enumerate(groups):
+            if g["status"] == "required":
+                add(f"{root}/{i}/absolute", dim, n)
+                add(f"{root}/{i}/relative", D, n)
+    for path, names, dim in (
+        ("patch", "geometry_error trace_error", L),
+        ("linear/accuracy", "absolute relative backward", D),
+        ("precision", "projection_absolute projection_relative", D),
+        ("newton", "absolute relative correction minimum_step", D),
+        ("quadrature/structure", "absolute relative", D),
+        ("quadrature/aero", "absolute relative", D),
+    ):
+        for key in names.split():
+            add("/numerics/" + path + "/" + key, dim)
+    for i, dim in enumerate((L, V, G, L, G, F, V, V)):
+        add(f"/numerics/scales/{i}/values", dim, 1 if i in (2, 4, 6) else 3)
+    constraint = "/numerics/scales/8/constraint"
+    add(constraint + "/position/values", L, 3)
+    add(constraint + "/multiplier_work_scale", M)
+    add(constraint + "/reaction_force", F, 3)
+    add(constraint + "/reaction_moment", M, 3)
+    add("/resources/maximum_wall_seconds", T)
+    return rows
+
+
+def make(output, label):
+    source = Path(__file__).resolve().parents[2] / "docs/specs/foundation/case-schema-examples.json"
+    case = json.loads(source.read_bytes())["schema_examples"]["coupled_transient"]
+    case.pop("initial")
+    model = case["model"]
+    pg = model["geometry"][0]
+    leading, trailing, root, tip = pg["boundaries"]
+    for b, points in zip(
+        (leading, trailing, root, tip),
+        [tip["vertices"], root["vertices"], leading["vertices"], trailing["vertices"]],
+        strict=True,
+    ):
+        b["vertices"] = points
+    pg["thickness"]["values"] = [0.02] * 4
+    model["materials"][0].update(young=100000000, poisson=0.25, density=7850)
+    support = model["supports"][0]
+    support["region"]["boundary"] = 2
+    case["observations"][0]["point"]["coordinates"] = [1, 0.5, 0]
+    surface = model["aero_surfaces"][0]
+    surface["span"] = [0, 0.5, 1]
+    terms = [
+        {"powers": p, "coefficient": [{"numerator": str(n), "denominator": "1"} for n in c]}
+        for p, c in (([0, 0], [0, 1, 0]), ([0, 1], [1, 0, 0]), ([1, 0], [0, -1, 0]))
+    ]
+    piece = {
+        "chord_cells": [0, 1],
+        "span_cells": [0, 2],
+        "layer": "1",
+        "side": "interior",
+        "terms": terms,
+    }
+    surface["attachment"]["material_map"] = {"pieces": [piece]}
+    analysis = case["analysis"]
+    analysis.pop("intervals")
+    analysis.update(kind="static", speed={"kind": "value", "value": 8})
+    wake = analysis["wake"]
+    wake["convection"] = {
+        "kind": "prescribed",
+        "velocity": {"kind": "constant", "value": [0, -8, 0]},
+    }
+    flow = case["flow"]
+    flow["density"] = 1.25
+    flow["reference"].update(density=1.25, speed=8)
+    wind = [0, -8, 0]
+    if label in ("plus", "minus"):
+        wind = [0, -7.99878156125113, 0.1396192514982681 * (1 if label == "plus" else -1)]
+    flow["uniform"]["value"] = wind
+    if label == "millimetres":
+        case["units"]["length"] = "mm"
+        pg["reference_length"] = 1000
+        pg["thickness"]["values"] = [20] * 4
+        model["materials"][0].update(young=100000, density=7.85e-6)
+        flow["density"] = 1.25e-9
+        flow["reference"].update(density=1.25e-9, speed=8000, chord=1000, span=1000, area=1000000)
+        wind[1] = -8000
+        wake["convection"]["velocity"]["value"][1] = -8000
+        wake["core_radius"] = 10
+        analysis["speed"]["value"] = 8000
+    if label == "tip":
+        support["region"]["boundary"] = 3
+    if label == "partial":
+        support["components"].pop()
+    if label == "repeated":
+        support["components"][1] = 0
+    if label == "moving":
+        support["motion"]["translation"]["value"][2] = 1e-60
+    if label == "prestrain":
+        model["shells"][0]["layers"][0]["initial_green"]["value"][0] = 1e-60
+    if label == "poisson":
+        model["materials"][0]["poisson"] = 0.5
+    if label == "core":
+        wake["core_radius"] = 0
+    if label == "missing":
+        surface["attachment"].pop("material_map")
+    if label == "map":
+        terms[2]["coefficient"][1]["numerator"] = "1"
+    if label == "grid":
+        surface["span"][1] = 0.6
+    if label == "coverage":
+        piece["span_cells"] = [0, 1]
+    if label == "free":
+        wake["convection"] = {"kind": "free"}
+    if label == "unsteady":
+        flow["events"] = [0]
+    if label == "density":
+        flow["density"] = 1.225
+    raw = json.dumps(case, separators=(",", ":")).encode()
+    rows = dimensions(case)
+    if label == "core-tolerance":
+        row = next(r for r in rows if r["path"] == "/analysis/wake/core_radius")
+        row.update(absolute="0", relative="0")
+    req = {
+        "schema": "uvlas.si-requirements/1",
+        "source_byte_count": len(raw),
+        "source_sha256": hashlib.sha256(raw).hexdigest(),
+        "quantities": rows,
+    }
+    (output / (label + ".json")).write_bytes(raw)
+    (output / (label + ".si")).write_bytes(json.dumps(req).encode())
+
+
+dest = Path(sys.argv[1])
+dest.mkdir(exist_ok=True, parents=True)
+for name in [
+    "zero",
+    "plus",
+    "minus",
+    "millimetres",
+    "tip",
+    "partial",
+    "repeated",
+    "moving",
+    "prestrain",
+    "poisson",
+    "core",
+    "missing",
+    "map",
+    "grid",
+    "coverage",
+    "free",
+    "unsteady",
+    "density",
+    "core-tolerance",
+]:
+    make(dest, name)
