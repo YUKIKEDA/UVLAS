@@ -164,6 +164,23 @@ def make(output, label):
     if label in ("plus", "minus"):
         wind = [0, -7.99878156125113, 0.1396192514982681 * (1 if label == "plus" else -1)]
     flow["uniform"]["value"] = wind
+    if label == "shifted":
+        # x=4+2*(-1/2+3s/4), y=-3+2t, z=2+zeta/16.
+        pg["frame"]["origin"] = [4, -3, 2]
+        pg["x0"] = {"numerator": "-1", "denominator": "2"}
+        pg["width"] = {"numerator": "3", "denominator": "4"}
+        pg["reference_length"] = 2
+        pg["thickness"]["values"] = [0.125] * 4
+        root["vertices"].reverse()
+        pg["boundaries"] = [leading, trailing, tip, root]
+        support["region"]["boundary"] = 3
+        support["id"] = "92"
+        support["region"]["target"]["id"] = "81"
+        model["shells"][0]["id"] = "81"
+        surface["attachment"]["host"] = "81"
+        case["observations"][0]["point"]["target"]["id"] = "81"
+        model["materials"][0].update(young=12000000, poisson=0)
+        flow["reference"].update(chord=2, span=1.5, area=3)
     if label == "millimetres":
         case["units"]["length"] = "mm"
         pg["reference_length"] = 1000
@@ -225,6 +242,7 @@ for name in [
     "plus",
     "minus",
     "millimetres",
+    "shifted",
     "tip",
     "partial",
     "repeated",

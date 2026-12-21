@@ -16,7 +16,7 @@ public:
     virtual Result<KrylovVector> apply(std::span<const double>, const std::stop_token&) const = 0;
     virtual Result<KrylovVector> precondition(std::span<const double>,
                                               const std::stop_token&) const = 0;
-    virtual Result<KrylovVector> residual(std::span<const double>,
+    virtual Result<KrylovVector> residual(std::span<const double> high, std::span<const double> low,
                                           const std::stop_token&) const = 0;
 };
 struct KrylovBudget {
@@ -24,7 +24,7 @@ struct KrylovBudget {
     unsigned restart = 64, actions = 512; // includes original residual checks
 };
 struct Correction {
-    KrylovVector value, residual;
+    KrylovVector value, low, residual; // certified solution is value + low
     unsigned actions{}, cycles{};
     double maximum_scaled{};
 };
