@@ -1,0 +1,174 @@
+#include "coupled/static_criteria.hpp"
+#include "coupled/test_j1_plate.hpp"
+#include "io/static_policy.hpp"
+
+namespace {
+using uvlas::io::apply_static_policy;
+using uvlas::io::StaticNumerics;
+namespace ad = uvlas::aero::detail;
+j1::NewtonLimits settings() {
+    return {{limits,
+             {{ad::P1Precision::TwoWord, 1e-24, 1e-24}, 1e-20, 1e-20, 1e-20, 1e-20, 1e-20},
+             20,
+             1e-12},
+            {64ULL << 20},
+            {10000, 1000000, 6000000000ULL, 2000000000, 16384},
+            {7, 7},
+            {9, 9},
+            cap,
+            10,
+            1,
+            1e-10,
+            1e-11,
+            1e-10};
+}
+StaticNumerics policy() {
+    StaticNumerics x{};
+    x.primary = {36, 9};
+    x.independent = {37, 10};
+    x.maximum_subdivisions = 5;
+    x.maximum_iterations = 20;
+    x.maximum_line_searches = 9;
+    x.absolute = Q(1, 1000000000000LL);
+    x.relative = 2 * x.absolute;
+    x.correction = x.absolute;
+    x.minimum_step = Q(1, 256);
+    x.scales.force_balance = {2, 4, 8};
+    x.scales.shell_position = {1, 2, 3};
+    x.scales.aero_residual = 1;
+    return x;
+}
+TEST_CASE("Static policy intersects caller resources without relaxing Case budgets",
+          "[CS-03][N4-05]") {
+    auto cfg = settings();
+    cfg.iterations = 8;
+    cfg.minimum_step = Q(1, 32);
+    cfg.tangent.value.plate.determinant_splits = 2;
+    auto x = policy();
+    const auto limited = take(apply_static_policy(x, cfg));
+    REQUIRE(limited.iterations == 8);
+    REQUIRE(limited.line_trials == 9);
+    REQUIRE(limited.minimum_step == Q(1, 32));
+    REQUIRE(limited.tangent.value.plate.determinant_splits == 2);
+    REQUIRE(limited.krylov.bytes == cfg.krylov.bytes);
+    REQUIRE(limited.assembly.bytes == cfg.assembly.bytes);
+    REQUIRE(limited.tangent.value.wing.velocity_scale == 1);
+    REQUIRE(limited.primary.surface_degree == 36);
+    REQUIRE(limited.independent.thickness_points == 10);
+    REQUIRE_FALSE(apply_static_policy(x, limited));
+    cfg.tangent.value.plate.determinant_splits = 10;
+    cfg.line_trials = 2;
+    cfg.iterations = 30;
+    cfg.minimum_step = 0;
+    const auto bounded = take(apply_static_policy(x, cfg));
+    REQUIRE(bounded.iterations == 20);
+    REQUIRE(bounded.line_trials == 2);
+    REQUIRE(bounded.minimum_step == Q(1, 256));
+    REQUIRE(bounded.tangent.value.plate.determinant_splits == 5);
+    cfg.iterations = 0;
+    auto none = apply_static_policy(x, cfg);
+    REQUIRE_FALSE(none);
+    REQUIRE(none.error().code == Code::ResourceExceeded);
+    x.scales.shell_position[1] = 0;
+    REQUIRE_FALSE(apply_static_policy(x, settings()));
+    x = policy();
+    x.absolute = -1;
+    REQUIRE_FALSE(apply_static_policy(x, settings()));
+}
+TEST_CASE("Component force bounds use the signed reduced RHS and include uncertainty",
+          "[J1-D02][N4-05]") {
+    const auto x = policy();
+    const auto cfg = take(apply_static_policy(x, settings()));
+    j1::State state{};
+    state.applied = {{0, -7, 4}};
+    state.dual.free_force.resize(1);
+    state.free_width.resize(1);
+    const auto t = x.absolute;
+    REQUIRE(j1::detail::allowance(state, 0, cfg) == 2 * t);
+    REQUIRE(j1::detail::allowance(state, 1, cfg) == 18 * t);
+    REQUIRE(j1::detail::allowance(state, 2, cfg) == 16 * t);
+    state.free_width[0][1] = t;
+    REQUIRE(j1::detail::allowance(state, 1, cfg) == 18 * t - 2 * t * t);
+    state.dual.free_force[0] = {-2 * t, 17 * t - 2 * t * t, 16 * t};
+    REQUIRE(j1::detail::balanced(state, cfg));
+    state.dual.free_force[0][1] += t * t;
+    REQUIRE_FALSE(j1::detail::balanced(state, cfg));
+    state.dual.free_force[0][1] = 0;
+    state.applied[0][2] = 1000000;
+    REQUIRE(j1::detail::allowance(state, 2, cfg) == 8 * Q(cfg.force_relative));
+    const auto projected = j1::detail::scales(state, cfg);
+    for (unsigned i = 0; i < 3; ++i) {
+        const Q projected_width = Q(projected[i]) * Q(cfg.force_relative);
+        const Q allowed = j1::detail::allowance(state, i, cfg);
+        REQUIRE(projected_width <= allowed);
+        REQUIRE(projected_width * 10000 > allowed * 9999);
+    }
+    state.dual.free_force[0][0] -= t * t;
+    REQUIRE_FALSE(j1::detail::balanced(state, cfg));
+    // Zero RHS and zero absolute allowance only admit a certified zero.
+    auto strict = x;
+    strict.absolute = 0;
+    const auto relative = take(apply_static_policy(strict, settings()));
+    state.dual.free_force[0] = {};
+    REQUIRE(j1::detail::balanced(state, relative));
+    state.free_width[0][0] = t * t;
+    REQUIRE_FALSE(j1::detail::balanced(state, relative));
+}
+TEST_CASE("Correction and force changes retain both words and component scales",
+          "[J1-D02][N4-05]") {
+    const auto cfg = take(apply_static_policy(policy(), settings()));
+    uvlas::numeric::Correction step{};
+    step.value = {0, 2, 1};
+    step.low = {0, 0x1p-60, 0};
+    REQUIRE(j1::detail::correction(step, cfg) == 1 + Q(0x1p-61));
+    j1::State left{}, right{};
+    left.wing.force[2] = {{1, 0x1p-60}, 0x1p-61, 2};
+    right.wing.force[2] = {{1, -0x1p-60}, 0x1p-61, 2};
+    REQUIRE(j1::detail::observation(left, right, cfg) == 3 * Q(0x1p-61));
+}
+TEST_CASE("Static solve consumes Case rules and nonuniform scales", "[CS-03][J1-D02][N4-05]") {
+    const auto p = make_plate(Q(1, 8));
+    auto trial = p.trial();
+    trial.material.young = 10000000;
+    const auto seed = p.free(p.reference);
+    const PgChartInput start{p.chart.data().id, seed};
+    const auto cfg = take(apply_static_policy(policy(), settings()));
+    auto low = policy();
+    low.primary = {7, 7};
+    low.independent = {9, 9};
+    auto shortfall =
+        j1::solve(trial, start, conditions(0), take(apply_static_policy(low, settings())));
+    REQUIRE_FALSE(shortfall);
+    REQUIRE(shortfall.error().code == Code::PrecisionUnresolved);
+    std::stop_source stop; // NOLINT(misc-const-correctness) MSVC requires mutable stop_source.
+    stop.request_stop();
+    auto cancelled = j1::solve(trial, start, conditions(1), cfg, stop.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+    auto answer = j1::solve(trial, start, conditions(1), cfg);
+    if (!answer)
+        FAIL(answer.error().operation.data() << " " << static_cast<int>(answer.error().code));
+    const auto& state = answer->solution;
+    REQUIRE(answer->history.size() > 1);
+    REQUIRE(answer->history.back().change <= 1e-12);
+    REQUIRE(center(state.wing.force[2]) > 0);
+    PgValues rhs(state.position.size());
+    for (std::size_t i = 0; i < state.wing.generalized.size(); ++i) {
+        const auto& item = state.wing.generalized[i].force;
+        const boost::multiprecision::cpp_int p2 = boost::multiprecision::cpp_int(1)
+                                                  << static_cast<unsigned>(std::abs(item.exponent));
+        const Q scale = item.exponent < 0 ? Q(1, p2) : Q(p2);
+        rhs[i / 3][i % 3] = (Q(item.center.hi) + Q(item.center.lo)) * scale;
+    }
+    const auto mapped = take(p.chart.transpose({start.id, rhs}, cap));
+    REQUIRE(mapped.free_force == state.applied);
+    const auto x = policy();
+    for (std::size_t i = 0; i < state.applied.size(); ++i)
+        for (unsigned k = 0; k < 3; ++k) {
+            const Q force = abs(state.dual.free_force[i][k]) + state.free_width[i][k];
+            const Q threshold =
+                x.absolute * x.scales.force_balance[k] + x.relative * abs(state.applied[i][k]);
+            REQUIRE(force <= threshold);
+        }
+}
+} // namespace

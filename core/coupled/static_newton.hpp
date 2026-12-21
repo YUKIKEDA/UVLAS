@@ -5,6 +5,10 @@
 #include "structure/pg_plate_integration.hpp"
 
 namespace uvlas::coupled::j1 {
+struct NewtonCriteria {
+    structure::PgTriple force, position;
+    structure::Rational absolute, relative, correction, nonpenetration;
+};
 struct NewtonLimits {
     TangentLimits tangent;
     numeric::KrylovBudget krylov;
@@ -14,6 +18,7 @@ struct NewtonLimits {
     double force_scale, length_scale, force_relative, correction_relative, observation_relative;
     unsigned iterations = 30, line_trials = 12;
     structure::Rational minimum_step{0};
+    std::optional<NewtonCriteria> criteria{};
 };
 struct Step {
     double force, change, observation, fraction;
@@ -22,6 +27,7 @@ struct Step {
 struct State : Balance {
     transfer::Key key;
     structure::PgValues position;
+    structure::PgValues applied; // signed aerodynamic RHS after chart transpose
     aero::detail::WingSolution wing;
     aero::detail::P1Usage induction;
     transfer::Widths conversion;
