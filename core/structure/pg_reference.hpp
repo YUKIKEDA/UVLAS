@@ -50,6 +50,13 @@ struct PgReferencePoint : PgGeometry {
 [[nodiscard]] numeric::Result<PgReferencePoint>
 pg_reference(const PgRank&, PgBasisIndex, const PgFrame&, const PgVolumeTriangle&,
              const PgVolumeLocation&, PgReferenceLimits, const std::stop_token& stop = {}) noexcept;
+// One unconditioned row for integration. The caller supplies storage
+// for exactly the selected columns and may use it only on success.
+namespace detail {
+[[nodiscard]] numeric::Result<PgGeometry>
+pg_value_row(const PgRank&, const PgFrame&, const PgVolumeTriangle&, const PgVolumeLocation&,
+             std::span<PgRadical>, PgReferenceLimits, const std::stop_token&) noexcept;
+}
 class PgTransform;
 struct PgSample {
     PgVolumeTriangle triangle;

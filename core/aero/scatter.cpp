@@ -105,6 +105,15 @@ void initialize(State& s, const ScatterInput& input, ScatterAccuracy accuracy,
 }
 using Trace = std::array<SignedStrength, 3>;
 Trace expand(const Facet& facet, const FaceTrace& face) {
+    if (const auto* bound = std::get_if<BoundColumn>(&face.columns)) {
+        require(std::holds_alternative<Bound>(facet.role));
+        return {bound->column, bound->column, bound->column};
+    }
+    require(std::holds_alternative<Wake>(facet.role));
+    if (const auto* constant = std::get_if<ConstantWakeColumn>(&face.columns)) {
+        require(facet.child != Child::Single);
+        return {constant->column, constant->column, constant->column};
+    }
     if (facet.child == Child::Single) {
         const auto* t = std::get_if<Trace>(&face.columns);
         require(t != nullptr);
@@ -117,7 +126,9 @@ Trace expand(const Facet& facet, const FaceTrace& face) {
 }
 struct Piece {
     Trace trace;
-    Exclusions exclude{};
+    Exclusions exclude{}, midpoint{};
+    bool constant{};
+    std::array<std::vector<SignedStrength>, 3> edge_columns;
 };
 struct Key {
     EdgeId edge;
@@ -142,20 +153,38 @@ std::vector<Piece> plan(const ScatterInput& input, const State& state, std::stop
     const auto facets = top.facets();
     std::vector<Piece> pieces(facets.size());
     std::map<Key, std::vector<Occurrence>> unmatched;
+    bool excluded = false;
+    if (input.load_midpoint) {
+        const auto* p = std::get_if<SourceEdge>(&input.source);
+        require(p && p->id == *input.load_midpoint && exact(p->t) == decode(.5));
+        for (const auto& te : top.trailing())
+            require(te.wake_source.id != p->id);
+    }
     for (std::size_t i = 0; i < facets.size(); ++i) {
         check(stop);
         const auto& f = facets[i];
         const auto it = faces.find(f.face);
         require(it != faces.end());
+        const auto& columns = it->second->columns;
+        pieces[i].constant = std::holds_alternative<BoundColumn>(columns) ||
+                             std::holds_alternative<ConstantWakeColumn>(columns);
         const auto& trace = pieces[i].trace = expand(f, *it->second);
         for (const auto& c : trace)
             require((c.sign == 1 || c.sign == -1) && state.columns.contains(c.id));
         // Far rules integrate the entire triangle; a neighboring analytic
         // line must remain intact when there is no explicit opposite line.
-        if (classify(resolve(query(input, f.id), stop)) == P1Branch::Gauss12)
+        if (!pieces[i].constant && classify(resolve(query(input, f.id), stop)) == P1Branch::Gauss12)
             continue;
         for (std::size_t j = 0; j < 3; ++j) {
             const auto [edge, sign] = f.geometry[j];
+            if (input.load_midpoint == edge && std::holds_alternative<Bound>(f.role)) {
+                // A quad diagonal is not a physical load edge.
+                require(
+                    !((f.child == Child::First && j == 0) || (f.child == Child::Second && j == 2)));
+                pieces[i].midpoint[j] = true;
+                excluded = true;
+                continue;
+            }
             Key key{edge, trace[j], trace[(j + 1) % 3], sign};
             if (sign < 0)
                 std::swap(key.first, key.last);
@@ -175,6 +204,26 @@ std::vector<Piece> plan(const ScatterInput& input, const State& state, std::stop
             }
         }
     }
+    require(!input.load_midpoint || excluded);
+    // Distinct columns on a common straight edge share its unit kernel.
+    // Scatter every surviving strength in the orientation of its first
+    // occurrence. Both endpoints are canonical material variables.
+    std::map<EdgeId, Occurrence> owners;
+    for (std::size_t i = 0; i < facets.size(); ++i) {
+        check(stop);
+        const auto& piece = pieces[i];
+        if (!piece.constant)
+            continue;
+        for (std::size_t j = 0; j < 3; ++j) {
+            if (piece.midpoint[j] || piece.exclude[j])
+                continue;
+            const auto [edge, sign] = facets[i].geometry[j];
+            const auto owner = owners.try_emplace(edge, Occurrence{i, j}).first->second;
+            auto column = piece.trace[j];
+            column.sign *= sign * facets[owner.facet].geometry[owner.edge].sign;
+            pieces[owner.facet].edge_columns[owner.edge].push_back(column);
+        }
+    }
     return pieces;
 }
 void connect_query(State& state, const MaterialMap& map, bool transpose) {
@@ -190,33 +239,32 @@ void connect_query(State& state, const MaterialMap& map, bool transpose) {
         }
     }
 }
-void accumulate(State& state, const Facet& facet, const Trace& trace, const P1Result& local) {
+void accumulate(State& state, const Facet& facet, SignedStrength trace, std::size_t k,
+                const P1Result& local) {
     std::array<Vertex*, 4> variables{&state.query, &state.vertices.at(facet.vertices[0]),
                                      &state.vertices.at(facet.vertices[1]),
                                      &state.vertices.at(facet.vertices[2])};
-    for (std::size_t k = 0; k < 3; ++k) {
-        auto& column = state.columns.at(trace[k].id);
-        const Interval sign(trace[k].sign);
-        const auto mu = column.value * sign;
-        for (std::size_t a = 0; a < 3; ++a) {
-            const auto b = recover(local.basis[k][a]);
-            const auto& dual = state.dual[a];
-            state.value[a] = state.value[a] + mu * b;
-            const auto signed_basis = b * sign;
-            column.gradient = column.gradient + dual * signed_basis;
-            const auto geometry_dual = inner(dual, mu);
-            const auto& row = local.jacobian[k][a];
-            const auto dr = recover(row[12]);
-            auto db = dr * state.radius_direction;
-            state.radius_gradient = state.radius_gradient + geometry_dual * dr;
-            for (std::size_t j = 0; j < 12; ++j) {
-                auto& v = *variables[j / 3];
-                const auto derivative = recover(row[j]);
-                db = db + derivative * v.direction[j % 3];
-                v.gradient[j % 3] = v.gradient[j % 3] + geometry_dual * derivative;
-            }
-            state.jvp[a] = state.jvp[a] + column.direction * signed_basis + mu * db;
+    auto& column = state.columns.at(trace.id);
+    const Interval sign(trace.sign);
+    const auto mu = column.value * sign;
+    for (std::size_t a = 0; a < 3; ++a) {
+        const auto b = recover(local.basis[k][a]);
+        const auto& dual = state.dual[a];
+        state.value[a] = state.value[a] + mu * b;
+        const auto signed_basis = b * sign;
+        column.gradient = column.gradient + dual * signed_basis;
+        const auto geometry_dual = inner(dual, mu);
+        const auto& row = local.jacobian[k][a];
+        const auto dr = recover(row[12]);
+        auto db = dr * state.radius_direction;
+        state.radius_gradient = state.radius_gradient + geometry_dual * dr;
+        for (std::size_t j = 0; j < 12; ++j) {
+            auto& v = *variables[j / 3];
+            const auto derivative = recover(row[j]);
+            db = db + derivative * v.direction[j % 3];
+            v.gradient[j % 3] = v.gradient[j % 3] + geometry_dual * derivative;
         }
+        state.jvp[a] = state.jvp[a] + column.direction * signed_basis + mu * db;
     }
 }
 void project(ScatterResult& out, const State& s, ScatterAccuracy accuracy, bool free_query) {
@@ -263,11 +311,23 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
             check(stop);
             const auto id = facets[i].id;
             const auto& piece = pieces[i];
-            auto local = evaluate_terms(query(input, id), accuracy.local, piece.exclude, stop);
+            auto mask = piece.exclude;
+            for (std::size_t j = 0; j < 3; ++j)
+                mask[j] = mask[j] || piece.midpoint[j] ||
+                          (piece.constant && piece.edge_columns[j].empty());
+            auto local =
+                evaluate_terms(query(input, id), accuracy.local, mask, piece.constant, stop);
             if (!local)
                 return std::unexpected(local.error());
-            accumulate(state, facets[i], piece.trace, *local);
-            result.facets.push_back({id, local->branch, piece.exclude, local->difference});
+            for (std::size_t j = 0; j < 3; ++j) {
+                if (piece.constant) {
+                    for (auto c : piece.edge_columns[j])
+                        accumulate(state, facets[i], c, j, *local);
+                } else
+                    accumulate(state, facets[i], piece.trace[j], j, *local);
+            }
+            result.facets.push_back(
+                {id, local->branch, piece.exclude, piece.midpoint, local->difference});
         }
         connect_query(state, map, true);
         project(result, state, accuracy, input.free_direction.has_value());

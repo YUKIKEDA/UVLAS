@@ -8,6 +8,16 @@ find_package(Eigen3 5.0.1 EXACT CONFIG REQUIRED)
 find_package(boost_hash2 1.92 CONFIG REQUIRED)
 find_package(nlohmann_json 3.12.0 EXACT CONFIG REQUIRED)
 find_package(Catch2 3.16 CONFIG REQUIRED)
+find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
+set(schema_directory "${CMAKE_CURRENT_SOURCE_DIR}/../docs/specs/foundation")
+set(schema_table "${CMAKE_CURRENT_BINARY_DIR}/schema_table.inc")
+add_custom_command(OUTPUT "${schema_table}"
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/compile_dictionary.py" "${schema_table}"
+    DEPENDS io/compile_dictionary.py
+        "${schema_directory}/case-schema-fields.md"
+        "${schema_directory}/case-initial-physical-state-contract.md"
+        "${schema_directory}/case-schema-contract.md"
+    VERBATIM)
 enable_testing()
 
 add_library(uvlas_operators STATIC
@@ -19,7 +29,13 @@ add_library(uvlas_operators STATIC
     aero/p1_gauss.cpp
     aero/query.cpp
     aero/scatter.cpp
+    aero/steady.cpp
+    aero/packet.cpp
+    aero/snapshot.cpp
     aero/topology.cpp
+    "${schema_table}"
+    io/schema.cpp
+    io/schema_dimensions.cpp
     coupled/startup.cpp
     io/document.cpp
     io/document_plan.cpp
@@ -36,6 +52,7 @@ add_library(uvlas_operators STATIC
     structure/pg_dictionary.cpp
     structure/pg_partition.cpp
     structure/pg_partition_identity.cpp
+    structure/pg_quadrature.cpp
     structure/pg_plate.cpp
     structure/pg_rank.cpp
     structure/pg_reference.cpp
@@ -44,8 +61,10 @@ add_library(uvlas_operators STATIC
     structure/pg_trace.cpp
     structure/pg_trace_rows.cpp
     structure/pg_transform.cpp
+    structure/pg_volume_gram.cpp
 )
 target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(uvlas_operators PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(uvlas_operators PUBLIC EIGEN_MPL2_ONLY EIGEN_DONT_PARALLELIZE)
 target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision Eigen3::Eigen
     PRIVATE Boost::hash2 nlohmann_json::nlohmann_json)
@@ -78,11 +97,22 @@ operator_test(pg_rank structure/test_pg_rank.cpp)
 operator_test(beam structure/test_beam.cpp)
 operator_test(pg_reference structure/test_pg_reference.cpp)
 operator_test(pg_partition structure/test_pg_partition.cpp)
+operator_test(pg_quadrature structure/test_pg_quadrature.cpp)
 operator_test(si_map io/test_si_map.cpp)
 operator_test(si_value io/test_si_value.cpp)
+operator_test(schema io/test_schema.cpp)
+set(schema_inputs "${CMAKE_CURRENT_BINARY_DIR}/schema-inputs")
+add_custom_target(schema_fixtures
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/schema_fixtures.py" "${schema_inputs}"
+    VERBATIM)
+add_dependencies(schema schema_fixtures)
+target_compile_definitions(schema PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
 operator_test(p1_gauss aero/test_gauss.cpp)
 operator_test(p1_query aero/test_query.cpp)
 operator_test(p1_scatter aero/test_scatter.cpp)
+operator_test(geometry_packet aero/test_packet.cpp)
+operator_test(steady aero/test_steady.cpp)
 operator_test(pg_transform structure/test_pg_transform.cpp)
 operator_test(pg_plate structure/test_pg_plate.cpp)
 operator_test(pg_trace structure/test_pg_trace.cpp)
+operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)

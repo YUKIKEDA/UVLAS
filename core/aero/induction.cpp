@@ -118,7 +118,8 @@ struct Geometry {
     Jet core2;
     Interval ell, seed;
 };
-Geometry prepare(const Resolved& input, std::stop_token stop) {
+Geometry prepare(const Resolved& input, Exclusions exclusions, bool constant,
+                 std::stop_token stop) {
     const auto& radius = input.radius;
     const auto& q = input.point;
     const auto& raw = input.vertices;
@@ -135,7 +136,7 @@ Geometry prepare(const Resolved& input, std::stop_token stop) {
     const auto location = locate(q, raw, length2);
     if (location.contact != input.belongs || (radius == 0 && location.contact))
         throw Code::GeometryInvalid;
-    g.far = location.far;
+    g.far = !constant && location.far;
     g.ideal_plane = radius == 0 && location.coplanar;
     const int scale = static_cast<int>(boost::multiprecision::msb(length2) / 2) - 2148;
     g.ell = square_root(from_grid(length2, -4296), stop);
@@ -149,10 +150,33 @@ Geometry prepare(const Resolved& input, std::stop_token stop) {
         for (std::size_t j = 0; j < 3; ++j)
             g.x[i][j] = Jet(from_grid(raw[i][j] - raw[0][j], -2148 - scale), 3 + 3 * i + j, g.seed);
         g.r[i] = point - g.x[i];
-        if (!g.far)
+        if (!g.far && (!constant || !exclusions[i] || !exclusions[(i + 2) % 3]))
             g.distance[i] = root(dot(g.r[i], g.r[i]) + g.core2, stop);
     }
     return g;
+}
+// One unit kernel per surviving owner edge. The shared operator
+// distributes these edge slots to signed physical strength columns.
+Triangle contour(const Geometry& g, const Interval& circle, Exclusions excluded,
+                 std::stop_token stop) {
+    Triangle result{};
+    const Jet factor(g.seed / (Interval(4) * circle));
+    for (std::size_t i = 0; i < 3; ++i) {
+        check(stop);
+        if (excluded[i])
+            continue;
+        const auto j = (i + 1) % 3;
+        const auto edge = g.x[j] - g.x[i];
+        const auto d = dot(edge, edge);
+        const auto p = dot(edge, g.r[i]), z = p - d;
+        const auto c = cross(edge, g.r[i]);
+        const auto& a = g.distance[i];
+        const auto& b = g.distance[j];
+        const auto integral = g.outside[i] ? (p + z) / (a * b * (p * b + z * a))
+                                           : (p / a - z / b) / (dot(c, c) + g.core2 * d);
+        result[i] = result[i] - c * (integral * factor);
+    }
+    return result;
 }
 struct Integral {
     Triangle boundary;
@@ -294,7 +318,7 @@ void far_result(P1Result& fine, const Geometry& g, const Interval& circle, std::
 } // namespace
 numeric::Result<P1Result> evaluate_p1(const P1Query& t, P1Accuracy a,
                                       std::stop_token stop) noexcept {
-    return p1::evaluate_terms(t, a, {}, stop);
+    return p1::evaluate_terms(t, a, {}, false, stop);
 }
 P1Branch p1::classify(const Resolved& resolved) {
     Integer length2 = 0;
@@ -306,7 +330,7 @@ P1Branch p1::classify(const Resolved& resolved) {
     return locate(resolved.point, vertices, length2).far ? P1Branch::Gauss12 : P1Branch::Analytic;
 }
 numeric::Result<P1Result> p1::evaluate_terms(const P1Query& t, P1Accuracy a, Exclusions exclusions,
-                                             std::stop_token stop) noexcept {
+                                             bool constant, std::stop_token stop) noexcept {
     try {
         check(stop);
         if (a.precision != P1Precision::Binary64 && a.precision != P1Precision::TwoWord)
@@ -315,17 +339,21 @@ numeric::Result<P1Result> p1::evaluate_terms(const P1Query& t, P1Accuracy a, Exc
               std::isfinite(a.derivative_width) && a.derivative_width >= 0))
             throw Code::InvalidInput;
         const auto resolved = resolve(t, stop);
-        const auto g = prepare(resolved, stop);
+        const auto g = prepare(resolved, exclusions, constant, stop);
         const auto circle = pi(stop);
         P1Result result{t,
                         resolved.support,
                         resolved.belongs ? Incidence::Verified : Incidence::Detached,
                         a,
-                        g.far ? P1Branch::Gauss12 : P1Branch::Analytic,
+                        constant ? P1Branch::Contour
+                        : g.far  ? P1Branch::Gauss12
+                                 : P1Branch::Analytic,
                         std::nullopt,
                         {},
                         {}};
-        if (g.far)
+        if (constant)
+            project(result, contour(g, circle, exclusions, stop), g.ell, stop);
+        else if (g.far)
             far_result(result, g, circle, stop);
         else
             project(result, evaluate(g, circle, exclusions, stop), g.ell, stop);

@@ -107,6 +107,7 @@ public:
     [[nodiscard]] bool owns(NodeView node) const noexcept {
         return storage_ && node.owner_ == storage_.get();
     }
+    [[nodiscard]] numeric::Result<InputDocument> clone(DocumentBudget&) const noexcept;
     ~InputDocument();
     InputDocument(InputDocument&&) noexcept;
     InputDocument& operator=(InputDocument&&) noexcept;
