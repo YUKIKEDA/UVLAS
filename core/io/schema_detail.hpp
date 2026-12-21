@@ -33,7 +33,7 @@ inline Text tag(NodeView node, Text key = "kind") {
 }
 struct Field {
     Text name, type;
-    bool optional;
+    bool optional, has_files;
 };
 struct Record {
     Text family, variant, selector, choices;

@@ -1,5 +1,6 @@
 """Adapt the independent R-05 oracle and normative examples for Catch2."""
 
+import hashlib
 import json
 import struct
 import subprocess
@@ -102,5 +103,56 @@ def prepare(output):
     (output / "beam.json").write_bytes(json.dumps(base, separators=(",", ":")).encode())
 
 
+def prepare_sources(output):
+    case = json.loads((output / "coupled_transient.json").read_bytes())
+
+    def ref(i, role):
+        return {
+            "source_id": str(i),
+            "role": role,
+            "path": f"{i}.ref",
+            "sha256": hashlib.sha256(b"abc").hexdigest(),
+        }
+
+    # Deliberately put initial first and sidecar before deck and mesh.
+    geometry = case["model"]["geometry"]
+    geometry.extend(
+        [
+            {
+                "id": "2",
+                "kind": "nastran",
+                "sidecar": ref(2, "nastran-sidecar"),
+                "deck": ref(1, "nastran-deck"),
+                "dialect": "msc-2022.1",
+                "mode": "structural-extraction",
+                "excluded_cards": [],
+            },
+            {
+                "id": "3",
+                "kind": "gmsh",
+                "reference": {"kind": "supplied", "file": ref(5, "reference-geometry")},
+                "sidecar": ref(4, "gmsh-sidecar"),
+                "mesh": ref(3, "gmsh-msh4.1-ascii"),
+            },
+        ]
+    )
+    case["analysis"]["branch"]["seed"] = {
+        "kind": "prepared",
+        "history": ref(6, "preparation-history"),
+    }
+    obs = case["observations"][0]
+    obs["comparison"]["reference"] = {
+        "kind": "file",
+        "source": ref(7, "observation-reference"),
+        "columns": ["x", "y", "z"],
+        "uncertainty": [0] * 3,
+    }
+    case["observations"].append({**obs, "id": "909"})
+    case.pop("initial")
+    manifest = {"initial": {"kind": "prepared_history", "file": ref(8, "initial-history")}, **case}
+    (output / "sources.json").write_bytes(json.dumps(manifest, separators=(",", ":")).encode())
+
+
 if __name__ == "__main__":
     prepare(Path(sys.argv[1]))
+    prepare_sources(Path(sys.argv[1]))

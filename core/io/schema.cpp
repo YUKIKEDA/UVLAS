@@ -238,6 +238,35 @@ class Scan {
         } else
             (define ? ids_ : refs_).push_back({space, *id, node, owner, rigid});
     }
+    // File acquisition follows FD order even when the JSON members were reordered.
+    void files(NodeView node, Text type) {
+        step();
+        if (type.starts_with("List<")) {
+            for (auto it = node.first(); it; it = it->next())
+                files(*it, argument(type));
+        } else if (type.starts_with("FileRef<")) {
+            SourceDigest digest{};
+            auto hex = tag(node, "sha256");
+            for (auto& b : digest) {
+                auto parsed = std::from_chars(hex.data(), hex.data() + 2, b, 16);
+                check(parsed.ec == std::errc{} && parsed.ptr == hex.data() + 2);
+                hex.remove_prefix(2);
+            }
+            result_.files_.push_back({{*read_id(field(node, "source_id"))},
+                                      tag(node, "path"),
+                                      argument(type),
+                                      digest,
+                                      node.ordinal()});
+        } else {
+            auto& r = select(type, node);
+            for (auto& desc : std::span{fields}.subspan(r.first, r.count)) {
+                if (desc.has_files) {
+                    if (auto child = node.find(desc.name))
+                        files(*child, desc.type);
+                }
+            }
+        }
+    }
     void resolve() {
         std::sort(ids_.begin(), ids_.end(), [&](const Id& a, const Id& b) {
             step();
@@ -421,6 +450,11 @@ public:
         total_ = 0;
         visit(root, "Case", {}, root);
         resolve();
+        auto n = std::count_if(ids_.begin(), ids_.end(),
+                               [](const Id& id) { return id.family == "Source"; });
+        reserve(result_.files_, static_cast<Size>(n));
+        files(root, "Case");
+        check(result_.files_.size() == static_cast<Size>(n));
         issue_.reset();
         return std::move(result_);
     }

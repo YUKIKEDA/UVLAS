@@ -4,6 +4,12 @@
 #include <vector>
 
 namespace uvlas::io {
+struct FileRef {
+    SourceId id;
+    std::string_view path, role;
+    SourceDigest digest;
+    std::int64_t node;
+};
 struct CatalogLimits {
     TokenLimits token;
     std::uint64_t depth, work, entities, references, quantities, pointer_bytes, total_path_bytes;
@@ -19,6 +25,13 @@ class Scan;
 /// This is not a prepared model or a certificate of all physical constraints.
 class FieldCatalog {
 public:
+    [[nodiscard]] std::span<const FileRef> files() const& noexcept {
+        return files_;
+    }
+    std::span<const FileRef> files() const&& = delete;
+    [[nodiscard]] std::optional<InputDocument::Identity> identity() const noexcept {
+        return source_.identity();
+    }
     FieldCatalog(FieldCatalog&&) noexcept = default;
     FieldCatalog& operator=(FieldCatalog&&) noexcept = default;
     [[nodiscard]] std::span<const SiTarget> quantities() const& noexcept {
@@ -42,6 +55,7 @@ private:
     InputDocument source_;
     std::unique_ptr<char[]> paths_;
     std::vector<SiTarget> targets_;
+    std::vector<FileRef> files_;
 };
 [[nodiscard]] numeric::Result<FieldCatalog>
 catalog_fields(const InputDocument& source, CatalogLimits limits, DocumentBudget& budget,

@@ -46,6 +46,23 @@ def tables():
 
 def generate():
     records = tables()
+
+    # Reachability through typed members (never match keys against raw JSON).
+    def child(kind):
+        while kind.startswith("List<"):
+            kind = kind[5:-1]
+        return kind.partition("<")[0]
+
+    contains = {"FileRef"}
+    while True:
+        parents = {
+            family
+            for (family, _), items in records.items()
+            if any(child(kind) in contains for _, kind, _ in items)
+        }
+        if parents <= contains:
+            break
+        contains |= parents
     fields = []
     rows = []
     for (name, branch), items in records.items():
@@ -72,7 +89,7 @@ def generate():
                 kind = f"List<{items[1][1]}>"
             if not kind.isascii() or " " in kind:
                 raise ValueError((name, key, kind))
-            fields.append((key, kind, optional))
+            fields.append((key, kind, optional, child(kind) in contains))
 
     def array(kind, name, entries):
         lines = [f"constexpr {kind} {name}[] = {{"]
