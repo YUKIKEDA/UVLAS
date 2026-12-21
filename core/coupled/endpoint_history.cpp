@@ -19,11 +19,15 @@ T take(numeric::Result<T> result) {
     return std::move(*result);
 }
 struct Record : Writer {
+    EndpointLayout* layout{};
+    Size extent{};
     void real(double x) {
         require(std::isfinite(x), Code::Nonfinite);
         word(std::bit_cast<Size>(x));
     }
     void pair(numeric::WordPair v) {
+        if (layout)
+            layout->pairs.push_back(extent - remaining);
         real(v.hi);
         real(v.lo);
     }
@@ -216,11 +220,100 @@ void validate_load(const TransientModel& m, EndpointForcing force, Work& work) {
     validate(force.external, chart.data().id, chart.equations().data().columns, work);
 }
 } // namespace
+numeric::Result<EndpointLayout> endpoint_layout(const ReplayedEndpoint& endpoint,
+                                                EndpointForcing force, const EndpointPolicy& policy,
+                                                Bytes image, EndpointHistoryLimits limits,
+                                                const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work work{limits.work, stop};
+        work.charge();
+        require(image.size() <= limits.bytes, limit);
+        require(image.size() >= trailer);
+        const auto& a = endpoint.action;
+        require(a.candidate && a.parent, Code::InvalidInput);
+        const auto epoch = a.candidate->wake()->epoch().value;
+        const auto payload = image.first(image.size() - trailer);
+        require(std::ranges::equal(checksum(payload, work), image.last(trailer)));
+        Reader in{work, payload};
+        require(in.word() == tag && in.word() == epoch &&
+                in.word() == a.candidate->grid().key.trial &&
+                in.word() == a.parent->grid().key.trial);
+        EndpointLayout out;
+        const auto capacity = payload.size() / 16;
+        work.reserve<Size>(capacity);
+        out.pairs.reserve(capacity);
+        auto position = [&] { return payload.size() - in.bytes.size(); };
+        auto scan = [&](auto write) {
+            Record w{{work, in.bytes.size(), nullptr}, &out, payload.size()};
+            write(w);
+            (void)in.raw(in.bytes.size() - w.remaining);
+        };
+        scan([&](Record& w) {
+            w.policy(policy.recovery);
+            w.forcing(force);
+        });
+        Size start = 0;
+        auto finish = [&](unsigned index) {
+            out.lengths[index] = position() - start;
+            start = position();
+        };
+        auto blocks = [&](unsigned index, const TransientParent& state) {
+            const auto n = in.word();
+            require(n <= limits.start.blocks.plate.payload_bytes, limit);
+            finish(index);
+            (void)in.raw(n);
+            finish(index + 1);
+            const auto length = in.word();
+            require(length <= limits.start.blocks.wake_bytes, limit);
+            const auto base = position();
+            const auto wake = in.raw(length);
+            work.reserve<Size>(length / 16);
+            const auto offsets = take(flow::wake_pair_offsets(
+                *state.wake(), {state.grid().key.generation}, wake, length / 16, stop));
+            for (auto offset : offsets) {
+                work.charge();
+                out.pairs.push_back(base + offset);
+            }
+            finish(index + 2);
+        };
+        if (epoch == 1) {
+            const auto size = in.word();
+            const auto begin = position();
+            require(size <= limits.start.bytes, limit);
+            (void)in.raw(40); // initial codec tag and model id
+            blocks(0, *a.parent);
+            const auto rates = in.word();
+            require(rates == a.parent->initial().size());
+            for (Size i = 0; i < rates; ++i) {
+                (void)in.word();
+                out.pairs.push_back(position());
+                (void)in.raw(16);
+            }
+            for (unsigned i = 0; i < 6; ++i) {
+                out.pairs.push_back(position());
+                (void)in.raw(16);
+            }
+            require(position() - begin <= size);
+            (void)in.raw(size - (position() - begin));
+        } else {
+            blocks(0, *a.parent);
+            (void)in.raw(trailer);
+        }
+        blocks(3, *a.candidate);
+        (void)in.raw(trailer);
+        scan([&](Record& w) { w.output(a, endpoint.recovered); });
+        require(in.bytes.empty());
+        finish(6);
+        out.lengths.back() += trailer;
+        return out;
+    });
+}
 numeric::Result<ReplayedEndpoint> restore_endpoint(const TransientModel& m, transfer::Key key,
                                                    aero::ReleaseEpoch epoch, EndpointForcing force,
                                                    Bytes input, const EndpointPolicy& policy,
                                                    EndpointHistoryLimits limits,
-                                                   const std::stop_token& stop) noexcept {
+                                                   const std::stop_token& stop,
+                                                   const InitialForcing* expected_start) noexcept {
     return attempt([&] {
         Work work{limits.work, stop};
         require(input.size() <= limits.bytes, limit);
@@ -244,9 +337,9 @@ numeric::Result<ReplayedEndpoint> restore_endpoint(const TransientModel& m, tran
             require(prior_key == m.grid.key, Code::StaleGeneration);
             const auto size = in.word();
             require(size <= limits.start.bytes, limit);
-            parent =
-                take(restore_initial_history(m, in.raw(size), policy.initial, limits.start, stop))
-                    .parent;
+            parent = take(restore_initial_history(m, in.raw(size), policy.initial, limits.start,
+                                                  stop, expected_start))
+                         .parent;
         } else {
             auto previous = read_stencil(in, limits.start.blocks);
             parent = take(restore_transient_parent(m, prior_key, {epoch.value - 1}, previous,

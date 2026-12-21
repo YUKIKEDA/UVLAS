@@ -17,6 +17,10 @@ using WakeBytes = std::vector<unsigned char>;
 [[nodiscard]] numeric::Result<WakeBytes> save_wake_history(const WakeGrowth&, numeric::Generation,
                                                            WakeHistoryLimits,
                                                            std::stop_token stop = {}) noexcept;
+// Byte positions of every TwoWord in the verified wake codec, in write order.
+[[nodiscard]] numeric::Result<std::vector<std::uint64_t>>
+wake_pair_offsets(const WakeGrowth&, numeric::Generation, std::span<const unsigned char>,
+                  std::uint64_t max_pairs, std::stop_token stop = {}) noexcept;
 /// Supply the current bound-only geometry rebuilt from the structural
 /// parent. Material positions and owner mappings are checked on replay.
 [[nodiscard]] numeric::Result<WakeGrowth::Owner>

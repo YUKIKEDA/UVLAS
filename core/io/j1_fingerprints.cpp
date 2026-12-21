@@ -112,7 +112,8 @@ SourceDigest group(trace_detail::Work& work, Group g, Text key, Write emit) {
     emit(out);
     const auto digest = out.hash.result();
     const Record record{key, Text(reinterpret_cast<const char*>(digest.data()), digest.size())};
-    const auto result = frame_group(g, 1, std::span(&record, 1), {1, 256}, work.stop);
+    const auto result =
+        frame_group(g, g == Group::Version ? 2 : 1, std::span(&record, 1), {1, 256}, work.stop);
     if (!result)
         throw result.error();
     return *result;
@@ -222,13 +223,14 @@ numeric::Result<Fingerprints> j1_fingerprints(const J1RunView& run, PgTraceLimit
             f.precision(solve.endpoint);
             f.precision(recover.transient);
         });
-        ids[6] = group(work, Group::Version, "j1-endpoint-v1", [](Fields& f) {
+        ids[6] = group(work, Group::Version, "j1-endpoint-v2", [](Fields& f) {
             f.frame(container_schema.value);
             f.frame("PG-BDF2/1");
             f.frame("UVWAKE1/1");
             f.frame("J1-INIT/1");
             f.frame("J1-ENDP/1");
             f.frame("j1-output/1");
+            f.frame("j1-stencil/1");
             f.frame("execution_budget_ns_iterations_v1");
         });
         return ids;

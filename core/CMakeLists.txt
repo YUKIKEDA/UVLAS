@@ -76,6 +76,7 @@ add_library(uvlas_operators STATIC
     coupled/initial_history.cpp
     coupled/recovery_j1.cpp
     io/endpoint_chunks.cpp
+    io/stencil_chunks.cpp
     coupled/static_j1.cpp
     coupled/pg_motion.cpp
     coupled/transient_j1.cpp

@@ -27,6 +27,18 @@ struct ReplayedEndpoint {
     TransientAction action;
     RecoveredEndpoint recovered;
 };
+// Ordered byte lengths: leading policy/forcing and prior header, prior PG,
+// prior wake, initial rates or prior digest, current PG, current wake, output.
+// TwoWord offsets refer to the unsplit image, never to memory addresses.
+struct EndpointLayout {
+    std::array<std::uint64_t, 7> lengths{};
+    std::vector<std::uint64_t> pairs;
+    bool operator==(const EndpointLayout&) const = default;
+};
+[[nodiscard]] numeric::Result<EndpointLayout>
+endpoint_layout(const ReplayedEndpoint&, EndpointForcing, const EndpointPolicy&,
+                std::span<const unsigned char>, EndpointHistoryLimits,
+                const std::stop_token& stop = {}) noexcept;
 // The caller supplies the Case forcing at the requested instant. The block
 // retains the forcing, original output rows and the two stencils needed
 // to verify the output independently of any live solver owner.
@@ -37,5 +49,6 @@ save_endpoint(const TransientModel&, Predecessor, EndpointForcing, const Transie
 [[nodiscard]] numeric::Result<ReplayedEndpoint>
 restore_endpoint(const TransientModel&, transfer::Key, aero::ReleaseEpoch, EndpointForcing,
                  std::span<const unsigned char>, const EndpointPolicy&, EndpointHistoryLimits,
-                 const std::stop_token& stop = {}) noexcept;
+                 const std::stop_token& stop = {},
+                 const InitialForcing* expected_start = nullptr) noexcept;
 } // namespace uvlas::coupled::j1
