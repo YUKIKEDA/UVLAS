@@ -66,6 +66,7 @@ add_library(uvlas_operators STATIC
     io/static_observations.cpp
     coupled/startup.cpp
     coupled/static_j1.cpp
+    coupled/pg_motion.cpp
     coupled/static_newton.cpp
     coupled/pg_transfer.cpp
     coupled/pg_wing.cpp
@@ -201,6 +202,7 @@ add_dependencies(gmsh gmsh_fixtures)
 target_compile_definitions(gmsh PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 operator_test(static_j1 coupled/test_static_j1.cpp)
+operator_test(pg_motion coupled/test_pg_motion.cpp)
 operator_test(pg_equilibrium structure/test_pg_equilibrium.cpp)
 operator_test(wing_tangent aero/test_wing_tangent.cpp)
 operator_test(nastran io/test_nastran.cpp)
