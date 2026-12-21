@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import struct
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 
@@ -100,3 +102,40 @@ for name in [
     "incomplete",
 ]:
     make(Path(sys.argv[1]), out, name)
+
+
+# Independent precision record for the fully prepared static plate.
+def frame(data):
+    return struct.pack("<Q", len(data)) + data
+
+
+def rational(value):
+    q = Fraction(value)
+    return frame(str(q.numerator).encode("ascii")) + frame(str(q.denominator).encode("ascii"))
+
+
+policy = json.loads((out / "high.si").read_bytes())
+rows = policy["quantities"]
+payload = bytearray(struct.pack("<Q", len(rows)))
+for row in sorted(rows, key=lambda item: item["path"].encode()):
+    payload.extend(frame(row["path"].encode()))
+    payload.extend(struct.pack("<4h", *row["dimension"]))
+    for field in ("si_scale", "absolute", "relative"):
+        payload.extend(rational(row[field]))
+(out / "si-record.bin").write_bytes(payload)
+
+# Bind the same physical inputs to different Case bytes and permute the SI file.
+case = json.loads((out / "high.json").read_bytes())
+model = json.dumps(case, sort_keys=True, indent=2).encode()
+(out / "reordered.json").write_bytes(model)
+policy.update(source_byte_count=len(model), source_sha256=hashlib.sha256(model).hexdigest())
+rows.reverse()
+rows[0]["si_scale"] = {"numerator": "2", "denominator": "2"}
+rows[0]["absolute"] = "10e-25"
+rows[0]["relative"] = "0.1e-23"
+(out / "reordered.si").write_text(json.dumps(policy), encoding="utf-8")
+for field in ("si_scale", "absolute", "relative"):
+    original = rows[0][field]
+    rows[0][field] = "2" if field == "si_scale" else "2e-24"
+    (out / (field + ".si")).write_text(json.dumps(policy), encoding="utf-8")
+    rows[0][field] = original
