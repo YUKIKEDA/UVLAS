@@ -24,7 +24,7 @@ jobs:
         with:
           repository: microsoft/vcpkg
           path: out/vcpkg
-          fetch-depth: 0
+          ref: 2ec0f1747d8186a5c9babe276e2ad57cd2b12d2a
           persist-credentials: false
       - name: Bootstrap vcpkg for the pinned manifest
         shell: bash
@@ -37,7 +37,7 @@ jobs:
       - name: Configure standalone target
         shell: bash
         run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then export CXX=g++-14; fi
+          if [[ "$RUNNER_OS" == Linux ]]; then export CC=gcc-14 CXX=g++-14; fi
           cmake -S solver -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }} \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/out/vcpkg/scripts/buildsystems/vcpkg.cmake" \
             -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
