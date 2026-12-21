@@ -299,5 +299,106 @@ TEST_CASE("File plans include the EOF probe, aggregate usage, paths and both inp
     std::ofstream(pair.model, std::ios::binary) << text;
     check(pair.policy);
 }
+StaticFileLimits reuse_limits(const Pair& pair) {
+    auto result = pair.policy;
+    result.case_file = {};
+    result.input.case_document.parser_bytes = 0;
+    result.path_bytes = pair.si.native().size() * sizeof(fs::path::value_type);
+    result.total = result.si_file;
+    return result;
+}
+TEST_CASE("Loaded file preparation pins identity, reuses the Case and reads only the supplied SI",
+          "[IO4-01][CS-03]") {
+    Pair pair;
+    const auto alias = pair.root / "alias";
+    fs::create_hard_link(pair.model, alias);
+    DocumentBudget budget{config.document_bytes};
+    std::optional<ReferenceIssue> issue;
+    auto source = ReferenceInput::file(pair.model, config.case_id,
+                                       {doc, limits, pair.policy.case_file}, budget, {}, issue);
+    REQUIRE(source);
+    const auto digest = source->catalog().identity()->digest;
+    auto policy = reuse_limits(pair);
+    auto one = prepare_static_files(*source, pair.si, policy);
+    REQUIRE(one);
+    // Alter the pinned object, then on Linux replace the original name too.
+    {
+        std::fstream file(pair.model, std::ios::binary | std::ios::in | std::ios::out);
+        file.put('!');
+        file.close();
+        REQUIRE(file.good());
+    }
+    REQUIRE(read(pair.model).front() == '!');
+#ifdef __linux__
+    fs::rename(pair.model, pair.root / "moved");
+    std::ofstream(pair.model, std::ios::binary) << "{}";
+#endif
+    auto blocked = policy;
+    blocked.path_bytes = 100000;
+    blocked.total.reads = 0;
+    rejects(prepare_static_files(*source, alias, blocked), Code::InvalidInput);
+    rejects(prepare_static_files(*source, pair.si, blocked), Code::ResourceExceeded);
+    const auto si = read(pair.si);
+    std::ofstream(pair.si, std::ios::binary) << "{}";
+    rejects(prepare_static_files(*source, pair.si, policy), Code::InvalidInput);
+    std::ofstream(pair.si, std::ios::binary) << si;
+    auto two = prepare_static_files(*source, pair.si, policy);
+    REQUIRE(two);
+    REQUIRE(two->numerics().requirements.digest == one->numerics().requirements.digest);
+    REQUIRE(two->numerics().source.digest == digest);
+    REQUIRE(source->catalog().identity()->digest == digest);
+    auto moved = std::move(*source);
+    rejects(prepare_static_files(*source, pair.si, policy), Code::InvalidInput);
+    REQUIRE(moved.check_origin(CaseUse::Resume));
+}
+TEST_CASE("A rootless memory Case can prepare independent owned results under new quotas",
+          "[IO4-01][CS-03]") {
+    Pair pair;
+    auto owned = [&] {
+        auto model = read(pair.model);
+        DocumentBudget budget{config.document_bytes};
+        std::optional<ReferenceIssue> issue;
+        auto source =
+            ReferenceInput::memory(bytes(model), {47}, {}, {doc, limits, {}}, budget, {}, issue);
+        REQUIRE(source);
+        model.assign(model.size(), 'x');
+        REQUIRE(source->check_origin(CaseUse::Prepare));
+        REQUIRE_FALSE(source->check_origin(CaseUse::Run));
+        auto policy = reuse_limits(pair);
+        rejects(prepare_static_files(*source, pair.si, policy), Code::InvalidInput);
+        policy.input.case_id = {47};
+        auto small = policy;
+        small.input.case_document.source = model.size() - 1;
+        rejects(prepare_static_files(*source, pair.si, small), Code::ResourceExceeded);
+        small = policy;
+        small.input.catalog.quantities = 0;
+        rejects(prepare_static_files(*source, pair.si, small), Code::ResourceExceeded);
+        small = policy;
+        small.input.document_bytes = 0;
+        rejects(prepare_static_files(*source, pair.si, small), Code::ResourceExceeded);
+        small = policy;
+        --small.path_bytes;
+        rejects(prepare_static_files(*source, pair.si, small), Code::ResourceExceeded);
+        std::stop_source stop; // NOLINT(misc-const-correctness) MSVC requires mutable stop_source.
+        stop.request_stop();
+        rejects(prepare_static_files(*source, pair.si, policy, stop.get_token()), Code::Cancelled);
+        auto result = prepare_static_files(*source, pair.si, policy);
+        REQUIRE(result);
+        REQUIRE(result->catalog().identity()->digest == source->catalog().identity()->digest);
+        const auto a = result->catalog().quantities(), b = source->catalog().quantities();
+        REQUIRE(a.size() == b.size());
+        REQUIRE_FALSE(a.empty());
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            REQUIRE(a[i].pointer == b[i].pointer);
+            REQUIRE(a[i].pointer.data() != b[i].pointer.data());
+            REQUIRE(a[i].field != b[i].field);
+        }
+        return std::move(*result);
+    }();
+    REQUIRE(owned.numerics().source.source.value == 47);
+    REQUIRE(owned.numerics().maximum_iterations == 13);
+    REQUIRE(owned.catalog().quantities().front().pointer.starts_with("/"));
+    REQUIRE(owned.catalog().quantities().front().field.ordinal() > 0);
+}
 #endif
 } // namespace

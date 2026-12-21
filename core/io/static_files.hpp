@@ -15,4 +15,10 @@ struct StaticFileLimits {
 [[nodiscard]] numeric::Result<StaticInput>
 prepare_static_files(const std::filesystem::path& case_path, const std::filesystem::path& si_path,
                      const StaticFileLimits&, const std::stop_token& stop = {}) noexcept;
+// Use the loaded Case identity and document. input.case_id must match it.
+// Only the SI path and reads count against path_bytes and total. No Case
+// parser runs, but all seven document quotas and catalog limits still apply.
+[[nodiscard]] numeric::Result<StaticInput>
+prepare_static_files(const ReferenceInput& source, const std::filesystem::path& si_path,
+                     const StaticFileLimits&, const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::io
