@@ -343,7 +343,17 @@ Transient Transient::restart(double time, std::span<const Drive> right,
                 inputs.push_back({m.plate, m.nx, m.ny, right[w], next[w].displacement,
                                   next[w].velocity, inflow_rates[w], wake_.wings()[w].strips});
             }
-            return start(time, model_->density, inputs, limits, convection);
+            const int used = iter + 1;
+            auto remaining = limits;
+            remaining.iterations -= used;
+            if (!remaining.iterations)
+                throw IterationLimit("no iteration left for restart acceleration");
+            auto result = start(time, model_->density, inputs, remaining, convection);
+            result.iterations_ += used;
+            if (next_discontinuity_ > time)
+                result.next_discontinuity_ =
+                    std::min(next_discontinuity_, result.next_discontinuity_);
+            return result;
         }
     }
     throw IterationLimit("input jump did not converge");

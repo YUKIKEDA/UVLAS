@@ -312,6 +312,15 @@ void discontinuity() {
     rejects<IterationLimit>(
         [&] { (void)left.restart(event, std::array{d}, rates, convection, short_run, 1e-10); });
     const auto right = left.restart(event, std::array{d}, rates, convection, limits, 1e-10);
+    auto exact = limits;
+    exact.iterations = right.iterations();
+    const auto boundary = left.restart(event, std::array{d}, rates, convection, exact, 1e-10);
+    check(boundary.iterations() == exact.iterations && boundary.wake() == right.wake(),
+          "restart budget");
+    --exact.iterations;
+    rejects<IterationLimit>(
+        [&] { (void)left.restart(event, std::array{d}, rates, convection, exact, 1e-10); });
+    std::cout << "restart iterations " << right.iterations() << "\n";
     check(left.wake() == saved.wake() && std::ranges::equal(left.wings(), saved.wings()),
           "failed restart");
     balance(right, std::array{d});
@@ -352,6 +361,9 @@ void discontinuity() {
     rejects<std::invalid_argument>(
         [&] { (void)left.restart(event, std::array{moved}, rates, convection, limits, 1e-10); });
     auto external = drive(0, event);
+    rejects<IterationLimit>([&] {
+        (void)left.restart(event, std::array{external}, rates, convection, short_run, 1e-10);
+    });
     external.external(15, 2) += .125;
     const auto bounded =
         left.restart(event, std::array{external}, rates, convection, limits, 1e-10);
