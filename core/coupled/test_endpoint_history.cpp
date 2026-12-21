@@ -163,7 +163,7 @@ TEST_CASE("Checkpoint replay checks forcing policy and physical outputs after di
 }
 // These two hidden cases run in separate processes and a private directory.
 // The load file is an independent stand-in for the caller's forcing history.
-void write_image(const char* path, const Archive& bytes) {
+void write_image(const char* path, Bytes bytes) {
     std::ofstream file(path, std::ios::binary | std::ios::noreplace);
     REQUIRE(file.good());
     file.write(reinterpret_cast<const char*>(bytes.data()),
@@ -279,9 +279,44 @@ constexpr io::StencilLimits stencil_plan{storage, chunk_limits};
 constexpr io::checkpoint_detail::DirectoryLimits directory_plan{manifest_limits, 256, 8, 64000000,
                                                                 128000000};
 constexpr io::J1CheckpointLimits checkpoint_plan{stencil_plan, cap, directory_plan};
+constexpr io::checkpoint_detail::RequirementLimits si_limits{
+    10000, 10000000, 100000000, {16384, 100000}};
+io::SiRows match_request(const io::CheckedCase& source, const std::string& name) {
+    constexpr auto token = uvlas::app::acquisition.catalog.token;
+    constexpr io::SiMapLimits rows{token,     10000,    4096,     uvlas::app::source_bytes,
+                                   100000000, 10000000, 10000000, 512};
+    auto request = read_image((name + ".si").c_str());
+    io::DocumentBudget memory{uvlas::app::memory_bytes};
+    std::optional<io::InputDiagnostic> why;
+    auto document =
+        take(io::read_document(std::as_bytes(std::span(request)), {2}, io::Envelope::SiRequirements,
+                               uvlas::app::acquisition.input, memory, why));
+    std::optional<io::SiMapIssue> detail;
+    return take(source.input().catalog().match(document, rows, memory, {}, detail));
+}
+struct CaseConditions {
+    io::CheckedCase source;
+    io::SiRows matched;
+    io::J1Requirements si;
+    explicit CaseConditions(const std::string& name)
+        : source(take(uvlas::app::load_case(name + ".json"))),
+          matched(match_request(source, name)),
+          si{source.input().catalog(), matched, uvlas::app::acquisition.catalog.token, si_limits} {}
+    io::J1RunView bind(io::J1RunView view) const& {
+        view.requirements = &si;
+        return view;
+    }
+};
 void write_outputs(const Trial& t, Bytes image, const Budget& run, const PgValues& future) {
     const PreparedRun inputs(t, future);
-    const auto chunks = take(io::j1_chunks(inputs.view(), t.key, {1}, image, run, stencil_plan));
+    const CaseConditions conditions("original");
+    const auto& si = conditions.si;
+    const auto table =
+        take(io::checkpoint_detail::si_requirements(si.catalog, si.rows, si.tokens, si.limits));
+    write_image("conditions.bin",
+                Bytes(reinterpret_cast<const unsigned char*>(table.data()), table.size()));
+    const auto chunks =
+        take(io::j1_chunks(conditions.bind(inputs.view()), t.key, {1}, image, run, stencil_plan));
     REQUIRE(std::ranges::is_sorted(chunks, {}, &io::CheckpointChunk::name));
     const auto& binding = chunks.front();
     const auto pos = std::ranges::find(chunks, "resume-budget-v1", &io::CheckpointChunk::name);
@@ -330,8 +365,9 @@ void write_outputs(const Trial& t, Bytes image, const Budget& run, const PgValue
     cancelled.request_stop();
     REQUIRE_FALSE(
         io::resume_execution(saved, binding, image, validated, current, {}, cancelled.get_token()));
-    const auto manifest = take(io::encode_j1_manifest(inputs.view(), chunks, manifest_plan));
-    const auto ids = take(io::j1_fingerprints(inputs.view(), cap));
+    const auto manifest =
+        take(io::encode_j1_manifest(conditions.bind(inputs.view()), chunks, manifest_plan));
+    const auto ids = take(io::j1_fingerprints(conditions.bind(inputs.view()), cap));
     const auto committed = take(io::checkpoint_detail::commit(".", 1, ids, chunks, directory_plan));
     REQUIRE(io::check_declaration(std::as_bytes(std::span(manifest)), committed.manifest,
                                   manifest_limits));
@@ -343,24 +379,27 @@ std::vector<io::CheckpointChunk> read_outputs(const Trial& t, const PgValues& fu
     REQUIRE(declaration.size() == digest.size());
     std::ranges::copy(declaration, digest.begin());
     const PreparedRun inputs(t, future);
+    const CaseConditions conditions("restart");
     const auto bytes = std::as_bytes(std::span(manifest));
-    const auto specs = take(io::decode_j1_manifest(inputs.view(), bytes, digest, manifest_plan));
+    const auto specs =
+        take(io::decode_j1_manifest(conditions.bind(inputs.view()), bytes, digest, manifest_plan));
     auto altered = manifest;
     altered.push_back(' ');
     auto restricted = manifest_plan;
     restricted.manifest.json.nodes = 0;
     restricted.fields.actions = 0;
-    const auto corrupt = io::decode_j1_manifest(inputs.view(), std::as_bytes(std::span(altered)),
-                                                digest, restricted);
+    const auto corrupt = io::decode_j1_manifest(
+        conditions.bind(inputs.view()), std::as_bytes(std::span(altered)), digest, restricted);
     REQUIRE_FALSE(corrupt);
     REQUIRE(corrupt.error().code == Code::CheckpointCorrupt);
     auto changed = future;
     changed.back()[2] += 1;
     const PreparedRun other(t, changed);
-    const auto mismatch = io::decode_j1_manifest(other.view(), bytes, digest, manifest_plan);
+    const auto mismatch =
+        io::decode_j1_manifest(conditions.bind(other.view()), bytes, digest, manifest_plan);
     REQUIRE_FALSE(mismatch);
     REQUIRE(mismatch.error().code == Code::CheckpointIncompatible);
-    const auto ids = take(io::j1_fingerprints(inputs.view(), cap));
+    const auto ids = take(io::j1_fingerprints(conditions.bind(inputs.view()), cap));
     auto stored = take(io::checkpoint_detail::acquire(".", {1, digest}, ids, directory_plan));
     auto chunks = std::move(stored.chunks);
     REQUIRE(io::verify_chunks(specs, chunks, manifest_limits));
@@ -395,22 +434,16 @@ TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
 }
 io::RestartedJ1 case_replay(const io::J1RunView& view) {
     constexpr auto token = uvlas::app::acquisition.catalog.token;
-    constexpr io::CaseReplayLimits plan{
-        stencil_plan, cap, {512, 512, 8, directory_plan}, {token, {16384, 100000}, 100000}};
-    constexpr io::SiMapLimits rows{token,     10000,    4096,     uvlas::app::source_bytes,
-                                   100000000, 10000000, 10000000, 512};
+    constexpr io::CaseReplayLimits plan{stencil_plan,
+                                        cap,
+                                        {512, 512, 8, directory_plan},
+                                        {token, {16384, 100000}, 100000},
+                                        si_limits};
     std::optional<io::checkpoint_detail::RestartIssue> issue;
     auto load = [&](const std::string& name, std::optional<std::uint64_t> host = {}) {
         auto source = take(uvlas::app::load_case(name + ".json"));
         const auto validated = Budget::Clock::now();
-        auto request = read_image((name + ".si").c_str());
-        io::DocumentBudget memory{uvlas::app::memory_bytes};
-        std::optional<io::InputDiagnostic> why;
-        auto document = take(io::read_document(std::as_bytes(std::span(request)), {2},
-                                               io::Envelope::SiRequirements,
-                                               uvlas::app::acquisition.input, memory, why));
-        std::optional<io::SiMapIssue> detail;
-        auto matched = take(source.input().catalog().match(document, rows, memory, {}, detail));
+        auto matched = match_request(source, name);
         return io::resume_j1_case(source, matched, view, validated, host, plan, issue);
     };
     for (const auto* name : {"limited", "expired"}) {
@@ -429,6 +462,35 @@ io::RestartedJ1 case_replay(const io::J1RunView& view) {
             REQUIRE(data.required == 6000000000ULL);
             REQUIRE(data.observed >= 6000000000ULL);
         }
+    }
+    const CaseConditions accepted("restart");
+    const auto expected = take(io::j1_fingerprints(accepted.bind(view), cap));
+    const auto unbound = take(io::j1_fingerprints(view, cap));
+    REQUIRE(unbound[5] != expected[5]);
+    const CaseConditions nonzero("nonzero");
+    REQUIRE(nonzero.matched.rows().size() == accepted.matched.rows().size() + 24);
+    const auto initial_ids = take(io::j1_fingerprints(nonzero.bind(view), cap));
+    REQUIRE(initial_ids[5] != expected[5]);
+    auto insufficient = accepted.si;
+    insufficient.limits.rows = 278;
+    auto restricted = view;
+    restricted.requirements = &insufficient;
+    auto failed = io::j1_fingerprints(restricted, cap);
+    REQUIRE_FALSE(failed);
+    REQUIRE(failed.error().code == Code::ResourceExceeded);
+    const CaseConditions cross_case("cross");
+    REQUIRE(take(io::j1_fingerprints(cross_case.bind(view), cap)) == expected);
+    for (const auto* name : {"si_scale", "absolute", "relative"}) {
+        const CaseConditions modified(name);
+        auto compared = take(io::j1_fingerprints(modified.bind(view), cap));
+        REQUIRE(compared[5] != expected[5]);
+        compared[5] = expected[5];
+        REQUIRE(compared == expected);
+        CAPTURE(name);
+        auto rejected = load(name);
+        REQUIRE_FALSE(rejected);
+        REQUIRE(rejected.error().code == Code::CheckpointIncompatible);
+        REQUIRE(issue);
     }
     auto cross = load("cross");
     REQUIRE_FALSE(cross);
@@ -522,15 +584,16 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     next.f = future;
     const auto second = next_image(next, first.current, run);
     write_image("resumed.bin", second);
+    const CaseConditions conditions("restart");
+    const auto bound = conditions.bind(inputs.view());
     // The second checkpoint carries a regular prior stencil, not the startup block.
-    const auto checkpoint = take(
-        io::save_j1_checkpoint(".", 2, inputs.view(), next.key, {2}, second, run, checkpoint_plan));
+    const auto checkpoint =
+        take(io::save_j1_checkpoint(".", 2, bound, next.key, {2}, second, run, checkpoint_plan));
     const auto again = take(io::resume_j1_checkpoint(
-        ".", checkpoint, inputs.view(), {Budget::Clock::now(), resume.current}, checkpoint_plan));
+        ".", checkpoint, bound, {Budget::Clock::now(), resume.current}, checkpoint_plan));
     auto wrong = checkpoint;
     wrong.number = 1;
-    const auto refused =
-        io::resume_j1_checkpoint(".", wrong, inputs.view(), resume, checkpoint_plan);
+    const auto refused = io::resume_j1_checkpoint(".", wrong, bound, resume, checkpoint_plan);
     REQUIRE_FALSE(refused);
     REQUIRE(refused.error().code == Code::CheckpointCorrupt);
     REQUIRE(again.endpoint.recovered.candidate->wake()->epoch().value == 2);

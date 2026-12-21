@@ -71,6 +71,12 @@ std::string encode(const FieldCatalog& catalog, RequirementLimits limits,
     take(limits.work, rows.size());
     std::vector<std::size_t> order(rows.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
+    // Restart declaration quantities describe the optional cross-environment
+    // acceptance test, not the saved run. They are matched before this call.
+    std::erase_if(order, [&](auto i) {
+        poll(stop);
+        return rows[i].pointer.starts_with("/restart/");
+    });
     std::sort(order.begin(), order.end(), [&](auto a, auto b) {
         poll(stop);
         auto x = rows[a].pointer, y = rows[b].pointer;

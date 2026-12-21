@@ -19,8 +19,8 @@ void require(bool ok) {
     if (!ok)
         throw Code::InvalidInput;
 }
-// Stream each versioned record into its own digest. Only fixed-size
-// digests enter the outer group frame, never an address or a raw struct.
+// Stream each versioned record into its own digest. The SI table has its own
+// canonical record and enters the outer frame directly.
 struct Fields {
     trace_detail::Work& work;
     boost::hash2::sha2_256 hash{};
@@ -106,12 +106,29 @@ struct Fields {
     }
 };
 template <class Write>
-SourceDigest group(trace_detail::Work& work, Group g, Text key, Write emit) {
+SourceDigest group(trace_detail::Work& work, Group g, Text key, Write emit,
+                   const J1Requirements* requirements = nullptr) {
     Fields out{work};
     out.text(key);
     emit(out);
     const auto digest = out.hash.result();
     const Record record{key, Text(reinterpret_cast<const char*>(digest.data()), digest.size())};
+    if (requirements) {
+        require(g == Group::Precision);
+        const auto& r = *requirements;
+        auto limits = r.limits;
+        limits.bytes = std::min(limits.bytes, work.cap.bytes - work.bytes);
+        const auto table = si_requirements(r.catalog, r.rows, r.tokens, limits, work.stop);
+        if (!table)
+            throw table.error();
+        work.reserve<unsigned char>(table->size());
+        work.charge(table->size());
+        const std::array<Record, 2> records{record, Record{si_key, *table}};
+        const auto versioned = frame_group(g, 2, records, {2, 256 + table->size()}, work.stop);
+        if (!versioned)
+            throw versioned.error();
+        return *versioned;
+    }
     const auto result =
         frame_group(g, g == Group::Version ? 4 : 1, std::span(&record, 1), {1, 256}, work.stop);
     if (!result)
@@ -215,14 +232,17 @@ numeric::Result<Fingerprints> j1_fingerprints(const J1RunView& run, PgTraceLimit
             f.scalar(recover.force);
             f.scalar(recover.acceleration_gap);
         });
-        ids[5] = group(work, Group::Precision, "j1-retained-v1", [&](Fields& f) {
-            const auto& s = initial.scales;
-            for (auto x : {s.force, s.flow_rate, s.acceleration, s.flow, s.length, s.velocity})
-                f.real(x);
-            f.precision(initial.transient);
-            f.precision(solve.endpoint);
-            f.precision(recover.transient);
-        });
+        ids[5] = group(
+            work, Group::Precision, "j1-retained-v1",
+            [&](Fields& f) {
+                const auto& s = initial.scales;
+                for (auto x : {s.force, s.flow_rate, s.acceleration, s.flow, s.length, s.velocity})
+                    f.real(x);
+                f.precision(initial.transient);
+                f.precision(solve.endpoint);
+                f.precision(recover.transient);
+            },
+            run.requirements);
         ids[6] = group(work, Group::Version, "j1-endpoint-v4", [](Fields& f) {
             f.frame(container_schema.value);
             f.frame("PG-BDF2/1");

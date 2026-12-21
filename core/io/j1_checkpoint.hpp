@@ -27,6 +27,7 @@ struct CaseReplayLimits {
     structure::PgTraceLimits fields;
     checkpoint_detail::RestartLimits acquisition;
     QuantityLimits conversion;
+    checkpoint_detail::RequirementLimits requirements;
 };
 [[nodiscard]] numeric::Result<RestartedJ1>
 resume_j1_case(const CheckedCase&, const SiRows&, const J1RunView&,

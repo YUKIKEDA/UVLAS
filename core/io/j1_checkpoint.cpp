@@ -66,7 +66,10 @@ numeric::Result<RestartedJ1> resume_j1_case(const CheckedCase& source, const SiR
         return std::unexpected(timer.error());
     if (auto check_time = timer->inspect(stop); !check_time)
         return std::unexpected(check_time.error());
-    const auto ids = j1_fingerprints(run, limits.fields, stop);
+    const J1Requirements requirements{catalog, si, limits.conversion.token, limits.requirements};
+    auto current_run = run;
+    current_run.requirements = &requirements;
+    const auto ids = j1_fingerprints(current_run, limits.fields, stop);
     if (!ids)
         return std::unexpected(ids.error());
     const auto loaded =
@@ -86,8 +89,8 @@ numeric::Result<RestartedJ1> resume_j1_case(const CheckedCase& source, const SiR
         issue->node = budget->ordinal();
         throw Code::InvalidInput;
     }
-    auto result = resume_j1_chunks(run, loaded->directory.chunks, {validated, current, host},
-                                   limits.stencil, stop);
+    auto result = resume_j1_chunks(current_run, loaded->directory.chunks,
+                                   {validated, current, host}, limits.stencil, stop);
     if (!result && result.error().code == Code::CheckpointIncompatible) {
         if (!std::string_view(result.error().operation.data()).starts_with("environment."))
             issue->node = field(restart, "directory").ordinal();
