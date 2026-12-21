@@ -6,6 +6,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(boost_multiprecision 1.92 CONFIG REQUIRED)
 find_package(boost_hash2 1.92 CONFIG REQUIRED)
 find_package(nlohmann_json 3.12.0 EXACT CONFIG REQUIRED)
+find_package(Eigen3 5.0.1 EXACT CONFIG REQUIRED)
 find_package(Catch2 3.16 CONFIG REQUIRED)
 enable_testing()
 
@@ -18,6 +19,7 @@ add_library(uvlas_operators STATIC
     aero/p1_gauss.cpp
     aero/query.cpp
     aero/scatter.cpp
+    aero/steady.cpp
     aero/packet.cpp
     aero/snapshot.cpp
     aero/topology.cpp
@@ -34,7 +36,8 @@ add_library(uvlas_operators STATIC
     structure/pg_rank_proof.cpp
 )
 target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision PRIVATE Boost::hash2 nlohmann_json::nlohmann_json)
+target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision PRIVATE Boost::hash2 nlohmann_json::nlohmann_json Eigen3::Eigen)
+target_compile_definitions(uvlas_operators PRIVATE EIGEN_MPL2_ONLY EIGEN_DONT_PARALLELIZE)
 target_compile_features(uvlas_operators PUBLIC cxx_std_23)
 if(MSVC)
     target_compile_options(uvlas_operators PUBLIC /W4 /WX /permissive- /fp:strict /utf-8 /bigobj)
@@ -64,3 +67,4 @@ operator_test(p1_gauss aero/test_gauss.cpp)
 operator_test(p1_query aero/test_query.cpp)
 operator_test(p1_scatter aero/test_scatter.cpp)
 operator_test(geometry_packet aero/test_packet.cpp)
+operator_test(steady aero/test_steady.cpp)
