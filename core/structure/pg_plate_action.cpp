@@ -4,46 +4,69 @@
 #include "structure/pg_positive.hpp"
 
 #include <map>
+#include <type_traits>
 #include <utility>
 
 namespace uvlas::structure::shell {
 namespace {
 using namespace chart_detail;
 using namespace plate_detail;
-using Poly = std::map<Exponent, Q>;
-using Field = std::array<std::array<Poly, 3>, 3>;
+using Z = PlateInteger;
+template <class T>
+using Polynomial = std::map<Exponent, T>;
+template <class T>
+using Field = std::array<std::array<Polynomial<T>, 3>, 3>;
 struct Cell {
-    Field f, h;
+    Field<Q> f, h;
+};
+struct Moments {
+    PgTriple p{}, dp{};
 };
 struct Response {
-    Field p, dp;
+    std::array<std::map<Exponent, Moments>, 3> rows;
     Q energy{};
 };
-void accumulate(Poly& p, const Exponent& k, const Q& v, Work& work) {
+template <class T>
+void inspect_value(const T& x, Work& work) {
+    if constexpr (std::is_same_v<T, Q>)
+        work.check(x);
+    else
+        stiffness_detail::inspect(x, work);
+}
+template <class T>
+void add_term(Polynomial<T>& p, const Exponent& k, const std::type_identity_t<T>& v, Work& work) {
     work.charge();
     if (v == 0)
         return;
     auto it = p.find(k);
     if (it == p.end()) {
-        storage<Poly::value_type>(work, 1, 1);
+        storage<typename Polynomial<T>::value_type>(work, 1, 1);
         it = p.try_emplace(k).first;
     }
     it->second += v;
-    work.check(it->second);
+    inspect_value(it->second, work);
     if (it->second == 0)
         p.erase(it);
 }
-void axpy(Poly& p, const Poly& a, const Q& scale, Work& work) {
+template <class T>
+void axpy(Polynomial<T>& p, const Polynomial<T>& a, const std::type_identity_t<T>& scale,
+          Work& work) {
     for (const auto& [k, v] : a)
-        accumulate(p, k, v * scale, work);
+        add_term(p, k, v * scale, work);
 }
 Exponent sum(const Exponent& a, const Exponent& b) {
     return {a[0] + b[0], a[1] + b[1], a[2] + b[2]};
 }
-void multiply(Poly& p, const Poly& a, const Poly& b, const Q& scale, Work& work) {
-    for (const auto& [i, x] : a)
+template <class T>
+void multiply(Polynomial<T>& p, const Polynomial<T>& a, const Polynomial<T>& b,
+              const std::type_identity_t<T>& scale, Work& work) {
+    if (scale == 0 || b.empty())
+        return;
+    for (const auto& [i, x] : a) {
+        const T scaled = x * scale;
         for (const auto& [j, y] : b)
-            accumulate(p, sum(i, j), x * y * scale, work);
+            add_term(p, sum(i, j), scaled * y, work);
+    }
 }
 // Mean over [-1,1]^3, or over its u=+1 face.
 Q mean(const Exponent& powers, bool face = false) {
@@ -55,39 +78,63 @@ Q mean(const Exponent& powers, bool face = false) {
     }
     return v;
 }
-Q moment(const Poly& p, const Exponent& e, Work& work) {
-    Q value = 0;
+// A positive common multiplier for all nonzero monomial means. The
+// product of four gradients has degrees at most (36,36,8) on this plate.
+Z weight_scale() {
+    Z odd = 1;
+    for (unsigned n = 3; n <= 37; n += 2)
+        odd = lcm(odd, Z(n));
+    return odd * odd * 315;
+}
+template <class T>
+T moment(const Polynomial<T>& p, const Exponent& e, const T& weights, Work& work) {
+    T value = 0;
     for (const auto& [k, v] : p) {
         work.charge();
-        value += v * mean(sum(k, e));
+        const auto d = sum(k, e);
+        if ((d[0] | d[1] | d[2]) & 1U)
+            continue;
+        if constexpr (std::is_same_v<T, Q>)
+            value += v * mean(d);
+        else {
+            if (d[0] > 36 || d[1] > 36 || d[2] > 8)
+                throw Code::InvalidInput;
+            value += v * (weights / ((d[0] + 1) * (d[1] + 1) * (d[2] + 1)));
+        }
     }
-    work.check(value);
+    inspect_value(value, work);
     return value;
 }
-void orientation(const Field& f, unsigned& splits, Work& work) {
-    Poly det;
+template <class T>
+void orientation(const Field<T>& f, unsigned& splits, Work& work) {
+    Polynomial<T> det;
     for (unsigned i = 0; i < 3; ++i) {
         const auto j = (i + 1) % 3, k = (i + 2) % 3;
-        Poly minor;
+        Polynomial<T> minor;
         multiply(minor, f[1][j], f[2][k], 1, work);
         multiply(minor, f[1][k], f[2][j], -1, work);
         multiply(det, f[0][i], minor, 1, work);
     }
-    certify_det(det, splits, work);
+    if constexpr (std::is_same_v<T, Q>)
+        certify_det(det, splits, work);
+    else
+        certify_det(det, Q(0), splits, work);
 }
-Response stvk(const Cell& cell, const Q& lambda, const Q& mu, unsigned& splits, Work& work) {
-    const auto& [f, h] = cell;
+template <class T>
+void stvk(Response& out, const Field<T>& f, const Field<T>& h, const T& lambda, const T& mu,
+          const T& identity, const T& half, const T& weights, const T& force_den,
+          const T& energy_den, unsigned& splits, Work& work) {
     orientation(f, splits, work);
-    Field e, s, ds;
-    Poly tr, dtr;
+    Field<T> e, s, ds;
+    Polynomial<T> tr, dtr;
     for (unsigned i = 0; i < 3; ++i)
-        for (unsigned j = 0; j < 3; ++j) {
+        for (unsigned j = i; j < 3; ++j) {
             if (i == j)
-                accumulate(e[i][j], {}, -Q(1, 2), work);
+                add_term(e[i][j], {}, -identity * half, work);
             for (unsigned k = 0; k < 3; ++k) {
-                multiply(e[i][j], f[k][i], f[k][j], Q(1, 2), work);
-                multiply(ds[i][j], f[k][i], h[k][j], mu, work);
-                multiply(ds[i][j], h[k][i], f[k][j], mu, work);
+                multiply(e[i][j], f[k][i], f[k][j], half, work);
+                multiply(ds[i][j], f[k][i], h[k][j], 2 * half * mu, work);
+                multiply(ds[i][j], h[k][i], f[k][j], 2 * half * mu, work);
                 if (i == j)
                     multiply(dtr, f[k][i], h[k][j], 1, work);
             }
@@ -97,21 +144,122 @@ Response stvk(const Cell& cell, const Q& lambda, const Q& mu, unsigned& splits, 
         }
     for (unsigned i = 0; i < 3; ++i) {
         axpy(s[i][i], tr, lambda, work);
-        axpy(ds[i][i], dtr, lambda, work);
+        axpy(ds[i][i], dtr, 2 * half * lambda, work);
     }
-    Response out;
+    // Contract F*S and H*S+F*dS against the requested gradient powers
+    // directly. M(S, k+i) is shared by rows, columns and both actions.
+    Field<T> stress_means, delta_means;
+    auto cached = [&](Polynomial<T>& table, const Polynomial<T>& poly,
+                      const Exponent& k) -> const T& {
+        work.charge();
+        const auto found = table.find(k);
+        if (found != table.end())
+            return found->second;
+        storage<typename Polynomial<T>::value_type>(work, 1, 1);
+        return table.try_emplace(k, moment(poly, k, weights, work)).first->second;
+    };
+    T energy = 0;
     for (unsigned i = 0; i < 3; ++i)
         for (unsigned j = 0; j < 3; ++j) {
-            for (const auto& [k, x] : e[i][j])
-                out.energy += x * moment(s[i][j], k, work) / 2;
-            for (unsigned k = 0; k < 3; ++k) {
-                multiply(out.p[i][j], f[i][k], s[k][j], 1, work);
-                multiply(out.dp[i][j], h[i][k], s[k][j], 1, work);
-                multiply(out.dp[i][j], f[i][k], ds[k][j], 1, work);
+            if (i <= j)
+                for (const auto& [k, x] : e[i][j])
+                    energy += (i == j ? 1 : 2) * x * cached(stress_means[i][j], s[i][j], k);
+            for (auto& [k, row] : out.rows[j]) {
+                T p = 0, dp = 0;
+                for (unsigned axis = 0; axis < 3; ++axis) {
+                    const auto a = std::min(axis, j), b = std::max(axis, j);
+                    for (const auto& [power, x] : f[i][axis]) {
+                        const auto key = sum(k, power);
+                        p += x * cached(stress_means[a][b], s[a][b], key);
+                        dp += x * cached(delta_means[a][b], ds[a][b], key);
+                    }
+                    for (const auto& [power, x] : h[i][axis])
+                        dp += x * cached(stress_means[a][b], s[a][b], sum(k, power));
+                }
+                inspect_value(p, work);
+                inspect_value(dp, work);
+                if constexpr (std::is_same_v<T, Q>) {
+                    row.p[i] = std::move(p);
+                    row.dp[i] = std::move(dp);
+                } else {
+                    row.p[i] = Q(p, force_den);
+                    row.dp[i] = Q(dp, force_den);
+                }
             }
         }
+    inspect_value(energy, work);
+    if constexpr (std::is_same_v<T, Q>)
+        out.energy = energy / energy_den;
+    else
+        out.energy = Q(energy, energy_den);
     work.check(out.energy);
-    return out;
+}
+Field<Z> lift(const Field<Q>& x, const Z& d, Work& work) {
+    Field<Z> result;
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j < 3; ++j)
+            for (const auto& [k, v] : x[i][j])
+                add_term(result[i][j], k, numerator(v) * (d / denominator(v)), work);
+    return result;
+}
+void integrate_cell(Response& out, const Cell& cell, const Q& lambda, const Q& mu, unsigned& splits,
+                    Work& work) {
+    auto rational = [&] {
+        stvk(out, cell.f, cell.h, lambda, mu, Q(1), Q(1, 2), Q(1), Q(1), Q(2), splits, work);
+    };
+    // Leave sparse fields and denominators outside the integer envelope
+    // on the direct rational path. No projection of F or H is used.
+    Size terms = 0;
+    for (const auto& row : cell.f)
+        for (const auto& p : row)
+            terms += p.size();
+    if (terms < 16)
+        return rational();
+    // The fast weights cover products of four gradient powers up to
+    // (9,9,2) each. Test rows include every power of F and its direction,
+    // even when the corresponding coefficient cancels at this state.
+    for (const auto& rows : out.rows)
+        for (const auto& row : rows) {
+            work.charge();
+            const auto& k = row.first;
+            if (k[0] > 9 || k[1] > 9 || k[2] > 2)
+                return rational();
+        }
+    const Z material = lcm(denominator(lambda), denominator(mu));
+    Z d = 1;
+    Size extra = 0;
+    for (const auto* field : {&cell.f, &cell.h})
+        for (const auto& row : *field)
+            for (const auto& p : row)
+                for (const auto& [k, v] : p) {
+                    work.charge();
+                    d = lcm(d, denominator(v));
+                    if (boost::multiprecision::msb(d) >= work.cap.integer_bits / 4)
+                        return rational();
+                    const Size n = boost::multiprecision::msb(abs(numerator(v)));
+                    const Size b = boost::multiprecision::msb(denominator(v));
+                    if (n > b)
+                        extra = std::max(extra, n - b);
+                }
+    const Z l = numerator(lambda) * (material / denominator(lambda));
+    const Z m = numerator(mu) * (material / denominator(mu));
+    const Z weights = weight_scale();
+    // Four factors bound the energy. Reserve 128 further bits for all
+    // coefficient sums (at most 3000 terms per gradient, four products
+    // and three Cartesian axes) and the powers of two in the denominators.
+    const Size max_bits = 4 * (boost::multiprecision::msb(d) + extra + 2) +
+                          boost::multiprecision::msb(material + abs(l) + m) +
+                          boost::multiprecision::msb(weights) + 128;
+    if (max_bits > work.cap.integer_bits)
+        return rational();
+    // F,H are multiplied by d. The integer Green strain is 2*d^2*E,
+    // so S and dS carry 2*d^2*material, P and dP another factor d.
+    const Z square = d * d;
+    const Z force_den = 2 * square * d * material * weights;
+    const Z energy_den = 4 * d * force_den;
+    auto f = lift(cell.f, d, work);
+    auto h = lift(cell.h, d, work);
+    stvk(out, f, h, l, m, square, Z(1), weights, force_den, energy_den, splits, work);
 }
 } // namespace
 namespace plate_detail {
@@ -209,12 +357,18 @@ void integrate(PlateAction& out, const PlateTrial& trial, const PlateLoad& load,
         },
         work);
     std::vector<Cell> cells(count);
+    std::vector<Response> responses(count);
     visit(
         trial, d,
         [&](unsigned i, unsigned cell, unsigned j, const Exponent& k, const Q& g) {
+            auto& powers = responses[cell].rows[j];
+            if (!powers.contains(k)) {
+                storage<std::pair<const Exponent, Moments>>(work, 1, 6);
+                powers.try_emplace(k);
+            }
             for (unsigned a = 0; a < 3; ++a) {
-                accumulate(cells[cell].f[a][j], k, q[i][a] * g, work);
-                accumulate(cells[cell].h[a][j], k, v[i][a] * g, work);
+                add_term(cells[cell].f[a][j], k, q[i][a] * g, work);
+                add_term(cells[cell].h[a][j], k, v[i][a] * g, work);
             }
         },
         [&](unsigned i, const Exponent& k, const Q& x) {
@@ -222,20 +376,18 @@ void integrate(PlateAction& out, const PlateTrial& trial, const PlateLoad& load,
             traction(variation[i], load.variation, d, k, x, work);
         },
         work);
-    std::vector<Response> responses;
-    responses.reserve(count);
-    for (const auto& cell : cells) {
-        responses.push_back(stvk(cell, lambda, mu, splits, work));
-        out.energy += d.volume * responses.back().energy;
+    for (unsigned c = 0; c < count; ++c) {
+        integrate_cell(responses[c], cells[c], lambda, mu, splits, work);
+        out.energy += d.volume * responses[c].energy;
         work.check(out.energy);
     }
     visit(
         trial, d,
         [&](unsigned i, unsigned cell, unsigned j, const Exponent& k, const Q& g) {
-            const auto& r = responses[cell];
+            const auto& r = responses[cell].rows[j].at(k);
             for (unsigned a = 0; a < 3; ++a) {
-                f[i][a] += g * d.volume * moment(r.p[a][j], k, work);
-                df[i][a] += g * d.volume * moment(r.dp[a][j], k, work);
+                f[i][a] += g * d.volume * r.p[a];
+                df[i][a] += g * d.volume * r.dp[a];
                 work.check(f[i][a]);
                 work.check(df[i][a]);
             }
