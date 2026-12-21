@@ -176,7 +176,7 @@ TEST_CASE("Known spectrum checks budgets and invalid evidence", "[eigen][EIG-11]
     REQUIRE(compare_known_spectrum({}, {}, exact, {0, 0}));
     rejects(known, sample, Code::ResourceExceeded, exact, {0, actions});
     rejects(known, sample, Code::ResourceExceeded, exact, {1, actions - 1});
-    const std::stop_source cancelled;
+    std::stop_source cancelled;
     cancelled.request_stop();
     rejects(known, sample, Code::Cancelled, exact, limits, cancelled.get_token());
     rejects(known, sample, Code::InvalidInput, {0, 0, 0});
