@@ -19,8 +19,12 @@ add_library(uvlas_operators STATIC
     io/si_exact.cpp
     io/unit_recipe.cpp
     numeric/precision.cpp
+    structure/beam.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
+    structure/pg_rank.cpp
+    structure/pg_rank_activity.cpp
+    structure/pg_rank_proof.cpp
 )
 target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision PRIVATE Boost::hash2 nlohmann_json::nlohmann_json)
@@ -46,3 +50,5 @@ operator_test(unit_recipe io/test_unit_recipe.cpp)
 operator_test(contact aero/test_contact.cpp)
 operator_test(pg_dictionary structure/test_pg_dictionary.cpp)
 operator_test(input_document io/test_document.cpp)
+operator_test(pg_rank structure/test_pg_rank.cpp)
+operator_test(beam structure/test_beam.cpp)
