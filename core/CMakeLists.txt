@@ -91,6 +91,7 @@ add_library(uvlas_operators STATIC
     io/si_catalog.cpp
     io/checkpoint_fields.cpp
     io/checkpoint_manifest.cpp
+    io/execution_chunk.cpp
     io/si_map.cpp
     io/si_value.cpp
     io/si_interval.cpp

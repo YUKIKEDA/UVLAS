@@ -3,12 +3,14 @@
 #include "coupled/test_recovery_trial.hpp"
 #include "io/checkpoint_manifest.hpp"
 #include "io/endpoint_chunks.hpp"
+#include "io/execution_chunk.hpp"
 #include "structure/pg_history_detail.hpp"
 
 #include <boost/hash2/sha2.hpp>
 
 #include <fstream>
 namespace {
+using Budget = uvlas::numeric::ExecutionBudget;
 using Bytes = std::span<const unsigned char>;
 using Archive = std::vector<unsigned char>;
 constexpr j1::EndpointHistoryLimits storage{
@@ -26,7 +28,7 @@ Archive start(Trial& t, const j1::EndpointPolicy& p) {
     t.parent = solved.parent;
     return take(j1::save_initial_history(t.model, forcing, solved, p.initial, storage.start));
 }
-j1::TransientAction balanced(Trial& t) {
+j1::TransientAction balanced(Trial& t, Budget* execution = nullptr) {
     const auto free = t.run();
     for (std::size_t i = 0; i < t.f.size(); ++i)
         for (unsigned k = 0; k < 3; ++k)
@@ -38,8 +40,8 @@ j1::TransientAction balanced(Trial& t) {
                                      p.recovery.max_unknowns,
                                      p.recovery.work,
                                      p.recovery.acceleration_gap};
-    auto accepted =
-        take(j1::advance_transient(t.model, {t.parent, {t.id, t.f}, t.wind, {}}, controls));
+    auto accepted = take(j1::advance_transient(t.model, {t.parent, {t.id, t.f}, t.wind, {}},
+                                               controls, {}, execution));
     REQUIRE(accepted.step.fractions.empty());
     REQUIRE(accepted.recovered.candidate->grid().key == t.key);
     return std::move(accepted.step.endpoint);
@@ -165,9 +167,9 @@ Archive read_image(const char* path) {
     REQUIRE(file.good());
     return result;
 }
-Archive next_image(Trial& t, const j1::ParentHistory& previous) {
+Archive next_image(Trial& t, const j1::ParentHistory& previous, Budget& running) {
     second_trial(t);
-    const auto a = balanced(t);
+    const auto a = balanced(t, &running);
     return take(j1::save_endpoint(t.model, std::cref(previous), forcing(t), a, policy(), storage));
 }
 namespace io = uvlas::io;
@@ -187,15 +189,17 @@ constexpr io::Fingerprints identities() {
         ids[i].fill(static_cast<unsigned char>(i + 1));
     return ids;
 }
-void write_outputs(const Trial& t, const j1::TransientAction& a, const j1::EndpointPolicy& p) {
+void write_outputs(const Trial& t, const j1::TransientAction& a, const j1::EndpointPolicy& p,
+                   Bytes image, const Budget& run) {
     const auto result = take(j1::recover_endpoint(t.model, t.input(), a, p.recovery));
-    const auto chunks = take(io::endpoint_chunks(t.model, a, result, chunk_limits));
+    auto chunks = take(io::endpoint_chunks(t.model, a, result, chunk_limits));
+    chunks.push_back(take(io::execution_chunk(image, run)));
     const auto manifest = take(io::encode_manifest(identities(), chunks, manifest_limits));
     for (const auto& c : chunks)
         write_image(("chunk-" + c.name + ".bin").c_str(), c.bytes);
     write_image("manifest.json", Archive(manifest.begin(), manifest.end()));
 }
-void read_outputs(const Trial& t, const j1::ReplayedEndpoint& a) {
+std::vector<io::CheckpointChunk> read_outputs() {
     const auto manifest = read_image("manifest.json");
     const auto specs = take(
         io::decode_manifest(identities(), std::as_bytes(std::span(manifest)), manifest_limits));
@@ -205,16 +209,18 @@ void read_outputs(const Trial& t, const j1::ReplayedEndpoint& a) {
         chunks.push_back({c.name, c.dtype, c.shape, std::move(payload), c.sha256});
     }
     REQUIRE(io::verify_chunks(specs, chunks, manifest_limits));
-    REQUIRE(io::check_endpoint_chunks(t.model, a.action, a.recovered, chunks, chunk_limits));
+    return chunks;
 }
 TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
+    constexpr uvlas::numeric::ExecutionRecord prior{{3600000000000ULL, 20}, {6000000000ULL, 19}};
+    auto run = take(Budget::start(Budget::Clock::now(), prior.limit, prior));
     Trial t;
     const auto p = policy();
     const auto initial = start(t, p);
-    const auto a = balanced(t);
+    const auto a = balanced(t, &run);
     const auto image = take(j1::save_endpoint(t.model, Bytes(initial), forcing(t), a, p, storage));
     write_image("first.bin", image);
-    write_outputs(t, a, p);
+    write_outputs(t, a, p, image, run);
     const std::stop_token stop;
     trace_detail::Work work{cap, stop};
     Archive load;
@@ -224,10 +230,11 @@ TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
     const auto previous =
         take(j1::save_transient_parent(t.model, a, p.recovery.transient, storage.start.blocks));
     t.parent = a.candidate;
-    write_image("continuous.bin", next_image(t, previous));
+    write_image("continuous.bin", next_image(t, previous, run));
 }
 TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     Trial t;
+    const auto validated = Budget::Clock::now();
     t.parent.reset();
     const std::stop_token stop;
     trace_detail::Work work{cap, stop};
@@ -236,10 +243,35 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     t.f = reader.values(t.f.size());
     REQUIRE(reader.bytes.empty());
     const auto image = read_image("first.bin");
+    const auto chunks = read_outputs();
+    REQUIRE(chunks.size() == 106);
+    const auto& saved = chunks.front();
+    constexpr uvlas::numeric::ExecutionLimit current{7200000000000ULL, 30};
+    auto run = take(io::resume_execution(saved, image, validated, current));
+    REQUIRE_FALSE(io::resume_execution(saved, load, validated, current));
+    REQUIRE_FALSE(io::resume_execution(saved, image, validated, {1, 30}));
+    auto invalid = saved;
+    invalid.bytes[24] ^= 1;
+    REQUIRE_FALSE(io::resume_execution(invalid, image, validated, current));
+    invalid = saved;
+    invalid.shape = {3, 3};
+    REQUIRE_FALSE(io::resume_execution(invalid, image, validated, current));
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    REQUIRE_FALSE(
+        io::resume_execution(saved, image, validated, current, {}, cancelled.get_token()));
     const auto first =
         take(j1::restore_endpoint(t.model, t.key, {1}, forcing(t), image, policy(), storage));
-    read_outputs(t, first);
+    REQUIRE(io::check_endpoint_chunks(t.model, first.action, first.recovered,
+                                      std::span(chunks).subspan(1), chunk_limits));
+    const auto record = take(run.inspect({}));
+    REQUIRE(record.limit.iterations == 20);
+    REQUIRE(record.limit.nanoseconds == 3600000000000ULL);
+    REQUIRE(record.spent.iterations == 19);
+    REQUIRE(record.spent.nanoseconds >= 6000000000ULL);
     t.parent = first.recovered.candidate;
-    write_image("resumed.bin", next_image(t, first.current));
+    write_image("resumed.bin", next_image(t, first.current, run));
+    REQUIRE(run.begin_iteration({}));
+    REQUIRE_FALSE(run.begin_iteration({}));
 }
 } // namespace

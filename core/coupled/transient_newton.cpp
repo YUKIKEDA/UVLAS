@@ -36,6 +36,11 @@ struct Problem {
     const TransientSeed& seed;
     const TransientControls& c;
     const std::stop_token& stop;
+    numeric::ExecutionBudget* execution;
+    void check() const {
+        if (execution)
+            (void)take(execution->inspect(stop));
+    }
     Q factor;
     PgValues zero;
     // Positions are free coordinates, whereas stored velocities are physical.
@@ -50,6 +55,7 @@ struct Problem {
         }
     }
     TransientAction evaluate(const State& y, Plane high = {}, Plane low = {}) const {
+        check();
         if ((!high.empty() && high.size() != 3 * (y.r.size() + y.x.size())) ||
             (!low.empty() && low.size() != high.size()))
             throw Code::InvalidInput;
@@ -80,7 +86,9 @@ struct Problem {
                                    seed.origin};
         const TransientDirection direction{seed.parent, y.key, {{id, dr}, {id, dv}, {id, zero}},
                                            dx,          {},    {}};
-        return take(transient_action(m, value, direction, c.endpoint, stop));
+        auto action = transient_action(m, value, direction, c.endpoint, stop);
+        check();
+        return take(std::move(action));
     }
 };
 struct System {
@@ -136,6 +144,7 @@ struct Linear final : numeric::KrylovOperator {
         const auto id = chart.data().id;
         const auto stiffness =
             take(shell::PlateStiffness::prepare(plate.trial, 192, limits, p.stop));
+        p.check();
         const auto matrix = take(stiffness.assemble({id, y.r}, limits.integration, p.stop));
         const numeric::Index n = matrix.order;
         if (n == 0 || matrix.order != y.r.size() * 3 ||
@@ -145,6 +154,7 @@ struct Linear final : numeric::KrylovOperator {
         k.reserve(n * n);
         PgValues columns(y.r.size());
         for (std::size_t first = 0; first < y.r.size(); first += 3) {
+            p.check();
             const auto end = std::min(y.r.size(), first + 3);
             for (auto j = first; j < end; ++j)
                 columns[j][j - first] = 1;
@@ -173,7 +183,9 @@ struct Linear final : numeric::KrylovOperator {
             }
         }
         k.finalize();
+        p.check();
         factorization.compute(k);
+        p.check();
         if (factorization.info() != Eigen::Success)
             throw Failure(Code::FactorizationFailed, "j1.dynamic.factor");
     }
@@ -207,6 +219,7 @@ struct Linear final : numeric::KrylovOperator {
     }
     numeric::Result<Vector> residual(Plane high, Plane low, const std::stop_token&) const override {
         return attempt([&] {
+            p.check();
             System d;
             if (std::ranges::any_of(high, [](double v) { return v != 0; }) ||
                 std::ranges::any_of(low, [](double v) { return v != 0; }))
@@ -238,8 +251,11 @@ struct Linear final : numeric::KrylovOperator {
 } // namespace
 numeric::Result<TransientStep> solve_transient(const TransientModel& m, const TransientSeed& seed,
                                                const TransientControls& c,
-                                               const std::stop_token& stop) noexcept {
+                                               const std::stop_token& stop,
+                                               numeric::ExecutionBudget* execution) noexcept {
     return attempt([&] {
+        if (execution)
+            (void)take(execution->inspect(stop));
         Work work{c.endpoint.plate.integration, stop};
         work.check(m.plate.step);
         const auto& g = c.endpoint.flow.growth;
@@ -265,7 +281,7 @@ numeric::Result<TransientStep> solve_transient(const TransientModel& m, const Tr
         storage<Point>(work, seed.positions.size());
         storage<PgTriple>(work, count, 3);
         storage<PgTriple>(work, n + seed.positions.size(), 3);
-        const Problem p{m, seed, c, stop, 3 / (2 * m.plate.step), PgValues(count)};
+        const Problem p{m, seed, c, stop, execution, 3 / (2 * m.plate.step), PgValues(count)};
         State y{seed.key,
                 {seed.position.values.begin(), seed.position.values.end()},
                 {},
@@ -279,6 +295,11 @@ numeric::Result<TransientStep> solve_transient(const TransientModel& m, const Tr
         while (system.merit > 1 || !a.candidate->wake()->transport_converged()) {
             if (fractions.size() >= c.iterations)
                 throw Failure(Code::NonlinearUnconverged, "j1.iterations");
+            if (execution) {
+                const auto started = execution->begin_iteration(stop);
+                if (!started)
+                    throw started.error();
+            }
             const auto rows = a.candidate->wake()->rows();
             y.x.clear();
             for (const auto& r : rows)
@@ -287,10 +308,12 @@ numeric::Result<TransientStep> solve_transient(const TransientModel& m, const Tr
             auto step =
                 take(numeric::gmres(op, system.scales, c.linear_fraction / 2, c.linear, stop));
             products += step.actions;
+            p.check();
             bool improved = false;
             double fraction = 1;
             for (unsigned trial = 0; trial < c.line_trials && fraction > 0;
                  ++trial, fraction *= .5) {
+                p.check();
                 work.charge();
                 if (key.trial == std::numeric_limits<std::uint64_t>::max())
                     throw Code::ResourceExceeded;
@@ -327,9 +350,11 @@ numeric::Result<TransientStep> solve_transient(const TransientModel& m, const Tr
                         throw;
                 }
             }
+            p.check();
             if (!improved)
                 throw Failure(Code::NonlinearUnconverged, "j1.line");
         }
+        p.check();
         return TransientStep{std::move(a), std::move(y.r), std::move(y.v), std::move(fractions),
                              products};
     });
