@@ -12,7 +12,7 @@
 namespace {
 using uvlas::Plate;
 using uvlas::Points;
-constexpr Plate single{1, 1, .5, 1., .025, 1e8, .25, 2700.};
+const Plate single{1, 1, .5, 1., .025, 1e8, .25, 2700.};
 
 void check(bool ok, const char* text) {
     if (!ok)
@@ -175,7 +175,7 @@ int tip(const Plate& p, int i) {
 }
 
 void cantilever() {
-    constexpr Plate p{1, 4, .5, 1., .02, 1.e8, 0., 2700.};
+    const Plate p{1, 4, .5, 1., .02, 1.e8, 0., 2700.};
     const auto initial = reference(p);
     Points u = Points::Zero(initial.rows(), 3);
     constexpr double strain = .001;

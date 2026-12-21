@@ -14,7 +14,7 @@ using uvlas::Plate;
 using uvlas::Points;
 using uvlas::transfer;
 using Vec = Eigen::Vector3d;
-constexpr Plate plate{2, 3, 1.7, 4.2, 0.08, 70e9, 0.3, 2700.0};
+const Plate plate{2, 3, 1.7, 4.2, 0.08, 70e9, 0.3, 2700.0};
 constexpr double tolerance = 1e-11;
 
 void check(bool ok, const char* message) {
