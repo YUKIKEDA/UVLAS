@@ -21,6 +21,7 @@ add_library(uvlas_operators STATIC
     io/si_exact.cpp
     io/unit_recipe.cpp
     numeric/precision.cpp
+    numeric/known_spectrum.cpp
     structure/beam.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
@@ -51,6 +52,7 @@ operator_test(kinematics aero/test_kinematics.cpp)
 operator_test(unit_recipe io/test_unit_recipe.cpp)
 operator_test(contact aero/test_contact.cpp)
 operator_test(pg_dictionary structure/test_pg_dictionary.cpp)
+operator_test(known_spectrum numeric/test_known_spectrum.cpp)
 operator_test(induction aero/test_induction.cpp)
 operator_test(input_document io/test_document.cpp)
 operator_test(pg_rank structure/test_pg_rank.cpp)
