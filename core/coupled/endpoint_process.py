@@ -160,6 +160,13 @@ def restart_cases(path: Path, declaration: bytes | None) -> None:
         catalog["schema"] = "uvlas.si-requirements/1"
         for row in catalog["quantities"]:
             row.update(si_scale="1", absolute="1e-15", relative="1e-15")
+        if name == "zero-width":
+            selected = next(
+                row
+                for row in catalog["quantities"]
+                if row["path"] == "/initial/perturbation/shells/0/displacement/r/terms/0/value/2"
+            )
+            selected.update(absolute="0", relative="0")
         if name == "restart":
             catalog["quantities"].reverse()
             for row in catalog["quantities"]:
@@ -177,6 +184,7 @@ def restart_cases(path: Path, declaration: bytes | None) -> None:
             Path(sys.argv[3]).with_name("coupled_transient_nonzero.json").read_bytes()
         )["initial"]
         write("nonzero")
+        write("zero-width")
         return
     del doc["initial"]
     doc["restart"] = {
@@ -224,6 +232,8 @@ def main() -> None:
             raise RuntimeError("uncommitted directory leaked")
         declaration = hashlib.sha256((checkpoint / "manifest.json").read_bytes()).digest()
         (path / "declared.bin").write_bytes(declaration)
+        (path / "moved").mkdir()
+        (path / "checkpoint-3").rename(path / "moved" / "checkpoint-3")
         restart_cases(path, declaration)
         subprocess.run([binary, "Resume J1 from the first image"], cwd=path, check=True)
         expected = (path / "continuous.bin").read_bytes()

@@ -120,6 +120,54 @@ std::string fixture(const std::string& name = "sources") {
     REQUIRE(in.good());
     return {std::istreambuf_iterator<char>{in}, {}};
 }
+TEST_CASE("A separate SI file binds to one checked original and owns its rows",
+          "[IO4-01][IO4-06][CS-04]") {
+    Tree tree;
+    const auto path = tree.sub / "case.json";
+    const auto request = tree.root / "conditions.json";
+    put(path, fixture("parametric"));
+    std::ifstream input(fs::path(UVLAS_SCHEMA_INPUTS) / "parametric.request", std::ios::binary);
+    REQUIRE(input.good());
+    std::string raw{std::istreambuf_iterator<char>{input}, {}};
+    put(request, raw);
+    DocumentBudget memory{500000000};
+    std::optional<ReferenceIssue> why;
+    auto source = ReferenceInput::file(path, {1}, acquisition, memory, {}, why);
+    REQUIRE(source);
+    std::optional<SiMapIssue> issue;
+    const SiFileLimits policy{
+        acquisition.input,
+        per,
+        {acquisition.catalog.token, 10000, 4096, 1000000, 100000000, 10000000, 10000000, 512},
+        request.native().size() * sizeof(fs::path::value_type)};
+    auto match = [&](const fs::path& file, SiFileLimits caps, std::stop_token stop = {}) {
+        return source->match_requirements(file, {2}, caps, memory, issue, stop);
+    };
+    auto value = match(request, policy);
+    REQUIRE(value);
+    REQUIRE(value->rows.rows().size() == 273);
+    auto small = policy;
+    --small.path_bytes;
+    auto rejected = match(request, small);
+    REQUIRE_FALSE(rejected);
+    REQUIRE(rejected.error().code == Code::ResourceExceeded);
+    small = policy;
+    small.file.requested = raw.size();
+    REQUIRE_FALSE(match(request, small));
+    auto alias = tree.root / "alias";
+    fs::create_hard_link(path, alias);
+    REQUIRE_FALSE(match(alias, policy));
+    REQUIRE_FALSE(source->match_requirements(request, {1}, policy, memory, issue));
+    std::stop_source cancel;
+    cancel.request_stop();
+    auto stopped = match(request, policy, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    put(request, "{}");
+    REQUIRE_FALSE(match(request, policy));
+    REQUIRE(value->document.snapshot().size() == raw.size());
+    REQUIRE(value->rows.rows().front().pointer == "/model/geometry/0/frame/origin/0");
+}
 auto bytes(Text input) {
     return std::as_bytes(std::span{input});
 }

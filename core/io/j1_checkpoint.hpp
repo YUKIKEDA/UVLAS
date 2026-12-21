@@ -35,4 +35,11 @@ resume_j1_case(const CheckedCase&, const SiRows&, const J1RunView&,
                std::optional<std::uint64_t> host_nanoseconds, CaseReplayLimits,
                std::optional<checkpoint_detail::RestartIssue>&,
                const std::stop_token& stop = {}) noexcept;
+// Standalone replay requires the original file Case (including initial)
+// and exactly one host-selected directory, never a Case restart declaration.
+[[nodiscard]] numeric::Result<RestartedJ1>
+resume_j1_standalone(const std::filesystem::path& checkpoint, const CheckedCase&, const SiRows&,
+                     const J1RunView&, numeric::ExecutionBudget::Clock::time_point validated,
+                     std::optional<std::uint64_t> host_nanoseconds, CaseReplayLimits,
+                     const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::io

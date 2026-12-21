@@ -285,14 +285,13 @@ io::SiRows match_request(const io::CheckedCase& source, const std::string& name)
     constexpr auto token = uvlas::app::acquisition.catalog.token;
     constexpr io::SiMapLimits rows{token,     10000,    4096,     uvlas::app::source_bytes,
                                    100000000, 10000000, 10000000, 512};
-    auto request = read_image((name + ".si").c_str());
     io::DocumentBudget memory{uvlas::app::memory_bytes};
-    std::optional<io::InputDiagnostic> why;
-    auto document =
-        take(io::read_document(std::as_bytes(std::span(request)), {2}, io::Envelope::SiRequirements,
-                               uvlas::app::acquisition.input, memory, why));
     std::optional<io::SiMapIssue> detail;
-    return take(source.input().catalog().match(document, rows, memory, {}, detail));
+    constexpr io::SiFileLimits file_plan{uvlas::app::acquisition.input,
+                                         uvlas::app::acquisition.manifest, rows, 65536};
+    auto matched =
+        take(source.input().match_requirements(name + ".si", {2}, file_plan, memory, detail));
+    return std::move(matched.rows);
 }
 struct CaseConditions {
     io::CheckedCase source;
@@ -369,6 +368,9 @@ void write_outputs(const Trial& t, Bytes image, const Budget& run, const PgValue
         take(io::encode_j1_manifest(conditions.bind(inputs.view()), chunks, manifest_plan));
     const auto ids = take(io::j1_fingerprints(conditions.bind(inputs.view()), cap));
     const auto committed = take(io::checkpoint_detail::commit(".", 1, ids, chunks, directory_plan));
+    const CaseConditions nonzero("nonzero");
+    const auto alternate = take(io::j1_fingerprints(nonzero.bind(inputs.view()), cap));
+    REQUIRE(io::checkpoint_detail::commit(".", 3, alternate, chunks, directory_plan));
     REQUIRE(io::check_declaration(std::as_bytes(std::span(manifest)), committed.manifest,
                                   manifest_limits));
 }
@@ -432,7 +434,7 @@ TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
     t.f = std::move(second.f);
     write_image("continuous.bin", next_image(t, previous, run));
 }
-io::RestartedJ1 case_replay(const io::J1RunView& view) {
+io::RestartedJ1 case_replay(const io::J1RunView& view, const Trial& trial, const PgValues& future) {
     constexpr auto token = uvlas::app::acquisition.catalog.token;
     constexpr io::CaseReplayLimits plan{stencil_plan,
                                         cap,
@@ -492,6 +494,43 @@ io::RestartedJ1 case_replay(const io::J1RunView& view) {
         REQUIRE(rejected.error().code == Code::CheckpointIncompatible);
         REQUIRE(issue);
     }
+    const auto direct = [&](const char* checkpoint, const CaseConditions& input,
+                            const io::J1RunView& prepared) {
+        return io::resume_j1_standalone(checkpoint, input.source, input.matched, prepared,
+                                        Budget::Clock::now(), {}, plan);
+    };
+    const auto duplicate = direct("checkpoint-1", accepted, view);
+    REQUIRE_FALSE(duplicate);
+    REQUIRE(duplicate.error().code == Code::InvalidInput);
+    const auto wrong = direct("moved/checkpoint-3", CaseConditions("original"), view);
+    REQUIRE_FALSE(wrong);
+    REQUIRE(wrong.error().code == Code::CheckpointIncompatible);
+    const auto unresolved = direct("moved/checkpoint-3", CaseConditions("zero-width"), view);
+    REQUIRE_FALSE(unresolved);
+    REQUIRE(unresolved.error().code == Code::PrecisionUnresolved);
+    const auto raw = read_image("nonzero.json");
+    io::DocumentBudget memory{uvlas::app::memory_bytes};
+    std::optional<io::ReferenceIssue> why;
+    auto embedded = take(uvlas::app::capture(
+        io::ReferenceInput::memory(std::as_bytes(std::span(raw)), {1}, std::filesystem::path("."),
+                                   uvlas::app::acquisition, memory, {}, why),
+        memory, {}, why));
+    const auto bad_origin = io::resume_j1_standalone(
+        "moved/checkpoint-3", embedded, nonzero.matched, view, Budget::Clock::now(), {}, plan);
+    REQUIRE_FALSE(bad_origin);
+    REQUIRE(bad_origin.error().code == Code::InvalidInput);
+    auto changed = view;
+    changed.start.wind_rate[0].lo = 1e-30;
+    const auto mismatch = direct("moved/checkpoint-3", nonzero, changed);
+    REQUIRE_FALSE(mismatch);
+    REQUIRE(mismatch.error().code == Code::CheckpointIncompatible);
+    auto standalone = take(direct("moved/checkpoint-3", nonzero, view));
+    REQUIRE(take(standalone.execution.inspect({})).spent.iterations == 19);
+    Trial next = trial;
+    next.parent = standalone.endpoint.recovered.candidate;
+    next.f = future;
+    const auto continued = next_image(next, standalone.endpoint.current, standalone.execution);
+    REQUIRE(continued == read_image("continuous.bin"));
     auto cross = load("cross");
     REQUIRE_FALSE(cross);
     REQUIRE(cross.error().code == Code::CheckpointIncompatible);
@@ -501,6 +540,10 @@ io::RestartedJ1 case_replay(const io::J1RunView& view) {
     REQUIRE_FALSE(host);
     REQUIRE(host.error().code == Code::ResourceExceeded);
     auto result = take(load("restart"));
+    REQUIRE(result.endpoint.recovered.candidate->current().position ==
+            standalone.endpoint.recovered.candidate->current().position);
+    REQUIRE(result.endpoint.recovered.candidate->current().velocity ==
+            standalone.endpoint.recovered.candidate->current().velocity);
     REQUIRE_FALSE(issue);
     return result;
 }
@@ -519,7 +562,7 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     REQUIRE(chunks.size() == 118);
     const PreparedRun inputs(t, future);
     const io::ResumeBudget resume{validated, {7200000000000ULL, 30}};
-    auto resumed = case_replay(inputs.view());
+    auto resumed = case_replay(inputs.view(), t, future);
     auto missing = chunks;
     auto position = std::ranges::find(missing, "resume-budget-v1", &io::CheckpointChunk::name);
     REQUIRE(position != missing.end());

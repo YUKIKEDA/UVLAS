@@ -304,6 +304,30 @@ numeric::Result<LoadedDirectory> acquire(const std::filesystem::path& path, Save
         return ctx.load(ref::open_root(path), saved.number, ids, &saved.manifest);
     });
 }
+numeric::Result<LoadedDirectory> acquire_selected(const std::filesystem::path& path,
+                                                  const Fingerprints& ids, DirectoryLimits limits,
+                                                  const std::stop_token& stop) noexcept {
+    return guarded([&] {
+        Context ctx{limits, stop};
+        ctx.poll();
+        using Path = std::filesystem::path;
+        require(!path.empty() && path.native().find(Path::value_type{}) == Path::string_type::npos,
+                Code::InvalidInput);
+        require(path.native().size() <= limits.storage / sizeof(Path::value_type), limit);
+        const auto selected = path.has_filename() ? path : path.parent_path();
+        const auto leaf = selected.filename();
+        require(leaf.native().size() <= prefix.size() + 20, Code::InvalidInput);
+        std::string name;
+        for (auto c : leaf.native()) {
+            require(static_cast<unsigned int>(c) < 128U, Code::InvalidInput);
+            name.push_back(static_cast<char>(c));
+        }
+        auto number = parse(name);
+        require(number.has_value(), Code::InvalidInput);
+        const auto parent = selected.parent_path();
+        return ctx.load(ref::open_root(parent.empty() ? Path(".") : parent), *number, ids, nullptr);
+    });
+}
 numeric::Result<LoadedDirectory> latest(const std::filesystem::path& path, const Fingerprints& ids,
                                         DirectoryLimits limits,
                                         const std::stop_token& stop) noexcept {
