@@ -132,7 +132,7 @@ void check_plate(bool history) {
         auto u = velocity(mid, g);
         compare(load.induced, u);
         auto force = product({7.75 + u[0], .125 + u[1], .75 + u[2]}, ell);
-        Vec arm;
+        Vec arm{};
         for (std::size_t d = 0; d < 3; ++d) {
             force[d] *= 1.25 * gamma;
             arm[d] = mid[d] - origin[d];
