@@ -101,7 +101,7 @@
 | FD-10 | [case-schema-fields.md:233](../specs/foundation/case-schema-fields.md) | 22 | 0 | 5 |
 | FD-11 | [case-schema-fields.md:321](../specs/foundation/case-schema-fields.md) | 12 | 0 | 3 |
 | FD-12 | [case-schema-fields.md:335](../specs/foundation/case-schema-fields.md) | 3 | 0 | 0 |
-| IO4-01 | [case-schema-contract.md:93](../specs/foundation/case-schema-contract.md) | 221 | 56 | 0 |
+| IO4-01 | [case-schema-contract.md:93](../specs/foundation/case-schema-contract.md) | 230 | 56 | 0 |
 | IO4-02 | [io-execution-adoption-specification.md:27](../specs/foundation/io-execution-adoption-specification.md) | 6 | 14 | 0 |
 | IO4-03 | [io-execution-adoption-specification.md:35](../specs/foundation/io-execution-adoption-specification.md) | 81 | 35 | 0 |
 | IO4-04 | [io-execution-adoption-specification.md:54](../specs/foundation/io-execution-adoption-specification.md) | 45 | 21 | 0 |

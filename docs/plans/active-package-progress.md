@@ -30,7 +30,7 @@
 | 1.1a | — | 完了 | 数量別のSI誤差と有理数の零幅判定を独立値と照合 |
 | 1.1b | 1.1a | [完了 #719](https://github.com/YUKIKEDA/UVLAS/actions/runs/50844406856) | [単位表記・有理倍率・πの累乗](../verification/G1/unit-recipes.md)を独立値と照合 |
 | 1.1c | 1.1b | 作業中 | Caseと別ファイルの[原文](../../core/io/test_document.cpp)、[数量の対応](../../core/io/test_si_map.cpp)、[SI換算](../../core/io/test_si_value.cpp)を検証。CI待ち |
-| 1.1d | 1.1c | [作業中 #752](https://github.com/YUKIKEDA/UVLAS/issues/752) | [196分岐・822欄の型別辞書](../../core/io/test_schema.cpp)で数量を列挙。独立参照821数量をSI変換。項目間の意味検査と外部参照は未了 |
+| 1.1d | 1.1c | [作業中 #752](https://github.com/YUKIKEDA/UVLAS/issues/752) | [196分岐・822欄の型別辞書](../../core/io/test_schema.cpp)で数量を列挙。独立参照821数量をSI変換。[直接参照8種](../../core/io/test_references.cpp)を取得。参照内の依存と意味検査が残る |
 | 1.1 | 1.1d | 待ち | 独立ビルドのCLIとPythonからCaseとSI別ファイルを読み、参照解決、誤参照の拒否、資源上限を照合 |
 | 1.2 | — | 完了 | PGの両方向の直接持上げと基本場を独立な係数表と照合 |
 | 1.3a | 1.2 | [完了 #721](https://github.com/YUKIKEDA/UVLAS/actions/runs/50846516496) | アンカーと30必須場、並進3列を全背景で照合 |

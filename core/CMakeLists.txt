@@ -34,6 +34,8 @@ add_library(uvlas_operators STATIC
     aero/snapshot.cpp
     aero/topology.cpp
     "${schema_table}"
+    io/references.cpp
+    io/reference_native.cpp
     io/schema.cpp
     io/schema_dimensions.cpp
     coupled/startup.cpp
@@ -70,6 +72,9 @@ target_compile_definitions(uvlas_operators PUBLIC EIGEN_MPL2_ONLY EIGEN_DONT_PAR
 target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision Eigen3::Eigen
     PRIVATE Boost::hash2 nlohmann_json::nlohmann_json)
 target_compile_features(uvlas_operators PUBLIC cxx_std_23)
+if(WIN32)
+    target_link_libraries(uvlas_operators PRIVATE ntdll)
+endif()
 if(MSVC)
     target_compile_options(uvlas_operators PUBLIC /W4 /WX /permissive- /fp:strict /utf-8 /bigobj)
 else()
@@ -115,6 +120,10 @@ operator_test(geometry_packet aero/test_packet.cpp)
 operator_test(steady aero/test_steady.cpp)
 operator_test(pg_transform structure/test_pg_transform.cpp)
 operator_test(pg_plate structure/test_pg_plate.cpp)
+operator_test(references io/test_references.cpp)
+add_dependencies(references schema_fixtures)
+target_compile_definitions(references PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}"
+    UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 operator_test(pg_trace structure/test_pg_trace.cpp)
 operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
 operator_test(pg_material structure/test_pg_material.cpp)
