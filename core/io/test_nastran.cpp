@@ -1,4 +1,5 @@
 #include "io/nastran.hpp"
+#include "io/nastran_si.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -215,6 +216,93 @@ TEST_CASE("Admission, cancellation and stale sidecars preserve the authenticated
     }
     REQUIRE(read(*side, cap, a.budget));
     REQUIRE_FALSE(a.error);
+}
+TEST_CASE("GRID position uses CP, sidecar units and nested right-handed frames",
+          "[IO4-03][FD-09]") {
+    auto read = [](const fs::path& path) {
+        Inputs data(path);
+        auto deck = data.parse();
+        auto table = data.read(2);
+        REQUIRE(deck);
+        REQUIRE(table);
+        return nastran_coordinates(*deck, *table, limits, data.budget);
+    };
+    auto real = read(fs::path(UVLAS_REFERENCE_INPUTS) / "nastran/case.json");
+    REQUIRE(real);
+    REQUIRE(real->grids().size() == 4);
+    REQUIRE(real->grids()[0].metres == DeckPoint{1, 2, 3});
+    REQUIRE(real->grids()[1].metres == DeckPoint{1, 4, 3});
+    REQUIRE(real->grids()[2].metres == DeckPoint{1, 4, 5});
+    REQUIRE(real->grids()[3].metres == DeckPoint{1, 2, 5});
+    for (const std::string label : {"nested-rectangular", "inches"}) {
+        const Rational unit = label == "inches" ? Rational(127, 5000) : Rational(1, 1000);
+        const auto result = read(sample(label.c_str()));
+        CAPTURE(label);
+        REQUIRE(result);
+        REQUIRE(result->frames().size() == 3);
+        REQUIRE(result->grids().size() == 4);
+        const auto nodes = result->grids();
+        REQUIRE(nodes[0].grid == 10);
+        REQUIRE(nodes[0].component_frame == 2);
+        REQUIRE(nodes[0].metres == DeckPoint{99 * unit, 1003 * unit, 2 * unit});
+        REQUIRE(nodes[1].component_frame == 1);
+        REQUIRE(nodes[1].metres == DeckPoint{98 * unit, unit, 3 * unit});
+        REQUIRE(nodes[2].metres == DeckPoint{unit / 100000, unit, 2 * unit});
+        REQUIRE(nodes[3].metres == DeckPoint{unit / 100, unit, -2 * unit});
+    }
+    auto oblique = read(sample("oblique"));
+    REQUIRE(oblique);
+    REQUIRE(oblique->grids()[1].metres ==
+            DeckPoint{Rational(99, 1000), Rational(2, 1000), Rational(3, 1000)});
+    auto fail = [&](const char* label, Code code) {
+        auto result = read(sample(label));
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == code);
+    };
+    fail("parallel-axis", Code::GeometryInvalid);
+    fail("irrational-axis", Code::PrecisionUnresolved);
+    fail("mixed", Code::Unsupported);
+}
+TEST_CASE("A mismatched sidecar or exhausted conversion budget cannot publish GRID coordinates",
+          "[IO4-03][CS-04]") {
+    Inputs data(sample("nested-rectangular"));
+    auto deck = data.parse();
+    auto table = data.read(2);
+    auto other = Inputs(sample("inches")).read(2);
+    REQUIRE(deck);
+    REQUIRE(table);
+    REQUIRE(other);
+    auto stale = nastran_coordinates(*deck, *other, limits, data.budget);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    std::stop_source cancel;
+    cancel.request_stop();
+    auto stopped = nastran_coordinates(*deck, *table, limits, data.budget, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    DocumentBudget exact{10000000};
+    REQUIRE(nastran_coordinates(*deck, *table, limits, exact));
+    REQUIRE(exact.charged > 0);
+    for (int i = 0; i < 4; ++i) {
+        auto cap = limits;
+        DocumentBudget room{exact.charged};
+        if (i == 0)
+            --room.capacity;
+        if (i == 1)
+            cap.work = 0;
+        if (i == 2)
+            cap.token.bytes = 1;
+        if (i == 3)
+            cap.exact.bits = 3;
+        auto result = nastran_coordinates(*deck, *table, cap, room);
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == Code::ResourceExceeded);
+    }
+    auto owned = std::move(*deck);
+    REQUIRE(nastran_coordinates(owned, *table, limits, data.budget));
+    auto moved = nastran_coordinates(*deck, *table, limits, data.budget);
+    REQUIRE_FALSE(moved);
+    REQUIRE(moved.error().code == Code::StaleGeneration);
 }
 #endif
 } // namespace

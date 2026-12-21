@@ -32,7 +32,7 @@ Reply invoke(Function work) {
 }
 } // namespace
 PYBIND11_MODULE(uvlas, m) {
-    py::class_<io::LoadedCase>(m, "Case");
+    py::class_<io::CheckedCase>(m, "Case");
     py::class_<numeric::Failure>(m, "Failure")
         .def_property_readonly("code", [](const numeric::Failure& e) { return e.code; })
         .def_property_readonly(
@@ -94,12 +94,12 @@ PYBIND11_MODULE(uvlas, m) {
         py::arg("path"));
     m.def(
         "si_catalog",
-        [](const io::LoadedCase& input) { return invoke([&] { return app::catalog(input); }); },
+        [](const io::CheckedCase& input) { return invoke([&] { return app::catalog(input); }); },
         py::arg("case").none(false));
 
     m.def(
         "prepare",
-        [](const io::LoadedCase& source, const std::filesystem::path& si) {
+        [](const io::CheckedCase& source, const std::filesystem::path& si) {
             return invoke([&] { return app::prepare(source.input(), si); });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements"));

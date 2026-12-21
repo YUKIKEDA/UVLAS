@@ -55,6 +55,14 @@ public:
         : Plan(budget, cap.work, stop), out_(origin), issue_(issue), cap_(cap) {}
     DeckSelection run(std::span<const std::byte> bytes, NodeView root, NodeView table);
 };
+// Exactly compare bounded station fractions without passing through a double.
+struct Decimal {
+    int sign{};
+    std::array<char, 80> digits{};
+    int exponent{};
+    bool operator==(const Decimal&) const = default;
+};
+Decimal decimal(Text);
 Space domain(Type);
 U number(Text value);
 unsigned mask(Text value);

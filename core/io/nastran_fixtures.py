@@ -33,6 +33,25 @@ def generate(output):
         (dest / "observations.json").write_bytes((PLATE / "observations.json").read_bytes())
         (dest / "case.json").write_bytes(json.dumps(case).encode())
 
+    # Forward RID reference. CP and CD intentionally differ. The outer
+    # frame maps (x,y,z) to (100-y,x,z), the inner to (1000+z,x,y) mm.
+    rectangular = (
+        "CORD2R,1,2,1000,0,0,1001,0,0,1000,1,0\n"
+        "CORD2R,2,,100,0,0,100,0,1,100,1,0\n"
+        "GRID,99,,.1-1,1.,-2.D+0\n"
+        "GRID,40,,1.0-5,1,2\n"
+        "GRID,20,2,1,2,3,1\n"
+        "GRID,10,1,1,2,3,2\n"
+        "CQUAD4,701,90,10,20,40,99,0.0\n"
+        "PSHELL,90,6,2.54\n"
+        "MAT1,6,200000.,100000.,0.,7.85D-9\n"
+    )
+    write("nested-rectangular", rectangular)
+    write("oblique", rectangular.replace("100,1,0", "103,4,0"))
+    write("parallel-axis", rectangular.replace("100,1,0", "100,0,2"))
+    write("irrational-axis", rectangular.replace("100,1,0", "101,1,0"))
+    write("inches", rectangular, {**side, "units": {**side["units"], "length": "in"}})
+
     # The second half of GRID* intentionally precedes its owner.
     deck = "\r\n".join(
         [

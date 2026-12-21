@@ -45,10 +45,13 @@ add_library(uvlas_operators STATIC
     aero/topology.cpp
     "${schema_table}"
     io/nastran.cpp
+    io/nastran_si.cpp
     io/nastran_cards.cpp
     io/nastran_selection.cpp
     io/gmsh.cpp
     io/gmsh_selection.cpp
+    io/checked_case.cpp
+    io/gmsh_si.cpp
     io/external_json.cpp
     io/external_sidecar.cpp
     io/references.cpp
@@ -193,11 +196,15 @@ operator_test(pg_plate_action structure/test_pg_plate_action.cpp)
 operator_test(pg_dynamics structure/test_pg_dynamics.cpp)
 operator_test(pg_wing coupled/test_pg_wing.cpp)
 operator_test(gmsh io/test_gmsh.cpp)
+operator_test(gmsh_si io/test_gmsh_si.cpp)
 set(gmsh_inputs "${CMAKE_CURRENT_BINARY_DIR}/gmsh-inputs")
 add_custom_target(gmsh_fixtures
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/gmsh_fixtures.py" "${gmsh_inputs}"
     VERBATIM)
 add_dependencies(gmsh gmsh_fixtures)
+add_dependencies(gmsh_si gmsh_fixtures)
+target_compile_definitions(gmsh_si PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
+    UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 target_compile_definitions(gmsh PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 operator_test(static_j1 coupled/test_static_j1.cpp)
@@ -280,3 +287,7 @@ if(UVLAS_OPERATOR_PYTHON)
         "${CMAKE_CURRENT_SOURCE_DIR}/app/test_prepare.py" $<TARGET_FILE:uvlas_cli>
         "${static_plate_inputs}" $<TARGET_FILE_DIR:uvlas_python>)
 endif()
+
+operator_test(checked_case io/test_checked_case.cpp)
+target_compile_definitions(checked_case PRIVATE
+    UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")

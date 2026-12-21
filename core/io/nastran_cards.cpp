@@ -43,13 +43,7 @@ bool integer(Text text) {
         text.remove_prefix(1);
     return !text.empty() && text.find_first_not_of("0123456789") == Text::npos;
 }
-// Exactly compare bounded station fractions without passing through a double.
-struct Decimal {
-    int sign{};
-    std::array<char, 80> digits{};
-    int exponent{};
-    bool operator==(const Decimal&) const = default;
-};
+} // namespace
 Decimal decimal(Text v) {
     valid(v.size() <= 80);
     Decimal value{};
@@ -96,7 +90,6 @@ Decimal decimal(Text v) {
         value.digits[--significant] = 0;
     return value;
 }
-} // namespace
 Size Reader::lookup(Key key) {
     return find(ids_, key, [](const auto& v) { return v.key; })->row;
 }
