@@ -187,6 +187,26 @@ bool acceptable(const Tri& a, const Tri& b, const Permission& allowed) {
 }
 } // namespace
 
+Hit locate_average(const Corners& x, const Position& a, const Position& b) {
+    const Tri t = coordinates(x);
+    const auto n = normal(t);
+    Vec p;
+    for (Axis k = 0; k < 3; ++k)
+        p[k] = (exact(a[k]) + exact(b[k])) / 2;
+    if (dot(n, p - t[0]) != 0)
+        return Hit::None;
+    const auto k = dominant(n);
+    Hit kind = Hit::Interior;
+    constexpr std::array edges{Hit::Edge0, Hit::Edge1, Hit::Edge2};
+    for (Axis i = 0; i < 3; ++i) {
+        const auto side = determinant(t[next(i)] - t[i], p - t[i], k);
+        if (side == 0)
+            kind = kind == Hit::Interior ? edges[i] : Hit::Vertex;
+        else if ((side < 0) != (n[k] < 0))
+            return Hit::None;
+    }
+    return kind;
+}
 bool degenerate(const Corners& x) {
     return normal(coordinates(x)) == Vec{};
 }

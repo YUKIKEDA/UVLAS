@@ -12,9 +12,16 @@ struct SignedStrength {
 struct WakeColumns {
     SignedStrength left, right;
 };
+struct BoundColumn {
+    SignedStrength column;
+};
+struct ConstantWakeColumn {
+    SignedStrength column;
+};
 struct FaceTrace {
     FaceId face;
-    std::variant<std::array<SignedStrength, 3>, WakeColumns> columns;
+    std::variant<std::array<SignedStrength, 3>, WakeColumns, BoundColumn, ConstantWakeColumn>
+        columns;
 };
 struct ComplexWords {
     numeric::WordPair real, imag;
@@ -39,6 +46,7 @@ struct ScatterInput {
     std::optional<Position> free_direction; // independent FreePoint only
     std::variant<FixedRadius, numeric::WordPair> radius_direction;
     std::array<ComplexWords, 3> dual;
+    std::optional<EdgeId> load_midpoint{};
 };
 struct ScatterAccuracy {
     P1Accuracy local;
@@ -60,6 +68,7 @@ struct FacetReport {
     FacetId id;
     P1Branch branch;
     std::array<bool, 3> cancelled;
+    std::array<bool, 3> midpoint_excluded;
     std::optional<QuadratureDifference> difference;
 };
 struct ScatterResult {
