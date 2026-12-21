@@ -36,6 +36,7 @@ Integer weight(numeric::WordPair value) {
 struct Resolver {
     const Topology& topology;
     std::stop_token stop;
+    MaterialMap& map;
     const Facet& facet(FacetId id) const {
         auto facets = topology.facets();
         auto it = std::ranges::lower_bound(facets, id, {}, &Facet::id);
@@ -53,6 +54,7 @@ struct Resolver {
     Raw operator()(SourceVertex p, Support& support) const {
         const auto canonical = topology.point_owners()[lookup(topology.input().points, p.id, stop)];
         support = canonical;
+        map.terms[map.count++] = {canonical, unit};
         return vertex(canonical);
     }
     Raw operator()(SourceEdge p, Support& support) const {
@@ -64,6 +66,10 @@ struct Resolver {
             support = edge.last;
         else
             support = edge.id;
+        if (t < unit)
+            map.terms[map.count++] = {edge.first, unit - t};
+        if (t > 0)
+            map.terms[map.count++] = {edge.last, t};
         const auto a = vertex(edge.first), b = vertex(edge.last);
         Raw point;
         for (std::size_t j = 0; j < 3; ++j)
@@ -81,6 +87,7 @@ struct Resolver {
         for (std::size_t i = 0; i < 3; ++i) {
             if (weights[i] == 0)
                 continue;
+            map.terms[map.count++] = {f.vertices[i], weights[i]};
             const auto a = vertex(f.vertices[i]);
             if (weights[i] == unit)
                 support = f.vertices[i];
@@ -105,9 +112,9 @@ bool member(const Facet& f, const Support& support) {
 Resolved resolve(const P1Query& input, std::stop_token stop) {
     if (!input.snapshot)
         throw Code::InvalidInput;
-    Resolver resolver{input.snapshot->topology(), stop};
-    const auto& f = resolver.facet(input.target);
     Resolved result;
+    Resolver resolver{input.snapshot->topology(), stop, result.map};
+    const auto& f = resolver.facet(input.target);
     result.radius = checked(input.radius);
     if (result.radius < 0)
         throw Code::InvalidInput;
