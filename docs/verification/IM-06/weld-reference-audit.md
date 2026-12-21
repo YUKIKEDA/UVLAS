@@ -21,7 +21,7 @@ GRID 12、13、14 はそれぞれ Case の接続 1、2、3 に対応する。い
 
 ## I10　参照ファイルの役割と子参照
 
-[取得契約](../specs/foundation/reference-snapshot-start-contract.md)の8役割を、`src/io/reference_resolution.cpp` の `extract` と各検査関数、`src/app/validate_case.cpp` の公開入口で確認した。
+[取得契約](../../specs/foundation/reference-snapshot-start-contract.md)の8役割を、`src/io/reference_resolution.cpp` の `extract` と各検査関数、`src/app/validate_case.cpp` の公開入口で確認した。
 
 | 役割 | 判定と子参照の扱い |
 |---|---|

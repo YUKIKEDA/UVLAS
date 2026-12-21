@@ -1,24 +1,19 @@
 # ロードマップ
 
-作業の順序と状態の正本。行が持つのはID、種類、題、Issue、状態だけで、完了条件はIssueに書く。行の追加と削除はGrillの後に行う。「今」を書き換えるのは、その行を終えるPRだけ。
+**今**　NEW-00　[採用判断の監査](plans/theory-audit.md)と[実装の再設計](plans/solver-redesign.md)をレビュー中。[WBS](plans/active-package-progress.md)の先行条件がない作業は並行できる。
 
-**今**：IM02-0・IM03-0・IM06-0の実装
+| ID | 対象 | 状態 |
+|---|---|---|
+| NEW-00 | [#696](https://github.com/YUKIKEDA/UVLAS/issues/696) 採用済みの理論を維持した新実装の設計 | レビュー中 |
+| G1 | PG-ANCFとUVLMの静的連成 | 未完了 |
+| G2 | 曲面・積層・梁・接合、3入力形式 | 未完了 |
+| G3 | J1過渡・後流・再開 | 未完了 |
+| G4 | 全履歴の安定性と速度探索 | 未完了 |
+| G5 | 実PG・全後流の全探索性能 | 未完了 |
+| G6 | 実験・配布・実務受入 | 未完了 |
 
-[再設計と比較試験の計画](plans/solver-redesign.md)で、既存の実装を基準にした構造・空力・資源管理の比較手順と採用条件を確認する。
-
-[実装中の3パッケージの進捗と残作業](plans/active-package-progress.md)で、タスクの総数と完了数、先行条件、終了審査までの作業を確認できる。
-
-目的は、実務で利用できる品質のUVLM–ANCFソルバー。[IM-00終了審査](plans/im00-completion-review.md)に、共通数値基盤と凍結参照の製品検証を記録した。後続は[作業分解](plans/next-package-work-breakdown.md)に従い、次の3系統を並行して進める。
-
-- **構造（IM-02）**　認定済みのPG基底、物理参照、全厚拘束と固定疎チャートをIM-01から引き継ぐ。これらを入力に、材料・質量、梁、接続、荷重、回復の開始条件を整理する。 [IM-01の終了審査](verification/IM-01/exit-review.md)
-- **空力（IM-03）**　局所P1誘導核、大域幾何の適格性検査、後縁の放出所有を実装済み（#153）。次は共有・四辺形の全作用と既知流れ。採用したPCHIP時間入力の契約（#161）を実装につなぐ。循環・荷重・後流は後続で扱う。
-- **入出力（IM-06）**　所有する型付きschemaとSI変換を実装済み（#154）。次は外部参照の取得と検証（契約は#159）、物理準備への接続。参照は照合した元ファイルの内容を外部形式の読取りに引き渡す。
-
-経緯は[実装前の経緯](../rd/planning/preimplementation-history.md)、依存と受入に進む条件は[開始審査](plans/implementation-start-review.md)を参照する。
-
-品質の仕組み（追跡、基準結果、結果の変更管理、来歴、環境の認定）は [品質保証計画](quality/quality-plan.md)、受入ケースの状態は [case-status.md](quality/case-status.md)、要求と決定がどこで試験されているかは [追跡表](quality/traceability.md) にある。
-
-状態の語：`Todo`、`Grill後に分解`（まだ着手しない）、`In progress`、`Done`。`Done` は行の完了条件を満たしたことを指し、数値認定・実験妥当性・性能・実務受入を意味しない。それらは各パッケージのgateと、IM-07、IM-08で判定する。
+<details>
+<summary>過去のロードマップとIssueの記録（以下の状態と依存関係は旧実装のもの）</summary>
 
 ## 依存
 
@@ -156,3 +151,5 @@ flowchart LR
 ## 範囲に入れないもの
 
 [製品要求](requirements/product-requirements.md) と [利用者決定の台帳](requirements/project-start.md) が初回必須に含めないと決めたもの：圧縮性補正・遷音速・剥離、材料非線形（損傷、塑性）、ヒンジ・関節・自由飛行、厚みのある物体の空力干渉、確率的乱流の生成と統計評価、LCOの定量予測、破損指標と余裕率、CAD読込みと自動格子生成、専用GUI、GPUとクラスタ。
+
+</details>

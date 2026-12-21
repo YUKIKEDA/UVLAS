@@ -1,0 +1,62 @@
+[
+  {
+    "rows": 500,
+    "bytes": {
+      "aero_matrix_and_lu": 400000000,
+      "three_wakes": 7282944,
+      "structural_csr_shared_pattern": 1506120008,
+      "complex_basis_96": 1126588416,
+      "normal_lag_blocks": 3000000000
+    },
+    "subtotal_GiB": 5.625180311501026,
+    "fits_candidate_allocation": true,
+    "dense_wake_jacobian_GiB": 686.0907669067383,
+    "speed_slot_s": 750.0,
+    "full_builds_in_half_slot": 23
+  },
+  {
+    "rows": 1000,
+    "bytes": {
+      "aero_matrix_and_lu": 400000000,
+      "three_wakes": 14554944,
+      "structural_csr_shared_pattern": 1506120008,
+      "complex_basis_96": 1591996416,
+      "normal_lag_blocks": 6000000000
+    },
+    "subtotal_GiB": 8.859365589916706,
+    "fits_candidate_allocation": true,
+    "dense_wake_jacobian_GiB": 2740.240692615509,
+    "speed_slot_s": 750.0,
+    "full_builds_in_half_slot": 23
+  },
+  {
+    "rows": 2000,
+    "bytes": {
+      "aero_matrix_and_lu": 400000000,
+      "three_wakes": 29098944,
+      "structural_csr_shared_pattern": 1506120008,
+      "complex_basis_96": 2522812416,
+      "normal_lag_blocks": 12000000000
+    },
+    "subtotal_GiB": 15.327736146748066,
+    "fits_candidate_allocation": true,
+    "dense_wake_jacobian_GiB": 10952.722668170929,
+    "speed_slot_s": 750.0,
+    "full_builds_in_half_slot": 23
+  },
+  {
+    "rows": 4000,
+    "bytes": {
+      "aero_matrix_and_lu": 400000000,
+      "three_wakes": 58186944,
+      "structural_csr_shared_pattern": 1506120008,
+      "complex_basis_96": 4384444416,
+      "normal_lag_blocks": 24000000000
+    },
+    "subtotal_GiB": 28.264477260410786,
+    "fits_candidate_allocation": false,
+    "dense_wake_jacobian_GiB": 43794.41511583328,
+    "speed_slot_s": 750.0,
+    "full_builds_in_half_slot": 23
+  }
+]
