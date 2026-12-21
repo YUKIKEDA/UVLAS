@@ -17,6 +17,7 @@ add_library(uvlas_operators STATIC
     aero/induction.cpp
     aero/p1_interval.cpp
     aero/p1_gauss.cpp
+    aero/query.cpp
     aero/topology.cpp
     coupled/startup.cpp
     io/document.cpp
@@ -70,5 +71,6 @@ operator_test(beam structure/test_beam.cpp)
 operator_test(pg_reference structure/test_pg_reference.cpp)
 operator_test(si_map io/test_si_map.cpp)
 operator_test(p1_gauss aero/test_gauss.cpp)
+operator_test(p1_query aero/test_query.cpp)
 operator_test(pg_transform structure/test_pg_transform.cpp)
 operator_test(pg_plate structure/test_pg_plate.cpp)

@@ -1,4 +1,5 @@
 #include "aero/p1_gauss.hpp"
+#include "aero/query.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -77,15 +78,6 @@ V operator*(const V& a, const Jet& b) {
 V operator/(const V& a, const Jet& b) {
     return {a[0] / b, a[1] / b, a[2] / b};
 }
-Integer checked(numeric::WordPair v) {
-    if (!std::isfinite(v.hi) || !std::isfinite(v.lo))
-        throw Code::Nonfinite;
-    return exact(v);
-}
-using Raw = Vector<Integer>;
-Raw coordinates(const Position& p) {
-    return {checked(p[0]), checked(p[1]), checked(p[2])};
-}
 // Exact minimum over vertices, clipped segments and the orthogonal
 // projection on the face. Sixth-degree comparisons of 3175-bit grid
 // differences fit within 32768 bits. Equality stays on the analytic side.
@@ -95,43 +87,41 @@ using WidePoint = Vector<Wide>;
 WidePoint widen(const Raw& v) {
     return {Wide(v[0]), Wide(v[1]), Wide(v[2])};
 }
-bool far_field(const Raw& point, const Vector<Raw>& triangle, const Integer& length2) {
+struct Location {
+    bool far, coplanar, contact;
+};
+Location locate(const Raw& point, const Vector<Raw>& triangle, const Integer& length2) {
     const Wide limit = 16 * Wide(length2);
     const auto normal = widen(cross(triangle[1] - triangle[0], triangle[2] - triangle[0]));
-    bool inside = true;
+    bool inside = true, close = false;
     for (std::size_t i = 0; i < 3; ++i) {
         const auto r = widen(point - triangle[i]);
         const auto edge = widen(triangle[(i + 1) % 3] - triangle[i]);
         const auto rr = dot(r, r);
         if (rr <= limit)
-            return false;
+            close = true;
         const auto d = dot(edge, edge), s = dot(edge, r);
         if (s > 0 && s < d && (rr - limit) * d <= s * s)
-            return false;
+            close = true;
         if (dot(normal, cross(edge, r)) < 0)
             inside = false;
     }
-    if (!inside)
-        return true;
     const auto height = dot(normal, widen(point - triangle[0]));
-    return height * height > limit * dot(normal, normal);
+    const bool far = !close && (!inside || height * height > limit * dot(normal, normal));
+    return {far, height == 0, inside && height == 0};
 }
 struct Geometry {
-    bool far;
+    bool far, ideal_plane;
     Triangle x, r;
     Vector<Jet> distance;
     Vector<bool> outside;
     Jet core2;
     Interval ell, seed;
 };
-Geometry prepare(const P1Triangle& input, std::stop_token stop) {
-    const Integer radius = checked(input.radius);
-    if (radius <= 0)
-        throw Code::InvalidInput;
-    const auto q = coordinates(input.query);
-    Vector<Raw> raw;
-    for (std::size_t i = 0; i < 3; ++i)
-        raw[i] = coordinates(input.vertices[i]);
+Geometry prepare(const Resolved& input, std::stop_token stop) {
+    const auto& radius = input.radius;
+    const auto& q = input.point;
+    const auto& raw = input.vertices;
     if (cross(raw[1] - raw[0], raw[2] - raw[0]) == Raw{})
         throw Code::GeometryInvalid;
     Geometry g;
@@ -142,7 +132,11 @@ Geometry prepare(const P1Triangle& input, std::stop_token stop) {
         length2 = std::max(length2, d);
         g.outside[i] = p < 0 || p > d;
     }
-    g.far = far_field(q, raw, length2);
+    const auto location = locate(q, raw, length2);
+    if (location.contact != input.belongs || (radius == 0 && location.contact))
+        throw Code::GeometryInvalid;
+    g.far = location.far;
+    g.ideal_plane = radius == 0 && location.coplanar;
     const int scale = static_cast<int>(boost::multiprecision::msb(length2) / 2) - 2148;
     g.ell = square_root(from_grid(length2, -4296), stop);
     g.seed = from_grid(Integer(1), -scale);
@@ -197,7 +191,7 @@ Triangle evaluate(const Geometry& g, const Interval& circle, std::stop_token sto
     const auto J = root(dot(area, area), stop);
     const V n = area / J;
     const auto d = dot(g.r[0], n);
-    const auto h = root(d * d + g.core2, stop);
+
     Jet delta = g.distance[0] * g.distance[1] * g.distance[2];
     Integral sum;
     const auto ln2 = ln_two(stop);
@@ -205,8 +199,21 @@ Triangle evaluate(const Geometry& g, const Interval& circle, std::stop_token sto
         edge_term(sum, g, n, i, ln2, stop);
         delta = delta + (dot(g.r[i], g.r[(i + 1) % 3]) + g.core2) * g.distance[(i + 2) % 3];
     }
-    const Jet half = azimuth(h * J, delta, circle, stop);
-    const auto integral = sum.sheet + n * (d / h * (half + half));
+    Jet coefficient;
+    if (g.ideal_plane) {
+        // Outside the closed facet, Omega/h -> 2J/Delta. The exact
+        // value d=0 must not erase its normal derivative.
+        auto height = d;
+        height.value = Interval();
+        if (delta.value.low.m <= 0)
+            throw Code::PrecisionUnresolved;
+        coefficient = height * ((J + J) / delta);
+    } else {
+        const auto h = root(d * d + g.core2, stop);
+        const Jet half = azimuth(h * J, delta, circle, stop);
+        coefficient = d / h * (half + half);
+    }
+    const auto integral = sum.sheet + n * coefficient;
     Triangle result;
     for (std::size_t i = 0; i < 3; ++i) {
         // n cross grad(beta_i) is the reversed opposite edge divided by J.
@@ -282,7 +289,7 @@ void far_result(P1Result& fine, const Geometry& g, const Interval& circle, std::
     }
 }
 } // namespace
-numeric::Result<P1Result> finite_core(const P1Triangle& t, P1Accuracy a,
+numeric::Result<P1Result> evaluate_p1(const P1Query& t, P1Accuracy a,
                                       std::stop_token stop) noexcept {
     try {
         check(stop);
@@ -291,21 +298,28 @@ numeric::Result<P1Result> finite_core(const P1Triangle& t, P1Accuracy a,
         if (!(std::isfinite(a.basis_width) && a.basis_width >= 0 &&
               std::isfinite(a.derivative_width) && a.derivative_width >= 0))
             throw Code::InvalidInput;
-        const auto g = prepare(t, stop);
+        const auto resolved = resolve(t, stop);
+        const auto g = prepare(resolved, stop);
         const auto circle = pi(stop);
-        P1Result result{t, a, g.far ? P1Branch::Gauss12 : P1Branch::Analytic, std::nullopt, {}, {}};
+        P1Result result{t,
+                        resolved.support,
+                        resolved.belongs ? Incidence::Verified : Incidence::Detached,
+                        a,
+                        g.far ? P1Branch::Gauss12 : P1Branch::Analytic,
+                        std::nullopt,
+                        {},
+                        {}};
         if (g.far)
             far_result(result, g, circle, stop);
         else
             project(result, evaluate(g, circle, stop), g.ell, stop);
         return result;
     } catch (Code reason) {
-        return std::unexpected(numeric::Failure(reason, "finite-core P1"));
+        return std::unexpected(numeric::Failure(reason, "P1 query"));
     } catch (const std::bad_alloc&) {
-        return std::unexpected(numeric::Failure(Code::ResourceExceeded, "finite-core P1"));
+        return std::unexpected(numeric::Failure(Code::ResourceExceeded, "P1 query"));
     } catch (...) {
-        return std::unexpected(
-            numeric::Failure(Code::PrecisionUnresolved, "finite-core P1 arithmetic"));
+        return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "P1 query arithmetic"));
     }
 }
 } // namespace uvlas::aero::detail
