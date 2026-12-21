@@ -1,4 +1,6 @@
 #include "app/catalog.hpp"
+#include "io/gmsh_si.hpp"
+#include "io/nastran_si.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -98,5 +100,46 @@ TEST_CASE("Format checks account for tables, each reader and cancellation", "[IO
     small.deck.cards = 6;
     reject("gmsh", small);
     reject("nastran", small);
+}
+TEST_CASE("R-05 retains the same SI positions and orientation through both external formats",
+          "[IO4-03][IO4-04][FD-09]") {
+    const auto a = uvlas::app::load_case(root / "gmsh/case.json");
+    const auto b = uvlas::app::load_case(root / "nastran/case.json");
+    REQUIRE(a);
+    REQUIRE(b);
+    auto side = [](const CheckedCase& c) -> const CheckedJson& {
+        auto docs = c.documents();
+        REQUIRE(docs.size() == 2);
+        return docs[0].components().empty() ? docs[0] : docs[1];
+    };
+    REQUIRE(a->meshes().size() == 1);
+    REQUIRE(b->decks().size() == 1);
+    const auto& source = a->meshes()[0];
+    const auto& deck = b->decks()[0];
+    const ExternalLimits limits{uvlas::app::acquisition.input,
+                                uvlas::app::acquisition.catalog.token,
+                                {16384, 100000},
+                                10000000};
+    DocumentBudget budget{uvlas::app::memory_bytes};
+    const auto mesh = gmsh_si(source.mesh, source.selection, side(*a), limits, budget, {});
+    const auto coords = nastran_coordinates(deck, side(*b), limits, budget);
+    REQUIRE(mesh);
+    REQUIRE(coords);
+    REQUIRE(mesh->faces().size() == 1);
+    REQUIRE(coords->faces().size() == 1);
+    const auto& face = mesh->faces()[0];
+    const auto& bulk = coords->faces()[0];
+    REQUIRE(face.source.shell == bulk.binding.target);
+    REQUIRE(face.source.element.tag == bulk.element);
+    REQUIRE(face.source.element.count == 4);
+    REQUIRE(bulk.count == 4);
+    const std::array<DeckPoint, 4> expected{{{1, 2, 3}, {1, 4, 3}, {1, 4, 5}, {1, 2, 5}}};
+    for (std::size_t i = 0; i < 4; ++i) {
+        REQUIRE(bulk.indices[i] < coords->grids().size());
+        const auto& node = coords->grids()[bulk.indices[i]];
+        REQUIRE(node.grid == face.source.element.nodes[i]);
+        REQUIRE(node.metres == face.metres[i]);
+        REQUIRE(node.metres == expected[i]);
+    }
 }
 } // namespace

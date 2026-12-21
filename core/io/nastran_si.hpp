@@ -16,6 +16,12 @@ struct FrameSi {
     std::uint64_t id;
     DeckFrame frame;
 };
+struct DeckFaceSi {
+    DeckBinding binding;
+    std::uint64_t element;
+    std::size_t count;
+    std::array<std::size_t, 4> indices; // original connectivity into grids()
+};
 class DeckCoordinates {
 public:
     [[nodiscard]] std::span<const GridSi> grids() const& noexcept {
@@ -26,6 +32,10 @@ public:
         return frames_;
     }
     std::span<const FrameSi> frames() const&& = delete;
+    [[nodiscard]] std::span<const DeckFaceSi> faces() const& noexcept {
+        return faces_;
+    }
+    std::span<const DeckFaceSi> faces() const&& = delete;
     [[nodiscard]] DeckOrigin origin() const noexcept {
         return origin_;
     }
@@ -37,6 +47,7 @@ private:
     DeckOrigin origin_;
     std::vector<GridSi> grids_;
     std::vector<FrameSi> frames_;
+    std::vector<DeckFaceSi> faces_;
     friend numeric::Result<DeckCoordinates> nastran_coordinates(const DeckSelection&,
                                                                 const CheckedJson&, ExternalLimits,
                                                                 DocumentBudget&,

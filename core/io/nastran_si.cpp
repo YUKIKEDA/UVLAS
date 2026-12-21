@@ -131,7 +131,8 @@ public:
           cap_(cap),
           cards_(deck.cards()),
           result_(result) {}
-    void run(std::vector<GridSi>& grids) {
+    void run(std::vector<GridSi>& grids, std::span<const DeckBinding> bindings,
+             std::vector<DeckFaceSi>& faces) {
         Size m = 0, n = 0;
         for (const auto& c : cards_) {
             step();
@@ -179,6 +180,22 @@ public:
             step();
             return a.grid < b.grid;
         });
+        reserve(faces, bindings.size());
+        faces.reserve(bindings.size());
+        for (const auto& binding : bindings) {
+            step();
+            const auto& card = cards_[binding.card];
+            if (card.type != BulkType::Ctria3 && card.type != BulkType::Cquad4)
+                continue;
+            auto& face = faces.emplace_back(
+                DeckFaceSi{binding, card.id, card.type == BulkType::Ctria3 ? 3U : 4U, {}});
+            for (Size i = 0; i < face.count; ++i) {
+                auto node =
+                    find(grids, number(field(card, i + 2)), [](const GridSi& x) { return x.grid; });
+                face.indices[i] = static_cast<Size>(node - grids.begin());
+            }
+        }
+        step(0);
     }
 };
 } // namespace
@@ -194,7 +211,8 @@ numeric::Result<DeckCoordinates> nastran_coordinates(const DeckSelection& deck,
         throw Code::StaleGeneration;
     DeckCoordinates out(deck.origin());
     auto units = read_detail::read_units(*table.document().root());
-    Coordinates(deck, units, limits, budget, stop, out.frames_).run(out.grids_);
+    Coordinates(deck, units, limits, budget, stop, out.frames_)
+        .run(out.grids_, deck.bindings(), out.faces_);
     return out;
 } catch (Code code) {
     return std::unexpected(numeric::Failure{code, "deck.coordinates"});

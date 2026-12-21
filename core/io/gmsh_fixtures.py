@@ -80,6 +80,16 @@ def generate(output):
         (dest / "case.json").write_bytes(json.dumps(case).encode())
 
     write("split", MESH)
+    imperial = copy.deepcopy(side)
+    imperial["length"] = "in"
+    for shell in imperial["shells"]:
+        shell["full_thickness"] = 0.1  # 2.54 mm
+        chart = shell["faces"][0]["chart"]
+        for vertex in chart["vertices"]:
+            vertex.reverse()
+        chart["orientation"] = "reversed"
+    write("inches", MESH.replace("1.0 1 1e-500", "+.250 -002. 001E+1"), imperial)
+    write("same-mesh", MESH, imperial)
     budget = {"distance_budget": 1e-6, "normal_budget": 1e-4, "conversion_observations": ["1"]}
     write("double-budget", MESH, {**side, "conversion": budget})
     for label in ("budget", "zero-distance", "missing-observation", "nested-reference"):
