@@ -117,6 +117,37 @@ struct StaticCaseRecoveryLaunch {
     [[nodiscard]] StaticCaseView view() const&& = delete;
 };
 
+/// Compare all acquired files and all declarations, including repeated and nested edges.
+/// Source bytes have already been authenticated. Absolute acquisition roots may differ.
+[[nodiscard]] core::Result<void> match_prepared_references(const io::detail::ReferencedCase&,
+                                                           const io::detail::ReferencedCase&,
+                                                           const StaticCaseRecoveryClock&) noexcept;
+
+/// Immutable owners for one static preparation. A successful input match does
+/// not qualify a chart, execution environment, or resources for another solve.
+class PreparedStaticInputs {
+public:
+    /// Transfer ownership only on success.
+    [[nodiscard]] static core::Result<PreparedStaticInputs> retain(StaticCaseRecoveryLaunch&&,
+                                                                   const io::SiLimits&) noexcept;
+    /// Check the new call using only its own allocation plan and clock.
+    [[nodiscard]] core::Result<void> match(StaticCaseView, const io::SiLimits&) const noexcept;
+    [[nodiscard]] const io::SiCase& source() const& noexcept {
+        return stored_.prepared.source;
+    }
+    [[nodiscard]] const io::SiCase& source() const&& = delete;
+    [[nodiscard]] const ValidatedCase& validated() const& noexcept {
+        return stored_.validated;
+    }
+    [[nodiscard]] const ValidatedCase& validated() const&& = delete;
+
+private:
+    PreparedStaticInputs(StaticCaseRecoveryLaunch&& run, io::SourceDigest precision) noexcept
+        : stored_(std::move(run)), precision_(precision) {}
+    StaticCaseRecoveryLaunch stored_;
+    io::SourceDigest precision_;
+};
+
 [[nodiscard]] std::expected<StaticCaseRecoveryLaunch, CaseValidationFailure>
 prepare_validated_static_case(ValidatedCase&&, const std::filesystem::path& requirements,
                               StaticCaseRecoveryHostLimits,

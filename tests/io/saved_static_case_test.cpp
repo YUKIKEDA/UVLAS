@@ -1,11 +1,13 @@
 #include "../structure/pg_partition_test_support.hpp"
 #include "recover_static_case.hpp"
 #include "reference_file_test_fixture.hpp"
+#include "si_catalog_preview.hpp"
 #include "source_digest.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <string>
@@ -285,4 +287,225 @@ TEST_CASE("Exact static replay authenticates relocated external model inputs",
         }
     }
 }
+
+TEST_CASE("Retained static inputs check the original Case, dependency graph and exact SI request",
+          "[IO4-01][FD-03][verification][integration][negative]") {
+    namespace fs = std::filesystem;
+    const files::Tree moved;
+    const auto folder = fs::path{UVLAS_R05_FIXTURE_DIR} / "parametric";
+    for (const auto& entry : fs::directory_iterator(folder))
+        fs::copy_file(entry.path(), moved.root / entry.path().filename());
+    const auto path = moved.root / "case.json";
+    const auto request_path = moved.root / "requirements.json";
+    const auto original = load(path);
+    const auto limits = app::si_host_limits();
+    const auto catalog = [](const app::ValidatedCase& value) {
+        const auto data = fixture::take(app::si_catalog_preview(value));
+        auto request = Json::parse(data.values());
+        request["schema"] = "uvlas.si-requirements/1";
+        for (auto& row : request["quantities"]) {
+            row["si_scale"] = "1";
+            row["absolute"] = "1e-25";
+            row["relative"] = "3e-25";
+        }
+        return request;
+    };
+    const auto convert = [&](const fs::path& file, const Json* given = nullptr,
+                             const std::stop_token& stop = std::stop_token{}) {
+        auto source = app::validate_case_file(file, stop);
+        REQUIRE(source);
+        const auto req = given ? *given : catalog(*source);
+        files::write_file(request_path, req.dump());
+        const structure::PgReferenceLimits work{limits.exact(), 200000, 256, stop};
+        return app::prepare_validated_static_case(std::move(*source), request_path, {}, work);
+    };
+    const auto refuse = [](const auto& result, Code code = Code::StaleGeneration) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == code);
+        CHECK(result.error().operation == core::Operation::PrepareModel);
+    };
+    const std::stop_source previous;
+    auto before = convert(folder / "case.json", nullptr, previous.get_token());
+    REQUIRE(before);
+    auto held = fixture::take(app::PreparedStaticInputs::retain(
+        std::move(*before), app::si_host_limits(previous.get_token())));
+    REQUIRE(held.source().source_case());
+    REQUIRE(previous.request_stop());
+    auto current = convert(path);
+    REQUIRE(current);
+    refuse(held.match(current->view(), app::si_host_limits(partition_test::requested_stop_token())),
+           Code::Cancelled);
+    REQUIRE(held.match(current->view(), limits));
+    // Both rows use one observation file. The two declaration edges must survive relocation.
+    CHECK(current->validated.references.dependency_first().size() == 1);
+    CHECK(fixture::take(current->validated.references.dependency_count({})) == 2);
+    const auto request = catalog(current->validated);
+    auto equivalent = request;
+    auto& reversed = equivalent["quantities"];
+    std::ranges::reverse(reversed.begin(), reversed.end());
+    reversed.back()["si_scale"] = {{"numerator", "5"}, {"denominator", "5"}};
+    reversed.back()["absolute"] = "10e-26";
+    auto same = convert(path, &equivalent);
+    REQUIRE(same);
+    REQUIRE(held.match(same->view(), limits));
+    for (const auto* key : {"si_scale", "absolute", "relative"}) {
+        CAPTURE(key);
+        auto modified = equivalent;
+        modified["quantities"].back()[key] = "2";
+        auto different = convert(path, &modified);
+        REQUIRE(different);
+        refuse(held.match(different->view(), limits));
+    }
+    for (const bool wrong_dimension : {true, false}) {
+        auto invalid = request;
+        auto& rows = invalid["quantities"];
+        if (wrong_dimension)
+            rows[0]["dimension"][0] = 7;
+        else
+            rows[0]["path"] = rows[1]["path"];
+        const auto bad = convert(path, &invalid);
+        REQUIRE_FALSE(bad);
+        CHECK(bad.error().failure.code == Code::InvalidInput);
+    }
+    auto renamed = original;
+    const auto directory = renamed.find(R"("results")");
+    REQUIRE(directory != std::string::npos);
+    renamed[directory + 1] = 'R';
+    files::write_file(path, renamed);
+    auto same_length = convert(path);
+    REQUIRE(same_length);
+    refuse(held.match(same_length->view(), limits));
+    files::write_file(path, original + " ");
+    auto other = convert(path);
+    REQUIRE(other);
+    refuse(held.match(other->view(), limits));
+    refuse(held.match({current->validated, other->prepared, current->memory.get()}, limits));
+    files::write_file(path, original);
+
+    // This file is valid with the revised manifest. Both occurrences have the
+    // same path and the same file length. Compare the graph independently of
+    // the outer manifest digest, or the earlier identity check would mask it.
+    auto content = load(folder / "observations.json");
+    const auto old_hash = digest(content);
+    const auto pos = content.find(R"("value":0,)");
+    REQUIRE(pos != std::string::npos);
+    content[pos + 8] = '1';
+    files::write_file(moved.root / "observations.json", content);
+    REQUIRE_FALSE(app::validate_case_file(path));
+    auto patched = original;
+    const auto new_hash = digest(content);
+    for (int i = 0; i < 2; ++i) {
+        const auto at = patched.find(old_hash);
+        REQUIRE(at != std::string::npos);
+        patched.replace(at, old_hash.size(), new_hash);
+    }
+    files::write_file(path, patched);
+    auto changed_file = convert(path);
+    REQUIRE(changed_file);
+    refuse(app::match_prepared_references(held.validated().references,
+                                          changed_file->validated.references,
+                                          changed_file->prepared.clock));
+    refuse(held.match(changed_file->view(), limits));
+    REQUIRE(held.match(current->view(), limits));
+    auto fresh = convert(path);
+    REQUIRE(fresh);
+    auto retained = fixture::take(app::PreparedStaticInputs::retain(std::move(*fresh), limits));
+    REQUIRE(retained.match(changed_file->view(), limits));
+    auto receiver = std::move(retained);
+    // NOLINTNEXTLINE(bugprone-use-after-move): a transferred preparation must reject reuse.
+    refuse(retained.match(changed_file->view(), limits));
+    REQUIRE(receiver.match(changed_file->view(), limits));
+
+    core::ResourcePlan short_plan{0};
+    refuse(held.match({current->validated, current->prepared, &short_plan}, limits),
+           Code::ResourceExceeded);
+    auto stopped = partition_test::requested_stop_token();
+    const app::StaticCaseRecoveryClock expired{current->validated, 0, {}},
+        cancelled{current->validated, {}, stopped};
+    const auto compare = [&](const auto& clock) {
+        return app::match_prepared_references(held.validated().references,
+                                              current->validated.references, clock);
+    };
+    refuse(compare(expired), Code::ResourceExceeded);
+    refuse(compare(cancelled), Code::Cancelled);
+    REQUIRE(held.match(current->view(), limits));
+}
+
+// Vary one property of a nested dependency without changing the Case. In
+// particular, moving only the second edge leaves both snapshots intact.
+class RepeatedChild final : public cp::ReferenceDependencyExtractor {
+public:
+    RepeatedChild(core::ResourcePlan& plan, std::uint64_t second, cp::ReferenceRole role,
+                  std::string_view bytes) noexcept
+        : plan_(plan),
+          second_(second),
+          role_(role),
+          digest_(cp::source_digest(files::bytes_of(bytes))) {}
+    core::Result<cp::ExtractedReferenceDependencies>
+    extract(const cp::AcquiredRootSnapshot& source) noexcept override {
+        if (source.location.source != io::SourceId{11})
+            return cp::ExtractedReferenceDependencies{};
+        auto edges =
+            plan_.allocate<cp::ChildReferenceDeclaration>(2, core::Operation::PrepareModel);
+        if (!edges)
+            return std::unexpected(edges.error());
+        const cp::ChildReferenceDeclaration child{io::SourceId{12}, role_,  digest_, 0,
+                                                  "child",          "child"};
+        edges->values()[0] = child;
+        edges->values()[1] = child;
+        edges->values()[1].declaration_byte = second_;
+        return cp::ExtractedReferenceDependencies{std::move(*edges), {}};
+    }
+
+private:
+    core::ResourcePlan& plan_;
+    std::uint64_t second_;
+    cp::ReferenceRole role_;
+    io::SourceDigest digest_;
+};
+
+TEST_CASE("Preparation traverses repeated child declarations even when file hashes match",
+          "[IO4-01][FD-03][verification][integration][negative]") {
+    const auto folder = std::filesystem::path{UVLAS_R05_FIXTURE_DIR} / "parametric";
+    const files::Tree moved;
+
+    files::write_file(moved.root / "observations.json", load(folder / "observations.json"));
+    const auto wire = load(folder / "case.json");
+    const auto source = app::validate_case_memory(files::bytes_of(wire), moved.root);
+    REQUIRE(source);
+    const auto graph = [&](std::uint64_t second,
+                           cp::ReferenceRole role = cp::ReferenceRole::ReferenceGeometry,
+                           std::string_view bytes = "abc") {
+        files::write_file(moved.root / "child", std::string{bytes});
+        core::ResourcePlan memory{budget};
+        RepeatedChild declarations{memory, second, role, bytes};
+        const cp::ReferenceGraphLimits cap{
+            {{files::manifest_limits.file, 8, 256}, 2, budget, budget, 16, budget, 8},
+            {2, 4, 3, 65536, 256},
+            512,
+            {128, 128, 4}};
+        return fixture::take(
+            cp::resolve_reference_graph(source->input, files::prepare(source->input), cap,
+                                        declarations, memory, {}, nullptr, nullptr));
+    };
+    const app::StaticCaseRecoveryClock clock{*source, {}, {}};
+    const auto base = graph(1);
+    const auto same = graph(1);
+
+    CHECK(fixture::take(base.dependency_count(0)) == 2);
+
+    REQUIRE(app::match_prepared_references(base, same, clock));
+    const auto mismatch_for = [&](const auto& changed) {
+        CHECK(fixture::take(changed.dependency_count(0)) == 2);
+        const auto mismatch = app::match_prepared_references(base, changed, clock);
+        REQUIRE_FALSE(mismatch);
+        CHECK(mismatch.error().code == Code::StaleGeneration);
+    };
+    mismatch_for(graph(2));
+    mismatch_for(graph(1, cp::ReferenceRole::PreparationHistory));
+    mismatch_for(graph(1, cp::ReferenceRole::ReferenceGeometry, "abd"));
+    mismatch_for(graph(1, cp::ReferenceRole::ReferenceGeometry, "abcd"));
+    REQUIRE(app::match_prepared_references(base, same, clock));
+}
+
 } // namespace

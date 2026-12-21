@@ -1,10 +1,13 @@
 #include "recover_static_case.hpp"
 
+#include "io/checkpoint_si_requirements.hpp"
 #include "io/schema_identity.hpp"
+#include "si_host_limits.hpp"
 #include "structure/pg_rank_storage.hpp"
 #include "structure/pg_reference_arithmetic.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <limits>
 #include <utility>
@@ -92,6 +95,150 @@ core::Result<void> match_model_sources(const ValidatedCase& original, const Vali
 }
 
 } // namespace
+
+namespace {
+constexpr auto preparing = core::Operation::PrepareModel;
+auto stale_inputs() noexcept {
+    return std::unexpected(core::Failure{core::FailureCode::StaleGeneration, preparing});
+}
+
+std::unexpected<core::Failure> preparation_failure(const core::Failure& error) noexcept {
+    return std::unexpected(core::Failure{error.code, preparing, error.details});
+}
+
+core::Result<void> check_owners(StaticCaseView run, const std::stop_token& stop) noexcept {
+    const auto& clock = run.prepared.clock;
+    if (stop.stop_requested())
+        return std::unexpected(core::Failure{core::FailureCode::Cancelled, preparing});
+    if (auto ready = clock.admit(); !ready)
+        return preparation_failure(ready.error());
+    const auto& identity = run.validated.identity;
+    const auto input = run.validated.input.view();
+    const auto refs = run.validated.references.identity();
+    const auto converted = run.prepared.source.source_case();
+    if (!run.memory || !input || !refs || !converted || !clock.ready_for(identity, stop) ||
+        !io::detail::same_identity(identity, *refs))
+        return stale_inputs();
+    const auto raw_id = input->schema.identity();
+    const auto si_id = converted->get().identity();
+    if (!raw_id || !si_id || !io::detail::same_identity(identity, *raw_id) ||
+        !io::detail::same_identity(identity, *si_id))
+        return stale_inputs();
+    const auto root = input->schema.root();
+    if (!root || root->restart)
+        return std::unexpected(core::Failure{core::FailureCode::InvalidInput, preparing});
+    return {};
+}
+
+// Reuse the existing sorted JSON Pointer and reduced-rational encoding. The
+// precision group has no model-specific records here. Nothing is serialized to disk.
+core::Result<io::SourceDigest> preparation_precision(StaticCaseView run,
+                                                     const io::SiLimits& limits) noexcept {
+    namespace cp = io::detail;
+    std::array<cp::CheckpointFingerprintGroup, cp::checkpoint_fingerprint_members.size()> groups{};
+    for (auto& group : groups)
+        group.encoding_version = 1;
+    // The framer contributes analysis.kind, container.schema, resume.budget and SI rows.
+    const auto keys = cp::frame_resume_checkpoint_fingerprints(run.prepared.source, groups, limits,
+                                                               {4, si_host_bytes}, *run.memory,
+                                                               preparing, limits.stop());
+    if (auto ready = run.prepared.clock.admit(); !ready)
+        return preparation_failure(ready.error());
+    if (!keys)
+        return preparation_failure(keys.error());
+    return keys->precision;
+}
+} // namespace
+
+core::Result<void> match_prepared_references(const io::detail::ReferencedCase& first,
+                                             const io::detail::ReferencedCase& next,
+                                             const StaticCaseRecoveryClock& clock) noexcept {
+    if (auto ready = clock.admit(); !ready)
+        return preparation_failure(ready.error());
+    const auto edges = [&](std::optional<core::Index> parent) -> core::Result<void> {
+        const auto n = first.dependency_count(parent);
+        const auto m = next.dependency_count(parent);
+        if (!n || !m || *n != *m)
+            return stale_inputs();
+        for (core::Index i = 0; i < *n; ++i) {
+            if (auto ready = clock.admit(); !ready)
+                return preparation_failure(ready.error());
+            const auto a = first.dependency(parent, i);
+            const auto b = next.dependency(parent, i);
+            if (!a || !b || a->original_path != b->original_path ||
+                a->declaration_pointer != b->declaration_pointer ||
+                a->topology.consumer != b->topology.consumer ||
+                a->topology.dependency != b->topology.dependency ||
+                a->topology.declaring_source != b->topology.declaring_source ||
+                a->topology.role != b->topology.role ||
+                a->topology.declaration_node != b->topology.declaration_node)
+                return stale_inputs();
+        }
+        return {};
+    };
+    const auto left_order = first.dependency_first();
+    const auto right_order = next.dependency_first();
+    if (!first.identity() || !next.identity() || left_order.size() != right_order.size())
+        return stale_inputs();
+    if (auto root = edges({}); !root)
+        return root;
+    for (std::size_t rank = 0; rank < left_order.size(); ++rank) {
+        const auto i = left_order[rank];
+        if (i != right_order[rank])
+            return stale_inputs();
+        if (auto ready = clock.admit(); !ready)
+            return preparation_failure(ready.error());
+        const auto before = first.snapshot(i);
+        const auto after = next.snapshot(i);
+        const auto from = first.normalized_path(i);
+        const auto to = next.normalized_path(i);
+        if (!before || !after || !from || !to || *from != *to)
+            return stale_inputs();
+        const auto& a = before->get();
+        const auto& b = after->get();
+        const auto left = a.file.view();
+        const auto right = b.file.view();
+        if (!left || !right || left->digest != right->digest ||
+            left->bytes.size() != right->bytes.size() || a.pointer() != b.pointer() ||
+            a.location.source != b.location.source || a.location.role != b.location.role ||
+            a.location.declaring_file != b.location.declaring_file ||
+            a.location.declaration_node != b.location.declaration_node ||
+            a.declaring_mesh_geometry != b.declaring_mesh_geometry)
+            return stale_inputs();
+        if (auto matched = edges(i); !matched)
+            return matched;
+    }
+    return {};
+}
+
+core::Result<PreparedStaticInputs>
+PreparedStaticInputs::retain(StaticCaseRecoveryLaunch&& run, const io::SiLimits& limits) noexcept {
+    if (auto valid = check_owners(run.view(), limits.stop()); !valid)
+        return std::unexpected(valid.error());
+    auto precision = preparation_precision(run.view(), limits);
+    if (!precision)
+        return std::unexpected(precision.error());
+    return PreparedStaticInputs{std::move(run), *precision};
+}
+
+core::Result<void> PreparedStaticInputs::match(StaticCaseView run,
+                                               const io::SiLimits& limits) const noexcept {
+    if (auto valid = check_owners(run, limits.stop()); !valid)
+        return valid;
+    if (!stored_.memory ||
+        !io::detail::same_identity(stored_.validated.identity, run.validated.identity))
+        return stale_inputs();
+    if (auto files = match_prepared_references(stored_.validated.references,
+                                               run.validated.references, run.prepared.clock);
+        !files)
+        return files;
+    auto precision = preparation_precision(run, limits);
+    if (!precision)
+        return std::unexpected(precision.error());
+    if (*precision != precision_)
+        return stale_inputs();
+    return {};
+}
 
 StaticCaseRecoveryClock::StaticCaseRecoveryClock(const ValidatedCase& input,
                                                  std::optional<std::uint64_t> host_cap,
