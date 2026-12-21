@@ -38,7 +38,7 @@ Eigen::Matrix3d reduced(int angle) {
         return Eigen::Matrix3d{{angle == 0 ? a : c, b, 0}, {b, angle == 0 ? c : a, 0}, {0, 0, g}};
     check(std::abs(angle) == 45, "unsupported reference angle");
     constexpr double t = (a + 2 * b + c) / 4;
-    const double s = (a - c) / 4 * (angle / 45);
+    const double s = (a - c) / 4 * (angle / 45.);
     return Eigen::Matrix3d{{t + g, t - g, s}, {t - g, t + g, s}, {s, s, (a - 2 * b + c) / 4}};
 }
 
@@ -104,7 +104,7 @@ void laminate() {
         split{{0, 400}, {45, 300}, {45, 500}, {90, 500}, {-45, 300}};
     double error = 0;
     for (const auto& layers : {cross, symmetric, plus, minus, mixed, reverse, split})
-        for (int order : {5, 6})
+        for (const int order : {5, 6})
             error = std::max(error, discrepancy(response(layers, order), analytical(layers)));
     std::cout << "max normalized ABD error " << error << '\n';
     check(error < 1e-9, "membrane, bending or coupling stiffness");

@@ -25,7 +25,7 @@ struct Material {
 };
 
 Material material(const Layer& l) {
-    for (double x : {l.thickness, l.density, l.e1, l.e2, l.e3, l.g12, l.g13, l.g23})
+    for (const double x : {l.thickness, l.density, l.e1, l.e2, l.e3, l.g12, l.g13, l.g23})
         if (!(x > 0 && std::isfinite(x)))
             throw std::invalid_argument("invalid layer property");
     if (!std::isfinite(l.angle))
@@ -179,8 +179,8 @@ Matrix layer_response(const Material& m, const Matrix& f, const Matrix& e, const
     const Matrix a = f * m.axes;
     const Grad g = s.g * m.axes, sg = s.g * stress;
     using B = Eigen::Matrix<double, 6, 3>;
-    std::array<B, 27> b;
-    for (int i = 0; i < 27; ++i) {
+    std::array<B, 27> b{};
+    for (Eigen::Index i = 0; i < 27; ++i) {
         auto& bi = b[static_cast<std::size_t>(i)];
         bi.topRows<3>() = g.row(i).asDiagonal() * a.transpose();
         bi.row(3) = (a.col(0) * g(i, 1) + a.col(1) * g(i, 0)).transpose();
@@ -189,7 +189,7 @@ Matrix layer_response(const Material& m, const Matrix& f, const Matrix& e, const
         B cb;
         cb.topRows<3>() = m.normal * bi.topRows<3>();
         cb.bottomRows<3>() = m.shear.asDiagonal() * bi.bottomRows<3>();
-        for (int j = 0; j <= i; ++j) {
+        for (Eigen::Index j = 0; j <= i; ++j) {
             Matrix block = cb.transpose() * b[static_cast<std::size_t>(j)];
             block.diagonal().array() += sg.row(i).dot(s.g.row(j));
             k.block<3, 3>(3 * i, 3 * j) += s.weight * block;
