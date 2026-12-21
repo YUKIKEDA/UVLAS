@@ -1,0 +1,25 @@
+--- a/coupled.py
++++ b/coupled.py
+@@ -38 +38 @@ def aero(q, cells, nx, ny, wind):
+-    return force, gamma
++    return force, gamma, float(np.max(np.abs(a @ gamma + normal @ wind)))
+@@ -47 +47,3 @@ def transfer(nx, ny, panels, cells):
+-            np.linspace(0, nx, 2 * a + 1), np.linspace(0, ny, 2 * b + 1), indexing="ij"
++            nx * (1 - np.cos(np.linspace(0, np.pi, 2 * a + 1))) / 2,
++            ny * (1 - np.cos(np.linspace(0, np.pi, 2 * b + 1))) / 2,
++            indexing="ij",
+@@ -75,0 +78 @@ def equilibrium(nx, ny, angle, panels=None):
++    reference = q.copy()
+@@ -84 +87,3 @@ def equilibrium(nx, ny, angle, panels=None):
+-        edge_load, _ = aero(interpolation @ q, panels_to_nodes, panels, 2 * panels, wind)
++        edge_load, _, flow_residual = aero(
++            interpolation @ q, panels_to_nodes, panels, 2 * panels, wind
++        )
+@@ -122,0 +128,7 @@ def equilibrium(nx, ny, angle, panels=None):
++        "tip_m": (q - reference).reshape(2 * nx + 1, 2 * ny + 1, 3, 3)[nx, -1, 0].tolist(),
++        "force_N": net.tolist(),
++        "reaction_N": reaction.tolist(),
++        "moment_Nm": np.cross(interpolation @ q, edge_load).sum(axis=0).tolist(),
++        "support_Nm": np.cross(q[fixed], residual[fixed]).sum(axis=0).tolist(),
++        "force_residual_N": float(np.linalg.norm(rhs)),
++        "flow_residual_m_s": flow_residual,

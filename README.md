@@ -1,41 +1,38 @@
 # UVLAS
 
-実務で利用できる品質のUVLM–ANCFシェル連成ソルバーを開発するプロジェクト。
+C++23で翼の空力と構造を連成し、変形と荷重を求めるソルバー。現在は **片持ち翼の静的連成（G1）** を開発しています。
 
-## 現在地
+[実行方法と入力例](solver/README.md) ・ [進捗と残作業](docs/plans/active-package-progress.md) ・ [検証結果](docs/verification/G1/report.md) ・ [設計](docs/plans/solver-redesign.md)
 
-[実務規模から新規設計](docs/plans/solver-redesign.md)した。独立した[設計試作](docs/verification/new-solver/report.md)で静的な双方向連成を解き、空力と構造の計算費用を測定した。新しい製品版の精度・性能は未認定。
+## 最初の実行
 
-[ロードマップ](docs/roadmap.md)と[WBS](docs/plans/active-package-progress.md)に従って開発する。既存のビルドと試験は旧実装のもの。
+CMake 3.25以上、C++23コンパイラ、Python 3.11以上の開発環境、vcpkgを使います。新しい本体のビルド元は `solver/` です。
 
-## 目標
-
-低速・非圧縮・付着流を対象に、複数揚力面と後流の相互干渉、等方材・積層複合材のANCFシェルと梁を組み合わせた構造、集中質量・偏心慣性・剛体結合、静的双方向連成、非線形過渡応答、大変形平衡周りのフラッタ予測を扱う。CLIとPython APIを提供し、WindowsとLinuxに対応する。
-
-代表性能目標は空力約5,000パネル・構造約10万自由度、単一PCでフラッタ速度探索全体12時間以内。主測定プロファイルは64GB搭載・プロセス48GiB。製品での達成実績はまだない。精度・適用範囲・測定条件は [受入計画](docs/requirements/practical-acceptance-plan.md) に定める。
-
-外部格子はNastran系の限定サブセットとGmsh。途中確定状態と探索からの再開は必須。対応形式と拒否の条件は [入出力仕様](docs/specs/foundation/io-execution-adoption-specification.md) に定める。
-
-内部マイルストーンと公開リリースを区別する。初回の実務適用に必要な品質と機能を満たすまで、部分公開しない。配布はソース、両OSのCLI、Python wheel。自身のソースはApache-2.0で、第三者コードとデータの条件は別に管理する。
-
-## 文書
-
-| 知りたいこと | 場所 |
-|---|---|
-| 文書の索引（要求、採用仕様、計画） | [docs/README.md](docs/README.md) |
-| 作業の順序と状態 | [docs/roadmap.md](docs/roadmap.md) |
-| 構成、ビルド、試験 | [docs/build.md](docs/build.md)、[docs/conventions.md](docs/conventions.md) |
-| 開発の手順 | [CONTRIBUTING.md](CONTRIBUTING.md)、エージェント向けは [AGENTS.md](AGENTS.md) |
-| R&Dの経緯、採用しなかった候補、証拠 | [rd/README.md](rd/README.md) |
-| Rules、知見と根拠 | [docs/engineering/README.md](docs/engineering/README.md) |
-
-[PG-ANCF技術報告書・第1稿](docs/papers/pg-ancf-technical-report-v1.md)（[PDF](docs/papers/pdf/pg-ancf-technical-report-v1.pdf)）に、採用した参照係数空間の定式化、恒等式の導出、保存結果の図表、先行研究との関係と未解決事項をまとめている。未査読で、新規性や一般の厚さ一様収束を確定するものではない。
-
-## ビルド
-
-C++23、CMake、Ninja、vcpkg。手順は [docs/build.md](docs/build.md)。
-
-```text
-just gate          # 構成、ビルド、試験
-just format-check  # 整形の検査
+```bash
+cmake -S solver -B build/g1 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+cmake --build build/g1 --parallel 2
+ctest --test-dir build/g1 --output-on-failure
+build/g1/uvlas run solver/examples/plate.json
 ```
+
+同じ解析をPythonから実行できます。
+
+```python
+import sys
+sys.path.insert(0, "build/g1")
+import _uvlas
+
+result = _uvlas.run("solver/examples/plate.json")
+if result["code"] != 0:
+    raise RuntimeError(result["message"])
+print(result["tip_m"], result["force_N"])
+```
+
+単一の等方性平板と直線後流が対象です。積層曲面、過渡、フラッタと実務規模の認定は[後続の到達点](docs/roadmap.md)で扱います。
+
+## 参照
+
+[製品要求](docs/requirements/product-requirements.md) ・ [受入精度](docs/requirements/acceptance-criteria.md) ・ [ライセンス](LICENSE) ・ [外部依存の通知](THIRD_PARTY_NOTICES.md)
+
+リポジトリ直下の従来のCMake構成、src、include、tests、rdは旧版の記録です。G1はこの構成や旧ライブラリを読み込みません。

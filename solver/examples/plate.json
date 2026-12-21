@@ -1,0 +1,18 @@
+{
+  "schema": "uvlas.static-plate/1",
+  "units": {"length": "m", "mass": "kg", "time": "s", "angle": "deg"},
+  "axes": {"chord": "+x", "span": "+y", "normal": "+z"},
+  "support": "clamped_y0",
+  "observation": "tip_midchord_midsurface",
+  "plate": {
+    "nx": 1, "ny": 2, "chord": 1, "span": 1, "thickness": 0.02,
+    "young": 100000000, "poisson": 0.25, "density": 2700
+  },
+  "aero": {
+    "nx": 1, "ny": 2, "speed": 20, "angle": 1, "density": 1.225,
+    "wake": 128, "edge_velocity": "prescribed", "spacing": "uniform"
+  },
+  "order": 5,
+  "iterations": 80,
+  "si_requirements": "si.json"
+}

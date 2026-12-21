@@ -1,0 +1,37 @@
+name: Static wing
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: solver-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  wing:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        config: [Release, Debug]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Configure standalone target
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then export CXX=g++-14; fi
+          cmake -S solver -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }} \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+      - run: cmake --build build --config ${{ matrix.config }} --parallel 2
+      - run: ctest --test-dir build -C ${{ matrix.config }} --no-tests=error --output-on-failure
+  ci:
+    if: always()
+    needs: wing
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.wing.result }}" = success

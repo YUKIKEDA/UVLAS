@@ -1,7 +1,18 @@
-name: ci
+name: Legacy
 
 on:
   pull_request:
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'tests/**'
+      - 'cmake/**'
+      - 'benchmarks/**'
+      - 'tools/**'
+      - 'qa/**'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'vcpkg*.json'
   workflow_dispatch:
 
 concurrency:
@@ -350,7 +361,7 @@ jobs:
 
   # The single required check on main. A job added above is added to `needs` in the same PR.
   ci:
-    name: ci
+    name: legacy-ci
     if: always()
     needs: [changes, windows, linux, benchmark, binding, checks]
     runs-on: ubuntu-24.04

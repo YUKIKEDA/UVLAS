@@ -1,0 +1,6 @@
+{
+  "schema": "uvlas.static-tolerances/1",
+  "force": {"unit": "N", "scale": 1, "absolute": 1e-8, "relative": 1e-9},
+  "speed": {"unit": "m/s", "scale": 20, "absolute": 1e-11, "relative": 1e-11},
+  "displacement": {"unit": "m", "scale": 1, "absolute": 1e-10, "relative": 1e-9}
+}
