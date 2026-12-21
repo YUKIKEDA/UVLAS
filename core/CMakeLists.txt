@@ -35,6 +35,7 @@ add_library(uvlas_operators STATIC
     aero/wake.cpp
     aero/unsteady.cpp
     aero/unsteady_tangent.cpp
+    aero/free_wake.cpp
     aero/packet.cpp
     aero/snapshot.cpp
     aero/topology.cpp
@@ -218,3 +219,4 @@ add_custom_target(static_numerics_fixtures
 add_dependencies(static_numerics_fixtures static_plate_fixtures)
 add_dependencies(static_numerics static_numerics_fixtures)
 target_compile_definitions(static_numerics PRIVATE UVLAS_NUMERICS_INPUTS="${static_numerics_inputs}")
+operator_test(free_wake aero/test_free_wake.cpp)

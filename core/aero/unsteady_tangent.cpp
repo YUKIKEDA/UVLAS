@@ -79,6 +79,8 @@ struct Action {
     const UnsteadyLimits& limits;
     std::stop_token stop;
     UnsteadyTangent& out;
+    const UnsteadySolution& linearization;
+    P1Usage& usage;
     Block parent, now;
     const V wind, dwind, origin, dorigin;
     const Interval h, rho, drho;
@@ -94,14 +96,17 @@ struct Action {
     Interval power;
     V parent_wind{};
     Action(const UnsteadyInput& input, const UnsteadyDirection& direction, const UnsteadyLimits& l,
-           std::stop_token token, UnsteadyTangent& result)
+           std::stop_token token, UnsteadyTangent& result, const UnsteadySolution& state,
+           P1Usage& work)
         : in(input),
           d(direction),
           limits(l),
           stop(token),
           out(result),
+          linearization(state),
+          usage(work),
           parent(*in.parent),
-          now(*out.value.candidate),
+          now(*linearization.candidate),
           wind(vector(in.wind)),
           dwind(vector(d.wind)),
           origin(vector(in.origin)),
@@ -218,7 +223,7 @@ struct Action {
             for (auto x : *given)
                 require(gamma.emplace(x.face, x.delta).second);
         } else {
-            for (const auto& x : out.value.rows)
+            for (const auto& x : linearization.rows)
                 gamma.emplace(x.equation.station.face, WordPair{});
         }
         now.build(gamma, mu, stop);
@@ -251,7 +256,7 @@ struct Action {
         auto result = scatter_p1(query, limits.growth.scatter, stop);
         if (!result)
             throw result.error();
-        p1::combine(out.value.usage, result->usage);
+        p1::combine(usage, result->usage);
         return std::move(*result);
     }
     Interval residual(const Station& s) {
@@ -262,7 +267,7 @@ struct Action {
                dot(r.n, r.drelative + unpack(field.jvp));
     }
     void equations(const endpoint::Factor& lu, bool eliminate, double scale) {
-        const auto& base = out.value.rows;
+        const auto& base = linearization.rows;
         if (eliminate) {
             Eigen::VectorXd rhs(static_cast<Eigen::Index>(base.size()));
             for (Ord i = 0; i < base.size(); ++i)
@@ -298,18 +303,19 @@ struct Action {
             return flow;
         return flow + unpack(action(block, SourceVertex{id}).jvp);
     }
-    void transport() {
-        for (const auto& a : now.wake.front()) {
-            p1::check(stop);
-            out.front.push_back({a.id, save(velocity(now, a.id.point, dwind))});
-        }
+    void transport(bool positions_only = false) {
+        if (!positions_only)
+            for (const auto& a : now.wake.front()) {
+                p1::check(stop);
+                out.front.push_back({a.id, save(velocity(now, a.id.point, dwind))});
+            }
         for (const auto& r : now.wake.rows()) {
             p1::check(stop);
             const auto v = velocity(now, r.vertex, dwind);
             const auto x = vector(now.dx.at(r.vertex));
             V result;
             if (r.stencil == Stencil::Birth) {
-                const auto old_v = velocity(parent, r.id.point, parent_wind);
+                const auto old_v = positions_only ? V{} : velocity(parent, r.id.point, parent_wind);
                 result = x - vector(parent.dx.at(r.id.point)) - (old_v + v) * (h / Interval(2));
             } else {
                 const auto& p = past.at(r.id);
@@ -331,14 +337,14 @@ struct Action {
         std::map<EdgeId, std::pair<Interval, Interval>> strengths;
         std::map<FaceId, Interval> gamma;
         std::map<FaceId, Ord> index;
-        for (Ord j = 0; j < out.value.rows.size(); ++j)
-            index.emplace(out.value.rows[j].equation.station.face, j);
-        for (const auto& r : out.value.rows)
+        for (Ord j = 0; j < linearization.rows.size(); ++j)
+            index.emplace(linearization.rows[j].equation.station.face, j);
+        for (const auto& r : linearization.rows)
             gamma.emplace(r.equation.station.face, scalar(r.equation.circulation));
         Ord i = 0;
         for (const auto& face : in.bound->topology().facets()) {
             p1::check(stop);
-            const auto& primal = out.value.triangles.at(i++);
+            const auto& primal = linearization.triangles.at(i++);
             require(primal.facet == face.id);
             for (auto e : face.induction) {
                 auto& [k, dk] = strengths[e.id];
@@ -353,7 +359,7 @@ struct Action {
             const auto x = (a.x + b.x + c.x) * third, v = (a.v + b.v + c.v) * third;
             const auto dx = (a.dx + b.dx + c.dx) * third, dv = (a.dv + b.dv + c.dv) * third;
             const auto f = unpack(primal.force);
-            const auto rate = recover(out.value.rows.at(index.at(face.face)).rate);
+            const auto rate = recover(linearization.rows.at(index.at(face.face)).rate);
             const auto df =
                 area * (drho * rate + rho * rows.at(face.face).rate) + da * (rho * rate);
             add(x, dx, v, dv, f, df);
@@ -364,7 +370,7 @@ struct Action {
             }
             out.triangles.push_back({face.face, face.id, save(dx), save(da), save(df)});
         }
-        for (const auto& edge : out.value.edges) {
+        for (const auto& edge : linearization.edges) {
             const auto& e = edge.load;
             auto& a = nodes.at(e.first);
             auto& b = nodes.at(e.last);
@@ -392,7 +398,7 @@ struct Action {
         const auto map = in.mapping->motion();
         Interval explicit_power;
         std::map<DofId, Interval> generalized;
-        for (const auto& vertex : out.value.vertices) {
+        for (const auto& vertex : linearization.vertices) {
             p1::check(stop);
             const auto& p = nodes.at(vertex.point);
             out.vertices.push_back({vertex.point, save(p.df)});
@@ -419,12 +425,58 @@ struct Action {
             const auto q = generalized[x.id];
             out.generalized.push_back({x.id, save(q)});
             mapped = mapped + scalar(x.velocity) * q +
-                     dofs.at(x.id) * recover(out.value.generalized[i].force);
+                     dofs.at(x.id) * recover(linearization.generalized[i].force);
         }
         require(!(mapped.high < power.low || power.high < mapped.low), Code::PrecisionUnresolved);
     }
 };
 } // namespace
+
+std::vector<TransportVector>
+endpoint::position_action(const UnsteadyInput& input, const UnsteadySolution& state,
+                          const Factor& lu, std::span<const MaterialPosition> dx,
+                          const UnsteadyLimits& limits, P1Usage& usage, std::stop_token stop) {
+    p1::check(stop);
+    require(state.parent == input.parent && state.mapping == input.mapping, Code::StaleGeneration);
+    std::vector<BoundMotion> zero_nodes;
+    std::vector<Station> stations;
+    std::vector<DofMotion> coordinates;
+    std::vector<InitialRate> initial;
+    for (const auto& p : input.bound->topology().input().points)
+        if (!p.alias_of)
+            zero_nodes.push_back({p.id, {}, {}});
+    for (const auto& p : input.mapping->motion().dofs)
+        coordinates.push_back({p.id, {}});
+    for (const auto& s : input.stations)
+        stations.push_back({s.face, {}, {}, {}, {}});
+    for (const auto& r : input.initial)
+        initial.push_back({r.face, {}});
+    const UnsteadyDirection d{input.parent,
+                              input.mapping,
+                              FixedHistory{},
+                              zero_nodes,
+                              coordinates,
+                              {},
+                              stations,
+                              dx,
+                              initial,
+                              {},
+                              {},
+                              {},
+                              {},
+                              EliminateCirculation{}};
+    UnsteadyTangent scratch{};
+    Action action(input, d, limits, stop, scratch, state, usage);
+    action.history();
+    action.geometry();
+    action.equations(lu, true, limits.velocity_scale);
+    action.transport(true);
+    std::vector<TransportVector> result;
+    result.reserve(scratch.transport.size());
+    for (const auto& p : scratch.transport)
+        result.push_back(p.residual);
+    return result;
+}
 numeric::Result<UnsteadyTangent> linearize_unsteady(const UnsteadyInput& input,
                                                     const UnsteadyDirection& d,
                                                     UnsteadyLimits limits, double residual_scale,
@@ -440,7 +492,7 @@ numeric::Result<UnsteadyTangent> linearize_unsteady(const UnsteadyInput& input,
         return std::unexpected(solved.error());
     UnsteadyTangent result{};
     result.value = std::move(*solved);
-    Action action(input, d, limits, stop, result);
+    Action action(input, d, limits, stop, result, result.value, result.value.usage);
     action.history();
     action.geometry();
     action.equations(lu, implicit, residual_scale);
