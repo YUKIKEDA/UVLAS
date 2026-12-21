@@ -1,10 +1,12 @@
 #include "transient.hpp"
 
+#include "initial_flow.hpp"
 #include "shell.hpp"
 #include "transfer.hpp"
 
 #include <Eigen/Geometry>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -51,27 +53,6 @@ struct Surface {
     }
 };
 
-// At zero bound circulation and without wake, dA/dt * Gamma vanishes.
-// Differentiate the oriented area to retain normal rotation at nonzero velocity.
-Points initial_flow_rate(const Mesh& m, const InitialWing& input, const Surface& s,
-                         const WingHistory& w) {
-    Points rate = input.inflow_rate;
-    const Index stride = 2 * m.ny + 1;
-    for (Index i = 0; i < m.nx; ++i)
-        for (Index j = 0; j < m.ny; ++j) {
-            const Index a = 2 * i * stride + 2 * j, b = a + 2 * stride, c = b + 2, d = a + 2,
-                        k = a + stride + 1;
-            const Vec ac = s.grid.row(c) - s.grid.row(a), bd = s.grid.row(d) - s.grid.row(b);
-            const Vec u = s.velocity.row(c) - s.velocity.row(a),
-                      v = s.velocity.row(d) - s.velocity.row(b);
-            const Vec area = ac.cross(bd), delta = u.cross(bd) + ac.cross(v),
-                      normal = area.normalized();
-            const Vec dn = (delta - normal * delta.dot(normal)) / area.norm();
-            rate.row(k) += dn.dot(w.relative_flow.row(k)) * normal.transpose();
-        }
-    return rate;
-}
-
 // Mass or mass-shifted shell tangent preconditions the full coupled residual.
 // Unknowns are acceleration at t0 and displacement at all subsequent steps.
 Points update(const Mesh& m, const Drive& drive, DynamicWing& wing, double coefficient) {
@@ -90,7 +71,7 @@ Points update(const Mesh& m, const Drive& drive, DynamicWing& wing, double coeff
     Points residual = structure.internal - applied;
     if (!residual.allFinite())
         throw std::domain_error("nonfinite dynamic balance");
-    for (Index i = 0; i <= 2 * m.plate.nx; ++i)
+    for (Index i = 0; i <= Index{2} * m.plate.nx; ++i)
         residual.middleRows(3 * i * (2 * m.plate.ny + 1), 3).setZero();
     wing.residual = residual.cwiseAbs().maxCoeff();
     return correction(m.plate, structure, applied);
@@ -124,7 +105,7 @@ Transient::Transient(std::shared_ptr<const Model> model, PrescribedWake wake,
       iterations_(iterations) {}
 
 Transient Transient::start(double time, double density, std::span<const InitialWing> inputs,
-                           const TransientLimits& limits) {
+                           const TransientLimits& limits, std::optional<Vec> convection) {
     validate(limits);
     if (!(density > 0) || !std::isfinite(density) || inputs.empty())
         throw std::invalid_argument("invalid dynamic initial state");
@@ -134,7 +115,11 @@ Transient Transient::start(double time, double density, std::span<const InitialW
     std::vector<Surface> surface;
     surface.reserve(inputs.size());
     std::vector<MovingWing> views;
+    double event = std::numeric_limits<double>::infinity();
     for (const auto& in : inputs) {
+        if (!(in.drive.next_discontinuity > time))
+            throw std::invalid_argument("invalid next event");
+        event = std::min(event, in.drive.next_discontinuity);
         const auto& p = in.plate;
         model->mesh.push_back(
             {in.drive.id, p, in.nx, in.ny, reference(p), transfer(p, in.nx, in.ny), mass(p)});
@@ -144,7 +129,7 @@ Transient Transient::start(double time, double density, std::span<const InitialW
             in.inflow_rate.rows() != m.h.rows() || !in.displacement.allFinite() ||
             !in.velocity.allFinite() || !in.inflow_rate.allFinite())
             throw std::invalid_argument("invalid initial field");
-        for (Index i = 0; i <= 2 * p.nx; ++i) {
+        for (Index i = 0; i <= Index{2} * p.nx; ++i) {
             const Index start = 3 * i * (2 * p.ny + 1);
             if (!in.displacement.middleRows(start, 3).isZero(0) ||
                 !in.velocity.middleRows(start, 3).isZero(0))
@@ -152,16 +137,18 @@ Transient Transient::start(double time, double density, std::span<const InitialW
         }
         wings.push_back({in.displacement, in.velocity, Points::Zero(m.x.rows(), 3), {}, {}, 0});
         surface.emplace_back(m, in.drive, wings.back());
+        wings.back().support_velocity = in.drive.velocity;
         views.push_back(surface.back().view(m, in.drive));
+        views.back().initial_strips = in.strips;
     }
     PrescribedWake wake(time, views);
-    std::vector<Points> known;
+    auto known = initial_flow(views, wake, convection.value_or(Vec::Zero()));
     for (std::size_t w = 0; w < inputs.size(); ++w) {
         if (wake.wings()[w].residual > limits.flow)
             throw std::runtime_error("initial flow residual");
-        if (!wake.wings()[w].bound.isZero(0))
-            throw std::invalid_argument("initial circulation requires a compatible wake");
-        known.push_back(initial_flow_rate(model->mesh[w], inputs[w], surface[w], wake.wings()[w]));
+        if (!convection && (!inputs[w].strips.empty() || !wake.wings()[w].bound.isZero(0)))
+            throw std::invalid_argument("initial convection is required");
+        known[w] += inputs[w].inflow_rate;
     }
     for (int iter = 0; iter < limits.iterations; ++iter) {
         views.clear();
@@ -194,10 +181,13 @@ Transient Transient::start(double time, double density, std::span<const InitialW
                 done = false;
             }
         }
-        if (done)
-            return Transient(model, std::move(wake), std::move(wings), iter + 1);
+        if (done) {
+            Transient result(model, std::move(wake), std::move(wings), iter + 1);
+            result.next_discontinuity_ = event;
+            return result;
+        }
     }
-    throw std::runtime_error("inconsistent initial acceleration");
+    throw IterationLimit("inconsistent initial acceleration");
 }
 
 Transient Transient::trial(double time, std::span<const Drive> drives, const Vec& convection,
@@ -218,12 +208,21 @@ Transient Transient::trial_impl(double time, std::span<const Drive> drives, cons
         throw std::invalid_argument("invalid wake retention");
     if (drives.size() != wings_.size())
         throw std::invalid_argument("invalid drive count");
+    double event = next_discontinuity_;
+    if (time > event)
+        throw std::invalid_argument("step crosses discontinuity or needs restart");
+    for (const auto& d : drives) {
+        if (!(d.next_discontinuity >= time))
+            throw std::invalid_argument("skipped input discontinuity");
+        event = std::min(event, d.next_discontinuity);
+    }
     const double h = time - wake_.time();
     const Difference d(h, previous_step_);
     std::vector<DynamicWing> next;
     for (std::size_t w = 0; w < wings_.size(); ++w) {
         validate(model_->mesh[w], drives[w]);
         next.push_back({wings_[w].displacement + h * wings_[w].velocity, {}, {}, {}, {}, 0});
+        next.back().support_velocity = drives[w].velocity;
     }
     for (int iter = 0; iter < limits.iterations; ++iter) {
         std::vector<Surface> surface;
@@ -276,12 +275,102 @@ Transient Transient::trial_impl(double time, std::span<const Drive> drives, cons
             auto accepted = retention ? std::move(wake).commit(*retention) : std::move(wake);
             Transient result(model_, std::move(accepted), std::move(next), iter + 1);
             result.previous_step_ = h;
+            result.next_discontinuity_ = event;
             for (std::size_t w = 0; w < wings_.size(); ++w)
                 result.previous_.push_back(
                     {wings_[w].displacement, wings_[w].velocity, wake_.wings()[w].bound});
             return result;
         }
     }
-    throw std::runtime_error("dynamic coupling did not converge");
+    throw IterationLimit("dynamic coupling did not converge");
+}
+// The integral of the pressure term over the jump is -rho*S*n*delta(Gamma).
+// Bounded external and edge forces contribute no impulse. The geometry stays
+// continuous while the support velocity and relative shell velocity may jump.
+Transient Transient::restart(double time, std::span<const Drive> right,
+                             std::span<const Points> inflow_rates, const Vec& convection,
+                             const TransientLimits& limits, double impulse_tolerance) const {
+    validate(limits);
+    if (time != wake_.time() || right.size() != wings_.size() ||
+        inflow_rates.size() != wings_.size() ||
+        !(impulse_tolerance > 0 && std::isfinite(impulse_tolerance)) || !convection.allFinite())
+        throw std::invalid_argument("invalid restart");
+    std::vector<DynamicWing> next = wings_;
+    for (std::size_t w = 0; w < right.size(); ++w) {
+        const auto& m = model_->mesh[w];
+        validate(m, right[w]);
+        if (!(right[w].next_discontinuity > time) || inflow_rates[w].rows() != m.h.rows() ||
+            !inflow_rates[w].allFinite())
+            throw std::invalid_argument("invalid right hand data");
+    }
+    for (int iter = 0; iter < limits.iterations; ++iter) {
+        std::vector<Surface> surface;
+        surface.reserve(next.size());
+        std::vector<MovingWing> views;
+        for (std::size_t w = 0; w < next.size(); ++w) {
+            const auto& m = model_->mesh[w];
+            surface.emplace_back(m, right[w], next[w]);
+            if (surface.back().grid != wake_.wings()[w].grid)
+                throw std::invalid_argument("position jump at restart");
+            views.push_back(surface.back().view(m, right[w]));
+            views.back().initial_strips = wake_.wings()[w].strips;
+        }
+        const PrescribedWake now(time, views);
+        bool done = true;
+        for (std::size_t w = 0; w < next.size(); ++w) {
+            const auto& m = model_->mesh[w];
+            const auto& wing = now.wings()[w];
+            if (wing.residual > limits.flow)
+                throw std::runtime_error("jump flow residual");
+            const Eigen::VectorXd jump = wing.bound - wake_.wings()[w].bound;
+            Points impulse = Points::Zero(wing.grid.rows(), 3);
+            const Index stride = 2 * m.ny + 1;
+            for (Index p = 0; p < jump.size(); ++p) {
+                const Index a = 2 * (p / m.ny) * stride + 2 * (p % m.ny);
+                const Vec ac = wing.grid.row(a + 2 * stride + 2) - wing.grid.row(a);
+                const Vec bd = wing.grid.row(a + 2) - wing.grid.row(a + 2 * stride);
+                impulse.row(a + stride + 1) =
+                    -.5 * model_->density * jump[p] * ac.cross(bd).transpose();
+            }
+            const Points rhs = m.h.transpose() * impulse;
+            Points change = next[w].velocity - wings_[w].velocity;
+            for (Index i = 0; i < change.rows(); i += 3)
+                change.row(i) += (right[w].velocity - wings_[w].support_velocity).transpose();
+            const Eigen::VectorXd mv =
+                m.mass * Eigen::Map<const Eigen::VectorXd>(change.data(), change.size());
+            Assembly system{Eigen::Map<const Points>(mv.data(), change.rows(), 3), m.mass};
+            const Points delta = correction(m.plate, system, rhs);
+            Points residual = system.internal - rhs;
+            if (!residual.allFinite())
+                throw std::domain_error("nonfinite momentum balance");
+            for (int i = 0; i <= 2 * m.plate.nx; ++i)
+                residual.middleRows(3 * i * (2 * m.plate.ny + 1), 3).setZero();
+            if (residual.cwiseAbs().maxCoeff() > impulse_tolerance ||
+                delta.cwiseAbs().maxCoeff() > limits.flow) {
+                next[w].velocity += delta;
+                done = false;
+            }
+        }
+        if (done) {
+            std::vector<InitialWing> inputs;
+            for (std::size_t w = 0; w < next.size(); ++w) {
+                const auto& m = model_->mesh[w];
+                inputs.push_back({m.plate, m.nx, m.ny, right[w], next[w].displacement,
+                                  next[w].velocity, inflow_rates[w], wake_.wings()[w].strips});
+            }
+            const int used = iter + 1;
+            auto remaining = limits;
+            remaining.iterations -= used;
+            if (!remaining.iterations)
+                throw IterationLimit("no iteration left for restart acceleration");
+            auto result = start(time, model_->density, inputs, remaining, convection);
+            result.iterations_ += used;
+            if (next_discontinuity_ > time)
+                result.next_discontinuity_ =
+                    std::min(next_discontinuity_, result.next_discontinuity_);
+            return result;
+        }
+    }
+    throw IterationLimit("input jump did not converge");
 }
 } // namespace uvlas

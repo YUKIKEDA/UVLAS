@@ -342,6 +342,8 @@ PrescribedWake::PrescribedWake(double time, std::span<const MovingWing> wings,
         const auto last = grid.points.rows() - (2 * grid.ny + 1);
         for (Index j = 0; j <= grid.ny; ++j)
             next.trailing.row(j) = grid.points.row(last + 2 * j);
+        if (parent && !wing.initial_strips.empty())
+            throw std::invalid_argument("cannot replace wake in an advancing trial");
         if (parent) {
             const auto& old = parent->wings_[wings_.size()];
             if (old.id != wing.id || old.trailing.rows() != next.trailing.rows() ||
@@ -365,6 +367,18 @@ PrescribedWake::PrescribedWake(double time, std::span<const MovingWing> wings,
             for (std::size_t k = 0; k < check; ++k)
                 for (int j = 0; j < grid.ny; ++j)
                     (void)normal(next.ring(k, j));
+        } else {
+            for (const auto& strip : wing.initial_strips) {
+                if (!std::isfinite(strip.release_time) || strip.release_time > time ||
+                    (!next.strips.empty() &&
+                     strip.release_time >= next.strips.back().release_time) ||
+                    strip.circulation.size() != grid.ny || strip.downstream.rows() != grid.ny + 1 ||
+                    !strip.circulation.allFinite() || !strip.downstream.allFinite())
+                    throw std::invalid_argument("invalid initial wake strip");
+                next.strips.push_back(strip);
+                for (int j = 0; j < grid.ny; ++j)
+                    (void)normal(next.ring(next.strips.size() - 1, j));
+            }
         }
         panels.insert(panels.end(), set.begin(), set.end());
         wings_.push_back(std::move(next));
