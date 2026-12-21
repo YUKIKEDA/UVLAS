@@ -3,6 +3,7 @@
 import gc
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,7 +32,7 @@ def reject(path, code):
         if code == 5:
             assert failed.failure.code == uvlas.FailureCode.ResourceExceeded
         try:
-            failed.value
+            _ = failed.value
         except ValueError:
             pass
         else:
@@ -39,10 +40,15 @@ def reject(path, code):
 
 
 with tempfile.TemporaryDirectory() as tmp:
+    fixtures = Path(__file__).resolve().parents[2] / "tests/io/fixtures/r05-dead-traction-v1"
     case = Path(tmp) / "翼 01.json"
     for route in ("parametric", "nastran", "gmsh", "whitespace"):
         raw = (inputs / f"{route}.json").read_bytes()
         expected = (inputs / f"{route}.catalog").read_bytes()
+        source = fixtures / ("parametric" if route == "whitespace" else route)
+        for file in source.iterdir():
+            if file.name != "case.json":
+                shutil.copyfile(file, Path(tmp) / file.name)
         case.write_bytes(raw)
         response = command("si-catalog", case)
         assert response.returncode == 0, response.stderr
@@ -52,10 +58,22 @@ with tempfile.TemporaryDirectory() as tmp:
         assert decoded["source_sha256"] == hashlib.sha256(raw).hexdigest()
         assert len(decoded["quantities"]) == (275 if route == "gmsh" else 273)
         if binding:
+            document = json.loads(raw)
+            assert not uvlas.case_from_dict(document).ok
+            memory = uvlas.case_from_dict(document, reference_root=Path(tmp))
+            assert memory.ok
             parent = uvlas.load_case(case)
             assert parent.ok
             model = parent.value
             del parent
+            external = Path(tmp) / "observations.json"
+            saved = external.read_bytes()
+            external.write_bytes(bytes(len(saved)))
+            reject(case, 2)
+            assert not uvlas.case_from_dict(document, reference_root=Path(tmp)).ok
+            assert uvlas.si_catalog(memory.value).ok
+            external.write_bytes(saved)
+            del memory
             case.write_bytes(b"{}")
             assert not uvlas.load_case(case).ok
             result = uvlas.si_catalog(case=model)
