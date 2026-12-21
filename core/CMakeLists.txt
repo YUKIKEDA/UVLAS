@@ -33,6 +33,8 @@ add_library(uvlas_operators STATIC
     aero/wing.cpp
     aero/wing_tangent.cpp
     aero/wake.cpp
+    aero/unsteady.cpp
+    aero/unsteady_tangent.cpp
     aero/packet.cpp
     aero/snapshot.cpp
     aero/topology.cpp
@@ -201,3 +203,5 @@ add_dependencies(static_plate static_plate_fixtures)
 target_compile_definitions(static_plate PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
 operator_test(static_newton coupled/test_static_newton.cpp)
 operator_test(pg_plate_integration structure/test_pg_plate_integration.cpp)
+operator_test(unsteady aero/test_unsteady.cpp)
+operator_test(unsteady_tangent aero/test_unsteady_tangent.cpp)
