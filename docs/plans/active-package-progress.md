@@ -38,7 +38,7 @@
 | 1.3c | 1.3b | 作業中 | [条件付け](../../core/structure/test_pg_transform.cpp)と[一定厚平板の積分](../../core/structure/test_pg_plate.cpp)を接続。分割数1・2・4で33列を復元。CI待ち |
 | 1.3d | 1.3b | [作業中 #750](https://github.com/YUKIKEDA/UVLAS/issues/750) | 切断、厚さ、層と側面を同じ分割に対応付け、[面積と体積](../../core/structure/test_pg_partition.cpp)を検証。Linuxで4・16・64セルの分割を照合し、[体積と外面の積分則](../../core/structure/test_pg_quadrature.cpp)を検証 |
 | 1.3e | 1.3c、1.3d | [作業中 #759](https://github.com/YUKIKEDA/UVLAS/issues/759) | [体積点の全列](../../core/structure/test_pg_reference.cpp)で位置、勾配、片側と重複を照合。[切断曲面の内積と条件付け](../../core/structure/test_pg_volume_gram.cpp)を接続し、変形勾配が厳密に単位行列になることを確認。CI待ち |
-| 1.3 | 1.3e | [作業中 #765](https://github.com/YUKIKEDA/UVLAS/issues/765) | 共通外周の全厚位置トレース、部分接合と転置力の仕事を検査 |
+| 1.3 | 1.3e | [作業中 #765](https://github.com/YUKIKEDA/UVLAS/issues/765) | [共通外周の全厚位置トレース](../../core/structure/test_pg_trace.cpp)、部分接合と転置力の仕事を検証。CI待ち |
 | 1.4 | 1.3 | 待ち | 層別体積積分で質量・内力・接線を独立積分と比較し、反転を検出 |
 | 1.5 | — | 完了 | N4の精度保持、原残差、失敗時の親状態不変を小系で検査 |
 | 1.6 | 1.4、1.5 | 待ち | 疎チャートと原KKTで片持ち板の反力・薄板曲げ・拘束仕事を比較 |
