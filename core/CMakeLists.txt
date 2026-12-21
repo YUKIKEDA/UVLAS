@@ -33,6 +33,8 @@ add_library(uvlas_operators STATIC
     aero/snapshot.cpp
     aero/topology.cpp
     "${schema_table}"
+    io/gmsh.cpp
+    io/gmsh_selection.cpp
     io/external_json.cpp
     io/external_sidecar.cpp
     io/references.cpp
@@ -128,4 +130,12 @@ add_custom_target(external_fixtures
 add_dependencies(external_json external_fixtures)
 target_compile_definitions(external_json PRIVATE UVLAS_EXTERNAL_INPUTS="${external_inputs}"
     UVLAS_OBSERVATION_DOCS="${CMAKE_CURRENT_SOURCE_DIR}/../docs/verification/IM-06"
+    UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
+operator_test(gmsh io/test_gmsh.cpp)
+set(gmsh_inputs "${CMAKE_CURRENT_BINARY_DIR}/gmsh-inputs")
+add_custom_target(gmsh_fixtures
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/gmsh_fixtures.py" "${gmsh_inputs}"
+    VERBATIM)
+add_dependencies(gmsh gmsh_fixtures)
+target_compile_definitions(gmsh PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
