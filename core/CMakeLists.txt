@@ -4,6 +4,8 @@ set(VCPKG_MANIFEST_FEATURES tests CACHE STRING "Required vcpkg features")
 project(uvlas_core LANGUAGES CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(boost_multiprecision 1.92 CONFIG REQUIRED)
+find_package(boost_hash2 1.92 CONFIG REQUIRED)
+find_package(nlohmann_json 3.12.0 EXACT CONFIG REQUIRED)
 find_package(Catch2 3.16 CONFIG REQUIRED)
 enable_testing()
 
@@ -11,15 +13,23 @@ add_library(uvlas_operators STATIC
     aero/contact.cpp
     aero/facet_intersection.cpp
     aero/kinematics.cpp
+    aero/induction.cpp
+    aero/p1_interval.cpp
     aero/topology.cpp
+    io/document.cpp
+    io/document_plan.cpp
     io/si_exact.cpp
     io/unit_recipe.cpp
     numeric/precision.cpp
+    structure/beam.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
+    structure/pg_rank.cpp
+    structure/pg_rank_activity.cpp
+    structure/pg_rank_proof.cpp
 )
 target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision)
+target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision PRIVATE Boost::hash2 nlohmann_json::nlohmann_json)
 target_compile_features(uvlas_operators PUBLIC cxx_std_23)
 if(MSVC)
     target_compile_options(uvlas_operators PUBLIC /W4 /WX /permissive- /fp:strict /utf-8 /bigobj)
@@ -41,3 +51,7 @@ operator_test(kinematics aero/test_kinematics.cpp)
 operator_test(unit_recipe io/test_unit_recipe.cpp)
 operator_test(contact aero/test_contact.cpp)
 operator_test(pg_dictionary structure/test_pg_dictionary.cpp)
+operator_test(induction aero/test_induction.cpp)
+operator_test(input_document io/test_document.cpp)
+operator_test(pg_rank structure/test_pg_rank.cpp)
+operator_test(beam structure/test_beam.cpp)
