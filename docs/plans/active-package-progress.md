@@ -46,7 +46,7 @@
 | 1.7b | 1.7a | [完了 #720](https://github.com/YUKIKEDA/UVLAS/actions/runs/50844782774) | 参照・現在配置とも全域で交差と接触を独立幾何と照合 |
 | 1.7c | 1.7b | 作業中 | [正半径の近接核](../../core/aero/test_induction.cpp)、[遠方12次・8次求積](../../core/aero/test_gauss.cpp)、[理想核と照会](../../core/aero/test_query.cpp)を検査。CI待ち |
 | 1.7 | 1.7c | [作業中 #757](https://github.com/YUKIKEDA/UVLAS/issues/757) | [12種の幾何量の誤差上限と世代](../../core/aero/test_packet.cpp)を照合し、[共有点への微分の散布](../../core/aero/test_scatter.cpp)を独立に検証 |
-| 1.8 | 1.7 | [作業中 #760](https://github.com/YUKIKEDA/UVLAS/issues/760) | P1の全呼出しの資源上限を検査し、W-P1先頭を含む非貫通、循環と定常全荷重を独立翼計算と比較。[矩形小系](../../core/aero/test_steady.cpp)は検証済み。[有限翼の同格子6条件132量](../../core/aero/test_wing.cpp)で外部計算との最大相対差は0.00446%。P1全呼出しの命令別計画が残る |
+| 1.8 | 1.7 | [作業中 #760](https://github.com/YUKIKEDA/UVLAS/issues/760) | P1の全呼出しの資源上限を検査し、W-P1先頭を含む非貫通、循環と定常全荷重を独立翼計算と比較。[矩形小系](../../core/aero/test_steady.cpp)は検証済み。[有限翼の同格子6条件132量](../../core/aero/test_wing.cpp)で外部計算との最大相対差は0.00446%。[P1核の経路別予算](../../core/aero/test_packet.cpp)と定常小系の全呼出しを検査。CI待ち |
 | 1.9 | 1.3、1.7 | [作業中 #777](https://github.com/YUKIKEDA/UVLAS/issues/777) | [非一致格子の固定物質点](../../core/coupled/test_pg_transfer.cpp)で位置・法線の微分、転置の仮想仕事・合力・モーメントを照合。[平板から有限翼への2語変換](../../core/coupled/test_pg_wing.cpp)を独立な矩形翼と比較。切断曲面で根号の誤差上限と局所変形を検証。CI待ち |
 | 1.10 | 1.6、1.8、1.9 | 待ち | J1固定点の全ブロック作用と明示小行列を比較し、棄却後の再試行を確認 |
 | 1.11 | 1.1、1.10 | 待ち | 迎角0度と±1度の片持ち翼をCLI・Pythonで解き、観測と停止理由を照合 |

@@ -1,5 +1,6 @@
 #include "aero/packet.hpp"
 
+#include "aero/p1_meter.hpp"
 #include "aero/query.hpp"
 
 #include <algorithm>
@@ -329,13 +330,52 @@ GeometryWorkspace::prepare(const P1Query& query, const GeometryKey& expected,
 }
 numeric::Result<P1Result> GeometryPacket::evaluate(const GeometryKey& expected, P1Accuracy accuracy,
                                                    std::stop_token stop) const noexcept {
-    if (expected != data_.key)
-        return std::unexpected(numeric::Failure(Code::StaleGeneration, "P1 geometry"));
-    // Reconsume the immutable original expression, never rounded position centers.
-    auto result = evaluate_p1(data_.source, accuracy, stop);
-    if (result && ((result->branch == P1Branch::Gauss12) != (data_.separation == Separation::Far) ||
-                   result->incidence != data_.incidence || result->support != data_.support))
-        return std::unexpected(numeric::Failure(Code::GeometryInvalid, "P1 packet consistency"));
-    return result;
+    P1Workspace workspace;
+    return workspace.evaluate(*this, expected, accuracy, stop);
+}
+struct P1Workspace::Scratch {
+    p1::Resolved resolved;
+};
+P1Workspace::P1Workspace() noexcept = default;
+P1Workspace::P1Workspace(std::pmr::memory_resource& resource) noexcept : scratch_(&resource) {}
+P1Workspace::~P1Workspace() = default;
+numeric::Result<P1Result> P1Workspace::evaluate(const GeometryPacket& packet,
+                                                const GeometryKey& expected, P1Accuracy accuracy,
+                                                std::stop_token stop) noexcept {
+    if (busy_.test_and_set(std::memory_order_acquire))
+        return std::unexpected(numeric::Failure(Code::InvalidInput, "P1 workspace busy"));
+    Release release{busy_};
+    const auto& data = packet.data();
+    try {
+        if (expected != data.key)
+            throw Code::StaleGeneration;
+        if (accuracy.precision != P1Precision::Binary64 &&
+            accuracy.precision != P1Precision::TwoWord)
+            throw Code::PrecisionUnsupported;
+        for (double x : {accuracy.basis_width, accuracy.derivative_width})
+            if (!std::isfinite(x) || x < 0)
+                throw Code::InvalidInput;
+        if (stop.stop_requested())
+            throw Code::Cancelled;
+        auto cost = plan_p1(0, 1);
+        if (!cost)
+            return std::unexpected(cost.error());
+        p1::admit(*cost, accuracy.budget);
+        if (scratch_.empty())
+            scratch_.resize(1);
+        auto result =
+            p1::evaluate_terms(data.source, accuracy, {}, false, stop, &scratch_[0].resolved);
+        if (result &&
+            ((result->branch == P1Branch::Gauss12) != (data.separation == Separation::Far) ||
+             result->incidence != data.incidence || result->support != data.support))
+            throw Code::GeometryInvalid;
+        return result;
+    } catch (Code code) {
+        return std::unexpected(numeric::Failure(code, "P1 workspace"));
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(numeric::Failure(Code::ResourceExceeded, "P1 workspace"));
+    } catch (...) {
+        return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "P1 workspace"));
+    }
 }
 } // namespace uvlas::aero::detail

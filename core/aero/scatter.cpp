@@ -1,6 +1,7 @@
 #include "aero/scatter.hpp"
 
 #include "aero/p1_interval.hpp"
+#include "aero/p1_meter.hpp"
 #include "aero/query.hpp"
 
 #include <cmath>
@@ -293,10 +294,40 @@ void project(ScatterResult& out, const State& s, ScatterAccuracy accuracy, bool 
         out.strengths.push_back({id, complex(c.gradient, accuracy.strength_dual)});
 }
 } // namespace
+numeric::Result<P1Cost> plan_scatter_induction(const ScatterInput& input,
+                                               std::stop_token stop) noexcept {
+    try {
+        check(stop);
+        require(input.snapshot != nullptr);
+        const auto& top = input.snapshot->topology();
+        require(input.faces.size() == top.input().faces.size());
+        // Each explicit constant wake trace is a quadrilateral. Bound
+        // triangles and the two children of bound quads are both legal.
+        Counter contours = 0;
+        for (const auto& facet : top.facets()) {
+            check(stop);
+            if (std::holds_alternative<Bound>(facet.role))
+                ++contours;
+        }
+        for (const auto& face : input.faces) {
+            check(stop);
+            if (std::holds_alternative<ConstantWakeColumn>(face.columns))
+                contours = checked_add(contours, 2);
+        }
+        require(contours <= top.facets().size());
+        return plan_p1(contours, top.facets().size() - contours);
+    } catch (Code c) {
+        return std::unexpected(numeric::Failure(c, "P1 scatter plan"));
+    }
+}
 numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccuracy accuracy,
                                           std::stop_token stop) noexcept {
     try {
         check(stop);
+        const auto reservation = plan_scatter_induction(input, stop);
+        if (!reservation)
+            return std::unexpected(reservation.error());
+        admit(*reservation, accuracy.local.budget);
         State state;
         initialize(state, input, accuracy, stop);
         auto pieces = plan(input, state, stop);
@@ -306,6 +337,7 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
             map = resolve(query(input, facets.front().id), stop).map;
         connect_query(state, map, false);
         ScatterResult result;
+        result.usage.reservation = *reservation;
         result.facets.reserve(facets.size());
         for (std::size_t i = 0; i < facets.size(); ++i) {
             check(stop);
@@ -319,6 +351,7 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
                 evaluate_terms(query(input, id), accuracy.local, mask, piece.constant, stop);
             if (!local)
                 return std::unexpected(local.error());
+            combine(result.usage, local->usage);
             for (std::size_t j = 0; j < 3; ++j) {
                 if (piece.constant) {
                     for (auto c : piece.edge_columns[j])
