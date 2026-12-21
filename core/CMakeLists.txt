@@ -51,6 +51,10 @@ add_library(uvlas_operators STATIC
     io/schema.cpp
     io/schema_dimensions.cpp
     io/static_numerics.cpp
+    io/static_input.cpp
+    io/static_policy.cpp
+    coupled/static_criteria.cpp
+    io/static_execution.cpp
     io/static_plate.cpp
     io/prepare_static_plate.cpp
     io/static_observations.cpp
@@ -67,6 +71,7 @@ add_library(uvlas_operators STATIC
     io/si_interval.cpp
     io/unit_recipe.cpp
     numeric/precision.cpp
+    numeric/execution.cpp
     numeric/gmres.cpp
     numeric/known_spectrum.cpp
     structure/beam.cpp
@@ -194,6 +199,7 @@ add_custom_target(nastran_fixtures
 add_dependencies(nastran nastran_fixtures)
 target_compile_definitions(nastran PRIVATE UVLAS_DECK_INPUTS="${nastran_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
+operator_test(execution numeric/test_execution.cpp)
 operator_test(gmres numeric/test_gmres.cpp)
 operator_test(pg_stiffness structure/test_pg_stiffness.cpp)
 operator_test(wake_growth aero/test_wake.cpp)
@@ -205,6 +211,7 @@ add_custom_target(static_plate_fixtures
 add_dependencies(static_plate static_plate_fixtures)
 target_compile_definitions(static_plate PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
 operator_test(static_newton coupled/test_static_newton.cpp)
+operator_test(static_policy io/test_static_policy.cpp)
 operator_test(pg_positive structure/test_pg_positive.cpp)
 operator_test(pg_plate_integration structure/test_pg_plate_integration.cpp)
 operator_test(unsteady aero/test_unsteady.cpp)
@@ -218,3 +225,8 @@ add_custom_target(static_numerics_fixtures
 add_dependencies(static_numerics_fixtures static_plate_fixtures)
 add_dependencies(static_numerics static_numerics_fixtures)
 target_compile_definitions(static_numerics PRIVATE UVLAS_NUMERICS_INPUTS="${static_numerics_inputs}")
+operator_test(static_input io/test_static_input.cpp)
+add_dependencies(static_input static_numerics_fixtures)
+target_compile_definitions(static_input PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}"
+    UVLAS_NUMERICS_INPUTS="${static_numerics_inputs}"
+    UVLAS_R05_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")

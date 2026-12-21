@@ -1,5 +1,5 @@
-#include "coupled/static_newton.hpp"
 #include "io/prepare_static_plate.hpp"
+#include "io/static_execution.hpp"
 #include "io/static_numerics.hpp"
 #include "io/static_observations.hpp"
 
@@ -455,54 +455,100 @@ TEST_CASE("Stopped or exhausted PG preparation leaves the same authenticated Cas
     REQUIRE(retry->input().data().source.digest == hash);
 }
 
+StaticInput prepared_case(const std::string& label) {
+    const auto source = file(label + ".json"), side = file(label + ".si");
+    constexpr InputLimits docs{
+        1048576, 128, 100000, 50000, 1024, 256, 500000, Admission::EstimateAdmission, 500000000};
+    auto result =
+        prepare_static_input(std::as_bytes(std::span{source}), std::as_bytes(std::span{side}),
+                             {{13}, {14}, docs, docs, limits, cap, prep, 500000000});
+    if (!result)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    return std::move(*result);
+}
+StaticRunLimits run_limits() {
+    namespace ad = uvlas::aero::detail;
+    auto settings = wing_settings();
+    settings.plate.determinant_splits = 20;
+    return {{{settings,
+              {{ad::P1Precision::TwoWord, 1e-24, 1e-24}, 1e-20, 1e-20, 1e-20, 1e-20, 1e-20},
+              20,
+              1e-12},
+             {64ULL << 20},
+             trace,
+             {},
+             {},
+             trace,
+             1,
+             1,
+             1e-12,
+             1e-12,
+             1e-12},
+            obs_limits,
+            {}};
+}
+TEST_CASE(
+    "Static execution discards failed observations and checks the clock before any solver work",
+    "[IO4-05][IO4-06][J1-D04]") {
+    const auto input = prepared_case("solve-zero");
+    const uvlas::coupled::transfer::Key key{3, 4, input.plate().input().data().shell, 5, 6};
+    const auto cfg = run_limits();
+    const auto run = [&](const StaticRunLimits& opts) {
+        return run_static_plate(input, key, Rational(1, 2), opts);
+    };
+    auto stale = key;
+    ++stale.patch;
+    const auto foreign = run_static_plate(input, stale, Rational(1, 2), cfg);
+    REQUIRE_FALSE(foreign);
+    REQUIRE(foreign.error().code == Code::StaleGeneration);
+    REQUIRE_FALSE(run_static_plate(input, key, 0, cfg));
+    std::stop_source cancel;
+    cancel.request_stop();
+    const auto stopped = run_static_plate(input, key, 1, cfg, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    auto timed = cfg;
+    timed.host_nanoseconds = 1;
+    const auto late = run(timed);
+    REQUIRE_FALSE(late);
+    REQUIRE(late.error().code == Code::ResourceExceeded);
+    REQUIRE(late.error().resource->kind == uvlas::numeric::ResourceKind::Nanoseconds);
+    auto small = cfg;
+    small.observations.rows = 6;
+    const auto failed = run(small);
+    REQUIRE_FALSE(failed);
+    REQUIRE(failed.error().code == Code::ResourceExceeded);
+    const auto retried = run(cfg);
+    REQUIRE(retried);
+    REQUIRE(retried->observations.rows.size() == 7);
+    REQUIRE(retried->execution.spent.iterations == 0);
+    REQUIRE(retried->observations.source.digest == input.numerics().source.digest);
+    REQUIRE(retried->observations.requirements.digest == input.numerics().requirements.digest);
+}
 TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[CS-02][J1-D04]") {
     namespace ad = uvlas::aero::detail;
     double up = 0, dz = 0;
+    const auto cfg = run_limits();
+    const auto& options = cfg.solver;
+    const auto& settings = options.tangent.value;
     for (int sign : {0, 1, -1}) {
         CAPTURE(sign);
         const std::string label = sign == 0  ? "solve-zero"
                                   : sign > 0 ? "solve-plus"
                                              : "solve-minus";
-        auto plate = prepare(label);
-        auto catalog = scan(file(label + ".json"));
-        DocumentBudget budget{5000000};
-        std::optional<std::int64_t> issue;
-        const auto policy = read_static_numerics(catalog, plate.input(), cap.each.exact,
-                                                 cap.actions, budget, {}, issue);
-        REQUIRE(policy);
-        auto settings = wing_settings();
-        settings.plate.determinant_splits = policy->maximum_subdivisions;
-        REQUIRE(policy->scales.force_balance == pg::PgTriple{1, 1, 1});
-        REQUIRE(policy->scales.shell_position == pg::PgTriple{1, 1, 1});
-        REQUIRE(policy->relative == Rational(1, 1000000000000LL));
-        REQUIRE(policy->absolute == policy->relative);
-        REQUIRE(policy->correction == policy->relative);
-        const j1::NewtonLimits options{
-            {settings,
-             {{ad::P1Precision::TwoWord, 1e-24, 1e-24}, 1e-20, 1e-20, 1e-20, 1e-20, 1e-20},
-             20,
-             1e-12},
-            {64ULL << 20},
-            trace,
-            policy->primary,
-            policy->independent,
-            trace,
-            1,
-            1,
-            1e-12,
-            1e-12,
-            1e-12,
-            policy->maximum_iterations,
-            policy->maximum_line_searches,
-            policy->minimum_step};
-        auto flow =
-            plate.input().conditions({3, 4, plate.input().data().shell, 5, 6}, Rational(1, 2));
-        REQUIRE(flow);
-        auto result = j1::solve(plate.trial(), plate.seed(), *flow, options);
+        auto result = [&] {
+            auto input = prepared_case(label);
+            return run_static_plate(input, {3, 4, input.plate().input().data().shell, 5, 6},
+                                    Rational(1, 2), cfg);
+        }();
         if (!result)
             FAIL(result.error().operation.data()
                  << " code " << static_cast<int>(result.error().code));
-        const auto& state = result->solution;
+        REQUIRE(result->age_step == Rational(1, 2));
+        REQUIRE(result->execution.spent.iterations + 1 == result->equilibrium.history.size());
+        REQUIRE(result->execution.spent.nanoseconds > 0);
+        REQUIRE(result->execution.limit.nanoseconds == 3600000000000ULL);
+        const auto& state = result->equilibrium.solution;
         const auto& wing = state.wing;
         // Compare the enclosed P1 load with the independent contour
         // integration on the converged geometry, before support reduction.
@@ -537,16 +583,7 @@ TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[
         REQUIRE(wing.generalized.size() == contour->generalized.size());
         for (std::size_t i = 0; i < wing.generalized.size(); ++i)
             REQUIRE(overlaps(wing.generalized[i].force, contour->generalized[i].force));
-        auto observed = observe_static_plate(catalog, plate, *flow,
-                                             {state.key,
-                                              {plate.seed().id, result->free},
-                                              state.position,
-                                              state.residual,
-                                              state.applied_width,
-                                              wing},
-                                             obs_limits);
-        REQUIRE(observed);
-        const auto& rows = observed->rows;
+        const auto& rows = result->observations.rows;
         REQUIRE(rows.size() == 7);
         for (unsigned k = 0; k < 3; ++k) {
             const Rational total = rows[0].components[k].center + rows[3].components[k].center;
@@ -560,7 +597,7 @@ TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[
         const auto lift = std::ldexp(f.center.hi + f.center.lo, f.exponent);
         const auto tip = wing.mapping->topology().input().points[5].current[2].hi;
         REQUIRE(std::abs(rows[2].components[2].center.convert_to<double>() - tip) < 1e-11);
-        const auto& last = result->history.back();
+        const auto& last = result->equilibrium.history.back();
         CAPTURE(lift, tip, last.force, last.change, last.observation);
         REQUIRE(last.force <= options.force_relative * options.force_scale);
         REQUIRE(last.change <= options.correction_relative);

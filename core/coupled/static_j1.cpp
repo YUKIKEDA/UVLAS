@@ -366,6 +366,16 @@ numeric::Result<State> detail::projected_trial(const shell::PlateTrial& trial, P
     out.wing.power = load.power;
     reduce(out, internal, out.wing.generalized, trial.chart, limits.plate.chart, work,
            matrix.force_error);
+    if (budget.criteria) {
+        for (std::size_t i = 0; i < internal.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k) {
+                work.tick();
+                internal[i][k] -= out.residual[i][k];
+            }
+        out.applied =
+            take(trial.chart.transpose({trial.chart.data().id, internal}, limits.plate.chart, stop))
+                .free_force;
+    }
     return out;
 } catch (const Failure& f) {
     return std::unexpected(f);

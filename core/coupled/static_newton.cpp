@@ -1,5 +1,7 @@
 #include "coupled/static_newton.hpp"
 
+#include "coupled/static_criteria.hpp"
+
 #include <Eigen/SparseLU>
 
 #include <algorithm>
@@ -39,22 +41,12 @@ double norm(const Balance& b) {
             std::max(result, as_double(abs(entry(b.dual.free_force, i)) + entry(b.free_width, i)));
     return result;
 }
-double change(const State& a, const State& b) {
-    double result = 0;
-    for (unsigned i = 0; i < 3; ++i) {
-        auto value = [&](const State& state) {
-            const auto& f = state.wing.force[i];
-            return finite(std::ldexp(f.center.hi + f.center.lo, f.exponent));
-        };
-        result = std::max(result, std::abs(value(a) - value(b)));
-    }
-    return result;
-}
 class Linear final : public numeric::KrylovOperator {
     const PlateTrial& trial;
     const State& base;
     const Conditions& flow;
     const NewtonLimits& limits;
+    numeric::ExecutionBudget* execution;
     PlateSystem system;
     Eigen::SparseLU<Sparse, Eigen::COLAMDOrdering<numeric::Index>> lu;
     std::size_t index(std::size_t i, std::size_t j) const {
@@ -63,6 +55,8 @@ class Linear final : public numeric::KrylovOperator {
         return j * (j + 1) / 2 + i;
     }
     V action(Input x, Input low, bool residual, const std::stop_token& stop) const {
+        if (execution)
+            (void)take(execution->inspect(stop));
         if (x.size() != system.order)
             throw Failure(Code::InvalidInput, "j1.newton.order");
         PgValues d(x.size() / 3);
@@ -97,7 +91,7 @@ class Linear final : public numeric::KrylovOperator {
                 total = -entry(base.dual.free_force, i) - total;
                 const Q uncertainty = entry(base.free_width, i) + entry(air.free_width, i) +
                                       system.tangent_error * magnitude;
-                if (uncertainty > Q(limits.force_scale) * Q(limits.force_relative) / 100)
+                if (uncertainty > detail::allowance(base, i, limits) / 100)
                     throw Failure(Code::PrecisionUnresolved, "j1.newton.width");
             }
             y[i] = as_double(total);
@@ -107,8 +101,13 @@ class Linear final : public numeric::KrylovOperator {
 
 public:
     Linear(const PlateTrial& plate, const State& state, const Conditions& a,
-           const NewtonLimits& options, PlateSystem matrix)
-        : trial(plate), base(state), flow(a), limits(options), system(std::move(matrix)) {
+           const NewtonLimits& options, PlateSystem matrix, numeric::ExecutionBudget* budget)
+        : trial(plate),
+          base(state),
+          flow(a),
+          limits(options),
+          execution(budget),
+          system(std::move(matrix)) {
         const numeric::Index n = system.order;
         Sparse k(n, n);
         k.reserve(n * n);
@@ -164,7 +163,13 @@ public:
 } // namespace
 numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
                                    const Conditions& flow, const NewtonLimits& options,
-                                   const std::stop_token& stop) noexcept try {
+                                   const std::stop_token& stop,
+                                   numeric::ExecutionBudget* execution) noexcept try {
+    const auto check = [&]() {
+        if (execution)
+            (void)take(execution->inspect(stop));
+    };
+    check();
     const auto& limits = options.tangent.value;
     for (double d : {options.force_scale, options.length_scale, options.force_relative,
                      options.correction_relative, options.observation_relative})
@@ -175,33 +180,45 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
         !options.iterations || options.iterations > 30 || !options.line_trials ||
         options.line_trials > 12)
         throw Failure(Code::InvalidInput, "j1.newton.policy");
+    if (options.criteria) {
+        const auto& c = *options.criteria;
+        if (c.absolute < 0 || c.relative < 0 || c.correction < 0 || c.nonpenetration <= 0)
+            throw Failure(Code::InvalidInput, "j1.newton.criteria");
+        for (unsigned k = 0; k < 3; ++k)
+            if (c.position[k] <= 0 || c.force[k] <= 0)
+                throw Failure(Code::InvalidInput, "j1.newton.criteria");
+    }
     Equilibrium out{};
     const auto integration =
         take(PlateIntegration::prepare(trial, options.primary, options.independent, 256,
                                        limits.plate, options.certification, stop));
     const auto full = take(PlateStiffness::original(trial, 256, limits.plate, stop));
     auto test = [&](PgChartInput r) {
+        check();
         return detail::projected_trial(trial, r, full, trial.chart.equations().data().id, flow,
                                        options, stop);
     };
     out.solution = take(test(seed));
+    check();
     out.free.assign(seed.values.begin(), seed.values.end());
     auto current = norm(out.solution);
-    const double bound = finite(options.force_relative * options.force_scale);
     out.history.push_back({current, 0, 0, 0, 0});
-    if (current <= bound)
+    if (detail::balanced(out.solution, options))
         return out;
     const auto& assembly = integration.stiffness();
-    const V scales(3 * out.free.size(), options.force_scale);
     for (unsigned it = 0; it < options.iterations; ++it) {
+        if (execution) {
+            const auto started = execution->begin_iteration(stop);
+            if (!started)
+                throw started.error();
+        }
         auto matrix = take(assembly.assemble({seed.id, out.free}, options.assembly, stop));
-        Linear op(trial, out.solution, flow, options, std::move(matrix));
+        Linear op(trial, out.solution, flow, options, std::move(matrix), execution);
+        const auto scales = detail::scales(out.solution, options);
         const auto step =
             take(numeric::gmres(op, scales, options.force_relative / 20, options.krylov, stop));
-        double largest = 0;
-        for (std::size_t i = 0; i < step.value.size(); ++i)
-            largest = std::max(largest, std::abs(step.value[i]) + std::abs(step.low[i]));
-        const double correction = finite(largest / options.length_scale);
+        const auto change = detail::correction(step, options);
+        const double correction = as_double(change);
         const double initial_merit = op.merit(out.solution, stop);
         double fraction = 1;
         bool accepted = false;
@@ -212,15 +229,19 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
             for (std::size_t i = 0; i < step.value.size(); ++i)
                 entry(next, i) += Q(fraction) * (Q(step.value[i]) + Q(step.low[i]));
             auto candidate = test({seed.id, next});
+            check();
             if (!candidate) {
                 if (candidate.error().code == Code::GeometryInvalid)
                     continue;
                 throw candidate.error();
             }
             const auto error = norm(*candidate);
-            const auto observation = finite(change(out.solution, *candidate) / options.force_scale);
-            const bool done = error <= bound && correction <= options.correction_relative &&
-                              observation <= options.observation_relative && fraction == 1;
+            const auto movement = detail::observation(out.solution, *candidate, options);
+            const auto observation = as_double(movement);
+            const bool done = detail::balanced(*candidate, options) &&
+                              change <= Q(options.correction_relative) &&
+                              (!options.criteria || change <= options.criteria->correction) &&
+                              movement <= Q(options.observation_relative) && fraction == 1;
             if (!done && op.merit(*candidate, stop) > (1 - 1e-4 * fraction) * initial_merit)
                 continue;
             out.solution = std::move(*candidate);

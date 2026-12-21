@@ -1,9 +1,14 @@
 #pragma once
 #include "coupled/static_j1.hpp"
+#include "numeric/execution.hpp"
 #include "numeric/gmres.hpp"
 #include "structure/pg_plate_integration.hpp"
 
 namespace uvlas::coupled::j1 {
+struct NewtonCriteria {
+    structure::PgTriple force, position;
+    structure::Rational absolute, relative, correction, nonpenetration;
+};
 struct NewtonLimits {
     TangentLimits tangent;
     numeric::KrylovBudget krylov;
@@ -13,6 +18,7 @@ struct NewtonLimits {
     double force_scale, length_scale, force_relative, correction_relative, observation_relative;
     unsigned iterations = 30, line_trials = 12;
     structure::Rational minimum_step{0};
+    std::optional<NewtonCriteria> criteria{};
 };
 struct Step {
     double force, change, observation, fraction;
@@ -21,6 +27,7 @@ struct Step {
 struct State : Balance {
     transfer::Key key;
     structure::PgValues position;
+    structure::PgValues applied; // signed aerodynamic RHS after chart transpose
     aero::detail::WingSolution wing;
     aero::detail::P1Usage induction;
     transfer::Widths conversion;
@@ -32,10 +39,10 @@ struct Equilibrium {
 };
 // Fixed-speed branch from the specified seed. No continuation across a
 // singular point; failures, including line-search failure, own no solution.
-[[nodiscard]] numeric::Result<Equilibrium> solve(const structure::shell::PlateTrial&,
-                                                 structure::PgChartInput, const Conditions&,
-                                                 const NewtonLimits&,
-                                                 const std::stop_token& stop = {}) noexcept;
+[[nodiscard]] numeric::Result<Equilibrium>
+solve(const structure::shell::PlateTrial&, structure::PgChartInput, const Conditions&,
+      const NewtonLimits&, const std::stop_token& stop = {},
+      numeric::ExecutionBudget* execution = nullptr) noexcept;
 namespace detail {
 numeric::Result<State> projected_trial(const structure::shell::PlateTrial&, structure::PgChartInput,
                                        const structure::shell::PlateStiffness&,

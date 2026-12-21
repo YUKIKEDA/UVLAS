@@ -70,6 +70,12 @@ void rejects(const T& r, Code code = Code::InvalidInput) {
 TEST_CASE("Static Newton limits are explicit and never promote an insufficient quadrature",
           "[CS-03][SH-D04][N4-04]") {
     const auto low = take(policy("original"));
+    REQUIRE(low.execution.nanoseconds == 10000000000ULL);
+    REQUIRE(low.execution.iterations == 1000);
+    const auto fractional = take(policy("fractional-time"));
+    REQUIRE(fractional.execution.nanoseconds == 2000000001);
+    REQUIRE(fractional.execution.iterations == 0);
+    rejects(policy("huge-time"), Code::ResourceExceeded);
     REQUIRE(low.primary.surface_degree == 7);
     REQUIRE(low.primary.thickness_points == 7);
     REQUIRE(low.independent.surface_degree == 9);

@@ -1,0 +1,26 @@
+#pragma once
+
+#include "io/static_input.hpp"
+#include "io/static_observations.hpp"
+#include "io/static_policy.hpp"
+
+namespace uvlas::io {
+// All phase-specific capacities come from the caller. The validated case
+// may further restrict them. An age interval is not a wake row capacity.
+struct StaticRunLimits {
+    coupled::j1::NewtonLimits solver;
+    ObservationLimits observations;
+    std::optional<std::uint64_t> host_nanoseconds;
+};
+struct StaticRun {
+    Rational age_step;
+    coupled::j1::Equilibrium equilibrium;
+    StaticObservations observations;
+    numeric::ExecutionRecord execution;
+};
+// Fixed reference-seed run only. No new state escapes on lookup, solve,
+// observation or deadline failure. All returned data outlive the input.
+[[nodiscard]] numeric::Result<StaticRun>
+run_static_plate(const StaticInput&, coupled::transfer::Key, const Rational& age_step,
+                 const StaticRunLimits&, const std::stop_token& stop = {}) noexcept;
+} // namespace uvlas::io
