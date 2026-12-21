@@ -3423,6 +3423,11 @@ enum class WeldCheck : std::uint8_t {
     Solve,
     MemberLoads,
     MixedLoads,
+    ForwardPair,
+    ReversePair,
+    ReverseMiddle,
+    ReverseJunction,
+    BadWeldFrame,
     WrongLoadOwner,
     WrongOrder,
     Bend,
@@ -4090,6 +4095,140 @@ struct ImportedBeamCase {
     io::SiCase source;
     c::CaseNastranReferenceInputs native;
 };
+// Independent Cartesian positions for kappa = 4.5/m at quarter stations.
+// See docs/verification/IM-02/beam-reversal/reference.py for the series.
+void check_chain_order(const c::CaseBeamChainEquilibrium& solved, WeldCheck check,
+                       std::size_t axis) {
+    const bool bend = axis != 0;
+    const int couple = axis == 1 ? 300 : axis == 2 ? -75 : 0;
+    namespace m = aero::detail::p1;
+    const bool reverse = check != WeldCheck::ForwardPair;
+    const bool junction = check == WeldCheck::ReverseJunction;
+    const std::size_t count = check == WeldCheck::ReverseMiddle ? 4 : 2;
+    REQUIRE(solved.trials.size() == count);
+    m::Work work{0, 100000, {}};
+    const auto from = [&](const R& x) {
+        return c::case_pg_intervals::rational(x, limits.algebra.maximum_value_bits, work);
+    };
+    constexpr std::array<std::array<std::string_view, 3>, 5> reference{{
+        {"0", "0", "0"},
+        {"0.20050390979979892509298136192329535572421978193690", "0",
+         "-0.12640521848918529409956243490629114959095603328316"},
+        {"0.17290515486398249809132592790839051573432460953560", "0",
+         "-0.3618163606050531308696420127547562903975145069316"},
+        {"-0.051398624978227072386306245635230256970821234884656", "0",
+         "-0.43841865466209919470286354253006734218673369835182"},
+        {"-0.21722891503668823453091889211080661730319589736091", "0",
+         "-0.26906573320683993466232929439862897622461933352002"},
+    }};
+    using I = m::Interval;
+    using Vec = std::array<I, 3>;
+    const auto add = [&](const I& x, const I& y) { return m::add(x, y, work); };
+    const auto sub = [&](const I& x, const I& y) { return m::subtract(x, y, work); };
+    const auto mul = [&](const I& x, const I& y) { return m::multiply(x, y, work); };
+    const auto dot = [&](const Vec& x, const Vec& y) {
+        return add(add(mul(x[0], y[0]), mul(x[1], y[1])), mul(x[2], y[2]));
+    };
+    const auto cross = [&](const Vec& x, const Vec& y) {
+        Vec z{};
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto j = (i + 1) % 3, k = (i + 2) % 3;
+            z[i] = sub(mul(x[j], y[k]), mul(x[k], y[j]));
+        }
+        return z;
+    };
+    const auto close = [&](const I& x, int expected) {
+        CHECK(m::compare(m::absolute(sub(x, m::integer(expected))).upper,
+                         from(exact_decimal("1e-12")).lower) < 0);
+    };
+    const auto& rows = solved.equilibrium;
+    REQUIRE(rows.nodes.size() == 2 * count);
+    REQUIRE(rows.edges.size() == count - 1);
+    for (std::size_t j = 0; j < 3; ++j) {
+        close(from(solved.reaction_newtons[j]), !bend && j == 0 ? -20 : 0);
+        close(from(solved.reaction_newton_metres[j]), j == axis ? -couple : 0);
+    }
+    // Physical order, independent of the material-order map used to solve.
+    constexpr std::array<std::size_t, 8> flipped{0, 1, 3, 2, 5, 4, 6, 7};
+    const Vec origin{m::integer(0), m::integer(-1), m::integer(-2)};
+    const Vec delta{m::integer(1), m::integer(2), m::integer(-1)};
+    const Vec angular{m::integer(1), m::integer(2), m::integer(1)};
+    for (std::size_t physical = 0; physical < 2 * count; ++physical) {
+        const auto local = reverse ? flipped[physical] : physical;
+        const auto station = (physical + 1) / 2 * (4 / count);
+        CAPTURE(local, physical, station);
+        const auto& trial = solved.trials.values()[local / 2];
+        if (!trial)
+            FAIL("missing solved member");
+        const auto& pose = trial->placement().ends[local % 2];
+        const auto sine = bend ? mul(from(q("9", "2")), from(exact_decimal(reference[station][0])))
+                               : m::integer(0);
+        const auto cosine =
+            bend ? add(m::integer(1),
+                       mul(from(q("9", "2")), from(exact_decimal(reference[station][2]))))
+                 : m::integer(1);
+        const auto zero = m::integer(0);
+        const auto rotation_target =
+            axis == 2 ? std::array{cosine, sine, zero, sub(zero, sine), cosine,
+                                   zero,   zero, zero, m::integer(1)}
+                      : std::array{cosine,          zero, sine,  zero, m::integer(1), zero,
+                                   sub(zero, sine), zero, cosine};
+        const auto& node = rows.nodes.values()[local];
+        const bool joined = physical > 0 && physical % 2 == 0;
+        const auto parent = joined ? (reverse ? flipped[physical - 1] : physical - 1) : local;
+        REQUIRE(node.representative == parent);
+        const auto& f = node.original.world_newtons;
+        const auto& tau = node.original.right_chart_newton_metres;
+        Vec arm{}, world{}, body{};
+        // The half-turn reverses the first two axes, leaving the third fixed.
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto x = from(pose.origin_metres[i]);
+            const auto expected =
+                bend ? from(exact_decimal(reference[station][axis == 2 && i != 0 ? 3 - i : i]))
+                     : from(q(std::to_string(
+                                  i == 0 ? (junction && station == 4 ? 4002 : 1001 * station) : 0),
+                              "4000"));
+            CHECK(m::compare(m::absolute(sub(x, expected)).upper,
+                             from(exact_decimal("1e-20")).lower) < 0);
+            arm[i] = sub(x, origin[i]);
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto rotation = from(pose.rotation[3 * i + j]);
+                const auto& axis_value = rotation_target[3 * i + j];
+                const auto oriented =
+                    local != physical && j != 2 ? sub(zero, axis_value) : axis_value;
+                CHECK(m::compare(m::absolute(sub(rotation, oriented)).upper,
+                                 from(exact_decimal("1e-20")).lower) < 0);
+                world[i] = add(world[i], mul(rotation, tau[j]));
+                body[j] = add(body[j], mul(rotation, angular[i]));
+            }
+        }
+        const int sign = physical + 1 == 2 * count ? 0 : physical % 2 == 0 ? -1 : 1;
+        const int expected_force = bend ? 0 : 20 * sign;
+        const int expected_moment = couple * sign;
+        const auto offset = cross(arm, f);
+        const auto spin = cross(angular, arm);
+        Vec moment{}, motion{};
+        for (std::size_t i = 0; i < 3; ++i) {
+            moment[i] = add(world[i], offset[i]);
+            motion[i] = add(delta[i], spin[i]);
+            close(f[i], i == 0 ? expected_force : 0);
+            const int torque = i == axis ? expected_moment : 0;
+            close(world[i], torque);
+            close(moment[i], i == 1   ? torque + 2 * expected_force
+                             : i == 2 ? torque - expected_force
+                                      : 0);
+            if (node.representative == local) {
+                close(node.force_newtons[i], physical == 0 && i == 0 ? expected_force : 0);
+                close(node.moment_newton_metres[i], physical == 0 ? torque : 0);
+            }
+        }
+        close(add(dot(delta, f), dot(angular, moment)),
+              4 * expected_force + (axis == 2 ? 1 : 2) * expected_moment);
+        close(add(dot(motion, f), dot(body, tau)),
+              4 * expected_force + (axis == 2 ? 1 : 2) * expected_moment);
+    }
+}
+
 void verify_weld(const a::JsonToken& input, const BendSection& section, std::size_t axis,
                  WeldCheck check = WeldCheck::Normal, TipError* previous = nullptr,
                  LinearTip* linear_tip = nullptr, pg_mixed::Chain* modal_chain = nullptr,
@@ -4128,7 +4267,11 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
     const bool compression = stronger || check == WeldCheck::Compression;
     const bool preload = curved_case || follower || compression || check == WeldCheck::Preload ||
                          check == WeldCheck::SidePreload;
-    const bool solve = preload || dynamic || transverse || bend || check == WeldCheck::Solve ||
+    const bool inspect_order = check == WeldCheck::ForwardPair || check == WeldCheck::ReversePair ||
+                               check == WeldCheck::ReverseMiddle ||
+                               check == WeldCheck::ReverseJunction;
+    const bool solve = inspect_order || check == WeldCheck::BadWeldFrame || preload || dynamic ||
+                       transverse || bend || check == WeldCheck::Solve ||
                        check == WeldCheck::Unsupported || mixed || member_loads ||
                        check == WeldCheck::WrongLoadOwner || check == WeldCheck::WrongOrder;
     std::optional<io::SiCase> direct;
@@ -4185,7 +4328,7 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
             for (std::size_t j = 0; j < 3; ++j)
                 node.pose.origin_metres[j] =
                     take(ref.endpoints[n].origin_metres[j].clone(exact_limits, plan));
-            if (axis != 0 && !bend && !transverse)
+            if (axis != 0 && !bend && !transverse && !inspect_order)
                 place_bend_node(node.pose, q("9", "2"), axis, half_tangents.at(i + n), plan);
             if (check == WeldCheck::Stretched)
                 node.pose.origin_metres[0] = take(
@@ -5086,6 +5229,11 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         };
         const auto result = evaluate_chain();
         unchanged();
+        if (check == WeldCheck::BadWeldFrame) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == core::FailureCode::InvalidInput);
+            return;
+        }
         if (check == WeldCheck::IterationLimit) {
             REQUIRE_FALSE(result);
             CHECK(result.error().code == core::FailureCode::NonlinearUnconverged);
@@ -5109,6 +5257,10 @@ void verify_weld(const a::JsonToken& input, const BendSection& section, std::siz
         if (!result)
             FAIL("chain failure " << static_cast<int>(result.error().code) << " at "
                                   << plan.allocated_bytes() << " bytes");
+        if (inspect_order) {
+            check_chain_order(*result, check, axis);
+            return;
+        }
         if (transverse) {
             namespace en = coupling::detail::enclosed_linear;
             REQUIRE(previous != nullptr);
@@ -6104,6 +6256,76 @@ TEST_CASE("A transverse tip force converges to the independent Cosserat boundary
             CHECK(std::abs(previous.angle - rotated.angle) < 1e-12);
             input.field("numerics").field("newton").set("maximum_iterations", a::parse("1"));
             verify_weld(input, section, 1, WeldCheck::IterationLimit);
+        }
+    }
+}
+
+TEST_CASE("Static cuts follow welded physical stations in either material direction",
+          "[.beam-weld][beam-reversal][V-BEAM][BM-D06][CN-D04][FD-05][verification][negative]") {
+    const auto& section = bend_sections.front();
+    for (auto check :
+         {WeldCheck::ForwardPair, WeldCheck::ReversePair, WeldCheck::ReverseMiddle,
+          WeldCheck::ReverseJunction, WeldCheck::BadWeldFrame, WeldCheck::Unsupported}) {
+        CAPTURE(check);
+        const bool middle = check == WeldCheck::ReverseMiddle;
+        auto input = weld_input(section, true, middle ? 4 : 2);
+        auto& model = input.field("model");
+        clamp_chain(model);
+        auto& joints = model.field("joints").elements;
+        if (check != WeldCheck::ForwardPair) {
+            constexpr auto turn = "[[-1,0,0],[0,-1,0],[0,0,1]]";
+            for (std::size_t i = 1; i <= (middle ? 2U : 1U); ++i) {
+                auto& reference_nodes = model.field("beams").elements[i].field("nodes").elements;
+                auto& poses = input.field("initial")
+                                  .field("state")
+                                  .field("beams")
+                                  .elements[i]
+                                  .field("nodes")
+                                  .elements;
+                for (auto* pair : {&reference_nodes, &poses}) {
+                    std::swap((*pair)[0], (*pair)[1]);
+                    for (auto& item : *pair)
+                        item.set("rotation", a::parse(turn));
+                }
+            }
+            joints[0].set("second_end", a::string("end"));
+            if (check != WeldCheck::BadWeldFrame)
+                joints[0].field("relative").set("rotation", a::parse(turn));
+            if (middle) {
+                joints[1].set("first_end", a::string("start"));
+                joints[1].set("second_end", a::string("end"));
+                joints[2].set("first_end", a::string("start"));
+                joints[2].field("relative").set("rotation", a::parse(turn));
+            }
+        }
+        auto load = a::parse(
+            R"({"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[20,0,0]}})");
+        if (middle) {
+            load.field("target").field("target").set("id", a::string("4"));
+            load.field("target").set("coordinates", a::parse("[0.25,0,0]"));
+        } else if (check == WeldCheck::ForwardPair || check == WeldCheck::ReverseJunction)
+            load.field("target").set("coordinates", a::parse("[0.5,0,0]"));
+        if (check == WeldCheck::Unsupported)
+            load.field("series").set("value", a::parse("[0,6,0]"));
+        auto& loads = input.field("analysis").field("loads").elements;
+        loads.push_back(load);
+        verify_weld(input, section, 0, check);
+        if (check == WeldCheck::ForwardPair || check == WeldCheck::ReversePair || middle) {
+            loads.clear();
+            load.set("kind", a::string("couple"));
+            load.field("series").set("value", a::parse("[0,300,0]"));
+            model.field("beams").elements.back().field("loads").elements.push_back(std::move(load));
+            verify_weld(input, section, 1, check);
+            auto& moment = model.field("beams").elements.back().field("loads").elements.back();
+            moment.field("series").set("value", a::parse("[0,0,-75]"));
+            verify_weld(input, section, 2, check);
+            if (check == WeldCheck::ReversePair) {
+                moment.field("series").set("value", a::parse("[2,0,0]"));
+                verify_weld(input, section, 0, WeldCheck::Unsupported);
+                moment.field("series").set("value", a::parse("[0,300,0]"));
+                moment.set("frame", a::string("body"));
+                verify_weld(input, section, 0, WeldCheck::Unsupported);
+            }
         }
     }
 }

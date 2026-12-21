@@ -59,6 +59,9 @@ evaluate_case_beam_welds(const io::SiCase&, std::span<const CaseBeamWeldMember>,
 /// A statically determinate, straight chain in Case order. The first start
 /// is clamped. Loads are constant world forces along one principal axis
 /// or bending couples about one principal axis at material ends.
+/// For axial forces or pure couples, a later member may run in reverse with
+/// material axes Q = diag(-1,-1,1) relative to the first. Weld endpoints must
+/// explicitly connect neighbouring physical ends. Output retains Case order.
 /// The final rational poses and their residuals are retained. Both assemblies use
 /// original world reactions at the clamp, with no reaction subtracted.
 struct CaseBeamChainEquilibrium {
