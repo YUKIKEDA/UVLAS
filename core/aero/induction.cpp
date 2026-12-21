@@ -159,7 +159,7 @@ struct Integral {
     V sheet;
 };
 void edge_term(Integral& sum, const Geometry& g, const V& normal, std::size_t i,
-               const Interval& ln2, std::stop_token stop) {
+               const Interval& ln2, bool exclude, std::stop_token stop) {
     const auto j = (i + 1) % 3;
     const V edge = g.x[j] - g.x[i];
     const Jet length = root(dot(edge, edge), stop);
@@ -169,12 +169,14 @@ void edge_term(Integral& sum, const Geometry& g, const V& normal, std::size_t i,
     const Jet s = dot(g.r[i], t), z = s - length;
     const auto perpendicular = g.r[i] - t * s;
     const Jet k2 = dot(perpendicular, perpendicular) + g.core2;
-    const Jet i0 =
-        g.outside[i] ? length * (s + z) / (a * b * (s * b + z * a)) : (s / a - z / b) / k2;
-    const V line = cross(t, perpendicular) * (i0 / (a + b));
-    // The circulation contour traverses the positive boundary in reverse.
-    sum.boundary[i] = sum.boundary[i] - line * b;
-    sum.boundary[j] = sum.boundary[j] - line * a;
+    if (!exclude) {
+        const Jet i0 =
+            g.outside[i] ? length * (s + z) / (a * b * (s * b + z * a)) : (s / a - z / b) / k2;
+        const V line = cross(t, perpendicular) * (i0 / (a + b));
+        // The circulation contour traverses the positive boundary in reverse.
+        sum.boundary[i] = sum.boundary[i] - line * b;
+        sum.boundary[j] = sum.boundary[j] - line * a;
+    }
     // Use the differentiable identity for the jet, and a rationalized
     // gap for its value. No derivative of abs(s) is taken at an endpoint.
     Jet gap = a + b - length;
@@ -186,7 +188,8 @@ void edge_term(Integral& sum, const Geometry& g, const V& normal, std::size_t i,
     const Jet line_integral = logarithm((length + length) / gap, ln2, stop);
     sum.sheet = sum.sheet + cross(t, normal) * line_integral;
 }
-Triangle evaluate(const Geometry& g, const Interval& circle, std::stop_token stop) {
+Triangle evaluate(const Geometry& g, const Interval& circle, Exclusions exclusions,
+                  std::stop_token stop) {
     const auto area = cross(g.x[1] - g.x[0], g.x[2] - g.x[0]);
     const auto J = root(dot(area, area), stop);
     const V n = area / J;
@@ -196,7 +199,7 @@ Triangle evaluate(const Geometry& g, const Interval& circle, std::stop_token sto
     Integral sum;
     const auto ln2 = ln_two(stop);
     for (std::size_t i = 0; i < 3; ++i) {
-        edge_term(sum, g, n, i, ln2, stop);
+        edge_term(sum, g, n, i, ln2, exclusions[i], stop);
         delta = delta + (dot(g.r[i], g.r[(i + 1) % 3]) + g.core2) * g.distance[(i + 2) % 3];
     }
     Jet coefficient;
@@ -291,6 +294,19 @@ void far_result(P1Result& fine, const Geometry& g, const Interval& circle, std::
 } // namespace
 numeric::Result<P1Result> evaluate_p1(const P1Query& t, P1Accuracy a,
                                       std::stop_token stop) noexcept {
+    return p1::evaluate_terms(t, a, {}, stop);
+}
+P1Branch p1::classify(const Resolved& resolved) {
+    Integer length2 = 0;
+    const auto& vertices = resolved.vertices;
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto edge = detail::operator-(vertices[(i + 1) % 3], vertices[i]);
+        length2 = std::max(length2, dot(edge, edge));
+    }
+    return locate(resolved.point, vertices, length2).far ? P1Branch::Gauss12 : P1Branch::Analytic;
+}
+numeric::Result<P1Result> p1::evaluate_terms(const P1Query& t, P1Accuracy a, Exclusions exclusions,
+                                             std::stop_token stop) noexcept {
     try {
         check(stop);
         if (a.precision != P1Precision::Binary64 && a.precision != P1Precision::TwoWord)
@@ -312,7 +328,7 @@ numeric::Result<P1Result> evaluate_p1(const P1Query& t, P1Accuracy a,
         if (g.far)
             far_result(result, g, circle, stop);
         else
-            project(result, evaluate(g, circle, stop), g.ell, stop);
+            project(result, evaluate(g, circle, exclusions, stop), g.ell, stop);
         return result;
     } catch (Code reason) {
         return std::unexpected(numeric::Failure(reason, "P1 query"));
