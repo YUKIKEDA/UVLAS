@@ -38,7 +38,6 @@ struct GeometryAccuracy {
 struct GeometryCost {
     std::uint64_t workspace_bytes, result_bytes, boost_forecast, steps, predicate_steps;
 };
-enum class Admission { Estimate, RequireProvenBound };
 struct GeometryLimits {
     GeometryCost capacity;
     Admission mode;
@@ -82,6 +81,23 @@ private:
     GeometryData data_{};
 
     friend class GeometryWorkspace;
+};
+// The resolved original expression is reused, never the rounded packet
+// center. This workspace contains no pointers borrowed by the result.
+class P1Workspace final {
+public:
+    P1Workspace() noexcept;
+    explicit P1Workspace(std::pmr::memory_resource&) noexcept;
+    ~P1Workspace();
+    P1Workspace(const P1Workspace&) = delete;
+    P1Workspace& operator=(const P1Workspace&) = delete;
+    [[nodiscard]] numeric::Result<P1Result> evaluate(const GeometryPacket&, const GeometryKey&,
+                                                     P1Accuracy, std::stop_token = {}) noexcept;
+
+private:
+    struct Scratch;
+    std::pmr::vector<Scratch> scratch_;
+    std::atomic_flag busy_{};
 };
 class GeometryWorkspace final {
 public:

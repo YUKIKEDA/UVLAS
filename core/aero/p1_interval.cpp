@@ -1,4 +1,5 @@
 #include "aero/p1_gauss.hpp"
+#include "aero/p1_meter.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -60,6 +61,10 @@ Endpoint reciprocal(const Endpoint& a, bool upper) {
     return round_out(a.m < 0 ? -m : m, -512 - a.e, upper);
 }
 Endpoint root(const Endpoint& a, bool upper, std::stop_token stop) {
+    if (expanding()) {
+        candidates(257);
+        return Interval(1).low;
+    }
     if (a.m < 0)
         throw Code::PrecisionUnresolved;
     if (a.m == 0)
@@ -70,6 +75,7 @@ Endpoint root(const Endpoint& a, bool upper, std::stop_token stop) {
     Mantissa m = 0;
     for (int i = 256; i >= 0; --i) {
         check(stop);
+        candidates(1);
         const Mantissa next = m + (Mantissa(1) << i);
         if (next * next <= target)
             m = next;
@@ -116,13 +122,15 @@ Interval quadrant(Endpoint y, Endpoint x, const Interval& circle, std::stop_toke
     const auto r = point(std::min(ax, y)) / point(std::max(ax, y));
     const auto z = r / (Interval(1) + square_root(Interval(1) + r * r, stop));
     auto angle_value = Interval(2) * series(z, true, stop);
-    if (complement)
+    if (expanding() || complement)
         angle_value = circle / Interval(2) - angle_value;
-    return x.m < 0 ? circle - angle_value : angle_value;
+    return (expanding() || x.m < 0) ? circle - angle_value : angle_value;
 }
 // Truncate a scaled center toward zero, or round a positive radius up.
 // Convert only an exactly representable integer and use no implicit FTZ.
 double word(const Endpoint& x, bool outward) {
+    if (interval_instruction())
+        return 1.;
     if (x.m == 0)
         return 0;
     const int shift = std::max(bits - 53, -1074 - x.e);
@@ -144,15 +152,21 @@ bool Endpoint::operator<(const Endpoint& b) const {
 }
 Interval::Interval(int value) : low(round_out(Mantissa(value), 0, false)), high(low) {}
 Interval from_grid(const Integer& a, int power) {
+    if (interval_instruction())
+        return Interval(1);
     return {round_out(a, power, false), round_out(a, power, true)};
 }
 Interval operator+(const Interval& a, const Interval& b) {
+    if (interval_instruction())
+        return Interval(1);
     return {add(a.low, b.low, false), add(a.high, b.high, true)};
 }
 Interval operator-(const Interval& a, const Interval& b) {
-    return a + (-b);
+    if (interval_instruction())
+        return Interval(1);
+    return {add(a.low, -b.high, false), add(a.high, -b.low, true)};
 }
-Interval operator*(const Interval& a, const Interval& b) {
+static Interval multiply(const Interval& a, const Interval& b) {
     Interval result;
     bool first = true;
     for (auto x : {&a.low, &a.high})
@@ -168,12 +182,21 @@ Interval operator*(const Interval& a, const Interval& b) {
         }
     return result;
 }
+Interval operator*(const Interval& a, const Interval& b) {
+    if (interval_instruction())
+        return Interval(1);
+    return multiply(a, b);
+}
 Interval operator/(const Interval& a, const Interval& b) {
+    if (interval_instruction())
+        return Interval(1);
     if (b.low.m <= 0 && b.high.m >= 0)
         throw Code::PrecisionUnresolved;
-    return a * Interval(reciprocal(b.high, false), reciprocal(b.low, true));
+    return multiply(a, Interval(reciprocal(b.high, false), reciprocal(b.low, true)));
 }
 Interval absolute(const Interval& a) {
+    if (interval_instruction())
+        return Interval(1);
     if (a.low.m >= 0)
         return a;
     if (a.high.m <= 0)
@@ -181,12 +204,15 @@ Interval absolute(const Interval& a) {
     return {{}, std::max(-a.low, a.high)};
 }
 Interval square_root(const Interval& a, std::stop_token stop) {
+    (void)interval_instruction();
     return {root(a.low, false, stop), root(a.high, true, stop)};
 }
 Interval ln_two(std::stop_token stop) {
+    ScalarFrame frame;
     return Interval(2) * series(Interval(1) / Interval(3), false, stop);
 }
 Interval pi(std::stop_token stop) {
+    ScalarFrame frame;
     return Interval(16) * series(Interval(1) / Interval(5), true, stop) -
            Interval(4) * series(Interval(1) / Interval(239), true, stop);
 }
@@ -202,6 +228,7 @@ Interval angle(const Interval& y, const Interval& x, const Interval& circle, std
             quadrant(x.low.m < 0 ? y.low : y.high, x.low, circle, stop).high};
 }
 P1Enclosure enclose(const Interval& x, const Interval& scale, P1Precision precision, double width) {
+    ScalarFrame frame;
     const auto bound = absolute(x).high;
     if (bound.m == 0)
         return {{0, 0}, 0, 0};
@@ -221,13 +248,14 @@ P1Enclosure enclose(const Interval& x, const Interval& scale, P1Precision precis
     }
     const double radius = word(absolute(residual).high, true);
     const auto full = scale * from_grid(decode(radius), power + 1 - 2148);
-    if (from_grid(decode(width), -2148).low < full.high)
+    if (from_grid(decode(width), -2148).low < full.high && !expanding())
         throw Code::PrecisionUnresolved;
     return {{hi, lo}, radius, power};
 }
 
 double compare_rules(const Components& fine, const Components& coarse, const Interval& scale,
                      std::stop_token stop) {
+    ScalarFrame frame;
     auto center = [](const P1Enclosure& x) {
         return from_grid(exact(x.center), x.exponent - 2148);
     };
@@ -250,7 +278,7 @@ double compare_rules(const Components& fine, const Components& coarse, const Int
                                 square_root(round8, stop));
     const auto relative = scale * square_root(norm, stop) / Interval(100000000);
     const auto absolute_limit = Interval(1) / Interval(100000000) / Interval(100);
-    if (std::max(relative.low, absolute_limit.low) < delta.high)
+    if (std::max(relative.low, absolute_limit.low) < delta.high && !expanding())
         throw Code::PrecisionUnresolved;
     return word(delta.high, true);
 }

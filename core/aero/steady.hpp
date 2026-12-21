@@ -36,7 +36,9 @@ struct SteadySolution {
     std::vector<EnclosedVector> nodal_force; // bound vertex IDs only
     EnclosedVector force, moment;
     P1Enclosure translation_power;
+    P1Usage usage{};
 };
+[[nodiscard]] numeric::Result<P1Cost> plan_plate_induction(const SteadyPlate&) noexcept;
 [[nodiscard]] numeric::Result<SteadySolution> solve_plate(const SteadyPlate&, const SteadyLimits&,
                                                           std::stop_token = {}) noexcept;
 } // namespace uvlas::aero::detail
