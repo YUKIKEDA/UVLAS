@@ -329,11 +329,124 @@ TEST_CASE("The real R-05 manifest files and observation tables match all declare
         auto parent = ReferenceInput::file(fs::path(UVLAS_REFERENCE_INPUTS) / route / "case.json",
                                            {7}, acquisition, budget, {}, issue);
         REQUIRE(parent);
-        auto result = acquire_root_references(*parent, {20, 20, 2048, 8, 100000, per, per}, budget,
-                                              {}, issue);
+        auto result = LoadedCase::capture(std::move(*parent), {20, 20, 2048, 8, 100000, per, per},
+                                          budget, {}, issue);
         REQUIRE(result);
-        REQUIRE(result->sources().size() == (Text{route} == "parametric" ? 1 : 3));
+        REQUIRE(result->references());
+        REQUIRE(result->references()->sources().size() == (Text{route} == "parametric" ? 1 : 3));
     }
+}
+TEST_CASE("A loaded Case retains all direct sources after the files are replaced",
+          "[IO4-01][IO4-02][CS-04]") {
+    STATIC_REQUIRE(std::is_nothrow_move_constructible_v<LoadedCase>);
+    STATIC_REQUIRE_FALSE(std::is_copy_constructible_v<LoadedCase>);
+    for (bool from_file : {true, false}) {
+        CAPTURE(from_file);
+        Tree tree;
+        auto path = tree.sub / "case.json";
+        auto model = fixture();
+        put(path, model);
+        DocumentBudget budget{500000000};
+        std::optional<ReferenceIssue> issue;
+        auto input = from_file ? ReferenceInput::file(path, {71}, acquisition, budget, {}, issue)
+                               : ReferenceInput::memory(bytes(model), {71}, tree.sub, acquisition,
+                                                        budget, {}, issue);
+        REQUIRE(input);
+        const auto id = input->catalog().identity();
+        REQUIRE(id);
+        auto result = LoadedCase::capture(std::move(*input), limits, budget, {}, issue);
+        REQUIRE(result);
+        REQUIRE_FALSE(issue);
+        model.assign(model.size(), '!');
+        for (int i = 1; i <= 8; ++i) {
+            const auto target = tree.sub / (std::to_string(i) + ".ref");
+            fs::rename(target, tree.sub / (std::to_string(i) + ".old"));
+            put(target, "abd");
+        }
+        const auto loaded = std::move(*result);
+        REQUIRE(loaded.input().check_origin(CaseUse::Run));
+        REQUIRE(loaded.input().check_origin(CaseUse::Resume).has_value() == from_file);
+        const auto& catalog = loaded.input().catalog();
+        REQUIRE(catalog.identity());
+        REQUIRE(catalog.identity()->digest == id->digest);
+        const auto* files = loaded.references();
+        REQUIRE(files);
+        REQUIRE(files->sources().size() == 8);
+        REQUIRE(files->declarations().size() == 9);
+        for (const auto& ref : catalog.files()) {
+            const auto data = files->lookup(catalog, ref.id, ref.role);
+            REQUIRE(data);
+            REQUIRE(std::ranges::equal(*data, bytes("abc")));
+        }
+        const auto changed = replace("1.ref", "x.ref");
+        auto other =
+            ReferenceInput::memory(bytes(changed), {71}, tree.sub, acquisition, budget, {}, issue);
+        REQUIRE(other);
+        const auto stale = files->lookup(other->catalog(), {1}, "nastran-deck");
+        REQUIRE_FALSE(stale);
+        REQUIRE(stale.error().code == Code::StaleGeneration);
+    }
+}
+TEST_CASE("Capture never publishes a partial Case or consumes a failed parent", "[IO4-02][CS-04]") {
+    Tree tree;
+    DocumentBudget budget{500000000};
+    std::optional<ReferenceIssue> issue;
+    auto input =
+        ReferenceInput::memory(bytes(fixture()), {21}, tree.sub, acquisition, budget, {}, issue);
+    REQUIRE(input);
+    const auto identity = input->catalog().identity();
+    REQUIRE(identity);
+    const auto attempt = [&](SnapshotLimits plan) {
+        return LoadedCase::capture(std::move(*input), plan, budget, {}, issue);
+    };
+    auto small = limits;
+    --small.total.hashed;
+    const auto refused = attempt(small);
+    REQUIRE_FALSE(refused);
+    REQUIRE(refused.error().code == Code::ResourceExceeded);
+    REQUIRE(issue);
+    REQUIRE(issue->reason == ReferenceReason::Limit);
+    put(tree.sub / "8.ref", "bad");
+    const auto stale = attempt(limits);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::InvalidInput);
+    REQUIRE(issue);
+    REQUIRE(issue->reason == ReferenceReason::Digest);
+    REQUIRE(issue->node == input->catalog().files().back().node);
+    REQUIRE(input->catalog().identity());
+    REQUIRE(input->catalog().identity()->digest == identity->digest);
+    put(tree.sub / "8.ref", "abc");
+    auto accepted = attempt(limits);
+    REQUIRE(accepted);
+    REQUIRE_FALSE(issue);
+    REQUIRE(accepted->references());
+    REQUIRE(accepted->references()->sources().size() == 8);
+    auto invalid = attempt(limits);
+    REQUIRE_FALSE(invalid);
+    REQUIRE(issue);
+    REQUIRE(issue->reason == ReferenceReason::Origin);
+}
+TEST_CASE("An unreferenced memory Case needs no capture resources or root", "[IO4-02][CS-04]") {
+    DocumentBudget budget{500000000};
+    std::optional<ReferenceIssue> issue;
+    auto input = ReferenceInput::memory(bytes(fixture("structural_static")), {2}, {}, acquisition,
+                                        budget, {}, issue);
+    REQUIRE(input);
+    DocumentBudget empty{};
+    std::stop_source cancel;
+    cancel.request_stop();
+    auto stopped = LoadedCase::capture(std::move(*input), {}, empty, cancel.get_token(), issue);
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    REQUIRE(issue);
+    REQUIRE(issue->reason == ReferenceReason::Stop);
+    auto loaded = LoadedCase::capture(std::move(*input), {}, empty, {}, issue);
+    REQUIRE(loaded);
+    REQUIRE_FALSE(issue);
+    REQUIRE(empty.charged == 0);
+    REQUIRE_FALSE(loaded->references());
+    REQUIRE(loaded->input().check_origin(CaseUse::Prepare));
+    REQUIRE_FALSE(loaded->input().check_origin(CaseUse::Run));
 }
 #endif
 } // namespace

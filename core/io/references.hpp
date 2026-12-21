@@ -108,4 +108,31 @@ private:
 [[nodiscard]] numeric::Result<RootSnapshots>
 acquire_root_references(const ReferenceInput&, SnapshotLimits, DocumentBudget&, std::stop_token,
                         std::optional<ReferenceIssue>&) noexcept;
+
+/// Keeps the checked Case and its direct files together. Each format reader
+/// still validates its own content against the retained snapshots.
+class LoadedCase {
+public:
+    LoadedCase(LoadedCase&&) noexcept = default;
+    LoadedCase& operator=(LoadedCase&&) noexcept = default;
+
+    /// Moves the parent only on success, so acquisition failures are retryable.
+    [[nodiscard]] static numeric::Result<LoadedCase>
+    capture(ReferenceInput&&, SnapshotLimits, DocumentBudget&, std::stop_token,
+            std::optional<ReferenceIssue>&) noexcept;
+    [[nodiscard]] const ReferenceInput& input() const& noexcept {
+        return input_;
+    }
+    const ReferenceInput& input() const&& = delete;
+    /// Null for a Case with no direct file declaration.
+    [[nodiscard]] const RootSnapshots* references() const& noexcept {
+        return files_ ? &*files_ : nullptr;
+    }
+    const RootSnapshots* references() const&& = delete;
+
+private:
+    LoadedCase(ReferenceInput&&, std::optional<RootSnapshots>&&) noexcept;
+    ReferenceInput input_;
+    std::optional<RootSnapshots> files_;
+};
 } // namespace uvlas::io
