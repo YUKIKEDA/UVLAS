@@ -37,6 +37,7 @@ constexpr auto known_model() noexcept -> std::optional<ParserPlan> {
     plan.source_hashes[5] = "ab80a6b60196246d1c8653e6d55f78e3cbaaf4207860a37cf6996cdc833eea7a";
     plan.source_hashes[6] = "cc401650d7cd6fdefbfaec65b6cb83e504b2617a89bae3a42871ac9960eb09c3";
     plan.source_hashes[7] = "0dd3dcc67b655fbfc96708f131c9e7f86416d2db95fd33b1e7acc8489f2c32d4";
+    return plan;
 #elif defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE == 14 &&                                       \
     (__GLIBCXX__ == 20240908 || __GLIBCXX__ == 20240801) && _GLIBCXX_USE_CXX11_ABI == 1 &&         \
     !defined(_GLIBCXX_DEBUG) && !defined(_GLIBCXX_DEBUG_PEDANTIC) && defined(__x86_64__)
@@ -54,10 +55,10 @@ constexpr auto known_model() noexcept -> std::optional<ParserPlan> {
     plan.source_hashes[7] = "4f8dbb49a708622d994acc0b6ad3e69cf72a746732c4ff2362d078b4699d478d";
     plan.source_hashes[8] = "c40ec114b10ec3a67067d2e5f206cb31d4441afb713bb4d8789d7ec85e107f65";
     plan.source_hashes[9] = "0cb671deeb0d99a38b6171290d056034ef6c2c804078a4fca30b4541f16f4d5b";
+    return plan;
 #else
     return {};
 #endif
-    return plan;
 }
 } // namespace
 numeric::Result<ParserPlan> forecast(Count bytes, Count depth,
