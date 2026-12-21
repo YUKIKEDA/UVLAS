@@ -28,7 +28,7 @@
 | 1.1a | — | 完了 | 数量別のSI誤差と有理数の零幅判定を独立値と照合 |
 | 1.1 | 1.1a | [作業中 #735](https://github.com/YUKIKEDA/UVLAS/issues/735) | 独立ビルドでCase・SI別ファイルを両入口から読み、単位と誤参照を検査。[元表現と換算倍率の検査](../verification/G1/unit-recipes.md)と[原文の読取り](../../core/io/test_document.cpp)を実施。[数量ごとの対応](../../core/io/test_si_map.cpp)を照合。全項目の列挙、換算、参照解決と両入口への接続が残る |
 | 1.2 | — | 完了 | PGの両方向の直接持上げと基本場を独立な係数表と照合 |
-| 1.3 | 1.2 | [作業中 #741](https://github.com/YUKIKEDA/UVLAS/issues/741) | 有理階数、必須場、条件付け前後の包含と全厚トレースを照合。[アンカーと30必須場](https://github.com/YUKIKEDA/UVLAS/pull/721) と[有理階数・全行の復元](../../core/structure/test_pg_rank.cpp)をLinuxで検証。[条件付け](../../core/structure/test_pg_transform.cpp)は供給区間で検証済み。物理求積による区間の生成と全厚トレースが残る |
+| 1.3 | 1.2 | [作業中 #741](https://github.com/YUKIKEDA/UVLAS/issues/741) | 有理階数、必須場、条件付け前後の包含と全厚トレースを照合。[アンカーと30必須場](https://github.com/YUKIKEDA/UVLAS/pull/721) と[有理階数・全行の復元](../../core/structure/test_pg_rank.cpp)をLinuxで検証。[条件付け](../../core/structure/test_pg_transform.cpp)は供給区間で検証済み。[全域一定厚平板](../../core/structure/test_pg_plate.cpp)の3分割条件で積分と変換に合格。曲面・切断領域の積分、全厚トレースが残る |
 | 1.4 | 1.3 | 待ち | 層別体積積分で質量・内力・接線を独立積分と比較し、反転を検出 |
 | 1.5 | — | 完了 | N4の精度保持、原残差、失敗時の親状態不変を小系で検査 |
 | 1.6 | 1.4、1.5 | 待ち | 疎チャートと原KKTで片持ち板の反力・薄板曲げ・拘束仕事を比較 |
@@ -45,7 +45,7 @@
 | ID | 先行 | 状態 | 完了の証拠 |
 |---|---|---|---|
 | 2.1 | — | [完了 #722](https://github.com/YUKIKEDA/UVLAS/actions/runs/50845532131) | [独立FEM・空力ソルバーの比較条件](../verification/G2/comparison/README.md)を固定。構造9条件、有限翼6条件を再計算。幅方向の細分で帯別揚力に最大12.13%の差があり、粗格子は精度認定に使わない |
-| 2.2 | — | [作業中 #724](https://github.com/YUKIKEDA/UVLAS/issues/724) | SE(3)梁の剛体運動、曲げ・ねじり、偏心慣性を[独立解](../../core/structure/test_beam.cpp)と照合。Linuxで109項目に合格、両OSのCI待ち |
+| 2.2 | — | [作業中 #724](https://github.com/YUKIKEDA/UVLAS/issues/724) | SE(3)梁の剛体運動、曲げ・ねじり、偏心慣性を[独立解](../../core/structure/test_beam.cpp)と照合。[両OSの4構成](https://github.com/YUKIKEDA/UVLAS/actions/runs/50847893002)で合格、CIの集計待ち |
 | 2.3 | 1.4 | 待ち | 曲面・テーパ・切断領域で積層、初期ひずみと各層の応力を照合 |
 | 2.4 | 2.2、2.3 | 待ち | 梁両側の端指定、部分接合、剛体・弾性支持で過拘束と誤接続を検出 |
 | 2.5 | 1.1 | 待ち | 3入力形式から同じ曲面、材料、接続を復元し、属性不足を拒否 |
