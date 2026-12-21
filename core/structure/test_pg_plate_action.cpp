@@ -1,7 +1,12 @@
 #include "structure/pg_test_cantilever.hpp"
 
 #include <Eigen/LU>
+
+#include <cmath>
 namespace {
+using namespace uvlas::structure;
+using namespace uvlas::structure::shell;
+using namespace uvlas::structure::cantilever_test;
 void equilibrium(const PlateResidual& r) {
     for (const auto& x : r.dual.free_force)
         REQUIRE(x == PgTriple{});

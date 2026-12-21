@@ -66,6 +66,7 @@ add_library(uvlas_operators STATIC
     structure/pg_quadrature.cpp
     structure/pg_plate.cpp
     structure/pg_plate_action.cpp
+    structure/pg_equilibrium.cpp
     structure/pg_rank.cpp
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
@@ -166,3 +167,4 @@ add_dependencies(gmsh gmsh_fixtures)
 target_compile_definitions(gmsh PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 operator_test(static_j1 coupled/test_static_j1.cpp)
+operator_test(pg_equilibrium structure/test_pg_equilibrium.cpp)

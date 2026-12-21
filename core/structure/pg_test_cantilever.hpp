@@ -4,11 +4,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <cmath>
 #include <utility>
 
-namespace {
-using namespace uvlas::structure;
+namespace uvlas::structure::cantilever_test {
+
 using namespace uvlas::structure::shell;
 using uvlas::numeric::Code;
 using Q = Rational;
@@ -53,7 +52,7 @@ struct Plate {
             v[x.column][axis] += scale * x.weight;
     }
 };
-Plate make_plate(const Q& h) {
+inline Plate make_plate(const Q& h) {
     const auto dictionary =
         take(PgDictionary::make({1, 0, 1, 0, {}}, {21, 933, 10'000'000, 1'000'000, 2'000'000'000}));
     const std::array<PgPoint, 4> square{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
@@ -92,4 +91,4 @@ Plate make_plate(const Q& h) {
             support.data().reference.values,
             support.data().translation};
 }
-} // namespace
+} // namespace uvlas::structure::cantilever_test
