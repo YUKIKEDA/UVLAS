@@ -41,6 +41,8 @@ add_library(uvlas_operators STATIC
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
     structure/pg_rank_proof.cpp
+    structure/pg_chart.cpp
+    structure/pg_global_constraints.cpp
     structure/pg_trace.cpp
     structure/pg_trace_rows.cpp
     structure/pg_transform.cpp
@@ -86,3 +88,4 @@ operator_test(p1_scatter aero/test_scatter.cpp)
 operator_test(pg_transform structure/test_pg_transform.cpp)
 operator_test(pg_plate structure/test_pg_plate.cpp)
 operator_test(pg_trace structure/test_pg_trace.cpp)
+operator_test(pg_chart structure/test_pg_chart.cpp)
