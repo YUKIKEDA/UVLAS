@@ -189,6 +189,29 @@ def restart_cases(path: Path, declaration: bytes | None) -> None:
         doc["units"].update(length="mm", time="ms")
         write("initial-units")
         doc["units"].update(length="m", time="s")
+        change = doc["initial"]["perturbation"]
+        displacement = change["displacements"][0]
+        speed = change["velocities"][0]
+        displacement["tolerance"][2] = 0
+        write("initial-exact")
+        displacement["tolerance"][2] = 1e-12
+        displacement["value"][2] = 0.010000000001
+        write("initial-within")
+        displacement["value"][2] = 0.01000000000101
+        write("initial-outside")
+        displacement["value"][2] = 0.01
+        change["displacements"].append(displacement)
+        write("initial-duplicate-point")
+        change["displacements"].pop()
+        displacement["point"]["side_s"] = "upper"
+        write("initial-wrong-side")
+        displacement["point"]["side_s"] = "lower"
+        speed["tolerance"][2] = -1e-12
+        write("initial-negative")
+        speed["tolerance"][2] = 1e-12
+        speed["value"][2] = 0.01
+        write("initial-wrong-speed")
+        speed["value"][2] = 0.02
         shell = doc["initial"]["perturbation"]["shells"][0]
         shells = doc["initial"]["perturbation"]["shells"]
         shells.insert(
