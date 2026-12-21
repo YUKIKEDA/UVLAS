@@ -8,6 +8,9 @@
 namespace uvlas::io::schema_detail {
 class ExternalAccess {
 public:
+    static const InputDocument& document(const FieldCatalog& parent) noexcept {
+        return parent.source_;
+    }
     static NodeView root(const FieldCatalog& parent) {
         auto value = parent.source_.root();
         if (!value)

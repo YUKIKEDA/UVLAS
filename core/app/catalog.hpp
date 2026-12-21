@@ -1,5 +1,5 @@
 #pragma once
-#include "io/references.hpp"
+#include "io/checked_case.hpp"
 #include "io/si_catalog.hpp"
 
 namespace uvlas::app {
@@ -14,7 +14,7 @@ inline constexpr io::AcquisitionLimits acquisition{
 inline constexpr io::SiCatalogLimits output{acquisition.catalog.quantities,
                                             acquisition.catalog.pointer_bytes,
                                             acquisition.catalog.total_path_bytes, source_bytes};
-[[nodiscard]] inline numeric::Result<io::LoadedCase>
+[[nodiscard]] inline numeric::Result<io::CheckedCase>
 capture(numeric::Result<io::ReferenceInput> parent, io::DocumentBudget& budget,
         const std::stop_token& stop, std::optional<io::ReferenceIssue>& issue) noexcept {
     if (!parent)
@@ -27,9 +27,17 @@ capture(numeric::Result<io::ReferenceInput> parent, io::DocumentBudget& budget,
                                         100000000,
                                         {total, total + 1, total + 1, total},
                                         {total, total + 4096, total + 4096, total}};
-    return io::LoadedCase::capture(std::move(*parent), limits, budget, stop, issue);
+    auto loaded = io::LoadedCase::capture(std::move(*parent), limits, budget, stop, issue);
+    if (!loaded)
+        return std::unexpected(loaded.error());
+    constexpr io::CheckedLimits formats{
+        {acquisition.input, acquisition.catalog.token, {16384, 100000}, 100000000},
+        {total, nodes, nodes, 8 * nodes, 4 * nodes, 4 * nodes, 100000000},
+        {total, 4 * nodes, 4 * nodes, 16 * nodes, 8 * nodes, 100000000},
+        100000000};
+    return io::CheckedCase::check(std::move(*loaded), formats, budget, stop);
 }
-[[nodiscard]] inline numeric::Result<io::LoadedCase>
+[[nodiscard]] inline numeric::Result<io::CheckedCase>
 load_case(const std::filesystem::path& path, const std::stop_token& stop = {}) noexcept {
     io::DocumentBudget budget{memory_bytes};
     std::optional<io::ReferenceIssue> issue;
@@ -37,7 +45,7 @@ load_case(const std::filesystem::path& path, const std::stop_token& stop = {}) n
                    stop, issue);
 }
 [[nodiscard]] inline numeric::Result<std::string>
-catalog(const io::LoadedCase& input, const std::stop_token& stop = {}) noexcept {
+catalog(const io::CheckedCase& input, const std::stop_token& stop = {}) noexcept {
     return io::si_catalog(input.input().catalog(), output, stop);
 }
 } // namespace uvlas::app

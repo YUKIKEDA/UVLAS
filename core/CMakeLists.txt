@@ -49,6 +49,7 @@ add_library(uvlas_operators STATIC
     io/nastran_selection.cpp
     io/gmsh.cpp
     io/gmsh_selection.cpp
+    io/checked_case.cpp
     io/external_json.cpp
     io/external_sidecar.cpp
     io/references.cpp
@@ -280,3 +281,7 @@ if(UVLAS_OPERATOR_PYTHON)
         "${CMAKE_CURRENT_SOURCE_DIR}/app/test_prepare.py" $<TARGET_FILE:uvlas_cli>
         "${static_plate_inputs}" $<TARGET_FILE_DIR:uvlas_python>)
 endif()
+
+operator_test(checked_case io/test_checked_case.cpp)
+target_compile_definitions(checked_case PRIVATE
+    UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")

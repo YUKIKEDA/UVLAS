@@ -7,10 +7,12 @@
 | 入口 | 確認した結果 | 残る作業 |
 |---|---|---|
 | `uvlas si-catalog`、Pythonの `si_catalog` | パラメトリック273数量、Gmsh 275数量、Nastran 273数量を[R-05の独立参照](../IM-06/r05-si-requirements-v1/reference.py)とバイト単位で照合。空白を加えると原文長とSHA-256が変わる | 3形式から生成する物理モデルと荷重の同一性 |
-| `load_case`、`case_from_dict` | 直接参照の実体と宣言したダイジェストを照合して内容を保持。読込み後に観測ファイルを同じ長さの別内容に変えると再取得は失敗し、取得済みのCaseでは数量一覧を取得できる | 参照先の形式別検査と物理変換を両入口に接続する |
+| `load_case`、`case_from_dict` | 直接参照の実体と宣言したダイジェストを照合して内容を保持。読込み後に観測ファイルを同じ長さの別内容に変えると再取得は失敗し、取得済みのCaseでは数量一覧を取得できる | 物理変換を両入口の準備処理に接続する |
 | `prepare` | 外部参照のない単層矩形板で迎角0度・±1度の3条件を受理。Caseと一致しないSI要求、同一ファイルの別名、積分次数不足、資源超過を拒否。結果ファイルは作らない | 連成実行、割込み、永続化、別プロセスでの再開 |
 
 [入力処理](../../../core/app/catalog.hpp)ではCase原文と数量一覧をそれぞれ8 MiB、直接参照の内容を合計128 MiBまでとした。文書処理に必要なメモリの見積もりに256 MiBの上限を設けた。これは今回の検証用の上限で、実務モデルのピークメモリの実測値や保証値には使わない。
+
+[外部参照の試験](../../../core/app/test_catalog.py)では、観測ファイル、メッシュ、対応表の中身を変え、参照のSHA-256と観測条件の照合値も更新した。旧版で受理された12例をCLIとPythonのファイル入力・辞書入力で全て拒否した。[所有の試験](../../../core/io/test_checked_case.cpp)では、Caseを移動した後も面701、節点座標、観測値9成分が保持されることを確認した。
 
 ## Linuxでの再現
 
@@ -23,7 +25,7 @@ CC=gcc-14 CXX=g++-14 cmake -S core -B out/operators -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 cmake --build out/operators --parallel 3
 ctest --test-dir out/operators -j 3 --output-on-failure \
-  -R '^(references|si_catalog|catalog_cli|catalog_parity|static_input|python_snapshot|prepare_cli|prepare_parity)$'
+  -R '^(checked_case|external_json|gmsh|nastran|references|si_catalog|catalog_cli|catalog_parity|static_input|python_snapshot|prepare_cli|prepare_parity)$'
 out/operators/uvlas prepare out/operators/plate-inputs/solve-plus.json \
   --si-requirements out/operators/plate-inputs/solve-plus.si
 ```
