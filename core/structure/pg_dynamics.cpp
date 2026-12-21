@@ -1,0 +1,239 @@
+#include "structure/pg_dynamics.hpp"
+
+#include "structure/pg_plate_detail.hpp"
+
+#include <utility>
+
+namespace uvlas::structure::shell {
+namespace {
+using namespace chart_detail;
+using namespace plate_detail;
+template <class T>
+T take(numeric::Result<T> x) {
+    if (!x)
+        throw x.error();
+    return std::move(*x);
+}
+// B maps unconditioned coefficients to cell polynomials. Apply
+// rho T^T B^T S G S B T, where S maps P,C to z/L, z^2/(2 L^2)
+// on the normalized cell, and G contains its tensor product moments.
+Q moment(const PgRow& x, const PgRow& y, const std::array<Q, 3>& scales) {
+    const auto a = static_cast<unsigned>(x.field), b = static_cast<unsigned>(y.field);
+    const auto i = x.power.first + y.power.first, j = x.power.second + y.power.second, k = a + b;
+    if ((i | j | k) % 2 != 0)
+        return 0;
+    return scales.at(a) * scales.at(b) / (i + 1) / (j + 1) / (k + 1);
+}
+PgValues mass(const PlateTrial& p, const Q& density, PgChartInput x, Work& w) {
+    const auto d = dimensions(p, w);
+    w.check(density);
+    if (density <= 0)
+        throw Code::InvalidInput;
+    const auto& t = p.patch.transform;
+    const auto& b = t.basis();
+    const auto n = b.basis.size(), m = b.rows.size();
+    validate(x, p.chart.data().id, n, w);
+    const auto cells = d.cells * d.cells;
+    storage<std::size_t>(w, cells);
+    storage<std::size_t>(w, m);
+    storage<PgTriple>(w, 3 * n, 3);
+    storage<PgTriple>(w, m, 3);
+    storage<PgTriple>(w, m, 3);
+    PgValues unscaled(n), weighted(n), out(n), field(m), integral(m);
+    transform(
+        t, [&](unsigned i, unsigned j, const Q& v) { add(unscaled[i], x.values[j], v, w); }, w);
+    for (std::size_t i = 0; i < n; ++i)
+        for (const auto& term : b.basis[i])
+            add(field.at(term.column), unscaled[i], term.weight, w);
+    const Q z = d.half[2] / p.patch.frame.length;
+    const std::array<Q, 3> scales{1, z, z * z / 2};
+    for (const auto& scale : scales)
+        w.check(scale);
+    const Q factor = density * d.volume;
+    w.check(factor);
+    std::vector<std::size_t> head(cells, m), next(m);
+    for (std::size_t i = 0; i < m; ++i) {
+        w.charge();
+        const auto& r = b.rows[i];
+        auto& start = head.at(r.s * d.cells + r.t);
+        next[i] = start;
+        start = i;
+    }
+    for (auto start : head)
+        for (auto j = start; j != m; j = next[j]) {
+            w.charge();
+            if (field[j] == PgTriple{})
+                continue;
+            for (auto i = start; i != m; i = next[i]) {
+                w.charge();
+                const auto v = moment(b.rows[i], b.rows[j], scales);
+                if (v != 0)
+                    add(integral[i], field[j], v * factor, w);
+            }
+        }
+    for (std::size_t i = 0; i < n; ++i)
+        for (const auto& term : b.basis[i])
+            add(weighted[i], integral.at(term.column), term.weight, w);
+    transform(t, [&](unsigned i, unsigned j, const Q& v) { add(out[j], weighted[i], v, w); }, w);
+    return out;
+}
+struct Step {
+    const DynamicPlate& model;
+    const Q& time;
+    PlateLimits limits;
+    Work& w;
+    const PgSparseChart& chart;
+    const PgTraceId& id;
+    std::size_t n, free_count;
+    Step(const DynamicPlate& p, const Q& at, PlateLimits cap, Work& work)
+        : model(p),
+          time(at),
+          limits(cap),
+          w(work),
+          chart(p.trial.chart),
+          id(chart.data().id),
+          n(chart.equations().data().columns),
+          free_count(chart.data().free_columns.size()) {
+        w.check(time);
+        w.check(p.step);
+        w.check(p.density);
+        if (p.step <= 0 || p.density <= 0)
+            throw Code::InvalidInput;
+    }
+    void compatible(PgChartInput v) const {
+        validate(v, id, n, w);
+        const auto& g = chart.equations().data();
+        for (std::size_t i = 0; i < g.original.size(); ++i)
+            if (product(g, i, v.values, w) != PgTriple{})
+                throw Failure(Code::InvalidInput, "pg.dynamics.constraint");
+    }
+    void check(const PlateHistory& h, bool parent) const {
+        w.check(h.time);
+        if (h.time != time - (parent ? 1 : 2) * model.step ||
+            (h.origin != PlateOrigin::Physical && (parent || h.origin != PlateOrigin::Taylor)))
+            throw Failure(Code::InvalidInput, "pg.dynamics.stencil");
+        validate({h.id, h.position}, id, free_count, w);
+        compatible({h.id, h.velocity});
+    }
+    PlateHistory endpoint(PlateEndpoint x) const {
+        validate(x.position, id, free_count, w);
+        validate(x.load, id, n, w);
+        storage<PgTriple>(w, free_count, 3);
+        return {id, time, PgValues(x.position.values.begin(), x.position.values.end()),
+                take(chart.tangent(x.velocity, limits.chart, w.stop)), PlateOrigin::Physical};
+    }
+    DynamicBalance balance(PgValues acceleration, PgValues internal, PgChartInput load) const {
+        DynamicBalance out;
+        compatible({id, acceleration});
+        out.acceleration = std::move(acceleration);
+        out.inertia = mass(model.trial, model.density, {id, out.acceleration}, w);
+        out.original = std::move(internal);
+        for (std::size_t i = 0; i < n; ++i) {
+            add(out.original[i], out.inertia[i], 1, w);
+            add(out.original[i], load.values[i], -1, w);
+        }
+        out.dual = take(chart.transpose({id, out.original}, limits.chart, w.stop));
+        const auto& g = chart.equations();
+        out.support = take(g.transpose({g.data().id, out.dual.lambda}, limits.chart, w.stop));
+        // Certify f = C^T lambda + R^T (J^T f) on every original
+        // Cartesian component, including the eliminated support columns.
+        for (const auto& pivot : chart.data().pivots) {
+            w.charge();
+            if (out.original[pivot.column] != out.support[pivot.column])
+                throw Failure(Code::PrecisionUnresolved, "pg.dynamics.pivot");
+        }
+        for (std::size_t i = 0; i < free_count; ++i) {
+            const auto column = chart.data().free_columns[i];
+            auto total = out.support[column];
+            add(total, out.dual.free_force[i], 1, w);
+            if (out.original[column] != total)
+                throw Failure(Code::PrecisionUnresolved, "pg.dynamics.dual");
+        }
+        return out;
+    }
+    PgValues differentiate(const PgValues& now, const std::optional<PlateStencil>& history,
+                           PgValues PlateHistory::* member) const {
+        storage<PgTriple>(w, now.size(), 3);
+        PgValues out(now.size());
+        const Q c = 1 / (2 * model.step);
+        for (std::size_t i = 0; i < now.size(); ++i) {
+            add(out[i], now[i], 3 * c, w);
+            if (history) {
+                add(out[i], (history->parent.*member)[i], -4 * c, w);
+                add(out[i], (history->earlier.*member)[i], c, w);
+            }
+        }
+        return out;
+    }
+    DynamicAction action(PlateEndpoint x, const std::optional<PlateStencil>& history, PgValues q,
+                         PgValues f) const {
+        auto h = endpoint(x);
+        auto k = differentiate(h.position, history, &PlateHistory::position);
+        for (std::size_t i = 0; i < k.size(); ++i)
+            add(k[i], x.velocity.values[i], -1, w);
+        auto a = differentiate(h.velocity, history, &PlateHistory::velocity);
+        return {std::move(h), std::move(q), std::move(k),
+                balance(std::move(a), std::move(f), x.load)};
+    }
+};
+} // namespace
+numeric::Result<PgValues> plate_mass(const PlateTrial& p, const Q& density, PgChartInput x,
+                                     PgTraceLimits limits, const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work w{limits, stop};
+        return mass(p, density, x, w);
+    });
+}
+numeric::Result<PlateStart> plate_start(const DynamicPlate& p, const Q& time, PlateEndpoint x,
+                                        PgChartInput acceleration, PlateLimits limits,
+                                        const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work w{limits.integration, stop};
+        Step s(p, time, limits, w);
+        s.compatible(acceleration);
+        auto h = s.endpoint(x);
+        storage<PgTriple>(w, s.free_count, 3);
+        const PgValues zero(s.free_count);
+        auto plate = take(plate_action(p.trial, x.position, {s.id, zero}, {}, limits, stop));
+        storage<PgTriple>(w, s.n, 3);
+        auto b = s.balance(PgValues(acceleration.values.begin(), acceleration.values.end()),
+                           std::move(plate.residual.internal), x.load);
+        for (const auto& residual : b.dual.free_force) {
+            w.charge();
+            if (residual != PgTriple{})
+                throw Failure(Code::LinearUnconverged, "pg.dynamics.initial");
+        }
+        storage<PgTriple>(w, s.free_count + s.n, 3);
+        auto prior = h;
+        prior.origin = PlateOrigin::Taylor;
+        prior.time -= p.step;
+        w.check(prior.time);
+        for (std::size_t i = 0; i < s.free_count; ++i)
+            add(prior.position[i], x.velocity.values[i], -p.step, w);
+        for (std::size_t i = 0; i < s.n; ++i)
+            add(prior.velocity[i], b.acceleration[i], -p.step, w);
+        return PlateStart{std::move(h), std::move(prior), std::move(plate.position), std::move(b)};
+    });
+}
+numeric::Result<DynamicPair> plate_bdf2(const DynamicPlate& p, const Q& time, PlateEndpoint x,
+                                        PlateEndpoint dx, PlateStencil history,
+                                        std::optional<PlateStencil> dh, PlateLimits limits,
+                                        const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work w{limits.integration, stop};
+        Step s(p, time, limits, w);
+        s.check(history.parent, true);
+        s.check(history.earlier, false);
+        if (dh) {
+            s.check(dh->parent, true);
+            s.check(dh->earlier, false);
+            if (dh->earlier.origin != history.earlier.origin)
+                throw Code::InvalidInput;
+        }
+        auto plate = take(plate_action(p.trial, x.position, dx.position, {}, limits, stop));
+        return DynamicPair{
+            s.action(x, history, std::move(plate.position), std::move(plate.residual.internal)),
+            s.action(dx, dh, std::move(plate.direction), std::move(plate.linearized.internal))};
+    });
+}
+} // namespace uvlas::structure::shell
