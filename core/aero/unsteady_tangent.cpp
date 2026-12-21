@@ -1,0 +1,466 @@
+#include "aero/unsteady_tangent.hpp"
+
+#include "aero/p1_meter.hpp"
+#include "aero/p1_motion.hpp"
+#include "aero/unsteady_factor.hpp"
+
+#include <algorithm>
+#include <map>
+#include <new>
+#include <stdexcept>
+#include <tuple>
+
+namespace uvlas::aero::detail {
+namespace {
+using namespace p1vector;
+using Ord = std::size_t;
+using Band = std::pair<EdgeId, ReleaseEpoch>;
+using Coefficients = std::map<FaceId, WordPair>;
+using Directions = std::map<PointId, Position>;
+using Explicit = std::span<const CirculationVariation>;
+V unpack(const std::array<ComplexEnclosure, 3>& v) {
+    return {recover(v[0].real), recover(v[1].real), recover(v[2].real)};
+}
+V unpack(const EnclosedVector& v) {
+    return {recover(v[0]), recover(v[1]), recover(v[2])};
+}
+WordPair signed_value(WordPair x, int sign) {
+    return sign > 0 ? x : WordPair{-x.hi, -x.lo};
+}
+struct Block {
+    const WakeGrowth& wake;
+    std::vector<Motion> motions;
+    std::vector<Strength> columns;
+    Directions dx;
+    std::map<FaceId, Ord> indices;
+    explicit Block(const WakeGrowth& w)
+        : wake(w), columns(w.strengths().begin(), w.strengths().end()) {}
+    WordPair& circulation(FaceId id) {
+        return columns[indices.at(id)].direction.real;
+    }
+    void build(const Coefficients& gamma, const std::map<Band, WordPair>& mu,
+               std::stop_token stop) {
+        for (const auto& p : wake.geometry()->topology().input().points) {
+            p1::check(stop);
+            if (!p.alias_of)
+                motions.push_back({p.id, dx.at(p.id)});
+        }
+        require(dx.size() == motions.size());
+        std::map<StrengthId, Ord> offsets;
+        for (Ord i = 0; i < columns.size(); ++i)
+            offsets.emplace(columns[i].id, i);
+        for (const auto& trace : wake.traces())
+            if (auto b = std::get_if<BoundColumn>(&trace.columns)) {
+                indices.emplace(trace.face, offsets.at(b->column.id));
+                circulation(trace.face) = gamma.at(trace.face);
+            }
+        require(gamma.size() == indices.size());
+        for (const auto& band : wake.bands()) {
+            if (band.epoch == wake.epoch())
+                continue;
+            auto& column = columns[offsets.at(band.column.id)];
+            column.direction.real =
+                signed_value(mu.at({band.trailing, band.epoch}), band.column.sign);
+        }
+    }
+};
+struct Node {
+    Ord row;
+    V x, v, dx, dv, explicit_rate, force, df;
+};
+struct Row {
+    Position dx;
+    V n, dn, relative, drelative;
+    Interval rate;
+};
+struct Action {
+    const UnsteadyInput& in;
+    const UnsteadyDirection& d;
+    const UnsteadyLimits& limits;
+    std::stop_token stop;
+    UnsteadyTangent& out;
+    Block parent, now;
+    const V wind, dwind, origin, dorigin;
+    const Interval h, rho, drho;
+    Coefficients old, prior;
+    std::map<FaceId, Interval> delta_old;
+    std::map<Band, WordPair> mu;
+    std::map<Material, PastMotion> past;
+    std::map<DofId, Interval> dofs;
+    std::map<std::tuple<PointId, Ord, DofId>, Interval> dj;
+    std::map<PointId, Node> nodes;
+    std::map<FaceId, Row> rows;
+    V total{}, moment{};
+    Interval power;
+    V parent_wind{};
+    Action(const UnsteadyInput& input, const UnsteadyDirection& direction, const UnsteadyLimits& l,
+           std::stop_token token, UnsteadyTangent& result)
+        : in(input),
+          d(direction),
+          limits(l),
+          stop(token),
+          out(result),
+          parent(*in.parent),
+          now(*out.value.candidate),
+          wind(vector(in.wind)),
+          dwind(vector(d.wind)),
+          origin(vector(in.origin)),
+          dorigin(vector(d.origin)),
+          h(scalar(parent.wake.model().step)),
+          rho(scalar(in.density)),
+          drho(scalar(d.density)) {}
+    P1Enclosure save(const Interval& x) const {
+        return p1::enclose(x, Interval(1), P1Precision::TwoWord, limits.output_width);
+    }
+    EnclosedVector save(const V& v) const {
+        return {save(v[0]), save(v[1]), save(v[2])};
+    }
+    void history() {
+        const auto* hist = std::get_if<HistoryVariation>(&d.history);
+        const auto& w = parent.wake;
+        if (hist) {
+            parent_wind = vector(hist->wind);
+            for (auto x : hist->bound)
+                require(parent.dx.emplace(x.point, x.direction).second);
+            for (auto x : hist->material)
+                require(past.emplace(x.id, x).second);
+            for (auto x : hist->released)
+                require(mu.emplace(Band{x.trailing, x.epoch}, x.mu).second);
+            for (auto x : hist->circulation)
+                require(old.emplace(x.face, x.delta).second);
+            for (auto x : hist->prior)
+                require(prior.emplace(x.face, x.delta).second);
+        } else {
+            for (const auto& p : in.bound->topology().input().points)
+                if (!p.alias_of)
+                    parent.dx.emplace(p.id, Position{});
+            for (const auto& r : w.rows())
+                past.emplace(r.id, PastMotion{r.id, {}, {}});
+            for (const auto& b : w.bands())
+                if (b.epoch != w.epoch())
+                    mu.emplace(Band{b.trailing, b.epoch}, WordPair{});
+            for (auto x : w.circulation())
+                old.emplace(x.face, WordPair{});
+            for (auto x : w.prior_circulation())
+                prior.emplace(x.face, WordPair{});
+        }
+        require(past.size() == w.rows().size() && prior.size() == w.prior_circulation().size() &&
+                mu.size() == w.bands().size() - w.geometry()->topology().trailing().size());
+        for (const auto& r : w.rows())
+            require(parent.dx.emplace(r.vertex, past.at(r.id).position).second);
+        parent.build(old, mu, stop);
+        // The old attached trace is released once; its derivative is
+        // the signed parent column, never the current endpoint unknown.
+        for (const auto& t : w.geometry()->topology().trailing())
+            require(mu.emplace(Band{t.wake_source.id, w.epoch()},
+                               signed_value(old.at(t.bound_face), t.transfer))
+                        .second);
+        require(mu.size() == w.bands().size());
+        if (w.epoch().value == 0) {
+            require(d.initial.size() == old.size());
+            for (auto r : d.initial)
+                require(delta_old.emplace(r.face, h * scalar(r.rate)).second);
+        } else {
+            require(d.initial.empty());
+            for (auto [f, g] : old)
+                delta_old.emplace(f, scalar(g) - scalar(prior.at(f)));
+        }
+    }
+    void geometry() {
+        const auto map = in.mapping->motion();
+        const auto points = in.bound->topology().input().points;
+        std::map<PointId, BoundMotion> dx;
+        for (const auto& x : d.bound)
+            require(dx.emplace(x.point, x).second);
+        for (auto x : d.dofs)
+            require(dofs.emplace(x.id, scalar(x.velocity)).second);
+        require(dofs.size() == map.dofs.size());
+        std::map<DofId, Interval> speed;
+        for (auto x : map.dofs) {
+            require(dofs.contains(x.id));
+            speed.emplace(x.id, scalar(x.velocity));
+        }
+        for (Ord i = 0; i < points.size(); ++i) {
+            p1::check(stop);
+            const auto& p = points[i];
+            if (p.alias_of)
+                continue;
+            const auto& x = dx.at(p.id);
+            const auto dv = vector(x.explicit_rate);
+            Node node{
+                i, vector(p.current), current_speed(*in.mapping, i), vector(x.location), dv, dv, {},
+                {}};
+            for (Ord k = 0; k < 3; ++k) {
+                const Ord row = 3 * i + k;
+                for (auto j = map.offsets[row]; j < map.offsets[row + 1]; ++j) {
+                    const auto& a = map.jacobian[static_cast<Ord>(j)];
+                    node.dv[k] = node.dv[k] + scalar(a.coefficient) * dofs.at(a.column);
+                }
+            }
+            nodes.emplace(p.id, node);
+            now.dx.emplace(p.id, x.location);
+        }
+        require(nodes.size() == dx.size());
+        for (auto x : d.jacobian) {
+            auto& node = nodes.at(x.point);
+            const auto value = scalar(x.coefficient);
+            require(x.axis < 3 && dj.emplace(std::tuple{x.point, x.axis, x.dof}, value).second);
+            node.dv[x.axis] = node.dv[x.axis] + value * speed.at(x.dof);
+        }
+        std::map<Material, Position> location;
+        for (auto x : d.positions)
+            require(location.emplace(x.id, x.position).second);
+        require(location.size() == now.wake.rows().size());
+        for (const auto& r : now.wake.rows())
+            now.dx.emplace(r.vertex, location.at(r.id));
+        Coefficients gamma;
+        if (auto given = std::get_if<Explicit>(&d.circulation)) {
+            for (auto x : *given)
+                require(gamma.emplace(x.face, x.delta).second);
+        } else {
+            for (const auto& x : out.value.rows)
+                gamma.emplace(x.equation.station.face, WordPair{});
+        }
+        now.build(gamma, mu, stop);
+        std::map<FaceId, Station> stations;
+        for (const auto& x : d.stations)
+            require(stations.emplace(x.face, x).second);
+        require(stations.size() == gamma.size());
+        for (const auto& s : in.stations) {
+            const auto& ds = stations.at(s.face);
+            const auto a = vector(s.chord_tangent), b = vector(s.span_tangent);
+            const auto area = cross(a, b),
+                       da = cross(vector(ds.chord_tangent), b) + cross(a, vector(ds.span_tangent));
+            const auto inverse = Interval(1) / p1::square_root(dot(area, area), stop);
+            const auto n = area * inverse;
+            rows.emplace(s.face, Row{ds.location,
+                                     n,
+                                     (da - n * dot(n, da)) * inverse,
+                                     wind - vector(s.surface_velocity),
+                                     dwind - vector(ds.surface_velocity),
+                                     {}});
+        }
+    }
+    ScatterResult action(const Block& block, Source source, std::optional<Position> dx = {},
+                         std::optional<EdgeId> edge = {},
+                         std::optional<MappedStation> station = {}) {
+        const auto& w = block.wake;
+        ScatterInput query{w.geometry(),  {0},           source, w.model().radius, w.traces(),
+                           block.columns, block.motions, dx,     d.radius,         {},
+                           edge,          station};
+        auto result = scatter_p1(query, limits.growth.scatter, stop);
+        if (!result)
+            throw result.error();
+        p1::combine(out.value.usage, result->usage);
+        return std::move(*result);
+    }
+    Interval residual(const Station& s) {
+        const auto& r = rows.at(s.face);
+        const auto field =
+            action(now, FreePoint{s.location}, r.dx, {}, MappedStation{s.face, limits.probe_steps});
+        return dot(r.dn, r.relative + unpack(field.velocity)) +
+               dot(r.n, r.drelative + unpack(field.jvp));
+    }
+    void equations(const endpoint::Factor& lu, bool eliminate, double scale) {
+        const auto& base = out.value.rows;
+        if (eliminate) {
+            Eigen::VectorXd rhs(static_cast<Eigen::Index>(base.size()));
+            for (Ord i = 0; i < base.size(); ++i)
+                rhs[static_cast<Eigen::Index>(i)] =
+                    project(save(-residual(base[i].equation.station)), limits.matrix_absolute);
+            p1::check(stop);
+            const Eigen::VectorXd solved = lu.solve(rhs);
+            require(solved.allFinite(), Code::LinearUnconverged);
+            for (Ord i = 0; i < base.size(); ++i)
+                now.circulation(base[i].equation.station.face) = {
+                    solved[static_cast<Eigen::Index>(i)], 0};
+        }
+        const auto bound = scalar(1e-11) * scalar(scale);
+        for (const auto& r : base) {
+            const auto id = r.equation.station.face;
+            const auto dg = now.circulation(id);
+            const auto value = residual(r.equation.station);
+            if (eliminate)
+                require(!(bound.low < absolute(value).high), Code::LinearUnconverged);
+            auto& row = rows.at(id);
+            row.rate = (Interval(3) * (scalar(dg) - scalar(old.at(id))) - delta_old.at(id)) /
+                       (Interval(2) * h);
+            out.rows.push_back({{id, dg, save(value), save(row.dn)}, save(row.rate)});
+        }
+        for (const auto& t : now.wake.geometry()->topology().trailing())
+            mu.emplace(Band{t.wake_source.id, now.wake.epoch()},
+                       signed_value(now.circulation(t.bound_face), t.transfer));
+        for (const auto& b : now.wake.bands())
+            out.bands.push_back({b.trailing, b.epoch, mu.at({b.trailing, b.epoch})});
+    }
+    V velocity(const Block& block, PointId id, const V& flow) {
+        if (block.wake.model().transport == Transport::Prescribed)
+            return flow;
+        return flow + unpack(action(block, SourceVertex{id}).jvp);
+    }
+    void transport() {
+        for (const auto& a : now.wake.front()) {
+            p1::check(stop);
+            out.front.push_back({a.id, save(velocity(now, a.id.point, dwind))});
+        }
+        for (const auto& r : now.wake.rows()) {
+            p1::check(stop);
+            const auto v = velocity(now, r.vertex, dwind);
+            const auto x = vector(now.dx.at(r.vertex));
+            V result;
+            if (r.stencil == Stencil::Birth) {
+                const auto old_v = velocity(parent, r.id.point, parent_wind);
+                result = x - vector(parent.dx.at(r.id.point)) - (old_v + v) * (h / Interval(2));
+            } else {
+                const auto& p = past.at(r.id);
+                const auto y = vector(p.position);
+                result = ((x - y) * Interval(3) - (y - vector(p.previous))) *
+                             (Interval(1) / (Interval(2) * h)) -
+                         v;
+            }
+            out.transport.push_back({r.id, save(v), save(result)});
+        }
+    }
+    void add(const V& x, const V& dx, const V& v, const V& dv, const V& f, const V& df) {
+        total = total + df;
+        moment = moment + cross(dx - dorigin, f) + cross(x - origin, df);
+        power = power + dot(dv, f) + dot(v, df);
+    }
+    void loads() {
+        const auto half = scalar(.5), third = Interval(1) / Interval(3);
+        std::map<EdgeId, std::pair<Interval, Interval>> strengths;
+        std::map<FaceId, Interval> gamma;
+        std::map<FaceId, Ord> index;
+        for (Ord j = 0; j < out.value.rows.size(); ++j)
+            index.emplace(out.value.rows[j].equation.station.face, j);
+        for (const auto& r : out.value.rows)
+            gamma.emplace(r.equation.station.face, scalar(r.equation.circulation));
+        Ord i = 0;
+        for (const auto& face : in.bound->topology().facets()) {
+            p1::check(stop);
+            const auto& primal = out.value.triangles.at(i++);
+            require(primal.facet == face.id);
+            for (auto e : face.induction) {
+                auto& [k, dk] = strengths[e.id];
+                k = k + Interval(e.sign) * gamma.at(face.face);
+                dk = dk + Interval(e.sign) * scalar(now.circulation(face.face));
+            }
+            auto& a = nodes.at(face.vertices[0]);
+            auto& b = nodes.at(face.vertices[1]);
+            auto& c = nodes.at(face.vertices[2]);
+            const auto area = cross(b.x - a.x, c.x - a.x) * half;
+            const auto da = (cross(b.dx - a.dx, c.x - a.x) + cross(b.x - a.x, c.dx - a.dx)) * half;
+            const auto x = (a.x + b.x + c.x) * third, v = (a.v + b.v + c.v) * third;
+            const auto dx = (a.dx + b.dx + c.dx) * third, dv = (a.dv + b.dv + c.dv) * third;
+            const auto f = unpack(primal.force);
+            const auto rate = recover(out.value.rows.at(index.at(face.face)).rate);
+            const auto df =
+                area * (drho * rate + rho * rows.at(face.face).rate) + da * (rho * rate);
+            add(x, dx, v, dv, f, df);
+            for (auto id : face.vertices) {
+                auto& node = nodes.at(id);
+                node.force = node.force + f * third;
+                node.df = node.df + df * third;
+            }
+            out.triangles.push_back({face.face, face.id, save(dx), save(da), save(df)});
+        }
+        for (const auto& edge : out.value.edges) {
+            const auto& e = edge.load;
+            auto& a = nodes.at(e.first);
+            auto& b = nodes.at(e.last);
+            const auto x = (a.x + b.x) * half, v = (a.v + b.v) * half;
+            const auto dx = (a.dx + b.dx) * half, dv = (a.dv + b.dv) * half;
+            const auto [k, dk] = strengths.at(e.edge);
+            const auto du = unpack(action(now, SourceEdge{e.edge, {.5, 0}}, {}, e.edge).jvp);
+            const auto relative = wind + unpack(e.induced) - v;
+            const auto dp = cross(dwind + du - dv, b.x - a.x) + cross(relative, b.dx - a.dx);
+            const auto f = unpack(e.force);
+            const auto df = cross(relative, b.x - a.x) * (drho * k + rho * dk) + dp * (rho * k);
+            add(x, dx, v, dv, f, df);
+            for (auto id : {e.first, e.last}) {
+                auto& node = nodes.at(id);
+                node.force = node.force + f * half;
+                node.df = node.df + df * half;
+            }
+            out.edges.push_back({e.edge, save(dx), save(dv), save(du), save(df)});
+        }
+        out.force = save(total);
+        out.moment = save(moment);
+        out.power = save(power);
+    }
+    void transfer() {
+        const auto map = in.mapping->motion();
+        Interval explicit_power;
+        std::map<DofId, Interval> generalized;
+        for (const auto& vertex : out.value.vertices) {
+            p1::check(stop);
+            const auto& p = nodes.at(vertex.point);
+            out.vertices.push_back({vertex.point, save(p.df)});
+            explicit_power = explicit_power + dot(p.explicit_rate, p.force) +
+                             dot(vector(map.explicit_rate[p.row]), p.df);
+            for (Ord k = 0; k < 3; ++k) {
+                const auto row = 3 * p.row + k;
+                for (auto i = map.offsets[row]; i < map.offsets[row + 1]; ++i) {
+                    const auto& a = map.jacobian[static_cast<Ord>(i)];
+                    auto& q = generalized[a.column];
+                    q = q + scalar(a.coefficient) * p.df[k];
+                }
+            }
+        }
+        for (const auto& [key, value] : dj) {
+            const auto [point, axis, dof] = key;
+            auto& q = generalized[dof];
+            q = q + value * nodes.at(point).force[axis];
+        }
+        out.explicit_power = save(explicit_power);
+        Interval mapped = explicit_power;
+        for (Ord i = 0; i < map.dofs.size(); ++i) {
+            const auto& x = map.dofs[i];
+            const auto q = generalized[x.id];
+            out.generalized.push_back({x.id, save(q)});
+            mapped = mapped + scalar(x.velocity) * q +
+                     dofs.at(x.id) * recover(out.value.generalized[i].force);
+        }
+        require(!(mapped.high < power.low || power.high < mapped.low), Code::PrecisionUnresolved);
+    }
+};
+} // namespace
+numeric::Result<UnsteadyTangent> linearize_unsteady(const UnsteadyInput& input,
+                                                    const UnsteadyDirection& d,
+                                                    UnsteadyLimits limits, double residual_scale,
+                                                    std::stop_token stop) noexcept try {
+    p1::check(stop);
+    require(d.mapping == input.mapping && d.parent == input.parent, Code::StaleGeneration);
+    require(std::isfinite(residual_scale) && residual_scale > 0);
+    const bool implicit = std::holds_alternative<EliminateCirculation>(d.circulation);
+    const auto request = implicit ? endpoint::Request::Implicit : endpoint::Request::Explicit;
+    endpoint::Factor lu;
+    auto solved = endpoint::factor(input, limits, stop, request, lu);
+    if (!solved)
+        return std::unexpected(solved.error());
+    UnsteadyTangent result{};
+    result.value = std::move(*solved);
+    Action action(input, d, limits, stop, result);
+    action.history();
+    action.geometry();
+    action.equations(lu, implicit, residual_scale);
+    action.transport();
+    action.loads();
+    action.transfer();
+    p1::check(stop);
+    return result;
+} catch (const numeric::Failure& failure) {
+    return std::unexpected(failure);
+} catch (Code code) {
+    return std::unexpected(numeric::Failure(code, "unsteady.tangent"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "unsteady.tangent.storage"));
+} catch (const std::length_error&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "unsteady.tangent.size"));
+} catch (const std::out_of_range&) {
+    return std::unexpected(numeric::Failure(Code::InvalidInput, "unsteady.tangent.owner"));
+} catch (...) {
+    return std::unexpected(
+        numeric::Failure(Code::PrecisionUnresolved, "unsteady.tangent.arithmetic"));
+}
+} // namespace uvlas::aero::detail

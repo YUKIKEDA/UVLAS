@@ -1,9 +1,6 @@
-#include "aero/unsteady.hpp"
-
 #include "aero/p1_meter.hpp"
 #include "aero/p1_motion.hpp"
-
-#include <Eigen/LU>
+#include "aero/unsteady_factor.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -73,7 +70,7 @@ struct Endpoint {
     EnclosedVector save(const V& value) const {
         return {save(value[0]), save(value[1]), save(value[2])};
     }
-    void prepare() {
+    void prepare(endpoint::Request request) {
         const auto raw = bound.input();
         const auto n = raw.faces.size();
         require(n && n == in.stations.size() && density.low.m > 0);
@@ -118,6 +115,17 @@ struct Endpoint {
         if (in.parent->model().transport == Transport::Free) {
             const auto targets = p1::checked_add(in.positions.size(), bound.attached().size());
             queries = p1::checked_add(queries, p1::checked_product(2, targets));
+        }
+        if (request != endpoint::Request::Value) {
+            const Count passes = request == endpoint::Request::Implicit ? 2 : 1;
+            queries = p1::checked_add(queries, p1::checked_product(passes, n));
+            queries = p1::checked_add(queries, edges.size());
+            if (in.parent->model().transport == Transport::Free) {
+                // Current free and attached velocities, plus the parent TE.
+                // Charge parent calls at the larger current facet count.
+                queries = p1::checked_add(queries, in.positions.size());
+                queries = p1::checked_add(queries, p1::checked_product(2, bound.attached().size()));
+            }
         }
         out.usage.reservation = take(plan_p1(bound.facets().size(), wake, queries));
         p1::admit(out.usage.reservation, limits.growth.scatter.local.budget);
@@ -169,7 +177,7 @@ struct Endpoint {
     Interval residual(const Equation& row, const ScatterResult& field) const {
         return dot(row.normal, row.relative + induced(field));
     }
-    void solve() {
+    void solve(endpoint::Factor& lu) {
         // Set all bound columns (including the attached traces) to
         // zero. The remaining field is the known material wake only.
         rebuild();
@@ -203,7 +211,7 @@ struct Endpoint {
                     project(save(row[j]), limits.matrix_absolute);
         }
         p1::check(stop);
-        const Eigen::FullPivLU<Eigen::MatrixXd> lu(matrix);
+        lu.compute(matrix);
         require(lu.isInvertible(), Code::FactorizationFailed);
         const Eigen::VectorXd solved = lu.solve(rhs);
         require(solved.allFinite(), Code::LinearUnconverged);
@@ -311,7 +319,13 @@ struct Endpoint {
 };
 } // namespace
 numeric::Result<UnsteadySolution> solve_unsteady(const UnsteadyInput& input, UnsteadyLimits limits,
-                                                 std::stop_token stop) noexcept try {
+                                                 std::stop_token stop) noexcept {
+    endpoint::Factor lu;
+    return endpoint::factor(input, limits, stop, endpoint::Request::Value, lu);
+}
+numeric::Result<UnsteadySolution> endpoint::factor(const UnsteadyInput& input,
+                                                   UnsteadyLimits limits, std::stop_token stop,
+                                                   Request request, Factor& lu) noexcept try {
     p1::check(stop);
     require(input.parent && input.bound && input.mapping);
     const auto& parent = *input.parent;
@@ -325,8 +339,8 @@ numeric::Result<UnsteadySolution> solve_unsteady(const UnsteadyInput& input, Uns
             std::isfinite(limits.output_width) && limits.output_width >= 0);
     UnsteadySolution result{};
     Endpoint step(input, limits, stop, result);
-    step.prepare();
-    step.solve();
+    step.prepare(request);
+    step.solve(lu);
     step.verify();
     step.loading();
     p1::check(stop);

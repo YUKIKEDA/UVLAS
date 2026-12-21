@@ -55,6 +55,7 @@ struct BandValue {
     EdgeId trailing;
     ReleaseEpoch epoch;
     numeric::WordPair mu;
+    SignedStrength column; // resolved at this snapshot only
 };
 
 // Immutable transport block of a simultaneous residual evaluation. Even

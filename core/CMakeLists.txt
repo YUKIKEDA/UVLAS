@@ -34,6 +34,7 @@ add_library(uvlas_operators STATIC
     aero/wing_tangent.cpp
     aero/wake.cpp
     aero/unsteady.cpp
+    aero/unsteady_tangent.cpp
     aero/packet.cpp
     aero/snapshot.cpp
     aero/topology.cpp
@@ -160,3 +161,4 @@ operator_test(pg_wing coupled/test_pg_wing.cpp)
 operator_test(wing_tangent aero/test_wing_tangent.cpp)
 operator_test(wake_growth aero/test_wake.cpp)
 operator_test(unsteady aero/test_unsteady.cpp)
+operator_test(unsteady_tangent aero/test_unsteady_tangent.cpp)
