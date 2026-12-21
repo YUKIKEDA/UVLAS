@@ -3,11 +3,11 @@
 
 #include <boost/math/constants/constants.hpp>
 #include <boost/math/quadrature/gauss.hpp>
+#include <boost/multiprecision/complex_adaptor.hpp>
 #include <boost/multiprecision/cpp_dec_float.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
-#include <complex>
 #include <limits>
 
 namespace {
@@ -17,7 +17,9 @@ using uvlas::numeric::Code;
 using uvlas::numeric::WordPair;
 using Real = boost::multiprecision::number<boost::multiprecision::cpp_dec_float<60>,
                                            boost::multiprecision::et_off>;
-using C = std::complex<Real>;
+using C = boost::multiprecision::number<
+    boost::multiprecision::complex_adaptor<boost::multiprecision::cpp_dec_float<60>>,
+    boost::multiprecision::et_off>;
 using Vec = std::array<C, 3>;
 using Values = std::array<Vec, 3>;
 constexpr P1Accuracy tight{P1Precision::TwoWord, 1e-29, 1e-29};
