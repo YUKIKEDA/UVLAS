@@ -27,7 +27,7 @@ def fingerprint(group: bytes, key: bytes, value: bytes) -> str:
     prefix = (
         frame(b"uvlas.checkpoint.fingerprint")
         + frame(group)
-        + word(3 if group == b"version" else 1)
+        + word(4 if group == b"version" else 1)
         + word(1)
     )
     return hashlib.sha256(prefix + frame(key) + frame(record)).hexdigest()
@@ -53,11 +53,12 @@ def verify_fingerprints(ids: dict[str, str]) -> None:
         b"J1-ENDP/1",
         b"j1-output/1",
         b"j1-stencil/1",
-        b"execution_budget_ns_iterations_v1",
+        b"resume-budget-v1",
+        b"execution_binding_v1",
         b"execution_environment_v1",
     )
     payload = b"".join(frame(v) for v in versions)
-    if ids["version"] != fingerprint(b"version", b"j1-endpoint-v3", payload):
+    if ids["version"] != fingerprint(b"version", b"j1-endpoint-v4", payload):
         raise RuntimeError("incorrect J1 codec fingerprint")
 
 
@@ -106,7 +107,7 @@ def verify_outputs(path: Path) -> None:
     manifest = json.loads((path / "manifest.json").read_bytes())
     verify_fingerprints(manifest["fingerprints"])
     names = [c["name"] for c in manifest["chunks"]]
-    if names != sorted(set(names)) or len(names) != 117:
+    if names != sorted(set(names)) or len(names) != 118:
         raise RuntimeError("unexpected output table")
     if {f"chunk-{n}.bin" for n in names} != {p.name for p in path.glob("chunk-*")}:
         raise RuntimeError("chunk set mismatch")
@@ -131,18 +132,54 @@ def verify_outputs(path: Path) -> None:
         or env["mxcsr_control"] != 0x1F80
     ):
         raise RuntimeError("invalid environment")
-    record = (path / "chunk-execution_budget_ns_iterations_v1.bin").read_bytes()
-    version, ns, count, used, iterations, digest = struct.unpack("<5Q32s", record)
-    if (version, ns, count, iterations) != (1, 3600000000000, 20, 19):
+    record = (path / "chunk-resume-budget-v1.bin").read_bytes()
+    ns, used, count, iterations = struct.unpack("<4Q", record)
+    digest = (path / "chunk-execution_binding_v1.bin").read_bytes()
+    if (ns, count, iterations) != (3600000000000, 20, 19):
         raise RuntimeError("incorrect execution limits")
     if not 6000000000 <= used < ns:
         raise RuntimeError("incorrect execution budget")
-    if digest != hashlib.sha256(stencil(path, 1)).digest():
+    if digest != hashlib.sha256(stencil(path, 1) + record).digest():
         raise RuntimeError("budget refers to a different endpoint")
     for word in ("hi", "lo"):
         data = (path / f"chunk-j1_dh_gamma_m2_s2_{word}.bin").read_bytes()
         if not math.isfinite(struct.unpack("<d", data)[0]):
             raise RuntimeError("invalid circulation derivative")
+
+
+def restart_cases(path: Path, declaration: bytes) -> None:
+    # The fixture exercises Case selection and SI resource policy. The physical
+    # two-step trial remains a separately prepared input in endpoint_history.
+    doc = json.loads(Path(sys.argv[3]).read_bytes())
+    del doc["initial"]
+    doc["restart"] = {
+        "directory": "checkpoint-1",
+        "manifest_sha256": declaration.hex(),
+        "compatibility": "same_environment_bitwise",
+        "budget": [],
+    }
+
+    def write(name: str) -> None:
+        case = path / (name + ".json")
+        case.write_text(json.dumps(doc), encoding="utf-8")
+        catalog = json.loads(subprocess.check_output([sys.argv[2], "si-catalog", case]))
+        catalog["schema"] = "uvlas.si-requirements/1"
+        for row in catalog["quantities"]:
+            row.update(si_scale="1", absolute="1e-15", relative="1e-15")
+        (path / (name + ".si")).write_text(json.dumps(catalog), encoding="utf-8")
+
+    doc["resources"]["maximum_wall_seconds"] = 1800.1250000009
+    doc["resources"]["maximum_total_iterations"] = 21
+    write("restart")
+    doc["resources"]["maximum_total_iterations"] = 18
+    write("limited")
+    doc["resources"]["maximum_total_iterations"] = 21
+    doc["resources"]["maximum_wall_seconds"] = 6
+    write("expired")
+    doc["resources"]["maximum_wall_seconds"] = 1800
+    doc["restart"]["compatibility"] = "qualified_cross_environment"
+    doc["restart"]["budget"] = [obs["budget"] for obs in doc["observations"]]
+    write("cross")
 
 
 def main() -> None:
@@ -156,8 +193,20 @@ def main() -> None:
             raise RuntimeError("uncommitted directory leaked")
         declaration = hashlib.sha256((checkpoint / "manifest.json").read_bytes()).digest()
         (path / "declared.bin").write_bytes(declaration)
+        restart_cases(path, declaration)
         subprocess.run([binary, "Resume J1 from the first image"], cwd=path, check=True)
         expected = (path / "continuous.bin").read_bytes()
+        first = (checkpoint / "chunk-resume-budget-v1.bin").read_bytes()
+        second = (path / "checkpoint-2" / "chunk-resume-budget-v1.bin").read_bytes()
+        ns, used, count, iterations = struct.unpack("<4Q", second)
+        if (ns, count, iterations) != (1800125000000, 20, 19) or not struct.unpack("<4Q", first)[
+            1
+        ] < used < ns:
+            raise RuntimeError("the second checkpoint lost the tighter Case limit or elapsed time")
+        if (
+            path / "checkpoint-2" / "chunk-execution_binding_v1.bin"
+        ).read_bytes() != hashlib.sha256(expected + second).digest():
+            raise RuntimeError("second budget does not belong to the continuous endpoint")
         if stencil(path / "checkpoint-2", 2) != expected:
             raise RuntimeError("second checkpoint differs from continuous execution")
         if not expected or expected != (path / "resumed.bin").read_bytes():

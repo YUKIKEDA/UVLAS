@@ -194,12 +194,14 @@ numeric::Result<Chunks> j1_chunks(const J1RunView& run, coupled::transfer::Key k
         auto environment = take(environment_chunk(
             std::min(limits.chunks.chunk_bytes, limits.chunks.total_bytes), stop));
         charge(limits.chunks, environment.bytes.size());
-        charge(limits.chunks, 72);
+        charge(limits.chunks, 32);
+        charge(limits.chunks, 32);
         auto out = take(
             endpoint_chunks(run.model, endpoint.action, endpoint.recovered, limits.chunks, stop));
         auto record = take(execution_chunk(image, execution, stop));
         out.insert(out.begin(), std::move(environment));
-        out.insert(out.begin(), std::move(record));
+        out.insert(out.begin(), std::move(record.binding));
+        out.push_back(std::move(record.budget));
         for (auto& c : blocks)
             out.push_back(std::move(c));
         return out;
@@ -213,8 +215,12 @@ numeric::Result<RestartedJ1> resume_j1_chunks(const J1RunView& run,
         Work work{limits.chunks.work, stop};
         work.charge();
         require(chunks.size() <= limits.chunks.chunks, limit);
-        require(chunks.size() > names.size() + 2);
+        require(chunks.size() > names.size() + 3);
         const auto blocks = chunks.last(names.size());
+        const auto& record = chunks[chunks.size() - blocks.size() - 1];
+        require(chunks.front().name == "execution_binding_v1" &&
+                chunks[1].name == "execution_environment_v1" && record.name == "resume-budget-v1");
+        charge(limits.chunks, record.bytes.size());
         charge(limits.chunks, chunks.front().bytes.size());
         charge(limits.chunks, chunks[1].bytes.size());
         if (auto env = check_environment(chunks[1], stop); !env)
@@ -223,7 +229,7 @@ numeric::Result<RestartedJ1> resume_j1_chunks(const J1RunView& run,
             charge(limits.chunks, c.bytes.size());
         j1::EndpointLayout plan;
         auto image = join(blocks, plan, limits.history.bytes, work);
-        auto execution = take(resume_execution(chunks.front(), image, budget.validated,
+        auto execution = take(resume_execution(record, chunks.front(), image, budget.validated,
                                                budget.current, budget.host_nanoseconds, stop));
         Reader header{work, image};
         (void)header.word();
@@ -235,7 +241,7 @@ numeric::Result<RestartedJ1> resume_j1_chunks(const J1RunView& run,
                                                   limits.history, stop, &run.start));
         require(plan == take(j1::endpoint_layout(endpoint, force, run.replay, image, limits.history,
                                                  stop)));
-        const auto outputs = chunks.subspan(2, chunks.size() - 2 - blocks.size());
+        const auto outputs = chunks.subspan(2, chunks.size() - 3 - blocks.size());
         auto verified = check_endpoint_chunks(run.model, endpoint.action, endpoint.recovered,
                                               outputs, limits.chunks, stop);
         if (!verified)

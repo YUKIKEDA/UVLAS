@@ -201,8 +201,6 @@ operator_test(initial_history coupled/test_initial_history.cpp)
 operator_test(recovery_j1 coupled/test_recovery_j1.cpp)
 operator_test(endpoint_chunks io/test_endpoint_chunks.cpp)
 operator_test(endpoint_history coupled/test_endpoint_history.cpp)
-add_test(NAME endpoint_process COMMAND "${Python3_EXECUTABLE}" -B
-    "${CMAKE_CURRENT_SOURCE_DIR}/coupled/endpoint_process.py" $<TARGET_FILE:endpoint_history>)
 operator_test(known_spectrum numeric/test_known_spectrum.cpp)
 operator_test(induction aero/test_induction.cpp)
 operator_test(input_document io/test_document.cpp)
@@ -354,6 +352,10 @@ if(UVLAS_OPERATOR_PYTHON)
         $<TARGET_FILE_DIR:_restart_probe> "${schema_inputs}/structural_static.json")
 endif()
 add_dependencies(uvlas_cli schema_fixtures)
+add_dependencies(endpoint_history uvlas_cli)
+add_test(NAME endpoint_process COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/coupled/endpoint_process.py" $<TARGET_FILE:endpoint_history>
+    $<TARGET_FILE:uvlas_cli> "${schema_inputs}/coupled_transient.json")
 add_test(NAME catalog_cli COMMAND "${Python3_EXECUTABLE}" -I -B
     "${CMAKE_CURRENT_SOURCE_DIR}/app/test_catalog.py" $<TARGET_FILE:uvlas_cli> "${schema_inputs}")
 if(UVLAS_OPERATOR_PYTHON)

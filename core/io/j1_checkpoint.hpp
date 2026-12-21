@@ -1,4 +1,5 @@
 #pragma once
+#include "io/checked_case.hpp"
 #include "io/checkpoint_directory.hpp"
 #include "io/stencil_chunks.hpp"
 
@@ -19,4 +20,18 @@ save_j1_checkpoint(const std::filesystem::path& parent, std::uint64_t number, co
 resume_j1_checkpoint(const std::filesystem::path& parent, checkpoint_detail::SavedDirectory,
                      const J1RunView&, ResumeBudget, J1CheckpointLimits,
                      const std::stop_token& stop = {}) noexcept;
+// Internal Case-selected restart. The caller supplies the prepared SI run.
+// Its public mapping and cross-environment qualification remain separate.
+struct CaseReplayLimits {
+    StencilLimits stencil;
+    structure::PgTraceLimits fields;
+    checkpoint_detail::RestartLimits acquisition;
+    QuantityLimits conversion;
+};
+[[nodiscard]] numeric::Result<RestartedJ1>
+resume_j1_case(const CheckedCase&, const SiRows&, const J1RunView&,
+               numeric::ExecutionBudget::Clock::time_point validated,
+               std::optional<std::uint64_t> host_nanoseconds, CaseReplayLimits,
+               std::optional<checkpoint_detail::RestartIssue>&,
+               const std::stop_token& stop = {}) noexcept;
 } // namespace uvlas::io

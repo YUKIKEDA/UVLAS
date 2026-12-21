@@ -1,5 +1,6 @@
 #include "io/static_numerics.hpp"
 
+#include "io/execution_limit.hpp"
 #include "io/external_detail.hpp"
 
 #include <algorithm>
@@ -121,11 +122,7 @@ struct Parameters {
     numeric::ExecutionLimit execution(NodeView resources) {
         const auto wall = value(field(resources, "maximum_wall_seconds"), true);
         const auto total = integer(here(field(resources, "maximum_total_iterations")));
-        check(total >= 0);
-        const boost::multiprecision::cpp_int nanos =
-            numerator(wall) * 1000000000 / denominator(wall);
-        admit(nanos <= std::numeric_limits<U>::max());
-        return {nanos.convert_to<U>(), static_cast<U>(total)};
+        return execution_limit(wall, total);
     }
     StaticNumerics run(const FieldCatalog& catalog) {
         tick();
