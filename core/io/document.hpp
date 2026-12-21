@@ -84,6 +84,7 @@ using Value = std::variant<std::monostate, bool, std::string_view, std::int64_t,
 /// Borrows the immutable document. Do not retain across owner move or destruction.
 class NodeView {
 public:
+    bool operator==(const NodeView&) const noexcept = default;
     [[nodiscard]] std::int64_t ordinal() const noexcept;
     [[nodiscard]] Value value() const noexcept;
     [[nodiscard]] std::size_t size() const noexcept;

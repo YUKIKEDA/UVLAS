@@ -19,6 +19,7 @@ add_library(uvlas_operators STATIC
     io/document.cpp
     io/document_plan.cpp
     io/si_exact.cpp
+    io/si_map.cpp
     io/unit_recipe.cpp
     numeric/precision.cpp
     structure/beam.cpp
@@ -55,3 +56,4 @@ operator_test(induction aero/test_induction.cpp)
 operator_test(input_document io/test_document.cpp)
 operator_test(pg_rank structure/test_pg_rank.cpp)
 operator_test(beam structure/test_beam.cpp)
+operator_test(si_map io/test_si_map.cpp)

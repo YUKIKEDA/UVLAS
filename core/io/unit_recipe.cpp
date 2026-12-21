@@ -154,6 +154,30 @@ void multiply(cpp_int& result, unsigned base, U exponent) {
 }
 } // namespace
 
+numeric::Result<int> requirement_sign(SiLiteral token, TokenLimits limits) noexcept try {
+    std::string_view mantissa;
+    if (const auto* decimal = std::get_if<DecimalLiteral>(&token)) {
+        const auto text = decimal->spelling;
+        if (text.size() > limits.bytes)
+            throw exhausted;
+        mantissa = text.substr(0, parse(text, limits).end);
+    } else {
+        const auto fraction = std::get<RequirementFraction>(token);
+        if (fraction.numerator.size() > limits.bytes ||
+            fraction.denominator.size() > limits.bytes - fraction.numerator.size())
+            throw exhausted;
+        validate_fraction(fraction.numerator, fraction.denominator, true, limits);
+        mantissa = fraction.numerator;
+    }
+    if (mantissa.find_first_of("123456789") == std::string_view::npos)
+        return 0;
+    return mantissa.starts_with('-') ? -1 : 1;
+} catch (Code reason) {
+    return std::unexpected(Failure(reason, "si.sign"));
+} catch (...) {
+    return std::unexpected(Failure(invalid, "si.sign"));
+}
+
 SiRecipe::SiRecipe(SiRecipe&& other) noexcept
     : units_(other.units_),
       dimension_(other.dimension_),
