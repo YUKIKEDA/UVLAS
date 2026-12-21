@@ -1,5 +1,7 @@
 #include "coupled/static_newton.hpp"
 
+#include "coupled/static_criteria.hpp"
+
 #include <Eigen/SparseLU>
 
 #include <algorithm>
@@ -37,17 +39,6 @@ double norm(const Balance& b) {
     for (std::size_t i = 0; i < 3 * b.free_width.size(); ++i)
         result =
             std::max(result, as_double(abs(entry(b.dual.free_force, i)) + entry(b.free_width, i)));
-    return result;
-}
-double change(const State& a, const State& b) {
-    double result = 0;
-    for (unsigned i = 0; i < 3; ++i) {
-        auto value = [&](const State& state) {
-            const auto& f = state.wing.force[i];
-            return finite(std::ldexp(f.center.hi + f.center.lo, f.exponent));
-        };
-        result = std::max(result, std::abs(value(a) - value(b)));
-    }
     return result;
 }
 class Linear final : public numeric::KrylovOperator {
@@ -97,7 +88,7 @@ class Linear final : public numeric::KrylovOperator {
                 total = -entry(base.dual.free_force, i) - total;
                 const Q uncertainty = entry(base.free_width, i) + entry(air.free_width, i) +
                                       system.tangent_error * magnitude;
-                if (uncertainty > Q(limits.force_scale) * Q(limits.force_relative) / 100)
+                if (uncertainty > detail::allowance(base, i, limits) / 100)
                     throw Failure(Code::PrecisionUnresolved, "j1.newton.width");
             }
             y[i] = as_double(total);
@@ -175,6 +166,14 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
         !options.iterations || options.iterations > 30 || !options.line_trials ||
         options.line_trials > 12)
         throw Failure(Code::InvalidInput, "j1.newton.policy");
+    if (options.criteria) {
+        const auto& c = *options.criteria;
+        if (c.absolute < 0 || c.relative < 0 || c.correction < 0 || c.nonpenetration <= 0)
+            throw Failure(Code::InvalidInput, "j1.newton.criteria");
+        for (unsigned k = 0; k < 3; ++k)
+            if (c.position[k] <= 0 || c.force[k] <= 0)
+                throw Failure(Code::InvalidInput, "j1.newton.criteria");
+    }
     Equilibrium out{};
     const auto integration =
         take(PlateIntegration::prepare(trial, options.primary, options.independent, 256,
@@ -187,21 +186,18 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
     out.solution = take(test(seed));
     out.free.assign(seed.values.begin(), seed.values.end());
     auto current = norm(out.solution);
-    const double bound = finite(options.force_relative * options.force_scale);
     out.history.push_back({current, 0, 0, 0, 0});
-    if (current <= bound)
+    if (detail::balanced(out.solution, options))
         return out;
     const auto& assembly = integration.stiffness();
-    const V scales(3 * out.free.size(), options.force_scale);
     for (unsigned it = 0; it < options.iterations; ++it) {
         auto matrix = take(assembly.assemble({seed.id, out.free}, options.assembly, stop));
         Linear op(trial, out.solution, flow, options, std::move(matrix));
+        const auto scales = detail::scales(out.solution, options);
         const auto step =
             take(numeric::gmres(op, scales, options.force_relative / 20, options.krylov, stop));
-        double largest = 0;
-        for (std::size_t i = 0; i < step.value.size(); ++i)
-            largest = std::max(largest, std::abs(step.value[i]) + std::abs(step.low[i]));
-        const double correction = finite(largest / options.length_scale);
+        const auto change = detail::correction(step, options);
+        const double correction = as_double(change);
         const double initial_merit = op.merit(out.solution, stop);
         double fraction = 1;
         bool accepted = false;
@@ -218,9 +214,12 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
                 throw candidate.error();
             }
             const auto error = norm(*candidate);
-            const auto observation = finite(change(out.solution, *candidate) / options.force_scale);
-            const bool done = error <= bound && correction <= options.correction_relative &&
-                              observation <= options.observation_relative && fraction == 1;
+            const auto movement = detail::observation(out.solution, *candidate, options);
+            const auto observation = as_double(movement);
+            const bool done = detail::balanced(*candidate, options) &&
+                              change <= Q(options.correction_relative) &&
+                              (!options.criteria || change <= options.criteria->correction) &&
+                              movement <= Q(options.observation_relative) && fraction == 1;
             if (!done && op.merit(*candidate, stop) > (1 - 1e-4 * fraction) * initial_merit)
                 continue;
             out.solution = std::move(*candidate);
