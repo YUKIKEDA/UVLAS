@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -21,7 +22,7 @@ void admit(const Q& error, const Q& max, Q& peak) {
         throw Failure(Code::PrecisionUnresolved, "pg.wing.conversion");
     peak = std::max(peak, error);
 }
-WordPair pack(const Q& x, const Q& max, Q& peak) {
+WordPair rounded(const Q& x, Q& gap) {
     const auto hi = x.convert_to<double>();
     if (!std::isfinite(hi))
         throw Failure(Code::PrecisionUnresolved, "pg.wing.high");
@@ -29,22 +30,75 @@ WordPair pack(const Q& x, const Q& max, Q& peak) {
     const auto lo = rem.convert_to<double>();
     if (!std::isfinite(lo))
         throw Failure(Code::PrecisionUnresolved, "pg.wing.low");
-    admit(abs(rem - Q(lo)), max, peak);
+    gap = abs(rem - Q(lo));
     return {hi, lo};
+}
+WordPair pack(const Q& x, const Q& limit, Q& peak) {
+    Q gap;
+    const auto result = rounded(x, gap);
+    admit(gap, limit, peak);
+    return result;
 }
 Q scalar(const Scalar& x) {
     if (!isfinite(x))
         throw Failure(Code::Nonfinite, "pg.wing.chart");
     return x.convert_to<Q>();
 }
-Q rational_root(const Q& g) {
-    if (g <= 0)
-        throw Failure(Code::GeometryInvalid, "pg.wing.metric");
-    const Q root = Q(sqrt(numerator(g))) / sqrt(denominator(g));
-    if (root * root != g)
-        throw Failure(Code::PrecisionUnsupported, "pg.wing.radical");
-    return root;
+using R = structure::PgRadical;
+using Z = boost::multiprecision::cpp_int;
+void axpy(R& y, const Q& w, const R& x) {
+    y.a += x.a * w;
+    y.b += x.b * w;
 }
+R product(const R& x, const R& y, const Q& g) {
+    return {x.a * y.a + g * x.b * y.b, x.a * y.b + x.b * y.a};
+}
+// Preserve the shared radical until the complete row is contracted. In
+// particular, cancellation of an irrational coefficient can be exact.
+class Root {
+    Q g, lo, hi;
+    unsigned bits = 0;
+    void refine() {
+        if (bits >= 4096)
+            throw Failure(Code::PrecisionUnresolved, "pg.wing.radical");
+        bits = bits ? std::min(2U * bits, 4096U) : 192U;
+        const Z scale = Z(1) << bits;
+        const Z integer = (numerator(g) << (2 * bits)) / denominator(g);
+        const Z r = sqrt(integer);
+        lo = Q(r) / scale;
+        hi = Q(r + 1) / scale;
+    }
+
+public:
+    explicit Root(const Q& metric) : g(metric) {
+        if (g <= 0)
+            throw Failure(Code::GeometryInvalid, "pg.wing.metric");
+        lo = Q(sqrt(numerator(g))) / sqrt(denominator(g));
+        if (lo * lo == g)
+            hi = lo;
+        else
+            refine();
+    }
+    WordPair convert(const R& x, const Q& limit, Q& peak, const std::optional<Q>& fixed = {}) {
+        for (;;) {
+            const Q mid = x.a + x.b * (lo + hi) / 2;
+            const Q radius = abs(x.b) * (hi - lo) / 2;
+            Q gap{};
+            WordPair pair{};
+            if (fixed)
+                gap = abs(mid - *fixed);
+            else
+                pair = rounded(mid, gap);
+            if (gap + radius <= limit) {
+                admit(gap + radius, limit, peak);
+                return pair;
+            }
+            if (radius == 0 || limit == 0 || (fixed && gap - radius > limit))
+                throw Failure(Code::PrecisionUnresolved, "pg.wing.enclosure");
+            refine();
+        }
+    }
+};
 } // namespace
 numeric::Result<Prepared> prepare(Patch patch, Motion state, TopologyInput mesh, Widths width,
                                   ContactLimits limits, std::uint64_t actions,
@@ -109,36 +163,35 @@ numeric::Result<Prepared> prepare(Patch patch, Motion state, TopologyInput mesh,
     auto sample = [&](std::size_t p, Point* point) {
         const auto& site = patch.sites[p];
         const auto& geo = rows.geometry[p];
-        const Q root = rational_root(geo.g);
-        auto real = [&](const structure::PgRadical& r) -> Q { return r.a + r.b * root; };
-        PgTriple x{}, v{}, c{}, s{};
+        Root root(geo.g);
+        structure::PgVector x{}, v{}, c{}, s{};
         std::vector<WordPair> coefficients;
         for (std::size_t i = 0; i < n; ++i) {
             tick();
             const auto& a = rows.shapes[p * n + i];
-            const Q w = real(a.value);
-            Q dc{}, ds{};
+            const auto& w = a.value;
+            R dc{}, ds{};
             if (point)
-                coefficients.push_back(pack(w, width.coefficient, error.coefficient));
+                coefficients.push_back(root.convert(w, width.coefficient, error.coefficient));
             else
                 for (unsigned j = 0; j < 3; ++j)
                     for (unsigned k = 0; k < 2; ++k) {
-                        const Q d = real(a.gradient[j]) * real(geo.jacobian[j][k]);
-                        dc += d * scalar(site.chord[k]);
-                        ds += d * scalar(site.span[k]);
+                        const auto d = product(a.gradient[j], geo.jacobian[j][k], geo.g);
+                        axpy(dc, scalar(site.chord[k]), d);
+                        axpy(ds, scalar(site.span[k]), d);
                     }
             for (unsigned j = 0; j < 3; ++j) {
-                x[j] += w * state.q[i][j];
-                v[j] += w * state.v[i][j];
-                c[j] += dc * state.q[i][j];
-                s[j] += ds * state.q[i][j];
+                axpy(x[j], state.q[i][j], w);
+                axpy(v[j], state.v[i][j], w);
+                axpy(c[j], state.q[i][j], dc);
+                axpy(s[j], state.q[i][j], ds);
             }
         }
         aero::detail::Station st{{site.id}, {}, {}, {}, {}};
         for (unsigned j = 0; j < 3; ++j) {
-            st.location[j] = pack(x[j], width.metres, error.metres);
+            st.location[j] = root.convert(x[j], width.metres, error.metres);
             if (point) {
-                point->reference[j] = pack(real(geo.position[j]), width.metres, error.metres);
+                point->reference[j] = root.convert(geo.position[j], width.metres, error.metres);
                 point->current[j] = st.location[j];
                 Q speed = 0;
                 for (std::size_t i = 0; i < n; ++i) {
@@ -150,12 +203,12 @@ numeric::Result<Prepared> prepare(Patch patch, Motion state, TopologyInput mesh,
                     terms.push_back({dof.id, w});
                     speed += exact(w) * exact(dof.velocity);
                 }
-                admit(abs(speed - v[j]), width.speed, error.speed);
+                root.convert(v[j], width.speed, error.speed, speed);
                 offsets.push_back(static_cast<numeric::Index>(terms.size()));
             } else {
-                st.surface_velocity[j] = pack(v[j], width.speed, error.speed);
-                st.chord_tangent[j] = pack(c[j], width.tangent, error.tangent);
-                st.span_tangent[j] = pack(s[j], width.tangent, error.tangent);
+                st.surface_velocity[j] = root.convert(v[j], width.speed, error.speed);
+                st.chord_tangent[j] = root.convert(c[j], width.tangent, error.tangent);
+                st.span_tangent[j] = root.convert(s[j], width.tangent, error.tangent);
             }
         }
         if (!point)
