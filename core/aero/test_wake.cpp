@@ -1,6 +1,133 @@
 #include "aero/test_wake_support.hpp"
+#include "aero/wake_history.hpp"
+
+#include <boost/hash2/sha2.hpp>
+
+#include <bit>
 namespace {
 using namespace uvlas::aero::wake_test;
+constexpr WakeHistoryLimits history_cap{1000000, budget};
+WakeBytes save_block(const WakeGrowth& w) {
+    auto result = save_wake_history(w, {42}, history_cap);
+    REQUIRE(result);
+    return std::move(*result);
+}
+TEST_CASE("Restored wake continues the birth and BDF2 stencils without its original owner",
+          "[aero][IO4-06][UW-D03][UW-D04][J1-D08]") {
+    Frame a(0, true), b(1, true), c(2, true);
+    b.gamma[0].gamma.lo = 0x1p-69;
+    auto zero = value(WakeGrowth::start(model(), a.input(), budget));
+    auto one = value(zero->trial(b.input(), proposal(1), budget));
+    auto two = value(one->trial(c.input(), proposal(2), budget));
+    auto initial =
+        value(restore_wake_history({model(), {0}, {42}}, a.bound, save_block(*zero), history_cap));
+    const auto bytes = save_block(*one);
+    REQUIRE(save_block(*value(initial->trial(b.input(), proposal(1), budget))) == bytes);
+    zero.reset();
+    one.reset();
+    auto resumed = value(restore_wake_history({model(), {1}, {42}}, b.bound, bytes, history_cap));
+    auto replay = value(resumed->trial(c.input(), proposal(2), budget));
+    REQUIRE(replay->prior_circulation()[0].gamma.lo == 0x1p-69);
+    REQUIRE(replay->bands()[7].mu.lo == -0x1p-69);
+    auto saved = save_block(*two);
+    REQUIRE(save_block(*replay) == saved);
+    const WakeHistoryKey key{model(), {2}, {42}};
+    auto exact = history_cap;
+    exact.bytes = saved.size();
+    auto restored = value(restore_wake_history(key, c.bound, saved, exact));
+    saved.clear();
+    REQUIRE(save_block(*restored) == save_block(*two));
+    REQUIRE(save_wake_history(*restored, {42}, exact));
+    --exact.bytes;
+    const auto short_save = save_wake_history(*two, {42}, exact);
+    REQUIRE_FALSE(short_save);
+    REQUIRE(short_save.error().code == Code::ResourceExceeded);
+    const auto block = save_block(*two);
+    auto failure = [&](WakeHistoryKey k, WakeHistoryLimits limits, Code code,
+                       std::stop_token token = {}) {
+        const auto r = restore_wake_history(k, c.bound, block, limits, token);
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().code == code);
+    };
+    failure(key, exact, Code::ResourceExceeded);
+    exact = history_cap;
+    exact.growth.material_points = 11;
+    failure(key, exact, Code::ResourceExceeded);
+    std::stop_source cancel;
+    cancel.request_stop();
+    failure(key, history_cap, Code::Cancelled, cancel.get_token());
+    const auto cancelled = save_wake_history(*two, {42}, history_cap, cancel.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
+    for (auto field : {&GrowthModel::step, &GrowthModel::radius}) {
+        auto altered = key;
+        (altered.model.*field).lo = 0x1p-70;
+        failure(altered, history_cap, Code::CheckpointIncompatible);
+    }
+    failure({model(Transport::Free), {2}, {42}}, history_cap, Code::CheckpointIncompatible);
+    failure({model(), {1}, {42}}, history_cap, Code::StaleGeneration);
+    failure({model(), {2}, {43}}, history_cap, Code::StaleGeneration);
+    auto other = model();
+    ++other.id.value;
+    failure({other, {2}, {42}}, history_cap, Code::StaleGeneration);
+    other = model();
+    ++other.input_revision;
+    failure({other, {2}, {42}}, history_cap, Code::StaleGeneration);
+    REQUIRE_FALSE(restore_wake_history(key, Frame(2).bound, block, history_cap));
+    REQUIRE_FALSE(restore_wake_history(key, b.bound, block, history_cap));
+    REQUIRE_FALSE(restore_wake_history(key, {}, block, history_cap));
+    REQUIRE(save_block(*value(resumed->trial(c.input(), proposal(2), budget))) == block);
+}
+TEST_CASE("Freshly checksummed records must still satisfy physical wake identity and transport",
+          "[aero][IO4-06][UW-D03][UW-D04][J1-D08]") {
+    Frame a(0, true), b(1, true), c(2, true);
+    auto zero = value(WakeGrowth::start(model(), a.input(), budget));
+    auto one = value(zero->trial(b.input(), proposal(1), budget));
+    auto two = value(one->trial(c.input(), proposal(2), budget));
+    auto data = save_block(*two);
+    const WakeHistoryKey key{model(), {2}, {42}};
+    auto reject = [&](WakeBytes copy, bool reseal = true) {
+        if (reseal) {
+            boost::hash2::sha2_256 hash;
+            hash.update(copy.data(), copy.size());
+            const auto tag = hash.result();
+            copy.insert(copy.end(), tag.begin(), tag.end());
+        }
+        auto result = restore_wake_history(key, c.bound, copy, history_cap);
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == Code::CheckpointCorrupt);
+    };
+    data.back() ^= 1;
+    reject(data, false);
+    data.resize(data.size() - 32);
+    // Independent offsets in the two-wing record: 4 current and 4
+    // prior columns, 12 bands, 6 mature rows and 6 birth rows.
+    constexpr Ord gamma = 136, prior = gamma + 4 * 24 + 8, band = prior + 4 * 24 + 8,
+                  row = band + 12 * 32 + 8, birth = row + 6 * 176, vel = birth + 6 * 128 + 8;
+    REQUIRE(data.size() > vel + 6 * 96);
+    for (auto i : {gamma, prior + 16, band, band + 8, band + 4 * 32 + 24, band + 8 * 32 + 16, row,
+                   row + 8, row + 16, row + 30, row + 78, row + 120, row + 134, birth + 120,
+                   vel + 31, vel + 6 * 96 + 8, data.size() - 1}) {
+        CAPTURE(i);
+        auto copy = data;
+        copy.at(i) ^= 1;
+        reject(std::move(copy));
+    }
+    auto missing = data;
+    missing.erase(missing.begin() + row, missing.begin() + row + 176);
+    reject(std::move(missing));
+    data.push_back(0);
+    reject(std::move(data));
+}
+
+void identical(const P1Enclosure& a, const P1Enclosure& b) {
+    using U = std::uint64_t;
+    REQUIRE(std::bit_cast<U>(a.center.hi) == std::bit_cast<U>(b.center.hi));
+    REQUIRE(std::bit_cast<U>(a.center.lo) == std::bit_cast<U>(b.center.lo));
+    REQUIRE(std::bit_cast<U>(a.radius) == std::bit_cast<U>(b.radius));
+    REQUIRE(a.exponent == b.exponent);
+}
+
 TEST_CASE("Material rows release once from a shared TE and keep signed P1 traces",
           "[aero][UW-D03][UW-D04][UW-D08][J1-D01]") {
     Frame a(0, true), b(1, true), c(2, true);
@@ -160,7 +287,7 @@ TEST_CASE("Free transport uses all bound and P1 sheets and parent TE fluid veloc
 // Solve the six first-step positions by a separate fixed-point
 // integration, then exercise the second-step residual off solution.
 TEST_CASE("Second free strip transports the original signed material history",
-          "[aero][UW-D03][UW-D04][J1-D01]") {
+          "[aero][IO4-06][UW-D03][UW-D04][J1-D01]") {
     Frame a(0), b(1), c(2);
     auto start = value(WakeGrowth::start(model(Transport::Free), a.input(), budget));
     auto x = proposal(1);
@@ -187,6 +314,19 @@ TEST_CASE("Second free strip transports the original signed material history",
     REQUIRE(first->transport_converged());
     const auto second = value(first->trial(c.input(), proposal(2), budget));
     REQUIRE_FALSE(second->transport_converged());
+    auto rejected = save_wake_history(*second, {42}, history_cap);
+    REQUIRE_FALSE(rejected);
+    REQUIRE(rejected.error().code == Code::NonlinearUnconverged);
+    auto restored = value(restore_wake_history({model(Transport::Free), {1}, {42}}, b.bound,
+                                               save_block(*first), history_cap));
+    const auto replay = value(restored->trial(c.input(), proposal(2), budget));
+    REQUIRE(replay->rows().size() == second->rows().size());
+    for (Ord i = 0; i < second->rows().size(); ++i)
+        for (Ord k = 0; k < 3; ++k) {
+            identical(replay->rows()[i].velocity[k], second->rows()[i].velocity[k]);
+            identical(replay->rows()[i].residual[k], second->rows()[i].residual[k]);
+        }
+
     REQUIRE(second->rows().size() == 12);
     for (Ord i = 0; i < 6; ++i) {
         const Ord w = i / 3, j = i % 3;
