@@ -40,6 +40,7 @@ add_library(uvlas_operators STATIC
     io/schema.cpp
     io/schema_dimensions.cpp
     coupled/startup.cpp
+    coupled/pg_transfer.cpp
     io/document.cpp
     io/document_plan.cpp
     io/si_exact.cpp
@@ -134,3 +135,4 @@ target_compile_definitions(references PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inpu
 operator_test(pg_trace structure/test_pg_trace.cpp)
 operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
 operator_test(pg_material structure/test_pg_material.cpp)
+operator_test(pg_transfer coupled/test_pg_transfer.cpp)
