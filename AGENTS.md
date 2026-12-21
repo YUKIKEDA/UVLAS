@@ -2,6 +2,10 @@
 
 実務で利用できる品質のUVLM–ANCFシェル連成ソルバー（C++23、CLIとPython）。実務範囲・品質を、学習目的や小規模デモへ置き換えない。このファイルが入口。人向けの手順は [CONTRIBUTING.md](CONTRIBUTING.md)、守るべき規則は `.cursor/rules/` にある。
 
+## 新ソルバーの作業範囲
+
+[新設計](docs/plans/solver-redesign.md)と[製品のWBS](docs/plans/active-package-progress.md)を使う。利用者の決定と製品要求を維持する。以下の旧実装向け仕様・IM実装順・終了審査は過去の参照用で、新ソルバーに旧内部型・演算方式・ABIの互換性を課さない。旧実装の試験結果で新製品の合格を主張しない。
+
 ## 正本
 
 | 知りたいこと | 場所 |
