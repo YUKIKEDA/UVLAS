@@ -1,23 +1,9 @@
-#include "structure/pg_history.hpp"
-
-#include "structure/pg_chart_detail.hpp"
-
-#include <string>
+#include "structure/pg_history_detail.hpp"
 
 namespace uvlas::structure::shell {
 namespace {
-using namespace chart_detail;
-using Bytes = std::span<const unsigned char>;
-using Z = boost::multiprecision::cpp_int;
+using namespace history_detail;
 constexpr std::array<unsigned char, 8> tag{'P', 'G', '-', 'B', 'D', 'F', '2', 1};
-constexpr auto corrupt = Code::CheckpointCorrupt;
-constexpr auto incompatible = Code::CheckpointIncompatible;
-constexpr auto limit = Code::ResourceExceeded;
-
-void require(bool ok, Code code = corrupt) {
-    if (!ok)
-        throw code;
-}
 template <class F>
 auto run(const F& call) noexcept -> numeric::Result<decltype(call())> {
     try {
@@ -40,113 +26,6 @@ T take(numeric::Result<T> value) {
         throw value.error();
     return std::move(*value);
 }
-
-PgTraceId checksum(Bytes bytes, Work& work) {
-    boost::hash2::sha2_256 hash;
-    while (!bytes.empty()) {
-        const auto part = bytes.first(std::min<std::size_t>(bytes.size(), 65536));
-        work.charge(part.size());
-        hash.update(part.data(), part.size());
-        bytes = bytes.subspan(part.size());
-    }
-    PgTraceId result{};
-    std::ranges::copy(hash.result(), result.begin());
-    return result;
-}
-
-// Internal v1. All words and frame lengths are little endian u64. Rationals
-// are reduced signed numerator and positive denominator in decimal ASCII.
-struct Writer {
-    Work& work;
-    Size remaining;
-    PlateBytes* dst;
-    void raw(Bytes value) {
-        require(value.size() <= remaining, limit);
-        remaining -= value.size();
-        work.charge(value.size());
-        if (dst)
-            dst->insert(dst->end(), value.begin(), value.end());
-    }
-    void word(Size v) {
-        std::array<unsigned char, 8> b{};
-        for (auto& x : b) {
-            x = static_cast<unsigned char>(v & 255U);
-            v >>= 8;
-        }
-        raw(b);
-    }
-    void integer(const std::string& s) {
-        word(s.size());
-        raw({reinterpret_cast<const unsigned char*>(s.data()), s.size()});
-    }
-    void scalar(const Q& x) {
-        work.check(x);
-        integer(numerator(x).str());
-        integer(denominator(x).str());
-    }
-    void values(const PgValues& x) {
-        for (const auto& v : x)
-            for (const auto& q : v)
-                scalar(q);
-    }
-};
-
-struct Reader {
-    Work& work;
-    Bytes bytes;
-    Bytes raw(Size n) {
-        require(n <= bytes.size());
-        work.charge(n);
-        auto part = bytes.first(n);
-        bytes = bytes.subspan(n);
-        return part;
-    }
-    Size word() {
-        auto s = raw(8);
-        Size v = 0;
-        for (auto i = s.size(); i > 0; --i)
-            v = (v << 8) | s[i - 1];
-        return v;
-    }
-    Z integer() {
-        auto digits = raw(word());
-        require(!digits.empty());
-        const bool negative = digits.front() == '-';
-        if (negative)
-            digits = digits.subspan(1);
-        require(!digits.empty() && (digits.front() != '0' || (!negative && digits.size() == 1)));
-        require(digits.size() <= work.cap.integer_bits, limit);
-        Z x = 0;
-        for (auto c : digits) {
-            require(c >= '0' && c <= '9');
-            work.charge(x == 0 ? 1 : 1 + boost::multiprecision::msb(x) / 64);
-            x *= 10;
-            x += c - '0';
-            require(x == 0 || boost::multiprecision::msb(x) < work.cap.integer_bits, limit);
-        }
-        return negative ? -x : x;
-    }
-    Q scalar() {
-        const Z a = integer(), b = integer();
-        require(b > 0);
-        const Q x(a, b);
-        require(numerator(x) == a && denominator(x) == b);
-        return x;
-    }
-    PgValues values(Size n) {
-        storage<PgTriple>(work, n, 3);
-        PgValues result(n);
-        for (auto& v : result)
-            for (auto& x : v)
-                x = scalar();
-        return result;
-    }
-    void verify(const PgValues& values) {
-        for (const auto& v : values)
-            for (const auto& x : v)
-                require(scalar() == x);
-    }
-};
 
 struct Expanded {
     PgValues q, u;
