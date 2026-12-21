@@ -16,6 +16,9 @@ struct StaticInputLimits {
     // have separate work and storage limits in preparation.
     std::uint64_t document_bytes;
 };
+namespace static_detail {
+class Preparation;
+}
 class StaticInput {
     FieldCatalog catalog_;
     PreparedStaticPlate plate_;
@@ -23,10 +26,7 @@ class StaticInput {
     std::chrono::steady_clock::time_point validated_at_;
     StaticInput(FieldCatalog&&, PreparedStaticPlate&&, StaticNumerics&&,
                 std::chrono::steady_clock::time_point) noexcept;
-    friend numeric::Result<StaticInput> prepare_static_input(std::span<const std::byte>,
-                                                             std::span<const std::byte>,
-                                                             const StaticInputLimits&,
-                                                             const std::stop_token&) noexcept;
+    friend class static_detail::Preparation;
 
 public:
     StaticInput(StaticInput&&) noexcept = default;

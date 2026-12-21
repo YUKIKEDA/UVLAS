@@ -1,5 +1,9 @@
-#include "io/static_input.hpp"
+#include "io/input_quotas.hpp"
+#include "io/reference_native.hpp"
+#include "io/schema_detail.hpp"
+#include "io/static_files.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace uvlas::io {
@@ -18,45 +22,106 @@ StaticInput::StaticInput(FieldCatalog&& catalog, PreparedStaticPlate&& plate,
       plate_(std::move(plate)),
       numerics_(std::move(numerics)),
       validated_at_(validated_at) {}
+namespace static_detail {
+class Preparation {
+public:
+    template <class Acquire>
+    static numeric::Result<StaticInput> run(Acquire acquire, const StaticInputLimits& limits,
+                                            const std::stop_token& stop) noexcept try {
+        const auto poll = [&] {
+            if (stop.stop_requested())
+                throw numeric::Failure{numeric::Code::Cancelled, "static.input"};
+        };
+        DocumentBudget budget{limits.document_bytes};
+        auto read = [&](SourceId source, Envelope kind, InputLimits policy) {
+            poll();
+            auto bytes = acquire(kind, policy.source, budget);
+            std::optional<InputDiagnostic> diag;
+            return require(read_document(bytes, source, kind, policy, budget, diag));
+        };
+        auto si_limits = limits.si_document;
+        auto catalog = [&] {
+            auto document = read(limits.case_id, Envelope::Case, limits.case_document);
+            std::optional<CatalogIssue> issue;
+            auto result = require(catalog_fields(document, limits.catalog, budget, stop, issue));
+            si_limits = schema_detail::apply_quotas(document, si_limits);
+            return result;
+        }();
+        if (!catalog.files().empty())
+            return std::unexpected(numeric::Failure{numeric::Code::Unsupported, "static.external"});
+        auto request = read(limits.si_id, Envelope::SiRequirements, si_limits);
+        poll();
+        const auto validated = std::chrono::steady_clock::now();
+        std::optional<StaticPlateIssue> plate_issue;
+        auto input =
+            require(read_static_plate(catalog, request, limits.plate, budget, stop, plate_issue));
+        std::optional<std::int64_t> node;
+        auto numerics = require(read_static_numerics(catalog, input, limits.plate.each.exact,
+                                                     limits.plate.actions, budget, stop, node));
+        auto plate = require(prepare_static_plate(std::move(input), limits.preparation, stop));
+        poll();
+        return StaticInput(std::move(catalog), std::move(plate), std::move(numerics), validated);
+    } catch (const numeric::Failure& failure) {
+        return std::unexpected(failure);
+    } catch (reference_detail::Stop failure) {
+        return std::unexpected(numeric::Failure{failure.code, "static.files"});
+    } catch (numeric::Code code) {
+        return std::unexpected(numeric::Failure{code, "static.quotas"});
+    } catch (const std::length_error&) {
+        return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "static.input"});
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "static.input"});
+    } catch (...) {
+        return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "static.input"});
+    }
+};
+} // namespace static_detail
+
 numeric::Result<StaticInput> prepare_static_input(std::span<const std::byte> case_bytes,
                                                   std::span<const std::byte> si_bytes,
                                                   const StaticInputLimits& limits,
-                                                  const std::stop_token& stop) noexcept try {
-    const auto poll = [&] {
-        if (stop.stop_requested())
-            throw numeric::Failure{numeric::Code::Cancelled, "static.input"};
-    };
-    DocumentBudget budget{limits.document_bytes};
-    auto read = [&](std::span<const std::byte> bytes, SourceId source, Envelope kind,
-                    InputLimits policy) {
-        poll();
-        std::optional<InputDiagnostic> diag;
-        return require(read_document(bytes, source, kind, policy, budget, diag));
-    };
-    auto catalog = [&] {
-        auto document = read(case_bytes, limits.case_id, Envelope::Case, limits.case_document);
-        std::optional<CatalogIssue> issue;
-        return require(catalog_fields(document, limits.catalog, budget, stop, issue));
-    }();
-    if (!catalog.files().empty())
-        return std::unexpected(numeric::Failure{numeric::Code::Unsupported, "static.external"});
-    auto request = read(si_bytes, limits.si_id, Envelope::SiRequirements, limits.si_document);
-    poll();
-    const auto validated = std::chrono::steady_clock::now();
-    std::optional<StaticPlateIssue> plate_issue;
-    auto input =
-        require(read_static_plate(catalog, request, limits.plate, budget, stop, plate_issue));
-    std::optional<std::int64_t> node;
-    auto numerics = require(read_static_numerics(catalog, input, limits.plate.each.exact,
-                                                 limits.plate.actions, budget, stop, node));
-    auto plate = require(prepare_static_plate(std::move(input), limits.preparation, stop));
-    poll();
-    return StaticInput(std::move(catalog), std::move(plate), std::move(numerics), validated);
-} catch (const numeric::Failure& failure) {
-    return std::unexpected(failure);
-} catch (const std::bad_alloc&) {
-    return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "static.input"});
-} catch (...) {
-    return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "static.input"});
+                                                  const std::stop_token& stop) noexcept {
+    return static_detail::Preparation::run(
+        [&](Envelope kind, std::uint64_t, DocumentBudget&) {
+            return kind == Envelope::Case ? case_bytes : si_bytes;
+        },
+        limits, stop);
+}
+
+numeric::Result<StaticInput> prepare_static_files(const std::filesystem::path& case_path,
+                                                  const std::filesystem::path& si_path,
+                                                  const StaticFileLimits& limits,
+                                                  const std::stop_token& stop) noexcept {
+    using namespace reference_detail;
+    Origin model, request;
+    Info before{};
+    auto total = limits.total;
+    std::vector<std::byte> bytes;
+    return static_detail::Preparation::run(
+        [&](Envelope kind, U cap, DocumentBudget& budget) -> std::span<const std::byte> {
+            if (kind == Envelope::Case) {
+                auto paths = limits.path_bytes;
+                for (const auto* path : {&case_path, &si_path}) {
+                    constexpr auto width = sizeof(std::filesystem::path::value_type);
+                    const auto units = path->native().size();
+                    admit(units <= paths / width);
+                    debit(paths, units * width);
+                }
+                // Keep both identities pinned through the two snapshots. Never
+                // reopen a name to check a digest or to identify an alias.
+                const auto first = pin_manifest(case_path, model, budget, stop);
+                before = pin_manifest(si_path, request, budget, stop);
+                require(first.identity != before.identity, Why::Duplicate);
+                admit(first.length <= cap);
+                snapshot(model.manifest, first, limits.case_file, total, budget, stop, bytes,
+                         nullptr);
+            } else {
+                admit(before.length <= cap);
+                snapshot(request.manifest, before, limits.si_file, total, budget, stop, bytes,
+                         nullptr);
+            }
+            return bytes;
+        },
+        limits.input, stop);
 }
 } // namespace uvlas::io

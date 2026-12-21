@@ -86,13 +86,13 @@ Plate prepare_plate(Fixture& f, const PgPreparedPatch& patch, Joint kind, int in
         const auto probe = take(direction.gradient(patch, k, limits, plan));
         const auto evaluated = take(integrate_pg_flat_original_elastic_action(
             patch, moments, law, state, &probe, limits, plan));
-        if (!evaluated.original_tangent_action) {
+        if (evaluated.original_tangent_action) {
+            for (std::size_t j = 0; j < n; ++j)
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    action[j][axis] += q(evaluated.original_tangent_action->values()[j][axis]);
+        } else {
             FAIL("missing elastic tangent");
-            return {};
         }
-        for (std::size_t j = 0; j < n; ++j)
-            for (std::size_t axis = 0; axis < 3; ++axis)
-                action[j][axis] += q(evaluated.original_tangent_action->values()[j][axis]);
     }
     const auto* rank = take(take(patch.conditioning().reference_basis())->rank());
     const auto rows = take(rank->rows());

@@ -1,4 +1,5 @@
 #include "io/schema_detail.hpp"
+#include "io/si_catalog_detail.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -172,10 +173,10 @@ class Scan {
     }
     Size push(Text key) {
         auto prefix = used_;
-        admit(used_ < capacity_ && key.size() < capacity_ - used_);
-        path_[used_++] = '/';
-        std::memcpy(path_.get() + used_, key.data(), key.size());
-        used_ += key.size();
+        catalog_detail::segment(key, [&](char c) {
+            admit(used_ < capacity_);
+            path_[used_++] = c;
+        });
         return prefix;
     }
     Size push(Size i) {
@@ -357,7 +358,6 @@ class Scan {
             }
             if (desc->type == "Text" && key != "description")
                 check(!text(*child).empty() && text(*child).find(char{}) == Text::npos);
-            // Dictionary keys are closed ASCII names without JSON Pointer escapes.
             auto prefix = push(key);
             visit(*child, desc->type, next, node);
             used_ = prefix;

@@ -22,6 +22,17 @@ def prepare(output):
         subprocess.run([sys.executable, "-B", reference, fixtures, scratch], check=True)
         for route in ("parametric", "gmsh", "nastran"):
             directory = Path(scratch) / route
+            catalog = (directory / "catalog.json").read_bytes()
+            (output / (route + ".catalog")).write_bytes(catalog)
+            if route == "parametric":
+                raw = b" \n" + (fixtures / route / "case.json").read_bytes() + b"\r\n"
+                shifted = json.loads(catalog)
+                shifted["source_byte_count"] = len(raw)
+                shifted["source_sha256"] = hashlib.sha256(raw).hexdigest()
+                (output / "whitespace.json").write_bytes(raw)
+                (output / "whitespace.catalog").write_bytes(
+                    json.dumps(shifted, separators=(",", ":")).encode()
+                )
             (output / (route + ".json")).write_bytes((fixtures / route / "case.json").read_bytes())
             (output / (route + ".request")).write_bytes(
                 (directory / "requirements.json").read_bytes()

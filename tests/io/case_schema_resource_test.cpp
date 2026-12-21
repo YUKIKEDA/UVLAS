@@ -403,14 +403,14 @@ TEST_CASE("Every schema quota has a finite monotone acceptance boundary",
                 if (!result) {
                     CHECK(result.error().code == core::FailureCode::ResourceExceeded);
                     const auto detail = diagnostic.detail();
-                    if (!detail) {
+                    if (detail) {
+                        CHECK((detail->reason == SchemaReason::QuotaExceeded ||
+                               detail->reason == SchemaReason::Overflow));
+                        if (detail->reason == SchemaReason::QuotaExceeded)
+                            CHECK(detail->quota == static_cast<SchemaQuota>(index));
+                    } else {
                         FAIL("Expected owned schema diagnostic is absent");
-                        return false;
                     }
-                    CHECK((detail->reason == SchemaReason::QuotaExceeded ||
-                           detail->reason == SchemaReason::Overflow));
-                    if (detail->reason == SchemaReason::QuotaExceeded)
-                        CHECK(detail->quota == static_cast<SchemaQuota>(index));
                 }
                 return result.has_value();
             };

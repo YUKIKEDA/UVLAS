@@ -39,7 +39,7 @@ using Complex = std::complex<double>;
 }
 
 template <numerics::StorageScalar Scalar>
-[[nodiscard]] Scalar scalar(double real, double imaginary) {
+[[nodiscard]] Scalar scalar(double real, [[maybe_unused]] double imaginary) {
     if constexpr (std::is_same_v<Scalar, double>) {
         return real;
     } else {

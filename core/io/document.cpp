@@ -42,6 +42,7 @@ struct Frame {
 struct Storage {
     InputDocument::Identity identity{};
     Size node_count{}, member_count{}, text_count{};
+    Size max_depth{}, max_string{}, max_decimal{};
     std::unique_ptr<std::byte[]> source;
     std::unique_ptr<Node[]> nodes;
     std::unique_ptr<Edge[]> edges;
@@ -94,6 +95,7 @@ class Reader {
         if (depth_ >= limits_.depth || depth_ >= tree_->identity.bytes)
             return exhausted(Quota::Depth, limits_.depth);
         stack_[depth_++] = Frame{nodes_ - 1};
+        tree_->max_depth = std::max(depth_, tree_->max_depth);
         return true;
     }
     bool end() noexcept {
@@ -102,6 +104,8 @@ class Reader {
         return true;
     }
     bool copy_text(std::string_view value, std::string_view& result, bool number = false) noexcept {
+        auto& peak = number ? tree_->max_decimal : tree_->max_string;
+        peak = std::max(peak, value.size());
         const auto cap = number ? limits_.decimal_bytes : limits_.string_bytes;
         if (value.size() > cap)
             return exhausted(number ? Quota::Decimal : Quota::String, cap);
@@ -387,6 +391,12 @@ public:
 } // namespace document_detail
 
 using document_detail::Storage;
+bool InputDocument::within_quotas(const InputLimits& q) const noexcept {
+    return storage_ && storage_->identity.bytes <= q.source && storage_->max_depth <= q.depth &&
+           storage_->node_count <= q.nodes && storage_->member_count <= q.members &&
+           storage_->max_string <= q.string_bytes && storage_->max_decimal <= q.decimal_bytes &&
+           storage_->text_count <= q.text_bytes;
+}
 numeric::Result<InputDocument> InputDocument::clone(DocumentBudget& budget) const noexcept try {
     if (!storage_)
         return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "input.clone"});
@@ -399,6 +409,9 @@ numeric::Result<InputDocument> InputDocument::clone(DocumentBudget& budget) cons
     copy->node_count = src.node_count;
     copy->member_count = src.member_count;
     copy->text_count = src.text_count;
+    copy->max_depth = src.max_depth;
+    copy->max_string = src.max_string;
+    copy->max_decimal = src.max_decimal;
     const auto duplicate = [&]<class T>(const std::unique_ptr<T[]>& values, std::size_t size) {
         if (!size)
             return std::unique_ptr<T[]>{};
