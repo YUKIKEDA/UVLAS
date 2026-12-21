@@ -1,5 +1,6 @@
 #include "coupled/test_j1_plate.hpp"
 #include "coupled/transient_j1.hpp"
+#include "structure/pg_history.hpp"
 
 namespace {
 namespace flow = uvlas::aero::detail;
@@ -218,6 +219,50 @@ TEST_CASE("An equilibrium advances the two clocks and replaces both auxiliary hi
         // positions use a BDF2 derivative in m/s.
         close(center(row.residual[2]), row.id.epoch.value == 0 ? 1. / 16 : 1. / 32);
     }
+}
+TEST_CASE(
+    "A restored PG stencil reproduces the next J1 structural action with current aerodynamic loads",
+    "[pg][J1-D01][J1-D08][IO4-06]") {
+    const auto m = model(flow::Transport::Prescribed);
+    const auto parent = start(m);
+    const auto first = Sample(parent, 0, true).run(m);
+    const auto& candidate = *first.candidate;
+    REQUIRE(candidate.wake()->transport_converged());
+    REQUIRE(first.structure.value.balance.original == mode(0));
+    constexpr HistoryLimits history_limits{10000000, cap, cap};
+    const PlateHistoryKey step{
+        {candidate.wake()->epoch().value}, candidate.current().time, PlatePhase::First};
+    auto bytes = take(save_plate_history(m.plate, step, first.structure.value,
+                                         {parent->current(), parent->earlier()}, history_limits));
+    auto restored = take(restore_plate_history(m.plate, step, bytes, history_limits));
+    REQUIRE(restored.current.position == candidate.current().position);
+    REQUIRE(restored.previous.velocity == candidate.earlier().velocity);
+    // Only the structure is restored here. The aerodynamic state and its
+    // new loads are supplied by the live, independently advanced J1 trial.
+    const Sample x(first.candidate, 0);
+    const auto live = x.run(m);
+    REQUIRE(std::abs(work(live.flow, false)) > 1e-5);
+    auto total = x.f, change = x.df;
+    for (std::size_t i = 0; i < total.size(); ++i)
+        for (unsigned j = 0; j < 3; ++j) {
+            total[i][j] += live.aerodynamic.value.force[i][j];
+            change[i][j] += live.aerodynamic.derivative.force[i][j];
+        }
+    const auto id = plate().chart.data().id;
+    auto replay =
+        take(plate_bdf2(m.plate, x.time, {{id, x.r}, {id, x.u}, {id, total}},
+                        {{id, x.dr}, {id, x.du}, {id, change}}, restored.next(), {}, plan));
+    const auto compare = [](const DynamicAction& a, const DynamicAction& b) {
+        REQUIRE(a.position == b.position);
+        REQUIRE(a.kinematic == b.kinematic);
+        REQUIRE(a.balance.acceleration == b.balance.acceleration);
+        REQUIRE(a.balance.inertia == b.balance.inertia);
+        REQUIRE(a.balance.original == b.balance.original);
+        REQUIRE(a.balance.dual.free_force == b.balance.dual.free_force);
+        REQUIRE(a.balance.support == b.balance.support);
+    };
+    compare(replay.value, live.structure.value);
+    compare(replay.derivative, live.structure.derivative);
 }
 TEST_CASE("Nonzero initial rates generate both Taylor values only for the first interval",
           "[pg][J1-D01][J1-D03]") {

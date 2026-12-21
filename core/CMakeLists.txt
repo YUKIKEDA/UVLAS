@@ -100,6 +100,7 @@ add_library(uvlas_operators STATIC
     structure/pg_plate.cpp
     structure/pg_plate_action.cpp
     structure/pg_dynamics.cpp
+    structure/pg_history.cpp
     structure/pg_plate_integration.cpp
     structure/pg_equilibrium.cpp
     structure/pg_stiffness.cpp
