@@ -275,6 +275,11 @@ private:
         static constexpr std::array<std::string_view, 11> nastran{
             "schema", "geometry", "generator", "units",  "shells",    "materials",
             "beams",  "masses",   "supports",  "joints", "conversion"};
+        if (type == Envelope::Checkpoint) {
+            static constexpr std::array<std::string_view, 4> manifest{"schema", "byte_order",
+                                                                      "fingerprints", "chunks"};
+            return envelope(manifest, manifest.size(), "uvlas.checkpoint/1");
+        }
         if (type == Envelope::ObservationReference)
             return envelope(observation, observation.size(), "uvlas.observation-reference/1");
         if (type == Envelope::GmshSidecar)
@@ -345,7 +350,7 @@ public:
         }
         if ((type != Envelope::Case && type != Envelope::SiRequirements &&
              type != Envelope::ObservationReference && type != Envelope::GmshSidecar &&
-             type != Envelope::NastranSidecar) ||
+             type != Envelope::NastranSidecar && type != Envelope::Checkpoint) ||
             (limits_.mode != Admission::EstimateAdmission &&
              limits_.mode != Admission::RequireProvenBound)) {
             stop(Reason::InvalidPolicy);

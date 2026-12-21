@@ -89,6 +89,7 @@ add_library(uvlas_operators STATIC
     io/si_exact.cpp
     io/si_catalog.cpp
     io/checkpoint_fields.cpp
+    io/checkpoint_manifest.cpp
     io/si_map.cpp
     io/si_value.cpp
     io/si_interval.cpp
@@ -181,6 +182,7 @@ add_custom_target(schema_fixtures
 add_dependencies(schema schema_fixtures)
 target_compile_definitions(schema PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
 operator_test(checkpoint_fields io/test_checkpoint_fields.cpp)
+operator_test(checkpoint_manifest io/test_checkpoint_manifest.cpp)
 add_dependencies(checkpoint_fields schema_fixtures)
 target_compile_definitions(checkpoint_fields PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
 operator_test(si_catalog io/test_si_catalog.cpp)

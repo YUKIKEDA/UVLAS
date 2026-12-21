@@ -15,7 +15,14 @@ struct SourceId {
     std::uint64_t value;
 };
 using SourceDigest = std::array<unsigned char, 32>;
-enum class Envelope { Case, SiRequirements, ObservationReference, GmshSidecar, NastranSidecar };
+enum class Envelope {
+    Case,
+    SiRequirements,
+    ObservationReference,
+    GmshSidecar,
+    NastranSidecar,
+    Checkpoint
+};
 enum class Admission { EstimateAdmission, RequireProvenBound };
 /// Zero is a hard limit. Parser admission and owned allocations use separate caps.
 struct InputLimits {
