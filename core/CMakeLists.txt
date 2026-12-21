@@ -72,6 +72,8 @@ add_library(uvlas_operators STATIC
     structure/pg_plate.cpp
     structure/pg_plate_action.cpp
     structure/pg_equilibrium.cpp
+    structure/pg_stiffness.cpp
+    structure/pg_stiffness_prepare.cpp
     structure/pg_rank.cpp
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
@@ -183,3 +185,4 @@ add_dependencies(nastran nastran_fixtures)
 target_compile_definitions(nastran PRIVATE UVLAS_DECK_INPUTS="${nastran_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 operator_test(gmres numeric/test_gmres.cpp)
+operator_test(pg_stiffness structure/test_pg_stiffness.cpp)
