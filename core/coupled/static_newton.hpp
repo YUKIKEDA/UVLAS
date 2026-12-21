@@ -1,0 +1,46 @@
+#pragma once
+#include "coupled/static_j1.hpp"
+#include "numeric/gmres.hpp"
+#include "structure/pg_stiffness.hpp"
+
+namespace uvlas::coupled::j1 {
+struct NewtonLimits {
+    TangentLimits tangent;
+    numeric::KrylovBudget krylov;
+    structure::PgTraceLimits assembly;
+    double force_scale, length_scale, force_relative, correction_relative, observation_relative;
+    unsigned iterations = 30, line_trials = 12;
+};
+struct Step {
+    double force, change, observation, fraction;
+    unsigned actions;
+};
+struct State : Balance {
+    transfer::Key key;
+    structure::PgValues position;
+    aero::detail::WingSolution wing;
+    transfer::Widths conversion;
+};
+struct Equilibrium {
+    State solution;
+    structure::PgValues free;
+    std::vector<Step> history;
+};
+// Fixed-speed branch from the specified seed. No continuation across a
+// singular point; failures, including line-search failure, own no solution.
+[[nodiscard]] numeric::Result<Equilibrium> solve(const structure::shell::PlateTrial&,
+                                                 structure::PgChartInput, const Conditions&,
+                                                 const NewtonLimits&,
+                                                 const std::stop_token& stop = {}) noexcept;
+namespace detail {
+numeric::Result<State> projected_trial(const structure::shell::PlateTrial&, structure::PgChartInput,
+                                       const structure::shell::PlateStiffness&,
+                                       structure::PgTraceId, const Conditions&, const NewtonLimits&,
+                                       const std::stop_token&) noexcept;
+[[nodiscard]] numeric::Result<Balance> aerodynamic_action(const structure::shell::PlateTrial&,
+                                                          const structure::PgValues&,
+                                                          structure::PgChartInput,
+                                                          const Conditions&, const TangentLimits&,
+                                                          const std::stop_token&) noexcept;
+} // namespace detail
+} // namespace uvlas::coupled::j1

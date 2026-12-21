@@ -24,10 +24,17 @@ public:
     [[nodiscard]] static numeric::Result<PlateStiffness>
     prepare(const PlateTrial&, unsigned bits, PlateLimits,
             const std::stop_token& stop = {}) noexcept;
+    // Original Cartesian rows for reaction recovery before chart reduction.
+    // The input must carry the original equation ID and the lifted position.
+    [[nodiscard]] static numeric::Result<PlateStiffness>
+    original(const PlateTrial&, unsigned bits, PlateLimits,
+             const std::stop_token& stop = {}) noexcept;
     [[nodiscard]] numeric::Result<PlateSystem>
     assemble(PgChartInput, PgTraceLimits, const std::stop_token& stop = {}) const noexcept;
 
 private:
+    static numeric::Result<PlateStiffness> build(const PlateTrial&, unsigned, PlateLimits, bool,
+                                                 const std::stop_token&) noexcept;
     explicit PlateStiffness(std::shared_ptr<const stiffness_detail::Data> p)
         : data_(std::move(p)) {}
     std::shared_ptr<const stiffness_detail::Data> data_;

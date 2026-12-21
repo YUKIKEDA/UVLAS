@@ -51,6 +51,7 @@ add_library(uvlas_operators STATIC
     io/static_plate.cpp
     coupled/startup.cpp
     coupled/static_j1.cpp
+    coupled/static_newton.cpp
     coupled/pg_transfer.cpp
     coupled/pg_wing.cpp
     io/document.cpp
@@ -196,3 +197,4 @@ add_custom_target(static_plate_fixtures
     VERBATIM)
 add_dependencies(static_plate static_plate_fixtures)
 target_compile_definitions(static_plate PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
+operator_test(static_newton coupled/test_static_newton.cpp)

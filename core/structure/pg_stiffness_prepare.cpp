@@ -140,6 +140,16 @@ void moments(Data& d, Work& work) {
 numeric::Result<PlateStiffness> PlateStiffness::prepare(const PlateTrial& trial, unsigned bits,
                                                         PlateLimits limits,
                                                         const std::stop_token& stop) noexcept {
+    return build(trial, bits, limits, false, stop);
+}
+numeric::Result<PlateStiffness> PlateStiffness::original(const PlateTrial& trial, unsigned bits,
+                                                         PlateLimits limits,
+                                                         const std::stop_token& stop) noexcept {
+    return build(trial, bits, limits, true, stop);
+}
+numeric::Result<PlateStiffness> PlateStiffness::build(const PlateTrial& trial, unsigned bits,
+                                                      PlateLimits limits, bool original_rows,
+                                                      const std::stop_token& stop) noexcept {
     return attempt([&] {
         Work work{limits.integration, stop};
         const auto dim = dimensions(trial, work);
@@ -150,8 +160,9 @@ numeric::Result<PlateStiffness> PlateStiffness::prepare(const PlateTrial& trial,
         storage<Data>(work, 1);
         auto owner = std::make_shared<Data>();
         auto& d = *owner;
-        d.id = chart.id;
-        d.n = static_cast<unsigned>(chart.free_columns.size());
+        d.id = original_rows ? trial.chart.equations().data().id : chart.id;
+        d.n = original_rows ? trial.chart.equations().data().columns
+                            : static_cast<unsigned>(chart.free_columns.size());
         d.volume = dim.volume;
         d.bits = bits;
         d.den = Z(1) << bits;
@@ -166,18 +177,26 @@ numeric::Result<PlateStiffness> PlateStiffness::prepare(const PlateTrial& trial,
         auto table = coefficients(d, trial, dim, work);
         storage<PgTriple>(work, d.n, 3);
         PgValues free(d.n);
-        const auto shift = trial.chart.position({chart.id, free}, limits.chart, stop);
-        if (!shift)
-            throw shift.error();
-        for (unsigned a = 0; a < 3; ++a)
-            project(d, table, trial.patch.transform, *shift, a, d.n, work);
-        for (unsigned i = 0; i < d.n; ++i) {
-            free[i][0] = 1;
-            const auto column = trial.chart.tangent({chart.id, free}, limits.chart, stop);
-            if (!column)
-                throw column.error();
-            project(d, table, trial.patch.transform, *column, 0, i, work);
-            free[i][0] = 0;
+        if (original_rows) {
+            for (unsigned i = 0; i < d.n; ++i) {
+                free[i][0] = 1;
+                project(d, table, trial.patch.transform, free, 0, i, work);
+                free[i][0] = 0;
+            }
+        } else {
+            const auto shift = trial.chart.position({chart.id, free}, limits.chart, stop);
+            if (!shift)
+                throw shift.error();
+            for (unsigned a = 0; a < 3; ++a)
+                project(d, table, trial.patch.transform, *shift, a, d.n, work);
+            for (unsigned i = 0; i < d.n; ++i) {
+                free[i][0] = 1;
+                const auto column = trial.chart.tangent({chart.id, free}, limits.chart, stop);
+                if (!column)
+                    throw column.error();
+                project(d, table, trial.patch.transform, *column, 0, i, work);
+                free[i][0] = 0;
+            }
         }
         for (std::size_t i = 0; i < table.rows.size(); ++i)
             d.cells[table.cell[i]].push_back(std::move(table.rows[i]));
