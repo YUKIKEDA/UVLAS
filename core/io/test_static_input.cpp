@@ -1,4 +1,5 @@
-#include "io/static_input.hpp"
+#include "io/reference_native.hpp"
+#include "io/static_files.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -150,6 +151,153 @@ TEST_CASE("Cancellation and each independent resource limit leave no partial inp
     small.preparation.chart.sources = 0;
     rejects(run(small), Code::ResourceExceeded);
     REQUIRE(run(config));
+}
+namespace fs = std::filesystem;
+struct Pair {
+    fs::path root = fs::temp_directory_path() /
+                    ("uvlas-pair-" +
+                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path model = root / u8"平板" / u8"試験 case.json";
+    fs::path si = root / u8"要求.si";
+    StaticFileLimits policy{config, {}, {}, {}, 4096};
+    Pair() {
+        REQUIRE(fs::create_directory(root));
+        REQUIRE(fs::create_directory(model.parent_path()));
+        auto source = fs::path(UVLAS_NUMERICS_INPUTS);
+        REQUIRE(fs::copy_file(source / "high.json", model));
+        REQUIRE(fs::copy_file(source / "high.si", si));
+        const auto m = fs::file_size(model), s = fs::file_size(si);
+        policy.path_bytes =
+            (model.native().size() + si.native().size()) * sizeof(fs::path::value_type);
+        policy.case_file = {m, m + 1, 2, m};
+        policy.si_file = {s, s + 1, 2, s};
+        policy.total = {m + s, m + s + 2, 4, m + s};
+    }
+    Pair(const Pair&) = delete;
+    Pair& operator=(const Pair&) = delete;
+    ~Pair() {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+};
+TEST_CASE("Host files use their own directories and preserve exact bytes after replacement",
+          "[CS-03][IO4-01]") {
+    Pair pair;
+    auto model = read(pair.model);
+    auto si = read(pair.si);
+    auto memory = prepare_static_input(bytes(model), bytes(si), config);
+    auto files = prepare_static_files(pair.model, pair.si, pair.policy);
+    REQUIRE(memory);
+    REQUIRE(files);
+    fs::rename(pair.model, pair.root / "old");
+    fs::rename(pair.si, pair.root / "old.si");
+    std::ofstream(pair.model, std::ios::binary) << model << "\r\n";
+    std::ofstream(pair.si, std::ios::binary) << si;
+    const auto& actual = files->numerics();
+    const auto& expected = memory->numerics();
+    REQUIRE(actual.source.digest == expected.source.digest);
+    REQUIRE(actual.requirements.digest == expected.requirements.digest);
+    REQUIRE(actual.relative == expected.relative);
+    auto more = pair.policy;
+    more.case_file = more.total = {100000, 100100, 10, 100000};
+    rejects(prepare_static_files(pair.model, pair.si, more), Code::InvalidInput);
+}
+TEST_CASE("Both native file identities are checked before any byte is read", "[IO4-01]") {
+    Pair pair;
+    auto blocked = pair.policy;
+    blocked.path_bytes = 100000;
+    blocked.total.reads = 0;
+    auto alias = pair.root / "alias";
+    fs::create_hard_link(pair.model, alias);
+    for (const auto& name : {pair.model, alias, pair.root, pair.root / ".", pair.root / "missing",
+                             pair.root / "bad:stream"}) {
+        rejects(prepare_static_files(pair.model, name, blocked), Code::InvalidInput);
+    }
+    auto invalid = pair.si;
+    invalid += fs::path::value_type{};
+    invalid += "after";
+    rejects(prepare_static_files(pair.model, invalid, blocked), Code::InvalidInput);
+    rejects(prepare_static_files(pair.model, pair.si, blocked), Code::ResourceExceeded);
+    std::stop_source stop; // NOLINT(misc-const-correctness) MSVC requires mutable stop_source.
+    stop.request_stop();
+    rejects(prepare_static_files({}, {}, blocked, stop.get_token()), Code::Cancelled);
+    using namespace uvlas::io::reference_detail;
+    Origin origin;
+    DocumentBudget budget{1000000};
+    auto before = pin_manifest(pair.si, origin, budget, {});
+    const auto moved = pair.root / "moved";
+    std::vector<std::byte> data;
+    auto pool = pair.policy.total;
+#ifdef __linux__
+    fs::rename(pair.si, moved);
+    fs::create_symlink(moved, pair.si);
+    rejects(prepare_static_files(pair.model, pair.si, blocked), Code::InvalidInput);
+    // An in-place change to the pinned object is visible even after a rename.
+    std::ofstream(moved, std::ios::binary) << "new";
+    REQUIRE_THROWS_AS(
+        snapshot(origin.manifest, before, pair.policy.si_file, pool, budget, {}, data, nullptr),
+        Stop);
+#else
+    std::error_code ec;
+    fs::rename(pair.si, moved, ec);
+    REQUIRE(ec);
+    snapshot(origin.manifest, before, pair.policy.si_file, pool, budget, {}, data, nullptr);
+    REQUIRE(data.size() == before.length);
+#endif
+}
+TEST_CASE("File plans include the EOF probe, aggregate usage, paths and both input documents",
+          "[IO4-01][N4-08]") {
+    Pair pair;
+    const auto check = [&](const StaticFileLimits& small) {
+        rejects(prepare_static_files(pair.model, pair.si, small), Code::ResourceExceeded);
+    };
+    for (auto which :
+         {&StaticFileLimits::case_file, &StaticFileLimits::si_file, &StaticFileLimits::total}) {
+        for (auto field : {&FileLimits::bytes, &FileLimits::reads, &FileLimits::requested,
+                           &FileLimits::hashed}) {
+            auto small = pair.policy;
+            --((small.*which).*field);
+            check(small);
+        }
+    }
+    auto small = pair.policy;
+    --small.path_bytes;
+    check(small);
+    small = pair.policy;
+    small.input.document_bytes = 1;
+    check(small);
+    small = pair.policy;
+    small.input.si_document.source = small.si_file.bytes - 1;
+    check(small);
+    const auto model = read(pair.model);
+    for (const auto key : {"source_bytes", "depth", "nodes", "members", "decoded_string_bytes",
+                           "decimal_token_bytes", "total_text_bytes"}) {
+        CAPTURE(key);
+        auto text = model;
+        auto row = std::string("\"maximum_") + key + "\":";
+        auto pos = text.find(row);
+        REQUIRE(pos != std::string::npos);
+        text.replace(pos + row.size(), 7, "0");
+        std::ofstream(pair.model, std::ios::binary) << text;
+        check(pair.policy);
+    }
+    // Depth six admits the SI document but not the Case itself.
+    auto nested = model;
+    const std::string depth = "\"maximum_depth\":";
+    auto depth_pos = nested.find(depth);
+    REQUIRE(depth_pos != std::string::npos);
+    nested.replace(depth_pos + depth.size(), 7, "6");
+    std::ofstream(pair.model, std::ios::binary) << nested;
+    check(pair.policy);
+    // The Case fits its new cap. The larger SI document must fail at
+    // acquisition, before the now-stale digest could obscure the shortage.
+    auto text = model;
+    const std::string row = "\"maximum_source_bytes\":";
+    auto pos = text.find(row);
+    REQUIRE(pos != std::string::npos);
+    text.replace(pos + row.size(), 7, std::to_string(model.size()));
+    std::ofstream(pair.model, std::ios::binary) << text;
+    check(pair.policy);
 }
 #endif
 } // namespace
