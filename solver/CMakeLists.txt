@@ -39,4 +39,9 @@ if(BUILD_TESTING)
   add_test(NAME g1.public COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/test_public.py"
     "$<TARGET_FILE:uvlas>" "$<TARGET_FILE_DIR:_uvlas>" "${CMAKE_CURRENT_SOURCE_DIR}/examples")
+  add_executable(test_joints test_joints.cpp)
+  target_link_libraries(test_joints PRIVATE wing)
+  uvlas_warnings(test_joints)
+  add_test(NAME g2.joints COMMAND test_joints)
 endif()
+target_sources(wing PRIVATE joints.cpp)
