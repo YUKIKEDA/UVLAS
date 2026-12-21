@@ -87,6 +87,9 @@ public:
         return *this;
     }
     ~Handle();
+    [[nodiscard]] Raw release() noexcept {
+        return std::exchange(data_, invalid);
+    }
     [[nodiscard]] Raw get() const {
         return data_;
     }

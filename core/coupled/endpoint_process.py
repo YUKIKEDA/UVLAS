@@ -60,7 +60,7 @@ def verify_fingerprints(ids: dict[str, str]) -> None:
         raise RuntimeError("incorrect J1 codec fingerprint")
 
 
-def stencil(path: Path) -> bytes:
+def stencil(path: Path, epoch: int) -> bytes:
     def read(name: str) -> bytes:
         return (path / f"chunk-stencil_{name}.bin").read_bytes()
 
@@ -94,9 +94,9 @@ def stencil(path: Path) -> bytes:
             raise RuntimeError("incorrect block length")
     if pair != len(offsets) or hashlib.sha256(result[:-32]).digest() != result[-32:]:
         raise RuntimeError("incorrect endpoint reconstruction")
-    if struct.unpack_from("<QQ", result) != (0x554A31454E445001, 1):
+    if struct.unpack_from("<QQ", result) != (0x554A31454E445001, epoch):
         raise RuntimeError("incorrect first epoch")
-    if struct.unpack_from("<dd", hi, 8) != (-2.0, 0.125):
+    if struct.unpack_from("<dd", hi, 8) != (-2.0, 0.125 * epoch):
         raise RuntimeError("incorrect forcing")
     return bytes(result)
 
@@ -123,7 +123,7 @@ def verify_outputs(path: Path) -> None:
         raise RuntimeError("incorrect execution limits")
     if not 6000000000 <= used < ns:
         raise RuntimeError("incorrect execution budget")
-    if digest != hashlib.sha256(stencil(path)).digest():
+    if digest != hashlib.sha256(stencil(path, 1)).digest():
         raise RuntimeError("budget refers to a different endpoint")
     for word in ("hi", "lo"):
         data = (path / f"chunk-j1_dh_gamma_m2_s2_{word}.bin").read_bytes()
@@ -136,11 +136,16 @@ def main() -> None:
     with TemporaryDirectory(prefix="uvlas-j1-") as folder:
         path = Path(folder)
         subprocess.run([binary, "Write continuous J1 images"], cwd=path, check=True)
-        verify_outputs(path)
-        declaration = hashlib.sha256((path / "manifest.json").read_bytes()).digest()
+        checkpoint = path / "checkpoint-1"
+        verify_outputs(checkpoint)
+        if sorted(path.glob(".uvlas-stage-*")):
+            raise RuntimeError("uncommitted directory leaked")
+        declaration = hashlib.sha256((checkpoint / "manifest.json").read_bytes()).digest()
         (path / "declared.bin").write_bytes(declaration)
         subprocess.run([binary, "Resume J1 from the first image"], cwd=path, check=True)
         expected = (path / "continuous.bin").read_bytes()
+        if stencil(path / "checkpoint-2", 2) != expected:
+            raise RuntimeError("second checkpoint differs from continuous execution")
         if not expected or expected != (path / "resumed.bin").read_bytes():
             raise RuntimeError("J1 endpoint changed across processes")
 

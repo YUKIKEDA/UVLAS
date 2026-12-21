@@ -1,8 +1,12 @@
+#include "io/checkpoint_directory.hpp"
 #include "io/checkpoint_manifest.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <future>
 #include <limits>
 namespace {
 using namespace uvlas::io;
@@ -152,5 +156,112 @@ TEST_CASE("Limits and cancellation prevent partial manifest publication", "[IO4-
     fails(decode_manifest(ids, bytes(unsorted), caps, stop.get_token()), Code::Cancelled);
     fails(encode_manifest(ids, data, caps, stop.get_token()), Code::Cancelled);
     fails(verify_chunks(*read, data, caps, stop.get_token()), Code::Cancelled);
+}
+
+namespace fs = std::filesystem;
+namespace disk = checkpoint_detail;
+struct Temp {
+    fs::path root = fs::temp_directory_path() /
+                    ("uvlas-directory-" +
+                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    Temp() {
+        REQUIRE(fs::create_directory(root));
+    }
+    ~Temp() {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+};
+constexpr disk::DirectoryLimits plan{caps, 32, 10, 1000000, 1000000};
+TEST_CASE("Concurrent publication never replaces another checkpoint", "[IO4-06][N4-08]") {
+    Temp tmp;
+    const auto ids = fingerprints();
+    const auto data = chunks();
+    const auto save = [&] { return disk::commit(tmp.root, 0, ids, data, plan); };
+    auto other = std::async(std::launch::async, save);
+    auto one = save();
+    auto two = other.get();
+    REQUIRE(one.has_value() != two.has_value());
+    const auto saved = one ? *one : *two;
+    const auto loaded = disk::acquire(tmp.root, saved, ids, plan);
+    REQUIRE(loaded);
+    REQUIRE(loaded->chunks.size() == 3);
+    REQUIRE(loaded->chunks.back() == data.front());
+    REQUIRE(loaded->chunks.front() == data[1]);
+    REQUIRE(std::distance(fs::directory_iterator(tmp.root), fs::directory_iterator{}) == 1);
+    REQUIRE(fs::create_directory(tmp.root / "checkpoint-1"));
+    REQUIRE_FALSE(disk::commit(tmp.root, 1, ids, data, plan));
+    REQUIRE(fs::is_empty(tmp.root / "checkpoint-1"));
+    const auto largest = disk::commit(tmp.root, UINT64_MAX, ids, data, plan);
+    REQUIRE(largest);
+    const auto selected = disk::latest(tmp.root, ids, plan);
+    REQUIRE(selected);
+    REQUIRE(selected->saved.number == UINT64_MAX);
+    auto wrong = saved;
+    wrong.manifest[0] ^= 1;
+    fails(disk::acquire(tmp.root, wrong, ids, plan));
+    auto small = plan;
+    small.entries = 3;
+    fails(disk::acquire(tmp.root, saved, ids, small), Code::ResourceExceeded);
+    auto changed = ids;
+    changed[2][0] ^= 1;
+    fails(disk::acquire(tmp.root, saved, changed, plan), Code::CheckpointIncompatible);
+}
+TEST_CASE("Interrupted writes and cancelled reads publish no partial state", "[IO4-06][N4-08]") {
+    Temp tmp;
+    auto ids = fingerprints();
+    auto data = chunks();
+    for (auto count : {0U, 8U, 16U, 32U, 1000U}) {
+        auto low = plan;
+        low.transferred = count;
+        fails(disk::commit(tmp.root, 3, ids, data, low), Code::ResourceExceeded);
+        REQUIRE(fs::is_empty(tmp.root));
+    }
+    std::stop_source stop;
+    stop.request_stop();
+    fails(disk::commit(tmp.root, 7, ids, data, plan, stop.get_token()), Code::Cancelled);
+    fails(disk::latest(tmp.root, ids, plan, stop.get_token()), Code::Cancelled);
+    REQUIRE(fs::is_empty(tmp.root));
+}
+TEST_CASE("Latest excludes incomplete, incompatible, linked and mixed directories",
+          "[IO4-06][J1-D08]") {
+    Temp tmp;
+    auto ids = fingerprints();
+    auto data = chunks();
+    REQUIRE(disk::commit(tmp.root, 2, ids, data, plan));
+    REQUIRE(disk::commit(tmp.root, 10, ids, data, plan));
+    const auto damaged = disk::commit(tmp.root, 11, ids, data, plan);
+    REQUIRE(damaged);
+    auto wrong = ids;
+    wrong[0][0] ^= 1;
+    REQUIRE(disk::commit(tmp.root, 12, wrong, data, plan));
+    auto path = tmp.root / "checkpoint-11";
+    const auto extra = path / "chunk-X.bin";
+    std::ofstream(extra).put('x');
+    fails(disk::acquire(tmp.root, *damaged, ids, plan));
+    REQUIRE(fs::remove(extra));
+    auto file = path / "chunk-y1.bin";
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << "12345678";
+    fails(disk::acquire(tmp.root, *damaged, ids, plan));
+    REQUIRE(fs::remove(file));
+    fails(disk::acquire(tmp.root, *damaged, ids, plan));
+#ifndef _WIN32
+    fs::create_symlink(tmp.root / "checkpoint-10" / "chunk-y1.bin", file);
+    fails(disk::acquire(tmp.root, *damaged, ids, plan));
+    fs::create_directory_symlink(tmp.root / "checkpoint-10", tmp.root / "checkpoint-14");
+#endif
+    for (auto name : {"checkpoint-13", "checkpoint-099", "checkpoint-18446744073709551616",
+                      ".uvlas-stage-15"}) {
+        REQUIRE(fs::create_directory(tmp.root / name));
+    }
+    const auto latest = disk::latest(tmp.root, ids, plan);
+    REQUIRE(latest);
+    REQUIRE(latest->saved.number == 10);
+    auto low = plan;
+    low.candidates = 1;
+    fails(disk::latest(tmp.root, ids, low), Code::ResourceExceeded);
+    low = plan;
+    low.transferred = 1;
+    fails(disk::latest(tmp.root, ids, low), Code::ResourceExceeded);
 }
 } // namespace

@@ -1,9 +1,11 @@
 #include "coupled/advance_j1.hpp"
 #include "coupled/endpoint_history.hpp"
 #include "coupled/test_recovery_trial.hpp"
+#include "io/checkpoint_directory.hpp"
 #include "io/checkpoint_manifest.hpp"
 #include "io/endpoint_chunks.hpp"
 #include "io/execution_chunk.hpp"
+#include "io/j1_checkpoint.hpp"
 #include "io/j1_fingerprints.hpp"
 #include "io/stencil_chunks.hpp"
 #include "structure/pg_history_detail.hpp"
@@ -273,6 +275,9 @@ TEST_CASE("J1 fingerprints bind the prepared run including future input", "[IO4-
     REQUIRE_FALSE(io::j1_fingerprints(run, cap));
 }
 constexpr io::StencilLimits stencil_plan{storage, chunk_limits};
+constexpr io::checkpoint_detail::DirectoryLimits directory_plan{manifest_limits, 256, 8, 64000000,
+                                                                128000000};
+constexpr io::J1CheckpointLimits checkpoint_plan{stencil_plan, cap, directory_plan};
 void write_outputs(const Trial& t, Bytes image, const Budget& run, const PgValues& future) {
     const PreparedRun inputs(t, future);
     const auto chunks = take(io::j1_chunks(inputs.view(), t.key, {1}, image, run, stencil_plan));
@@ -293,12 +298,13 @@ void write_outputs(const Trial& t, Bytes image, const Budget& run, const PgValue
     REQUIRE_FALSE(
         io::resume_execution(saved, image, validated, current, {}, cancelled.get_token()));
     const auto manifest = take(io::encode_j1_manifest(inputs.view(), chunks, manifest_plan));
-    for (const auto& c : chunks)
-        write_image(("chunk-" + c.name + ".bin").c_str(), c.bytes);
-    write_image("manifest.json", Archive(manifest.begin(), manifest.end()));
+    const auto ids = take(io::j1_fingerprints(inputs.view(), cap));
+    const auto committed = take(io::checkpoint_detail::commit(".", 1, ids, chunks, directory_plan));
+    REQUIRE(io::check_declaration(std::as_bytes(std::span(manifest)), committed.manifest,
+                                  manifest_limits));
 }
 std::vector<io::CheckpointChunk> read_outputs(const Trial& t, const PgValues& future) {
-    const auto manifest = read_image("manifest.json");
+    const auto manifest = read_image("checkpoint-1/manifest.json");
     const auto declaration = read_image("declared.bin");
     io::SourceDigest digest{};
     REQUIRE(declaration.size() == digest.size());
@@ -321,11 +327,9 @@ std::vector<io::CheckpointChunk> read_outputs(const Trial& t, const PgValues& fu
     const auto mismatch = io::decode_j1_manifest(other.view(), bytes, digest, manifest_plan);
     REQUIRE_FALSE(mismatch);
     REQUIRE(mismatch.error().code == Code::CheckpointIncompatible);
-    std::vector<io::CheckpointChunk> chunks;
-    for (const auto& c : specs) {
-        auto payload = read_image(("chunk-" + c.name + ".bin").c_str());
-        chunks.push_back({c.name, c.dtype, c.shape, std::move(payload), c.sha256});
-    }
+    const auto ids = take(io::j1_fingerprints(inputs.view(), cap));
+    auto stored = take(io::checkpoint_detail::acquire(".", {1, digest}, ids, directory_plan));
+    auto chunks = std::move(stored.chunks);
     REQUIRE(io::verify_chunks(specs, chunks, manifest_limits));
     return chunks;
 }
@@ -416,10 +420,16 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     const auto second = next_image(next, first.current, run);
     write_image("resumed.bin", second);
     // The second checkpoint carries a regular prior stencil, not the startup block.
-    const auto regular =
-        take(io::j1_chunks(inputs.view(), next.key, {2}, second, run, stencil_plan));
-    const auto again = take(io::resume_j1_chunks(
-        inputs.view(), regular, {Budget::Clock::now(), resume.current}, stencil_plan));
+    const auto checkpoint = take(
+        io::save_j1_checkpoint(".", 2, inputs.view(), next.key, {2}, second, run, checkpoint_plan));
+    const auto again = take(io::resume_j1_checkpoint(
+        ".", checkpoint, inputs.view(), {Budget::Clock::now(), resume.current}, checkpoint_plan));
+    auto wrong = checkpoint;
+    wrong.number = 1;
+    const auto refused =
+        io::resume_j1_checkpoint(".", wrong, inputs.view(), resume, checkpoint_plan);
+    REQUIRE_FALSE(refused);
+    REQUIRE(refused.error().code == Code::CheckpointCorrupt);
     REQUIRE(again.endpoint.recovered.candidate->wake()->epoch().value == 2);
     REQUIRE(again.endpoint.action.parent->wake()->epoch().value == 1);
     REQUIRE(again.endpoint.action.parent->current().position ==
