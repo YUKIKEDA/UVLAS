@@ -89,6 +89,10 @@ centroid = np.average(
 )
 result["centroid"] = centroid.tolist()
 expected = np.array([0.0, 0.0, -float(p * thickness)])
+if len(system.argv) == 7:
+    from balance import diagnose
+
+    diagnose(mesh, node, N, origin, support, expected, centroid, system.argv[6])
 if len(system.argv) > 4:
     print(
         "balance",
