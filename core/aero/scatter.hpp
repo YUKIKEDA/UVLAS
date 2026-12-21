@@ -35,6 +35,10 @@ struct Motion {
     Position direction;
 };
 struct FixedRadius {};
+struct MappedStation {
+    FaceId face;
+    std::uint64_t probe_steps;
+};
 struct ScatterInput {
     Contact::Owner snapshot;
     QueryId id;
@@ -47,6 +51,7 @@ struct ScatterInput {
     std::variant<FixedRadius, numeric::WordPair> radius_direction;
     std::array<ComplexWords, 3> dual;
     std::optional<EdgeId> load_midpoint{};
+    std::optional<MappedStation> station{};
 };
 struct ScatterAccuracy {
     P1Accuracy local;

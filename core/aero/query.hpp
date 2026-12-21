@@ -30,5 +30,6 @@ Resolved resolve(const P1Query&, std::stop_token);
 using Exclusions = std::array<bool, 3>;
 P1Branch classify(const Resolved&);
 numeric::Result<P1Result> evaluate_terms(const P1Query&, P1Accuracy, Exclusions, bool constant,
-                                         std::stop_token, Resolved* workspace = nullptr) noexcept;
+                                         std::stop_token, Resolved* workspace = nullptr,
+                                         const QueryCounts* station = nullptr) noexcept;
 } // namespace uvlas::aero::detail::p1

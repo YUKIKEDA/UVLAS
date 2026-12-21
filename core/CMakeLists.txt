@@ -31,6 +31,7 @@ add_library(uvlas_operators STATIC
     aero/scatter.cpp
     aero/steady.cpp
     aero/wing.cpp
+    aero/wing_tangent.cpp
     aero/packet.cpp
     aero/snapshot.cpp
     aero/topology.cpp
@@ -154,3 +155,4 @@ operator_test(pg_material structure/test_pg_material.cpp)
 operator_test(pg_transfer coupled/test_pg_transfer.cpp)
 operator_test(pg_plate_action structure/test_pg_plate_action.cpp)
 operator_test(pg_wing coupled/test_pg_wing.cpp)
+operator_test(wing_tangent aero/test_wing_tangent.cpp)
