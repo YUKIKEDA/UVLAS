@@ -142,9 +142,10 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::trial(BoundFrame frame,
                                                      std::span<const MaterialPosition> positions,
                                                      GrowthLimits limits,
                                                      std::stop_token stop) const noexcept {
-    return evaluate(this, model_, frame, positions, limits, stop);
+    const Prior prior{epoch_, bound_, front_, rows_, bands_, gamma_, converged_};
+    return evaluate(&prior, model_, frame, positions, limits, stop);
 }
-numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const WakeGrowth* parent, GrowthModel model,
+numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const Prior* parent, GrowthModel model,
                                                         BoundFrame frame,
                                                         std::span<const MaterialPosition> positions,
                                                         GrowthLimits limits,
@@ -174,6 +175,7 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const WakeGrowth* parent
     std::shared_ptr<WakeGrowth> state(new WakeGrowth);
     auto& out = *state;
     out.model_ = model;
+    out.wind_ = frame.wind;
     out.bound_ = frame.bound;
     out.gamma_.assign(frame.strengths.begin(), frame.strengths.end());
     if (parent)
@@ -214,6 +216,9 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const WakeGrowth* parent
     }
     std::vector<SignedStrength> columns;
     if (parent) {
+        out.birth_velocities_.reserve(n);
+        for (const auto& node : parent->front_)
+            out.birth_velocities_.push_back(node.velocity);
         out.bands_ = parent->bands_;
         for (auto& old : out.bands_) {
             old.column = column(old.mu);

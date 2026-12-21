@@ -109,14 +109,28 @@ public:
     }
 
 private:
+    friend struct WakeHistoryCodec;
     WakeGrowth() = default;
-    static numeric::Result<Owner> evaluate(const WakeGrowth*, GrowthModel, BoundFrame,
+    // Inputs from the preceding epoch needed for transport evaluation.
+    // References keep the ordinary trial path free of parent copies.
+    struct Prior {
+        ReleaseEpoch epoch_;
+        const Contact::Owner& bound_;
+        const std::vector<FrontNode>& front_;
+        const std::vector<TransportRow>& rows_;
+        const std::vector<BandValue>& bands_;
+        const std::vector<BoundStrength>& gamma_;
+        bool converged_;
+    };
+    static numeric::Result<Owner> evaluate(const Prior*, GrowthModel, BoundFrame,
                                            std::span<const MaterialPosition>, GrowthLimits,
                                            std::stop_token) noexcept;
     GrowthModel model_{};
     ReleaseEpoch epoch_{};
     Contact::Owner bound_, geometry_;
+    Position wind_{};
     std::vector<FrontNode> front_;
+    std::vector<TransportVector> birth_velocities_; // previous attached fluid velocities
     std::vector<TransportRow> rows_;
     std::vector<BandValue> bands_;
     std::vector<FaceTrace> traces_;

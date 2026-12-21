@@ -37,6 +37,7 @@ add_library(uvlas_operators STATIC
     aero/wing.cpp
     aero/wing_tangent.cpp
     aero/wake.cpp
+    aero/wake_history.cpp
     aero/unsteady.cpp
     aero/unsteady_tangent.cpp
     aero/free_wake.cpp
