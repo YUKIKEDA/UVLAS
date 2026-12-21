@@ -1,6 +1,6 @@
 # UVLAS 製品実装のWBS
 
-**完了 17 / 63 件、残り46件。作業中25件、未着手21件。先行条件のない行は全て着手済み。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
+**完了 17 / 63 件、残り46件。作業中26件、未着手20件。先行条件のない行は全て着手済み。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
 
 **ゴール**　PG-ANCFとUVLMをJ1で連成するC++23本体を新規に構築し、WindowsとLinuxのCLI・Pythonから、同じ実務モデルの静的平衡、過渡、再開、フラッタ探索を再現する。独立比較、実験、全探索の時間・メモリを含む[実務受入](../requirements/practical-acceptance-plan.md)を全て満たす。
 
@@ -22,7 +22,7 @@
 | G1 入力 | [R-05の3形式](../../core/io/test_traction_plate.cpp)で単層矩形板の変位・反力・モーメント、層内応力、質量・重心・慣性を照合。[試験用の逆反復](../../core/io/test_traction_mode.cpp)で第1軸モードが独立解の631.867089 Hzと一致 | 公開入口への接続、曲面・積層と時変荷重の照合 |
 | G1 静的平衡 | [片持ち板](../../core/io/test_static_plate.cpp)の迎角0度・±1度で7観測量を計算。CLI・Pythonでは準備まで確認 | 指定後流の刻みを公開入力に定義し、両入口で連成実行 |
 | G3 過渡 | [空後流の初期求解](https://github.com/YUKIKEDA/UVLAS/pull/847)で加速度と循環微分を照合。[法線方向の突風](https://github.com/YUKIKEDA/UVLAS/pull/849)でPG平板と自由後流の連成反復が収束 | [物理加速度と支持反力](https://github.com/YUKIKEDA/UVLAS/pull/850)の回復まで確認。次はイベント前後の履歴と出力 |
-| G3 再開 | [連成履歴](https://github.com/YUKIKEDA/UVLAS/pull/848)を復元して次の試行を照合。指定後流で3刻み、自由後流で2刻みを確認 | 連成モデル用の7群の項目を確定し、全履歴を保存・復元 |
+| G3 再開 | [初期状態](../../core/coupled/test_initial_history.cpp)と[受理時の荷重・反力](../../core/coupled/test_endpoint_history.cpp)を照合。別プロセスで内部記録を復元し、次の刻みが連続実行とバイト単位で一致 | 連成Caseの7群の指紋、公開チェックポイントと両入口の再開 |
 
 G2では梁の独立検証、G4では既知の全根との照合を終えた。G5の実測とG6の実験合否は5.3〜5.4、6.3に残る。
 
@@ -92,7 +92,7 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | 3.4a | 1.5 | [作業中 #831](https://github.com/YUKIKEDA/UVLAS/pull/831) | [保存前後の消費時間と総反復数](../../core/numeric/test_execution.cpp)を検証。CI待ち |
 | 3.4b | 1.1d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [共通形式と3レコード](../../core/io/test_checkpoint_fields.cpp)を検証。連成用の7群の全項目と版を確定し、入力変更ごとの互換判定を検証する |
 | 3.4c | 3.3d | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | [構造](../../core/structure/test_pg_dynamics.cpp)と[後流](../../core/aero/test_unsteady.cpp)から[次の試行に必要な連成履歴](../../core/coupled/test_parent_replay.cpp)を復元。異なる履歴の混在を拒否。CI待ち |
-| 3.4d | 3.3g、3.4b、3.4c | 待ち | 初期微分、受理端点の循環微分・荷重・反力、評価条件と品質状態を保存し、復元直後に照合する |
+| 3.4d | 3.3g、3.4b、3.4c | [作業中 #825](https://github.com/YUKIKEDA/UVLAS/issues/825) | 初期加速度と循環微分、端点の荷重、反力、評価条件と品質状態を内部形式で保存。[別プロセス試験](../../core/coupled/endpoint_process.py)で第2時刻を比較。公開形式への分割と互換性の照合が残る |
 | 3.4 | 1.1、3.4a、3.4d | 待ち | 別プロセスでCaseと参照を再取得し、指紋、残り予算、出力位置を照合 |
 | 3.5 | 3.3、3.4 | 待ち | 両入口の連続実行・中断再開・試行棄却で全履歴と出力を比較 |
 | 3.6 | 2.7、3.5 | 待ち | 時間、空間、後流長を独立に細分し、散逸・仕事と時系列誤差を判定 |
