@@ -326,17 +326,44 @@ numeric::Result<State> detail::projected_trial(const shell::PlateTrial& trial, P
     for (std::size_t i = 0; i < internal.size(); ++i)
         for (unsigned k = 0; k < 3; ++k)
             internal[i][k] = matrix.force[3 * i + k] * matrix.scale;
-    auto prepared = discretize(trial.patch, out.position, a, limits, work);
+    // At fixed geometry and circulation each steady load is exactly
+    // homogeneous of degree one in density. Evaluate D_rho F[rho] = F
+    // using the same enclosed P1 edge and transpose operations as the
+    // Newton action. No differencing or binary64 load projection.
+    const PgValues zero(out.position.size());
+    Variations v{zero, {}, {}, {}};
+    auto prepared = discretize(trial.patch, out.position, a, limits, work, &v);
     out.conversion = prepared.error;
-    out.wing = take(aero::detail::solve_wing({prepared.contact,
-                                              prepared.kinematics,
-                                              prepared.stations,
-                                              {},
-                                              a.wind,
-                                              a.origin,
-                                              a.core_radius,
-                                              a.density},
-                                             limits.wing, stop));
+    const aero::detail::WingInput input{
+        prepared.contact, prepared.kinematics, prepared.stations, {}, a.wind,
+        a.origin,         a.core_radius,       a.density};
+    std::vector<aero::detail::CirculationVariation> fixed;
+    for (const auto& station : prepared.stations)
+        fixed.push_back({station.face, {}});
+    const aero::detail::WingDirection density{
+        prepared.contact,
+        prepared.kinematics,
+        v.points,
+        v.stations,
+        {},
+        {},
+        {},
+        {a.density, 0},
+        std::span<const aero::detail::CirculationVariation>(fixed)};
+    auto load = take(
+        aero::detail::linearize_wing(input, density,
+                                     {limits.wing, budget.tangent.induction,
+                                      budget.tangent.residual_scale, budget.tangent.output_width},
+                                     stop));
+    out.induction = load.induction;
+    out.wing = std::move(load.value);
+    for (std::size_t i = 0; i < load.edges.size(); ++i)
+        out.wing.edges.at(i).force = load.edges[i].force;
+    out.wing.vertices = std::move(load.vertices);
+    out.wing.generalized = std::move(load.generalized);
+    out.wing.force = load.force;
+    out.wing.moment = load.moment;
+    out.wing.power = load.power;
     reduce(out, internal, out.wing.generalized, trial.chart, limits.plate.chart, work,
            matrix.force_error);
     return out;

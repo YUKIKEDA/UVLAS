@@ -1,5 +1,6 @@
 #include "coupled/static_newton.hpp"
 #include "io/prepare_static_plate.hpp"
+#include "io/static_numerics.hpp"
 #include "io/static_observations.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -456,21 +457,6 @@ TEST_CASE("Stopped or exhausted PG preparation leaves the same authenticated Cas
 
 TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[CS-02][J1-D04]") {
     namespace ad = uvlas::aero::detail;
-    const j1::NewtonLimits options{
-        {wing_settings(),
-         {{ad::P1Precision::TwoWord, 1e-24, 1e-24}, 1e-20, 1e-20, 1e-20, 1e-20, 1e-20},
-         20,
-         1e-12},
-        {64ULL << 20},
-        trace,
-        {36, 9},
-        {37, 10},
-        trace,
-        10,
-        1,
-        1e-10,
-        1e-11,
-        1e-10};
     double up = 0, dz = 0;
     for (int sign : {0, 1, -1}) {
         CAPTURE(sign);
@@ -479,6 +465,36 @@ TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[
                                              : "solve-minus";
         auto plate = prepare(label);
         auto catalog = scan(file(label + ".json"));
+        DocumentBudget budget{5000000};
+        std::optional<std::int64_t> issue;
+        const auto policy = read_static_numerics(catalog, plate.input(), cap.each.exact,
+                                                 cap.actions, budget, {}, issue);
+        REQUIRE(policy);
+        auto settings = wing_settings();
+        settings.plate.determinant_splits = policy->maximum_subdivisions;
+        REQUIRE(policy->scales.force_balance == pg::PgTriple{1, 1, 1});
+        REQUIRE(policy->scales.shell_position == pg::PgTriple{1, 1, 1});
+        REQUIRE(policy->relative == Rational(1, 1000000000000LL));
+        REQUIRE(policy->absolute == policy->relative);
+        REQUIRE(policy->correction == policy->relative);
+        const j1::NewtonLimits options{
+            {settings,
+             {{ad::P1Precision::TwoWord, 1e-24, 1e-24}, 1e-20, 1e-20, 1e-20, 1e-20, 1e-20},
+             20,
+             1e-12},
+            {64ULL << 20},
+            trace,
+            policy->primary,
+            policy->independent,
+            trace,
+            1,
+            1,
+            1e-12,
+            1e-12,
+            1e-12,
+            policy->maximum_iterations,
+            policy->maximum_line_searches,
+            policy->minimum_step};
         auto flow =
             plate.input().conditions({3, 4, plate.input().data().shell, 5, 6}, Rational(1, 2));
         REQUIRE(flow);
@@ -488,6 +504,39 @@ TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[
                  << " code " << static_cast<int>(result.error().code));
         const auto& state = result->solution;
         const auto& wing = state.wing;
+        // Compare the enclosed P1 load with the independent contour
+        // integration on the converged geometry, before support reduction.
+        std::vector<ad::Station> stations;
+        for (const auto& row : wing.rows)
+            stations.push_back(row.station);
+        auto contour = ad::solve_wing({wing.geometry,
+                                       wing.mapping,
+                                       stations,
+                                       {},
+                                       wing.wind,
+                                       wing.origin,
+                                       wing.radius,
+                                       wing.density},
+                                      settings.wing);
+        REQUIRE(contour);
+        const auto overlaps = [](const auto& left, const auto& right) {
+            const auto factor = [](int e) {
+                const auto power = boost::multiprecision::cpp_int(1)
+                                   << static_cast<unsigned>(std::abs(e));
+                return e < 0 ? Rational(1, power) : Rational(power);
+            };
+            const auto a = factor(left.exponent), b = factor(right.exponent);
+            const Rational difference = a * (Rational(left.center.hi) + left.center.lo) -
+                                        b * (Rational(right.center.hi) + right.center.lo);
+            return abs(difference) <= a * left.radius + b * right.radius;
+        };
+        for (unsigned k = 0; k < 3; ++k) {
+            REQUIRE(overlaps(wing.force[k], contour->force[k]));
+            REQUIRE(overlaps(wing.moment[k], contour->moment[k]));
+        }
+        REQUIRE(wing.generalized.size() == contour->generalized.size());
+        for (std::size_t i = 0; i < wing.generalized.size(); ++i)
+            REQUIRE(overlaps(wing.generalized[i].force, contour->generalized[i].force));
         auto observed = observe_static_plate(catalog, plate, *flow,
                                              {state.key,
                                               {plate.seed().id, result->free},
@@ -513,9 +562,9 @@ TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[
         REQUIRE(std::abs(rows[2].components[2].center.convert_to<double>() - tip) < 1e-11);
         const auto& last = result->history.back();
         CAPTURE(lift, tip, last.force, last.change, last.observation);
-        REQUIRE(last.force <= 1e-9);
-        REQUIRE(last.change <= 1e-11);
-        REQUIRE(last.observation <= 1e-10);
+        REQUIRE(last.force <= options.force_relative * options.force_scale);
+        REQUIRE(last.change <= options.correction_relative);
+        REQUIRE(last.observation <= options.observation_relative);
         if (!sign) {
             REQUIRE(std::abs(lift) < 1e-10);
             REQUIRE(std::abs(tip) < 1e-11);

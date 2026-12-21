@@ -12,6 +12,7 @@ struct NewtonLimits {
     structure::PgTraceLimits certification;
     double force_scale, length_scale, force_relative, correction_relative, observation_relative;
     unsigned iterations = 30, line_trials = 12;
+    structure::Rational minimum_step{0};
 };
 struct Step {
     double force, change, observation, fraction;
@@ -21,6 +22,7 @@ struct State : Balance {
     transfer::Key key;
     structure::PgValues position;
     aero::detail::WingSolution wing;
+    aero::detail::P1Usage induction;
     transfer::Widths conversion;
 };
 struct Equilibrium {
