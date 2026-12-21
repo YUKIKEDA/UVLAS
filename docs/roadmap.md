@@ -1,11 +1,11 @@
 # ロードマップ
 
-**今**　G1　[片持ち翼の静的連成](verification/G1/report.md)。CLIとPythonの結果を照合し、格子を変えたときの荷重と変位の差を検証中。
+**今**　G1　[片持ち翼の静的連成](verification/G1/report.md)。8件の検証結果をレビュー中。G2の構造とG3の過渡を並行して実装している。
 
 | ID | 種類 | 題 | Issue | 状態 |
 |---|---|---|---|---|
 | NEW-00 | Design | 実務規模から計算方式を設計 | [#696](https://github.com/YUKIKEDA/UVLAS/issues/696) | レビュー中 |
-| G1 | 実装 | 片持ち翼の静的連成 | [#698](https://github.com/YUKIKEDA/UVLAS/issues/698) | 検証中 |
+| G1 | 実装 | 片持ち翼の静的連成 | [#698](https://github.com/YUKIKEDA/UVLAS/issues/698) | レビュー中 |
 
 [新しいWBS](plans/active-package-progress.md)で製品の6到達点と直近の実装を管理する。製品要求と利用者の決定を維持し、旧実装とその内部仕様、過去の受入判定を新しいソルバーの前提から外した。
 
