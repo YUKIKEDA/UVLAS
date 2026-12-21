@@ -1,4 +1,4 @@
-#include "aero/p1_interval.hpp"
+#include "aero/p1_gauss.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -86,14 +86,45 @@ using Raw = Vector<Integer>;
 Raw coordinates(const Position& p) {
     return {checked(p[0]), checked(p[1]), checked(p[2])};
 }
+// Exact minimum over vertices, clipped segments and the orthogonal
+// projection on the face. Sixth-degree comparisons of 3175-bit grid
+// differences fit within 32768 bits. Equality stays on the analytic side.
+using Wide = boost::multiprecision::number<boost::multiprecision::cpp_int_backend<
+    32768, 32768, boost::multiprecision::signed_magnitude, boost::multiprecision::checked, void>>;
+using WidePoint = Vector<Wide>;
+WidePoint widen(const Raw& v) {
+    return {Wide(v[0]), Wide(v[1]), Wide(v[2])};
+}
+bool far_field(const Raw& point, const Vector<Raw>& triangle, const Integer& length2) {
+    const Wide limit = 16 * Wide(length2);
+    const auto normal = widen(cross(triangle[1] - triangle[0], triangle[2] - triangle[0]));
+    bool inside = true;
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto r = widen(point - triangle[i]);
+        const auto edge = widen(triangle[(i + 1) % 3] - triangle[i]);
+        const auto rr = dot(r, r);
+        if (rr <= limit)
+            return false;
+        const auto d = dot(edge, edge), s = dot(edge, r);
+        if (s > 0 && s < d && (rr - limit) * d <= s * s)
+            return false;
+        if (dot(normal, cross(edge, r)) < 0)
+            inside = false;
+    }
+    if (!inside)
+        return true;
+    const auto height = dot(normal, widen(point - triangle[0]));
+    return height * height > limit * dot(normal, normal);
+}
 struct Geometry {
+    bool far;
     Triangle x, r;
     Vector<Jet> distance;
     Vector<bool> outside;
     Jet core2;
     Interval ell, seed;
 };
-Geometry prepare(const NearTriangle& input, std::stop_token stop) {
+Geometry prepare(const P1Triangle& input, std::stop_token stop) {
     const Integer radius = checked(input.radius);
     if (radius <= 0)
         throw Code::InvalidInput;
@@ -111,6 +142,7 @@ Geometry prepare(const NearTriangle& input, std::stop_token stop) {
         length2 = std::max(length2, d);
         g.outside[i] = p < 0 || p > d;
     }
+    g.far = far_field(q, raw, length2);
     const int scale = static_cast<int>(boost::multiprecision::msb(length2) / 2) - 2148;
     g.ell = square_root(from_grid(length2, -4296), stop);
     g.seed = from_grid(Integer(1), -scale);
@@ -123,7 +155,8 @@ Geometry prepare(const NearTriangle& input, std::stop_token stop) {
         for (std::size_t j = 0; j < 3; ++j)
             g.x[i][j] = Jet(from_grid(raw[i][j] - raw[0][j], -2148 - scale), 3 + 3 * i + j, g.seed);
         g.r[i] = point - g.x[i];
-        g.distance[i] = root(dot(g.r[i], g.r[i]) + g.core2, stop);
+        if (!g.far)
+            g.distance[i] = root(dot(g.r[i], g.r[i]) + g.core2, stop);
     }
     return g;
 }
@@ -183,9 +216,74 @@ Triangle evaluate(const Geometry& g, const Interval& circle, std::stop_token sto
     }
     return result;
 }
+Jet scaled(const Jet& a, const Interval& factor) {
+    return differentiated(a.value * factor, [&](auto i) { return a.d[i] * factor; });
+}
+void sample(Triangle& sum, const Geometry& g, const V& area, const Interval& factor, const Node& u,
+            const Node& v, std::stop_token stop) {
+    const auto tail = Interval(1) - u.coordinate;
+    const Vector<Interval> beta{tail * (Interval(1) - v.coordinate), u.coordinate,
+                                tail * v.coordinate};
+    V r;
+    for (std::size_t a = 0; a < 3; ++a)
+        r[a] = g.r[0][a] - scaled(g.x[1][a], beta[1]) - scaled(g.x[2][a], beta[2]) +
+               scaled(g.x[0][a], beta[1] + beta[2]);
+    const Jet square = dot(r, r), d = square + g.core2;
+    const Jet dn = dot(r, area);
+    const V numerator = area * (square - g.core2 - g.core2) - r * (dn + dn + dn);
+    const V kernel = numerator / (d * d * root(d, stop));
+    const auto weight = factor * tail * u.weight * v.weight;
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto w = weight * beta[i];
+        for (std::size_t a = 0; a < 3; ++a)
+            sum[i][a] = sum[i][a] + scaled(kernel[a], w);
+    }
+}
+Triangle integrate(const Geometry& g, const V& area, const Interval& factor,
+                   std::span<const Node> nodes, std::stop_token stop) {
+    Triangle sum;
+    for (const Node& u : nodes)
+        for (const Node& v : nodes) {
+            check(stop);
+            sample(sum, g, area, factor, u, v, stop);
+        }
+    return sum;
+}
+void project(P1Result& result, const Triangle& jets, const Interval& ell, std::stop_token stop) {
+    const auto square = ell * ell;
+    const auto& a = result.request;
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 3; ++j) {
+            check(stop);
+            const Jet& u = jets[i][j];
+            result.basis[i][j] = enclose(u.value, ell, a.precision, a.basis_width);
+            for (std::size_t k = 0; k < u.d.size(); ++k)
+                result.jacobian[i][j][k] = enclose(u.d[k], square, a.precision, a.derivative_width);
+        }
+}
+void far_result(P1Result& fine, const Geometry& g, const Interval& circle, std::stop_token stop) {
+    // One oriented area vector J*n includes both factors and their derivatives.
+    const auto area = cross(g.x[1] - g.x[0], g.x[2] - g.x[0]);
+    const auto factor = g.seed / (Interval(4) * circle);
+    project(fine, integrate(g, area, factor, gauss12(), stop), g.ell, stop);
+    auto coarse = fine;
+    project(coarse, integrate(g, area, factor, gauss8(), stop), g.ell, stop);
+    auto& diagnostics = fine.difference.emplace();
+    for (std::size_t i = 0; i < 3; ++i) {
+        diagnostics.basis[i] = compare_rules(fine.basis[i], coarse.basis[i], g.ell, stop);
+        for (std::size_t k = 0; k < 13; ++k) {
+            Components a, b;
+            for (std::size_t j = 0; j < 3; ++j) {
+                a[j] = fine.jacobian[i][j][k];
+                b[j] = coarse.jacobian[i][j][k];
+            }
+            diagnostics.jacobian[i][k] = compare_rules(a, b, g.ell * g.ell, stop);
+        }
+    }
+}
 } // namespace
-numeric::Result<NearResult> finite_core_near(const NearTriangle& t, P1Accuracy a,
-                                             std::stop_token stop) noexcept {
+numeric::Result<P1Result> finite_core(const P1Triangle& t, P1Accuracy a,
+                                      std::stop_token stop) noexcept {
     try {
         check(stop);
         if (a.precision != P1Precision::Binary64 && a.precision != P1Precision::TwoWord)
@@ -194,18 +292,12 @@ numeric::Result<NearResult> finite_core_near(const NearTriangle& t, P1Accuracy a
               std::isfinite(a.derivative_width) && a.derivative_width >= 0))
             throw Code::InvalidInput;
         const auto g = prepare(t, stop);
-        const auto jets = evaluate(g, pi(stop), stop);
-        NearResult result{t, a, {}, {}};
-        const auto square = g.ell * g.ell;
-        for (std::size_t i = 0; i < 3; ++i)
-            for (std::size_t j = 0; j < 3; ++j) {
-                check(stop);
-                const Jet& u = jets[i][j];
-                result.basis[i][j] = enclose(u.value, g.ell, a.precision, a.basis_width);
-                for (std::size_t k = 0; k < u.d.size(); ++k)
-                    result.jacobian[i][j][k] =
-                        enclose(u.d[k], square, a.precision, a.derivative_width);
-            }
+        const auto circle = pi(stop);
+        P1Result result{t, a, g.far ? P1Branch::Gauss12 : P1Branch::Analytic, std::nullopt, {}, {}};
+        if (g.far)
+            far_result(result, g, circle, stop);
+        else
+            project(result, evaluate(g, circle, stop), g.ell, stop);
         return result;
     } catch (Code reason) {
         return std::unexpected(numeric::Failure(reason, "finite-core P1"));
