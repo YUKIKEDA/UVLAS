@@ -23,7 +23,7 @@
 | G1 静的平衡 | [片持ち板](../../core/io/test_static_plate.cpp)の迎角0度・±1度で7観測量を計算。CLI・Pythonでは準備まで確認 | 指定後流の刻みを公開入力に定義し、両入口で連成実行 |
 | G2 積層 | [放物筒面の2層板](../../core/structure/test_pg_laminate.cpp)で576点の物理Gramを構成。内力・接線・質量の666成分を別の基底と照合 | 曲面全域での反転検出とCaseからの組立 |
 | G3 過渡 | [空後流の初期求解](https://github.com/YUKIKEDA/UVLAS/pull/847)で加速度と循環微分を照合。[法線方向の突風](https://github.com/YUKIKEDA/UVLAS/pull/849)でPG平板と自由後流の連成反復が収束 | [物理加速度と支持反力](https://github.com/YUKIKEDA/UVLAS/pull/850)の回復まで確認。次はイベント前後の履歴と出力 |
-| G3 初期摂動 | [Caseの変位・速度](../../core/io/initial_shell.cpp)を別々にSI換算し、大域多項式と半セル入力から同じPG係数を復元。[曲面の有効な半セル](../../core/structure/test_pg_transform.cpp)で必須場30種と並進3種を照合 | [固定支持の4パッチ](../../core/structure/test_pg_chart.cpp)で平衡への加算後に位置・速度の拘束を検査。次は指定点の照合と初期連成求解への接続 |
+| G3 初期摂動 | [Caseの変位・速度](../../core/io/initial_shell.cpp)を別々にSI換算し、大域多項式と半セル入力から同じPG係数を復元。[曲面の有効な半セル](../../core/structure/test_pg_transform.cpp)で必須場30種と並進3種を照合 | [4パッチの接合と固定支持](https://github.com/YUKIKEDA/UVLAS/pull/867)と[表裏・層境界の指定点](../../core/structure/test_pg_chart.cpp)を検証。次は平衡の循環と後流を引き継ぎ、摂動後の非貫通と初期加速度を照合 |
 | G3 再開 | [初期状態](../../core/coupled/test_initial_history.cpp)と[受理時の荷重・反力](../../core/coupled/test_endpoint_history.cpp)を照合。[別プロセスでの復元](https://github.com/YUKIKEDA/UVLAS/pull/852)後、次の受理時刻の内部記録が連続実行とバイト単位で一致。Linux上で[118チャンク](../specs/foundation/j1-fixed-fingerprint-fields.md)を確定し、第2時刻も[別の番号で保存・復元](../../core/io/j1_checkpoint.cpp) | Windowsでの確定操作と環境照合、異環境間の認定、公開Caseからの物理モデル構築と再開 |
 
 G2では梁の独立検証、G4では既知の全根との照合を終えた。G5の実測とG6の実験合否は5.3〜5.4、6.3に残る。
