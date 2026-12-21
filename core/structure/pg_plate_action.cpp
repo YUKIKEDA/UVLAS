@@ -180,18 +180,6 @@ std::pair<Q, Q> lame(const Isotropic& iso, Work& work) {
 }
 } // namespace plate_detail
 namespace {
-template <class Apply>
-void transform(const PgTransform& t, const Apply& apply, Work& work) {
-    const auto units = t.units();
-    const auto den = boost::multiprecision::cpp_int(1) << t.bits();
-    for (unsigned j = 0; j < t.basis().basis.size(); ++j)
-        for (unsigned i = 0; i <= j; ++i) {
-            work.charge();
-            const auto& u = units[j * (j + 1) / 2 + i];
-            if (u != 0)
-                apply(i, j, Q(boost::multiprecision::cpp_int(u), den));
-        }
-}
 void traction(PgTriple& out, const EndTraction& load, const Dimensions& d, Exponent k, const Q& v,
               Work& work) {
     add(out, load.constant, v * d.area * mean(k, true), work);

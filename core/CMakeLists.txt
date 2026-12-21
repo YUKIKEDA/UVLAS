@@ -84,6 +84,7 @@ add_library(uvlas_operators STATIC
     structure/pg_quadrature.cpp
     structure/pg_plate.cpp
     structure/pg_plate_action.cpp
+    structure/pg_dynamics.cpp
     structure/pg_plate_integration.cpp
     structure/pg_equilibrium.cpp
     structure/pg_stiffness.cpp
@@ -179,6 +180,7 @@ operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
 operator_test(pg_material structure/test_pg_material.cpp)
 operator_test(pg_transfer coupled/test_pg_transfer.cpp)
 operator_test(pg_plate_action structure/test_pg_plate_action.cpp)
+operator_test(pg_dynamics structure/test_pg_dynamics.cpp)
 operator_test(pg_wing coupled/test_pg_wing.cpp)
 operator_test(gmsh io/test_gmsh.cpp)
 set(gmsh_inputs "${CMAKE_CURRENT_BINARY_DIR}/gmsh-inputs")
