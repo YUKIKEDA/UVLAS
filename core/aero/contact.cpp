@@ -4,6 +4,7 @@
 #include "aero/facet_intersection.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -79,7 +80,7 @@ public:
                 throw failure;
             }
         }
-        if (facets_.size() < 2)
+        if (facets_.empty())
             return {};
         if (configuration == Configuration::Reference) {
             std::vector<Leaf> leaves;
@@ -98,6 +99,9 @@ public:
                                           : unite(nodes_[it->left].box, nodes_[it->right].box);
             }
         }
+        // A singleton has no pair visits, but its point-query leaf is required.
+        if (facets_.size() == 1)
+            return {};
         ContactCounts result;
         const auto count = [&](Ord, Ord) { ++result.candidates; };
         walk(0, 0, result.count_visits, count);
@@ -126,6 +130,106 @@ public:
         if (first)
             throw *first;
         return result;
+    }
+
+    QueryCounts qualify(const Topology& top, const ContourSample& sample, Count budget,
+                        std::stop_token stop) const {
+        using detail::Hit;
+        QueryCounts counts{};
+        const auto use = [&](Count& n) {
+            poll(stop);
+            if (!budget)
+                throw Failure(Code::ResourceExceeded, "contour.probe.steps");
+            --budget;
+            ++n;
+        };
+        const Position *a = nullptr, *b = nullptr;
+        const auto* mid = std::get_if<MidpointSample>(&sample);
+        auto interior = std::get_if<InteriorSample>(&sample);
+        if (mid) {
+            for (auto te : top.trailing()) {
+                use(counts.lookups);
+                if (te.wake_source.id == mid->edge)
+                    throw Failure(Code::Unsupported, "contour.probe.TE");
+            }
+            for (const auto& e : top.edge_owners()) {
+                use(counts.lookups);
+                if (e.id != mid->edge)
+                    continue;
+                for (const auto& p : points_) {
+                    use(counts.lookups);
+                    if (p.id == e.first)
+                        a = &p.current;
+                    if (p.id == e.last)
+                        b = &p.current;
+                }
+                break;
+            }
+        } else {
+            for (const auto& face : top.input().faces) {
+                use(counts.lookups);
+                if (face.id == interior->face && std::holds_alternative<Bound>(face.role)) {
+                    a = b = &interior->point;
+                    break;
+                }
+            }
+        }
+        if (!a || !b)
+            throw Failure(Code::InvalidInput, "contour.probe.owner");
+        std::array<detail::Integer, 3> point;
+        for (Ord k = 0; k < 3; ++k) {
+            for (auto x : {(*a)[k], (*b)[k]})
+                if (!std::isfinite(x.hi) || !std::isfinite(x.lo))
+                    throw Failure(Code::Nonfinite, "contour.probe.point");
+            point[k] = (exact((*a)[k]) + exact((*b)[k])) / 2;
+        }
+        bool supported = false, wake = false;
+        std::optional<FacetId> invalid;
+        const auto visit = [&](const auto& self, Ord i) -> void {
+            use(counts.nodes);
+            const auto& node = nodes_[i];
+            for (Ord k = 0; k < 3; ++k)
+                if (point[k] < value(node.box.low[k], k) || point[k] > value(node.box.high[k], k))
+                    return;
+            if (node.leaves > 1) {
+                self(self, node.left);
+                self(self, node.right);
+                return;
+            }
+            use(counts.facets);
+            const auto hit = detail::locate_average(corners(node.left), *a, *b);
+            if (hit == Hit::None)
+                return;
+            const auto& facet = facets_[node.left];
+            bool allowed = false;
+            if (interior && facet.face == interior->face) {
+                allowed = hit == Hit::Interior ||
+                          (facet.child == Child::First && hit == Hit::Edge0) ||
+                          (facet.child == Child::Second && hit == Hit::Edge2);
+            } else if (mid && hit != Hit::Interior && hit != Hit::Vertex) {
+                const Ord k = hit == Hit::Edge0 ? 0 : hit == Hit::Edge1 ? 1 : 2;
+                if (facet.geometry[k].id == mid->edge) {
+                    if (std::holds_alternative<Wake>(facet.role))
+                        wake = true;
+                    else
+                        allowed = !((facet.child == Child::First && k == 0) ||
+                                    (facet.child == Child::Second && k == 2));
+                    supported = supported || allowed;
+                }
+            }
+            if (!allowed && (!invalid || facet.id < *invalid))
+                invalid = facet.id;
+        };
+        if (!nodes_.empty())
+            visit(visit, 0);
+        if (wake || (mid && !supported))
+            throw Failure(Code::Unsupported, "contour.probe.midpoint");
+        if (invalid) {
+            Failure failure(Code::GeometryInvalid, "contour.probe.contact");
+            failure.id = numeric::PhysicalId{mid ? mid->edge.value : interior->face.value};
+            throw ContactFailure{failure, Configuration::Current, invalid};
+        }
+        return counts;
     }
 
 private:
@@ -229,6 +333,23 @@ private:
 };
 } // namespace
 
+struct Contact::Index : Tree {
+    using Tree::Tree;
+};
+std::expected<QueryCounts, ContactFailure>
+Contact::qualify(const ContourSample& q, std::uint64_t steps, std::stop_token stop) const noexcept {
+    try {
+        return index_->qualify(*topology_, q, steps, stop);
+    } catch (const ContactFailure& f) {
+        return std::unexpected(f);
+    } catch (const Failure& f) {
+        return std::unexpected(ContactFailure{f, Configuration::Current});
+    } catch (...) {
+        return std::unexpected(ContactFailure{Failure(Code::PrecisionUnresolved, "contour.probe"),
+                                              Configuration::Current});
+    }
+}
+
 std::expected<Contact::Owner, ContactFailure>
 Contact::check(Topology::Owner topology, ContactLimits limits, std::stop_token stop) noexcept {
     Configuration configuration = Configuration::Reference;
@@ -237,13 +358,14 @@ Contact::check(Topology::Owner topology, ContactLimits limits, std::stop_token s
         if (!topology)
             throw Failure(Code::InvalidInput, "aero.contact.topology");
         reserve_visits(topology->facets().size(), limits);
-        Tree tree(*topology, stop);
+        auto tree = std::make_shared<Index>(*topology, stop);
         auto result = std::shared_ptr<Contact>(new Contact);
         result->topology_ = std::move(topology);
-        result->reference_ = tree.check(configuration, limits.facet_pairs);
+        result->reference_ = tree->check(configuration, limits.facet_pairs);
         configuration = Configuration::Current;
-        result->current_ = tree.check(configuration, limits.facet_pairs);
+        result->current_ = tree->check(configuration, limits.facet_pairs);
         poll(stop);
+        result->index_ = std::move(tree);
         return Owner(std::move(result));
     } catch (const ContactFailure& f) {
         return std::unexpected(f);
