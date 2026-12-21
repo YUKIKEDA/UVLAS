@@ -32,6 +32,10 @@ if(BUILD_TESTING)
     uvlas_warnings(test_${part})
     add_test(NAME g1.${part} COMMAND test_${part})
   endforeach()
+  add_executable(test_wake test_wake.cpp)
+  target_link_libraries(test_wake PRIVATE wing)
+  uvlas_warnings(test_wake)
+  add_test(NAME g3.wake COMMAND test_wake)
   add_test(NAME g1.public COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/test_public.py"
     "$<TARGET_FILE:uvlas>" "$<TARGET_FILE_DIR:_uvlas>" "${CMAKE_CURRENT_SOURCE_DIR}/examples")

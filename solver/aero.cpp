@@ -1,5 +1,7 @@
 #include "aero.hpp"
 
+#include "wake.hpp"
+
 #include <Eigen/Geometry>
 #include <Eigen/LU>
 
@@ -8,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -161,6 +164,57 @@ Eigen::Vector3d ring_velocity(const Ring& ring, const Vec& target) {
     return value;
 }
 
+namespace {
+struct Circulation {
+    Eigen::VectorXd gamma, residual;
+};
+
+// Only a steady attached wake contributes columns. Detached strips enter the
+// known velocity, leaving the solve dimension equal to the bound panel count.
+template <class Flow>
+Circulation solve_bound(const std::vector<Panel>& panels, Flow flow,
+                        std::optional<double> wake_length) {
+    const auto count = panels.size();
+    if (!count)
+        throw std::invalid_argument("empty panel set");
+    constexpr auto max_index = static_cast<std::size_t>(std::numeric_limits<Index>::max());
+    if (count > max_index / sizeof(double) / count)
+        throw std::length_error("aerodynamic matrix too large");
+    const auto size = static_cast<Index>(count);
+    Eigen::MatrixXd a(size, size);
+    Eigen::VectorXd rhs(size);
+    for (std::size_t j = 0; j < count; ++j) {
+        const auto& source = panels[j];
+        const Index col = static_cast<Index>(j);
+        rhs[col] = -source.normal.dot(flow(source, col));
+        Ring sheet;
+        if (wake_length && source.trailing) {
+            sheet = wake(source, *wake_length);
+            (void)normal(sheet);
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& target = panels[i];
+            if (i < j)
+                check_pair(source, target);
+            Vec velocity = ring_velocity(source.ring, target.center);
+            if (wake_length && source.trailing)
+                velocity += ring_velocity(sheet, target.center);
+            a(static_cast<Index>(i), col) = velocity.dot(target.normal);
+        }
+    }
+    if (!a.allFinite() || !rhs.allFinite())
+        throw std::domain_error("invalid influence coefficients");
+    const Eigen::PartialPivLU<Eigen::MatrixXd> lu(a);
+    if (!(lu.rcond() > std::numeric_limits<double>::epsilon()))
+        throw std::domain_error("singular aerodynamic system");
+    Eigen::VectorXd gamma = lu.solve(rhs);
+    Eigen::VectorXd residual = a * gamma - rhs;
+    if (!gamma.allFinite() || !residual.allFinite())
+        throw std::domain_error("invalid circulation");
+    return {std::move(gamma), std::move(residual)};
+}
+} // namespace
+
 std::vector<AirLoads> aerodynamic(std::span<const AeroGrid> surfaces, const Vec& wind,
                                   double density, double wake_length, EdgeVelocity mode) {
     if (mode != EdgeVelocity::Prescribed && mode != EdgeVelocity::IncludeInduction)
@@ -174,38 +228,8 @@ std::vector<AirLoads> aerodynamic(std::span<const AeroGrid> surfaces, const Vec&
         panels.insert(panels.end(), set.begin(), set.end());
     }
     const auto count = panels.size();
-    constexpr auto max_index = static_cast<std::size_t>(std::numeric_limits<Index>::max());
-    if (count > max_index / sizeof(double) / count)
-        throw std::length_error("aerodynamic matrix too large");
-    const auto size = static_cast<Index>(count);
-    Eigen::MatrixXd a(size, size);
-    Eigen::VectorXd rhs(size);
-    for (std::size_t j = 0; j < count; ++j) {
-        const auto& source = panels[j];
-        const Index col = static_cast<Index>(j);
-        rhs[col] = -source.normal.dot(wind);
-        const auto sheet = wake(source, wake_length);
-        if (source.trailing)
-            (void)normal(sheet);
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto& target = panels[i];
-            if (i < j)
-                check_pair(source, target);
-            Vec velocity = ring_velocity(source.ring, target.center);
-            if (source.trailing)
-                velocity += ring_velocity(sheet, target.center);
-            a(static_cast<Index>(i), col) = velocity.dot(target.normal);
-        }
-    }
-    if (!a.allFinite() || !rhs.allFinite())
-        throw std::domain_error("invalid influence coefficients");
-    const Eigen::PartialPivLU<Eigen::MatrixXd> lu(a);
-    if (!(lu.rcond() > std::numeric_limits<double>::epsilon()))
-        throw std::domain_error("singular aerodynamic system");
-    const Eigen::VectorXd gamma = lu.solve(rhs);
-    const Eigen::VectorXd residual = a * gamma - rhs;
-    if (!gamma.allFinite() || !residual.allFinite())
-        throw std::domain_error("invalid circulation");
+    const auto [gamma, residual] =
+        solve_bound(panels, [&](const Panel&, Index) { return wind; }, wake_length);
     std::vector<AirLoads> results;
     Index offset = 0;
     for (const auto& surface : surfaces) {
@@ -264,5 +288,88 @@ AirLoads aerodynamic(const Points& grid, int nx, int ny, const Vec& wind, double
     const std::array surfaces{AeroGrid{grid, nx, ny}};
     auto result = aerodynamic(surfaces, wind, density, wake_length, EdgeVelocity::Prescribed);
     return std::move(result.front());
+}
+
+Ring WingHistory::ring(std::size_t strip, int j) const {
+    const auto& back = strips.at(strip).downstream;
+    const auto& front = strip ? strips[strip - 1].downstream : trailing;
+    if (j < 0 || j >= back.rows() - 1 || front.rows() != back.rows())
+        throw std::out_of_range("invalid wake strip index");
+    return {front.row(j), back.row(j), back.row(j + 1), front.row(j + 1)};
+}
+
+PrescribedWake::PrescribedWake(double time, std::span<const MovingWing> wings)
+    : PrescribedWake(time, wings, nullptr, Vec::Zero()) {}
+
+PrescribedWake PrescribedWake::trial(double time, std::span<const MovingWing> wings,
+                                     const Vec& convection) const {
+    if (!(time > time_) || wings.size() != wings_.size())
+        throw std::invalid_argument("invalid wake transition");
+    return PrescribedWake(time, wings, this, (time - time_) * convection);
+}
+
+PrescribedWake::PrescribedWake(double time, std::span<const MovingWing> wings,
+                               const PrescribedWake* parent, const Vec& shift)
+    : time_(time) {
+    if (wings.empty() || !std::isfinite(time) || !shift.allFinite())
+        throw std::invalid_argument("invalid prescribed wake");
+    std::vector<Panel> panels;
+    wings_.reserve(wings.size());
+    for (const auto& wing : wings) {
+        if (std::ranges::any_of(wings_, [&](const auto& w) { return w.id == wing.id; }))
+            throw std::invalid_argument("duplicate wing");
+        const auto& grid = wing.grid;
+        auto set = discretize(grid);
+        const Index n = static_cast<Index>(set.size());
+        if (wing.relative_flow.rows() != n || !wing.relative_flow.allFinite())
+            throw std::invalid_argument("invalid panel velocities");
+        WingHistory next{wing.id, Points(grid.ny + 1, 3), Eigen::VectorXd(n), {}, 0};
+        const auto last = grid.points.rows() - (2 * grid.ny + 1);
+        for (int j = 0; j <= grid.ny; ++j)
+            next.trailing.row(j) = grid.points.row(last + 2 * j);
+        if (parent) {
+            const auto& old = parent->wings_[wings_.size()];
+            if (old.id != wing.id || old.trailing.rows() != next.trailing.rows() ||
+                old.bound.size() != n)
+                throw std::invalid_argument("changed wake discretization");
+            next.strips.reserve(old.strips.size() + 1);
+            next.strips.push_back({time, old.trailing, old.bound.tail(grid.ny)});
+            for (const auto& strip : old.strips)
+                next.strips.push_back(strip);
+            for (auto& strip : next.strips) {
+                strip.downstream.rowwise() += shift.transpose();
+                if (!strip.downstream.allFinite())
+                    throw std::domain_error("nonfinite wake position");
+            }
+            for (int j = 0; j < grid.ny; ++j)
+                (void)normal(next.ring(0, j));
+        }
+        panels.insert(panels.end(), set.begin(), set.end());
+        wings_.push_back(std::move(next));
+    }
+    Points known(static_cast<Index>(panels.size()), 3);
+    Index offset = 0;
+    for (const auto& wing : wings) {
+        known.middleRows(offset, wing.relative_flow.rows()) = wing.relative_flow;
+        offset += wing.relative_flow.rows();
+    }
+    const auto [gamma, residual] = solve_bound(
+        panels,
+        [&](const Panel& panel, Index i) {
+            Vec velocity = known.row(i);
+            for (const auto& w : wings_)
+                for (std::size_t k = 0; k < w.strips.size(); ++k)
+                    for (int j = 0; j < w.strips[k].circulation.size(); ++j)
+                        velocity +=
+                            w.strips[k].circulation[j] * ring_velocity(w.ring(k, j), panel.center);
+            return velocity;
+        },
+        std::nullopt);
+    offset = 0;
+    for (auto& w : wings_) {
+        w.bound = gamma.segment(offset, w.bound.size());
+        w.residual = residual.segment(offset, w.bound.size()).cwiseAbs().maxCoeff();
+        offset += w.bound.size();
+    }
 }
 } // namespace uvlas
