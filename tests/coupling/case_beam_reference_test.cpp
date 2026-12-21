@@ -7765,15 +7765,15 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         for (std::size_t i = 0; i < 4; ++i)
             REQUIRE(actual.observations.values()[i].has_value() == (i + 1 == index));
         const auto& point = actual.observations.values()[index - 1];
-        if (!point) {
+        if (point) {
+            const auto& observed = std::get<io::ScaledTwoWord>(point->world_components[0]);
+            near(m::scale(enclosed_linear::word_enclosure(
+                              aero::detail::DoubleWord{observed.high, observed.low}, work),
+                          m::exponent(observed.exponent2)),
+                 position);
+        } else {
             FAIL("missing supported beam observation");
-            return actual;
         }
-        const auto& observed = std::get<io::ScaledTwoWord>(point->world_components[0]);
-        near(m::scale(enclosed_linear::word_enclosure(
-                          aero::detail::DoubleWord{observed.high, observed.low}, work),
-                      m::exponent(observed.exponent2)),
-             position);
         q_old = q_last;
         q_last = displacement;
         u_old = u_last;
