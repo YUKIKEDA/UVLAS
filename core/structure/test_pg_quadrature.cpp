@@ -217,7 +217,7 @@ TEST_CASE("PG sample budgets precede numerical work and stale owners cannot be c
         PgQuadrature::make(p, malformed, rule, rule, {count, d.bytes - 1, d.actions, 4096});
     REQUIRE_FALSE(shortage);
     REQUIRE(shortage.error().code == Code::ResourceExceeded);
-    const std::stop_source stop;
+    std::stop_source stop;
     stop.request_stop();
     const auto cancelled = PgQuadrature::make(p, rule, rule, rule, budget, stop.get_token());
     REQUIRE_FALSE(cancelled);
