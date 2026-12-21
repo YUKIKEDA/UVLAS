@@ -25,6 +25,10 @@ encode_manifest(const Fingerprints&, std::span<const CheckpointChunk>, ManifestL
 [[nodiscard]] numeric::Result<std::vector<ChunkSpec>>
 decode_manifest(const Fingerprints&, std::span<const std::byte>, ManifestLimits,
                 const std::stop_token& stop = {}) noexcept;
+// The exact bytes acquired from the selected handle must pass before parsing.
+[[nodiscard]] numeric::Result<void> check_declaration(std::span<const std::byte>,
+                                                      const SourceDigest&, ManifestLimits,
+                                                      const std::stop_token& stop = {}) noexcept;
 // Verify a complete independently loaded collection, in arbitrary order.
 // Its caller owns all payloads and publishes them only on success.
 [[nodiscard]] numeric::Result<void> verify_chunks(std::span<const ChunkSpec>,

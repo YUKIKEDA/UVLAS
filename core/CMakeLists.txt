@@ -90,6 +90,7 @@ add_library(uvlas_operators STATIC
     io/si_exact.cpp
     io/si_catalog.cpp
     io/checkpoint_fields.cpp
+    io/j1_fingerprints.cpp
     io/checkpoint_manifest.cpp
     io/execution_chunk.cpp
     io/si_map.cpp
