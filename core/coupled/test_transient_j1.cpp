@@ -1,5 +1,6 @@
 #include "coupled/test_j1_plate.hpp"
 #include "coupled/transient_j1.hpp"
+#include "coupled/transient_newton.hpp"
 #include "structure/pg_history.hpp"
 
 namespace {
@@ -358,5 +359,60 @@ TEST_CASE("A transient trial refuses unrelated parents or clocks and enforces bo
         for (unsigned k = 0; k < 3; ++k)
             covered = covered && abs(projected.free_force[i][k]) <= retry.reduced_width[i][k];
     REQUIRE(covered);
+}
+TEST_CASE("A free wake and PG plate share one condensed Newton correction at each epoch",
+          "[pg][J1-D01][J1-D02][J1-D08]") {
+    const auto m = model();
+    auto parent = start(m);
+    j1::TransientControls controls{budget, {1ULL << 24, 32, 128}, 1e-10, .1, 6, 8};
+    for (unsigned epoch = 0; epoch < 2; ++epoch) {
+        Sample s(parent, 0, true);
+        for (auto& p : s.x)
+            p.position[1].hi += .125;
+        const auto x = s.input();
+        const j1::TransientSeed seed{parent, x.key,   x.structure.position, x.structure.load, s.x,
+                                     x.wind, x.origin};
+        auto small = controls;
+        small.linear.actions = 1;
+        const auto failed = j1::solve_transient(m, seed, small);
+        REQUIRE_FALSE(failed);
+        REQUIRE(failed.error().code == uvlas::numeric::Code::ResourceExceeded);
+        REQUIRE(parent->wake()->epoch().value == epoch);
+        const auto solved = take(j1::solve_transient(m, seed, controls));
+        REQUIRE(solved.products > 1);
+        REQUIRE_FALSE(solved.fractions.empty());
+        REQUIRE(solved.free_position == s.r);
+        REQUIRE(solved.free_velocity == s.u);
+        REQUIRE(solved.endpoint.structure.value.kinematic == s.u);
+        REQUIRE(solved.endpoint.candidate->wake()->transport_converged());
+        for (const auto& row : solved.endpoint.candidate->wake()->rows()) {
+            for (const auto& z : row.residual)
+                REQUIRE(std::abs(center(z)) < 1e-12);
+        }
+        parent = solved.endpoint.candidate;
+        REQUIRE(parent->wake()->epoch().value == epoch + 1);
+    }
+}
+TEST_CASE("A normal gust moves the plate and the free wake in the same Newton solve",
+          "[pg][J1-D01][J1-D02]") {
+    const auto m = model();
+    const auto parent = start(m);
+    Sample s(parent, 0, true);
+    const auto x = s.input();
+    const j1::TransientSeed seed{
+        parent, x.key, x.structure.position, x.structure.load, s.x, xyz(0, -2, 1e-5), x.origin};
+    j1::TransientControls controls{budget, {1ULL << 24, 90, 100}, 1e-7, .25, 4, 6};
+    const auto result = j1::solve_transient(m, seed, controls);
+    if (!result) {
+        INFO(result.error().operation.data());
+        REQUIRE(result.has_value());
+    }
+    const auto& solved = take(result);
+    REQUIRE(solved.free_position != s.r);
+    REQUIRE(solved.free_velocity != s.u);
+    REQUIRE(solved.endpoint.structure.value.kinematic == s.u);
+    REQUIRE(solved.endpoint.candidate->wake()->transport_converged());
+    REQUIRE(solved.endpoint.flow.value.rows.front().equation.circulation != 0);
+    REQUIRE_FALSE(solved.fractions.empty());
 }
 } // namespace
