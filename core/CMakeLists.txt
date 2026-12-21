@@ -62,6 +62,8 @@ add_library(uvlas_operators STATIC
     io/schema_dimensions.cpp
     io/static_numerics.cpp
     app/prepare.cpp
+    app/build_info.cpp
+    io/environment_chunk.cpp
     io/static_input.cpp
     io/static_policy.cpp
     coupled/static_criteria.cpp
@@ -150,11 +152,40 @@ else()
         -Wconversion -Wsign-conversion -ffp-contract=off -fno-fast-math)
 endif()
 
+# Re-evaluate the revision and actual source contents on incremental builds too.
+set(stamp_dir "${CMAKE_CURRENT_BINARY_DIR}/stamp/$<CONFIG>")
+set(stamp_flags "${CMAKE_CXX_FLAGS}")
+foreach(config Debug Release RelWithDebInfo MinSizeRel)
+    string(TOUPPER "${config}" upper)
+    string(APPEND stamp_flags " $<$<CONFIG:${config}>:${CMAKE_CXX_FLAGS_${upper}}>")
+endforeach()
+file(GENERATE OUTPUT "${stamp_dir}/settings.txt" CONTENT
+    "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} $<CONFIG> ${stamp_flags} $<TARGET_PROPERTY:uvlas_operators,COMPILE_OPTIONS> $<TARGET_PROPERTY:uvlas_operators,COMPILE_DEFINITIONS>")
+set(cxx_archive "")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-file-name=libstdc++.a
+        OUTPUT_VARIABLE cxx_archive OUTPUT_STRIP_TRAILING_WHITESPACE)
+endif()
+add_custom_target(core_build_stamp
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/app/build_stamp.py"
+            "${stamp_dir}/build_stamp.inc" "${schema_table}" "${stamp_dir}/settings.txt" "${cxx_archive}"
+    DEPENDS "${schema_table}"
+    BYPRODUCTS "${stamp_dir}/build_stamp.inc"
+    VERBATIM)
+add_dependencies(uvlas_operators core_build_stamp)
+set_property(SOURCE app/build_info.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${stamp_dir}")
+set_property(SOURCE app/build_info.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "UVLAS_CONFIG=\"$<CONFIG>\"" "UVLAS_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\"")
+if(WIN32)
+    target_link_libraries(uvlas_operators PRIVATE version)
+endif()
+
 function(operator_test name source)
     add_executable(${name} ${source})
     target_link_libraries(${name} PRIVATE uvlas_operators Catch2::Catch2WithMain)
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
+operator_test(environment_chunk io/test_environment_chunk.cpp)
 operator_test(si_exact io/test_si_exact.cpp)
 operator_test(pg_coefficients structure/test_pg_coefficients.cpp)
 operator_test(precision numeric/test_precision.cpp)

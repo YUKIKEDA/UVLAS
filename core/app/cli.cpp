@@ -1,3 +1,4 @@
+#include "app/build_info.hpp"
 #include "app/catalog.hpp"
 #include "app/prepare.hpp"
 
@@ -27,8 +28,15 @@ int failure(const char* command, const uvlas::numeric::Failure& f) {
 }
 template <class Char>
 int run(int argc, Char** argv, std::basic_string_view<Char> command,
-        std::basic_string_view<Char> prepare, std::basic_string_view<Char> si) try {
+        std::basic_string_view<Char> prepare, std::basic_string_view<Char> si,
+        std::basic_string_view<Char> info) try {
     using View = std::basic_string_view<Char>;
+    if (argc == 2 && View(argv[1]) == info) {
+        auto result = uvlas::app::build_info();
+        if (!result)
+            return failure("--build-info", result.error());
+        return std::puts(result->json.c_str()) < 0 || std::fflush(stdout) != 0 ? 1 : 0;
+    }
     if (argc == 5 && View(argv[1]) == prepare && View(argv[3]) == si) {
         const auto result =
             uvlas::app::prepare(std::filesystem::path(argv[2]), std::filesystem::path(argv[4]));
@@ -37,7 +45,8 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
         return std::puts("Case preparation succeeded.") < 0 || std::fflush(stdout) != 0 ? 1 : 0;
     }
     if (argc != 3 || std::basic_string_view<Char>(argv[1]) != command) {
-        std::fputs("usage: uvlas si-catalog case.json | uvlas prepare case.json --si-requirements "
+        std::fputs("usage: uvlas --build-info | uvlas si-catalog case.json | uvlas prepare "
+                   "case.json --si-requirements "
                    "requirements.json\n",
                    stderr);
         return 2;
@@ -65,11 +74,11 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
 #ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
     return run(argc, argv, std::wstring_view(L"si-catalog"), std::wstring_view(L"prepare"),
-               std::wstring_view(L"--si-requirements"));
+               std::wstring_view(L"--si-requirements"), std::wstring_view(L"--build-info"));
 }
 #else
 int main(int argc, char** argv) {
     return run(argc, argv, std::string_view("si-catalog"), std::string_view("prepare"),
-               std::string_view("--si-requirements"));
+               std::string_view("--si-requirements"), std::string_view("--build-info"));
 }
 #endif
