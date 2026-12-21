@@ -32,6 +32,7 @@ add_library(uvlas_operators STATIC
     aero/steady.cpp
     aero/wing.cpp
     aero/wing_tangent.cpp
+    aero/wake.cpp
     aero/packet.cpp
     aero/snapshot.cpp
     aero/topology.cpp
@@ -186,3 +187,4 @@ target_compile_definitions(nastran PRIVATE UVLAS_DECK_INPUTS="${nastran_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 operator_test(gmres numeric/test_gmres.cpp)
 operator_test(pg_stiffness structure/test_pg_stiffness.cpp)
+operator_test(wake_growth aero/test_wake.cpp)

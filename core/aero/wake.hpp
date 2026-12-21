@@ -1,0 +1,120 @@
+#pragma once
+
+#include "aero/scatter.hpp"
+
+namespace uvlas::aero::detail {
+// The growth clock starts at t=0. The exact birth time of a material
+// point is epoch * step, where epoch is the parent TE frame index.
+enum class Transport { Prescribed, Free };
+struct GrowthModel {
+    numeric::ModelId id;
+    std::uint64_t input_revision;
+    numeric::WordPair step, radius;
+    Transport transport;
+};
+struct BoundStrength {
+    FaceId face;
+    numeric::WordPair gamma;
+};
+struct BoundFrame {
+    Contact::Owner bound;
+    std::span<const BoundStrength> strengths;
+    Position wind;
+    ReleaseEpoch epoch;
+    numeric::ModelId model;
+    std::uint64_t input_revision;
+};
+struct MaterialPosition {
+    Material id;
+    Position position;
+};
+struct GrowthLimits {
+    std::uint64_t material_points;
+    ContactLimits geometry;
+    ScatterAccuracy scatter;
+    double velocity_width, birth_width, history_width;
+    double birth_tolerance, history_tolerance;
+};
+using TransportVector = std::array<P1Enclosure, 3>;
+enum class Stencil { Birth, Bdf2 };
+struct TransportRow {
+    Material id;
+    PointId vertex; // snapshot-local. Material identity is independent of it.
+    Position position, parent;
+    std::optional<Position> previous;
+    TransportVector velocity;
+    Stencil stencil;
+    TransportVector residual; // m for birth, m/s for BDF2
+};
+struct FrontNode {
+    Attached id;
+    Position position;
+    TransportVector velocity;
+};
+struct BandValue {
+    EdgeId trailing;
+    ReleaseEpoch epoch;
+    numeric::WordPair mu;
+};
+
+// Immutable transport block of a simultaneous residual evaluation. Even
+// a transport-converged value does not certify nonpenetration or loads.
+// The coupled owner chooses which snapshot, if any, becomes the parent.
+class WakeGrowth final {
+public:
+    using Owner = std::shared_ptr<const WakeGrowth>;
+    static numeric::Result<Owner> start(GrowthModel, BoundFrame, GrowthLimits,
+                                        std::stop_token = {}) noexcept;
+    [[nodiscard]] numeric::Result<Owner> trial(BoundFrame, std::span<const MaterialPosition>,
+                                               GrowthLimits, std::stop_token = {}) const noexcept;
+    WakeGrowth(const WakeGrowth&) = delete;
+    WakeGrowth& operator=(const WakeGrowth&) = delete;
+    const GrowthModel& model() const& noexcept {
+        return model_;
+    }
+    ReleaseEpoch epoch() const noexcept {
+        return epoch_;
+    }
+    const Contact::Owner& geometry() const& noexcept {
+        return geometry_;
+    }
+    std::span<const FrontNode> front() const& noexcept {
+        return front_;
+    }
+    std::span<const TransportRow> rows() const& noexcept {
+        return rows_;
+    }
+    // Includes the currently attached row, last. Ordered by (epoch, TE edge).
+    std::span<const BandValue> bands() const& noexcept {
+        return bands_;
+    }
+    std::span<const FaceTrace> traces() const& noexcept {
+        return traces_;
+    }
+    std::span<const Strength> strengths() const& noexcept {
+        return strengths_;
+    }
+    P1Usage usage() const noexcept {
+        return usage_;
+    }
+    bool transport_converged() const noexcept {
+        return converged_;
+    }
+
+private:
+    WakeGrowth() = default;
+    static numeric::Result<Owner> evaluate(const WakeGrowth*, GrowthModel, BoundFrame,
+                                           std::span<const MaterialPosition>, GrowthLimits,
+                                           std::stop_token) noexcept;
+    GrowthModel model_{};
+    ReleaseEpoch epoch_{};
+    Contact::Owner bound_, geometry_;
+    std::vector<FrontNode> front_;
+    std::vector<TransportRow> rows_;
+    std::vector<BandValue> bands_;
+    std::vector<FaceTrace> traces_;
+    std::vector<Strength> strengths_;
+    P1Usage usage_{};
+    bool converged_{true};
+};
+} // namespace uvlas::aero::detail
