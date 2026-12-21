@@ -1,12 +1,13 @@
 #include "io/si_value.hpp"
 
 #include "io/si_interval.hpp"
+#include "io/si_read.hpp"
 
 #include <charconv>
 #include <new>
 
 namespace uvlas::io {
-namespace {
+namespace read_detail {
 using numeric::Code;
 using numeric::Result;
 using Text = std::string_view;
@@ -68,7 +69,8 @@ SiRecipe read_value(NodeView field, Units units, Dimension dim, TokenLimits limi
         throw Code::InvalidInput;
     return take(SiRecipe::make(DecimalLiteral{token}, units, dim, limits));
 }
-} // namespace
+} // namespace read_detail
+using namespace read_detail;
 
 Result<ConvertedQuantity> convert_quantity(const InputDocument& source, const SiRows& request,
                                            NodeView field, QuantityLimits limits,
