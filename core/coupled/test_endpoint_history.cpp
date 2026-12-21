@@ -6,6 +6,7 @@
 #include "io/checkpoint_manifest.hpp"
 #include "io/endpoint_chunks.hpp"
 #include "io/execution_chunk.hpp"
+#include "io/initial_shell.hpp"
 #include "io/j1_checkpoint.hpp"
 #include "io/j1_fingerprints.hpp"
 #include "io/stencil_chunks.hpp"
@@ -306,6 +307,44 @@ struct CaseConditions {
         return view;
     }
 };
+void check_initial_fields(const CaseConditions& input) {
+    constexpr io::InitialShellLimits cfg{
+        {uvlas::app::acquisition.catalog.token, {16384, 100000}, 100000}, 1000000, cap};
+    std::optional<std::int64_t> node;
+    io::DocumentBudget memory{uvlas::app::memory_bytes};
+    auto read = [&](const CaseConditions& source) {
+        return io::read_initial_shell(source.source.input().catalog(), source.matched, 1, plate().t,
+                                      cfg, memory, node);
+    };
+    PgPolynomialField d, v;
+    d.r.push_back({{2, 0}, {0, 0, Q(1, 100)}});
+    v.r.push_back({{2, 0}, {0, 0, Q(1, 50)}});
+    const auto expected = take(initial_increment(plate().t, d, v, cap));
+    for (const auto& fields : {take(read(input)), take(read(CaseConditions("initial-cells")))}) {
+        REQUIRE(fields.displacement == expected.displacement);
+        REQUIRE(fields.velocity == expected.velocity);
+    }
+    const auto scaled = take(read(CaseConditions("initial-units")));
+    auto small = expected.displacement;
+    for (auto& xyz_value : small)
+        for (auto& component : xyz_value)
+            component /= 1000;
+    REQUIRE(scaled.displacement == small);
+    REQUIRE(scaled.velocity == expected.velocity);
+    REQUIRE_FALSE(node);
+    const auto missing = read(CaseConditions("initial-missing"));
+    REQUIRE_FALSE(missing);
+    REQUIRE(missing.error().code == Code::InvalidInput);
+    REQUIRE(node.has_value());
+    const auto narrow = read(CaseConditions("zero-width"));
+    REQUIRE_FALSE(narrow);
+    REQUIRE(narrow.error().code == Code::PrecisionUnresolved);
+    const auto stale = io::read_initial_shell(input.source.input().catalog(),
+                                              CaseConditions("initial-units").matched, 1, plate().t,
+                                              cfg, memory, node);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+}
 void write_outputs(const Trial& t, Bytes image, const Budget& run, const PgValues& future) {
     const PreparedRun inputs(t, future);
     const CaseConditions conditions("original");
@@ -470,6 +509,7 @@ io::RestartedJ1 case_replay(const io::J1RunView& view, const Trial& trial, const
     const auto unbound = take(io::j1_fingerprints(view, cap));
     REQUIRE(unbound[5] != expected[5]);
     const CaseConditions nonzero("nonzero");
+    check_initial_fields(nonzero);
     REQUIRE(nonzero.matched.rows().size() == accepted.matched.rows().size() + 24);
     const auto initial_ids = take(io::j1_fingerprints(nonzero.bind(view), cap));
     REQUIRE(initial_ids[5] != expected[5]);
