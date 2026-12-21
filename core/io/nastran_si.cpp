@@ -1,21 +1,11 @@
 #include "io/nastran_si.hpp"
 
-#include "io/nastran_detail.hpp"
-#include "io/si_read.hpp"
-
-#include <string>
+#include "io/nastran_units.hpp"
 
 namespace uvlas::io {
 namespace {
 using namespace deck_detail;
 using Z = boost::multiprecision::cpp_int;
-bool same(InputDocument::Identity a, InputDocument::Identity b) {
-    return a.source.value == b.source.value && a.bytes == b.bytes && a.digest == b.digest &&
-           a.envelope == b.envelope;
-}
-Text field(const BulkCard& c, Size i) {
-    return i < c.data.size() ? c.data[i].text : Text{};
-}
 U system_id(const BulkCard& c, Size i) {
     auto v = field(c, i);
     return v.empty() ? 0 : number(v);
@@ -37,24 +27,7 @@ class Coordinates : public Plan {
         step(v.size() + 1);
         if (v.empty())
             return 0;
-        admit(v.size() <= cap_.token.bytes);
-        auto value = decimal(v);
-        if (!value.sign)
-            return 0;
-        auto last = std::find(value.digits.begin(), value.digits.end(), char{});
-        std::string token;
-        if (value.sign < 0)
-            token.push_back('-');
-        token.append(value.digits.begin(), last);
-        token.push_back('e');
-        token += std::to_string(value.exponent - static_cast<int>(last - value.digits.begin()));
-        auto recipe = SiRecipe::make(DecimalLiteral{token}, units_, {1, 0, 0, 0}, cap_.token);
-        if (!recipe)
-            throw recipe.error().code;
-        auto exact = recipe->materialize(cap_.exact);
-        if (!exact)
-            throw exact.error().code;
-        return std::move(*exact);
+        return deck_scalar(v, units_, {1, 0, 0, 0}, cap_);
     }
     Rational bounded(Rational q) {
         step();
@@ -203,14 +176,10 @@ numeric::Result<DeckCoordinates> nastran_coordinates(const DeckSelection& deck,
                                                      const CheckedJson& table,
                                                      ExternalLimits limits, DocumentBudget& budget,
                                                      std::stop_token stop) noexcept try {
-    const auto id = table.document().identity();
     if (stop.stop_requested())
         throw Code::Cancelled;
-    if (!id || !table.document().root() || deck.bytes().empty() ||
-        !same(deck.origin().parent, table.parent()) || !same(deck.origin().sidecar, *id))
-        throw Code::StaleGeneration;
+    auto units = deck_units(deck, table);
     DeckCoordinates out(deck.origin());
-    auto units = read_detail::read_units(*table.document().root());
     Coordinates(deck, units, limits, budget, stop, out.frames_)
         .run(out.grids_, deck.bindings(), out.faces_);
     return out;
