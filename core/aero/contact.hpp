@@ -33,6 +33,9 @@ struct MidpointSample {
 using ContourSample = std::variant<InteriorSample, MidpointSample>;
 struct QueryCounts {
     std::uint64_t nodes, facets, lookups;
+    // A free station may be exactly on the interior, or both children
+    // on the prescribed diagonal, of its own physical bound panel.
+    std::array<std::optional<FacetId>, 2> interior_hits{};
 };
 // Certifies closed-triangle intersections at two snapshots only. Does not
 // certify the deformation path, surface parameterization or induced velocity.

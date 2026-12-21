@@ -206,6 +206,8 @@ public:
                 allowed = hit == Hit::Interior ||
                           (facet.child == Child::First && hit == Hit::Edge0) ||
                           (facet.child == Child::Second && hit == Hit::Edge2);
+                if (allowed)
+                    counts.interior_hits[facet.child == Child::Second ? 1 : 0] = facet.id;
             } else if (mid && hit != Hit::Interior && hit != Hit::Vertex) {
                 const Ord k = hit == Hit::Edge0 ? 0 : hit == Hit::Edge1 ? 1 : 2;
                 if (facet.geometry[k].id == mid->edge) {
