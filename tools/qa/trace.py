@@ -9,7 +9,7 @@ canonical document an ID is defined where a heading names it, where it starts
 the first cell of a table row, or where it is followed by a full-width colon.
 Evidence is found by the ID itself:
 
-    tests         a Catch2 tag "[N4-06]" in tests/**/*.cpp
+    tests         a Catch2 tag "[N4-06]" in tests/**/*.cpp or core/**/test_*.cpp
     records       "ids": [...] in docs/verification/**/*.json
     code          a mention in include/ or src/
 
@@ -160,7 +160,9 @@ def catch2_tags(text: str) -> list[tuple[int, list[str]]]:
 
 def read_evidence():
     tests: dict[str, list[str]] = defaultdict(list)
-    for file in sorted((REPO / "tests").rglob("*.cpp")):
+    sources = sorted((REPO / "tests").rglob("*.cpp"))
+    sources.extend(sorted((REPO / "core").rglob("test_*.cpp")))
+    for file in sources:
         label = file.relative_to(REPO).as_posix()
         text = file.read_text(encoding="utf-8")
         for number, tags in catch2_tags(text):
@@ -178,8 +180,10 @@ def read_evidence():
         for identifier in ids:
             records[str(identifier)].append(label)
     code: dict[str, list[str]] = defaultdict(list)
-    for folder in ("include", "src"):
+    for folder in ("include", "src", "core"):
         for file in sorted((REPO / folder).rglob("*.[ch]pp")):
+            if folder == "core" and file.name.startswith("test_"):
+                continue
             label = file.relative_to(REPO).as_posix()
             for number, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
                 for match in ANY.finditer(line):

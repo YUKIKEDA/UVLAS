@@ -16,6 +16,7 @@ jobs:
     name: select affected checks
     runs-on: ubuntu-24.04
     outputs:
+      operators: ${{ steps.scope.outputs.operators }}
       build: ${{ steps.scope.outputs.build }}
       benchmark: ${{ steps.scope.outputs.benchmark }}
       binding: ${{ steps.scope.outputs.binding }}
@@ -42,6 +43,48 @@ jobs:
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           CI_FORCE_FULL: ${{ github.event_name == 'workflow_dispatch' }}
         run: python3 tools/dev/ci_scope.py
+
+  operators:
+    needs: changes
+    if: needs.changes.outputs.operators == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        config: [Debug, Release]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: microsoft/vcpkg
+          path: out/vcpkg
+          ref: 2ec0f1747d8186a5c9babe276e2ad57cd2b12d2a
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: out/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/vcpkg-ports/**') }}
+      - name: Check operator formatting
+        if: runner.os == 'Linux' && matrix.config == 'Debug'
+        run: |
+          python3 -m pip install clang-format==21.1.2
+          git ls-files -z 'core/*.cpp' 'core/*.hpp' | xargs -0 clang-format --dry-run -Werror
+      - name: Configure independent C++23 operators
+        shell: bash
+        run: |
+          mkdir -p out/vcpkg-cache
+          export VCPKG_DEFAULT_BINARY_CACHE="$(pwd -W 2>/dev/null || pwd)/out/vcpkg-cache"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export CC=gcc-14 CXX=g++-14
+            ./out/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          else
+            ./out/vcpkg/bootstrap-vcpkg.bat -disableMetrics
+          fi
+          cmake -S core -B out/operators -DCMAKE_BUILD_TYPE=${{ matrix.config }} \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/out/vcpkg/scripts/buildsystems/vcpkg.cmake"
+      - run: cmake --build out/operators --config ${{ matrix.config }} --parallel 2
+      - run: ctest --test-dir out/operators -C ${{ matrix.config }} --no-tests=error --output-on-failure
 
   windows:
     needs: changes
@@ -352,7 +395,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [changes, windows, linux, benchmark, binding, checks]
+    needs: [changes, operators, windows, linux, benchmark, binding, checks]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

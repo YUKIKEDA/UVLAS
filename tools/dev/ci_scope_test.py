@@ -15,6 +15,7 @@ class ScopeTest(unittest.TestCase):
     def test_path_groups(self) -> None:
         cases: dict[str, set[str]] = {
             "README.md": set(),
+            "core/io/si_exact.cpp": {"operators", "trace", "checks"},
             ".cursor/rules/workflow.mdc": set(),
             ".agents/skills/solver-rd/SKILL.md": {"skills", "checks"},
             ".claude/skills/solver-rd/SKILL.md": {"skills", "checks"},
@@ -89,17 +90,19 @@ class ScopeTest(unittest.TestCase):
 
     def test_job_result_matrix(self) -> None:
         for build, benchmark, binding in product((False, True), repeat=3):
-            for checks in (False, True):
+            for checks, operators in product((False, True), repeat=2):
                 needs: dict[str, object] = {
                     "changes": {
                         "result": "success",
                         "outputs": {
+                            "operators": str(operators).lower(),
                             "build": str(build).lower(),
                             "benchmark": str(benchmark).lower(),
                             "binding": str(binding).lower(),
                             "checks": str(checks).lower(),
                         },
                     },
+                    "operators": {"result": "success" if operators else "skipped"},
                     "windows": {"result": "success" if build else "skipped"},
                     "linux": {"result": "success" if build else "skipped"},
                     "benchmark": {"result": "success" if benchmark else "skipped"},
@@ -107,7 +110,7 @@ class ScopeTest(unittest.TestCase):
                     "checks": {"result": "success" if checks else "skipped"},
                 }
                 self.assertEqual(verify_needs(needs), [])
-                for job in ("windows", "linux", "benchmark", "binding", "checks"):
+                for job in ("operators", "windows", "linux", "benchmark", "binding", "checks"):
                     original = needs[job]
                     for result in ("success", "skipped", "failure", "cancelled"):
                         if original == {"result": result}:
@@ -124,7 +127,7 @@ class ScopeTest(unittest.TestCase):
         for outputs in ({}, {"build": "unknown", "checks": "false"}):
             needs: dict[str, object] = {
                 job: {"result": "skipped"}
-                for job in ("windows", "linux", "benchmark", "binding", "checks")
+                for job in ("operators", "windows", "linux", "benchmark", "binding", "checks")
             }
             needs["changes"] = {"result": "success", "outputs": outputs}
             self.assertTrue(verify_needs(needs))

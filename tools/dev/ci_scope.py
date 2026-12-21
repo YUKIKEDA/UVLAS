@@ -10,8 +10,8 @@ import subprocess
 from pathlib import Path
 from typing import cast
 
-FLAGS = ("build", "benchmark", "binding", "format", "python", "skills", "rd", "trace")
-JOBS = {"changes", "windows", "linux", "benchmark", "binding", "checks"}
+FLAGS = ("operators", "build", "benchmark", "binding", "format", "python", "skills", "rd", "trace")
+JOBS = {"operators", "changes", "windows", "linux", "benchmark", "binding", "checks"}
 TOOLCHAIN_TESTS = {
     "tests/toolchain/pinned_dependencies_test.cpp": "toolchain.pinned_dependencies",
     "tests/toolchain/linear_algebra_test.cpp": "toolchain.linear_algebra",
@@ -66,6 +66,8 @@ def select(paths: list[str], *, full: bool = False) -> dict[str, bool]:
             selected["skills"] = True
         elif path.startswith(".cursor/") or path in {"LICENSE", "THIRD_PARTY_NOTICES.md"}:
             continue
+        elif path.startswith("core/"):
+            selected["operators"] = selected["trace"] = True
         elif path.startswith(("src/python/", "tests/python/")):
             selected["binding"] |= not path.endswith(".md")
             selected["format"] |= path.endswith((".cpp", ".hpp"))
@@ -85,6 +87,11 @@ def select(paths: list[str], *, full: bool = False) -> dict[str, bool]:
             ".clang-format",
             ".clang-tidy",
         }:
+            selected["operators"] |= path.startswith("cmake/") or path in {
+                "vcpkg.json",
+                "vcpkg-configuration.json",
+                ".clang-format",
+            }
             selected["build"] = selected["format"] = selected["trace"] = True
             selected["benchmark"] |= not path.startswith(("tests/", "qa/"))
             selected["binding"] |= not path.startswith(("tests/", "qa/"))
@@ -149,11 +156,12 @@ def verify_needs(value: object) -> list[str]:
     outputs = object_map(changes.get("outputs"))
     if any(
         outputs.get(flag) not in ("true", "false")
-        for flag in ("build", "benchmark", "binding", "checks")
+        for flag in ("operators", "build", "benchmark", "binding", "checks")
     ):
         return ["Missing or invalid selection outputs"]
     errors: list[str] = []
     for job, flag in (
+        ("operators", "operators"),
         ("windows", "build"),
         ("linux", "build"),
         ("benchmark", "benchmark"),
