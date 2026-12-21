@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 def verify_outputs(path: Path) -> None:
     manifest = json.loads((path / "manifest.json").read_bytes())
     names = [c["name"] for c in manifest["chunks"]]
-    if names != sorted(set(names)) or len(names) != 105:
+    if names != sorted(set(names)) or len(names) != 106:
         raise RuntimeError("unexpected output table")
     if {f"chunk-{n}.bin" for n in names} != {p.name for p in path.glob("chunk-*")}:
         raise RuntimeError("chunk set mismatch")
@@ -25,6 +25,14 @@ def verify_outputs(path: Path) -> None:
             raise RuntimeError("incorrect chunk hash")
     if struct.unpack("<Q", (path / "chunk-j1_quality_recovered.bin").read_bytes()) != (1,):
         raise RuntimeError("missing discrete recovery quality")
+    record = (path / "chunk-execution_budget_ns_iterations_v1.bin").read_bytes()
+    version, ns, count, used, iterations, digest = struct.unpack("<5Q32s", record)
+    if (version, ns, count, iterations) != (1, 3600000000000, 20, 19):
+        raise RuntimeError("incorrect execution limits")
+    if not 6000000000 <= used < ns:
+        raise RuntimeError("incorrect execution budget")
+    if digest != hashlib.sha256((path / "first.bin").read_bytes()).digest():
+        raise RuntimeError("budget refers to a different endpoint")
     for word in ("hi", "lo"):
         data = (path / f"chunk-j1_dh_gamma_m2_s2_{word}.bin").read_bytes()
         if not math.isfinite(struct.unpack("<d", data)[0]):

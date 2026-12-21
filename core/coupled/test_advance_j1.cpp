@@ -1,11 +1,17 @@
 #include "coupled/advance_j1.hpp"
 #include "coupled/test_j1_plate.hpp"
 
+#include <chrono>
 #include <limits>
 #include <string_view>
 
 namespace {
 namespace flow = uvlas::aero::detail;
+using uvlas::numeric::ExecutionBudget;
+using uvlas::numeric::ExecutionRecord;
+using uvlas::numeric::ResourceKind;
+using Clock = ExecutionBudget::Clock;
+constexpr std::uint64_t second_ns = 1'000'000'000;
 using uvlas::aero::Material;
 using uvlas::numeric::WordPair;
 Q exact(WordPair x) {
@@ -161,27 +167,94 @@ TEST_CASE("Free coordinates use physical velocity on the independent columns", "
     REQUIRE_FALSE(rejected);
     REQUIRE(rejected.error().code == Code::ResourceExceeded);
 }
-TEST_CASE("Free transport retries after the linear budget runs out", "[J1-D01][J1-D02][J1-D08]") {
+TEST_CASE("Restored wall budgets include preparation before predicting an endpoint",
+          "[J1-D08][N4-08][IO4-06]") {
+    const Example s(flow::Transport::Prescribed);
+    const auto x = s.input(s.initial, xyz(0, -2, 0));
+    const ExecutionRecord saved{{10 * second_ns, 20}, {6 * second_ns, 18}};
+    // Backdate the origin, never sleep. Case and host can separately be
+    // the active limit; neither may reset time on restoration.
+    for (const auto host : {3 * second_ns, 8 * second_ns}) {
+        auto clock = take(ExecutionBudget::start(Clock::now() - std::chrono::seconds(5),
+                                                 {12 * second_ns, 30}, saved, host));
+        auto expired = j1::advance_transient(s.m, x, budget, {}, &clock);
+        REQUIRE_FALSE(expired);
+        REQUIRE(expired.error().code == Code::ResourceExceeded);
+        REQUIRE(expired.error().resource);
+        REQUIRE(expired.error().resource->kind == ResourceKind::Nanoseconds);
+        REQUIRE(expired.error().resource->required == std::min(host, 4 * second_ns));
+        REQUIRE(expired.error().resource->observed >= 5 * second_ns);
+        // A rejected deadline must not even inspect invalid trial data.
+        const auto before_prediction = j1::advance_transient(s.m, {}, budget, {}, &clock);
+        REQUIRE_FALSE(before_prediction);
+        REQUIRE(before_prediction.error().resource);
+        REQUIRE(before_prediction.error().resource->kind == ResourceKind::Nanoseconds);
+        const auto before_solve = j1::solve_transient(s.m, {}, budget.solve, {}, &clock);
+        REQUIRE_FALSE(before_solve);
+        REQUIRE(before_solve.error().resource);
+        REQUIRE(before_solve.error().resource->kind == ResourceKind::Nanoseconds);
+        std::stop_source stop;
+        stop.request_stop();
+        auto cancelled = j1::advance_transient(s.m, x, budget, stop.get_token(), &clock);
+        REQUIRE_FALSE(cancelled);
+        REQUIRE(cancelled.error().code == Code::Cancelled);
+    }
+    REQUIRE(s.initial->wake()->epoch().value == 0);
+    REQUIRE(s.initial->wake()->rows().empty());
+    // Exactly exhausted iteration budgets allow a converged predictor.
+    auto none = take(ExecutionBudget::start(Clock::now(), {3600 * second_ns, 0}));
+    const auto balanced = take(j1::advance_transient(s.m, x, budget, {}, &none));
+    REQUIRE(balanced.step.fractions.empty());
+    REQUIRE(take(none.inspect({})).spent.iterations == 0);
+}
+TEST_CASE("Free transport retries after the linear budget runs out",
+          "[J1-D01][J1-D02][J1-D08][IO4-06]") {
     const Example s(flow::Transport::Free);
     auto limits_step = budget;
     limits_step.solve.endpoint.projection.reset();
-    const auto first =
-        take(j1::advance_transient(s.m, s.input(s.initial, xyz(0, -2, 0)), limits_step));
-    const auto p = first.recovered.candidate;
+    const ExecutionRecord previous{{3600 * second_ns, 20}, {6 * second_ns, 18}};
+    auto running = take(ExecutionBudget::start(Clock::now(), previous.limit, previous));
+    const auto first = take(
+        j1::advance_transient(s.m, s.input(s.initial, xyz(0, -2, 0)), limits_step, {}, &running));
+    const auto checkpoint = take(running.inspect({}));
+    REQUIRE(checkpoint.spent.iterations == 18);
+    REQUIRE(checkpoint.spent.nanoseconds >= previous.spent.nanoseconds);
+    constexpr j1::ParentHistoryLimits blocks{{10'000'000, cap, cap}, 1'000'000};
+    const auto& endpoint = limits_step.solve.endpoint;
+    const auto archive =
+        take(j1::save_transient_parent(s.m, first.step.endpoint, endpoint, blocks));
+    const auto origin = Clock::now() - std::chrono::seconds(1);
+    auto resumed = take(ExecutionBudget::start(origin, {7200 * second_ns, 30}, checkpoint));
+    const auto p = take(j1::restore_transient_parent(s.m, first.recovered.candidate->grid().key,
+                                                     {1}, archive, endpoint, blocks));
+    REQUIRE(p != first.recovered.candidate);
+    REQUIRE(p->current().time == first.recovered.candidate->current().time);
     const auto saved = first.recovered.total_force;
     const auto position = p->current().position;
     const auto y = s.input(p, xyz(0, -2.25, 0));
     auto limited = limits_step;
     limited.solve.linear.actions = 1;
-    const auto failed = j1::advance_transient(s.m, y, limited);
+    const auto failed = j1::advance_transient(s.m, y, limited, {}, &resumed);
     REQUIRE_FALSE(failed);
+    REQUIRE(take(resumed.inspect({})).spent.iterations == 19);
     REQUIRE(failed.error().code == Code::ResourceExceeded);
     REQUIRE(std::string_view(failed.error().operation.data()) == "gmres.actions");
     REQUIRE(p->current().position == position);
     REQUIRE(p->wake()->epoch().value == 1);
     REQUIRE(p->wake()->rows().size() == 2);
     REQUIRE(first.recovered.total_force == saved);
-    const auto second = take(j1::advance_transient(s.m, y, limits_step));
+    const auto second = take(j1::advance_transient(s.m, y, limits_step, {}, &resumed));
+    const auto boundary = Clock::now();
+    const auto record = take(resumed.inspect({}, boundary));
+    REQUIRE(record.limit.iterations == 20);
+    REQUIRE(record.limit.nanoseconds == previous.limit.nanoseconds);
+    REQUIRE(record.spent.iterations == 20);
+    REQUIRE(
+        record.spent.nanoseconds ==
+        checkpoint.spent.nanoseconds +
+            static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(boundary - origin).count()));
+    REQUIRE(second.step.fractions.size() == 1);
     REQUIRE(second.step.endpoint.parent == p);
     REQUIRE(second.step.products > 1);
     REQUIRE_FALSE(second.step.fractions.empty());
@@ -196,6 +269,24 @@ TEST_CASE("Free transport retries after the linear budget runs out", "[J1-D01][J
         REQUIRE(abs(dy - expected) < Q(1, 1000000000000LL));
     }
     REQUIRE(first.recovered.total_force == saved);
+    // Another restart cannot reinstate the larger Case limit. A
+    // different driving velocity would require a 21st outer iteration.
+    auto exhausted = take(ExecutionBudget::start(Clock::now(), {7200 * second_ns, 30}, record));
+    const auto old_position = q->current().position;
+    const auto old_force = second.recovered.total_force;
+    const auto blocked =
+        j1::advance_transient(s.m, s.input(q, xyz(0, -2, 0)), limits_step, {}, &exhausted);
+    REQUIRE_FALSE(blocked);
+    REQUIRE(blocked.error().code == Code::ResourceExceeded);
+    REQUIRE(blocked.error().resource);
+    REQUIRE(blocked.error().resource->kind == ResourceKind::Iterations);
+    REQUIRE(blocked.error().resource->required == 20);
+    REQUIRE(blocked.error().resource->observed == 20);
+    REQUIRE(take(exhausted.inspect({})).spent.iterations == 20);
+    REQUIRE(q->current().position == old_position);
+    REQUIRE(q->wake()->epoch().value == 2);
+    REQUIRE(q->wake()->rows().size() == 4);
+    REQUIRE(second.recovered.total_force == old_force);
 }
 TEST_CASE("Free wake rollback keeps a recovered gust step immutable across retry",
           "[.gust-reversal][J1-D01][J1-D02][J1-D08]") {

@@ -32,7 +32,10 @@ struct AcceptedStep {
 // constraints, and |a_bal - D_h v| <= acceleration_gap componentwise.
 // Publish only the complete value. The caller retains the previous
 // result on any failure and owns whole-Case budgets and state changes.
+// Pass the same execution clock and cumulative counter through every
+// interval, including retries. Restore the saved record before replay.
 [[nodiscard]] numeric::Result<AcceptedStep>
 advance_transient(const TransientModel&, const AdvanceInput&, const AdvanceLimits&,
-                  const std::stop_token& stop = {}) noexcept;
+                  const std::stop_token& stop = {},
+                  numeric::ExecutionBudget* execution = nullptr) noexcept;
 } // namespace uvlas::coupled::j1
