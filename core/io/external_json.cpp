@@ -6,17 +6,6 @@
 #include <charconv>
 #include <limits>
 
-namespace uvlas::io::schema_detail {
-class ExternalAccess {
-public:
-    static NodeView root(const FieldCatalog& parent) {
-        auto value = parent.source_.root();
-        if (!value)
-            throw Code::StaleGeneration;
-        return *value;
-    }
-};
-} // namespace uvlas::io::schema_detail
 namespace uvlas::io::external_detail {
 namespace {
 // Observation conditions bind the physical projection, independent of object

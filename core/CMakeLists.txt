@@ -35,6 +35,8 @@ add_library(uvlas_operators STATIC
     aero/snapshot.cpp
     aero/topology.cpp
     "${schema_table}"
+    io/gmsh.cpp
+    io/gmsh_selection.cpp
     io/external_json.cpp
     io/external_sidecar.cpp
     io/references.cpp
@@ -154,3 +156,11 @@ operator_test(pg_material structure/test_pg_material.cpp)
 operator_test(pg_transfer coupled/test_pg_transfer.cpp)
 operator_test(pg_plate_action structure/test_pg_plate_action.cpp)
 operator_test(pg_wing coupled/test_pg_wing.cpp)
+operator_test(gmsh io/test_gmsh.cpp)
+set(gmsh_inputs "${CMAKE_CURRENT_BINARY_DIR}/gmsh-inputs")
+add_custom_target(gmsh_fixtures
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/gmsh_fixtures.py" "${gmsh_inputs}"
+    VERBATIM)
+add_dependencies(gmsh gmsh_fixtures)
+target_compile_definitions(gmsh PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
+    UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
