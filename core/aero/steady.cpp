@@ -1,6 +1,7 @@
 #include "aero/steady.hpp"
 
 #include "aero/p1_interval.hpp"
+#include "aero/p1_meter.hpp"
 
 #include <Eigen/LU>
 
@@ -133,11 +134,13 @@ struct Operator {
     Contact::Owner geometry;
     const SteadyPlate& plate;
     const SteadyLimits& limits;
+    P1Usage& usage;
     std::vector<FaceTrace> faces;
     std::vector<Strength> strengths;
     std::vector<Motion> motions;
-    Operator(Contact::Owner owner, const SteadyPlate& p, const SteadyLimits& l, std::size_t n)
-        : geometry(std::move(owner)), plate(p), limits(l) {
+    Operator(Contact::Owner owner, const SteadyPlate& p, const SteadyLimits& l, std::size_t n,
+             P1Usage& work)
+        : geometry(std::move(owner)), plate(p), limits(l), usage(work) {
         const auto& top = geometry->topology();
         for (const auto& point : top.input().points)
             motions.push_back({point.id, {}});
@@ -169,6 +172,7 @@ struct Operator {
         auto result = scatter_p1(input, limits.induction, stop);
         if (!result)
             throw result.error();
+        p1::combine(usage, result->usage);
         return std::move(*result);
     }
     ScatterResult collocate(std::size_t i, std::stop_token stop) const {
@@ -260,6 +264,24 @@ void loads(const Operator& op, const V& relative, SteadySolution& out, std::stop
     out.translation_power = enclose(dot(force, vector(p.translation)), limits);
 }
 } // namespace
+numeric::Result<P1Cost> plan_plate_induction(const SteadyPlate& plate) noexcept {
+    try {
+        using p1::checked_add;
+        using p1::checked_product;
+        const auto nx = plate.chordwise, ny = plate.spanwise;
+        require(nx && ny);
+        // n matrix and n residual rows, n span filaments before the TE,
+        // nx*(ny+1) chord filaments. The diagonal is never a load edge.
+        const auto n = checked_product(nx, ny);
+        const auto queries = checked_add(checked_product(4, n), nx);
+        const auto bound = checked_product(2, n), wake = checked_product(2, ny);
+        if (std::holds_alternative<SteadyWakeClosure>(plate.wake))
+            return plan_p1(checked_add(bound, wake), 0, queries);
+        return plan_p1(bound, wake, queries);
+    } catch (Code code) {
+        return std::unexpected(numeric::Failure(code, "plate induction plan"));
+    }
+}
 numeric::Result<SteadySolution> solve_plate(const SteadyPlate& p, const SteadyLimits& limits,
                                             std::stop_token stop) noexcept {
     try {
@@ -267,9 +289,14 @@ numeric::Result<SteadySolution> solve_plate(const SteadyPlate& p, const SteadyLi
         const auto n = check(p, limits);
         const auto relative = vector(p.wind) - vector(p.translation);
         SteadySolution result{};
+        auto reservation = plan_plate_induction(p);
+        if (!reservation)
+            return std::unexpected(reservation.error());
+        p1::admit(*reservation, limits.induction.local.budget);
+        result.usage.reservation = *reservation;
         result.geometry = Lattice{}.build(p, limits.contact, stop);
         result.circulation.resize(n);
-        Operator op(result.geometry, p, limits, n);
+        Operator op(result.geometry, p, limits, n, result.usage);
         circulation(op, relative, result, stop);
         loads(op, relative, result, stop);
         return result;

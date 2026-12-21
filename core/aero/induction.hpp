@@ -1,5 +1,6 @@
 #pragma once
 #include "aero/contact.hpp"
+#include "aero/p1_work.hpp"
 
 #include <optional>
 
@@ -9,6 +10,7 @@ enum class P1Precision { Binary64, TwoWord };
 struct P1Accuracy {
     P1Precision precision;
     double basis_width, derivative_width;
+    std::optional<P1Limits> budget{};
 };
 using QueryId = Id<struct QueryTag>;
 struct FreePoint {
@@ -58,6 +60,7 @@ struct P1Result {
     std::array<std::array<P1Enclosure, 3>, 3> basis;
     // [basis][component][query xyz, vertices xyz, radius]
     std::array<std::array<std::array<P1Enclosure, 13>, 3>, 3> jacobian;
+    P1Usage usage{};
 };
 [[nodiscard]] numeric::Result<P1Result> evaluate_p1(const P1Query&, P1Accuracy,
                                                     std::stop_token = {}) noexcept;

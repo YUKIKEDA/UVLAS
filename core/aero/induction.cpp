@@ -1,9 +1,11 @@
 #include "aero/p1_gauss.hpp"
+#include "aero/p1_meter.hpp"
 #include "aero/query.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <new>
+#include <type_traits>
 
 namespace uvlas::aero::detail {
 namespace {
@@ -13,8 +15,11 @@ struct Jet {
     Interval value{};
     std::array<Interval, 13> d{};
     Jet() = default;
-    explicit Jet(Interval v) : value(v) {}
+    explicit Jet(Interval v) : value(v) {
+        jet_instruction();
+    }
     Jet(Interval v, std::size_t column, Interval seed) : value(v) {
+        jet_instruction();
         d[column] = seed;
     }
 };
@@ -26,29 +31,36 @@ Jet differentiated(Interval value, Rule rule) {
     return result;
 }
 Jet operator+(const Jet& a, const Jet& b) {
+    ScalarFrame frame;
     return differentiated(a.value + b.value, [&](auto i) { return a.d[i] + b.d[i]; });
 }
 Jet operator-(const Jet& a, const Jet& b) {
+    ScalarFrame frame;
     return differentiated(a.value - b.value, [&](auto i) { return a.d[i] - b.d[i]; });
 }
 Jet operator*(const Jet& a, const Jet& b) {
+    ScalarFrame frame;
     return differentiated(a.value * b.value,
                           [&](auto i) { return a.d[i] * b.value + b.d[i] * a.value; });
 }
 Jet operator/(const Jet& a, const Jet& b) {
+    ScalarFrame frame;
     auto q = a.value / b.value;
     return differentiated(q, [&](auto i) { return (a.d[i] - q * b.d[i]) / b.value; });
 }
 Jet root(const Jet& a, std::stop_token stop) {
+    ScalarFrame frame;
     auto r = square_root(a.value, stop);
     auto twice = Interval(2) * r;
     return differentiated(r, [&](auto i) { return a.d[i] / twice; });
 }
 Jet logarithm(const Jet& a, const Interval& ln2, std::stop_token stop) {
+    ScalarFrame frame;
     const auto base = Interval(1) + a.value;
     return differentiated(log_one_plus(a.value, ln2, stop), [&](auto i) { return a.d[i] / base; });
 }
 Jet azimuth(const Jet& y, const Jet& x, const Interval& circle, std::stop_token stop) {
+    ScalarFrame frame;
     const auto denom = x.value * x.value + y.value * y.value;
     return differentiated(angle(y.value, x.value, circle, stop),
                           [&](auto i) { return (x.value * y.d[i] - y.value * x.d[i]) / denom; });
@@ -57,14 +69,20 @@ template <class T>
 using Vector = std::array<T, 3>;
 template <class T>
 Vector<T> operator-(const Vector<T>& a, const Vector<T>& b) {
+    if constexpr (!std::is_same_v<T, Jet>)
+        exact_instruction(3);
     return {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
 }
 template <class T>
 Vector<T> cross(const Vector<T>& a, const Vector<T>& b) {
+    if constexpr (!std::is_same_v<T, Jet>)
+        exact_instruction(3 * (2 + 1));
     return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
 }
 template <class T>
 T dot(const Vector<T>& a, const Vector<T>& b) {
+    if constexpr (!std::is_same_v<T, Jet>)
+        exact_instruction(3 + 2);
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 using V = Vector<Jet>;
@@ -91,6 +109,7 @@ struct Location {
     bool far, coplanar, contact;
 };
 Location locate(const Raw& point, const Vector<Raw>& triangle, const Integer& length2) {
+    exact_instruction(1);
     const Wide limit = 16 * Wide(length2);
     const auto normal = widen(cross(triangle[1] - triangle[0], triangle[2] - triangle[0]));
     bool inside = true, close = false;
@@ -98,16 +117,30 @@ Location locate(const Raw& point, const Vector<Raw>& triangle, const Integer& le
         const auto r = widen(point - triangle[i]);
         const auto edge = widen(triangle[(i + 1) % 3] - triangle[i]);
         const auto rr = dot(r, r);
+        exact_instruction(1);
         if (rr <= limit)
             close = true;
         const auto d = dot(edge, edge), s = dot(edge, r);
-        if (s > 0 && s < d && (rr - limit) * d <= s * s)
+        exact_instruction(1);
+        const bool positive = s > 0;
+        if (positive || expanding())
+            exact_instruction(1);
+        const bool between = positive && s < d;
+        if (between || expanding())
+            exact_instruction(4);
+        if (between && (rr - limit) * d <= s * s)
             close = true;
+        exact_instruction(1);
         if (dot(normal, cross(edge, r)) < 0)
             inside = false;
     }
     const auto height = dot(normal, widen(point - triangle[0]));
-    const bool far = !close && (!inside || height * height > limit * dot(normal, normal));
+    const bool projected = (!close && inside) || expanding();
+    if (projected)
+        exact_instruction(3);
+    const bool beyond = projected && height * height > limit * dot(normal, normal);
+    exact_instruction(2);
+    const bool far = !close && (!inside || beyond);
     return {far, height == 0, inside && height == 0};
 }
 struct Geometry {
@@ -123,6 +156,7 @@ Geometry prepare(const Resolved& input, Exclusions exclusions, bool constant,
     const auto& radius = input.radius;
     const auto& q = input.point;
     const auto& raw = input.vertices;
+    exact_instruction(3);
     if (cross(raw[1] - raw[0], raw[2] - raw[0]) == Raw{})
         throw Code::GeometryInvalid;
     Geometry g;
@@ -131,13 +165,18 @@ Geometry prepare(const Resolved& input, Exclusions exclusions, bool constant,
         const auto edge = raw[(i + 1) % 3] - raw[i];
         const Integer d = dot(edge, edge), p = dot(q - raw[i], edge);
         length2 = std::max(length2, d);
-        g.outside[i] = p < 0 || p > d;
+        const bool negative = p < 0;
+        exact_instruction(2 + ((!negative || expanding()) ? 1 : 0));
+        g.outside[i] = negative || p > d;
     }
     const auto location = locate(q, raw, length2);
     if (location.contact != input.belongs || (radius == 0 && location.contact))
         throw Code::GeometryInvalid;
     g.far = !constant && location.far;
     g.ideal_plane = radius == 0 && location.coplanar;
+    // Radius predicates, msb, three local point offsets and nine
+    // triangle coordinates relative to the same exact origin.
+    exact_instruction(2 + 1 + 3 + 3 * 3);
     const int scale = static_cast<int>(boost::multiprecision::msb(length2) / 2) - 2148;
     g.ell = square_root(from_grid(length2, -4296), stop);
     g.seed = from_grid(Integer(1), -scale);
@@ -251,6 +290,7 @@ Triangle evaluate(const Geometry& g, const Interval& circle, Exclusions exclusio
     return result;
 }
 Jet scaled(const Jet& a, const Interval& factor) {
+    ScalarFrame frame;
     return differentiated(a.value * factor, [&](auto i) { return a.d[i] * factor; });
 }
 void sample(Triangle& sum, const Geometry& g, const V& area, const Interval& factor, const Node& u,
@@ -276,6 +316,8 @@ void sample(Triangle& sum, const Geometry& g, const V& area, const Interval& fac
 Triangle integrate(const Geometry& g, const V& area, const Interval& factor,
                    std::span<const Node> nodes, std::stop_token stop) {
     Triangle sum;
+    if (expanding())
+        return sum; // expanded separately once, then reused at 208 points
     for (const Node& u : nodes)
         for (const Node& v : nodes) {
             check(stop);
@@ -315,7 +357,91 @@ void far_result(P1Result& fine, const Geometry& g, const Interval& circle, std::
         }
     }
 }
+KernelProgram larger(KernelProgram a, KernelProgram b) {
+    return {std::max(a.steps, b.steps), std::max(a.jet_slots, b.jet_slots),
+            std::max(a.scalar_slots, b.scalar_slots), std::max(a.exact_slots, b.exact_slots)};
+}
+Counter bytes(const KernelSchedule& schedule, const KernelProgram& p) {
+    return checked_add(
+        checked_add(schedule.header_bytes, checked_product(p.jet_slots, schedule.jet_bytes)),
+        checked_add(checked_product(p.scalar_slots, schedule.scalar_bytes),
+                    checked_product(p.exact_slots, schedule.exact_bytes)));
+}
 } // namespace
+const KernelSchedule& kernel_schedule() {
+    // Symbolic execution uses the same jets, primitives and output loops
+    // as evaluation. No users' coordinates or strength data enter this cache.
+    static const KernelSchedule schedule = [] {
+        Meter meter(std::numeric_limits<Counter>::max());
+        meter.symbolic = true;
+        Resolved input{};
+        const Integer one = Integer(1) << 2148;
+        input.vertices[1][0] = one;
+        input.vertices[2][1] = one;
+        input.radius = one;
+        P1Result result{};
+        result.request.precision = P1Precision::TwoWord;
+        KernelSchedule out{};
+        out.jet_bytes = sizeof(Jet);
+        out.scalar_bytes = sizeof(Interval);
+        out.exact_bytes = sizeof(Wide);
+        out.header_bytes = sizeof(Meter) + sizeof(Resolved);
+        // Per-edge costs add independently; both uniform choices span
+        // every mixed outside/inside case. No cancellation is presumed.
+        for (bool outside : {false, true}) {
+            input.point[2] = one;
+            for (bool constant : {false, true}) {
+                auto g = prepare(input, {}, constant, {});
+                g.outside.fill(outside);
+                const auto circle = pi({});
+                if (constant) {
+                    project(result, contour(g, circle, {}, {}), g.ell, {});
+                    out.contour = larger(out.contour, meter.take());
+                } else {
+                    project(result, evaluate(g, circle, {}, {}), g.ell, {});
+                    out.analytic = larger(out.analytic, meter.take());
+                }
+            }
+        }
+        input.point[2] = one * 64;
+        const auto g = prepare(input, {}, false, {});
+        far_result(result, g, pi({}), {});
+        out.gauss = meter.take();
+        Triangle sums{};
+        sample(sums, g, g.r[0], g.seed, gauss12()[0], gauss12()[0], {});
+        out.sample = meter.take();
+        const Counter points = checked_add(checked_product(gauss12().size(), gauss12().size()),
+                                           checked_product(gauss8().size(), gauss8().size()));
+        out.gauss.steps = checked_add(out.gauss.steps, checked_product(points, out.sample.steps));
+        out.gauss.jet_slots =
+            checked_add(out.gauss.jet_slots, checked_add(out.sample.jet_slots, 2 * 3 * 3));
+        out.gauss.scalar_slots = checked_add(out.gauss.scalar_slots, out.sample.scalar_slots);
+        return out;
+    }();
+    return schedule;
+}
+numeric::Result<P1Cost> plan_p1(Counter contours, Counter wake, Counter queries) noexcept {
+    try {
+        const auto& s = kernel_schedule();
+        if ((!contours && !wake) || !queries)
+            return P1Cost{};
+        const auto full = larger(s.analytic, s.gauss);
+        auto need = contours ? s.contour : KernelProgram{};
+        if (wake)
+            need = larger(need, full);
+        const auto steps =
+            checked_product(queries, checked_add(checked_product(contours, s.contour.steps),
+                                                 checked_product(wake, full.steps)));
+        const auto calls = checked_product(queries, checked_add(contours, wake));
+        // Same 32768-bit scratch forecast as the local geometry packet.
+        return P1Cost{steps, bytes(s, need), checked_product(calls, sizeof(P1Result)),
+                      7 * 32768 / 8};
+    } catch (Code code) {
+        return std::unexpected(numeric::Failure(code, "P1 program"));
+    } catch (...) {
+        return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "P1 program"));
+    }
+}
 numeric::Result<P1Result> evaluate_p1(const P1Query& t, P1Accuracy a,
                                       std::stop_token stop) noexcept {
     return p1::evaluate_terms(t, a, {}, false, stop);
@@ -330,7 +456,8 @@ P1Branch p1::classify(const Resolved& resolved) {
     return locate(resolved.point, vertices, length2).far ? P1Branch::Gauss12 : P1Branch::Analytic;
 }
 numeric::Result<P1Result> p1::evaluate_terms(const P1Query& t, P1Accuracy a, Exclusions exclusions,
-                                             bool constant, std::stop_token stop) noexcept {
+                                             bool constant, std::stop_token stop,
+                                             Resolved* workspace) noexcept {
     try {
         check(stop);
         if (a.precision != P1Precision::Binary64 && a.precision != P1Precision::TwoWord)
@@ -338,7 +465,14 @@ numeric::Result<P1Result> p1::evaluate_terms(const P1Query& t, P1Accuracy a, Exc
         if (!(std::isfinite(a.basis_width) && a.basis_width >= 0 &&
               std::isfinite(a.derivative_width) && a.derivative_width >= 0))
             throw Code::InvalidInput;
-        const auto resolved = resolve(t, stop);
+        const auto reservation = plan_p1(constant ? 1 : 0, constant ? 0 : 1);
+        if (!reservation)
+            return std::unexpected(reservation.error());
+        admit(*reservation, a.budget);
+        std::optional<Resolved> local;
+        auto& resolved = workspace ? *workspace : local.emplace();
+        resolved = resolve(t, stop);
+        Meter meter(reservation->steps);
         const auto g = prepare(resolved, exclusions, constant, stop);
         const auto circle = pi(stop);
         P1Result result{t,
@@ -357,6 +491,7 @@ numeric::Result<P1Result> p1::evaluate_terms(const P1Query& t, P1Accuracy a, Exc
             far_result(result, g, circle, stop);
         else
             project(result, evaluate(g, circle, exclusions, stop), g.ell, stop);
+        result.usage = {*reservation, meter.program.steps, constant, !constant && !g.far, g.far};
         return result;
     } catch (Code reason) {
         return std::unexpected(numeric::Failure(reason, "P1 query"));

@@ -349,3 +349,97 @@ TEST_CASE("A material subnormal product cannot vanish from the radius", "[N4-06]
     REQUIRE(x.radius > 0);
 }
 } // namespace
+namespace {
+TEST_CASE("P1 schedule expands the 13-column far sample and meters independent invocations",
+          "[UI-D04][UI-D06][N4-03][N4-09]") {
+    const auto& s = kernel_schedule();
+    constexpr std::uint64_t plus = 14, product = 40, quotient = 40, scale = 14;
+    constexpr auto dot = 3 * product + 2 * plus;
+    constexpr auto root = 1 + 2 * 257 + 1 + 13;
+    constexpr auto r = 3 * (3 * scale + 3 * plus + 1);
+    constexpr auto numerator = 4 * plus + 6 * product + 3 * plus;
+    constexpr auto kernel = 2 * product + root + 3 * quotient;
+    constexpr auto weight = 3 + 3;
+    constexpr auto sample =
+        4 + r + 2 * dot + plus + numerator + kernel + weight + 9 * (scale + plus);
+    CHECK(s.sample.steps == sample);
+    CHECK(s.sample.jet_slots == 66);
+    CHECK(s.gauss.steps > 208 * sample);
+    // Thirteen independent seeds, core square, three point offsets,
+    // two area offsets and three 2-product determinants.
+    constexpr unsigned setup = 13 + 1 + 3 * 3 + 2 * 3 + 3 * (2 + 1);
+    CHECK(s.gauss.jet_slots == setup + s.sample.jet_slots + 2 * 3 * 3);
+    CHECK(s.gauss.jet_slots < 208 * s.sample.jet_slots);
+    const auto cost = plan_p1(0, 1);
+    REQUIRE(cost);
+    CHECK(cost->steps == std::max(s.gauss.steps, s.analytic.steps));
+    CHECK(cost->result_bytes == sizeof(P1Result));
+    CHECK(plan_p1(0, 0).value() == P1Cost{});
+    reject(plan_p1(0, 1, std::numeric_limits<std::uint64_t>::max()), Code::ResourceExceeded);
+    const auto q = query(standard, FreePoint{xyz(1, 2, 26)});
+    const auto held = prepare(q);
+    REQUIRE(held);
+    const auto k = key(q);
+    P1Accuracy request{P1Precision::TwoWord, 1e-24, 1e-24, P1Limits{*cost, Admission::Estimate}};
+    auto strict = request;
+    strict.budget->mode = Admission::RequireProvenBound;
+    reject((*held)->evaluate(k, strict), Code::Unsupported);
+    auto shortfall = request;
+    --shortfall.budget->capacity.steps;
+    reject((*held)->evaluate(k, shortfall), Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    reject((*held)->evaluate(k, request, stop.get_token()), Code::Cancelled);
+    auto task = std::async(std::launch::async, [&] { return (*held)->evaluate(k, request); });
+    const auto first = (*held)->evaluate(k, request), second = task.get();
+    REQUIRE(first);
+    REQUIRE(second);
+    CHECK(first->usage.steps > 208 * (sample - 514));
+    CHECK(first->usage.steps <= cost->steps);
+    CHECK(first->usage.gauss_calls == 1);
+    CHECK(first->usage.steps == second->usage.steps);
+    for (std::size_t a = 0; a < 3; ++a)
+        for (std::size_t b = 0; b < 3; ++b) {
+            CHECK(center(first->basis[a][b]) == center(second->basis[a][b]));
+            CHECK(error(first->basis[a][b]) == error(second->basis[a][b]));
+        }
+}
+} // namespace
+namespace {
+TEST_CASE("P1 execution reserves before allocation and rejects re-entry without losing the lease",
+          "[N4-03][UI-D06][N4-09]") {
+    const auto q = query();
+    auto held = prepare(q);
+    REQUIRE(held);
+    const auto k = key(q);
+    const auto reservation = plan_p1(0, 1);
+    REQUIRE(reservation);
+    const P1Accuracy accuracy{P1Precision::TwoWord, 1e-23, 1e-23,
+                              P1Limits{*reservation, Admission::Estimate}};
+    FaultResource resource;
+    P1Workspace workspace(resource);
+    auto shortfall = accuracy;
+    --shortfall.budget->capacity.result_bytes;
+    reject(workspace.evaluate(**held, k, shortfall), Code::ResourceExceeded);
+    CHECK(resource.requested == 0);
+    bool rejected = false;
+    resource.probe = [&] {
+        auto nested = workspace.evaluate(**held, k, accuracy);
+        rejected = !nested && nested.error().code == Code::InvalidInput;
+    };
+    reject(workspace.evaluate(**held, k, accuracy), Code::ResourceExceeded);
+    CHECK(rejected);
+    CHECK(resource.requested <= reservation->workspace_bytes);
+    resource.probe = {};
+    resource.fail = false;
+    auto good = workspace.evaluate(**held, k, accuracy);
+    REQUIRE(good);
+    CHECK(good->usage.analytic_calls == 1);
+    CHECK(good->usage.steps <= kernel_schedule().analytic.steps);
+    resource.fail = true;
+    auto again = workspace.evaluate(**held, k, accuracy);
+    REQUIRE(again);
+    CHECK(good->usage.steps == again->usage.steps);
+    CHECK(center(good->basis[0][2]) == center(again->basis[0][2]));
+}
+} // namespace

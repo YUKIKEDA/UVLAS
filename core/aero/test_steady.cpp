@@ -291,3 +291,56 @@ TEST_CASE("Two chordwise unknowns use distinct physical collocation positions",
     }
 }
 } // namespace
+namespace {
+TEST_CASE("Cold P1 reservation distinguishes closure and history for all plate actions",
+          "[AE-03][UI-D06][N4-03][N4-08]") {
+    auto p = plate();
+    const auto closure = plan_plate_induction(p);
+    REQUIRE(closure);
+    const auto one = plan_p1(1, 0);
+    const auto wake = plan_p1(0, 1);
+    REQUIRE(one);
+    REQUIRE(wake);
+    CHECK(one->steps < wake->steps);
+    CHECK(one->workspace_bytes < wake->workspace_bytes);
+    // Two matrix, two residual and five load actions on 8 triangles.
+    CHECK(closure->steps == 9 * 8 * one->steps);
+    auto budget = limits;
+    budget.induction.local.budget = P1Limits{*closure, Admission::Estimate};
+    auto closed = solve_plate(p, budget);
+    REQUIRE(closed);
+    CHECK(closed->usage.contour_calls == 72);
+    CHECK(closed->usage.analytic_calls == 0);
+    CHECK(closed->usage.gauss_calls == 0);
+    CHECK(closed->usage.steps > 0);
+    CHECK(closed->usage.steps < closure->steps);
+    p.wake = PrescribedTail{prescribed};
+    auto failure = solve_plate(p, budget);
+    REQUIRE_FALSE(failure);
+    CHECK(failure.error().code == Code::ResourceExceeded);
+    const auto history = plan_plate_induction(p);
+    REQUIRE(history);
+    CHECK(history->steps == 9 * 4 * (one->steps + wake->steps));
+    CHECK(history->result_bytes == 9 * 8 * sizeof(P1Result));
+    budget.induction.local.budget->capacity = *history;
+    auto accepted = solve_plate(p, budget);
+    REQUIRE(accepted);
+    CHECK(accepted->usage.reservation == *history);
+    CHECK(accepted->usage.contour_calls == 36);
+    CHECK(accepted->usage.analytic_calls == 36);
+    CHECK(accepted->usage.gauss_calls == 0);
+    CHECK(accepted->usage.steps < history->steps);
+    for (auto member : {&P1Cost::steps, &P1Cost::workspace_bytes, &P1Cost::result_bytes,
+                        &P1Cost::boost_forecast}) {
+        auto shortfall = budget;
+        --(shortfall.induction.local.budget->capacity.*member);
+        const auto rejected = solve_plate(p, shortfall);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == Code::ResourceExceeded);
+    }
+    p.chordwise = std::numeric_limits<std::size_t>::max();
+    auto overflow = plan_plate_induction(p);
+    REQUIRE_FALSE(overflow);
+    CHECK(overflow.error().code == Code::ResourceExceeded);
+}
+} // namespace

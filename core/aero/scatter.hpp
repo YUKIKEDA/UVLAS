@@ -78,7 +78,10 @@ struct ScatterResult {
     std::optional<std::array<P1Enclosure, 3>> free_gradient;
     P1Enclosure radius_gradient; // partial derivative even if held fixed
     std::vector<FacetReport> facets;
+    P1Usage usage{};
 };
+[[nodiscard]] numeric::Result<P1Cost> plan_scatter_induction(const ScatterInput&,
+                                                             std::stop_token = {}) noexcept;
 [[nodiscard]] numeric::Result<ScatterResult> scatter_p1(const ScatterInput&, ScatterAccuracy,
                                                         std::stop_token = {}) noexcept;
 } // namespace uvlas::aero::detail
