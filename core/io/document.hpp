@@ -84,6 +84,7 @@ using Value = std::variant<std::monostate, bool, std::string_view, std::int64_t,
 /// Borrows the immutable document. Do not retain across owner move or destruction.
 class NodeView {
 public:
+    bool operator==(const NodeView&) const noexcept = default;
     [[nodiscard]] std::int64_t ordinal() const noexcept;
     [[nodiscard]] Value value() const noexcept;
     [[nodiscard]] std::size_t size() const noexcept;
@@ -103,6 +104,10 @@ private:
 /// Strict JSON and a known root envelope only. No nested schema or SI qualification.
 class InputDocument {
 public:
+    [[nodiscard]] bool owns(NodeView node) const noexcept {
+        return storage_ && node.owner_ == storage_.get();
+    }
+    [[nodiscard]] numeric::Result<InputDocument> clone(DocumentBudget&) const noexcept;
     ~InputDocument();
     InputDocument(InputDocument&&) noexcept;
     InputDocument& operator=(InputDocument&&) noexcept;

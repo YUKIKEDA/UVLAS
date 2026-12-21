@@ -2,11 +2,11 @@
 
 #include <boost/math/constants/constants.hpp>
 #include <boost/math/quadrature/gauss.hpp>
+#include <boost/multiprecision/complex_adaptor.hpp>
 #include <boost/multiprecision/cpp_dec_float.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
-#include <complex>
 #include <limits>
 
 namespace {
@@ -79,7 +79,9 @@ struct Patch {
 };
 using Real = boost::multiprecision::number<boost::multiprecision::cpp_dec_float<60>,
                                            boost::multiprecision::et_off>;
-using C = std::complex<Real>;
+using C = boost::multiprecision::number<
+    boost::multiprecision::complex_adaptor<boost::multiprecision::cpp_dec_float<60>>,
+    boost::multiprecision::et_off>;
 using V = std::array<C, 3>;
 Real number(WordPair p) {
     return Real(p.hi) + p.lo;
