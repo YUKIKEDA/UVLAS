@@ -39,6 +39,11 @@ struct RestartIssue {
 [[nodiscard]] numeric::Result<CaseDirectory>
 acquire_case(const ReferenceInput&, const Fingerprints&, RestartLimits,
              std::optional<RestartIssue>&, const std::stop_token& stop = {}) noexcept;
+// Standalone resume selects one committed directory directly. It has no
+// Case restart declaration, so the returned digest comes from this read.
+[[nodiscard]] numeric::Result<LoadedDirectory>
+acquire_selected(const std::filesystem::path&, const Fingerprints&, DirectoryLimits,
+                 const std::stop_token& stop = {}) noexcept;
 // Host-selected parent, independent of the Case-relative root.
 [[nodiscard]] numeric::Result<SavedDirectory> commit(const std::filesystem::path& parent,
                                                      std::uint64_t number, const Fingerprints&,

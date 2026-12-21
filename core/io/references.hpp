@@ -17,6 +17,16 @@ struct AcquisitionLimits {
     CatalogLimits catalog;
     FileLimits manifest;
 };
+struct SiFileLimits {
+    InputLimits input;
+    FileLimits file;
+    SiMapLimits match;
+    std::uint64_t path_bytes;
+};
+struct MatchedRequirements {
+    InputDocument document;
+    SiRows rows;
+};
 enum class ReferenceReason {
     Origin,
     Path,
@@ -62,6 +72,10 @@ public:
         return catalog_;
     }
     const FieldCatalog& catalog() const&& = delete;
+    // Independent host path, not a FileRef resolved under the Case root.
+    [[nodiscard]] numeric::Result<MatchedRequirements>
+    match_requirements(const std::filesystem::path&, SourceId, SiFileLimits, DocumentBudget&,
+                       std::optional<SiMapIssue>&, const std::stop_token& stop = {}) const noexcept;
     [[nodiscard]] numeric::Result<void> check_origin(CaseUse) const noexcept;
 
 private:

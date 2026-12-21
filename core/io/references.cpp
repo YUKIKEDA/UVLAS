@@ -1,3 +1,4 @@
+#include "io/external_detail.hpp"
 #include "io/input_quotas.hpp"
 #include "io/reference_native.hpp"
 
@@ -240,6 +241,43 @@ ReferenceInput::memory(std::span<const std::byte> raw, SourceId id,
         require(origin->root.valid() || catalog.files().empty(), Why::Origin);
         return ReferenceInput(std::move(catalog), std::move(origin));
     });
+}
+numeric::Result<MatchedRequirements> ReferenceInput::match_requirements(
+    const std::filesystem::path& path, SourceId id, SiFileLimits limits, DocumentBudget& memory,
+    std::optional<SiMapIssue>& issue, const std::stop_token& stop) const noexcept try {
+    using namespace reference_detail;
+    issue.reset();
+    active(stop);
+    const auto identity = catalog_.identity();
+    require(origin_ && identity && id.value != identity->source.value, Why::Origin);
+    admit(path.native().size() <= limits.path_bytes / sizeof(std::filesystem::path::value_type));
+    const auto input = schema_detail::apply_quotas(
+        schema_detail::ExternalAccess::document(catalog_), limits.input);
+    Origin request;
+    const auto before = pin_manifest(path, request, memory, stop);
+    require(!origin_->identity || *origin_->identity != before.identity, Why::Duplicate);
+    admit(before.length <= input.source);
+    std::vector<std::byte> bytes;
+    snapshot(request.manifest, before, limits.file, limits.file, memory, stop, bytes, nullptr);
+    std::optional<InputDiagnostic> diagnostic;
+    auto doc = read_document(bytes, id, Envelope::SiRequirements, input, memory, diagnostic);
+    if (!doc)
+        return std::unexpected(doc.error());
+    auto rows = catalog_.match(*doc, limits.match, memory, stop, issue);
+    if (!rows)
+        return std::unexpected(rows.error());
+    active(stop);
+    return MatchedRequirements{std::move(*doc), std::move(*rows)};
+} catch (const reference_detail::Stop& f) {
+    return std::unexpected(numeric::Failure(f.code, "si.file"));
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure(code, "si.file"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "si.file"));
+} catch (const std::length_error&) {
+    return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "si.file"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "si.file"));
 }
 numeric::Result<void> ReferenceInput::check_origin(CaseUse use) const noexcept {
     if (origin_ && (use == CaseUse::Prepare || (use == CaseUse::Run && origin_->root.valid()) ||

@@ -1,5 +1,6 @@
 #include "io/si_value.hpp"
 
+#include "io/si_indexed.hpp"
 #include "io/si_interval.hpp"
 #include "io/si_read.hpp"
 
@@ -74,7 +75,14 @@ using namespace read_detail;
 
 Result<ConvertedQuantity> convert_quantity(const InputDocument& source, const SiRows& request,
                                            NodeView field, QuantityLimits limits,
-                                           std::stop_token cancel) noexcept try {
+                                           std::stop_token cancel) noexcept {
+    return read_detail::convert_at(source, request, field, {}, limits, cancel);
+}
+Result<ConvertedQuantity> read_detail::convert_at(const InputDocument& source,
+                                                  const SiRows& request, NodeView field,
+                                                  std::optional<std::size_t> index,
+                                                  QuantityLimits limits,
+                                                  std::stop_token cancel) noexcept try {
     if (cancel.stop_requested())
         throw Code::Cancelled;
     const auto original = source.identity(), matched = request.source();
@@ -82,7 +90,13 @@ Result<ConvertedQuantity> convert_quantity(const InputDocument& source, const Si
         original->source.value != matched->source.value || original->bytes != matched->bytes ||
         original->digest != matched->digest || original->envelope != Envelope::Case)
         throw Code::InvalidInput;
-    for (const auto& row : request.rows()) {
+    auto rows = request.rows();
+    if (index) {
+        if (*index >= rows.size())
+            throw Code::InvalidInput;
+        rows = rows.subspan(*index, 1);
+    }
+    for (const auto& row : rows) {
         if (cancel.stop_requested())
             throw Code::Cancelled;
         if (!limits.work)

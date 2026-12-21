@@ -207,6 +207,37 @@ TEST_CASE("Concurrent publication never replaces another checkpoint", "[IO4-06][
     changed[2][0] ^= 1;
     fails(disk::acquire(tmp.root, saved, changed, plan), Code::CheckpointIncompatible);
 }
+TEST_CASE("A host selection reads only the exact committed directory", "[IO4-06][FD-08]") {
+    Temp tmp;
+    const auto ids = fingerprints();
+    const auto data = chunks();
+    const auto first = disk::commit(tmp.root, 7, ids, data, plan);
+    REQUIRE(first);
+    REQUIRE(disk::commit(tmp.root, 8, ids, data, plan));
+    auto exact = plan;
+    exact.candidates = 0;
+    const auto path = tmp.root / "checkpoint-7";
+    auto result = disk::acquire_selected(path / "", ids, exact);
+    REQUIRE(result);
+    REQUIRE(result->saved.number == 7);
+    REQUIRE(result->saved.manifest == first->manifest);
+    for (auto name : {"checkpoint-07", "checkpoint-18446744073709551616", "checkpoint-+7",
+                      ".uvlas-stage-7", "manifest.json", "."})
+        fails(disk::acquire_selected(tmp.root / name, ids, plan), Code::InvalidInput);
+    auto embedded = path.native();
+    embedded.push_back(fs::path::value_type{});
+    embedded += path.native();
+    fails(disk::acquire_selected(fs::path(embedded), ids, plan), Code::InvalidInput);
+    std::stop_source stop;
+    stop.request_stop();
+    fails(disk::acquire_selected(path, ids, plan, stop.get_token()), Code::Cancelled);
+    auto wrong = ids;
+    wrong[0][1] ^= 1;
+    fails(disk::acquire_selected(path, wrong, plan), Code::CheckpointIncompatible);
+    fs::remove(path / "manifest.json");
+    fails(disk::acquire_selected(path, ids, plan));
+    REQUIRE(disk::acquire_selected(tmp.root / "checkpoint-8", ids, plan));
+}
 TEST_CASE("Interrupted writes and cancelled reads publish no partial state", "[IO4-06][N4-08]") {
     Temp tmp;
     auto ids = fingerprints();
