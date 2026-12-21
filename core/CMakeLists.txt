@@ -37,6 +37,7 @@ add_library(uvlas_operators STATIC
     aero/wing.cpp
     aero/wing_tangent.cpp
     aero/wake.cpp
+    aero/wake_history.cpp
     aero/unsteady.cpp
     aero/unsteady_tangent.cpp
     aero/free_wake.cpp
@@ -70,6 +71,8 @@ add_library(uvlas_operators STATIC
     io/prepare_static_plate.cpp
     io/static_observations.cpp
     coupled/startup.cpp
+    coupled/initial_mass.cpp
+    coupled/initial_j1.cpp
     coupled/static_j1.cpp
     coupled/pg_motion.cpp
     coupled/transient_j1.cpp
@@ -148,6 +151,8 @@ operator_test(unit_recipe io/test_unit_recipe.cpp)
 operator_test(contact aero/test_contact.cpp)
 operator_test(pg_dictionary structure/test_pg_dictionary.cpp)
 operator_test(startup coupled/test_startup.cpp)
+operator_test(initial_mass coupled/test_initial_mass.cpp)
+operator_test(initial_j1 coupled/test_initial_j1.cpp)
 operator_test(known_spectrum numeric/test_known_spectrum.cpp)
 operator_test(induction aero/test_induction.cpp)
 operator_test(input_document io/test_document.cpp)
@@ -309,6 +314,7 @@ target_compile_definitions(checked_case PRIVATE
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 
 operator_test(traction_plate io/test_traction_plate.cpp)
+target_sources(traction_plate PRIVATE io/test_traction_probes.cpp io/test_traction_mode.cpp)
 target_compile_definitions(traction_plate PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 set(traction_inputs "${CMAKE_CURRENT_BINARY_DIR}/traction-inputs")
