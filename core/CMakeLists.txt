@@ -15,6 +15,7 @@ add_library(uvlas_operators STATIC
     aero/kinematics.cpp
     aero/induction.cpp
     aero/p1_interval.cpp
+    aero/p1_gauss.cpp
     aero/topology.cpp
     io/document.cpp
     io/document_plan.cpp
@@ -55,3 +56,4 @@ operator_test(induction aero/test_induction.cpp)
 operator_test(input_document io/test_document.cpp)
 operator_test(pg_rank structure/test_pg_rank.cpp)
 operator_test(beam structure/test_beam.cpp)
+operator_test(p1_gauss aero/test_gauss.cpp)
