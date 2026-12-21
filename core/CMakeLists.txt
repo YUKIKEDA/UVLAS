@@ -51,6 +51,7 @@ add_library(uvlas_operators STATIC
     io/schema.cpp
     io/schema_dimensions.cpp
     io/static_numerics.cpp
+    io/static_input.cpp
     io/static_plate.cpp
     io/prepare_static_plate.cpp
     io/static_observations.cpp
@@ -220,3 +221,8 @@ add_custom_target(static_numerics_fixtures
 add_dependencies(static_numerics_fixtures static_plate_fixtures)
 add_dependencies(static_numerics static_numerics_fixtures)
 target_compile_definitions(static_numerics PRIVATE UVLAS_NUMERICS_INPUTS="${static_numerics_inputs}")
+operator_test(static_input io/test_static_input.cpp)
+add_dependencies(static_input static_numerics_fixtures)
+target_compile_definitions(static_input PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}"
+    UVLAS_NUMERICS_INPUTS="${static_numerics_inputs}"
+    UVLAS_R05_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
