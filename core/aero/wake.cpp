@@ -175,6 +175,9 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const WakeGrowth* parent
     auto& out = *state;
     out.model_ = model;
     out.bound_ = frame.bound;
+    out.gamma_.assign(frame.strengths.begin(), frame.strengths.end());
+    if (parent)
+        out.prior_ = parent->gamma_;
     out.epoch_ = frame.epoch;
     if (model.transport == Transport::Free) {
         out.usage_.reservation = take(plan_p1(top.facets().size(), p1::checked_product(2, strips),

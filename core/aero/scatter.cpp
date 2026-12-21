@@ -336,7 +336,8 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
             require(x && !input.load_midpoint && exact(input.radius) > 0);
             for (const auto& trace : input.faces)
                 require(std::holds_alternative<BoundColumn>(trace.columns) ||
-                        std::holds_alternative<ConstantWakeColumn>(trace.columns));
+                        std::holds_alternative<ConstantWakeColumn>(trace.columns) ||
+                        std::holds_alternative<WakeColumns>(trace.columns));
             auto probe =
                 input.snapshot->qualify(InteriorSample{input.station->face, x->coordinates},
                                         input.station->probe_steps, stop);
@@ -361,8 +362,9 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
             for (std::size_t j = 0; j < 3; ++j)
                 mask[j] = mask[j] || piece.midpoint[j] ||
                           (piece.constant && piece.edge_columns[j].empty());
-            auto local = evaluate_terms(query(input, id), accuracy.local, mask, piece.constant,
-                                        stop, nullptr, qualified ? &*qualified : nullptr);
+            auto local =
+                evaluate_terms(query(input, id), accuracy.local, mask, piece.constant, stop,
+                               nullptr, (piece.constant && qualified) ? &*qualified : nullptr);
             if (!local)
                 return std::unexpected(local.error());
             combine(result.usage, local->usage);

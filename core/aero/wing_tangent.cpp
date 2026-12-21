@@ -1,7 +1,7 @@
 #include "aero/wing_tangent.hpp"
 
 #include "aero/p1_meter.hpp"
-#include "aero/p1_vector.hpp"
+#include "aero/p1_motion.hpp"
 
 #include <Eigen/LU>
 
@@ -18,22 +18,6 @@ using Ord = std::size_t;
 using Explicit = std::span<const CirculationVariation>;
 V values(const std::array<ComplexEnclosure, 3>& v) {
     return {recover(v[0].real), recover(v[1].real), recover(v[2].real)};
-}
-V current_speed(const Kinematics& mapping, Ord i) {
-    V v{};
-    for (Ord k = 0; k < 3; ++k) {
-        const auto entry = mapping.velocity(static_cast<numeric::Index>(3 * i + k));
-        if (!entry)
-            throw entry.error();
-        Integer magnitude = 0;
-        for (Ord j = entry->limbs.size(); j > 0; --j) {
-            magnitude <<= 32;
-            magnitude += entry->limbs[j - 1];
-        }
-        const int exponent = -4296 + 32 * static_cast<int>(entry->first);
-        v[k] = p1::from_grid(magnitude * entry->sign, exponent);
-    }
-    return v;
 }
 struct Node {
     Ord index;
