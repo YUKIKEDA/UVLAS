@@ -63,6 +63,8 @@ add_library(uvlas_operators STATIC
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
     structure/pg_rank_proof.cpp
+    structure/pg_chart.cpp
+    structure/pg_global_constraints.cpp
     structure/pg_trace.cpp
     structure/pg_trace_rows.cpp
     structure/pg_transform.cpp
@@ -133,6 +135,7 @@ add_dependencies(references schema_fixtures)
 target_compile_definitions(references PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 operator_test(pg_trace structure/test_pg_trace.cpp)
+operator_test(pg_chart structure/test_pg_chart.cpp)
 operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
 operator_test(pg_material structure/test_pg_material.cpp)
 operator_test(pg_transfer coupled/test_pg_transfer.cpp)

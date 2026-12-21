@@ -1,6 +1,6 @@
 # UVLAS 製品実装のWBS
 
-**完了 11 / 50 件、残り39件。作業中14件、未着手25件。先行条件のない行は全て着手済み。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
+**完了 11 / 50 件、残り39件。作業中15件、未着手24件。先行条件のない行は全て着手済み。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
 
 **ゴール**　PG-ANCFとUVLMをJ1で連成するC++23本体を新規に構築し、WindowsとLinuxのCLI・Pythonから、同じ実務モデルの静的平衡、過渡、再開、フラッタ探索を再現する。独立比較、実験、全探索の時間・メモリを含む[実務受入](../requirements/practical-acceptance-plan.md)を全て満たす。
 
@@ -41,7 +41,7 @@
 | 1.3 | 1.3e | [作業中 #765](https://github.com/YUKIKEDA/UVLAS/issues/765) | [共通外周の全厚位置トレース](../../core/structure/test_pg_trace.cpp)、部分接合と転置力の仕事を検証。CI待ち |
 | 1.4 | 1.3 | [作業中 #770](https://github.com/YUKIKEDA/UVLAS/issues/770) | [積層シェルの質量・内力・接線](../../core/structure/test_pg_material.cpp)を指定点で解析解と差分に照合。積分の収束と点間を含む反転検出が残る |
 | 1.5 | — | 完了 | N4の精度保持、原残差、失敗時の親状態不変を小系で検査 |
-| 1.6 | 1.4、1.5 | 待ち | 疎チャートと原KKTで片持ち板の反力・薄板曲げ・拘束仕事を比較 |
+| 1.6 | 1.4、1.5 | [作業中 #773](https://github.com/YUKIKEDA/UVLAS/issues/773) | [4パッチ閉路の疎チャート](../../core/structure/test_pg_chart.cpp)と拘束仕事を検証。原KKTによる片持ち板の反力・薄板曲げとの比較が残る |
 | 1.7a | — | 完了 | 有向辺、別名、後縁所有、速度と全微分を独立に照合 |
 | 1.7b | 1.7a | [完了 #720](https://github.com/YUKIKEDA/UVLAS/actions/runs/50844782774) | 参照・現在配置とも全域で交差と接触を独立幾何と照合 |
 | 1.7c | 1.7b | 作業中 | [正半径の近接核](../../core/aero/test_induction.cpp)、[遠方12次・8次求積](../../core/aero/test_gauss.cpp)、[理想核と照会](../../core/aero/test_query.cpp)を検査。CI待ち |

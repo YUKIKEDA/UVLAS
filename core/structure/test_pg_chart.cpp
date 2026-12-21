@@ -1,0 +1,316 @@
+#include "structure/pg_chart.hpp"
+#include "structure/pg_test_patch.hpp"
+
+#include <tuple>
+
+namespace {
+using namespace uvlas::structure;
+using namespace uvlas::structure::trace_test;
+constexpr PgChartLimits limits{budget, 8, 12, 1024, 1024, 100000, true};
+using Patches = std::array<PgGlobalPatch, 4>;
+using Sources = std::array<PgConstraintSource, 6>;
+PgGlobalPatch block(std::uint64_t id, const Patch& p) {
+    return {id, p.transform, p.partition, p.frame};
+}
+PgGlobalConstraints cycle(bool reverse = false) {
+    // Two copies of each side have distinct physical IDs. The fourth
+    // joint closes the cycle and the fifth repeats its first edge.
+    const auto a = patch(false), b = patch(true);
+    const auto right = b.side();
+    const auto joint = PgTrace::make(a.side(), &right, nullptr, budget);
+    const auto support = PgTrace::make(a.side(), nullptr, nullptr, budget);
+    REQUIRE(joint);
+    REQUIRE(support);
+    auto result = [&]() {
+        if (reverse)
+            return PgGlobalConstraints::prepare(
+                Patches{block(1, a), block(9, b), block(77, a), block(42, b)},
+                Sources{{{5, *support, 2, {}},
+                         {4, *joint, 2, 1},
+                         {3, *joint, 0, 1},
+                         {2, *joint, 0, 3},
+                         {1, *joint, 2, 3},
+                         {5, *joint, 2, 3}}},
+                limits);
+        return PgGlobalConstraints::prepare(
+            Patches{block(42, b), block(77, a), block(9, b), block(1, a)},
+            Sources{{{5, *joint, 1, 0},
+                     {1, *joint, 1, 0},
+                     {2, *joint, 3, 0},
+                     {3, *joint, 3, 2},
+                     {4, *joint, 1, 2},
+                     {5, *support, 1, {}}}},
+            limits);
+    }();
+    REQUIRE(result);
+    const auto& d = result->data();
+    REQUIRE(d.original.size() ==
+            5 * joint->data().original.size() + support->data().original.size());
+    if (!reverse) {
+        const auto q = coordinates(d.columns);
+        const auto product = result->apply({d.id, q}, budget);
+        REQUIRE(product);
+        std::size_t i = 0;
+        for (const auto& [left, r] : std::array<std::pair<unsigned, unsigned>, 6>{
+                 {{1, 0}, {1, 0}, {3, 0}, {3, 2}, {1, 2}, {1, 1}}}) {
+            const auto& trace = left == r ? *support : *joint;
+            auto x = trace.data().reference;
+            const auto start = q.begin() + d.blocks[left].offset;
+            x.values.assign(start, start + d.blocks[left].columns);
+            if (left != r) {
+                const auto other = q.begin() + d.blocks[r].offset;
+                x.values.insert(x.values.end(), other, other + d.blocks[r].columns);
+            }
+            const auto local = trace.apply(x, budget);
+            REQUIRE(local);
+            for (std::size_t j = 0; j < local->product.size(); ++j, ++i) {
+                REQUIRE(product->at(i) == local->product[j]);
+                REQUIRE(d.original[i].ordinal == j);
+                REQUIRE(d.original[i].left == d.blocks[left].physical);
+                REQUIRE(d.original[i].row.scale == trace.data().original[j].scale);
+                REQUIRE(std::ranges::is_sorted(d.entries(i), {}, &PgWeight::column));
+            }
+        }
+    }
+    return std::move(*result);
+}
+PgValues free_part(const PgChartData& d, const PgValues& x) {
+    PgValues r;
+    r.reserve(d.free_columns.size());
+    for (const auto j : d.free_columns)
+        r.push_back(x[j]);
+    return r;
+}
+void all_zero(const uvlas::numeric::Result<PgValues>& x) {
+    REQUIRE(x);
+    for (const auto& v : *x)
+        REQUIRE(v == PgTriple{});
+}
+TEST_CASE("PG chart solves a closed loop with every original row and dual preserved",
+          "[pg][N4-04][SH-D05][SH-D06]") {
+    auto equations = cycle();
+    const auto chart = PgSparseChart::prepare(std::move(equations), limits);
+    REQUIRE(chart);
+    const auto& d = chart->data();
+    const auto& global = chart->equations();
+    const auto& g = global.data();
+    const auto& info = d.preparation;
+    REQUIRE(info.nanoseconds.has_value());
+    REQUIRE(info.rank == d.pivots.size());
+    REQUIRE(info.rank + d.free_columns.size() == g.columns);
+    REQUIRE(info.rank < g.original.size());
+    REQUIRE(info.factor_terms <= info.rank * g.columns);
+    REQUIRE(info.nonzeros == g.terms.size());
+    REQUIRE_FALSE(g.original[d.pivots.front().original].right);
+    const auto f = coordinates(g.columns);
+    const auto r = free_part(d, f);
+    const auto x = chart->position({d.id, r}, budget);
+    REQUIRE(x);
+    REQUIRE(free_part(d, *x) == r);
+    all_zero(global.residual({g.id, *x}, budget));
+    const auto tangent = chart->tangent({d.id, r}, budget);
+    REQUIRE(tangent);
+    REQUIRE(free_part(d, *tangent) == r);
+    all_zero(global.apply({g.id, *tangent}, budget));
+    const auto rhs = global.apply({g.id, f}, budget);
+    REQUIRE(rhs);
+    const auto y = chart->lift({d.id, r}, {d.id, *rhs}, budget);
+    REQUIRE(y);
+    REQUIRE(*y == f);
+    const auto raw = coordinates(g.original.size());
+    const auto force = global.transpose({g.id, raw}, budget);
+    REQUIRE(force);
+    REQUIRE(dot(f, *force) == dot(raw, *rhs));
+    const auto dual = chart->transpose({d.id, f}, budget);
+    REQUIRE(dual);
+    REQUIRE(dot(*tangent, f) == dot(r, dual->free_force));
+    auto reaction = global.transpose({g.id, dual->lambda}, budget);
+    REQUIRE(reaction);
+    REQUIRE(dot(*tangent, *reaction) == 0);
+    for (std::size_t i = 0; i < d.free_columns.size(); ++i)
+        plus(reaction->at(d.free_columns[i]), dual->free_force[i], 1);
+    REQUIRE(*reaction == f);
+    for (std::size_t i = 0; i < g.original.size(); ++i) {
+        const auto& o = g.original[i];
+        if (o.right && o.physical >= 4)
+            REQUIRE(dual->lambda[i] == PgTriple{});
+    }
+    auto inconsistent = *rhs;
+    inconsistent.front()[1] += Q(1, 1000000000);
+    const auto failure = chart->lift({d.id, r}, {d.id, inconsistent}, budget);
+    rejects(failure, Code::InvalidInput);
+    REQUIRE(failure.error().id.has_value());
+    REQUIRE(failure.error().component == 0);
+    rejects(chart->tangent({g.id, r}, budget), Code::StaleGeneration);
+    rejects(global.apply({d.id, f}, budget), Code::StaleGeneration);
+    rejects(chart->transpose({d.id, r}, budget), Code::InvalidInput);
+}
+using Choice = std::tuple<bool, std::uint64_t, std::size_t, std::uint64_t, unsigned>;
+std::vector<Choice> certify(const PgSparseChart& chart) {
+    const auto& d = chart.data();
+    const auto& g = chart.equations().data();
+    std::vector<Choice> result;
+    result.reserve(d.pivots.size());
+    const auto owner = [&](unsigned j) {
+        for (const auto& b : g.blocks)
+            if (j >= b.offset && j - b.offset < b.columns)
+                return std::pair{b.physical, j - b.offset};
+        throw std::logic_error("column outside patch table");
+    };
+    // Independent expansion of each row of L U in the original coordinates.
+    std::vector<unsigned> previous;
+    for (const auto& p : d.pivots) {
+        const auto& original = g.original[p.original];
+        std::vector<Q> expected(g.columns), actual(g.columns);
+        for (const auto& e : g.entries(p.original))
+            expected[e.column] = e.weight;
+        const auto key = owner(p.column);
+        for (const auto& e : p.upper) {
+            REQUIRE(owner(e.column) >= key);
+            REQUIRE(e.weight != 0);
+            actual[e.column] = e.weight;
+        }
+        REQUIRE(actual[p.column] != 0);
+        for (const auto j : previous)
+            REQUIRE(actual[j] == 0);
+        previous.push_back(p.column);
+        for (const auto& l : p.lower) {
+            REQUIRE(l.column < result.size());
+            for (const auto& u : d.pivots[l.column].upper)
+                actual[u.column] += l.weight * u.weight;
+        }
+        REQUIRE(actual == expected);
+        result.emplace_back(original.right.has_value(), original.physical, original.ordinal,
+                            key.first, key.second);
+    }
+    REQUIRE(std::ranges::is_sorted(result));
+    return result;
+}
+TEST_CASE("PG chart pivot and source choices survive reversed registration",
+          "[pg][N4-04][SH-D05][SH-D06]") {
+    // Without a support, the first row still contains both patch IDs.
+    const auto a = patch(false), b = patch(true);
+    const auto right = b.side();
+    const auto joint = PgTrace::make(a.side(), &right, nullptr, budget);
+    REQUIRE(joint);
+    auto free_pair =
+        PgGlobalConstraints::prepare(std::array{block(80, a), block(1, b)},
+                                     std::array{PgConstraintSource{5, *joint, 0, 1}}, limits);
+    REQUIRE(free_pair);
+    const auto pair_chart = PgSparseChart::prepare(std::move(*free_pair), limits);
+    REQUIRE(pair_chart);
+    const auto pair_choices = certify(*pair_chart);
+    REQUIRE_FALSE(pair_choices.empty());
+    REQUIRE(std::get<3>(pair_choices.front()) == 1);
+    const auto x = PgSparseChart::prepare(cycle(), limits);
+    const auto y = PgSparseChart::prepare(cycle(true), limits);
+    REQUIRE(x);
+    REQUIRE(y);
+    REQUIRE(x->data().id != y->data().id);
+    REQUIRE(certify(*x) == certify(*y));
+    const auto r = coordinates(x->data().free_columns.size());
+    rejects(y->position({x->data().id, r}, budget), Code::StaleGeneration);
+}
+TEST_CASE("PG chart distinguishes dependent supports from contradictory data",
+          "[pg][N4-04][SH-D05][SH-D06]") {
+    const auto a = patch(false);
+    const auto support = PgTrace::make(a.side(), nullptr, nullptr, budget);
+    REQUIRE(support);
+    auto moved = support->data().reference;
+    const auto& translation = support->data().translation;
+    for (std::size_t i = 0; i < translation.size(); ++i)
+        moved.values[i][0] += translation[i] * Q(1, 1000000000);
+    const auto offset = PgTrace::make(a.side(), nullptr, &moved, budget);
+    REQUIRE(offset);
+    const std::array patches{block(120, a)};
+    const PgConstraintSource fixed{25, *support, 0, {}};
+    const PgConstraintSource changed{26, *offset, 0, {}};
+    auto inconsistent = PgGlobalConstraints::prepare(patches, std::array{fixed, changed}, limits);
+    REQUIRE(inconsistent);
+    const auto before = inconsistent->data().id;
+    const auto error = PgSparseChart::prepare(std::move(*inconsistent), limits);
+    rejects(error, Code::InvalidInput);
+    REQUIRE(inconsistent->data().id == before);
+    REQUIRE_FALSE(inconsistent->data().terms.empty());
+    const auto same = PgGlobalConstraints::prepare(
+        patches, std::array{fixed, PgConstraintSource{26, *support, 0, {}}}, limits);
+    REQUIRE(same);
+    REQUIRE(same->data().id != before);
+    rejects(PgGlobalConstraints::prepare(patches, std::array{fixed, fixed}, limits),
+            Code::InvalidInput);
+    rejects(PgGlobalConstraints::prepare(std::array{block(120, a), block(120, a)},
+                                         std::array{fixed}, limits),
+            Code::InvalidInput);
+    rejects(PgGlobalConstraints::prepare(patches, std::array{PgConstraintSource{1, *support, 0, 0}},
+                                         limits),
+            Code::InvalidInput);
+    rejects(PgGlobalConstraints::prepare(
+                patches, std::array{PgConstraintSource{1, *support, 1, {}}}, limits),
+            Code::InvalidInput);
+    auto translated = a.frame;
+    translated.origin[0] += 1;
+    rejects(PgGlobalConstraints::prepare(
+                std::array{PgGlobalPatch{120, a.transform, a.partition, translated}},
+                std::array{fixed}, limits),
+            Code::StaleGeneration);
+    for (auto field : {&PgChartLimits::sources, &PgChartLimits::patches}) {
+        auto low = limits;
+        low.*field = 0;
+        rejects(PgGlobalConstraints::prepare(patches, std::array{fixed}, low),
+                Code::ResourceExceeded);
+    }
+    auto low = limits;
+    low.trace.nonzeros = 0;
+    rejects(PgGlobalConstraints::prepare(patches, std::array{fixed}, low), Code::ResourceExceeded);
+    auto idle = PgGlobalConstraints::prepare(patches, {}, limits);
+    REQUIRE(idle);
+    auto no_terms = limits;
+    no_terms.factor_terms = 0;
+    no_terms.pivots = 0;
+    no_terms.row_terms = 0;
+    const auto identity = PgSparseChart::prepare(std::move(*idle), no_terms);
+    REQUIRE(identity);
+    const auto& d = identity->data();
+    REQUIRE(d.pivots.empty());
+    const auto values = coordinates(d.free_columns.size());
+    const auto x = identity->position({d.id, values}, budget);
+    REQUIRE(x);
+    REQUIRE(*x == values);
+}
+TEST_CASE("PG chart checks factor bounds and cancellation without consuming inputs",
+          "[pg][N4-04][SH-D05][SH-D06]") {
+    auto eq = cycle(true);
+    const auto prepare = [&](PgChartLimits l, const std::stop_token& stop = {}) {
+        return PgSparseChart::prepare(std::move(eq), l, stop);
+    };
+    const auto control = PgSparseChart::prepare(cycle(true), limits);
+    REQUIRE(control);
+    const auto& d = control->data();
+    for (auto field :
+         {&PgChartLimits::pivots, &PgChartLimits::row_terms, &PgChartLimits::factor_terms}) {
+        auto small = limits;
+        small.*field = 0;
+        rejects(prepare(small), Code::ResourceExceeded);
+    }
+    for (auto field : {&PgTraceLimits::rows, &PgTraceLimits::nonzeros, &PgTraceLimits::integer_bits,
+                       &PgTraceLimits::bytes, &PgTraceLimits::actions}) {
+        auto small = limits;
+        small.trace.*field = 0;
+        rejects(prepare(small), Code::ResourceExceeded);
+    }
+    std::stop_source cancel; // NOLINT(misc-const-correctness) MSVC requires mutable stop_source.
+    cancel.request_stop();
+    const auto token = cancel.get_token();
+    rejects(prepare(limits, token), Code::Cancelled);
+    const auto r = coordinates(d.free_columns.size());
+    rejects(control->position({d.id, r}, budget, token), Code::Cancelled);
+    rejects(control->transpose({d.id, r}, budget, token), Code::Cancelled);
+    auto exact = limits;
+    exact.trace.actions = d.preparation.actions;
+    exact.trace.bytes = d.preparation.bytes;
+    exact.factor_terms = d.preparation.factor_terms;
+    const auto retry = prepare(exact);
+    REQUIRE(retry);
+    REQUIRE(retry->data().id == d.id);
+}
+} // namespace

@@ -1,47 +1,9 @@
-#include "structure/pg_trace_detail.hpp"
-
-#include <boost/hash2/sha2.hpp>
+#include "structure/pg_trace_hash.hpp"
 
 #include <algorithm>
 #include <utility>
 namespace uvlas::structure {
-namespace {
-using namespace trace_detail;
-struct Identity {
-    Work& work;
-    boost::hash2::sha2_256 hash;
-    void word(Size x) {
-        work.charge();
-        std::array<unsigned char, 8> bytes{};
-        for (unsigned i = 0; i < 8; ++i)
-            bytes[7 - i] = static_cast<unsigned char>(x >> (8 * i));
-        hash.update(bytes.data(), bytes.size());
-    }
-    template <class Integer>
-    void integer(const Integer& x) {
-        const auto& storage = x.backend();
-        word(x < 0 ? 1 : 0);
-        if (x == 0) {
-            word(0);
-            return;
-        }
-        const auto size = boost::multiprecision::msb(abs(x)) / 8 + 1;
-        word(size);
-        work.charge(size);
-        constexpr unsigned width = sizeof(boost::multiprecision::limb_type);
-        for (auto i = size; i > 0; --i) {
-            const auto j = i - 1;
-            const auto octet =
-                static_cast<unsigned char>(storage.limbs()[j / width] >> (8 * (j % width)));
-            hash.update(&octet, 1);
-        }
-    }
-    void rational(const Q& x) {
-        work.check(x);
-        integer(numerator(x));
-        integer(denominator(x));
-    }
-};
+namespace trace_detail {
 PgTraceId identity(const PgTraceSide& side, Work& work) {
     const auto& d = side.partition.data();
     const auto& transform = side.transform;
@@ -78,6 +40,9 @@ PgTraceId identity(const PgTraceSide& side, Work& work) {
     std::copy(hash.begin(), hash.end(), output.begin());
     return output;
 }
+} // namespace trace_detail
+namespace {
+using namespace trace_detail;
 void positions(PgTraceData& out, const PgTraceSide& side, Work& work) {
     const auto n = side.transform.basis().selected.size();
     const auto offset = out.translation.size();
