@@ -15,9 +15,7 @@ using U = std::uint64_t;
 constexpr U max_u = std::numeric_limits<U>::max();
 constexpr auto invalid = Code::InvalidInput;
 constexpr auto exhausted = Code::ResourceExceeded;
-struct Factor {
-    unsigned numerator, denominator;
-};
+using Factor = UnitRatio;
 constexpr Factor length[]{{1, 1}, {1, 1000}, {1, 100}, {1000, 1}, {127, 5000}, {381, 1250}};
 constexpr Factor mass[]{{1, 1}, {1, 1000}, {1000, 1}, {45359237, 100000000}};
 constexpr Factor time_scale[]{{1, 1}, {1, 1000}, {60, 1}};
@@ -154,6 +152,30 @@ void multiply(cpp_int& result, unsigned base, U exponent) {
 }
 } // namespace
 
+numeric::Result<int> requirement_sign(SiLiteral token, TokenLimits limits) noexcept try {
+    std::string_view mantissa;
+    if (const auto* decimal = std::get_if<DecimalLiteral>(&token)) {
+        const auto text = decimal->spelling;
+        if (text.size() > limits.bytes)
+            throw exhausted;
+        mantissa = text.substr(0, parse(text, limits).end);
+    } else {
+        const auto fraction = std::get<RequirementFraction>(token);
+        if (fraction.numerator.size() > limits.bytes ||
+            fraction.denominator.size() > limits.bytes - fraction.numerator.size())
+            throw exhausted;
+        validate_fraction(fraction.numerator, fraction.denominator, true, limits);
+        mantissa = fraction.numerator;
+    }
+    if (mantissa.find_first_of("123456789") == std::string_view::npos)
+        return 0;
+    return mantissa.starts_with('-') ? -1 : 1;
+} catch (Code reason) {
+    return std::unexpected(Failure(reason, "si.sign"));
+} catch (...) {
+    return std::unexpected(Failure(invalid, "si.sign"));
+}
+
 SiRecipe::SiRecipe(SiRecipe&& other) noexcept
     : units_(other.units_),
       dimension_(other.dimension_),
@@ -206,6 +228,10 @@ numeric::Result<SiRecipe> SiRecipe::from_literal(Token token, Units units, Dimen
     return std::unexpected(Failure(exhausted, "si.recipe"));
 }
 
+std::array<UnitRatio, 4> SiRecipe::unit_ratios() const noexcept {
+    // Construction validates every enumeration before retaining it.
+    return factors(units_);
+}
 std::int16_t SiRecipe::pi_power() const noexcept {
     return units_.angle == Angle::degree ? dimension_[3] : std::int16_t{0};
 }
