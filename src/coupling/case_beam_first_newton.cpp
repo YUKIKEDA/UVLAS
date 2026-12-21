@@ -925,6 +925,8 @@ core::Result<Result> advance_loaded_beam_step(
                     context.time = context_time;
                     cached.emplace([&] {
                         if constexpr (std::same_as<Result, CaseBeamLoadedBdf2>) {
+                            // BDF2 uses the retained velocities instead of the first-step stage.
+                            static_cast<void>(stage);
                             const std::array velocities{parent.history().velocity,
                                                         history->older.history().velocity};
                             return partition_take(CaseBeamInertiaNewton::recover_endpoint(
