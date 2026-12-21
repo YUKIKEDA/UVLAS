@@ -1,8 +1,8 @@
+#include "coupled/pg_grid.hpp"
 #include "coupled/static_newton.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <map>
 #include <utility>
 namespace uvlas::coupled::j1 {
 namespace {
@@ -17,154 +17,33 @@ T take(numeric::Result<T> r) {
         throw r.error();
     return std::move(*r);
 }
-struct Work {
-    std::uint64_t remaining;
-    const std::stop_token& stop;
-    void tick() {
-        if (stop.stop_requested())
-            throw Failure(Code::Cancelled, "j1.cancel");
-        if (!remaining)
-            throw Failure(Code::ResourceExceeded, "j1.actions");
-        --remaining;
-    }
-};
-PgSample locate(const PgPartition& patch, const Q& s, const Q& t, Work& work) {
-    for (const auto& triangle : patch.data().volumes) {
-        work.tick();
-        const auto& [a, b, c] = triangle.vertices;
-        const Q d = (b.s - a.s) * (c.t - a.t) - (b.t - a.t) * (c.s - a.s);
-        if (d <= 0)
-            throw Failure(Code::GeometryInvalid, "j1.triangle");
-        const Q u = ((s - a.s) * (c.t - a.t) - (t - a.t) * (c.s - a.s)) / d;
-        const Q v = ((t - a.t) * (b.s - a.s) - (s - a.s) * (b.t - a.t)) / d;
-        if (u >= 0 && v >= 0 && u + v <= 1)
-            return {triangle, {u, v, Q(1, 2)}};
-    }
-    throw Failure(Code::GeometryInvalid, "j1.outside");
-}
-numeric::WordPair pack(const Q& x, Q& peak, const Q& limit) {
-    const double a = x.convert_to<double>();
-    if (!std::isfinite(a))
-        throw Failure(Code::PrecisionUnresolved, "j1.wake");
-    const Q rem = x - Q(a);
-    const double b = rem.convert_to<double>();
-    if (!std::isfinite(b))
-        throw Failure(Code::PrecisionUnresolved, "j1.wake");
-    const Q gap = abs(rem - Q(b));
-    if (gap > limit)
-        throw Failure(Code::PrecisionUnresolved, "j1.wake_width");
-    peak = std::max(peak, gap);
-    return {a, b};
-}
-struct Variations {
-    const PgValues& direction;
-    std::vector<aero::detail::PointVariation> points;
-    std::vector<aero::detail::Station> stations;
-    transfer::Widths error;
-};
-void propagate(Variations& delta, const PgSamples& rows, std::span<const transfer::Site> sites,
-               std::uint64_t span, const transfer::Widths& width, Work& work) {
-    for (std::size_t p = 0; p < sites.size(); ++p) {
-        const auto& geo = rows.geometry[p];
-        if (geo.g != 1)
-            throw Failure(Code::Unsupported, "j1.tangent.curved");
-        const auto real = [](const PgRadical& x) -> Q { return x.a + x.b; };
-        PgTriple position{}, chord{}, lateral{};
-        for (std::size_t i = 0; i < rows.columns; ++i) {
-            work.tick();
-            const auto& shape = rows.shapes[p * rows.columns + i];
-            const Q w = real(shape.value);
-            Q dc{}, ds{};
-            if (sites[p].kind == transfer::Kind::Collocation) {
-                for (unsigned j = 0; j < 3; ++j) {
-                    const Q g = real(shape.gradient[j]);
-                    dc -= g * real(geo.jacobian[j][1]);
-                    ds += g * real(geo.jacobian[j][0]);
-                }
-            }
-            for (unsigned j = 0; j < 3; ++j) {
-                const auto& v = delta.direction[i][j];
-                position[j] += w * v;
-                chord[j] += dc * v;
-                lateral[j] += ds * v;
-            }
-        }
-        aero::detail::Station st{{sites[p].id}, {}, {}, {}, {}};
-        for (unsigned j = 0; j < 3; ++j) {
-            st.location[j] = pack(position[j], delta.error.metres, width.metres);
-            st.chord_tangent[j] = pack(chord[j], delta.error.tangent, width.tangent);
-            st.span_tangent[j] = pack(lateral[j], delta.error.tangent, width.tangent);
-        }
-        if (sites[p].kind == transfer::Kind::Vertex)
-            delta.points.push_back({{sites[p].id}, st.location, {}});
-        else
-            delta.stations.push_back(st);
-    }
-    const auto attached = delta.points.size();
-    for (std::uint64_t j = 0; j <= span; ++j) {
-        const auto variation = delta.points[attached - (span + 1) + j].location;
-        delta.points.push_back({{attached + j}, variation, {}});
-    }
-}
+using grid::pack;
+using grid::Variations;
+using grid::Work;
 transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, const Conditions& a,
                               const Limits& limits, Work& work, Variations* delta = nullptr) {
     const std::uint64_t m = a.chordwise, n = a.spanwise;
-    if (!m || !n || a.step <= 0 || a.key.patch != patch.physical)
-        throw Failure(Code::InvalidInput, "j1.grid");
-    if (m + 2 > limits.bytes / (n + 1) /
-                    (sizeof(Point) + sizeof(Face) + sizeof(PgSample) + 4 * sizeof(Edge)))
-        throw Failure(Code::ResourceExceeded, "j1.mesh");
-    std::vector<Point> points;
-    std::vector<Face> faces;
-    std::vector<Edge> edges;
-    std::vector<DirectedEdge> trailing;
-    std::vector<PgSample> samples;
-    std::vector<transfer::Site> sites;
-    std::map<std::pair<PointId, PointId>, EdgeId> ids;
-    auto edge = [&](PointId x, PointId y) {
-        const auto pair = std::minmax(x, y);
-        auto [it, added] = ids.emplace(pair, EdgeId{edges.size()});
-        if (added)
-            edges.push_back({it->second, pair.first, pair.second});
-        return DirectedEdge{it->second, x < y ? 1 : -1};
-    };
-    auto id = [&](std::uint64_t i, std::uint64_t j) { return PointId{i * (n + 1) + j}; };
-    auto site = [&](transfer::Kind k, std::uint64_t number, const Q& chord, const Q& span) {
-        sites.push_back({k, number, {0, -1}, {1, 0}});
-        samples.push_back(locate(patch.partition, span, 1 - chord, work));
-    };
-    for (std::uint64_t i = 0; i <= m + 1; ++i)
+    if (a.step <= 0)
+        throw Failure(Code::InvalidInput, "j1.step");
+    const auto id = [&](std::uint64_t i, std::uint64_t j) { return PointId{i * (n + 1) + j}; };
+    auto mesh = grid::build(
+        patch, {a.key, a.chordwise, a.spanwise}, true,
+        {limits.reference, limits.bytes, limits.actions, limits.conversion, limits.contact}, work);
+    const auto& rows = mesh.rows;
+    if (q.size() != rows.columns)
+        throw Failure(Code::InvalidInput, "j1.state.columns");
+    if (delta) {
+        grid::propagate(*delta, mesh, limits.conversion, work);
+        const auto attached = delta->points.size();
         for (std::uint64_t j = 0; j <= n; ++j) {
-            work.tick();
-            points.push_back({id(i, j), {patch.physical}, a.key.generation, {}, {}});
-            if (i <= m)
-                site(transfer::Kind::Vertex, id(i, j).value, i == m ? Q(1) : Q(4 * i + 1, 4 * m),
-                     Q(j, n));
+            const auto variation = delta->points[attached - (n + 1) + j].location;
+            delta->points.push_back({{attached + j}, variation, {}});
         }
-    for (std::uint64_t i = 0; i <= m; ++i)
-        for (std::uint64_t j = 0; j < n; ++j) {
-            work.tick();
-            const auto u = id(i, j), v = id(i, j + 1), w = id(i + 1, j + 1), z = id(i + 1, j);
-            const FaceId face{i * n + j};
-            Quad quad{{FacetId{2 * face.value}, FacetId{2 * face.value + 1}},
-                      {u, v, w, z},
-                      {edge(u, v), edge(v, w), edge(w, z), edge(z, u)},
-                      edge(u, w)};
-            faces.push_back({face, i == m ? Role{Wake{{j}}} : Role{Bound{}}, quad});
-            if (i == m)
-                trailing.push_back(quad.boundary[0]);
-            else
-                site(transfer::Kind::Collocation, face.value, Q(4 * i + 3, 4 * m),
-                     Q(2 * j + 1, 2 * n));
-        }
-    const auto rows = take(pg_samples(patch.transform, patch.frame, samples, limits.reference,
-                                      limits.bytes, work.stop));
-    if (delta)
-        propagate(*delta, rows, sites, n, limits.conversion, work);
+    }
     Q peak = 0;
     for (std::uint64_t j = 0; j <= n; ++j) {
         const auto p = id(m, j).value;
-        auto& tail = points[id(m + 1, j).value];
+        auto& tail = mesh.points[id(m + 1, j).value];
         PgTriple x{};
         for (std::size_t i = 0; i < q.size(); ++i) {
             work.tick();
@@ -182,9 +61,9 @@ transfer::Prepared discretize(const PgGlobalPatch& patch, const PgValues& q, con
         }
     }
     const PgValues zero(q.size());
-    auto prepared = take(transfer::prepare({a.key, rows, sites}, {a.key, q, zero, {1}},
-                                           {points, edges, faces, trailing}, limits.conversion,
-                                           limits.contact, work.remaining, work.stop));
+    auto prepared =
+        take(transfer::prepare({a.key, rows, mesh.sites}, {a.key, q, zero, {1}}, mesh.input(),
+                               limits.conversion, limits.contact, work.remaining, work.stop));
     prepared.error.metres = std::max(prepared.error.metres, peak);
     return prepared;
 }
