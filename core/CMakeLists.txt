@@ -4,6 +4,7 @@ set(VCPKG_MANIFEST_FEATURES tests CACHE STRING "Required vcpkg features")
 project(uvlas_core LANGUAGES CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(boost_multiprecision 1.92 CONFIG REQUIRED)
+find_package(Eigen3 5.0.1 EXACT CONFIG REQUIRED)
 find_package(Catch2 3.16 CONFIG REQUIRED)
 enable_testing()
 
@@ -12,6 +13,7 @@ add_library(uvlas_operators STATIC
     aero/facet_intersection.cpp
     aero/kinematics.cpp
     aero/topology.cpp
+    coupled/startup.cpp
     io/si_exact.cpp
     io/unit_recipe.cpp
     numeric/precision.cpp
@@ -19,7 +21,8 @@ add_library(uvlas_operators STATIC
     structure/pg_dictionary.cpp
 )
 target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision)
+target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision Eigen3::Eigen)
+target_compile_definitions(uvlas_operators PUBLIC EIGEN_MPL2_ONLY EIGEN_DONT_PARALLELIZE)
 target_compile_features(uvlas_operators PUBLIC cxx_std_23)
 if(MSVC)
     target_compile_options(uvlas_operators PUBLIC /W4 /WX /permissive- /fp:strict /utf-8 /bigobj)
@@ -41,3 +44,4 @@ operator_test(kinematics aero/test_kinematics.cpp)
 operator_test(unit_recipe io/test_unit_recipe.cpp)
 operator_test(contact aero/test_contact.cpp)
 operator_test(pg_dictionary structure/test_pg_dictionary.cpp)
+operator_test(startup coupled/test_startup.cpp)
