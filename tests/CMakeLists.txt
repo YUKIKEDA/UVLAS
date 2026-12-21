@@ -2329,6 +2329,12 @@ uvlas_add_test(coupling.case_wing_geometry
     LIBS uvlas_coupling nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_test_coupling_case_wing_geometry PRIVATE
     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+# Two transient starts solve both the bound and the birth-rate systems.
+# Keep their budget separate from the geometry and harmonic regression.
+add_test(NAME coupling.case_wing_start
+    COMMAND uvlas_test_coupling_case_wing_geometry "[.wing-start]")
+set_tests_properties(coupling.case_wing_start PROPERTIES
+    LABELS "V-AERO;V-MULTI;UW-D03;UW-D06;verification;negative" TIMEOUT 600)
 set(vmulti_small "${PROJECT_SOURCE_DIR}/tests/aero/fixtures/vmulti-harmonic-d0-m2-n8-v1.json")
 file(SHA256 "${vmulti_small}" vmulti_small_sha)
 if(NOT vmulti_small_sha STREQUAL "5f9b8603a48de1548c8a2e56145cbf5f51ca80772f9f2dd1d1808f080a040790")

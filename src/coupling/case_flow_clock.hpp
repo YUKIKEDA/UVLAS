@@ -112,6 +112,7 @@ public:
 
 private:
     friend struct case_clock_detail::Builder;
+    friend struct NonpenetrationBuilder;
     CaseClockedFlowSample(io::SchemaIdentity source, CaseFlowClockQuery address,
                           CaseClockRestart restart, io::detail::SiRationalWords&& instant,
                           io::detail::SiRationalWords&& interval_step,
