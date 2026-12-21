@@ -36,6 +36,9 @@ add_library(uvlas_operators STATIC
     aero/snapshot.cpp
     aero/topology.cpp
     "${schema_table}"
+    io/nastran.cpp
+    io/nastran_cards.cpp
+    io/nastran_selection.cpp
     io/gmsh.cpp
     io/gmsh_selection.cpp
     io/external_json.cpp
@@ -170,3 +173,11 @@ target_compile_definitions(gmsh PRIVATE UVLAS_GMSH_INPUTS="${gmsh_inputs}"
 operator_test(static_j1 coupled/test_static_j1.cpp)
 operator_test(pg_equilibrium structure/test_pg_equilibrium.cpp)
 operator_test(wing_tangent aero/test_wing_tangent.cpp)
+operator_test(nastran io/test_nastran.cpp)
+set(nastran_inputs "${CMAKE_CURRENT_BINARY_DIR}/nastran-inputs")
+add_custom_target(nastran_fixtures
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/nastran_fixtures.py" "${nastran_inputs}"
+    VERBATIM)
+add_dependencies(nastran nastran_fixtures)
+target_compile_definitions(nastran PRIVATE UVLAS_DECK_INPUTS="${nastran_inputs}"
+    UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
