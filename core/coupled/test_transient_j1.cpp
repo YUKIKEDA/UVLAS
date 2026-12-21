@@ -1,3 +1,4 @@
+#include "coupled/recovery_j1.hpp"
 #include "coupled/test_j1_plate.hpp"
 #include "coupled/transient_j1.hpp"
 #include "coupled/transient_newton.hpp"
@@ -436,6 +437,19 @@ TEST_CASE("A normal gust moves the plate and the free wake in the same Newton so
     REQUIRE(std::ranges::any_of(rows, [](const auto& row) { return row.position[2].hi != 0; }));
     REQUIRE(parent->wake()->epoch().value == 0);
     REQUIRE(solved.endpoint.candidate->grid().key.trial > seed.key.trial);
+    const j1::RecoveryLimits acceptance{controls.endpoint,           4096,      cap, 0,
+                                        Q(controls.force_tolerance), Q(1, 1000)};
+    const auto recovered = take(j1::recover_step(m, seed, solved, acceptance));
+    REQUIRE(recovered.internal_width == solved.endpoint.structure.internal_width);
+    REQUIRE(recovered.internal_width > 0);
+    REQUIRE(recovered.candidate == solved.endpoint.candidate);
+    REQUIRE(recovered.dh_v == solved.endpoint.structure.value.balance.acceleration);
+    REQUIRE(recovered.a_bal != s.f);
+    auto changed = m;
+    changed.plate.trial.material.young *= 2;
+    const auto wrong = j1::recover_step(changed, seed, solved, acceptance);
+    REQUIRE_FALSE(wrong);
+    REQUIRE(wrong.error().code == Code::StaleGeneration);
     REQUIRE_FALSE(solved.fractions.empty());
 }
 TEST_CASE("The projected trial encloses every original and reduced PG force and action",
