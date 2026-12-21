@@ -100,6 +100,7 @@ add_library(uvlas_operators STATIC
     structure/pg_arrangement.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
+    structure/pg_laminate.cpp
     structure/pg_material.cpp
     structure/pg_partition.cpp
     structure/pg_partition_identity.cpp
@@ -213,6 +214,7 @@ target_compile_definitions(external_json PRIVATE UVLAS_EXTERNAL_INPUTS="${extern
 operator_test(pg_trace structure/test_pg_trace.cpp)
 operator_test(pg_chart structure/test_pg_chart.cpp)
 operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
+operator_test(pg_laminate structure/test_pg_laminate.cpp)
 operator_test(pg_material structure/test_pg_material.cpp)
 operator_test(pg_transfer coupled/test_pg_transfer.cpp)
 operator_test(pg_plate_action structure/test_pg_plate_action.cpp)
