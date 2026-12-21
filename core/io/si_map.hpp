@@ -40,6 +40,7 @@ struct SiRow {
     std::string_view pointer;
     Dimension dimension;
     SiLiteral scale, absolute, relative;
+    std::int64_t field_ordinal;
 };
 namespace map_detail {
 class Builder;

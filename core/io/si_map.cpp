@@ -228,6 +228,7 @@ class Builder {
         check(result.pointer.empty());
         retain(path);
         result.pointer = path;
+        result.field_ordinal = targets_[index - 1].field.ordinal();
         result.dimension = read_dimension(read_field(row, SiField::Exponents, "dimension"));
         check(result.dimension == targets_[index - 1].dimension);
         result.scale = literal(read_field(row, SiField::Scale, "si_scale"), true);
@@ -267,8 +268,8 @@ class Builder {
         for (Size i = 0; i < count; ++i) {
             poll();
             const auto& row = pending[i];
-            result.rows_[i] = {copy(row.pointer), row.dimension, token(row.scale),
-                               token(row.absolute), token(row.relative)};
+            result.rows_[i] = {copy(row.pointer),   row.dimension,       token(row.scale),
+                               token(row.absolute), token(row.relative), row.field_ordinal};
         }
         return result;
     }

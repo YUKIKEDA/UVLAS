@@ -15,9 +15,7 @@ using U = std::uint64_t;
 constexpr U max_u = std::numeric_limits<U>::max();
 constexpr auto invalid = Code::InvalidInput;
 constexpr auto exhausted = Code::ResourceExceeded;
-struct Factor {
-    unsigned numerator, denominator;
-};
+using Factor = UnitRatio;
 constexpr Factor length[]{{1, 1}, {1, 1000}, {1, 100}, {1000, 1}, {127, 5000}, {381, 1250}};
 constexpr Factor mass[]{{1, 1}, {1, 1000}, {1000, 1}, {45359237, 100000000}};
 constexpr Factor time_scale[]{{1, 1}, {1, 1000}, {60, 1}};
@@ -230,6 +228,10 @@ numeric::Result<SiRecipe> SiRecipe::from_literal(Token token, Units units, Dimen
     return std::unexpected(Failure(exhausted, "si.recipe"));
 }
 
+std::array<UnitRatio, 4> SiRecipe::unit_ratios() const noexcept {
+    // Construction validates every enumeration before retaining it.
+    return factors(units_);
+}
 std::int16_t SiRecipe::pi_power() const noexcept {
     return units_.angle == Angle::degree ? dimension_[3] : std::int16_t{0};
 }

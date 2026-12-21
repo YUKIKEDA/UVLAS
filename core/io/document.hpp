@@ -104,6 +104,9 @@ private:
 /// Strict JSON and a known root envelope only. No nested schema or SI qualification.
 class InputDocument {
 public:
+    [[nodiscard]] bool owns(NodeView node) const noexcept {
+        return storage_ && node.owner_ == storage_.get();
+    }
     ~InputDocument();
     InputDocument(InputDocument&&) noexcept;
     InputDocument& operator=(InputDocument&&) noexcept;
