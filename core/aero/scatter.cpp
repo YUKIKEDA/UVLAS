@@ -1,0 +1,286 @@
+#include "aero/scatter.hpp"
+
+#include "aero/p1_interval.hpp"
+#include "aero/query.hpp"
+
+#include <cmath>
+#include <map>
+#include <new>
+#include <stdexcept>
+
+namespace uvlas::aero::detail {
+namespace {
+using namespace p1;
+using numeric::Code;
+using Triple = std::array<Interval, 3>;
+struct Complex {
+    Interval real, imag;
+};
+void require(bool valid) {
+    if (!valid)
+        throw Code::InvalidInput;
+}
+Interval scalar(numeric::WordPair w) {
+    if (!std::isfinite(w.hi) || !std::isfinite(w.lo))
+        throw Code::Nonfinite;
+    return from_grid(exact(w), -2148);
+}
+Complex words(ComplexWords w) {
+    return {scalar(w.real), scalar(w.imag)};
+}
+Triple vector(const Position& p) {
+    return {scalar(p[0]), scalar(p[1]), scalar(p[2])};
+}
+Interval recover(const P1Enclosure& x) {
+    const auto c = from_grid(exact(x.center), x.exponent - 2148);
+    const auto r = from_grid(decode(x.radius), x.exponent - 2148);
+    return {(c - r).low, (c + r).high};
+}
+Complex operator+(const Complex& a, const Complex& b) {
+    return {a.real + b.real, a.imag + b.imag};
+}
+Complex operator*(const Complex& a, const Interval& b) {
+    return {a.real * b, a.imag * b};
+}
+Interval inner(const Complex& a, const Complex& b) {
+    return a.real * b.real + a.imag * b.imag;
+}
+struct Column {
+    Complex value, direction, gradient;
+};
+struct Vertex {
+    Triple direction, gradient;
+};
+struct State {
+    std::map<PointId, Vertex> vertices;
+    std::map<StrengthId, Column> columns;
+    Vertex query;
+    Interval radius_direction, radius_gradient;
+    std::array<Complex, 3> dual, value, jvp;
+};
+void initialize(State& s, const ScatterInput& input, ScatterAccuracy accuracy,
+                std::stop_token stop) {
+    require(input.snapshot != nullptr);
+    for (double w :
+         {accuracy.local.basis_width, accuracy.local.derivative_width, accuracy.velocity,
+          accuracy.jvp, accuracy.point_dual, accuracy.strength_dual, accuracy.radius_dual})
+        require(std::isfinite(w) && w >= 0);
+    if (accuracy.local.precision != P1Precision::Binary64 &&
+        accuracy.local.precision != P1Precision::TwoWord)
+        throw Code::PrecisionUnsupported;
+    require(scalar(input.radius).low.m >= 0);
+    for (std::size_t j = 0; j < 3; ++j)
+        s.dual[j] = words(input.dual[j]);
+    if (const auto* direction = std::get_if<numeric::WordPair>(&input.radius_direction))
+        s.radius_direction = scalar(*direction);
+    require(input.free_direction.has_value() == std::holds_alternative<FreePoint>(input.source));
+    if (input.free_direction)
+        s.query.direction = vector(*input.free_direction);
+    const auto& top = input.snapshot->topology();
+    for (const auto& motion : input.motions) {
+        check(stop);
+        require(s.vertices.emplace(motion.point, Vertex{vector(motion.direction), {}}).second);
+    }
+    const auto points = top.input().points;
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        check(stop);
+        if (points[i].id == top.point_owners()[i]) {
+            require(s.vertices.contains(points[i].id));
+            ++count;
+        }
+    }
+    require(count == input.motions.size());
+    for (const auto& strength : input.strengths) {
+        check(stop);
+        require(
+            s.columns
+                .emplace(strength.id, Column{words(strength.value), words(strength.direction), {}})
+                .second);
+    }
+    if (top.facets().empty()) {
+        require(input.free_direction.has_value());
+        (void)vector(std::get<FreePoint>(input.source).coordinates);
+    }
+}
+using Trace = std::array<SignedStrength, 3>;
+Trace expand(const Facet& facet, const FaceTrace& face) {
+    if (facet.child == Child::Single) {
+        const auto* t = std::get_if<Trace>(&face.columns);
+        require(t != nullptr);
+        return *t;
+    }
+    const auto* t = std::get_if<WakeColumns>(&face.columns);
+    require(t != nullptr);
+    // (0,2,1) and (0,3,2) applied to (L,L,R,R).
+    return {t->left, t->right, facet.child == Child::First ? t->left : t->right};
+}
+struct Piece {
+    Trace trace;
+    Exclusions exclude{};
+};
+struct Key {
+    EdgeId edge;
+    SignedStrength first, last;
+    int orientation;
+    auto operator<=>(const Key&) const = default;
+};
+struct Occurrence {
+    std::size_t facet, edge;
+};
+P1Query query(const ScatterInput& input, FacetId target) {
+    return {input.snapshot, input.id, input.source, target, input.radius};
+}
+std::vector<Piece> plan(const ScatterInput& input, const State& state, std::stop_token stop) {
+    const auto& top = input.snapshot->topology();
+    require(input.faces.size() == top.input().faces.size());
+    std::map<FaceId, const FaceTrace*> faces;
+    for (const auto& face : input.faces) {
+        check(stop);
+        require(faces.emplace(face.face, &face).second);
+    }
+    const auto facets = top.facets();
+    std::vector<Piece> pieces(facets.size());
+    std::map<Key, std::vector<Occurrence>> unmatched;
+    for (std::size_t i = 0; i < facets.size(); ++i) {
+        check(stop);
+        const auto& f = facets[i];
+        const auto it = faces.find(f.face);
+        require(it != faces.end());
+        const auto& trace = pieces[i].trace = expand(f, *it->second);
+        for (const auto& c : trace)
+            require((c.sign == 1 || c.sign == -1) && state.columns.contains(c.id));
+        // Far rules integrate the entire triangle; a neighboring analytic
+        // line must remain intact when there is no explicit opposite line.
+        if (classify(resolve(query(input, f.id), stop)) == P1Branch::Gauss12)
+            continue;
+        for (std::size_t j = 0; j < 3; ++j) {
+            const auto [edge, sign] = f.geometry[j];
+            Key key{edge, trace[j], trace[(j + 1) % 3], sign};
+            if (sign < 0)
+                std::swap(key.first, key.last);
+            auto opposite = key;
+            opposite.orientation = -sign;
+            auto found = unmatched.find(opposite);
+            if (found == unmatched.end()) {
+                unmatched[key].push_back({i, j});
+            } else {
+                auto& list = found->second;
+                const auto mate = list.back();
+                list.pop_back();
+                if (list.empty())
+                    unmatched.erase(found);
+                pieces[mate.facet].exclude[mate.edge] = true;
+                pieces[i].exclude[j] = true;
+            }
+        }
+    }
+    return pieces;
+}
+void connect_query(State& state, const MaterialMap& map, bool transpose) {
+    for (std::size_t i = 0; i < map.count; ++i) {
+        const auto& term = map.terms[i];
+        auto& v = state.vertices.at(term.point);
+        const auto beta = from_grid(term.weight, -1074);
+        for (std::size_t a = 0; a < 3; ++a) {
+            if (transpose)
+                v.gradient[a] = v.gradient[a] + beta * state.query.gradient[a];
+            else
+                state.query.direction[a] = state.query.direction[a] + beta * v.direction[a];
+        }
+    }
+}
+void accumulate(State& state, const Facet& facet, const Trace& trace, const P1Result& local) {
+    std::array<Vertex*, 4> variables{&state.query, &state.vertices.at(facet.vertices[0]),
+                                     &state.vertices.at(facet.vertices[1]),
+                                     &state.vertices.at(facet.vertices[2])};
+    for (std::size_t k = 0; k < 3; ++k) {
+        auto& column = state.columns.at(trace[k].id);
+        const Interval sign(trace[k].sign);
+        const auto mu = column.value * sign;
+        for (std::size_t a = 0; a < 3; ++a) {
+            const auto b = recover(local.basis[k][a]);
+            const auto& dual = state.dual[a];
+            state.value[a] = state.value[a] + mu * b;
+            const auto signed_basis = b * sign;
+            column.gradient = column.gradient + dual * signed_basis;
+            const auto geometry_dual = inner(dual, mu);
+            const auto& row = local.jacobian[k][a];
+            const auto dr = recover(row[12]);
+            auto db = dr * state.radius_direction;
+            state.radius_gradient = state.radius_gradient + geometry_dual * dr;
+            for (std::size_t j = 0; j < 12; ++j) {
+                auto& v = *variables[j / 3];
+                const auto derivative = recover(row[j]);
+                db = db + derivative * v.direction[j % 3];
+                v.gradient[j % 3] = v.gradient[j % 3] + geometry_dual * derivative;
+            }
+            state.jvp[a] = state.jvp[a] + column.direction * signed_basis + mu * db;
+        }
+    }
+}
+void project(ScatterResult& out, const State& s, ScatterAccuracy accuracy, bool free_query) {
+    auto real = [&](const Interval& x, double width) {
+        return enclose(x, Interval(1), accuracy.local.precision, width);
+    };
+    auto complex = [&](const Complex& z, double width) {
+        return ComplexEnclosure{real(z.real, width), real(z.imag, width)};
+    };
+    auto gradient = [&](const Vertex& v) {
+        std::array<P1Enclosure, 3> result;
+        for (std::size_t a = 0; a < 3; ++a)
+            result[a] = real(v.gradient[a], accuracy.point_dual);
+        return result;
+    };
+    for (std::size_t a = 0; a < 3; ++a) {
+        out.velocity[a] = complex(s.value[a], accuracy.velocity);
+        out.jvp[a] = complex(s.jvp[a], accuracy.jvp);
+    }
+    out.radius_gradient = real(s.radius_gradient, accuracy.radius_dual);
+    if (free_query)
+        out.free_gradient = gradient(s.query);
+    for (const auto& [id, v] : s.vertices)
+        out.points.push_back({id, gradient(v)});
+    for (const auto& [id, c] : s.columns)
+        out.strengths.push_back({id, complex(c.gradient, accuracy.strength_dual)});
+}
+} // namespace
+numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccuracy accuracy,
+                                          std::stop_token stop) noexcept {
+    try {
+        check(stop);
+        State state;
+        initialize(state, input, accuracy, stop);
+        auto pieces = plan(input, state, stop);
+        const auto facets = input.snapshot->topology().facets();
+        MaterialMap map;
+        if (!facets.empty())
+            map = resolve(query(input, facets.front().id), stop).map;
+        connect_query(state, map, false);
+        ScatterResult result;
+        result.facets.reserve(facets.size());
+        for (std::size_t i = 0; i < facets.size(); ++i) {
+            check(stop);
+            const auto id = facets[i].id;
+            const auto& piece = pieces[i];
+            auto local = evaluate_terms(query(input, id), accuracy.local, piece.exclude, stop);
+            if (!local)
+                return std::unexpected(local.error());
+            accumulate(state, facets[i], piece.trace, *local);
+            result.facets.push_back({id, local->branch, piece.exclude, local->difference});
+        }
+        connect_query(state, map, true);
+        project(result, state, accuracy, input.free_direction.has_value());
+        check(stop);
+        return result;
+    } catch (Code code) {
+        return std::unexpected(numeric::Failure(code, "P1 scatter"));
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(numeric::Failure(Code::ResourceExceeded, "P1 scatter"));
+    } catch (const std::length_error&) {
+        return std::unexpected(numeric::Failure(Code::ResourceExceeded, "P1 scatter"));
+    } catch (...) {
+        return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "P1 scatter"));
+    }
+}
+} // namespace uvlas::aero::detail

@@ -253,8 +253,11 @@ private:
             return stop(Reason::Bom);
         }
         const auto* data = reinterpret_cast<const char*>(raw.data());
-        if (!Json::sax_parse(data, data + raw.size(), this, Json::input_format_t::json, true,
-                             false))
+        // Only UTF-8 JSON is admitted by the qualified text parser.
+        auto input = nlohmann::detail::input_adapter(data, data + raw.size());
+        nlohmann::detail::parser<Json, decltype(input)> parser(std::move(input), nullptr, true,
+                                                               false);
+        if (!parser.sax_parse(this, true))
             return false;
         static constexpr std::array<std::string_view, 12> fields{
             "schema",   "units",     "model",  "flow",    "analysis", "observations",

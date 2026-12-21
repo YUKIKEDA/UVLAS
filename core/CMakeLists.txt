@@ -4,6 +4,7 @@ set(VCPKG_MANIFEST_FEATURES tests CACHE STRING "Required vcpkg features")
 project(uvlas_core LANGUAGES CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(boost_multiprecision 1.92 CONFIG REQUIRED)
+find_package(Eigen3 5.0.1 EXACT CONFIG REQUIRED)
 find_package(boost_hash2 1.92 CONFIG REQUIRED)
 find_package(nlohmann_json 3.12.0 EXACT CONFIG REQUIRED)
 find_package(Catch2 3.16 CONFIG REQUIRED)
@@ -25,10 +26,16 @@ add_library(uvlas_operators STATIC
     aero/kinematics.cpp
     aero/induction.cpp
     aero/p1_interval.cpp
+    aero/p1_gauss.cpp
+    aero/query.cpp
+    aero/scatter.cpp
+    aero/packet.cpp
+    aero/snapshot.cpp
     aero/topology.cpp
     "${schema_table}"
     io/schema.cpp
     io/schema_dimensions.cpp
+    coupled/startup.cpp
     io/document.cpp
     io/document_plan.cpp
     io/si_exact.cpp
@@ -37,16 +44,27 @@ add_library(uvlas_operators STATIC
     io/si_interval.cpp
     io/unit_recipe.cpp
     numeric/precision.cpp
+    numeric/known_spectrum.cpp
     structure/beam.cpp
+    structure/pg_arrangement.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
+    structure/pg_partition.cpp
+    structure/pg_partition_identity.cpp
+    structure/pg_quadrature.cpp
+    structure/pg_plate.cpp
     structure/pg_rank.cpp
+    structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
     structure/pg_rank_proof.cpp
+    structure/pg_transform.cpp
 )
 target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision PRIVATE Boost::hash2 nlohmann_json::nlohmann_json)
 target_include_directories(uvlas_operators PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(uvlas_operators PUBLIC EIGEN_MPL2_ONLY EIGEN_DONT_PARALLELIZE)
+target_link_libraries(uvlas_operators PUBLIC Boost::multiprecision Eigen3::Eigen
+    PRIVATE Boost::hash2 nlohmann_json::nlohmann_json)
 target_compile_features(uvlas_operators PUBLIC cxx_std_23)
 if(MSVC)
     target_compile_options(uvlas_operators PUBLIC /W4 /WX /permissive- /fp:strict /utf-8 /bigobj)
@@ -68,10 +86,15 @@ operator_test(kinematics aero/test_kinematics.cpp)
 operator_test(unit_recipe io/test_unit_recipe.cpp)
 operator_test(contact aero/test_contact.cpp)
 operator_test(pg_dictionary structure/test_pg_dictionary.cpp)
+operator_test(startup coupled/test_startup.cpp)
+operator_test(known_spectrum numeric/test_known_spectrum.cpp)
 operator_test(induction aero/test_induction.cpp)
 operator_test(input_document io/test_document.cpp)
 operator_test(pg_rank structure/test_pg_rank.cpp)
 operator_test(beam structure/test_beam.cpp)
+operator_test(pg_reference structure/test_pg_reference.cpp)
+operator_test(pg_partition structure/test_pg_partition.cpp)
+operator_test(pg_quadrature structure/test_pg_quadrature.cpp)
 operator_test(si_map io/test_si_map.cpp)
 operator_test(si_value io/test_si_value.cpp)
 operator_test(schema io/test_schema.cpp)
@@ -81,3 +104,9 @@ add_custom_target(schema_fixtures
     VERBATIM)
 add_dependencies(schema schema_fixtures)
 target_compile_definitions(schema PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}")
+operator_test(p1_gauss aero/test_gauss.cpp)
+operator_test(p1_query aero/test_query.cpp)
+operator_test(p1_scatter aero/test_scatter.cpp)
+operator_test(geometry_packet aero/test_packet.cpp)
+operator_test(pg_transform structure/test_pg_transform.cpp)
+operator_test(pg_plate structure/test_pg_plate.cpp)
