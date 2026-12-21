@@ -1,6 +1,6 @@
 # UVLAS 製品実装のWBS
 
-**完了 17 / 63 件、残り46件。作業中27件、未着手19件。先行条件のない行は全て着手済み。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
+**完了 17 / 63 件、残り46件。作業中28件、未着手18件。先行条件のない行は全て着手済み。** 製品の到達点は0 / 6。採用済みのR&Dは維持する。旧集計の11 / 18件は別の離散系を使った試作のため撤回した。[監査結果](theory-audit.md)と[設計](solver-redesign.md)を参照。
 
 **ゴール**　PG-ANCFとUVLMをJ1で連成するC++23本体を新規に構築し、WindowsとLinuxのCLI・Pythonから、同じ実務モデルの静的平衡、過渡、再開、フラッタ探索を再現する。独立比較、実験、全探索の時間・メモリを含む[実務受入](../requirements/practical-acceptance-plan.md)を全て満たす。
 
@@ -21,6 +21,7 @@
 |---|---|---|
 | G1 入力 | [R-05の3形式](../../core/io/test_traction_plate.cpp)で単層矩形板の変位・反力・モーメント、層内応力、質量・重心・慣性を照合。[試験用の逆反復](../../core/io/test_traction_mode.cpp)で第1軸モードが独立解の631.867089 Hzと一致 | 公開入口への接続、曲面・積層と時変荷重の照合 |
 | G1 静的平衡 | [片持ち板](../../core/io/test_static_plate.cpp)の迎角0度・±1度で7観測量を計算。CLI・Pythonでは準備まで確認 | 指定後流の刻みを公開入力に定義し、両入口で連成実行 |
+| G2 積層 | [放物筒面の2層板](../../core/structure/test_pg_laminate.cpp)で576点の物理Gramを構成。内力・接線・質量の666成分を別の基底と照合 | 曲面全域での反転検出とCaseからの組立 |
 | G3 過渡 | [空後流の初期求解](https://github.com/YUKIKEDA/UVLAS/pull/847)で加速度と循環微分を照合。[法線方向の突風](https://github.com/YUKIKEDA/UVLAS/pull/849)でPG平板と自由後流の連成反復が収束 | [物理加速度と支持反力](https://github.com/YUKIKEDA/UVLAS/pull/850)の回復まで確認。次はイベント前後の履歴と出力 |
 | G3 再開 | [初期状態](../../core/coupled/test_initial_history.cpp)と[受理時の荷重・反力](../../core/coupled/test_endpoint_history.cpp)を照合。[別プロセスでの復元](https://github.com/YUKIKEDA/UVLAS/pull/852)後、次の受理時刻の内部記録が連続実行とバイト単位で一致 | 連成Caseの7群の指紋、公開チェックポイントと両入口の再開 |
 
@@ -69,7 +70,7 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 |---|---|---|---|
 | 2.1 | — | [完了 #722](https://github.com/YUKIKEDA/UVLAS/actions/runs/50845532131) | [独立FEM・空力ソルバーの比較条件](../verification/G2/comparison/README.md)を固定。構造9条件、有限翼6条件を再計算。幅方向の細分で帯別揚力に最大12.13%の差があり、粗格子は精度認定に使わない |
 | 2.2 | — | [完了 #729](https://github.com/YUKIKEDA/UVLAS/pull/729) | SE(3)梁の剛体運動、曲げ・ねじり、偏心慣性を[独立解](../../core/structure/test_beam.cpp)と照合。[両OSの4構成](https://github.com/YUKIKEDA/UVLAS/actions/runs/50847893002)で合格 |
-| 2.3 | 1.4 | 待ち | 曲面・テーパ・切断領域で積層、初期ひずみと各層の応力を照合 |
+| 2.3 | 1.4 | [作業中 #752](https://github.com/YUKIKEDA/UVLAS/issues/752) | [切断した曲面テーパ板](../../core/structure/test_pg_laminate.cpp)で物理Gramから74列を変換し、初期ひずみを持つ2層の応力と4積分量を独立解に照合。一般の変形場の積分誤差、点間の反転検出が残る |
 | 2.4 | 2.2、2.3 | 待ち | 梁両側の端指定、部分接合、剛体・弾性支持で過拘束と誤接続を検出 |
 | 2.5 | 1.1 | 待ち | 3入力形式から同じ曲面、材料、接続を復元し、属性不足を拒否 |
 | 2.6 | 1.6、2.4 | 待ち | 組立翼の断面応力積分と力の収支、負・零・正の固有対を検査 |
