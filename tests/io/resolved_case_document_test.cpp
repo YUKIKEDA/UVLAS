@@ -236,6 +236,29 @@ TEST_CASE("Result publication never replaces an existing directory",
         CHECK(read("status.json") == bundle.result.status());
         CHECK(std::distance(fs::directory_iterator(tree.root), fs::directory_iterator{}) == 1);
     }
+    SECTION("publish resource failure directly under the held Case root without a CSV") {
+        const auto checkpoint = tree.root / "checkpoint-7";
+        REQUIRE(fs::create_directory(checkpoint));
+        const auto source = take(ReadRoot::open(checkpoint, {}));
+        const auto root = take(ReadRoot::open(tree.root, {}));
+        const auto leaf = path.filename();
+        REQUIRE(verify_resume_output_parent(leaf, root, source, plan, {}));
+        const core::Failure failure{core::FailureCode::ResourceExceeded,
+                                    core::Operation::LinearizeEquilibrium};
+        const auto status = take(ResultStatus::failed(failure, FailedResultExit::Resources));
+        const auto limited = take(
+            write_resolved_result_documents(input.value, status, limits, output_budget, plan, {}));
+        REQUIRE(publish_result_directory(leaf, limited, plan, {}, {}, nullptr, &root, nullptr,
+                                         &source));
+        CHECK(read("status.json") == limited.result.status());
+        CHECK(read("resolved-case.json") == limited.resolved_case.text());
+        CHECK(read("provenance.json") == limited.result.provenance());
+        CHECK_FALSE(fs::exists(path / "observations.csv"));
+        CHECK(fs::is_empty(checkpoint));
+        CHECK_FALSE(publish_result_directory(leaf, bundle, plan, {}, csv, nullptr, &root));
+        CHECK(read("status.json") == limited.result.status());
+        REQUIRE(publish_result_directory("independent", bundle, plan, {}, csv, nullptr, &root));
+    }
     SECTION("a deadline reached after staging prevents publication and permits retry") {
         const std::uint64_t elapsed = 42;
         const PublicationDeadline deadline{
