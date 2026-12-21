@@ -2339,7 +2339,20 @@ target_include_directories(uvlas_test_coupling_case_wing_geometry PRIVATE
 add_test(NAME coupling.case_wing_start
     COMMAND uvlas_test_coupling_case_wing_geometry "[.wing-start]")
 set_tests_properties(coupling.case_wing_start PROPERTIES
-    LABELS "V-AERO;V-MULTI;UW-D03;UW-D06;verification;negative" TIMEOUT 600)
+    LABELS "V-AERO;V-MULTI;UW-D03;UW-D06;UW-D08;verification;negative" TIMEOUT 600)
+# Run the two full P1 wake load assemblies (68 edge velocities per
+# step) in Release. Startup, parent checks and geometry run everywhere.
+if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(wing_march_configs)
+    if(CMAKE_CONFIGURATION_TYPES)
+        set(wing_march_configs CONFIGURATIONS Release)
+    endif()
+    add_test(NAME coupling.case_wing_march
+        COMMAND uvlas_test_coupling_case_wing_geometry "[.wing-march]"
+        ${wing_march_configs})
+    set_tests_properties(coupling.case_wing_march PROPERTIES
+        LABELS "V-AERO;V-MULTI;UW-D03;UW-D05;UW-D08;verification;negative" TIMEOUT 1800)
+endif()
 set(vmulti_small "${PROJECT_SOURCE_DIR}/tests/aero/fixtures/vmulti-harmonic-d0-m2-n8-v1.json")
 file(SHA256 "${vmulti_small}" vmulti_small_sha)
 if(NOT vmulti_small_sha STREQUAL "5f9b8603a48de1548c8a2e56145cbf5f51ca80772f9f2dd1d1808f080a040790")

@@ -1,5 +1,6 @@
 #include "case_wing_sharing_private.hpp"
 #include "discrete_nonpenetration.hpp"
+#include "fixed_wake_transport.hpp"
 #include "io/si_rational_projection.hpp"
 
 #include <algorithm>
@@ -33,24 +34,6 @@ using XYZ = std::array<Rational, 3>;
 struct StraightWake {
     XYZ displacement, velocity;
     io::SiEnclosure duration;
-};
-
-struct Owner {
-    std::optional<io::SchemaIdentity> source;
-    std::optional<a::GeometryContext> context;
-    std::optional<CaseFlowClockQuery> address;
-    std::optional<StraightWake> wake;
-    core::PlannedBuffer<CaseWingWakeBand> wake_bands;
-    core::PlannedBuffer<std::size_t> terminal_anchor;
-    si::SiRationalWords instant;
-    core::PlannedBuffer<Patch> patches;
-    core::PlannedBuffer<CaseWingPoint> points;
-    core::PlannedBuffer<CaseWingCell> cells;
-    core::PlannedBuffer<CaseWingTrailingBand> bands;
-    core::PlannedBuffer<CaseWingSharing> sharing;
-    std::size_t band_count{};
-    std::optional<a::GlobalContactState> global;
-    std::optional<a::AliasKinematicsState> kinematics;
 };
 
 template <class T>
@@ -90,6 +73,9 @@ public:
         values_ = std::span<T>{storage, count};
     }
 
+    [[nodiscard]] std::span<const T> values() const noexcept {
+        return values_;
+    }
     [[nodiscard]] std::span<T> values() noexcept {
         return values_;
     }
@@ -98,6 +84,26 @@ private:
     core::PlannedBuffer<std::byte> payload_;
     std::pmr::monotonic_buffer_resource arena_;
     std::span<T> values_;
+};
+
+struct Owner {
+    std::optional<io::SchemaIdentity> source;
+    std::optional<a::GeometryContext> context;
+    std::optional<CaseFlowClockQuery> address;
+    std::optional<StraightWake> wake;
+    std::optional<NonpenetrationVector> convection;
+    std::optional<Inputs<WakeMaterialPoint>> particles;
+    core::PlannedBuffer<CaseWingWakeBand> wake_bands;
+    core::PlannedBuffer<std::size_t> terminal_anchor;
+    si::SiRationalWords instant;
+    core::PlannedBuffer<Patch> patches;
+    core::PlannedBuffer<CaseWingPoint> points;
+    core::PlannedBuffer<CaseWingCell> cells;
+    core::PlannedBuffer<CaseWingTrailingBand> bands;
+    core::PlannedBuffer<CaseWingSharing> sharing;
+    std::size_t band_count{};
+    std::optional<a::GlobalContactState> global;
+    std::optional<a::AliasKinematicsState> kinematics;
 };
 
 bool same_source(io::SchemaIdentity a, io::SchemaIdentity b) noexcept {
@@ -284,6 +290,82 @@ Stage stage(const io::SiCase& source, const a::GeometryContext& context,
     auto sample = partition_take(evaluate_case_reference_clock(
         grid, grid, *address, limits.clock, m.plan, m.limits.cancellation, context.diagnostics));
     return {std::move(sample.seconds), address->stamp, address->side, std::move(grid)};
+}
+
+struct Release {
+    const io::SiCase& source;
+    const Stage& time;
+    XYZ velocity;
+    std::uint64_t rows;
+
+    XYZ translation(std::size_t surface, const Rational& instant, Math& m) const {
+        const auto model =
+            partition_take(partition_take(source.source_case()).get().root()).model.record();
+        const auto attachment = partition_take(model.aero_surfaces.at(partition_index(surface)))
+                                    .record()
+                                    .attachment.record();
+        if (std::holds_alternative<s::AeroAttachmentFixed>(attachment))
+            return {};
+        const auto motion = select<s::AeroAttachmentPrescribed>(attachment).motion.record();
+        const auto rotation = constant_velocity(
+            source, select<s::TimeSeriesConstant>(motion.rotation_vector.record()), m);
+        for (const auto& value : rotation)
+            if (value.sign() != 0)
+                partition_fail(Unsupported);
+        const auto series = motion.translation.record();
+        if (const auto* fixed = std::get_if<s::TimeSeriesConstant>(&series))
+            return constant_velocity(source, *fixed, m);
+        const auto linear = select<s::TimeSeriesPolynomial>(series);
+        if (linear.coefficients.size() > 2)
+            partition_fail(Unsupported);
+        const auto t = m.div(m.sub(instant, number(source, linear.origin, m)),
+                             number(source, linear.scale, m));
+        XYZ result;
+        for (auto k = linear.coefficients.size(); k > 0; --k) {
+            const auto coefficient = partition_take(linear.coefficients.at(partition_index(k - 1)));
+            for (std::size_t i = 0; i < result.size(); ++i)
+                result[i] =
+                    m.add(m.mul(t, result[i]),
+                          number(source, partition_take(coefficient.at(partition_index(i))), m));
+        }
+        return result;
+    }
+};
+
+Release prepare_release(const io::SiCase& source, const Stage& time, const s::WakeActive& wake,
+                        Owner& owner, Projector& projector, Math& m) {
+    if (!time.grid || !owner.address || owner.address->interval != 0 || owner.address->step == 0)
+        partition_fail(Unsupported);
+    const auto convection = select<s::ConvectionPrescribed>(wake.convection.record());
+    auto velocity =
+        constant_velocity(source, select<s::TimeSeriesConstant>(convection.velocity.record()), m);
+    const auto projected = projector.vector(velocity, projector.request.velocity, m);
+    owner.convection = NonpenetrationVector{retained(projected[0]), retained(projected[1]),
+                                            retained(projected[2])};
+    const auto retention = wake.retention.record();
+    auto rows = owner.address->step;
+    if (const auto* window = std::get_if<s::RetentionWindow>(&retention)) {
+        const auto count =
+            m.div(number(source, window->duration, m), time.grid->intervals.values().front().step);
+        if (count.sign() != 1 || count.denominator_bits() != 1)
+            partition_fail(InvalidInput);
+        if (count.numerator_bits() > 64)
+            partition_fail(ResourceExceeded);
+        const auto words =
+            partition_take(si::copy_rational_words(count, m.plan, m.limits.cancellation));
+        const auto n = words.view().numerator;
+        auto capacity = static_cast<std::uint64_t>(n[0]);
+        if (n.size() == 2)
+            capacity |= static_cast<std::uint64_t>(n[1]) << 32U;
+        rows = std::min(rows, capacity);
+    }
+    const auto capacity = partition_take(partition_take(source.source_case()).get().root())
+                              .numerics.record()
+                              .wake_rows.record();
+    if (const auto* limited = std::get_if<s::WakeCapacityLimited>(&capacity);
+        limited && rows > limited->maximum_rows.unsigned_value())
+        partition_fail(ResourceExceeded);
+    return {source, time, std::move(velocity), rows};
 }
 
 struct MotionPoints {
@@ -640,16 +722,23 @@ public:
     }
 
     void extend(const MeshCounts& bound, std::span<const std::size_t> terminal, Owner& owner,
-                Projector& projection, Math& m) {
-        if (!owner.wake || !owner.context)
+                Projector& projection, Math& m, const Release* release, std::size_t layer,
+                std::size_t vertices, const Rational& age) {
+        if ((!owner.wake && !release) || !owner.context)
             partition_fail(StaleGeneration);
-        const auto& delta = owner.wake->displacement;
+        const auto stride = vertices + 2 * owner.band_count;
+        const auto start = size(bound.edges) + layer * stride;
+        const auto upstream = [&](std::size_t anchor) {
+            if (!layer)
+                return point_id(anchor);
+            return point_id(size(bound.points) + (layer - 1) * vertices + terminal[anchor] - 1);
+        };
         const auto mapping = owner.context->mapping;
         const auto terminal_id = [&](std::size_t anchor) {
-            return point_id(size(bound.points) + terminal[anchor] - 1);
+            return point_id(size(bound.points) + layer * vertices + terminal[anchor] - 1);
         };
         const auto stream_edge = [&](std::size_t anchor) {
-            return edge_id(size(bound.edges) + terminal[anchor] - 1);
+            return edge_id(start + terminal[anchor] - 1);
         };
         const auto edge = [&](a::EdgeId id, a::PointId first, a::PointId last) {
             edges_.values()[size(id.value() - 1)] = {id, {first, last}};
@@ -664,7 +753,7 @@ public:
             points_.values()[index] = id;
             bindings_.values()[index] = {a::ReferenceMapId{id.value()}, mapping,
                                          a::CanonicalPoint{}};
-            owner.terminal_anchor.values()[terminal[i] - 1] = i;
+            owner.terminal_anchor.values()[layer * vertices + terminal[i] - 1] = i;
             const auto& source = owner.points.values()[i];
             const auto patch = std::ranges::find_if(owner.patches.values(), [&](const Patch& p) {
                 m.visit(1);
@@ -673,11 +762,20 @@ public:
             if (patch == owner.patches.values().end())
                 partition_fail(StaleGeneration);
             const auto front = patch->checked_chart().graph.evaluate_chart(source.chart, m, false);
+            XYZ offset;
+            if (release) {
+                const auto patch_index =
+                    static_cast<std::size_t>(patch - owner.patches.values().begin());
+                offset = release->translation(patch_index, m.sub(release->time.instant, age), m);
+                for (std::size_t axis = 0; axis < offset.size(); ++axis)
+                    offset[axis] = m.add(offset[axis], m.mul(age, release->velocity[axis]));
+            }
+            const auto& delta = owner.wake ? owner.wake->displacement : offset;
             for (std::size_t axis = 0; axis < delta.size(); ++axis) {
                 // A transverse coordinate does not move, so its already qualified
                 // front representation remains valid at the end of the wake.
                 const auto projected = [&]() -> a::ScalarWords {
-                    if (delta[axis].sign() == 0)
+                    if (!release && delta[axis].sign() == 0)
                         return retained(source.position[axis]);
                     const auto value = m.add(front.position[axis], delta[axis]);
                     return retained(projection.apply(value, projection.request.position[axis],
@@ -690,24 +788,37 @@ public:
                 ref_high_.values()[slot] = cur_high_.values()[slot] = pair.high;
                 ref_low_.values()[slot] = cur_low_.values()[slot] = pair.low;
             }
-            edge(stream_edge(i), point_id(i), id);
+            edge(stream_edge(i), upstream(i), id);
         }
         for (std::size_t i = 0; i < owner.band_count; ++i) {
             m.visit(1);
-            const auto front = trailing_.values()[i];
+            auto front = trailing_.values()[i];
             const auto& band = owner.bands.values()[i];
             const auto canonical = [&](a::PointId id) {
                 return size(owner.points.values()[size(id.value() - 1)].canonical.value() - 1);
             };
             const auto p0 = canonical(front.points[0]), p1 = canonical(front.points[1]);
             const auto end0 = terminal_id(p0), end1 = terminal_id(p1);
-            const auto tip_edge = edge_id(size(bound.edges) + owner.terminal_anchor.size() + 2 * i);
+            if (layer)
+                front = {edge_id(start - stride + vertices + 2 * i), {upstream(p0), upstream(p1)}};
+            const auto tip_edge = edge_id(start + vertices + 2 * i);
             const auto diagonal = edge_id(size(tip_edge.value()));
             edge(tip_edge, end0, end1);
             edge(diagonal, front.points[0], end1);
-            const auto row = size(bound.cells) + i;
+            const auto row = size(bound.cells) + layer * owner.band_count + i;
             const auto face = a::PhysicalFaceId{row + 1};
             const auto facet = a::FacetId{2 * row + 1};
+            if (release && owner.particles && owner.address) {
+                const auto insert = [&](std::size_t anchor, a::PointId point, a::FacetId incident) {
+                    const auto slot = layer * vertices + terminal[anchor] - 1;
+                    owner.particles->values()[slot] = {
+                        {point_id(anchor), a::ReleaseEpoch{owner.address->step - layer}},
+                        point,
+                        incident};
+                };
+                insert(p0, end0, a::FacetId{2 * row + 2});
+                insert(p1, end1, facet);
+            }
             const auto bound_band =
                 faces_.values()[size(band.transfer.bound_face.value() - 1)].band;
             faces_.values()[row] = {face, bound_band};
@@ -717,7 +828,7 @@ public:
                                     {front.edge, stream_edge(p1), tip_edge, stream_edge(p0)},
                                     diagonal,
                                     {facet, a::FacetId{2 * row + 2}}};
-            owner.wake_bands.values()[i] = {
+            owner.wake_bands.values()[layer * owner.band_count + i] = {
                 front.edge, band.transfer.bound_face, face, facet, front.points, {end0, end1}};
         }
     }
@@ -771,6 +882,10 @@ public:
             m, points_.values().size(), {a::PointId{0}, {}, {zero, zero, zero}}};
         for (std::size_t i = 0; i < velocities.values().size(); ++i) {
             m.visit(1);
+            if (i >= owner.points.size() && owner.convection) {
+                velocities.values()[i] = {point_id(i), {}, *owner.convection};
+                continue;
+            }
             const auto anchor = i < owner.points.size()
                                     ? i
                                     : owner.terminal_anchor.values()[i - owner.points.size()];
@@ -864,7 +979,8 @@ struct Build {
                                 a::GeometryWorkspace& geometry_work,
                                 a::GlobalWorkspace& global_work, p::CurveWorkspace& curve,
                                 core::ResourcePlan& plan, CaseWingDiagnostic& diagnostic,
-                                std::optional<CaseWingStraightWake> straight, const Owner* anchor) {
+                                std::optional<CaseWingStraightWake> straight, const Owner* anchor,
+                                bool released) {
         Math m{limits.chart, plan};
         m.cancel();
         const auto& schema = partition_take(source.source_case()).get();
@@ -874,11 +990,12 @@ struct Build {
             diagnostic.phase = CaseWingPhase::Clock;
             if (!anchor->source || !same_source(*anchor->source, identity) || !anchor->global)
                 partition_fail(StaleGeneration);
-            if (anchor->wake) {
+            if (anchor->wake || anchor->convection) {
                 diagnostic.phase = CaseWingPhase::TrailingEdge;
                 partition_fail(Unsupported);
             }
-            if (!anchor->address || !address || anchor->address->stamp != address->stamp ||
+            if (!anchor->address || !anchor->context || !address ||
+                anchor->address->stamp != address->stamp ||
                 (anchor->context->current == context.current &&
                  !same_address(anchor->address, address)))
                 partition_fail(StaleGeneration);
@@ -1014,10 +1131,17 @@ struct Build {
             projector.apply(radius, projection.core_radius, projection.representation, m);
         diagnostic.phase = CaseWingPhase::Geometry;
         auto totals = counts;
-        auto terminal = allocate<std::size_t>(m, straight ? counts.points : 0);
-        if (straight) {
-            const auto wake_counts =
+        std::optional<Release> release;
+        if (released)
+            release.emplace(prepare_release(source, time, wake, result, projector, m));
+        const auto rows =
+            release ? release->rows : static_cast<std::uint64_t>(straight.has_value());
+        auto terminal = allocate<std::size_t>(m, rows ? counts.points : 0);
+        if (rows) {
+            auto wake_counts =
                 count_wake(result, point_owners.values(), internal.values(), terminal.values(), m);
+            wake_counts.vertices = partition_mul(rows, wake_counts.vertices);
+            wake_counts.bands = partition_mul(rows, wake_counts.bands);
             totals.points = partition_add(totals.points, wake_counts.vertices);
             totals.cells = partition_add(totals.cells, wake_counts.bands);
             totals.edges =
@@ -1025,15 +1149,30 @@ struct Build {
                                                           partition_mul(2, wake_counts.bands)));
             totals.admit(limits.geometry.counts);
             (void)partition_index(partition_mul(2, totals.cells));
+            if (release)
+                result.particles.emplace(
+                    m, size(wake_counts.vertices),
+                    WakeMaterialPoint{{a::PointId{0}, a::ReleaseEpoch{0}}, a::PointId{0}, {}});
             result.wake_bands = allocate<CaseWingWakeBand>(m, wake_counts.bands);
             result.terminal_anchor = allocate<std::size_t>(m, wake_counts.vertices);
         }
-        Mesh mesh{totals, straight ? core::Precision::TwoWord : projection.representation, m};
+        Mesh mesh{totals, rows ? core::Precision::TwoWord : projection.representation, m};
         mesh.place_points(result, point_owners.values(), m);
         for (const auto& patch : patches)
             mesh.connect(patch, result, edge_owners.values(), internal.values(), m);
-        if (straight)
-            mesh.extend(counts, terminal.values(), result, projector, m);
+        Rational age;
+        for (std::size_t layer = 0; layer < size(rows); ++layer) {
+            if (release && time.grid)
+                age = m.add(age, time.grid->intervals.values().front().step);
+            mesh.extend(counts, terminal.values(), result, projector, m,
+                        release ? &*release : nullptr, layer,
+                        result.terminal_anchor.size() / size(rows), age);
+        }
+        if (result.particles)
+            std::ranges::sort(result.particles->values(), [&](const auto& lhs, const auto& rhs) {
+                m.visit(1);
+                return lhs.release < rhs.release;
+            });
         mesh.publish(result, retained(projected), limits, projector, geometry_work, global_work, m,
                      diagnostic, topology ? &*topology : nullptr);
         m.cancel();
@@ -1046,14 +1185,14 @@ prepare(const io::SiCase& source, const aero::detail::GeometryContext& context,
         const CaseWingLimits& limits, aero::detail::GeometryWorkspace& geometry,
         aero::detail::GlobalWorkspace& global, aero::detail::pchip::CurveWorkspace& curve,
         core::ResourcePlan& plan, CaseWingDiagnostic* diagnostic,
-        std::optional<CaseWingStraightWake> straight, const Owner* anchor) noexcept {
+        std::optional<CaseWingStraightWake> straight, const Owner* anchor, bool released) noexcept {
     CaseWingDiagnostic location;
     auto result = core::guard_entry(
         wing_geometry::operation, core::FailureCode::PrecisionUnresolved, context.diagnostics,
         [&]() -> core::Result<CaseWingGeometry> {
             try {
                 return Build::run(source, context, address, projection, limits, geometry, global,
-                                  curve, plan, location, straight, anchor);
+                                  curve, plan, location, straight, anchor, released);
             } catch (const structure::detail::PartitionAbort& rejected) {
                 auto inner = rejected.failure;
                 inner.operation = wing_geometry::operation;
@@ -1082,7 +1221,17 @@ core::Result<CaseWingGeometry> CaseWingGeometry::prepare(
     core::ResourcePlan& plan, CaseWingDiagnostic* diagnostic,
     std::optional<CaseWingStraightWake> straight) noexcept {
     return wing_geometry::prepare(source, context, address, projection, limits, geometry, global,
-                                  curve, plan, diagnostic, straight, nullptr);
+                                  curve, plan, diagnostic, straight, nullptr, false);
+}
+
+core::Result<CaseWingGeometry> CaseWingGeometry::prepare_released(
+    const io::SiCase& source, const aero::detail::GeometryContext& context,
+    CaseFlowClockQuery address, const CaseWingProjection& projection, const CaseWingLimits& limits,
+    aero::detail::GeometryWorkspace& geometry, aero::detail::GlobalWorkspace& global,
+    aero::detail::pchip::CurveWorkspace& curve, core::ResourcePlan& plan,
+    CaseWingDiagnostic* diagnostic) noexcept {
+    return wing_geometry::prepare(source, context, address, projection, limits, geometry, global,
+                                  curve, plan, diagnostic, std::nullopt, nullptr, true);
 }
 
 core::Result<CaseWingGeometry> CaseWingGeometry::evaluate_stage(
@@ -1100,7 +1249,8 @@ core::Result<CaseWingGeometry> CaseWingGeometry::evaluate_stage(
         return std::unexpected(core::Failure{code, wing_geometry::operation, context.diagnostics});
     }
     return wing_geometry::prepare(source, context, address, projection, limits, geometry, global,
-                                  curve, plan, diagnostic, std::nullopt, &owner_.values().front());
+                                  curve, plan, diagnostic, std::nullopt, &owner_.values().front(),
+                                  false);
 }
 
 core::Result<void>
@@ -1234,6 +1384,13 @@ std::optional<CaseWingStraightWakeView> CaseWingGeometry::straight_wake() const&
     return CaseWingStraightWakeView{wake->displacement, wake->velocity, wake->duration};
 }
 
+std::span<const WakeMaterialPoint> CaseWingGeometry::material_points() const& noexcept {
+    if (owner_.size() != 1)
+        return {};
+    const auto owners = owner_.values();
+    const auto& particles = owners.front().particles;
+    return particles ? particles->values() : std::span<const WakeMaterialPoint>{};
+}
 std::span<const CaseWingWakeBand> CaseWingGeometry::wake_bands() const& noexcept {
     return owner_.size() == 1 ? owner_.values().front().wake_bands.values()
                               : std::span<const CaseWingWakeBand>{};

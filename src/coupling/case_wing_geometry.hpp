@@ -117,6 +117,7 @@ struct CaseWingWakeBand {
                                                   aero::detail::PointId{0}};
 };
 
+struct WakeMaterialPoint;
 namespace wing_geometry {
 struct Owner;
 struct Build;
@@ -141,10 +142,19 @@ public:
             aero::detail::pchip::CurveWorkspace&, core::ResourcePlan&,
             CaseWingDiagnostic* = nullptr, std::optional<CaseWingStraightWake> = {}) noexcept;
 
+    /// Emit the retained rows in increasing age, then trailing-band order.
+    /// Constant prescribed convection, fixed or uniformly translating surfaces.
+    [[nodiscard]] static core::Result<CaseWingGeometry>
+    prepare_released(const io::SiCase&, const aero::detail::GeometryContext&, CaseFlowClockQuery,
+                     const CaseWingProjection&, const CaseWingLimits&,
+                     aero::detail::GeometryWorkspace&, aero::detail::GlobalWorkspace&,
+                     aero::detail::pchip::CurveWorkspace&, core::ResourcePlan&,
+                     CaseWingDiagnostic* = nullptr) noexcept;
+
     /// Evaluate a transient Case stage against this Case's immutable reference
     /// topology. Requalify contacts, point kinematics and collocation, retaining
     /// the same topology owner and trailing-edge transfer across stages.
-    /// A finite straight-wake anchor returns Unsupported.
+    /// An anchor with wake rows returns Unsupported.
     [[nodiscard]] core::Result<CaseWingGeometry>
     evaluate_stage(const io::SiCase&, const aero::detail::GeometryContext&, CaseFlowClockQuery,
                    const CaseWingProjection&, const CaseWingLimits&,
@@ -171,6 +181,8 @@ public:
     [[nodiscard]] std::span<const CaseWingCell> cells() const&& = delete;
     [[nodiscard]] std::span<const CaseWingTrailingBand> trailing_bands() const& noexcept;
     [[nodiscard]] std::span<const CaseWingTrailingBand> trailing_bands() const&& = delete;
+    [[nodiscard]] std::span<const WakeMaterialPoint> material_points() const& noexcept;
+    [[nodiscard]] std::span<const WakeMaterialPoint> material_points() const&& = delete;
     [[nodiscard]] std::optional<CaseWingStraightWakeView> straight_wake() const& noexcept;
     [[nodiscard]] std::optional<CaseWingStraightWakeView> straight_wake() const&& = delete;
     [[nodiscard]] std::span<const CaseWingWakeBand> wake_bands() const& noexcept;

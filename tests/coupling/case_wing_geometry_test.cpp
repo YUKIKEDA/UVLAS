@@ -2,6 +2,7 @@
 #include "coupling/case_wing_geometry.hpp"
 #include "coupling/case_wing_harmonic.hpp"
 #include "coupling/case_wing_start.hpp"
+#include "coupling/fixed_wake_transport.hpp"
 #include "io/case_schema_test_adapter.hpp"
 
 #include <boost/multiprecision/cpp_dec_float.hpp>
@@ -1562,8 +1563,8 @@ UVLAS_VMULTI_SMALL_CORE_TEST(5, 8, 32)
 #undef UVLAS_VMULTI_SMALL_CORE_TEST
 #endif
 
-TEST_CASE("Transient two-wing Case derives the right circulation rate and loads at wake birth",
-          "[.wing-start][V-MULTI][UW-D03][UW-D06][verification][negative]") {
+namespace {
+tokens::JsonToken translating_pair() {
     auto input = tokens::root("aerodynamic_prescribed_transient");
     const auto fixed = tokens::parse(frozen(0, 2, 8));
     const auto attachment = surface(input).field("attachment");
@@ -1584,6 +1585,13 @@ TEST_CASE("Transient two-wing Case derives the right circulation rate and loads 
                     R"({"kind":"polynomial","origin":0,"scale":1,"domain":[0,1],"coefficients":[[0,0,0],[0,0,0.0625]]})"));
     }
 
+    return input;
+}
+} // namespace
+
+TEST_CASE("Transient two-wing Case derives the right circulation rate and loads at wake birth",
+          "[.wing-start][V-MULTI][UW-D03][UW-D06][verification][negative]") {
+    auto input = translating_pair();
     Run run;
     const auto caps = limits();
 
@@ -1640,6 +1648,14 @@ TEST_CASE("Transient two-wing Case derives the right circulation rate and loads 
     REQUIRE(stop.request_stop());
     reject(solve(source, parent, derivative, limits(stop.get_token()), action), Cancelled);
     const auto first = take(solve(source, parent, derivative, caps, action));
+    const c::CaseFlowClockQuery skipped{stamp, 0, 2, p::RequestedSide::Automatic};
+    auto later = run.context;
+    later.current = core::GeometryGeneration{later.current.value() + 1};
+    later.time = 2. / 64;
+    reject(c::advance_case_wing(source, later, parent, skipped, std::cref(first), format, caps,
+                                action, solving, {z, z, z}, *run.geometry, *run.global, run.motion,
+                                flow_workspace, shared, *local, *kernel, run.memory),
+           StaleGeneration);
     input.field("analysis")
         .field("wake")
         .field("convection")
@@ -1657,18 +1673,18 @@ TEST_CASE("Transient two-wing Case derives the right circulation rate and loads 
     // Keep the A42 comparison limits in m^2/s^2, N and N m, respectively.
     const auto check = [](const c::CaseWingStart& start, const std::array<double, 32>& rates,
                           const Position& force, const Position& moment) {
-        REQUIRE(start.wing.cells().size() == rates.size());
-        REQUIRE(start.wing.trailing_bands().size() == 16);
-        REQUIRE(start.wing.wake_bands().empty());
-        REQUIRE(start.loads.facet_count() == 64);
-        REQUIRE(start.loads.edge_count() == 68);
+        REQUIRE(start.wing().cells().size() == rates.size());
+        REQUIRE(start.wing().trailing_bands().size() == 16);
+        REQUIRE(start.wing().wake_bands().empty());
+        REQUIRE(start.loads().facet_count() == 64);
+        REQUIRE(start.loads().edge_count() == 68);
         const auto& dense =
-            std::get<numerics::TwoWord<double>>(start.rate.solution().values().storage());
+            std::get<numerics::TwoWord<double>>(start.rate().solution().values().storage());
         REQUIRE(dense.hi.values().size() == rates.size());
         REQUIRE(dense.lo.values().size() == rates.size());
         std::array<bool, 32> seen{};
         for (std::size_t i = 0; i < rates.size(); ++i) {
-            const auto index = reference_index(start.wing.cells()[i], 2, 8);
+            const auto index = reference_index(start.wing().cells()[i], 2, 8);
             REQUIRE(index < rates.size());
             REQUIRE_FALSE(seen[index]);
             seen[index] = true;
@@ -1676,8 +1692,8 @@ TEST_CASE("Transient two-wing Case derives the right circulation rate and loads 
             CHECK(std::abs(dense.hi.values()[i] + dense.lo.values()[i] - rates[index]) < 1e-12);
         }
         for (std::size_t i = 0; i < 3; ++i) {
-            const auto f = start.loads.total_force()[i];
-            const auto m = start.loads.total_moment()[i];
+            const auto f = start.loads().total_force()[i];
+            const auto m = start.loads().total_moment()[i];
             CAPTURE(i);
             CHECK(std::abs(center(f) - force[i]) + radius(f) < 1e-10);
             CHECK(std::abs(center(m) - moment[i]) + radius(m) < 1e-10);
@@ -1709,4 +1725,280 @@ TEST_CASE("Transient two-wing Case derives the right circulation rate and loads 
                    -0.01587842030909526,  -0.01220112433977953},
           {-0.02326573794098066, -7.020290957724284e-18, -21.012199394356795},
           {-1.7239898744692006e-14, 35.0351800196038, -4.900681997087778e-17});
+}
+
+TEST_CASE("Transient prescribed wake keeps the released rows and retires the oldest one",
+          "[.wing-start][V-MULTI][UW-D03][UW-D06][UW-D08][verification][negative]") {
+    auto input = translating_pair();
+    input.field("analysis")
+        .field("wake")
+        .field("retention")
+        .set("duration", tokens::parse("0.03125"));
+    input.field("analysis")
+        .field("wake")
+        .field("retention")
+        .set("distance", tokens::parse("0.625"));
+    const auto source = read(input.wire());
+    Run run;
+    const auto cap = limits();
+    const auto clock = take(c::prepare_case_reference_clock(
+        source, stamp, cap.clock, cap.clock_event_work, run.memory, {}, run.context.diagnostics));
+    const auto format = core::Precision::TwoWord;
+    const c::WakeTransportLimits budget{cap.clock, 36, capacity, 2048, format};
+    const c::CaseFlowClockQuery initial{stamp, 0, 0, p::RequestedSide::Right};
+    auto parent = take(run.prepare(source, initial, cap, format));
+    REQUIRE(parent.material_points().empty());
+    const auto release = [&](c::CaseFlowClockQuery query, const c::CaseWingLimits& bounds) {
+        return c::CaseWingGeometry::prepare_released(source, run.context, query, projection(format),
+                                                     bounds, *run.geometry, *run.global, run.motion,
+                                                     run.memory);
+    };
+    reject(release(initial, cap), Unsupported);
+    for (std::uint64_t step = 1; step <= 3; ++step) {
+        CAPTURE(step);
+        run.context.time = static_cast<double>(step) / 64;
+        run.context.current = core::GeometryGeneration{run.context.current.value() + 1};
+        const c::CaseFlowClockQuery address{stamp, 0, step, p::RequestedSide::Automatic};
+        const auto before = run.memory.allocated_bytes();
+        auto wing = take(release(address, cap));
+        const auto count = std::min(step, UINT64_C(2));
+        REQUIRE(wing.wake_bands().size() == count * 16);
+        REQUIRE(wing.material_points().size() == count * 18);
+        const auto& previous = take(parent.global()).get();
+        const auto& current = take(wing.global()).get();
+        const c::WakeTransportClock clocks{clock, clock, address};
+        const c::WakeMaterialSnapshot old{previous, parent.material_points()};
+        const c::WakeMaterialSnapshot next{current, wing.material_points()};
+        const auto transition = take(c::prepare_wake_material_transition(
+            source, clocks, old, next, a::ReleaseEpoch{step}, budget, run.memory));
+        const auto allocated = run.memory.allocated_bytes() - before;
+        UNSCOPED_INFO("release step " << step << " planned payload bytes " << allocated);
+        REQUIRE(transition.size() == count * 18);
+        REQUIRE(transition.retired_count() == (step == 3 ? 18U : 0U));
+        for (std::size_t i = 0; i < transition.retired_count(); ++i)
+            CHECK(take(transition.retired(i)).release.epoch == a::ReleaseEpoch{1});
+        const auto geometry = current.geometry();
+        REQUIRE(geometry);
+        for (const auto& particle : wing.material_points()) {
+            const auto epoch = particle.release.epoch.value();
+            REQUIRE(epoch <= step);
+            REQUIRE(epoch > step - count);
+            const auto point =
+                geometry->get().point_words(particle.point, a::Configuration::Current);
+            REQUIRE(point);
+            const auto& te =
+                wing.points()[static_cast<std::size_t>(particle.release.point.value() - 1)];
+            const auto age = static_cast<double>(step + 1 - epoch) / 64;
+            const auto dx = std::get<a::DoubleWord>((*point)[0]);
+            const auto dz = std::get<a::DoubleWord>((*point)[2]);
+            CHECK(std::abs(dx.high + dx.low - word(te.position[0]) - 20 * age) < 1e-13);
+            CHECK(std::abs(dz.high + dz.low - word(te.position[2]) + word(te.velocity[2]) * age) <
+                  1e-13);
+        }
+        parent = std::move(wing);
+    }
+}
+
+TEST_CASE("Two prescribed releases switch from Taylor to real BDF2 history",
+          "[.wing-march][V-MULTI][UW-D03][UW-D05][UW-D08][verification][negative]") {
+    auto input = translating_pair();
+    input.field("analysis")
+        .field("wake")
+        .field("retention")
+        .set("duration", tokens::parse("0.015625"));
+    input.field("analysis")
+        .field("wake")
+        .field("retention")
+        .set("distance", tokens::parse("0.3125"));
+    const auto source = read(input.wire());
+    Run run;
+    const auto caps = limits();
+
+    const auto format = projection(core::Precision::TwoWord);
+    a::UniformFlowWorkspace flow_workspace;
+    a::SharedP1Workspace shared;
+    auto local = take(a::LocalPacketWorkspace::create(run.memory));
+    auto kernel = take(a::P1Workspace::create(run.memory));
+    const std::vector<double> scales(32, 20.);
+    const std::vector<ls::UnitDimensions> gamma_units(32, {2, 0, -1, 0, 0, 0, 0});
+    const std::vector<ls::UnitDimensions> velocity_units(32, {1, 0, -1, 0, 0, 0, 0});
+    const c::DiscreteCirculationRequest solving{
+        {scales, scales, gamma_units, velocity_units, harmonic_context(run.context)},
+        {32, 4, 16, 5, metadata},
+        {ls::Norm::L2, 1e-28, 0., 1e-26, core::ObservationId{20}, core::ObservationId{21}},
+        core::RhsGeneration{3},
+        core::NumericalGeneration{4},
+        6e-9,
+        1e-13,
+        1e-12,
+        0.};
+    const c::DiscreteNonpenetrationLimits action{
+        {core::Precision::TwoWord, 1e-12},
+        {core::Precision::TwoWord, 1e-12, 1e-12},
+        {caps.geometry,
+         {numerics::linear::EstimateAdmission{65536}, 1000000000},
+         UINT64_C(150000000000)},
+        UINT64_C(150000000000),
+        UINT64_C(70000000000000)};
+
+    auto derivative = solving;
+    derivative.rhs_generation = core::RhsGeneration{8};
+    derivative.retained_generation = core::NumericalGeneration{9};
+    const a::SingleWord z{0.};
+
+    const auto parent = require_value(run.context.diagnostics.parent);
+
+    const auto first = take(
+        c::solve_case_wing_start(source, run.context, parent, stamp, format, caps, action, solving,
+                                 derivative, {z, z, z}, *run.geometry, *run.global, run.motion,
+                                 flow_workspace, shared, *local, *kernel, run.memory));
+    const auto advance = [&](std::uint64_t step, c::CaseWingParent prior,
+                             core::AcceptedStateId id) {
+        run.context.current = core::GeometryGeneration{50 + step};
+        run.context.time = static_cast<double>(step) / 64;
+        auto request = solving;
+        request.scales.context = harmonic_context(run.context);
+        request.rhs_generation = core::RhsGeneration{30 + step};
+        request.retained_generation = core::NumericalGeneration{30 + step};
+        const c::CaseFlowClockQuery address{stamp, 0, step, p::RequestedSide::Automatic};
+        return c::advance_case_wing(source, run.context, id, address, prior, format, caps, action,
+                                    request, {z, z, z}, *run.geometry, *run.global, run.motion,
+                                    flow_workspace, shared, *local, *kernel, run.memory);
+    };
+    reject(advance(2, std::cref(first), parent), StaleGeneration);
+    reject(advance(1, std::cref(first), core::AcceptedStateId{99}), StaleGeneration);
+    const auto before = run.memory.allocated_bytes();
+    const auto one_step = take(advance(1, std::cref(first), parent));
+    const auto middle = run.memory.allocated_bytes();
+    const auto two_steps = take(advance(2, std::cref(one_step), parent));
+    UNSCOPED_INFO("release bytes " << middle - before << " "
+                                   << run.memory.allocated_bytes() - middle);
+    REQUIRE(one_step.wake().retired_history().empty());
+    REQUIRE(two_steps.wake().retired_history().size() == 16);
+    REQUIRE(one_step.loads().bdf2_history().size() == 32);
+    REQUIRE(two_steps.loads().bdf2_history().size() == 32);
+    for (std::size_t i = 0; i < 32; ++i) {
+        const auto first_rate = take(one_step.loads().bdf2_history().row(i));
+        const auto second_rate = take(two_steps.loads().bdf2_history().row(i));
+        REQUIRE(std::holds_alternative<c::InitialCirculationRate>(first_rate.older));
+        REQUIRE(std::holds_alternative<a::ScalarWords>(second_rate.older));
+        const auto same = [](a::ScalarWords lhs, a::ScalarWords rhs) {
+            const auto a0 = std::get<a::DoubleWord>(lhs);
+            const auto a1 = std::get<a::DoubleWord>(rhs);
+            return a0.high == a1.high && a0.low == a1.low;
+        };
+        CHECK(same(first_rate.current, second_rate.previous));
+        CHECK(same(first_rate.previous, std::get<a::ScalarWords>(second_rate.older)));
+    }
+    const auto compare_step = [](const c::CaseWingStep& state, const std::array<double, 32>& gamma,
+                                 const std::array<double, 32>& rates, const Position& front_force,
+                                 const Position& front_moment, const Position& rear_force,
+                                 const Position& rear_moment) {
+        const auto& wing = state.wing();
+        const auto& loads_at_step = state.loads();
+        REQUIRE(loads_at_step.edge_count() == 68);
+        REQUIRE(loads_at_step.facet_count() == 64);
+        for (std::size_t i = 0; i < gamma.size(); ++i) {
+            const auto row = take(loads_at_step.bdf2_history().row(i));
+            const auto words = std::get<a::DoubleWord>(row.current);
+            const auto index = reference_index(wing.cells()[i], 2, 8);
+            REQUIRE(index < gamma.size());
+            CAPTURE(i, index);
+            CHECK(std::abs(words.high + words.low - gamma[index]) < 1e-12);
+            CHECK(std::abs(center(row.rate) - rates[index]) + radius(row.rate) < 1e-12);
+        }
+        // Accumulate each wing independently. Include the force and position
+        // enclosure radii in both the direct sum and its cross product.
+        using Vector = std::array<long double, 3>;
+        std::array<Vector, 2> force{}, moment{}, df{}, dm{};
+        const auto add = [&](const auto& row, a::PointId point) {
+            const auto j = static_cast<std::size_t>(point.value() - 1);
+            REQUIRE(j < wing.points().size());
+            const auto w = static_cast<std::size_t>((wing.points()[j].surface - 1) / 2);
+            REQUIRE(w < 2);
+            const auto product = [&](std::size_t k, std::size_t l, std::size_t axis,
+                                     long double sign) {
+                const auto x = row.position[k];
+                const auto f = row.force[l];
+                moment[w][axis] += sign * center(x) * center(f);
+                dm[w][axis] +=
+                    std::abs(center(x)) * radius(f) + radius(x) * (std::abs(center(f)) + radius(f));
+            };
+            for (std::size_t k = 0; k < 3; ++k) {
+                force[w][k] += center(row.force[k]);
+                df[w][k] += radius(row.force[k]);
+                product((k + 1) % 3, (k + 2) % 3, k, 1);
+                product((k + 2) % 3, (k + 1) % 3, k, -1);
+            }
+        };
+        for (std::size_t i = 0; i < loads_at_step.edge_count(); ++i) {
+            const auto edge = take(loads_at_step.edge(i));
+            add(edge, edge.endpoints[0]);
+        }
+        for (std::size_t i = 0; i < loads_at_step.facet_count(); ++i) {
+            const auto facet = take(loads_at_step.facet(i));
+            add(facet, facet.vertices[0]);
+        }
+        for (std::size_t k = 0; k < 3; ++k) {
+            CAPTURE(k);
+            CHECK(std::abs(force[0][k] - front_force[k]) + df[0][k] < 1e-10);
+            CHECK(std::abs(force[1][k] - rear_force[k]) + df[1][k] < 1e-10);
+            CHECK(std::abs(moment[0][k] - front_moment[k]) + dm[0][k] < 1e-10);
+            CHECK(std::abs(moment[1][k] - rear_moment[k]) + dm[1][k] < 1e-10);
+        }
+    };
+    compare_step(one_step,
+                 {-0.04595989819645528,    -0.061634664026430606,   -0.07940704594435168,
+                  -0.0852329227801363,     -0.08523292278013632,    -0.07940704594435165,
+                  -0.06163466402643054,    -0.0459598981964553,     -0.05062292393688301,
+                  -0.06829708678112496,    -0.085203813720711,      -0.09521246230295217,
+                  -0.09521246230295222,    -0.08520381372071095,    -0.06829708678112491,
+                  -0.05062292393688299,    -0.00028340321221666964, -0.0004345187851162329,
+                  -0.0006319905634159597,  -0.0007244964772962459,  -0.0007244964772962461,
+                  -0.0006319905634159604,  -0.0004345187851162332,  -0.00028340321221666964,
+                  -0.000297200566086497,   -0.00044570624966452227, -0.0006052015102028303,
+                  -0.0006761013851744923,  -0.0006761013851744923,  -0.0006052015102028305,
+                  -0.00044570624966452205, -0.00029720056608649687},
+                 {-0.2881639474586659,   -0.4447301705233798,   -0.5587431320840517,
+                  -0.46628672322561715,  -0.46628672322562104,  -0.5587431320840431,
+                  -0.44473017052337926,  -0.28816394745866813,  -0.21426088823226985,
+                  -0.6834046709967705,   -1.1029451837875346,   -1.1763909867276867,
+                  -1.176390986727689,    -1.1029451837875275,   -0.6834046709967696,
+                  -0.2142608882322694,   -0.009275522596237682, -0.014457907013187497,
+                  -0.02050855036367443,  -0.022868154920836145, -0.02286815492083615,
+                  -0.02050855036367442,  -0.014457907013187518, -0.009275522596237665,
+                  -0.009314103140468266, -0.015953566224110594, -0.022529483469301687,
+                  -0.024923130019682938, -0.02492313001968291,  -0.022529483469301715,
+                  -0.015953566224110597, -0.009314103140468238},
+                 {-0.03500918121261805, -4.662069341687669e-18, -20.381333355799764},
+                 {2.388367281724868e-14, 31.331567734551196, -4.119968255444917e-17},
+                 {-1.9674507721970194e-06, -1.3565762045869654e-22, -0.1309461570109753},
+                 {1.3010426069826053e-18, 0.7381555285369188, 3.970466940254533e-22});
+    compare_step(two_steps,
+                 {-0.04882847481554233,    -0.06516884487889549,    -0.08292621240461366,
+                  -0.08804170369062997,    -0.08804170369062998,    -0.08292621240461372,
+                  -0.06516884487889547,    -0.04882847481554236,    -0.056682911775068213,
+                  -0.07619150824853876,    -0.0935487843640648,     -0.10310323673643768,
+                  -0.1031032367364377,     -0.09354878436406476,    -0.07619150824853875,
+                  -0.05668291177506826,    -0.00035484829323032793, -0.0005418018502067151,
+                  -0.0007734848277076608,  -0.000875773149054308,   -0.0008757731490543083,
+                  -0.0007734848277076614,  -0.0005418018502067158,  -0.00035484829323032793,
+                  -0.00039690931609400257, -0.0005979074233586386,  -0.0007992582288265294,
+                  -0.0008804561307987591,  -0.000880456130798759,   -0.0007992582288265302,
+                  -0.0005979074233586388,  -0.0003969093160940024},
+                 {0.06371293400960476,    0.08270986143178694,    0.11864363953672896,
+                  0.11386971909395127,    0.1138697190939526,     0.11864363953671875,
+                  0.08270986143178272,    0.06371293400960498,    0.20544091277428633,
+                  0.25255989316312766,    0.3437288500705875,     0.4161433431131336,
+                  0.41614334311313605,    0.34372885007058906,    0.2525598931631259,
+                  0.20544091277427934,    -0.0012198140019440973, -0.0017881717318838555,
+                  -0.0017144323129604632, -0.0013021785645387016, -0.0013021785645387068,
+                  -0.001714432312960439,  -0.0017881717318838728, -0.001219814001944099,
+                  -0.0024000677287762985, -0.0040002823425333445, -0.004721190871522948,
+                  -0.004503511986630763,  -0.004503511986630756,  -0.004721190871522979,
+                  -0.004000282342533383,  -0.0024000677287762976},
+                 {-0.03770628404643403, 5.095750210681871e-18, -14.29996970731395},
+                 {-2.6242896744577138e-14, 20.45723623253081, 2.6454533008646308e-17},
+                 {-2.883648169389288e-06, 2.779326858178173e-22, -0.09179045695840578},
+                 {-4.843673205578991e-17, 0.5091698533986679, 3.65282958503417e-21});
 }

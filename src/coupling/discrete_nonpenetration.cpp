@@ -4801,56 +4801,16 @@ struct NonpenetrationBuilder {
                 result.steps};
     }
 
-    static CaseWingStart start_wing(const io::SiCase& source, const a::GeometryContext& context,
-                                    core::AcceptedStateId parent, a::pchip::PchipInputStamp stamp,
-                                    const CaseWingProjection& format, const CaseWingLimits& caps,
-                                    const DiscreteNonpenetrationLimits& action,
-                                    const DiscreteCirculationRequest& primal,
-                                    const DiscreteCirculationRequest& tangent,
-                                    const NonpenetrationVector& origin, a::GeometryWorkspace& geo,
-                                    a::GlobalWorkspace& global, a::pchip::CurveWorkspace& curves,
-                                    a::UniformFlowWorkspace& fields, a::SharedP1Workspace& shared,
-                                    a::LocalPacketWorkspace& local, a::P1Workspace& kernel,
-                                    core::ResourcePlan& memory) {
-        const auto stop = caps.chart.cancellation;
-        p::Work work{0, action.steps, stop};
-        work.step();
-        if (context.diagnostics.parent != parent)
-            reject(core::FailureCode::StaleGeneration);
-        const auto density = start_density(source, work);
-        const CaseFlowClockQuery address{stamp, 0, 0, a::pchip::RequestedSide::Right};
-        const auto clocks =
-            require(prepare_case_clocked_flows(source, stamp, fields, caps.clock, memory, stop));
-        const CaseFlowProjectionRequest projection{format.representation, format.velocity,
-                                                   format.velocity, format.exact};
-        auto sample = require(evaluate_case_clocked_flows(
-            clocks, clocks, address, projection, projection, fields, caps.clock, memory, stop));
-        if (sample.restart() != CaseClockRestart::ItemInitial)
-            reject(core::FailureCode::Unsupported);
-        auto wing = require(CaseWingGeometry::prepare(source, context, address, format, caps, geo,
-                                                      global, curves, memory));
+    static std::span<EdgeMidpointVelocity> wing_edges(const CaseWingGeometry& wing,
+                                                      std::span<const DiscreteCollocation> rows,
+                                                      WakePositionData::Staging& edge_data,
+                                                      core::ResourcePlan& memory, p::Work& work) {
         const auto& contact = require(wing.global()).get();
         const auto& geometry = require(contact.geometry()).get();
-        const auto count = wing.cells().size();
-        if (!count || wing.trailing_bands().empty())
-            reject(core::FailureCode::InvalidInput);
+        const auto count = rows.size();
+        const auto stop = work.stop;
         const a::SingleWord zero{0.};
         const NonpenetrationVector empty{zero, zero, zero};
-        WakePositionData::Staging row_data, frame_data, point_data, speed_data, edge_data;
-        auto rows = stage_vectors(row_data, count, memory, require(wing.collocation(0)));
-        auto frame = stage_vectors(
-            frame_data, count, memory,
-            CirculationCollocationDirection{a::PhysicalFaceId{0}, {}, {empty, empty}, empty});
-        auto points = stage_vectors(point_data, wing.points().size(), memory, a::PointId{0});
-        auto speed = stage_vectors(speed_data, wing.points().size(), memory, empty);
-        std::size_t vertices = 0;
-        for (const auto& vertex : wing.points()) {
-            work.step();
-            if (vertex.original != vertex.canonical)
-                continue;
-            points[vertices] = vertex.canonical;
-            speed[vertices++] = starting_position(vertex.velocity);
-        }
         const auto max_edges = multiply_budget(count, 4);
         if (max_edges > std::numeric_limits<std::size_t>::max())
             reject(core::FailureCode::ResourceExceeded);
@@ -4862,9 +4822,6 @@ struct NonpenetrationBuilder {
             const auto& cell = wing.cells()[i];
             if (cell.face.value() != i + 1)
                 reject(core::FailureCode::StaleGeneration);
-            if (i)
-                std::construct_at(&rows[i], require(wing.collocation(i)));
-            frame[i] = {cell.face, rows[i].velocity, {empty, empty}, empty};
             const std::array sides{require(geometry.facet_edges(cell.facets[0])),
                                    require(geometry.facet_edges(cell.facets[1]))};
             for (std::size_t j = 0; j < 2; ++j)
@@ -4896,6 +4853,94 @@ struct NonpenetrationBuilder {
             return true;
         });
         edges = edges.first(edges.size() - unique.size());
+        return edges;
+    }
+    static std::span<DiscreteCollocation> wing_rows(const CaseWingGeometry& wing,
+                                                    WakePositionData::Staging& storage,
+                                                    core::ResourcePlan& memory, p::Work& work) {
+        const auto count = wing.cells().size();
+        if (!count)
+            reject(core::FailureCode::StaleGeneration);
+        auto rows = stage_vectors(storage, count, memory, require(wing.collocation(0)));
+        for (std::size_t i = 1; i < count; ++i) {
+            work.step();
+            std::construct_at(&rows[i], require(wing.collocation(i)));
+        }
+        return rows;
+    }
+    static std::span<DiscreteWakePanel> wing_panels(const CaseWingGeometry& wing,
+                                                    WakePositionData::Staging& storage,
+                                                    core::ResourcePlan& memory, p::Work& work) {
+        const auto bands = wing.wake_bands();
+        if (bands.empty())
+            return {};
+        const auto width = wing.trailing_bands().size();
+        auto panels = stage_vectors(
+            storage, bands.size(), memory,
+            DiscreteWakePanel{bands[0].facet, AttachedWakeFront{}, a::P1StrengthId{1}});
+        for (std::size_t i = 0; i < bands.size(); ++i) {
+            work.step();
+            panels[i] = {bands[i].facet, AttachedWakeFront{}, a::P1StrengthId{i + 1}};
+            if (i >= width)
+                panels[i].leading = a::P1StrengthId{i + 1 - width};
+        }
+        return panels;
+    }
+
+    static CaseWingStart start_wing(const io::SiCase& source, const a::GeometryContext& context,
+                                    core::AcceptedStateId parent, a::pchip::PchipInputStamp stamp,
+                                    const CaseWingProjection& format, const CaseWingLimits& caps,
+                                    const DiscreteNonpenetrationLimits& action,
+                                    const DiscreteCirculationRequest& primal,
+                                    const DiscreteCirculationRequest& tangent,
+                                    const NonpenetrationVector& origin, a::GeometryWorkspace& geo,
+                                    a::GlobalWorkspace& global, a::pchip::CurveWorkspace& curves,
+                                    a::UniformFlowWorkspace& fields, a::SharedP1Workspace& shared,
+                                    a::LocalPacketWorkspace& local, a::P1Workspace& kernel,
+                                    core::ResourcePlan& memory) {
+        const auto stop = caps.chart.cancellation;
+        p::Work work{0, action.steps, stop};
+        work.step();
+        if (context.diagnostics.parent != parent)
+            reject(core::FailureCode::StaleGeneration);
+        const auto density = start_density(source, work);
+        const CaseFlowClockQuery address{stamp, 0, 0, a::pchip::RequestedSide::Right};
+        const auto clocks =
+            require(prepare_case_clocked_flows(source, stamp, fields, caps.clock, memory, stop));
+        const CaseFlowProjectionRequest projection{format.representation, format.velocity,
+                                                   format.velocity, format.exact};
+        auto sample = require(evaluate_case_clocked_flows(
+            clocks, clocks, address, projection, projection, fields, caps.clock, memory, stop));
+        if (sample.restart() != CaseClockRestart::ItemInitial)
+            reject(core::FailureCode::Unsupported);
+        auto wing = require(CaseWingGeometry::prepare(source, context, address, format, caps, geo,
+                                                      global, curves, memory));
+        const auto& contact = require(wing.global()).get();
+        const auto count = wing.cells().size();
+        if (!count || wing.trailing_bands().empty())
+            reject(core::FailureCode::InvalidInput);
+        const a::SingleWord zero{0.};
+        const NonpenetrationVector empty{zero, zero, zero};
+        WakePositionData::Staging row_data, frame_data, point_data, speed_data, edge_data;
+        auto rows = wing_rows(wing, row_data, memory, work);
+        auto frame = stage_vectors(
+            frame_data, count, memory,
+            CirculationCollocationDirection{a::PhysicalFaceId{0}, {}, {empty, empty}, empty});
+        auto points = stage_vectors(point_data, wing.points().size(), memory, a::PointId{0});
+        auto speed = stage_vectors(speed_data, wing.points().size(), memory, empty);
+        std::size_t vertices = 0;
+        for (const auto& vertex : wing.points()) {
+            work.step();
+            if (vertex.original != vertex.canonical)
+                continue;
+            points[vertices] = vertex.canonical;
+            speed[vertices++] = starting_position(vertex.velocity);
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            work.step();
+            frame[i] = {wing.cells()[i].face, rows[i].velocity, {empty, empty}, empty};
+        }
+        const auto edges = wing_edges(wing, rows, edge_data, memory, work);
         DiscreteNonpenetrationInput input{contact,
                                           rows,
                                           {},
@@ -4919,6 +4964,118 @@ struct NonpenetrationBuilder {
         if (!start.rate)
             reject(core::FailureCode::StaleGeneration);
         return {std::move(wing), std::move(*start.rate), std::move(result)};
+    }
+    static CaseWingStep
+    step_wing(const io::SiCase& source, const a::GeometryContext& context,
+              core::AcceptedStateId parent, CaseFlowClockQuery address, CaseWingParent prior,
+              const CaseWingProjection& format, const CaseWingLimits& caps,
+              const DiscreteNonpenetrationLimits& action, const DiscreteCirculationRequest& primal,
+              const NonpenetrationVector& origin, a::GeometryWorkspace& geo,
+              a::GlobalWorkspace& global, a::pchip::CurveWorkspace& curves,
+              a::UniformFlowWorkspace& fields, a::SharedP1Workspace& shared,
+              a::LocalPacketWorkspace& local, a::P1Workspace& kernel, core::ResourcePlan& memory) {
+        const auto stop = caps.chart.cancellation;
+        p::Work work{0, action.steps, stop};
+        work.step();
+        const auto& before = std::visit(
+            [](const auto& item) -> const CaseWingGeometry& { return item.get().wing(); }, prior);
+        const auto& previous = std::visit(
+            [](const auto& item) -> const DiscreteCirculationLoads& { return item.get().loads(); },
+            prior);
+        const auto& from = require(before.global()).get();
+        const auto earlier = require(from.geometry()).get().context();
+        const auto old_address = before.clock_address();
+        if (context.diagnostics.parent != parent || !earlier.diagnostics.parent || !old_address ||
+            !address.step || old_address->step != address.step - 1 ||
+            address.interval != old_address->interval || address.stamp != old_address->stamp ||
+            context.current == earlier.current)
+            reject(core::FailureCode::StaleGeneration);
+        if (const auto valid = before.validate_for(source, earlier, old_address); !valid)
+            throw valid.error();
+        const auto density = start_density(source, work);
+        const auto clocks = require(
+            prepare_case_clocked_flows(source, address.stamp, fields, caps.clock, memory, stop));
+        const CaseFlowProjectionRequest projection{format.representation, format.velocity,
+                                                   format.velocity, format.exact};
+        const auto evaluate_flow = [&]() {
+            return require(evaluate_case_clocked_flows(
+                clocks, clocks, address, projection, projection, fields, caps.clock, memory, stop));
+        };
+        auto sample = evaluate_flow();
+        const auto grid = require(prepare_case_reference_clock(
+            source, address.stamp, caps.clock, caps.clock_event_work, memory, stop));
+        auto wing = require(CaseWingGeometry::prepare_released(source, context, address, format,
+                                                               caps, geo, global, curves, memory));
+        const auto& contact = require(wing.global()).get();
+        WakePositionData::Staging old_rows, old_panels, new_rows, new_panels, edge_data;
+        const auto prior_rows = wing_rows(before, old_rows, memory, work);
+        const auto rows = wing_rows(wing, new_rows, memory, work);
+        const auto& last = previous.primal().solution().values();
+        if (std::cmp_not_equal(last.shape().rows, prior_rows.size()) ||
+            rows.size() != prior_rows.size())
+            reject(core::FailureCode::StaleGeneration);
+        for (std::size_t i = 0; i < prior_rows.size(); ++i) {
+            work.step();
+            prior_rows[i].circulation = retained_word(last, i);
+        }
+        const auto released = std::get_if<std::reference_wrapper<const CaseWingStep>>(&prior);
+        const auto history =
+            released ? released->get().wake().history() : std::span<const FrozenWakeTrace>{};
+        DiscreteNonpenetrationInput old{from,
+                                        prior_rows,
+                                        wing_panels(before, old_panels, memory, work),
+                                        {*earlier.diagnostics.parent, history},
+                                        {earlier.model.value(), earlier.current.value()},
+                                        address.stamp,
+                                        old_address->side};
+        if (!released)
+            old.wake_extent = DiscreteWakeExtent::InitialUnreleased;
+        const auto panels = wing_panels(wing, new_panels, memory, work);
+        auto frozen = allocate<FrozenWakeTrace>(memory, panels.size());
+        const auto width = before.trailing_bands().size();
+        if (frozen.size() < width || frozen.size() - width > history.size())
+            reject(core::FailureCode::StaleGeneration);
+        for (std::size_t i = 0; i < frozen.size(); ++i) {
+            work.step();
+            auto& column = frozen.values()[i];
+            column.id = a::P1StrengthId{i + 1};
+            if (i >= width) {
+                column.strength = history[i - width].strength;
+                continue;
+            }
+            const auto& transfer = before.trailing_bands()[i].transfer;
+            const auto j = static_cast<std::size_t>(transfer.bound_face.value() - 1);
+            if (j >= prior_rows.size())
+                reject(core::FailureCode::StaleGeneration);
+            const auto& gamma = prior_rows[j].circulation;
+            column.strength = transfer.coefficient < 0 ? negative(gamma) : gamma;
+        }
+        const DiscreteNonpenetrationInput input{contact,
+                                                rows,
+                                                panels,
+                                                {parent, frozen.values()},
+                                                {context.model.value(), context.current.value()},
+                                                address.stamp,
+                                                address.side};
+        const WakeTransportLimits limits{caps.clock, caps.geometry.counts.points, remaining(work),
+                                         format.exact.input_integer_bits, format.representation};
+        auto wake = require(prepare_wake_strength_transition(
+            source, {grid, grid, address}, {old, before.material_points()},
+            {input, wing.material_points()}, a::ReleaseEpoch{address.step}, limits, memory, stop));
+        const auto* initial = std::get_if<std::reference_wrapper<const CaseWingStart>>(&prior);
+        const auto stencil = require(FixedBdf2Circulation::prescribed(
+            evaluate_flow(), wake.material(), previous, initial ? &initial->get().rate() : nullptr,
+            released ? std::optional{released->get().previous_} : std::nullopt, limits, memory,
+            stop));
+        const auto edges = wing_edges(wing, rows, edge_data, memory, work);
+        DiscreteVectorLoadInput loads{
+            input.trial_stamp, primal.retained_generation, edges, {}, density, origin};
+        loads.fixed_bdf2 = &stencil;
+        auto budget = action;
+        budget.steps = remaining(work);
+        auto result = solve_loads(input, loads, std::move(sample.ambient_), budget, primal, geo,
+                                  shared, local, kernel, memory, stop);
+        return {std::move(wing), std::move(wake), std::move(result), last.generation()};
     }
     struct WakeQueries {
         core::PlannedBuffer<std::optional<a::ResolvedQuery>> resolved;
@@ -6575,6 +6732,28 @@ core::Result<RetainedBdf2Rate> RetainedBdf2History::row(std::size_t i) const noe
     return load_row(rows_, i);
 }
 
+core::Result<CaseWingStep> advance_case_wing(
+    const io::SiCase& source, const a::GeometryContext& context, core::AcceptedStateId parent,
+    CaseFlowClockQuery address, CaseWingParent prior, const CaseWingProjection& format,
+    const CaseWingLimits& caps, const DiscreteNonpenetrationLimits& action,
+    const DiscreteCirculationRequest& primal, const NonpenetrationVector& origin,
+    a::GeometryWorkspace& geo, a::GlobalWorkspace& global, a::pchip::CurveWorkspace& curves,
+    a::UniformFlowWorkspace& fields, a::SharedP1Workspace& shared, a::LocalPacketWorkspace& local,
+    a::P1Workspace& kernel, core::ResourcePlan& memory) noexcept {
+    try {
+        return NonpenetrationBuilder::step_wing(source, context, parent, address, prior, format,
+                                                caps, action, primal, origin, geo, global, curves,
+                                                fields, shared, local, kernel, memory);
+    } catch (const p::ArithmeticFailure& error) {
+        return std::unexpected(core::Failure{error.code, evaluate});
+    } catch (const core::Failure& error) {
+        return std::unexpected(error);
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(core::Failure{core::FailureCode::ResourceExceeded, evaluate});
+    } catch (...) {
+        return std::unexpected(core::Failure{core::FailureCode::PrecisionUnresolved, evaluate});
+    }
+}
 core::Result<CaseWingStart> solve_case_wing_start(
     const io::SiCase& source, const a::GeometryContext& context, core::AcceptedStateId parent,
     a::pchip::PchipInputStamp stamp, const CaseWingProjection& format, const CaseWingLimits& caps,

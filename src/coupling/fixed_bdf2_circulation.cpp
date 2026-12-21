@@ -279,6 +279,70 @@ core::Result<FixedBdf2Circulation> FixedBdf2Circulation::prepare_history(
         });
 }
 
+core::Result<FixedBdf2Circulation> FixedBdf2Circulation::prescribed(
+    CaseClockedFlowSample&& destination, const WakeMaterialTransition& transition,
+    const DiscreteCirculationLoads& previous, const DiscreteCirculationLinearization* initial,
+    std::optional<core::NumericalGeneration> older_generation, const WakeTransportLimits& limits,
+    core::ResourcePlan& memory, const std::stop_token& stop) noexcept {
+    return core::guard_entry(
+        operation, PrecisionUnresolved, {}, [&]() -> core::Result<FixedBdf2Circulation> {
+            try {
+                m::Work work{0, limits.maximum_steps, stop};
+                work.step();
+                const auto& link = transition.binding();
+                const auto& primal = previous.primal();
+                const auto& last = primal.solution().values();
+                const auto& history = previous.bdf2_history();
+                const auto node = destination.address().step;
+                if (!node || !same_address(destination.address(), link.destination) ||
+                    !same_identity(destination.source(), link.source) ||
+                    !link.parent_topology.same_owner(primal.source()) || last.shape().rows <= 0 ||
+                    last.shape().columns != 1 || (node == 1) != (initial != nullptr) ||
+                    (node > 1) != older_generation.has_value())
+                    reject(StaleGeneration);
+                const auto step = read(destination.step_seconds());
+                if (initial) {
+                    if (initial->solution().values().shape().rows != last.shape().rows ||
+                        initial->solution().values().shape().columns != 1 || history.size() != 0)
+                        reject(StaleGeneration);
+                } else if (std::cmp_not_equal(history.size(), last.shape().rows) ||
+                           !same_rational(step, read(history.step_seconds()), work))
+                    reject(StaleGeneration);
+                auto data = read(memory.allocate<Data>(1, operation));
+                auto& owner = data.values().front();
+                owner.rows = read(memory.allocate<Data::Row>(last.shape().rows, operation));
+                for (std::size_t i = 0; i < owner.rows.size(); ++i) {
+                    work.step();
+                    const auto face = read(primal.row(i)).face;
+                    const auto gamma = coefficient(last, i);
+                    if (initial) {
+                        owner.rows.values()[i] = {
+                            face, gamma,
+                            InitialCirculationRate{coefficient(initial->solution().values(), i)}};
+                    } else {
+                        const auto pair = read(history.row(i));
+                        if (pair.face != face || !a::same_retained_scalar(pair.current, gamma))
+                            reject(StaleGeneration);
+                        owner.rows.values()[i] = {face, gamma, pair.previous};
+                    }
+                }
+                owner.source = link.current_topology;
+                owner.history = {last.generation(), older_generation};
+                owner.twice_step =
+                    m::scale(case_components::rational(step, limits.maximum_integer_bits, work), 1);
+                if (m::compare(owner.twice_step.lower, {}) <= 0)
+                    reject(InvalidInput);
+                owner.destination.emplace(std::in_place_type<CaseClockedFlowSample>,
+                                          std::move(destination));
+                return FixedBdf2Circulation{std::move(data)};
+            } catch (const core::Failure& error) {
+                return std::unexpected(error);
+            } catch (const m::ArithmeticFailure& error) {
+                return std::unexpected(core::Failure{error.code, operation});
+            }
+        });
+}
+
 core::Result<FixedBdf2Circulation> FixedBdf2Circulation::prepare_free_wake(
     const WakeTransportClock& clock, const WakeMaterialTransition& previous_transition,
     const WakeMaterialTransition& current_transition,

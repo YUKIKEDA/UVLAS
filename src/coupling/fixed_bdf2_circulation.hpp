@@ -61,6 +61,13 @@ public:
 
 private:
     friend struct NonpenetrationBuilder;
+    /// A startup uses an analytic right derivative. Later steps use the
+    /// preceding load's exact retained pair, including the earlier words.
+    [[nodiscard]] static core::Result<FixedBdf2Circulation>
+    prescribed(CaseClockedFlowSample&&, const WakeMaterialTransition&,
+               const DiscreteCirculationLoads&, const DiscreteCirculationLinearization*,
+               std::optional<core::NumericalGeneration>, const WakeTransportLimits&,
+               core::ResourcePlan&, const std::stop_token&) noexcept;
     struct Data;
     explicit FixedBdf2Circulation(core::PlannedBuffer<Data>&&) noexcept;
     core::PlannedBuffer<Data> data_;
