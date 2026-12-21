@@ -1,13 +1,15 @@
 #pragma once
 #include "coupled/static_j1.hpp"
 #include "numeric/gmres.hpp"
-#include "structure/pg_stiffness.hpp"
+#include "structure/pg_plate_integration.hpp"
 
 namespace uvlas::coupled::j1 {
 struct NewtonLimits {
     TangentLimits tangent;
     numeric::KrylovBudget krylov;
     structure::PgTraceLimits assembly;
+    structure::shell::PlateRuleSpec primary, independent;
+    structure::PgTraceLimits certification;
     double force_scale, length_scale, force_relative, correction_relative, observation_relative;
     unsigned iterations = 30, line_trials = 12;
 };

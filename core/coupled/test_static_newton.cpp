@@ -10,6 +10,9 @@ j1::NewtonLimits settings() {
              1e-12},
             {64ULL << 20},
             {10000, 1000000, 6000000000ULL, 2000000000, 16384},
+            {36, 9},
+            {37, 10},
+            cap,
             10,
             1,
             1e-10,
@@ -32,6 +35,9 @@ TEST_CASE("Static Newton solves zero and opposite incidence with the same full s
     auto bad = cfg;
     bad.iterations = 31;
     REQUIRE_FALSE(j1::solve(trial, {id, seed}, conditions(1), bad));
+    auto low = cfg;
+    low.primary.thickness_points = 8;
+    REQUIRE_FALSE(j1::solve(trial, {id, seed}, conditions(0), low));
     auto limited = cfg;
     limited.krylov.actions = 1;
     auto exhausted = j1::solve(trial, {id, seed}, conditions(1), limited);
