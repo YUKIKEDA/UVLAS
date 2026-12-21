@@ -1,0 +1,233 @@
+#include "numeric/known_spectrum.hpp"
+
+#include <boost/multiprecision/cpp_int.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <utility>
+
+namespace uvlas::numeric {
+namespace {
+using Q = boost::multiprecision::cpp_rational;
+using Indices = std::vector<std::size_t>;
+struct Work {
+    const std::stop_token& stop;
+    std::uint64_t remaining;
+    void charge(std::uint64_t amount = 1) {
+        if (stop.stop_requested())
+            throw Code::Cancelled;
+        if (amount > remaining)
+            throw Code::ResourceExceeded;
+        remaining -= amount;
+    }
+};
+struct Root {
+    Q real, imag, norm2;
+};
+Q exact(WordPair x) {
+    if (!std::isfinite(x.hi) || !std::isfinite(x.lo))
+        throw Code::Nonfinite;
+    return Q(x.hi) + Q(x.lo);
+}
+Root unpack(Multiplier v) {
+    const Q x = exact(v.real), y = exact(v.imag);
+    return {x, y, x * x + y * y};
+}
+struct Window {
+    Q absolute, relative;
+    [[nodiscard]] bool accepts(const Root& a, const Root& b) const {
+        // EIG-04 in physical coordinates: distance <= A + b*sqrt(M).
+        // Compare the nonnegative radical without rounding either norm.
+        const Q x = a.real - b.real, y = a.imag - b.imag;
+        const auto& m = std::max(a.norm2, b.norm2);
+        const Q excess = x * x + y * y - absolute * absolute - relative * relative * m;
+        return excess <= 0 || excess * excess <= 4 * absolute * absolute * relative * relative * m;
+    }
+};
+RootDiagnostic diagnose(const Root& r, std::optional<Growth> interval) {
+    const auto kind = r.imag != 0  ? RootKind::Oscillatory
+                      : r.real < 0 ? RootKind::NegativeReal
+                      : r.real > 0 ? RootKind::PositiveReal
+                                   : RootKind::Zero;
+    RootDiagnostic d{kind, GrowthSign::Unresolved, r.real == 1 && r.imag == 0};
+    if (!interval)
+        return d;
+    const auto [rate, error] = *interval;
+    if (!std::isfinite(rate) || !std::isfinite(error))
+        throw Code::Nonfinite;
+    if (error < 0 || r.norm2 == 0)
+        throw Code::InvalidInput;
+    // A zero-containing interval is unresolved, including either endpoint.
+    if (rate > error)
+        d.growth = GrowthSign::Growing;
+    if (rate < -error)
+        d.growth = GrowthSign::Decaying;
+    if ((d.growth == GrowthSign::Growing && r.norm2 <= 1) ||
+        (d.growth == GrowthSign::Decaying && r.norm2 >= 1))
+        throw Code::PrecisionUnresolved;
+    return d;
+}
+class Matching {
+public:
+    Matching(std::size_t n, Work& work) : n_(n), work_(work) {
+        if (n != 0 && n > std::numeric_limits<std::size_t>::max() / n)
+            throw Code::ResourceExceeded;
+        work.charge(n * n);
+        edge_.resize(n * n);
+    }
+    void allow(std::size_t i, std::size_t j) {
+        edge_[i * n_ + j] = 1;
+    }
+    // Breadth-first alternating paths avoid recursion. A first-fit
+    // selection can lose an otherwise complete matching near a crossing.
+    [[nodiscard]] Indices match(Code failure) const {
+        Indices owner(n_, n_), target(n_, n_), parent(n_), queue;
+        queue.reserve(n_);
+        for (std::size_t start = 0; start < n_; ++start) {
+            std::ranges::fill(parent, n_);
+            queue.clear();
+            queue.push_back(start);
+            std::size_t free = n_;
+            for (std::size_t k = 0; k < queue.size() && free == n_; ++k) {
+                work_.charge(n_);
+                const auto row = queue[k];
+                for (std::size_t j = 0; j < n_; ++j) {
+                    if (edge_[row * n_ + j] == 0 || parent[j] != n_)
+                        continue;
+                    parent[j] = row;
+                    if (owner[j] == n_) {
+                        free = j;
+                        break;
+                    }
+                    queue.push_back(owner[j]);
+                }
+            }
+            if (free == n_)
+                throw failure;
+            while (free != n_) {
+                const auto row = parent[free];
+                owner[free] = row;
+                free = std::exchange(target[row], free);
+            }
+        }
+        return target;
+    }
+    [[nodiscard]] std::vector<RootGroup> groups() const {
+        const auto target = match(Code::EigenCoverageUnresolved);
+        // Contract a perfect matching. Exactly the alternating cycles
+        // are interchangeable. A one-way edge cannot merge two groups.
+        std::vector<std::uint8_t> reach(n_ * n_);
+        for (std::size_t i = 0; i < n_; ++i) {
+            work_.charge(n_);
+            for (std::size_t j = 0; j < n_; ++j)
+                reach[i * n_ + j] = edge_[i * n_ + target[j]];
+        }
+        for (std::size_t k = 0; k < n_; ++k) {
+            work_.charge(n_);
+            for (std::size_t i = 0; i < n_; ++i)
+                if (reach[i * n_ + k] != 0) {
+                    work_.charge(n_);
+                    for (std::size_t j = 0; j < n_; ++j)
+                        reach[i * n_ + j] |= reach[k * n_ + j];
+                }
+        }
+        std::vector<RootGroup> result;
+        std::vector<std::uint8_t> used(n_);
+        for (std::size_t i = 0; i < n_; ++i) {
+            if (used[i] != 0)
+                continue;
+            work_.charge(n_);
+            auto& group = result.emplace_back();
+            for (std::size_t j = i; j < n_; ++j)
+                if (reach[i * n_ + j] != 0 && reach[j * n_ + i] != 0) {
+                    group.reference.push_back(j);
+                    group.observed.push_back(target[j]);
+                    used[j] = 1;
+                }
+            std::ranges::sort(group.observed);
+        }
+        return result;
+    }
+
+private:
+    std::size_t n_;
+    Work& work_;
+    std::vector<std::uint8_t> edge_;
+};
+std::size_t pairs(const std::vector<Root>& roots, const Window& window, Code failure, Work& work) {
+    Indices upper, lower;
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+        if (roots[i].imag > 0)
+            upper.push_back(i);
+        if (roots[i].imag < 0)
+            lower.push_back(i);
+    }
+    if (upper.size() != lower.size())
+        throw failure;
+    Matching conjugates(upper.size(), work);
+    for (std::size_t i = 0; i < upper.size(); ++i) {
+        work.charge(lower.size());
+        auto conjugate = roots[upper[i]];
+        conjugate.imag = -conjugate.imag;
+        for (std::size_t j = 0; j < lower.size(); ++j)
+            if (window.accepts(conjugate, roots[lower[j]]))
+                conjugates.allow(i, j);
+    }
+    static_cast<void>(conjugates.match(failure));
+    return upper.size();
+}
+} // namespace
+Result<SpectrumComparison> compare_known_spectrum(std::span<const Multiplier> reference,
+                                                  std::span<const SearchRoot> observed,
+                                                  Association policy, SearchLimits limits,
+                                                  const std::stop_token& stop) noexcept try {
+    Work work{stop, limits.actions};
+    work.charge(0);
+    const auto [scale, a, b] = policy;
+    if (!std::isfinite(scale) || !std::isfinite(a) || !std::isfinite(b))
+        throw Code::Nonfinite;
+    if (scale <= 0 || a < 0 || b < 0)
+        throw Code::InvalidInput;
+    const auto n = reference.size();
+    if (n != observed.size())
+        throw Code::EigenCoverageUnresolved;
+    if (n > limits.roots || (n != 0 && n > limits.actions / n))
+        throw Code::ResourceExceeded;
+    const Window window{Q(scale) * Q(a), Q(b)};
+    SpectrumComparison out{policy, {}, {}, {}, {}, 0};
+    std::vector<Root> left, right;
+    for (std::size_t i = 0; i < n; ++i) {
+        work.charge();
+        left.push_back(unpack(reference[i]));
+        right.push_back(unpack(observed[i].value));
+        out.diagnostics.push_back(diagnose(right.back(), observed[i].growth));
+    }
+    const auto expected = pairs(left, window, Code::InvalidInput, work);
+    if (pairs(right, window, Code::EigenCoverageUnresolved, work) != expected)
+        throw Code::EigenCoverageUnresolved;
+    Matching graph(n, work);
+    for (std::size_t i = 0; i < n; ++i) {
+        work.charge(n);
+        for (std::size_t j = 0; j < n; ++j)
+            if (window.accepts(left[i], right[j]))
+                graph.allow(i, j);
+    }
+    out.groups = graph.groups();
+    out.reference.assign(reference.begin(), reference.end());
+    out.observed.assign(observed.begin(), observed.end());
+    work.charge(0);
+    out.actions = limits.actions - work.remaining;
+    return out;
+} catch (Code c) {
+    return std::unexpected(Failure(c, "eigen.compare_known"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "eigen.compare_known"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "eigen.compare_known"));
+} catch (...) {
+    return std::unexpected(Failure(Code::PrecisionUnresolved, "eigen.compare_known"));
+}
+} // namespace uvlas::numeric
