@@ -63,6 +63,7 @@ add_library(uvlas_operators STATIC
     structure/pg_quadrature.cpp
     structure/pg_plate.cpp
     structure/pg_plate_action.cpp
+    structure/pg_plate_integration.cpp
     structure/pg_equilibrium.cpp
     structure/pg_stiffness.cpp
     structure/pg_stiffness_prepare.cpp
@@ -159,3 +160,4 @@ operator_test(pg_plate_action structure/test_pg_plate_action.cpp)
 operator_test(pg_wing coupled/test_pg_wing.cpp)
 operator_test(pg_equilibrium structure/test_pg_equilibrium.cpp)
 operator_test(pg_stiffness structure/test_pg_stiffness.cpp)
+operator_test(pg_plate_integration structure/test_pg_plate_integration.cpp)

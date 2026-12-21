@@ -28,6 +28,7 @@ public:
     assemble(PgChartInput, PgTraceLimits, const std::stop_token& stop = {}) const noexcept;
 
 private:
+    friend class PlateIntegration;
     explicit PlateStiffness(std::shared_ptr<const stiffness_detail::Data> p)
         : data_(std::move(p)) {}
     std::shared_ptr<const stiffness_detail::Data> data_;
