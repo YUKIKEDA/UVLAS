@@ -31,7 +31,7 @@ def reject(path, code):
         if code == 5:
             assert failed.failure.code == uvlas.FailureCode.ResourceExceeded
         try:
-            failed.value
+            _ = failed.value
         except ValueError:
             pass
         else:
