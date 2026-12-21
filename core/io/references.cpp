@@ -71,6 +71,23 @@ std::string normalize(Text original, SnapshotLimits& limits, DocumentBudget& bud
     debit(limits.path_bytes, path.size());
     return path;
 }
+} // namespace
+Info pin_manifest(const std::filesystem::path& manifest, Origin& origin, DocumentBudget& memory,
+                  std::stop_token stop) {
+    require(manifest.has_filename(), Why::Path);
+    auto name = manifest.filename().u8string();
+    Text text{reinterpret_cast<const char*>(name.data()), name.size()};
+    require(text != "." && text != ".." && text.find_first_of("/\\:") == Text::npos &&
+                text.find(char{}) == Text::npos,
+            Why::Path);
+    auto parent = manifest.parent_path();
+    origin.root = pin(parent.empty() ? std::filesystem::path{"."} : parent);
+    active(stop);
+    origin.manifest = open_descendant(origin.root, std::string(text), memory, stop);
+    auto info = describe(origin.manifest);
+    origin.identity = info.identity;
+    return info;
+}
 void snapshot(const Handle& file, Info before, FileLimits one, FileLimits& pool,
               DocumentBudget& memory, std::stop_token stop, std::vector<std::byte>& data,
               const SourceDigest* declared) {
@@ -99,6 +116,7 @@ void snapshot(const Handle& file, Info before, FileLimits one, FileLimits& pool,
         require(std::equal(digest.begin(), digest.end(), declared->begin()), Why::Digest);
     }
 }
+namespace {
 FieldCatalog parse(std::span<const std::byte> raw, SourceId id, AcquisitionLimits limits,
                    DocumentBudget& memory, std::stop_token stop) {
     active(stop);
@@ -193,19 +211,8 @@ ReferenceInput::file(const std::filesystem::path& manifest, SourceId id, Acquisi
     return guarded<ReferenceInput>(diagnostic, stop, [&](ReferenceIssue& issue) {
         charge(memory, sizeof(Origin));
         auto origin = std::make_unique<Origin>();
-        require(manifest.has_filename(), Why::Path);
-        auto name = manifest.filename().u8string();
-        Text text{reinterpret_cast<const char*>(name.data()), name.size()};
-        require(text != "." && text != ".." && text.find_first_of("/\\:") == Text::npos &&
-                    text.find(char{}) == Text::npos,
-                Why::Path);
-        auto parent = manifest.parent_path();
-        origin->root = pin(parent.empty() ? std::filesystem::path{"."} : parent);
-        active(stop);
-        origin->manifest = open_descendant(origin->root, std::string(text), memory, stop);
-        auto info = describe(origin->manifest);
+        auto info = pin_manifest(manifest, *origin, memory, stop);
         issue.size = info.length;
-        origin->identity = info.identity;
         admit(info.length <= limits.input.source);
         std::vector<std::byte> raw;
         auto pool = limits.manifest;

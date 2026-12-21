@@ -104,6 +104,8 @@ private:
 /// Strict JSON and a known root envelope only. No nested schema or SI qualification.
 class InputDocument {
 public:
+    // Recheck the seven SAX quotas after reading the resource declaration.
+    [[nodiscard]] bool within_quotas(const InputLimits&) const noexcept;
     [[nodiscard]] bool owns(NodeView node) const noexcept {
         return storage_ && node.owner_ == storage_.get();
     }

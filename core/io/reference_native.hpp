@@ -101,6 +101,9 @@ struct Origin {
     Handle root, manifest;
     std::optional<NativeId> identity;
 };
+Info pin_manifest(const std::filesystem::path&, Origin&, DocumentBudget&, std::stop_token);
+void snapshot(const Handle&, Info, FileLimits, FileLimits&, DocumentBudget&, std::stop_token,
+              std::vector<std::byte>&, const SourceDigest*);
 Handle open_root(const std::filesystem::path&);
 Handle open_descendant(const Handle&, const std::string&, DocumentBudget&, std::stop_token);
 Info describe(const Handle&);

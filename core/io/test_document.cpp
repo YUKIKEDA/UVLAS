@@ -204,6 +204,11 @@ TEST_CASE("Seven quotas and the two allocation plans are independent", "[IO4-01]
     constexpr InputLimits exact{100, 2, 6, 4, 23, 7, 76, Admission::EstimateAdmission, 100000};
     auto good = f.read(sample, si, exact);
     REQUIRE(good);
+    REQUIRE(good->within_quotas(exact));
+    DocumentBudget clone_budget{100000};
+    auto copy = good->clone(clone_budget);
+    REQUIRE(copy);
+    REQUIRE(copy->within_quotas(exact));
     auto parser = good->identity()->parser;
 #ifdef _MSC_VER
     REQUIRE(parser.forecast == 30853 + (_ITERATOR_DEBUG_LEVEL == 0 ? 0 : 28 * 16));
@@ -232,6 +237,8 @@ TEST_CASE("Seven quotas and the two allocation plans are independent", "[IO4-01]
         for (const std::uint64_t cap : std::array{std::uint64_t{0}, (exact.*fields[i]) - 1}) {
             auto trial = exact;
             trial.*fields[i] = cap;
+            REQUIRE_FALSE(good->within_quotas(trial));
+            REQUIRE_FALSE(copy->within_quotas(trial));
             auto diag = f.rejected(sample, Reason::Limit, Code::ResourceExceeded, si, trial);
             REQUIRE(diag.quota == names[i]);
             REQUIRE(diag.limit == cap);
