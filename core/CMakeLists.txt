@@ -48,6 +48,7 @@ add_library(uvlas_operators STATIC
     io/reference_native.cpp
     io/schema.cpp
     io/schema_dimensions.cpp
+    io/static_plate.cpp
     coupled/startup.cpp
     coupled/static_j1.cpp
     coupled/pg_transfer.cpp
@@ -188,3 +189,10 @@ target_compile_definitions(nastran PRIVATE UVLAS_DECK_INPUTS="${nastran_inputs}"
 operator_test(gmres numeric/test_gmres.cpp)
 operator_test(pg_stiffness structure/test_pg_stiffness.cpp)
 operator_test(wake_growth aero/test_wake.cpp)
+operator_test(static_plate io/test_static_plate.cpp)
+set(static_plate_inputs "${CMAKE_CURRENT_BINARY_DIR}/plate-inputs")
+add_custom_target(static_plate_fixtures
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/static_plate_fixtures.py" "${static_plate_inputs}"
+    VERBATIM)
+add_dependencies(static_plate static_plate_fixtures)
+target_compile_definitions(static_plate PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}")
