@@ -20,6 +20,15 @@ struct Assembly {
 // Retain small displacements independently of the absolute coordinates.
 // The internal force uses grad(u) directly, avoiding a round trip through X+u.
 [[nodiscard]] Assembly assemble_displacement(const Plate&, const Points& u, int order = 5);
-// Clamp the full thickness at y=0. Keep the original equations for reactions.
+struct LayerStress {
+    Eigen::Matrix3d material, global;
+};
+// Second Piola-Kirchhoff stress (Pa) from displacements. Zero-based element
+// and layer indices. xi,eta in [-1,1]; t ranges from -1 to +1 within that
+// layer. Sample an interface twice: +1 below, -1 above. An isotropic
+// plate has one layer, with axes given by the local surface frame.
+[[nodiscard]] LayerStress layer_stress(const Plate&, const Points& u, int i, int j, double xi,
+                                       double eta, std::size_t layer, double t);
+// Clamp the full thickness along the first span station. Keep the original equations for reactions.
 [[nodiscard]] Points correction(const Plate&, const Assembly&, const Points& load);
 } // namespace uvlas

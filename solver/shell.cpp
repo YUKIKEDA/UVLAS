@@ -28,6 +28,9 @@ Material material(const Layer& l) {
     for (const double x : {l.thickness, l.density, l.e1, l.e2, l.e3, l.g12, l.g13, l.g23})
         if (!(x > 0 && std::isfinite(x)))
             throw std::invalid_argument("invalid layer property");
+    for (const double e : l.initial)
+        if (!std::isfinite(e))
+            throw std::invalid_argument("invalid layer initial strain");
     if (!std::isfinite(l.angle))
         throw std::invalid_argument("invalid layer angle");
     Matrix compliance;
@@ -76,18 +79,29 @@ int rows(const Plate& p) {
     return 3 * (2 * p.nx + 1) * (2 * p.ny + 1);
 }
 
+Indices element(const Plate& p, int x, int y) {
+    Indices ids{};
+    std::size_t index = 0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < 3; ++k)
+                ids[index++] = 3 * ((2 * x + i) * (2 * p.ny + 1) + 2 * y + j) + k;
+
+    return ids;
+}
+
+Grad gather(const Points& q, const Indices& ids) {
+    Grad local;
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        local.row(static_cast<int>(i)) = q.row(ids[i]);
+    return local;
+}
+
 template <class Visitor>
 void elements(const Plate& p, Visitor visit) {
     for (int x = 0; x < p.nx; ++x)
-        for (int y = 0; y < p.ny; ++y) {
-            Indices ids{};
-            std::size_t index = 0;
-            for (int i = 0; i < 3; ++i)
-                for (int j = 0; j < 3; ++j)
-                    for (int k = 0; k < 3; ++k)
-                        ids[index++] = 3 * ((2 * x + i) * (2 * p.ny + 1) + 2 * y + j) + k;
-            visit(ids);
-        }
+        for (int y = 0; y < p.ny; ++y)
+            visit(element(p, x, y));
 }
 
 struct Sample {
@@ -99,6 +113,75 @@ struct Sample {
 struct Node {
     double t, w;
 };
+
+struct Interval {
+    double lower, upper;
+    [[nodiscard]] double coordinate(double t) const {
+        if (lower == -1 && upper == 1)
+            return t;
+        return std::lerp(lower, upper, (1 + t) * .5);
+    }
+};
+
+std::vector<Interval> intervals(const Plate& p) {
+    if (p.layers.empty())
+        return {{-1, 1}};
+    std::vector<Interval> result;
+    result.reserve(p.layers.size());
+    double bottom = -1;
+    for (std::size_t i = 0; i < p.layers.size(); ++i) {
+        const double top =
+            i + 1 == p.layers.size() ? 1. : bottom + 2 * (p.layers[i].thickness / p.thickness);
+        if (!(top > bottom && top <= 1))
+            throw std::domain_error("unresolved layer thickness");
+        result.push_back({bottom, top});
+        bottom = top;
+    }
+    return result;
+}
+
+Sample evaluate(const Plate& p, std::size_t layer, double x, double y, double z, double w) {
+    const auto basis = [](double t) {
+        return Eigen::Vector3d{t * (t - 1) / 2, 1 - t * t, t * (t + 1) / 2};
+    };
+    const auto derivative = [](double t) { return Eigen::Vector3d{t - .5, -2 * t, t + .5}; };
+    const double dx = p.chord / p.nx, dy = p.span / p.ny, dz = p.thickness;
+    const auto u = basis(x), v = basis(y), du = derivative(x), dv = derivative(y);
+    const Eigen::Vector3d h{1., z, z * z}, dh{0., 1., 2 * z};
+    Sample s;
+    s.layer = layer;
+    s.weight = w * dx * dy * dz / 8;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < 3; ++k) {
+                const int l = 9 * i + 3 * j + k;
+                s.n[l] = u[i] * v[j] * h[k];
+                s.g.row(l) << du[i] * v[j] * h[k] * 2 / dx, u[i] * dv[j] * h[k] * 2 / dy,
+                    u[i] * v[j] * dh[k] * 2 / dz;
+            }
+
+    if (!(s.weight > 0 && std::isfinite(s.weight)) || !s.g.allFinite())
+        throw std::domain_error("invalid plate Jacobian");
+    return s;
+}
+
+// Nominal rectangular gradients cancel against the same factors in J.
+// Use dN/dX = dN/dX_nominal * J^{-1} and dV = det(J) dV_nominal.
+Matrix transform(Sample& s, const Grad& local) {
+    const Matrix jac = local.transpose() * s.g;
+    const double determinant = jac.determinant();
+    s.weight *= determinant;
+    if (!(determinant > 0 && s.weight > 0 && std::isfinite(s.weight)))
+        throw std::domain_error("invalid reference Jacobian");
+    s.g = (s.g * jac.inverse()).eval();
+    Matrix frame;
+    frame.col(0) = jac.col(0).normalized();
+    frame.col(2) = frame.col(0).cross(jac.col(1)).normalized();
+    frame.col(1) = frame.col(2).cross(frame.col(0));
+    if (!s.g.allFinite() || !frame.allFinite() || !(frame.determinant() > 0))
+        throw std::domain_error("invalid reference gradient");
+    return frame;
+}
 
 std::vector<Sample> rule(const Plate& p, int order) {
     constexpr std::array five{
@@ -112,11 +195,6 @@ std::vector<Sample> rule(const Plate& p, int order) {
     if (order != 5 && order != 6)
         throw std::invalid_argument("plate quadrature order must be 5 or 6");
     const Node* points = order == 5 ? five.data() : six.data();
-    const auto basis = [](double t) {
-        return Eigen::Vector3d{t * (t - 1) / 2, 1 - t * t, t * (t + 1) / 2};
-    };
-    const auto derivative = [](double t) { return Eigen::Vector3d{t - .5, -2 * t, t + .5}; };
-    const double dx = p.chord / p.nx, dy = p.span / p.ny, dz = p.thickness;
     std::vector<Sample> result;
     const auto count = static_cast<std::size_t>(order);
     const auto layers = std::max<std::size_t>(1, p.layers.size());
@@ -124,35 +202,18 @@ std::vector<Sample> rule(const Plate& p, int order) {
     if (layers > result.max_size() / per_layer)
         throw std::length_error("too many layer samples");
     result.reserve(layers * per_layer);
-    double bottom = -1.;
+    const auto ranges = intervals(p);
     for (std::size_t layer = 0; layer < layers; ++layer) {
-        const double half = p.layers.empty() ? 1. : p.layers[layer].thickness / dz;
-        const double center = bottom + half;
-        bottom = center + half;
-        if (!(bottom > center && center > center - half))
-            throw std::domain_error("unresolved layer thickness");
+        const auto range = ranges[layer];
         for (int a = 0; a < order; ++a)
             for (int b = 0; b < order; ++b)
                 for (int c = 0; c < order; ++c) {
                     const auto [x, wx] = points[a];
                     const auto [y, wy] = points[b];
                     const auto [t, wt] = points[c];
-                    const double z = center + half * t, wz = half * wt;
-                    const auto u = basis(x), v = basis(y), du = derivative(x), dv = derivative(y);
-                    const Eigen::Vector3d h{1., z, z * z}, dh{0., 1., 2 * z};
-                    auto& s = result.emplace_back();
-                    s.layer = layer;
-                    s.weight = wx * wy * wz * dx * dy * dz / 8;
-                    for (int i = 0; i < 3; ++i)
-                        for (int j = 0; j < 3; ++j)
-                            for (int k = 0; k < 3; ++k) {
-                                const int l = 9 * i + 3 * j + k;
-                                s.n[l] = u[i] * v[j] * h[k];
-                                s.g.row(l) << du[i] * v[j] * h[k] * 2 / dx,
-                                    u[i] * dv[j] * h[k] * 2 / dy, u[i] * v[j] * dh[k] * 2 / dz;
-                            }
-                    if (!(s.weight > 0 && std::isfinite(s.weight)) || !s.g.allFinite())
-                        throw std::domain_error("invalid plate Jacobian");
+                    const double z = range.coordinate(t);
+                    const double wz = .5 * (range.upper - range.lower) * wt;
+                    result.push_back(evaluate(p, layer, x, y, z, wx * wy * wz));
                 }
     }
     return result;
@@ -166,16 +227,25 @@ Sparse matrix(int n, const Entries& entries) {
     return out;
 }
 
-// Differentiate in the reference material frame. B_i maps a Cartesian
-// nodal increment to [E11,E22,E33,2E12,2E13,2E23] at this sample.
-Matrix layer_response(const Material& m, const Matrix& f, const Matrix& e, const Sample& s,
-                      Eigen::Matrix<double, 81, 81>& k) {
-    const Matrix strain = m.axes.transpose() * e * m.axes;
+Matrix elastic_strain(const Material& m, const Layer& layer, const Matrix& e) {
+    const auto& a = layer.initial;
+    const Matrix initial{{a[0], a[3], a[4]}, {a[3], a[1], a[5]}, {a[4], a[5], a[2]}};
+    return m.axes.transpose() * e * m.axes - initial;
+}
+
+LayerStress constitutive(const Material& m, const Matrix& strain) {
     Matrix local = (m.normal * strain.diagonal()).asDiagonal();
     local(0, 1) = local(1, 0) = 2 * m.shear[0] * strain(0, 1);
     local(0, 2) = local(2, 0) = 2 * m.shear[1] * strain(0, 2);
     local(1, 2) = local(2, 1) = 2 * m.shear[2] * strain(1, 2);
-    const Matrix stress = m.axes * local * m.axes.transpose();
+
+    return {local, m.axes * local * m.axes.transpose()};
+}
+
+// Differentiate in the reference material frame. B_i maps a Cartesian
+// nodal increment to [E11,E22,E33,2E12,2E13,2E23] at this sample.
+void layer_tangent(const Material& m, const Matrix& f, const Matrix& stress, const Sample& s,
+                   Eigen::Matrix<double, 81, 81>& k) {
     const Matrix a = f * m.axes;
     const Grad g = s.g * m.axes, sg = s.g * stress;
     using B = Eigen::Matrix<double, 6, 3>;
@@ -195,14 +265,22 @@ Matrix layer_response(const Material& m, const Matrix& f, const Matrix& e, const
             k.block<3, 3>(3 * i, 3 * j) += s.weight * block;
         }
     }
-    return stress;
 }
 
 void check_orientation(const Grad& initial, const Grad& displacement);
 } // namespace
 
 Points reference(const Plate& p) {
-    Points q = Points::Zero(rows(p), 3);
+    const int count = rows(p);
+    if (p.geometry) {
+        if (p.geometry->rows() != count || !p.geometry->allFinite())
+            throw std::invalid_argument("invalid plate reference coordinates");
+        elements(p, [&](const Indices& ids) {
+            check_orientation(gather(*p.geometry, ids), Grad::Zero());
+        });
+        return *p.geometry;
+    }
+    Points q = Points::Zero(count, 3);
     for (int i = 0; i <= 2 * p.nx; ++i)
         for (int j = 0; j <= 2 * p.ny; ++j) {
             const int n = 3 * (i * (2 * p.ny + 1) + j);
@@ -215,13 +293,28 @@ Points reference(const Plate& p) {
 
 Sparse mass(const Plate& p) {
     const int n = rows(p);
-    Eigen::Matrix<double, 27, 27> local = Eigen::Matrix<double, 27, 27>::Zero();
-    for (const auto& s : rule(p, 5))
-        local.noalias() += (p.layers.empty() ? p.density : p.layers[s.layer].density) * s.weight *
-                           s.n * s.n.transpose();
+    const auto samples = rule(p, 5);
+    const auto integrate = [&](const Grad* geometry) {
+        Eigen::Matrix<double, 27, 27> local = Eigen::Matrix<double, 27, 27>::Zero();
+        for (auto s : samples) {
+            if (geometry)
+                transform(s, *geometry);
+            local.noalias() += (p.layers.empty() ? p.density : p.layers[s.layer].density) *
+                               s.weight * s.n * s.n.transpose();
+        }
+        return local;
+    };
+    const Points initial = reference(p);
+    Eigen::Matrix<double, 27, 27> local;
+    if (!p.geometry)
+        local = integrate(nullptr);
     Entries entries;
     entries.reserve(static_cast<std::size_t>(p.nx) * static_cast<std::size_t>(p.ny) * 27 * 27 * 3);
     elements(p, [&](const Indices& ids) {
+        if (p.geometry) {
+            const Grad coordinates = gather(initial, ids);
+            local = integrate(&coordinates);
+        }
         for (std::size_t i = 0; i < 27; ++i)
             for (std::size_t j = 0; j < 27; ++j)
                 for (int k = 0; k < 3; ++k)
@@ -257,26 +350,37 @@ Assembly assemble_displacement(const Plate& p, const Points& u, int order) {
     Entries entries;
     entries.reserve(static_cast<std::size_t>(p.nx) * static_cast<std::size_t>(p.ny) * 81 * 81);
     elements(p, [&](const Indices& ids) {
-        Grad local, displacement;
-        for (std::size_t i = 0; i < ids.size(); ++i) {
-            local.row(static_cast<int>(i)) = initial.row(ids[i]);
-            displacement.row(static_cast<int>(i)) = u.row(ids[i]);
-        }
+        const Grad local = gather(initial, ids), displacement = gather(u, ids);
         check_orientation(local, displacement);
         Grad internal = Grad::Zero();
         Eigen::Matrix<double, 81, 81> k = Eigen::Matrix<double, 81, 81>::Zero();
-        for (const auto& s : samples) {
+        for (const auto& base : samples) {
+            Sample mapped;
+            Matrix frame = Matrix::Identity();
+            if (p.geometry) {
+                mapped = base;
+                frame = transform(mapped, local);
+            }
+            const auto& s = p.geometry ? mapped : base;
             const Matrix du = displacement.transpose() * s.g;
             const Matrix f = Matrix::Identity() + du;
             if (!(f.determinant() > 0))
                 throw std::domain_error("inverted plate");
             const Matrix e = (du + du.transpose() + du.transpose() * du) * .5;
             Matrix stress;
-            if (materials.empty())
+            if (materials.empty()) {
                 stress = 2 * mu * e + lambda * e.trace() * Matrix::Identity();
-            else
-                stress = layer_response(materials[s.layer], f, e, s, k);
-            out.energy += .5 * s.weight * e.cwiseProduct(stress).sum();
+                out.energy += .5 * s.weight * e.cwiseProduct(stress).sum();
+            } else {
+                auto m = materials[s.layer];
+                if (p.geometry)
+                    m.axes = frame * m.axes;
+                const Matrix elastic = elastic_strain(m, p.layers[s.layer], e);
+                const auto response = constitutive(m, elastic);
+                stress = response.global;
+                out.energy += .5 * s.weight * elastic.cwiseProduct(response.material).sum();
+                layer_tangent(m, f, stress, s, k);
+            }
             internal.noalias() += s.weight * s.g * (f * stress).transpose();
             if (!materials.empty())
                 continue;
@@ -308,6 +412,42 @@ Assembly assemble_displacement(const Plate& p, const Points& u, int order) {
     if (!out.internal.allFinite() || !std::isfinite(out.energy))
         throw std::domain_error("nonfinite plate response");
     out.tangent = matrix(3 * n, entries);
+    return out;
+}
+
+LayerStress layer_stress(const Plate& p, const Points& u, int i, int j, double xi, double eta,
+                         std::size_t layer, double t) {
+    const Points initial = reference(p);
+    if (u.rows() != initial.rows() || !u.allFinite() || i < 0 || i >= p.nx || j < 0 || j >= p.ny ||
+        !(std::abs(xi) <= 1 && std::abs(eta) <= 1 && std::abs(t) <= 1))
+        throw std::invalid_argument("invalid plate stress location or displacement");
+    const auto ranges = intervals(p);
+    if (layer >= ranges.size())
+        throw std::invalid_argument("invalid stress layer");
+    const auto ids = element(p, i, j);
+    const Grad local = gather(initial, ids), displacement = gather(u, ids);
+    check_orientation(local, displacement);
+    auto sample = evaluate(p, layer, xi, eta, ranges[layer].coordinate(t), 1.);
+    Matrix frame = Matrix::Identity();
+    if (p.geometry)
+        frame = transform(sample, local);
+    const Matrix du = displacement.transpose() * sample.g;
+    if (!((Matrix::Identity() + du).determinant() > 0))
+        throw std::domain_error("inverted plate");
+    const Matrix e = (du + du.transpose() + du.transpose() * du) * .5;
+    LayerStress out{};
+    if (p.layers.empty()) {
+        const double mu = p.young / (2 * (1 + p.poisson));
+        const double lambda = 2 * mu * p.poisson / (1 - 2 * p.poisson);
+        out.global = 2 * mu * e + lambda * e.trace() * Matrix::Identity();
+        out.material = frame.transpose() * out.global * frame;
+    } else {
+        auto m = material(p.layers[layer]);
+        m.axes = frame * m.axes;
+        out = constitutive(m, elastic_strain(m, p.layers[layer], e));
+    }
+    if (!out.global.allFinite() || !out.material.allFinite())
+        throw std::domain_error("nonfinite layer stress");
     return out;
 }
 
