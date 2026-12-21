@@ -7,6 +7,7 @@ C++23で翼の空力と構造を連成し、変形と荷重を求めるソルバ
 ## 最初の実行
 
 CMake 3.25以上、C++23コンパイラ、Python 3.11以上の開発環境、vcpkgを使います。新しい本体のビルド元は `solver/` です。
+JSONの読み取りにはリポジトリ内の [nlohmann-jsonの修正版](cmake/vcpkg-ports/nlohmann-json)を使います。solver/ のvcpkg設定から参照するため、ビルドにはリポジトリ全体を取得してください。
 
 ```bash
 cmake -S solver -B build/g1 -G Ninja -DCMAKE_BUILD_TYPE=Release \
