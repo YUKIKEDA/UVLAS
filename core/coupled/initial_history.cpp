@@ -169,7 +169,8 @@ bool same(numeric::WordPair a, numeric::WordPair b) {
            std::bit_cast<Size>(a.lo) == std::bit_cast<Size>(b.lo);
 }
 InitialSolution replay(const TransientModel& model, Bytes record, const InitialLimits& limits,
-                       InitialHistoryLimits caps, Work& work) {
+                       InitialHistoryLimits caps, Work& work,
+                       const InitialForcing* expected_start) {
     work.charge();
     require(record.size() <= caps.bytes, limit);
     constexpr Size trailer = PgTraceId{}.size();
@@ -213,6 +214,24 @@ InitialSolution replay(const TransientModel& model, Bytes record, const InitialL
     const auto id = saved.current.id;
     const InitialForcing input{
         {{id, saved.current.position}, {id, velocity}, {id, load}}, wind, wind_rate};
+    if (expected_start) {
+        const auto& requested = *expected_start;
+        auto compare = [&](PgChartInput a, PgChartInput b) {
+            require(a.id == b.id && a.values.size() == b.values.size(),
+                    Code::CheckpointIncompatible);
+            for (Size i = 0; i < a.values.size(); ++i) {
+                work.charge();
+                require(a.values[i] == b.values[i], Code::CheckpointIncompatible);
+            }
+        };
+        compare(input.structure.position, requested.structure.position);
+        compare(input.structure.velocity, requested.structure.velocity);
+        compare(input.structure.load, requested.structure.load);
+        for (unsigned i = 0; i < 3; ++i)
+            require(same(input.wind[i], requested.wind[i]) &&
+                        same(input.wind_rate[i], requested.wind_rate[i]),
+                    Code::CheckpointIncompatible);
+    }
     auto fresh = take(initialize_empty(model, input, limits, work.stop));
     require(same(saved.current, fresh.plate.initial) &&
             same(saved.previous, fresh.plate.auxiliary) &&
@@ -231,13 +250,13 @@ InitialSolution replay(const TransientModel& model, Bytes record, const InitialL
     return fresh;
 }
 } // namespace
-numeric::Result<InitialSolution> restore_initial_history(const TransientModel& model, Bytes record,
-                                                         const InitialLimits& limits,
-                                                         InitialHistoryLimits caps,
-                                                         const std::stop_token& stop) noexcept {
+numeric::Result<InitialSolution>
+restore_initial_history(const TransientModel& model, Bytes record, const InitialLimits& limits,
+                        InitialHistoryLimits caps, const std::stop_token& stop,
+                        const InitialForcing* expected_start) noexcept {
     return attempt([&] {
         Work work{limits.work, stop};
-        return replay(model, record, limits, caps, work);
+        return replay(model, record, limits, caps, work, expected_start);
     });
 }
 numeric::Result<InitialHistory>

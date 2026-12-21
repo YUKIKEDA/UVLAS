@@ -24,7 +24,12 @@ def rational(n: int, d: int = 1) -> bytes:
 
 def fingerprint(group: bytes, key: bytes, value: bytes) -> str:
     record = hashlib.sha256(key + value).digest()
-    prefix = frame(b"uvlas.checkpoint.fingerprint") + frame(group) + word(1) + word(1)
+    prefix = (
+        frame(b"uvlas.checkpoint.fingerprint")
+        + frame(group)
+        + word(2 if group == b"version" else 1)
+        + word(1)
+    )
     return hashlib.sha256(prefix + frame(key) + frame(record)).hexdigest()
 
 
@@ -47,18 +52,60 @@ def verify_fingerprints(ids: dict[str, str]) -> None:
         b"J1-INIT/1",
         b"J1-ENDP/1",
         b"j1-output/1",
+        b"j1-stencil/1",
         b"execution_budget_ns_iterations_v1",
     )
     payload = b"".join(frame(v) for v in versions)
-    if ids["version"] != fingerprint(b"version", b"j1-endpoint-v1", payload):
+    if ids["version"] != fingerprint(b"version", b"j1-endpoint-v2", payload):
         raise RuntimeError("incorrect J1 codec fingerprint")
+
+
+def stencil(path: Path) -> bytes:
+    def read(name: str) -> bytes:
+        return (path / f"chunk-stencil_{name}.bin").read_bytes()
+
+    table = [v for (v,) in struct.iter_unpack("<Q", read("layout"))]
+    lengths, offsets = table[1:8], table[8:]
+    if table[0] != 1 or not offsets or offsets != sorted(set(offsets)):
+        raise RuntimeError("invalid stencil layout")
+    hi, lo = read("hi"), read("lo")
+    if len(hi) != len(lo) or len(hi) != len(offsets) * 8:
+        raise RuntimeError("incomplete two-word history")
+    parts = sorted(path.glob("chunk-stencil_[0-6]_*.bin"))
+    result = bytearray()
+    pair = 0
+    for file, size in zip(parts, lengths, strict=True):
+        raw = file.read_bytes()
+        end = len(result) + size
+        cursor = 0
+        while pair < len(offsets) and offsets[pair] < end:
+            count = offsets[pair] - len(result)
+            if count < 0:
+                raise RuntimeError("overlapping pair")
+            result.extend(raw[cursor : cursor + count])
+            cursor += count
+            index = slice(8 * pair, 8 * (pair + 1))
+            result.extend(hi[index] + lo[index])
+            pair += 1
+        count = end - len(result)
+        result.extend(raw[cursor : cursor + count])
+        pad = raw[cursor + count :]
+        if len(result) != end or len(pad) >= 8 or any(pad):
+            raise RuntimeError("incorrect block length")
+    if pair != len(offsets) or hashlib.sha256(result[:-32]).digest() != result[-32:]:
+        raise RuntimeError("incorrect endpoint reconstruction")
+    if struct.unpack_from("<QQ", result) != (0x554A31454E445001, 1):
+        raise RuntimeError("incorrect first epoch")
+    if struct.unpack_from("<dd", hi, 8) != (-2.0, 0.125):
+        raise RuntimeError("incorrect forcing")
+    return bytes(result)
 
 
 def verify_outputs(path: Path) -> None:
     manifest = json.loads((path / "manifest.json").read_bytes())
     verify_fingerprints(manifest["fingerprints"])
     names = [c["name"] for c in manifest["chunks"]]
-    if names != sorted(set(names)) or len(names) != 106:
+    if names != sorted(set(names)) or len(names) != 116:
         raise RuntimeError("unexpected output table")
     if {f"chunk-{n}.bin" for n in names} != {p.name for p in path.glob("chunk-*")}:
         raise RuntimeError("chunk set mismatch")
@@ -76,7 +123,7 @@ def verify_outputs(path: Path) -> None:
         raise RuntimeError("incorrect execution limits")
     if not 6000000000 <= used < ns:
         raise RuntimeError("incorrect execution budget")
-    if digest != hashlib.sha256((path / "first.bin").read_bytes()).digest():
+    if digest != hashlib.sha256(stencil(path)).digest():
         raise RuntimeError("budget refers to a different endpoint")
     for word in ("hi", "lo"):
         data = (path / f"chunk-j1_dh_gamma_m2_s2_{word}.bin").read_bytes()

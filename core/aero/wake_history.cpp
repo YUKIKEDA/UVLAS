@@ -59,6 +59,8 @@ struct Writer {
     WakeBytes* output{};
     Bytes expected{};
     bool compare{};
+    std::vector<U>* offsets{};
+    U length{}, max_pairs{};
     void word(U x) {
         p1::check(stop);
         check(remaining >= 8, compare ? corrupt : limit);
@@ -83,6 +85,10 @@ struct Writer {
         word(std::bit_cast<U>(x));
     }
     void pair(WordPair x) {
+        if (offsets) {
+            check(offsets->size() < max_pairs, limit);
+            offsets->push_back(length - remaining);
+        }
         real(x.hi);
         real(x.lo);
     }
@@ -348,6 +354,23 @@ struct WakeHistoryCodec {
         return std::move(*rebuilt);
     }
 };
+numeric::Result<std::vector<U>> wake_pair_offsets(const WakeGrowth& state,
+                                                  numeric::Generation generation, Bytes input,
+                                                  U max_pairs, std::stop_token stop) noexcept {
+    return guarded([&] {
+        p1::check(stop);
+        check(input.size() >= 32);
+        const auto bytes = input.first(input.size() - 32);
+        check(std::ranges::equal(digest(bytes, stop), input.last(32)));
+        std::vector<U> offsets;
+        offsets.reserve(std::min<U>(bytes.size() / 16, max_pairs));
+        Writer verifier{bytes.size(), stop,     nullptr,      bytes,
+                        true,         &offsets, bytes.size(), max_pairs};
+        WakeHistoryCodec::encode(verifier, state, generation);
+        check(verifier.remaining == 0);
+        return offsets;
+    });
+}
 numeric::Result<WakeBytes> save_wake_history(const WakeGrowth& s, numeric::Generation generation,
                                              WakeHistoryLimits limits,
                                              std::stop_token stop) noexcept {

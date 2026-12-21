@@ -5,6 +5,7 @@
 #include "io/endpoint_chunks.hpp"
 #include "io/execution_chunk.hpp"
 #include "io/j1_fingerprints.hpp"
+#include "io/stencil_chunks.hpp"
 #include "structure/pg_history_detail.hpp"
 
 #include <boost/hash2/sha2.hpp>
@@ -271,12 +272,26 @@ TEST_CASE("J1 fingerprints bind the prepared run including future input", "[IO4-
     samples[1].external.values = {};
     REQUIRE_FALSE(io::j1_fingerprints(run, cap));
 }
-void write_outputs(const Trial& t, const j1::TransientAction& a, const j1::EndpointPolicy& p,
-                   Bytes image, const Budget& run, const PgValues& future) {
-    const auto result = take(j1::recover_endpoint(t.model, t.input(), a, p.recovery));
-    auto chunks = take(io::endpoint_chunks(t.model, a, result, chunk_limits));
-    chunks.push_back(take(io::execution_chunk(image, run)));
+constexpr io::StencilLimits stencil_plan{storage, chunk_limits};
+void write_outputs(const Trial& t, Bytes image, const Budget& run, const PgValues& future) {
     const PreparedRun inputs(t, future);
+    const auto chunks = take(io::j1_chunks(inputs.view(), t.key, {1}, image, run, stencil_plan));
+    REQUIRE(std::ranges::is_sorted(chunks, {}, &io::CheckpointChunk::name));
+    const auto& saved = chunks.front();
+    constexpr uvlas::numeric::ExecutionLimit current{7200000000000ULL, 30};
+    const auto validated = Budget::Clock::now();
+    REQUIRE_FALSE(io::resume_execution(saved, image, validated, {1, 30}));
+    REQUIRE_FALSE(io::resume_execution(saved, image.first(image.size() - 1), validated, current));
+    auto invalid = saved;
+    invalid.bytes[24] ^= 1;
+    REQUIRE_FALSE(io::resume_execution(invalid, image, validated, current));
+    invalid = saved;
+    invalid.shape = {3, 3};
+    REQUIRE_FALSE(io::resume_execution(invalid, image, validated, current));
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    REQUIRE_FALSE(
+        io::resume_execution(saved, image, validated, current, {}, cancelled.get_token()));
     const auto manifest = take(io::encode_j1_manifest(inputs.view(), chunks, manifest_plan));
     for (const auto& c : chunks)
         write_image(("chunk-" + c.name + ".bin").c_str(), c.bytes);
@@ -322,12 +337,12 @@ TEST_CASE("Write continuous J1 images", "[.process][IO4-06][J1-D08]") {
     const auto initial = start(t, p);
     const auto a = balanced(t, &run);
     const auto image = take(j1::save_endpoint(t.model, Bytes(initial), forcing(t), a, p, storage));
-    write_image("first.bin", image);
+
     auto second = t;
     second.parent = a.candidate;
     second_trial(second);
     manufacture(second);
-    write_outputs(t, a, p, image, run, second.f);
+    write_outputs(t, image, run, second.f);
     const std::stop_token stop;
     trace_detail::Work work{cap, stop};
     Archive load;
@@ -352,36 +367,63 @@ TEST_CASE("Resume J1 from the first image", "[.process][IO4-06][J1-D08]") {
     t.f = reader.values(t.f.size());
     auto future = reader.values(t.f.size());
     REQUIRE(reader.bytes.empty());
-    const auto chunks = read_outputs(t, future);
-    const auto image = read_image("first.bin");
-    REQUIRE(chunks.size() == 106);
-    const auto& saved = chunks.front();
-    constexpr uvlas::numeric::ExecutionLimit current{7200000000000ULL, 30};
-    auto run = take(io::resume_execution(saved, image, validated, current));
-    REQUIRE_FALSE(io::resume_execution(saved, load, validated, current));
-    REQUIRE_FALSE(io::resume_execution(saved, image, validated, {1, 30}));
-    auto invalid = saved;
-    invalid.bytes[24] ^= 1;
-    REQUIRE_FALSE(io::resume_execution(invalid, image, validated, current));
-    invalid = saved;
-    invalid.shape = {3, 3};
-    REQUIRE_FALSE(io::resume_execution(invalid, image, validated, current));
+    auto chunks = read_outputs(t, future);
+    REQUIRE(chunks.size() == 116);
+    const PreparedRun inputs(t, future);
+    const io::ResumeBudget resume{validated, {7200000000000ULL, 30}};
+    auto resumed = take(io::resume_j1_chunks(inputs.view(), chunks, resume, stencil_plan));
+    auto changed_start = inputs.view();
+    changed_start.start.wind_rate[2].lo = 1e-30;
+    auto mismatch = io::resume_j1_chunks(changed_start, chunks, resume, stencil_plan);
+    REQUIRE_FALSE(mismatch);
+    REQUIRE(mismatch.error().code == Code::CheckpointIncompatible);
+    auto& first = resumed.endpoint;
+    auto& run = resumed.execution;
+    auto limited = stencil_plan;
+    limited.history.bytes = 12;
+    const auto exhausted = io::resume_j1_chunks(inputs.view(), chunks, resume, limited);
+    REQUIRE_FALSE(exhausted);
+    REQUIRE(exhausted.error().code == Code::ResourceExceeded);
     std::stop_source cancelled;
     cancelled.request_stop();
-    REQUIRE_FALSE(
-        io::resume_execution(saved, image, validated, current, {}, cancelled.get_token()));
-    const auto first =
-        take(j1::restore_endpoint(t.model, t.key, {1}, forcing(t), image, policy(), storage));
-    REQUIRE(io::check_endpoint_chunks(t.model, first.action, first.recovered,
-                                      std::span(chunks).subspan(1), chunk_limits));
+    const auto stopped =
+        io::resume_j1_chunks(inputs.view(), chunks, resume, stencil_plan, cancelled.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
+    auto mutate = [&](const char* name, std::size_t offset) {
+        auto it = std::ranges::find(chunks, name, &io::CheckpointChunk::name);
+        REQUIRE(it != chunks.end());
+        const auto backup = *it;
+        it->bytes.at(offset) ^= 1;
+        it->sha256 = shell::history_detail::checksum(it->bytes, work);
+        const auto result = io::resume_j1_chunks(inputs.view(), chunks, resume, stencil_plan);
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == Code::CheckpointCorrupt);
+        *it = backup;
+    };
+    mutate("stencil_lo", 0);
+    mutate("stencil_layout", 64);
+    mutate("stencil_1_prior_plate", 0);
+    mutate("stencil_5_wake", 0);
     const auto record = take(run.inspect({}));
     REQUIRE(record.limit.iterations == 20);
     REQUIRE(record.limit.nanoseconds == 3600000000000ULL);
     REQUIRE(record.spent.iterations == 19);
     REQUIRE(record.spent.nanoseconds >= 6000000000ULL);
     t.parent = first.recovered.candidate;
-    t.f = std::move(future);
-    write_image("resumed.bin", next_image(t, first.current, run));
+    Trial next = t;
+    next.f = future;
+    const auto second = next_image(next, first.current, run);
+    write_image("resumed.bin", second);
+    // The second checkpoint carries a regular prior stencil, not the startup block.
+    const auto regular =
+        take(io::j1_chunks(inputs.view(), next.key, {2}, second, run, stencil_plan));
+    const auto again = take(io::resume_j1_chunks(
+        inputs.view(), regular, {Budget::Clock::now(), resume.current}, stencil_plan));
+    REQUIRE(again.endpoint.recovered.candidate->wake()->epoch().value == 2);
+    REQUIRE(again.endpoint.action.parent->wake()->epoch().value == 1);
+    REQUIRE(again.endpoint.action.parent->current().position ==
+            first.recovered.candidate->current().position);
     REQUIRE(run.begin_iteration({}));
     REQUIRE_FALSE(run.begin_iteration({}));
 }

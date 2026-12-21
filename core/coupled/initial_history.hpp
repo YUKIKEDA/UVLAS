@@ -15,5 +15,6 @@ save_initial_history(const TransientModel&, const InitialForcing&, const Initial
                      const std::stop_token& stop = {}) noexcept;
 [[nodiscard]] numeric::Result<InitialSolution>
 restore_initial_history(const TransientModel&, std::span<const unsigned char>, const InitialLimits&,
-                        InitialHistoryLimits, const std::stop_token& stop = {}) noexcept;
+                        InitialHistoryLimits, const std::stop_token& stop = {},
+                        const InitialForcing* expected_start = nullptr) noexcept;
 } // namespace uvlas::coupled::j1
