@@ -110,20 +110,27 @@ numeric::Result<StepPrediction> predict_transient(const TransientModel& model,
     });
 }
 numeric::Result<AcceptedStep> advance_transient(const TransientModel& model, const AdvanceInput& x,
-                                                const AdvanceLimits& c,
-                                                const std::stop_token& stop) noexcept {
+                                                const AdvanceLimits& c, const std::stop_token& stop,
+                                                numeric::ExecutionBudget* execution) noexcept {
     return attempt([&] {
+        const auto check = [&] {
+            if (execution)
+                (void)take(execution->inspect(stop));
+            else if (stop.stop_requested())
+                throw Failure(Code::Cancelled, "j1.advance");
+        };
+        check();
         const auto guess = take(predict_transient(model, x, c, stop));
         const TransientSeed seed{
             x.parent, guess.key, {x.parent->current().id, guess.position}, x.load, guess.positions,
             x.wind,   x.origin};
-        auto step = take(solve_transient(model, seed, c.solve, stop));
+        auto step = take(solve_transient(model, seed, c.solve, stop, execution));
+        check();
         const RecoveryLimits limits{
             c.solve.endpoint,  c.max_unknowns, c.work, 0, Rational(c.solve.force_tolerance),
             c.acceleration_gap};
         auto recovered = take(recover_step(model, seed, step, limits, stop));
-        if (stop.stop_requested())
-            throw Failure(Code::Cancelled, "j1.advance");
+        check();
         return AcceptedStep{std::move(step), std::move(recovered)};
     });
 }
