@@ -1,6 +1,7 @@
 #include "structure/pg_dynamics.hpp"
 
 #include "structure/pg_plate_detail.hpp"
+#include "structure/pg_stiffness.hpp"
 
 #include <utility>
 
@@ -176,6 +177,64 @@ struct Step {
                 balance(std::move(a), std::move(f), x.load)};
     }
 };
+struct Internal {
+    PgValues position, direction, force, variation;
+    Q width{}, derivative_width{};
+};
+Internal evaluate_internal(const DynamicPlate& p, PgChartInput position, PgChartInput direction,
+                           PlateLimits limits, std::optional<PgTraceLimits> projection,
+                           Work& work) {
+    if (!projection) {
+        auto a = take(plate_action(p.trial, position, direction, {}, limits, work.stop));
+        return {std::move(a.position), std::move(a.direction), std::move(a.residual.internal),
+                std::move(a.linearized.internal)};
+    }
+    const auto& chart = p.trial.chart;
+    Internal out;
+    out.position = take(chart.position(position, limits.chart, work.stop));
+    out.direction = take(chart.tangent(direction, limits.chart, work.stop));
+    const auto full = take(PlateStiffness::original(p.trial, 256, limits, work.stop));
+    const auto matrix =
+        take(full.assemble({chart.equations().data().id, out.position}, *projection, work.stop));
+    const auto n = out.position.size();
+    storage<PgTriple>(work, 2 * n, 3);
+    out.force.resize(n);
+    out.variation.resize(n);
+    Q magnitude{};
+    PlateInteger common = 1;
+    for (const auto& row : out.direction)
+        for (const auto& x : row) {
+            magnitude += abs(x);
+            const auto den = denominator(x);
+            common = (common / boost::multiprecision::gcd(common, den)) * den;
+            if (boost::multiprecision::msb(common) >= work.cap.integer_bits)
+                throw Code::ResourceExceeded;
+        }
+    out.width = matrix.force_error;
+    out.derivative_width = matrix.tangent_error * magnitude;
+    work.check(out.width);
+    work.check(out.derivative_width);
+    storage<PlateInteger>(work, matrix.order, 1);
+    std::vector<PlateInteger> scaled(matrix.order);
+    for (std::size_t i = 0; i < scaled.size(); ++i) {
+        const auto& x = out.direction.at(i / 3)[i % 3];
+        scaled[i] = numerator(x) * (common / denominator(x));
+    }
+    const Q scale = matrix.scale / common;
+    for (std::size_t i = 0; i < scaled.size(); ++i) {
+        work.charge(scaled.size());
+        out.force.at(i / 3)[i % 3] = matrix.force.at(i) * matrix.scale;
+        PlateInteger sum = 0;
+        if (magnitude != 0)
+            for (std::size_t j = 0; j < scaled.size(); ++j) {
+                const auto hi = std::max(i, j), lo = std::min(i, j);
+                sum += matrix.tangent.at(hi * (hi + 1) / 2 + lo) * scaled[j];
+            }
+        out.variation.at(i / 3)[i % 3] = sum * scale;
+        work.check(out.variation.at(i / 3)[i % 3]);
+    }
+    return out;
+}
 } // namespace
 numeric::Result<PgValues> plate_mass(const PlateTrial& p, const Q& density, PgChartInput x,
                                      PgTraceLimits limits, const std::stop_token& stop) noexcept {
@@ -218,7 +277,8 @@ numeric::Result<PlateStart> plate_start(const DynamicPlate& p, const Q& time, Pl
 numeric::Result<DynamicPair> plate_bdf2(const DynamicPlate& p, const Q& time, PlateEndpoint x,
                                         PlateEndpoint dx, PlateStencil history,
                                         std::optional<PlateStencil> dh, PlateLimits limits,
-                                        const std::stop_token& stop) noexcept {
+                                        const std::stop_token& stop,
+                                        std::optional<PgTraceLimits> projection) noexcept {
     return attempt([&] {
         Work w{limits.integration, stop};
         Step s(p, time, limits, w);
@@ -230,10 +290,10 @@ numeric::Result<DynamicPair> plate_bdf2(const DynamicPlate& p, const Q& time, Pl
             if (dh->earlier.origin != history.earlier.origin)
                 throw Code::InvalidInput;
         }
-        auto plate = take(plate_action(p.trial, x.position, dx.position, {}, limits, stop));
-        return DynamicPair{
-            s.action(x, history, std::move(plate.position), std::move(plate.residual.internal)),
-            s.action(dx, dh, std::move(plate.direction), std::move(plate.linearized.internal))};
+        auto plate = evaluate_internal(p, x.position, dx.position, limits, projection, w);
+        return DynamicPair{s.action(x, history, std::move(plate.position), std::move(plate.force)),
+                           s.action(dx, dh, std::move(plate.direction), std::move(plate.variation)),
+                           plate.width, plate.derivative_width};
     });
 }
 } // namespace uvlas::structure::shell

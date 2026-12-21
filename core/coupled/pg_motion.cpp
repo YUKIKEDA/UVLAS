@@ -183,6 +183,8 @@ void nodal_speed(MovingWing& out, const std::vector<PgTriple>& expected, const Q
             out.direction_error.speed = std::max(out.direction_error.speed, error);
         }
 }
+} // namespace
+namespace grid {
 std::pair<Q, Q> read(const aero::detail::P1Enclosure& x) {
     if (!std::isfinite(x.radius) || x.radius < 0 || x.exponent < -32768 || x.exponent > 32768)
         throw Failure(Code::PrecisionUnresolved, "j1.motion.enclosure");
@@ -191,6 +193,8 @@ std::pair<Q, Q> read(const aero::detail::P1Enclosure& x) {
     const Q scale = x.exponent < 0 ? Q(1, power) : Q(power);
     return {exact(x.center) * scale, Q(x.radius) * scale};
 }
+} // namespace grid
+namespace {
 PlateForces extract(const MovingWing& map, std::span<const aero::detail::VertexLoad> vertices,
                     std::span<const aero::detail::GeneralizedLoad> forces, grid::Work& w) {
     const auto n = map.value.kinematics->motion().dofs.size();
@@ -208,7 +212,7 @@ PlateForces extract(const MovingWing& map, std::span<const aero::detail::VertexL
         if (vertices[i].point != points[i].id)
             throw Failure(Code::InvalidInput, "j1.motion.vertex");
         for (unsigned k = 0; k < 3; ++k) {
-            const auto [value, width] = read(vertices[i].force[k]);
+            const auto [value, width] = grid::read(vertices[i].force[k]);
             const auto row = 3 * i + k;
             for (auto j = rows.offsets[row]; j < rows.offsets[row + 1]; ++j) {
                 w.tick();
@@ -228,7 +232,7 @@ PlateForces extract(const MovingWing& map, std::span<const aero::detail::VertexL
         w.tick();
         if (forces[i].coordinate.value != i)
             throw Failure(Code::InvalidInput, "j1.motion.force");
-        auto [value, width] = read(forces[i].force);
+        auto [value, width] = grid::read(forces[i].force);
         if (abs(value - replay.force[i / 3][i % 3]) > width + replay.width[i / 3][i % 3])
             throw Failure(Code::PrecisionUnresolved, "j1.motion.work");
         out.force[i / 3][i % 3] = std::move(value);

@@ -60,7 +60,7 @@ struct Assembled {
 // subsequent L^-T solves for original multipliers only, not free loads.
 // Absolute factors may overestimate uncertainty but cannot cancel it.
 Assembled assemble(const PgSparseChart& chart, PgChartInput external, const PlateForces& air,
-                   const ForceCaps& caps, Work& work) {
+                   const ForceCaps& caps, Work& work, const Rational& internal_width = 0) {
     const auto& d = chart.data();
     const auto n = chart.equations().data().columns;
     validate(external, d.id, n, work);
@@ -71,6 +71,8 @@ Assembled assemble(const PgSparseChart& chart, PgChartInput external, const Plat
     auto force = air.force;
     for (std::size_t i = 0; i < n; ++i) {
         add(force[i], external.values[i], 1, work);
+        for (auto& x : widths[i])
+            x += internal_width;
         for (const auto& x : widths[i])
             if (x < 0 || x > caps.original)
                 throw Failure(Code::PrecisionUnresolved, "j1.force_width");
@@ -255,7 +257,15 @@ transient_action(const TransientModel& model, const TransientInput& x, const Tra
         auto structure_result = take(plate_bdf2(
             model.plate, x.time, {state.position, state.velocity, {chart.data().id, f.total}},
             {delta.position, delta.velocity, {chart.data().id, df.total}},
-            {parent.current(), parent.earlier()}, {}, limits.plate, stop));
+            {parent.current(), parent.earlier()}, {}, limits.plate, stop, limits.projection));
+        if (limits.projection) {
+            f.width = assemble(chart, state.load, loads.value, limits.value, work,
+                               structure_result.internal_width)
+                          .width;
+            df.width = assemble(chart, delta.load, loads.derivative, limits.derivative, work,
+                                structure_result.derivative_width)
+                           .width;
+        }
         const auto& endpoint = structure_result.value.endpoint;
         storage<PgTriple>(work, 2 * (endpoint.position.size() + endpoint.velocity.size()), 3);
         auto next = FrameBuilder::make(model, x.key, flow_result.value.candidate, endpoint,

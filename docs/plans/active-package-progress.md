@@ -21,7 +21,7 @@
 |---|---|---|
 | G1 入力 | [R-05の3形式](../../core/io/test_traction_plate.cpp)で単層矩形板の変位・反力・モーメント、層内応力、質量・重心・慣性を照合。[試験用の逆反復](../../core/io/test_traction_mode.cpp)で第1軸モードが独立解の631.867089 Hzと一致 | 公開入口への接続、曲面・積層と時変荷重の照合 |
 | G1 静的平衡 | [片持ち板](../../core/io/test_static_plate.cpp)の迎角0度・±1度で7観測量を計算。CLI・Pythonでは準備まで確認 | 指定後流の刻みを公開入力に定義し、両入口で連成実行 |
-| G3 過渡 | [空後流の初期求解](../../core/coupled/test_initial_j1.cpp)でPG平板の加速度、循環微分、反力を独立積分と照合。各時刻の原残差と方向微分も確認 | 強連成BDF2の反復と受理後の加速度・荷重 |
+| G3 過渡 | [空後流の初期求解](../../core/coupled/test_initial_j1.cpp)で加速度と循環微分を照合。[法線方向の突風](../../core/coupled/test_transient_j1.cpp)でPG平板と自由後流の連成反復が収束 | 受理後の物理加速度・荷重と入力イベントの照合 |
 | G3 再開 | [連成履歴](../../core/coupled/test_parent_replay.cpp)を復元して次の試行を照合。指定後流で3刻み、自由後流で2刻みを確認 | 連成モデル用の7群の項目を確定し、全履歴を保存・復元 |
 
 G2では梁の独立検証、G4では既知の全根との照合を終えた。G5の実測とG6の実験合否は5.3〜5.4、6.3に残る。
@@ -86,7 +86,7 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | 3.3c | 3.3a、3.3b | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [移動格子と荷重](../../core/coupled/test_pg_motion.cpp)で位置・速度、仮想仕事、荷重の方向微分を検証。CI待ち |
 | 3.3d | 3.3c | [作業中 #844](https://github.com/YUKIKEDA/UVLAS/pull/844) | [連成残差と方向微分](../../core/coupled/test_transient_j1.cpp)で自由後流の同時摂動、指定後流の2刻みを検証。CI待ち |
 | 3.3e | 3.3c、3.1 | [作業中 #847](https://github.com/YUKIKEDA/UVLAS/pull/847) | 初期循環ゼロの空後流で付加質量を含む439未知量の加速度・循環微分・反力を独立積分と照合。CI待ち |
-| 3.3f | 3.3d | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | 強連成Newton反復で変位・後流位置を同時に更新し、元の全残差と棄却後の再試行を検証する |
+| 3.3f | 3.3d | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [強連成Newton反復](../../core/coupled/transient_newton.cpp)で変位・後流位置を同時に更新。微小突風、後流2刻み、予算切れ後の再試行、厳密な内力・接線と射影誤差上限を照合。CI待ち |
 | 3.3g | 3.3d、3.3e | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | 端点の力の釣合いから物理加速度と支持反力を回復し、速度の離散微分との差を検証する |
 | 3.3 | 3.3e、3.3f、3.3g | 待ち | 強連成BDF2で突風、規定運動、外力、イベント前後の履歴と受理後の物理加速度・荷重を照合 |
 | 3.4a | 1.5 | [作業中 #831](https://github.com/YUKIKEDA/UVLAS/pull/831) | [保存前後の消費時間と総反復数](../../core/numeric/test_execution.cpp)を検証。CI待ち |

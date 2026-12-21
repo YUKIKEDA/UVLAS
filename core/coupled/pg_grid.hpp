@@ -28,6 +28,7 @@ struct Mesh {
 Mesh build(const structure::PgGlobalPatch&, PlateGrid, bool steady, const MappingLimits&, Work&);
 numeric::WordPair pack(const structure::Rational&, structure::Rational&,
                        const structure::Rational&);
+std::pair<structure::Rational, structure::Rational> read(const aero::detail::P1Enclosure&);
 struct Variations {
     std::span<const structure::PgTriple> direction;
     std::vector<aero::detail::PointVariation> points;

@@ -40,6 +40,8 @@ struct DynamicAction {
 };
 struct DynamicPair {
     DynamicAction value, derivative;
+    Rational internal_width{},
+        derivative_width{}; // per original Cartesian row, before chart transpose
 };
 // SH-D03. Consistent Cartesian action without projecting onto a support.
 [[nodiscard]] numeric::Result<PgValues> plate_mass(const PlateTrial&, const Rational& density,
@@ -58,5 +60,5 @@ struct DynamicPair {
 [[nodiscard]] numeric::Result<DynamicPair>
 plate_bdf2(const DynamicPlate&, const Rational& time, PlateEndpoint, PlateEndpoint direction,
            PlateStencil, std::optional<PlateStencil> history_direction, PlateLimits,
-           const std::stop_token& stop = {}) noexcept;
+           const std::stop_token& stop = {}, std::optional<PgTraceLimits> projection = {}) noexcept;
 } // namespace uvlas::structure::shell

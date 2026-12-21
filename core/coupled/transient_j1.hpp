@@ -20,6 +20,8 @@ struct TransientLimits {
     aero::detail::UnsteadyLimits flow;
     double tangent_residual_scale;
     ForceCaps value, derivative;
+    // Optional bounded 256-bit projection of the same continuous PG moments.
+    std::optional<structure::PgTraceLimits> projection{};
 };
 struct InitialFrame {
     structure::shell::PlateEndpoint structure; // total force at t=0

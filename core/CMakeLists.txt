@@ -76,6 +76,7 @@ add_library(uvlas_operators STATIC
     coupled/static_j1.cpp
     coupled/pg_motion.cpp
     coupled/transient_j1.cpp
+    coupled/transient_newton.cpp
     coupled/static_newton.cpp
     coupled/pg_transfer.cpp
     coupled/pg_wing.cpp
