@@ -1,23 +1,16 @@
 # ロードマップ
 
-**今**：NEW-00　[新しいUVLASの設計](plans/solver-redesign.md)と[独立試作](verification/new-solver/report.md)。次はG1の片持ち翼で静的連成を解く。
+**今**　NEW-00　[採用判断の監査](plans/theory-audit.md)と[実装の再設計](plans/solver-redesign.md)をレビュー中。[WBS](plans/active-package-progress.md)の先行条件がない作業は並行できる。
 
-| ID | 種類 | 題 | Issue | 状態 |
-|---|---|---|---|---|
-| NEW-00 | Design | 実務規模から計算方式を設計 | [#696](https://github.com/YUKIKEDA/UVLAS/issues/696) | レビュー中 |
-
-[新しいWBS](plans/active-package-progress.md)で製品の6到達点と直近の実装を管理する。製品要求と利用者の決定を維持し、旧実装とその内部仕様、過去の受入判定を新しいソルバーの前提から外した。
-
-```mermaid
-flowchart LR
-    D[新規設計] --> A[G1 静的連成]
-    A --> B[G2 実構造]
-    A --> C[G3 過渡と再開]
-    B --> F[G4 フラッタ探索]
-    C --> F
-    F --> G[G5 実務性能]
-    G --> H[G6 配布と受入]
-```
+| ID | 対象 | 状態 |
+|---|---|---|
+| NEW-00 | [#696](https://github.com/YUKIKEDA/UVLAS/issues/696) 採用済みの理論を維持した新実装の設計 | レビュー中 |
+| G1 | PG-ANCFとUVLMの静的連成 | 未完了 |
+| G2 | 曲面・積層・梁・接合、3入力形式 | 未完了 |
+| G3 | J1過渡・後流・再開 | 未完了 |
+| G4 | 全履歴の安定性と速度探索 | 未完了 |
+| G5 | 実PG・全後流の全探索性能 | 未完了 |
+| G6 | 実験・配布・実務受入 | 未完了 |
 
 <details>
 <summary>過去のロードマップとIssueの記録（以下の状態と依存関係は旧実装のもの）</summary>

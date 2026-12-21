@@ -4,7 +4,7 @@
 
 ## 現在地
 
-[実務規模から新規設計](docs/plans/solver-redesign.md)した。独立した[設計試作](docs/verification/new-solver/report.md)で静的な双方向連成を解き、空力と構造の計算費用を測定した。新しい製品版の精度・性能は未認定。
+[採用済みの理論](docs/plans/theory-audit.md)を維持し、[実装を再設計](docs/plans/solver-redesign.md)した。Q9試作は製品の認定と進捗から除外した。
 
 [ロードマップ](docs/roadmap.md)と[WBS](docs/plans/active-package-progress.md)に従って開発する。既存のビルドと試験は旧実装のもの。
 
