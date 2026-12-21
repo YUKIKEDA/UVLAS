@@ -41,6 +41,20 @@ def reject(path, code):
             raise AssertionError("failure exposed a value")
 
 
+provenance = command("--build-info")
+assert provenance.returncode == 0, provenance
+info = json.loads(provenance.stdout)
+assert info["schema"] == "uvlas.build-info/1" and info["comparable"]
+assert info["dependencies"]["eigen"] == "5.0.1"
+assert (
+    len(bytes.fromhex(info["source_sha256"])) == len(bytes.fromhex(info["settings_sha256"])) == 32
+)
+assert info["runtime"] and info["compiler"] and info["platform_key"]
+assert len(info["commit"]) == 40 and isinstance(info["uncommitted_changes"], bool)
+assert command("--build-info", "extra").returncode == 2
+if binding:
+    assert json.loads(uvlas.build_info().value) == info
+
 root = Path(__file__).resolve().parents[2]
 oracle = runpy.run_path(str(root / "docs/verification/IM-06/check-static-observation-example.py"))
 

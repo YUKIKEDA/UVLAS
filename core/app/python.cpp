@@ -1,3 +1,4 @@
+#include "app/build_info.hpp"
 #include "app/catalog.hpp"
 #include "app/prepare.hpp"
 #include "app/python_snapshot.hpp"
@@ -70,6 +71,14 @@ PYBIND11_MODULE(uvlas, m) {
                 return *f;
             throw py::value_error("No failure");
         });
+    m.def("build_info", [] {
+        return invoke([]() -> numeric::Result<std::string> {
+            auto result = app::build_info();
+            if (!result)
+                return std::unexpected(result.error());
+            return std::move(result->json);
+        });
+    });
     m.def(
         "case_from_dict",
         [](py::handle document, const std::optional<std::filesystem::path>& root) -> Reply {

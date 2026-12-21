@@ -27,7 +27,7 @@ def fingerprint(group: bytes, key: bytes, value: bytes) -> str:
     prefix = (
         frame(b"uvlas.checkpoint.fingerprint")
         + frame(group)
-        + word(2 if group == b"version" else 1)
+        + word(3 if group == b"version" else 1)
         + word(1)
     )
     return hashlib.sha256(prefix + frame(key) + frame(record)).hexdigest()
@@ -54,9 +54,10 @@ def verify_fingerprints(ids: dict[str, str]) -> None:
         b"j1-output/1",
         b"j1-stencil/1",
         b"execution_budget_ns_iterations_v1",
+        b"execution_environment_v1",
     )
     payload = b"".join(frame(v) for v in versions)
-    if ids["version"] != fingerprint(b"version", b"j1-endpoint-v2", payload):
+    if ids["version"] != fingerprint(b"version", b"j1-endpoint-v3", payload):
         raise RuntimeError("incorrect J1 codec fingerprint")
 
 
@@ -105,7 +106,7 @@ def verify_outputs(path: Path) -> None:
     manifest = json.loads((path / "manifest.json").read_bytes())
     verify_fingerprints(manifest["fingerprints"])
     names = [c["name"] for c in manifest["chunks"]]
-    if names != sorted(set(names)) or len(names) != 116:
+    if names != sorted(set(names)) or len(names) != 117:
         raise RuntimeError("unexpected output table")
     if {f"chunk-{n}.bin" for n in names} != {p.name for p in path.glob("chunk-*")}:
         raise RuntimeError("chunk set mismatch")
@@ -117,6 +118,19 @@ def verify_outputs(path: Path) -> None:
             raise RuntimeError("incorrect chunk hash")
     if struct.unpack("<Q", (path / "chunk-j1_quality_recovered.bin").read_bytes()) != (1,):
         raise RuntimeError("missing discrete recovery quality")
+    raw = (path / "chunk-execution_environment_v1.bin").read_bytes()
+    revision, length = struct.unpack_from("<QQ", raw)
+    if revision != 1 or len(raw) != 16 + length + (-length % 8) or any(raw[16 + length :]):
+        raise RuntimeError("invalid environment framing")
+    env = json.loads(raw[16 : 16 + length])
+    if (
+        env["schema"] != "uvlas.build-info/1"
+        or not env["comparable"]
+        or not env["runtime"]
+        or env["workers"] != 1
+        or env["mxcsr_control"] != 0x1F80
+    ):
+        raise RuntimeError("invalid environment")
     record = (path / "chunk-execution_budget_ns_iterations_v1.bin").read_bytes()
     version, ns, count, used, iterations, digest = struct.unpack("<5Q32s", record)
     if (version, ns, count, iterations) != (1, 3600000000000, 20, 19):

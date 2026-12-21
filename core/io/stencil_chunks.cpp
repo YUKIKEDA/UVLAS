@@ -1,5 +1,6 @@
 #include "io/stencil_chunks.hpp"
 
+#include "io/environment_chunk.hpp"
 #include "structure/pg_history_detail.hpp"
 
 #include <limits>
@@ -190,10 +191,14 @@ numeric::Result<Chunks> j1_chunks(const J1RunView& run, coupled::transfer::Key k
             take(j1::endpoint_layout(endpoint, force, run.replay, image, limits.history, stop));
         (void)take(execution.inspect(stop));
         auto blocks = split(image, plan, work, limits.chunks);
+        auto environment = take(environment_chunk(
+            std::min(limits.chunks.chunk_bytes, limits.chunks.total_bytes), stop));
+        charge(limits.chunks, environment.bytes.size());
         charge(limits.chunks, 72);
         auto out = take(
             endpoint_chunks(run.model, endpoint.action, endpoint.recovered, limits.chunks, stop));
         auto record = take(execution_chunk(image, execution, stop));
+        out.insert(out.begin(), std::move(environment));
         out.insert(out.begin(), std::move(record));
         for (auto& c : blocks)
             out.push_back(std::move(c));
@@ -208,9 +213,12 @@ numeric::Result<RestartedJ1> resume_j1_chunks(const J1RunView& run,
         Work work{limits.chunks.work, stop};
         work.charge();
         require(chunks.size() <= limits.chunks.chunks, limit);
-        require(chunks.size() > names.size() + 1);
+        require(chunks.size() > names.size() + 2);
         const auto blocks = chunks.last(names.size());
         charge(limits.chunks, chunks.front().bytes.size());
+        charge(limits.chunks, chunks[1].bytes.size());
+        if (auto env = check_environment(chunks[1], stop); !env)
+            throw env.error();
         for (const auto& c : blocks)
             charge(limits.chunks, c.bytes.size());
         j1::EndpointLayout plan;
@@ -227,7 +235,7 @@ numeric::Result<RestartedJ1> resume_j1_chunks(const J1RunView& run,
                                                   limits.history, stop, &run.start));
         require(plan == take(j1::endpoint_layout(endpoint, force, run.replay, image, limits.history,
                                                  stop)));
-        const auto outputs = chunks.subspan(1, chunks.size() - 1 - blocks.size());
+        const auto outputs = chunks.subspan(2, chunks.size() - 2 - blocks.size());
         auto verified = check_endpoint_chunks(run.model, endpoint.action, endpoint.recovered,
                                               outputs, limits.chunks, stop);
         if (!verified)
