@@ -61,7 +61,7 @@ pg::PgTriple rotate(const pg::PgFrame& world, const pg::PgTriple& x) {
 }
 TEST_CASE("Three R-05 inputs recover the analytical displacement and six support components from "
           "PG equilibrium",
-          "[IO4-03][IO4-04][SH-D04][SH-D05][FD-09]") {
+          "[IO4-03][IO4-04][SH-D03][SH-D04][SH-D05][FD-09]") {
     const Q tolerance(1, 1000000000000LL);
     const PlateNewton controls{1000000,    2,  tolerance, tolerance, tolerance,
                                Q(1, 2048), 30, 12,        trace};
@@ -123,6 +123,7 @@ TEST_CASE("Three R-05 inputs recover the analytical displacement and six support
             }
         REQUIRE(j == 9);
         traction_test::probes(*result, action, trace);
+        traction_test::axial_mode(*result, action, trace);
     }
 }
 TEST_CASE("A rotated plate still needs the exact original SI input", "[IO4-01][CS-04]") {
