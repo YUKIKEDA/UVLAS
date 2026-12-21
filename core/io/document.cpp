@@ -264,6 +264,19 @@ private:
             "numerics", "resources", "output", "initial", "restart",  "provenance"};
         static constexpr std::array<std::string_view, 4> si{"schema", "source_byte_count",
                                                             "source_sha256", "quantities"};
+        static constexpr std::array<std::string_view, 3> observation{"schema", "condition_sha256",
+                                                                     "observations"};
+        static constexpr std::array<std::string_view, 6> gmsh{"schema", "geometry", "length",
+                                                              "shells", "supports", "joints"};
+        static constexpr std::array<std::string_view, 10> nastran{
+            "schema",    "geometry", "generator", "units",    "shells",
+            "materials", "beams",    "masses",    "supports", "joints"};
+        if (type == Envelope::ObservationReference)
+            return envelope(observation, observation.size(), "uvlas.observation-reference/1");
+        if (type == Envelope::GmshSidecar)
+            return envelope(gmsh, gmsh.size(), "uvlas.gmsh-sidecar/1");
+        if (type == Envelope::NastranSidecar)
+            return envelope(nastran, nastran.size(), "uvlas.nastran-sidecar/1");
         return type == Envelope::Case ? envelope(fields, 9, "uvlas.case/1")
                                       : envelope(si, 4, "uvlas.si-requirements/1");
     }
@@ -326,7 +339,9 @@ public:
                 return reject();
             }
         }
-        if ((type != Envelope::Case && type != Envelope::SiRequirements) ||
+        if ((type != Envelope::Case && type != Envelope::SiRequirements &&
+             type != Envelope::ObservationReference && type != Envelope::GmshSidecar &&
+             type != Envelope::NastranSidecar) ||
             (limits_.mode != Admission::EstimateAdmission &&
              limits_.mode != Admission::RequireProvenBound)) {
             stop(Reason::InvalidPolicy);
