@@ -1,9 +1,16 @@
 #pragma once
 #include "coupled/advance_j1.hpp"
 #include "coupled/endpoint_history.hpp"
+#include "io/checkpoint_fields.hpp"
 #include "io/checkpoint_manifest.hpp"
 
 namespace uvlas::io {
+struct J1Requirements {
+    const FieldCatalog& catalog;
+    const SiRows& rows;
+    TokenLimits tokens;
+    checkpoint_detail::RequirementLimits limits;
+};
 // Prepared J1 fixed-grid run with one forcing sample at every endpoint.
 // Initial conditions are independent of the saved predecessor. This is
 // the internal SI solver contract, not the public Case/SI mapping.
@@ -13,6 +20,7 @@ struct J1RunView {
     std::span<const coupled::j1::EndpointForcing> forcing;
     const coupled::j1::EndpointPolicy& replay;
     const coupled::j1::AdvanceLimits& advance;
+    const J1Requirements* requirements = nullptr;
 };
 [[nodiscard]] numeric::Result<Fingerprints>
 j1_fingerprints(const J1RunView&, structure::PgTraceLimits,

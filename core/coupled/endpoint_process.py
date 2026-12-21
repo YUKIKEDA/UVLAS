@@ -6,6 +6,7 @@ import math
 import struct
 import subprocess
 import sys
+from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -147,17 +148,10 @@ def verify_outputs(path: Path) -> None:
             raise RuntimeError("invalid circulation derivative")
 
 
-def restart_cases(path: Path, declaration: bytes) -> None:
+def restart_cases(path: Path, declaration: bytes | None) -> None:
     # The fixture exercises Case selection and SI resource policy. The physical
     # two-step trial remains a separately prepared input in endpoint_history.
     doc = json.loads(Path(sys.argv[3]).read_bytes())
-    del doc["initial"]
-    doc["restart"] = {
-        "directory": "checkpoint-1",
-        "manifest_sha256": declaration.hex(),
-        "compatibility": "same_environment_bitwise",
-        "budget": [],
-    }
 
     def write(name: str) -> None:
         case = path / (name + ".json")
@@ -166,11 +160,37 @@ def restart_cases(path: Path, declaration: bytes) -> None:
         catalog["schema"] = "uvlas.si-requirements/1"
         for row in catalog["quantities"]:
             row.update(si_scale="1", absolute="1e-15", relative="1e-15")
+        if name == "restart":
+            catalog["quantities"].reverse()
+            for row in catalog["quantities"]:
+                row["si_scale"] = {"numerator": "3", "denominator": "3"}
+                row["relative"] = "0.0000000000000010"
+        if name in ("si_scale", "absolute", "relative"):
+            catalog["quantities"][0][name] = "2" if name == "si_scale" else "2e-15"
         (path / (name + ".si")).write_text(json.dumps(catalog), encoding="utf-8")
+
+    if declaration is None:
+        doc["resources"]["maximum_wall_seconds"] = 3600
+        doc["resources"]["maximum_total_iterations"] = 20
+        write("original")
+        doc["initial"] = json.loads(
+            Path(sys.argv[3]).with_name("coupled_transient_nonzero.json").read_bytes()
+        )["initial"]
+        write("nonzero")
+        return
+    del doc["initial"]
+    doc["restart"] = {
+        "directory": "checkpoint-1",
+        "manifest_sha256": declaration.hex(),
+        "compatibility": "same_environment_bitwise",
+        "budget": [],
+    }
 
     doc["resources"]["maximum_wall_seconds"] = 1800.1250000009
     doc["resources"]["maximum_total_iterations"] = 21
     write("restart")
+    for name in ("si_scale", "absolute", "relative"):
+        write(name)
     doc["resources"]["maximum_total_iterations"] = 18
     write("limited")
     doc["resources"]["maximum_total_iterations"] = 21
@@ -186,9 +206,20 @@ def main() -> None:
     binary = Path(sys.argv[1]).resolve(strict=True)
     with TemporaryDirectory(prefix="uvlas-j1-") as folder:
         path = Path(folder)
+        restart_cases(path, None)
         subprocess.run([binary, "Write continuous J1 images"], cwd=path, check=True)
         checkpoint = path / "checkpoint-1"
         verify_outputs(checkpoint)
+        rows = json.loads((path / "original.si").read_bytes())["quantities"]
+        reference = bytearray(word(len(rows)))
+        for row in sorted(rows, key=lambda entry: entry["path"].encode()):
+            reference.extend(frame(row["path"].encode()))
+            reference.extend(struct.pack("<4h", *row["dimension"]))
+            for key in ("si_scale", "absolute", "relative"):
+                value = Fraction(row[key])
+                reference.extend(rational(value.numerator, value.denominator))
+        if len(rows) != 279 or reference != (path / "conditions.bin").read_bytes():
+            raise RuntimeError("incorrect SI checkpoint table")
         if sorted(path.glob(".uvlas-stage-*")):
             raise RuntimeError("uncommitted directory leaked")
         declaration = hashlib.sha256((checkpoint / "manifest.json").read_bytes()).digest()
@@ -196,6 +227,11 @@ def main() -> None:
         restart_cases(path, declaration)
         subprocess.run([binary, "Resume J1 from the first image"], cwd=path, check=True)
         expected = (path / "continuous.bin").read_bytes()
+        if (
+            json.loads((checkpoint / "manifest.json").read_bytes())["fingerprints"]
+            != json.loads((path / "checkpoint-2" / "manifest.json").read_bytes())["fingerprints"]
+        ):
+            raise RuntimeError("equivalent SI conditions changed the fingerprints")
         first = (checkpoint / "chunk-resume-budget-v1.bin").read_bytes()
         second = (path / "checkpoint-2" / "chunk-resume-budget-v1.bin").read_bytes()
         ns, used, count, iterations = struct.unpack("<4Q", second)
