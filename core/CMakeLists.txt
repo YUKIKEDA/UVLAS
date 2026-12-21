@@ -50,6 +50,7 @@ add_library(uvlas_operators STATIC
     structure/pg_arrangement.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
+    structure/pg_material.cpp
     structure/pg_partition.cpp
     structure/pg_partition_identity.cpp
     structure/pg_quadrature.cpp
@@ -116,3 +117,4 @@ operator_test(pg_transform structure/test_pg_transform.cpp)
 operator_test(pg_plate structure/test_pg_plate.cpp)
 operator_test(pg_trace structure/test_pg_trace.cpp)
 operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
+operator_test(pg_material structure/test_pg_material.cpp)
