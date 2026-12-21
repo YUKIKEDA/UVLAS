@@ -2,10 +2,17 @@
 
 #include "wake.hpp"
 
+#include <limits>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 
 namespace uvlas {
 
+class IterationLimit : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 struct TransientLimits {
     int iterations;
     double force, flow, displacement; // N, m/s, m
@@ -17,6 +24,7 @@ struct Drive {
     Eigen::Vector3d position, velocity, acceleration; // prescribed clamp translation in world axes
     Eigen::Vector3d wind;
     Points gust, external; // m/s at grid points, N at structural coordinates
+    double next_discontinuity = std::numeric_limits<double>::infinity(); // absolute s
 };
 
 struct InitialWing {
@@ -25,6 +33,7 @@ struct InitialWing {
     Drive drive;
     Points displacement, velocity; // structural values relative to the translating support
     Points inflow_rate;            // time derivative of wind + gust along the grid, m/s^2
+    std::vector<WakeStrip> strips{};
 };
 
 struct DynamicWing {
@@ -32,15 +41,23 @@ struct DynamicWing {
     Eigen::VectorXd circulation_rate;
     Points aerodynamic; // grid forces before structural transfer
     double residual;    // N, free structural equations
+    Eigen::Vector3d support_velocity = Eigen::Vector3d::Zero();
     bool operator==(const DynamicWing&) const = default;
 };
 
-// Zero initial circulation and no detached wake. A trial always starts from
-// this accepted state, including its previous time level, and owns its result.
+// A nonzero initial bound circulation or a supplied wake requires the
+// instantaneous prescribed convection for the one-sided derivative.
 class Transient {
 public:
     static Transient start(double time, double density, std::span<const InitialWing> wings,
-                           const TransientLimits& limits);
+                           const TransientLimits& limits,
+                           std::optional<Eigen::Vector3d> convection = std::nullopt);
+    // Right limit at the accepted event time. Preserve geometry and wake,
+    // solve momentum balance across the jump, and restart with trapezoidal integration.
+    [[nodiscard]] Transient restart(double time, std::span<const Drive> right,
+                                    std::span<const Points> inflow_rates,
+                                    const Eigen::Vector3d& convection,
+                                    const TransientLimits& limits, double impulse_tolerance) const;
     [[nodiscard]] Transient trial(double time, std::span<const Drive> drives,
                                   const Eigen::Vector3d& convection,
                                   const TransientLimits& limits) const;
@@ -67,6 +84,7 @@ private:
     std::vector<DynamicWing> wings_;
     int iterations_;
     double previous_step_{};
+    double next_discontinuity_ = std::numeric_limits<double>::infinity();
     std::vector<Previous> previous_;
 };
 } // namespace uvlas

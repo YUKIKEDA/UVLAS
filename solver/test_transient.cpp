@@ -3,6 +3,8 @@
 #include "transfer.hpp"
 #include "transient.hpp"
 
+#include <Eigen/Geometry>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -102,7 +104,7 @@ void coupled() {
     const auto saved = first;
     auto short_run = limits;
     short_run.iterations = 1;
-    rejects<std::runtime_error>([&] { (void)first.trial(t2, d2, convection, short_run); });
+    rejects<IterationLimit>([&] { (void)first.trial(t2, d2, convection, short_run); });
     check(first.wake() == saved.wake() && std::ranges::equal(first.wings(), saved.wings()),
           "failed step changed parent");
     const auto second = first.trial(t2, d2, convection, limits);
@@ -231,8 +233,136 @@ void moving_initial_data() {
     rejects<std::invalid_argument>(
         [&] { (void)next.trial(dt, std::array{d}, convection, limits); });
 }
+// A right derivative of the solved circulation probes motion of bound and
+// detached vortices, moving collocation points and the infinitesimal new strip.
+void initial_wake() {
+    std::array inputs{initial(0), initial(1)};
+    for (int w : {0, 1}) {
+        auto& in = inputs[w];
+        in.drive.wind.z() = .5 - .75 * w;
+        in.inflow_rate.col(2).setConstant(.5 + w);
+        in.velocity(15, 2) = .125;
+        for (int k : {0, 1}) {
+            Points back(3, 3);
+            for (int j : {0, 1, 2})
+                back.row(j) << 2 * w + 1. + .25 * (k + 1), .125 * w + .5 * j,
+                    .5 * w + .03125 * (k + 1) * j;
+            in.strips.push_back(
+                {-k / 64., back, Eigen::Vector2d(.0625 * (w + 1), -.125 * (k + 1))});
+        }
+    }
+    const auto start = Transient::start(0, rho, inputs, limits, convection);
+    balance(start, std::array{inputs[0].drive, inputs[1].drive});
+    const auto shifted = [&](double t) {
+        const auto h = transfer(plate, 1, 2);
+        std::array<Points, 2> x, v, g;
+        std::vector<MovingWing> views;
+        for (int w : {0, 1}) {
+            const auto& a = start.wake().wings()[w];
+            const auto& d = inputs[w].drive;
+            x[w] = a.grid + t * (h * inputs[w].velocity);
+            v[w] = h * (inputs[w].velocity + t * start.wings()[w].acceleration);
+            g[w] = d.gust + t * inputs[w].inflow_rate;
+            views.push_back({d.id, {x[w], 1, 2}, d.wind, g[w], v[w]});
+        }
+        return start.wake().trial(t, views, convection);
+    };
+    constexpr double h = 1. / 1048576;
+    const auto b = shifted(h), c = shifted(2 * h);
+    for (int w : {0, 1}) {
+        const auto& a = start.wake().wings()[w];
+        check(a.strips == inputs[w].strips && a.bound.norm() > 1e-3, "seeded wake");
+        const Eigen::VectorXd rate =
+            (-3 * a.bound + 4 * b.wings()[w].bound - c.wings()[w].bound) / (2 * h);
+        const double error = (start.wings()[w].circulation_rate - rate).norm();
+        std::cout << "initial derivative error " << error << "\n";
+        check(error < 1e-6, "initial circulation derivative");
+    }
+    auto bad = inputs;
+    bad[1].strips[1].release_time = 0.;
+    rejects<std::invalid_argument>(
+        [&] { (void)Transient::start(0, rho, bad, limits, convection); });
+    bad = inputs;
+    bad[0].strips[0].downstream.resize(2, 3);
+    rejects<std::invalid_argument>(
+        [&] { (void)Transient::start(0, rho, bad, limits, convection); });
+    auto short_run = limits;
+    short_run.iterations = 1;
+    rejects<IterationLimit>([&] { (void)Transient::start(0, rho, inputs, short_run, convection); });
+}
+
+void discontinuity() {
+    constexpr double step = 1. / 128, event = 2 * step;
+    auto initial_data = initial(0);
+    initial_data.drive.next_discontinuity = event;
+    const auto start = Transient::start(0, rho, std::array{initial_data}, limits);
+    const auto first = start.trial(step, std::array{drive(0, step)}, convection, limits);
+    const std::array beyond{drive(0, 3 * step)};
+    rejects<std::invalid_argument>(
+        [&] { (void)first.trial(3 * step, beyond, convection, limits); });
+    const auto left = first.trial(event, std::array{drive(0, event)}, convection, limits);
+    rejects<std::invalid_argument>([&] { (void)left.trial(3 * step, beyond, convection, limits); });
+    const auto saved = left;
+    auto d = drive(0, event);
+    d.gust.col(2).array() += .25;
+    d.external(15, 2) += .5;
+    const std::array rates{Points(Points::Zero(15, 3))};
+    auto short_run = limits;
+    short_run.iterations = 1;
+    rejects<IterationLimit>(
+        [&] { (void)left.restart(event, std::array{d}, rates, convection, short_run, 1e-10); });
+    const auto right = left.restart(event, std::array{d}, rates, convection, limits, 1e-10);
+    check(left.wake() == saved.wake() && std::ranges::equal(left.wings(), saved.wings()),
+          "failed restart");
+    balance(right, std::array{d});
+    const auto& a = left.wake().wings()[0];
+    const auto& b = right.wake().wings()[0];
+    const auto& s = right.wings()[0];
+    check(a.grid == b.grid && a.strips == b.strips &&
+              left.wings()[0].displacement == s.displacement,
+          "event advanced geometry");
+    const Points dv = s.velocity - left.wings()[0].velocity;
+    check((a.bound - b.bound).norm() > 1e-3 && dv.norm() > 1e-5, "gust jump");
+    const Eigen::VectorXd momentum = mass(plate) * Eigen::Map<const Eigen::VectorXd>(dv.data(), 81);
+    Points impulse = Points::Zero(15, 3);
+    for (int j : {0, 1}) {
+        const int k = 2 * j;
+        const Vec u = a.grid.row(k + 10) - a.grid.row(k), v = a.grid.row(k + 12) - a.grid.row(k),
+                  z = a.grid.row(k + 2) - a.grid.row(k);
+        impulse.row(k + 6) =
+            -.5 * rho * (b.bound[j] - a.bound[j]) * (u.cross(v) + v.cross(z)).transpose();
+    }
+    const Points defect = Eigen::Map<const Points>(momentum.data(), 27, 3) -
+                          transfer(plate, 1, 2).transpose() * impulse;
+    for (int k = 0; k < 27; ++k)
+        if (k % 9 >= 3)
+            check(defect.row(k).cwiseAbs().maxCoeff() <= 1e-10, "jump momentum");
+    const auto next = right.trial(3 * step, std::array{d}, convection, limits);
+    const auto& v = next.wings()[0];
+    check((v.displacement - s.displacement - .5 * step * (s.velocity + v.velocity)).norm() <
+                  1e-12 &&
+              (v.velocity - s.velocity - .5 * step * (s.acceleration + v.acceleration)).norm() <
+                  1e-12 &&
+              (next.wake().wings()[0].bound - b.bound -
+               .5 * step * (s.circulation_rate + v.circulation_rate))
+                      .norm() < 1e-12,
+          "event restart did not use trapezoidal rule");
+    auto moved = d;
+    moved.position.x() += .1;
+    rejects<std::invalid_argument>(
+        [&] { (void)left.restart(event, std::array{moved}, rates, convection, limits, 1e-10); });
+    auto external = drive(0, event);
+    external.external(15, 2) += .125;
+    const auto bounded =
+        left.restart(event, std::array{external}, rates, convection, limits, 1e-10);
+    check((bounded.wings()[0].velocity - left.wings()[0].velocity).norm() < 1e-12 &&
+              (bounded.wings()[0].acceleration - left.wings()[0].acceleration).norm() > 1e-4,
+          "finite force step created an impulse or failed to update acceleration");
+}
 } // namespace
 int main() {
+    initial_wake();
+    discontinuity();
     moving_initial_data();
     coupled();
     prescribed();

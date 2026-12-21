@@ -4,12 +4,15 @@
 
 namespace uvlas {
 
+struct WakeStrip;
+
 struct MovingWing {
     std::size_t id;
     AeroGrid grid;
     Eigen::Vector3d wind;
-    const Points& gust;             // m/s, one row per grid point
-    const Points& surface_velocity; // same layout as gust
+    const Points& gust;                          // m/s, one row per grid point
+    const Points& surface_velocity;              // same layout as gust
+    std::span<const WakeStrip> initial_strips{}; // initialization only, newest first
 };
 
 struct WakeStrip {
@@ -30,7 +33,7 @@ struct WingHistory {
     bool operator==(const WingHistory&) const = default;
 };
 
-// Initially no detached wake. A prescribed velocity is constant over one step.
+// A prescribed velocity is constant over one step.
 // The caller commits the returned value only after accepting the entire coupled step.
 class PrescribedWake {
 public:
