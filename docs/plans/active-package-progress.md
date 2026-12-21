@@ -19,7 +19,7 @@
 
 | 対象 | 検証できたこと | 次の判定 |
 |---|---|---|
-| G1 入力 | [R-05の3形式](https://github.com/YUKIKEDA/UVLAS/pull/843)から単層矩形板の平衡を解き、変位・反力・モーメントの9成分を照合 | 層内応力と質量・軸モードの検証、公開入口への接続 |
+| G1 入力 | [R-05の3形式](../../core/io/test_traction_plate.cpp)で単層矩形板の変位・反力・モーメント、層内応力、質量・重心・慣性を照合。[試験用の逆反復](../../core/io/test_traction_mode.cpp)で第1軸モードが独立解の631.867089 Hzと一致 | 公開入口への接続、曲面・積層と時変荷重の照合 |
 | G1 静的平衡 | [片持ち板](../../core/io/test_static_plate.cpp)の迎角0度・±1度で7観測量を計算。CLI・Pythonでは準備まで確認 | 指定後流の刻みを公開入力に定義し、両入口で連成実行 |
 | G3 過渡 | PG平板、循環、後流を同じ時刻で評価し、原残差と方向微分を照合 | 初期付加質量と強連成BDF2の同時求解 |
 | G3 再開 | 構造履歴を復元し、次の空力荷重で原残差、反力と接線が連続計算と一致 | 連成モデル用の7群の項目を確定し、全履歴を保存・復元 |
@@ -41,7 +41,7 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | 1.1c | 1.1b | [完了 #756](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853477664) | Caseと別ファイルの[原文](../../core/io/test_document.cpp)、[数量の対応](../../core/io/test_si_map.cpp)、[SI換算](../../core/io/test_si_value.cpp)を検証 |
 | 1.1d | 1.1c | [作業中 #752](https://github.com/YUKIKEDA/UVLAS/issues/752) | [196分岐・822欄の型別辞書](../../core/io/test_schema.cpp)で数量を列挙。独立参照821数量をSI変換し、[定常平板の290数量](../../core/io/test_static_plate.cpp)を照合。CI待ち |
 | 1.1e | 1.1d | [作業中 #841](https://github.com/YUKIKEDA/UVLAS/pull/841) | [直接参照8種](../../core/io/test_references.cpp)と[対応表](../../core/io/test_checked_case.cpp)を検査。CLIとPythonで参照先を保持し、不正な12例を拒否。CI待ち |
-| 1.1f | 1.1e | [作業中 #752](https://github.com/YUKIKEDA/UVLAS/issues/752) | [矩形板の3入力](../../core/io/test_traction_plate.cpp)で全域被覆、材料、全厚、面力と9成分を照合。曲面、積層、時変荷重と履歴の照合が残る |
+| 1.1f | 1.1e | [作業中 #752](https://github.com/YUKIKEDA/UVLAS/issues/752) | [矩形板の3入力](../../core/io/test_traction_plate.cpp)で全域被覆、材料、全厚、面力、9成分、層内応力と質量特性を照合。曲面、積層、時変荷重と履歴の照合が残る |
 | 1.1 | 1.1f | [作業中 #810](https://github.com/YUKIKEDA/UVLAS/issues/810) | [入力とSI別ファイル](../../core/io/test_static_input.cpp)、[成分別SI尺度](../../core/io/test_static_numerics.cpp)、[辞書の原文変換](../../core/app/test_python_snapshot.py)、[両入口での平板の準備](../../core/app/test_prepare.py)を照合。外部入力の物理モデルを両入口の `prepare` に渡す作業が残る |
 | 1.2 | — | [完了 #714](../verification/G1/adopted-operators.md) | PGの両方向の直接持上げと基本場を独立な係数表と照合 |
 | 1.3a | 1.2 | [完了 #721](https://github.com/YUKIKEDA/UVLAS/actions/runs/50846516496) | アンカーと30必須場、並進3列を全背景で照合 |

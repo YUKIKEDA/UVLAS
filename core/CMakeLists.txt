@@ -308,6 +308,7 @@ target_compile_definitions(checked_case PRIVATE
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 
 operator_test(traction_plate io/test_traction_plate.cpp)
+target_sources(traction_plate PRIVATE io/test_traction_probes.cpp io/test_traction_mode.cpp)
 target_compile_definitions(traction_plate PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 set(traction_inputs "${CMAKE_CURRENT_BINARY_DIR}/traction-inputs")
