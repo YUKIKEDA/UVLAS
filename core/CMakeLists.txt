@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.25)
 set(VCPKG_MANIFEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH "Pinned UVLAS dependencies")
 set(VCPKG_MANIFEST_FEATURES tests CACHE STRING "Required vcpkg features")
+option(UVLAS_OPERATOR_PYTHON "Build the CPython 3.12 entry point" OFF)
+if(UVLAS_OPERATOR_PYTHON)
+    list(APPEND VCPKG_MANIFEST_FEATURES python)
+endif()
 project(uvlas_core LANGUAGES CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(boost_multiprecision 1.92 CONFIG REQUIRED)
@@ -236,3 +240,31 @@ target_compile_definitions(static_input PRIVATE UVLAS_PLATE_INPUTS="${static_pla
     UVLAS_NUMERICS_INPUTS="${static_numerics_inputs}"
     UVLAS_R05_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 operator_test(free_wake aero/test_free_wake.cpp)
+
+add_executable(uvlas_cli app/cli.cpp)
+target_link_libraries(uvlas_cli PRIVATE uvlas_operators)
+set_target_properties(uvlas_cli PROPERTIES OUTPUT_NAME uvlas)
+
+if(UVLAS_OPERATOR_PYTHON)
+    find_package(Python3 3.12 EXACT REQUIRED COMPONENTS Interpreter Development.Module NumPy)
+    if(Python3_NumPy_VERSION VERSION_LESS 2 OR NOT Python3_NumPy_VERSION VERSION_LESS 3)
+        message(FATAL_ERROR "The Python binding requires NumPy 2.x")
+    endif()
+    set(PYBIND11_FINDPYTHON ON)
+    find_package(pybind11 3.1.0 EXACT CONFIG REQUIRED)
+    set_target_properties(uvlas_operators PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    pybind11_add_module(uvlas_python MODULE NO_EXTRAS app/python.cpp app/python_snapshot.cpp)
+    target_link_libraries(uvlas_python PRIVATE uvlas_operators)
+    set_target_properties(uvlas_python PROPERTIES OUTPUT_NAME uvlas)
+endif()
+add_dependencies(uvlas_cli schema_fixtures)
+add_test(NAME catalog_cli COMMAND "${Python3_EXECUTABLE}" -I -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/test_catalog.py" $<TARGET_FILE:uvlas_cli> "${schema_inputs}")
+if(UVLAS_OPERATOR_PYTHON)
+    add_test(NAME catalog_parity COMMAND "${Python3_EXECUTABLE}" -I -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/test_catalog.py" $<TARGET_FILE:uvlas_cli>
+        "${schema_inputs}" $<TARGET_FILE_DIR:uvlas_python>)
+    add_test(NAME python_snapshot COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/test_python_snapshot.py")
+    set_tests_properties(python_snapshot PROPERTIES ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:uvlas_python>")
+endif()

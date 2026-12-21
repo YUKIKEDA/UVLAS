@@ -1,3 +1,4 @@
+#include "io/input_quotas.hpp"
 #include "io/reference_native.hpp"
 #include "io/schema_detail.hpp"
 #include "io/static_files.hpp"
@@ -22,38 +23,6 @@ StaticInput::StaticInput(FieldCatalog&& catalog, PreparedStaticPlate&& plate,
       numerics_(std::move(numerics)),
       validated_at_(validated_at) {}
 namespace static_detail {
-namespace {
-// The host limits govern the first parse. Only a checked Case may tighten
-// them. Do not apply the Case host cap to the independent SI host cap.
-InputLimits apply_quotas(const InputDocument& document, InputLimits si) {
-    using namespace schema_detail;
-    auto input = field(field(*document.root(), "resources"), "input");
-    const auto get = [&](Text name) {
-        auto value = integer(field(input, name));
-        check(value >= 0);
-        return static_cast<std::uint64_t>(value);
-    };
-    const InputLimits q{get("maximum_source_bytes"),
-                        get("maximum_depth"),
-                        get("maximum_nodes"),
-                        get("maximum_members"),
-                        get("maximum_decoded_string_bytes"),
-                        get("maximum_decimal_token_bytes"),
-                        get("maximum_total_text_bytes"),
-                        si.mode,
-                        si.parser_bytes};
-    admit(document.within_quotas(q));
-    return {std::min(si.source, q.source),
-            std::min(si.depth, q.depth),
-            std::min(si.nodes, q.nodes),
-            std::min(si.members, q.members),
-            std::min(si.string_bytes, q.string_bytes),
-            std::min(si.decimal_bytes, q.decimal_bytes),
-            std::min(si.text_bytes, q.text_bytes),
-            si.mode,
-            si.parser_bytes};
-}
-} // namespace
 class Preparation {
 public:
     template <class Acquire>
@@ -75,7 +44,7 @@ public:
             auto document = read(limits.case_id, Envelope::Case, limits.case_document);
             std::optional<CatalogIssue> issue;
             auto result = require(catalog_fields(document, limits.catalog, budget, stop, issue));
-            si_limits = apply_quotas(document, si_limits);
+            si_limits = schema_detail::apply_quotas(document, si_limits);
             return result;
         }();
         if (!catalog.files().empty())

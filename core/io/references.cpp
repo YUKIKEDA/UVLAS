@@ -1,3 +1,4 @@
+#include "io/input_quotas.hpp"
 #include "io/reference_native.hpp"
 
 #include <boost/hash2/sha2.hpp>
@@ -125,6 +126,11 @@ FieldCatalog parse(std::span<const std::byte> raw, SourceId id, AcquisitionLimit
     if (!doc)
         throw Stop{doc.error().code == Code::ResourceExceeded ? Why::Limit : Why::Format,
                    doc.error().code};
+    try {
+        (void)schema_detail::apply_quotas(*doc, limits.input);
+    } catch (Code code) {
+        throw Stop{code == Code::ResourceExceeded ? Why::Limit : Why::Format, code};
+    }
     std::optional<CatalogIssue> schema;
     auto catalog = catalog_fields(*doc, limits.catalog, memory, stop, schema);
     active(stop);
