@@ -14,14 +14,30 @@ inline constexpr io::AcquisitionLimits acquisition{
 inline constexpr io::SiCatalogLimits output{acquisition.catalog.quantities,
                                             acquisition.catalog.pointer_bytes,
                                             acquisition.catalog.total_path_bytes, source_bytes};
-[[nodiscard]] inline numeric::Result<io::ReferenceInput>
+[[nodiscard]] inline numeric::Result<io::LoadedCase>
+capture(numeric::Result<io::ReferenceInput> parent, io::DocumentBudget& budget,
+        const std::stop_token& stop, std::optional<io::ReferenceIssue>& issue) noexcept {
+    if (!parent)
+        return std::unexpected(parent.error());
+    constexpr std::uint64_t total = 128ULL << 20;
+    constexpr io::SnapshotLimits limits{4096,
+                                        4096,
+                                        source_bytes,
+                                        1,
+                                        100000000,
+                                        {total, total + 1, total + 1, total},
+                                        {total, total + 4096, total + 4096, total}};
+    return io::LoadedCase::capture(std::move(*parent), limits, budget, stop, issue);
+}
+[[nodiscard]] inline numeric::Result<io::LoadedCase>
 load_case(const std::filesystem::path& path, const std::stop_token& stop = {}) noexcept {
     io::DocumentBudget budget{memory_bytes};
     std::optional<io::ReferenceIssue> issue;
-    return io::ReferenceInput::file(path, {1}, acquisition, budget, stop, issue);
+    return capture(io::ReferenceInput::file(path, {1}, acquisition, budget, stop, issue), budget,
+                   stop, issue);
 }
 [[nodiscard]] inline numeric::Result<std::string>
-catalog(const io::ReferenceInput& input, const std::stop_token& stop = {}) noexcept {
-    return io::si_catalog(input.catalog(), output, stop);
+catalog(const io::LoadedCase& input, const std::stop_token& stop = {}) noexcept {
+    return io::si_catalog(input.input().catalog(), output, stop);
 }
 } // namespace uvlas::app

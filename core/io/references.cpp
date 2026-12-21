@@ -266,4 +266,27 @@ RootSnapshots::lookup(const FieldCatalog& parent, SourceId source,
             return std::span<const std::byte>{f.bytes};
     return std::unexpected(numeric::Failure{Code::InvalidInput, "PrepareModel"});
 }
+
+LoadedCase::LoadedCase(ReferenceInput&& input, std::optional<RootSnapshots>&& files) noexcept
+    : input_(std::move(input)), files_(std::move(files)) {}
+
+numeric::Result<LoadedCase> LoadedCase::capture(ReferenceInput&& parent, SnapshotLimits limits,
+                                                DocumentBudget& memory, std::stop_token stop,
+                                                std::optional<ReferenceIssue>& issue) noexcept {
+    issue.reset();
+    if (stop.stop_requested()) {
+        issue.emplace().reason = Why::Stop;
+        return std::unexpected(numeric::Failure{Code::Cancelled, "PrepareModel"});
+    }
+    if (auto valid = parent.check_origin(CaseUse::Prepare); !valid) {
+        issue.emplace().reason = Why::Origin;
+        return std::unexpected(valid.error());
+    }
+    if (parent.catalog().files().empty())
+        return LoadedCase(std::move(parent), std::nullopt);
+    auto files = acquire_root_references(parent, limits, memory, stop, issue);
+    if (!files)
+        return std::unexpected(files.error());
+    return LoadedCase(std::move(parent), std::move(*files));
+}
 } // namespace uvlas::io

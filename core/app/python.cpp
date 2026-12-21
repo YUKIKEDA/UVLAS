@@ -32,7 +32,7 @@ Reply invoke(Function work) {
 }
 } // namespace
 PYBIND11_MODULE(uvlas, m) {
-    py::class_<io::ReferenceInput>(m, "Case");
+    py::class_<io::LoadedCase>(m, "Case");
     py::class_<numeric::Failure>(m, "Failure")
         .def_property_readonly("code", [](const numeric::Failure& e) { return e.code; })
         .def_property_readonly(
@@ -79,8 +79,10 @@ PYBIND11_MODULE(uvlas, m) {
             return invoke([&] {
                 io::DocumentBudget budget{app::memory_bytes};
                 std::optional<io::ReferenceIssue> issue;
-                return io::ReferenceInput::memory(std::as_bytes(std::span{*bytes}), {1}, root,
-                                                  app::acquisition, budget, {}, issue);
+                return app::capture(io::ReferenceInput::memory(std::as_bytes(std::span{*bytes}),
+                                                               {1}, root, app::acquisition, budget,
+                                                               {}, issue),
+                                    budget, {}, issue);
             });
         },
         py::arg("document"), py::arg("reference_root") = py::none());
@@ -92,13 +94,13 @@ PYBIND11_MODULE(uvlas, m) {
         py::arg("path"));
     m.def(
         "si_catalog",
-        [](const io::ReferenceInput& input) { return invoke([&] { return app::catalog(input); }); },
+        [](const io::LoadedCase& input) { return invoke([&] { return app::catalog(input); }); },
         py::arg("case").none(false));
 
     m.def(
         "prepare",
-        [](const io::ReferenceInput& source, const std::filesystem::path& si) {
-            return invoke([&] { return app::prepare(source, si); });
+        [](const io::LoadedCase& source, const std::filesystem::path& si) {
+            return invoke([&] { return app::prepare(source.input(), si); });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements"));
     m.def(
