@@ -1,3 +1,4 @@
+#include "structure/pg_plate.hpp"
 #include "structure/pg_reference.hpp"
 
 #include <Eigen/LU>
@@ -265,5 +266,107 @@ TEST_CASE("A repeated director knot retains its two one-sided polynomial derivat
         REQUIRE(ds == (left ? Q(1, 2) : -Q(1, 2)));
         REQUIRE(gy == (left ? Q(1, 4) : -Q(1, 4)));
     }
+}
+constexpr PgReferenceLimits many{50'000'000, 8192};
+constexpr std::uint64_t bytes = 100'000'000;
+PgTransform plate_basis() {
+    constexpr PgTransformLimits plan{bytes, 1'000'000'000};
+    auto plate = PgPlate::integrate(select({1, -Q(2, 7), Q(3, 4), Q(2, 5), {{{0, 0}, Q(1, 5)}}}),
+                                    {2, Q(1, 8)}, 224, plan);
+    REQUIRE(plate);
+    auto result = std::move(*plate).condition(256, 192, plan);
+    REQUIRE(result);
+    return std::move(*result);
+}
+PgSample sample(bool top) {
+    auto t = triangle();
+    t.thickness.fill(Q(1, 8));
+    t.lower = top ? 0 : -1;
+    t.upper = top ? 1 : 0;
+    t.layer = top ? 7 : 3;
+    return {t, {Q(1, 3), Q(1, 4), top ? 0 : 1}};
+}
+TEST_CASE("Conditioned PG volume rows recover the physical identity and rigid translations",
+          "[pg][SH-D02][SH-D03][SH-D07][N4-06]") {
+    const auto t = plate_basis();
+    const auto f = frame();
+    std::array points{sample(true), sample(false), sample(true), sample(false)};
+    points[3].location = {0, 1, 0};
+    const auto result = pg_samples(t, f, points, many, bytes);
+    REQUIRE(result);
+    REQUIRE(result->columns == t.basis().basis.size());
+    REQUIRE(result->geometry.size() == points.size());
+    REQUIRE(result->shapes.size() == points.size() * result->columns);
+    for (std::size_t p = 0; p < points.size(); ++p) {
+        const auto& geo = result->geometry[p];
+        REQUIRE(geo.triangle.layer == points[p].triangle.layer);
+        REQUIRE(geo.visits > 0U);
+        REQUIRE(geo.visits < result->visits);
+        REQUIRE(flat(geo.determinant) == Q(3, 16));
+        for (unsigned mode : {0U, 1U, 2U, 30U}) {
+            auto w = t.required(mode);
+            REQUIRE(w);
+            // Position contains both the midsurface and its through-thickness director.
+            if (mode < 3) {
+                const auto director = t.required(27 + mode);
+                REQUIRE(director);
+                w->insert(w->end(), director->begin(), director->end());
+            }
+            Q value{};
+            PgTriple gradient{};
+            for (const auto& a : *w) {
+                const auto& shape = result->shapes[p * result->columns + a.column];
+                value += a.weight * flat(shape.value);
+                for (unsigned k = 0; k < 3; ++k)
+                    gradient[k] += a.weight * flat(shape.gradient[k]);
+            }
+            const PgPoint st{points[p].location.u / 2, points[p].location.v / 2};
+            const std::array<Q, 3> chart{-Q(2, 7) + Q(3, 4) * st.s + Q(2, 5) * st.t, st.t,
+                                         Q(1, 5) + (p == 3 ? -Q(1, 32) : Q(0))};
+            REQUIRE(value == (mode == 30 ? Q(1) : chart[mode]));
+            for (unsigned k = 0; k < 3; ++k) {
+                const Q expected = mode == 30 ? Q(0) : Q(f.rotation[k][mode] / f.length);
+                REQUIRE(gradient[k] == expected);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < result->columns; ++i) {
+        for (std::size_t j : {1U, 2U}) {
+            const auto& a = result->shapes[i];
+            const auto& b = result->shapes[j * result->columns + i];
+            REQUIRE(flat(a.value) == flat(b.value));
+            for (unsigned k = 0; k < 3; ++k)
+                REQUIRE(flat(a.gradient[k]) == flat(b.gradient[k]));
+        }
+    }
+}
+TEST_CASE("No partial PG sample batch escapes a failed point or a short budget",
+          "[pg][N4-02][N4-08]") {
+    const auto t = plate_basis();
+    const auto f = frame();
+    std::array points{sample(true), sample(false)};
+    const auto empty = pg_samples(t, f, {}, {}, 0);
+    REQUIRE(empty);
+    REQUIRE(empty->columns == t.basis().basis.size());
+    REQUIRE(empty->visits == 0U);
+    REQUIRE(empty->shapes.empty());
+    const auto reject = [&](Code code, PgReferenceLimits lim, std::uint64_t count,
+                            const std::stop_token& stop = {}) {
+        const auto result = pg_samples(t, f, points, lim, count, stop);
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == code);
+    };
+    reject(Code::ResourceExceeded, many, bytes / 1000);
+    reject(Code::ResourceExceeded, {many.visits, 1}, bytes);
+    std::stop_source stopped;
+    stopped.request_stop();
+    reject(Code::Cancelled, many, bytes, stopped.get_token());
+    points[1].location.depth = 2;
+    reject(Code::InvalidInput, many, bytes);
+    points[1].location.depth = 1;
+    const auto ok = pg_samples(t, f, points, many, bytes);
+    REQUIRE(ok);
+    reject(Code::ResourceExceeded, {ok->visits - 1, many.integer_bits}, bytes);
+    REQUIRE(pg_samples(t, f, points, {ok->visits, many.integer_bits}, bytes));
 }
 } // namespace
