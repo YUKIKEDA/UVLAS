@@ -161,6 +161,22 @@ void sidecar(Check& test, NodeView doc, bool gmsh) {
             continue;
         test.issue.declaration = ref.ordinal();
         check(identifier(*g, "id") == owner);
+        if (auto conversion = doc.find("conversion")) {
+            // fit already carries the same conversion budget on the Case.
+            check(!gmsh || tag(field(*g, "reference")) == "supplied");
+            test.record(*conversion,
+                        {"distance_budget", "normal_budget", "conversion_observations"});
+            auto units = read_detail::read_units(test.root);
+            check(test.number(field(*conversion, "distance_budget"), units, dimension("L")) > 0);
+            check(test.number(field(*conversion, "normal_budget")) > 0);
+            auto selected = array(*conversion, "conversion_observations", 1);
+            auto observations = array(test.root, "observations");
+            for (auto it = selected.first(); it; it = it->next()) {
+                auto id = read_id(*it);
+                check(id.has_value());
+                test.find(observations, *id);
+            }
+        }
         ++matched;
     }
     check(matched == 1);

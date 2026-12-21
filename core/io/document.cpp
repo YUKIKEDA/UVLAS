@@ -266,17 +266,17 @@ private:
                                                             "source_sha256", "quantities"};
         static constexpr std::array<std::string_view, 3> observation{"schema", "condition_sha256",
                                                                      "observations"};
-        static constexpr std::array<std::string_view, 6> gmsh{"schema", "geometry", "length",
-                                                              "shells", "supports", "joints"};
-        static constexpr std::array<std::string_view, 10> nastran{
-            "schema",    "geometry", "generator", "units",    "shells",
-            "materials", "beams",    "masses",    "supports", "joints"};
+        static constexpr std::array<std::string_view, 7> gmsh{
+            "schema", "geometry", "length", "shells", "supports", "joints", "conversion"};
+        static constexpr std::array<std::string_view, 11> nastran{
+            "schema", "geometry", "generator", "units",  "shells",    "materials",
+            "beams",  "masses",   "supports",  "joints", "conversion"};
         if (type == Envelope::ObservationReference)
             return envelope(observation, observation.size(), "uvlas.observation-reference/1");
         if (type == Envelope::GmshSidecar)
-            return envelope(gmsh, gmsh.size(), "uvlas.gmsh-sidecar/1");
+            return envelope(gmsh, gmsh.size() - 1, "uvlas.gmsh-sidecar/1");
         if (type == Envelope::NastranSidecar)
-            return envelope(nastran, nastran.size(), "uvlas.nastran-sidecar/1");
+            return envelope(nastran, nastran.size() - 1, "uvlas.nastran-sidecar/1");
         return type == Envelope::Case ? envelope(fields, 9, "uvlas.case/1")
                                       : envelope(si, 4, "uvlas.si-requirements/1");
     }

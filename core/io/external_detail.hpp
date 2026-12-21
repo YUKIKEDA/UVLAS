@@ -5,6 +5,17 @@
 
 #include <initializer_list>
 
+namespace uvlas::io::schema_detail {
+class ExternalAccess {
+public:
+    static NodeView root(const FieldCatalog& parent) {
+        auto value = parent.source_.root();
+        if (!value)
+            throw Code::StaleGeneration;
+        return *value;
+    }
+};
+} // namespace uvlas::io::schema_detail
 namespace uvlas::io::external_detail {
 using namespace schema_detail;
 using U = std::uint64_t;
