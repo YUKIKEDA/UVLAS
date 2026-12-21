@@ -46,6 +46,7 @@ add_library(uvlas_operators STATIC
     "${schema_table}"
     io/nastran.cpp
     io/nastran_si.cpp
+    io/nastran_material.cpp
     io/nastran_cards.cpp
     io/nastran_selection.cpp
     io/gmsh.cpp
@@ -65,6 +66,7 @@ add_library(uvlas_operators STATIC
     coupled/static_criteria.cpp
     io/static_execution.cpp
     io/static_plate.cpp
+    io/plate_surface.cpp
     io/prepare_static_plate.cpp
     io/static_observations.cpp
     coupled/startup.cpp
@@ -217,11 +219,15 @@ operator_test(pg_motion coupled/test_pg_motion.cpp)
 operator_test(pg_equilibrium structure/test_pg_equilibrium.cpp)
 operator_test(wing_tangent aero/test_wing_tangent.cpp)
 operator_test(nastran io/test_nastran.cpp)
+operator_test(nastran_material io/test_nastran_material.cpp)
 set(nastran_inputs "${CMAKE_CURRENT_BINARY_DIR}/nastran-inputs")
 add_custom_target(nastran_fixtures
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/nastran_fixtures.py" "${nastran_inputs}"
     VERBATIM)
 add_dependencies(nastran nastran_fixtures)
+add_dependencies(nastran_material nastran_fixtures)
+target_compile_definitions(nastran_material PRIVATE UVLAS_DECK_INPUTS="${nastran_inputs}"
+    UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 target_compile_definitions(nastran PRIVATE UVLAS_DECK_INPUTS="${nastran_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
 operator_test(execution numeric/test_execution.cpp)
@@ -297,3 +303,14 @@ endif()
 operator_test(checked_case io/test_checked_case.cpp)
 target_compile_definitions(checked_case PRIVATE
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
+
+operator_test(traction_plate io/test_traction_plate.cpp)
+target_compile_definitions(traction_plate PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}"
+    UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
+set(traction_inputs "${CMAKE_CURRENT_BINARY_DIR}/traction-inputs")
+add_custom_target(traction_fixtures
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/traction_fixtures.py" "${schema_inputs}" "${traction_inputs}"
+    VERBATIM)
+add_dependencies(traction_fixtures schema_fixtures)
+add_dependencies(traction_plate traction_fixtures)
+target_compile_definitions(traction_plate PRIVATE UVLAS_TRACTION_INPUTS="${traction_inputs}")

@@ -46,6 +46,35 @@ def generate(output):
         "PSHELL,90,6,2.54\n"
         "MAT1,6,200000.,100000.,0.,7.85D-9\n"
     )
+    # Same pressure and density in SI and in tonne/mm/s, with independently
+    # identified membrane, bending and transverse-shear uses.
+    layer = rectangular.replace("2.54\n", "2.54,6,1.,6\n").replace(
+        "100000.,0.,7.85D-9", "80000.,.25,7.85D-9"
+    )
+    write("isotropic", layer)
+    pascals = layer.replace("2.54,", ".00254,").replace(
+        "200000.,80000.,.25,7.85D-9", "2.+11,8.0E10,.25,7850."
+    )
+    si = {**side, "units": {**side["units"], "length": "m", "mass": "kg"}}
+    write("isotropic-si", pascals, si)
+    write("isotropic-mass-unit", layer, {**side, "units": {**side["units"], "mass": "kg"}})
+    write("isotropic-time-unit", layer, {**side, "units": {**side["units"], "time": "ms"}})
+    for name, old, new in (
+        ("young", "200000.", "200000.00000000001"),
+        ("shear", "80000.", "80000.000000000001"),
+        ("poisson", ".25,", ".250000000000000001,"),
+        ("density", "7.85D-9", "7.85000000000000001D-9"),
+        ("thickness", "2.54,", "2.540000000000000001,"),
+        ("omitted", "80000.,.25,7.85D-9", ",.25,"),
+        ("zero", "80000.,.25,7.85D-9", ",.25,0."),
+        ("multiplier", "2.54,6,1.,6", "2.54,6,1.1,6"),
+        ("nsm", "2.54,6,1.,6", "2.54,6,1.,6,,1."),
+        ("offset", "40,99,0.0", "40,99,0.0,.01"),
+        ("coupling", "2.54,6,1.,6", "2.54,6,1.,6,,\n,,,6"),
+    ):
+        if layer.count(old) != 1:
+            raise ValueError(name)
+        write("isotropic-" + name, layer.replace(old, new))
     write("nested-rectangular", rectangular)
     write("oblique", rectangular.replace("100,1,0", "103,4,0"))
     write("parallel-axis", rectangular.replace("100,1,0", "100,0,2"))
