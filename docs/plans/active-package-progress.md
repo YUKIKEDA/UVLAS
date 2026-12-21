@@ -22,7 +22,7 @@
 | ID | 先行 | 状態 | 完了の証拠 |
 |---|---|---|---|
 | 1.1a | — | 完了 | 数量別のSI誤差と有理数の零幅判定を独立値と照合 |
-| 1.1 | 1.1a | [作業中 #725](https://github.com/YUKIKEDA/UVLAS/issues/725) | 独立ビルドでCase・SI別ファイルを両入口から読み、単位と誤参照を検査。[元表現と換算倍率の検査](../verification/G1/unit-recipes.md)を実施 |
+| 1.1 | 1.1a | [作業中 #725](https://github.com/YUKIKEDA/UVLAS/issues/725) | 独立ビルドでCase・SI別ファイルを両入口から読み、単位と誤参照を検査。[元表現と換算倍率の検査](../verification/G1/unit-recipes.md)と[原文の読取り](../../core/io/test_document.cpp)を実施。下位項目、数量と参照の照合、両入口への接続が残る |
 | 1.2 | — | 完了 | PGの両方向の直接持上げと基本場を独立な係数表と照合 |
 | 1.3 | 1.2 | [作業中 #723](https://github.com/YUKIKEDA/UVLAS/issues/723) | 有理階数、必須場、条件付け前後の包含と全厚トレースを照合。[アンカーと30必須場](https://github.com/YUKIKEDA/UVLAS/pull/721) と[有理階数・全行の復元](../../core/structure/test_pg_rank.cpp)をLinuxで検証。条件付けと物理全厚トレースは未了 |
 | 1.4 | 1.3 | 待ち | 層別体積積分で質量・内力・接線を独立積分と比較し、反転を検出 |
