@@ -1,3 +1,4 @@
+#include "coupled/advance_j1.hpp"
 #include "coupled/endpoint_history.hpp"
 #include "coupled/test_recovery_trial.hpp"
 #include "structure/pg_history_detail.hpp"
@@ -13,7 +14,7 @@ constexpr j1::EndpointHistoryLimits storage{
 j1::EndpointPolicy policy() {
     auto r = budget;
     r.kinematic = 0;
-    r.force = Q(1, 100000000);
+    r.force = Q(1e-8);
     r.acceleration_gap = 0;
     return {{r.transient, {4096, 0}, {1, 1, 1, 1, 1, 1}, cap}, r};
 }
@@ -28,7 +29,18 @@ j1::TransientAction balanced(Trial& t) {
     for (std::size_t i = 0; i < t.f.size(); ++i)
         for (unsigned k = 0; k < 3; ++k)
             t.f[i][k] = -free.aerodynamic.value.force[i][k];
-    return t.run();
+    // Only the manufactured external load comes from the reference trial.
+    // The solver must reconstruct both types of wake positions from the parent.
+    const auto p = policy();
+    const j1::AdvanceLimits controls{{p.recovery.transient, {1ULL << 24, 32, 128}, 1e-8, .1, 6, 8},
+                                     p.recovery.max_unknowns,
+                                     p.recovery.work,
+                                     p.recovery.acceleration_gap};
+    auto accepted =
+        take(j1::advance_transient(t.model, {t.parent, {t.id, t.f}, t.wind, {}}, controls));
+    REQUIRE(accepted.step.fractions.empty());
+    REQUIRE(accepted.recovered.candidate->grid().key == t.key);
+    return std::move(accepted.step.endpoint);
 }
 j1::EndpointForcing forcing(const Trial& t) {
     return {{t.id, t.f}, t.wind, {}};
