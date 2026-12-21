@@ -11,6 +11,8 @@ add_library(uvlas_operators STATIC
     aero/contact.cpp
     aero/facet_intersection.cpp
     aero/kinematics.cpp
+    aero/induction.cpp
+    aero/p1_interval.cpp
     aero/topology.cpp
     io/si_exact.cpp
     io/unit_recipe.cpp
@@ -41,3 +43,4 @@ operator_test(kinematics aero/test_kinematics.cpp)
 operator_test(unit_recipe io/test_unit_recipe.cpp)
 operator_test(contact aero/test_contact.cpp)
 operator_test(pg_dictionary structure/test_pg_dictionary.cpp)
+operator_test(induction aero/test_induction.cpp)
