@@ -1,6 +1,7 @@
 #include "io/static_plate.hpp"
 
 #include "io/external_detail.hpp"
+#include "io/traction_plate.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -91,7 +92,7 @@ class Reader {
         expect(series, "constant");
         return field(series, "value");
     }
-    void frame(NodeView node, bool fixed) {
+    void frame(NodeView node, bool fixed, bool allow_rotation = false) {
         auto origin = triple(field(node, "origin"));
         if (fixed)
             supported(origin == PgTriple{});
@@ -100,13 +101,14 @@ class Reader {
         auto matrix = field(node, "rotation");
         for (Size i = 0; i < 3; ++i) {
             auto row = triple(at(matrix, i));
-            for (Size j = 0; j < 3; ++j)
-                supported(row[j] == (i == j ? 1 : 0));
+            if (!allow_rotation)
+                for (Size j = 0; j < 3; ++j)
+                    supported(row[j] == (i == j ? 1 : 0));
             if (!fixed)
                 out_.frame.rotation[i] = row;
         }
     }
-    void rectangle(NodeView node) {
+    void rectangle(NodeView node, bool allow_rotation) {
         expect(node, "pg");
         out_.geometry = identifier(node, "id");
         auto n = index(field(node, "n"));
@@ -122,7 +124,20 @@ class Reader {
         empty(node, "continuity");
         for (auto d = field(node, "degree").first(); d; d = d->next())
             supported(index(*d) == 0);
-        frame(field(node, "frame"), false);
+        frame(field(node, "frame"), false, allow_rotation);
+        if (allow_rotation) {
+            const auto& r = out_.frame.rotation;
+            for (Size i = 0; i < 3; ++i) {
+                Rational norm = 0;
+                for (auto& v : r[i])
+                    norm += v * v;
+                if (norm != 1)
+                    throw Code::GeometryInvalid;
+                const auto j = (i + 1) % 3, k = (i + 2) % 3;
+                if (r[0][j] * r[1][k] - r[0][k] * r[1][j] != r[2][i])
+                    throw Code::GeometryInvalid;
+            }
+        }
         out_.frame.length = value(node, "reference_length");
         check(out_.frame.length > 0);
         auto domain = field(node, "domain");
@@ -180,14 +195,39 @@ class Reader {
         for (auto* p : {&b.start, &b.end})
             supported((spanwise ? p->t : p->s) == coordinate);
     }
-    void solid(NodeView model) {
+    void solid(NodeView model, bool loaded = false) {
         for (auto key : {"beams", "masses", "joints"})
             empty(model, key);
-        rectangle(only(model, "geometry"));
+        if (!loaded)
+            rectangle(only(model, "geometry"), false);
+        else {
+            auto rows = array(model, "geometry", 1);
+            supported(rows.size() <= 2);
+            std::optional<NodeView> pg;
+            for (auto row = rows.first(); row; row = row->next()) {
+                if (tag(*row) == "pg") {
+                    check(!pg);
+                    pg = *row;
+                } else if (tag(*row) == "gmsh") {
+                    auto ref = field(*row, "reference");
+                    expect(ref, "fit");
+                    check(index(field(ref, "degree")) <= 4 && value(ref, "distance_budget") > 0 &&
+                          value(ref, "normal_budget") > 0 &&
+                          field(ref, "conversion_observations").size() > 0);
+                } else {
+                    expect(*row, "nastran");
+                    supported(tag(*row, "mode") == "structural-extraction" &&
+                              tag(*row, "dialect") == "msc-2022.1");
+                }
+            }
+            check(pg.has_value());
+            rectangle(*pg, true);
+        }
         auto shell = only(model, "shells");
         out_.shell = identifier(shell, "id");
         link(shell, "geometry", out_.geometry);
-        empty(shell, "loads");
+        if (!loaded)
+            empty(shell, "loads");
         auto layer = only(shell, "layers");
         out_.layer = identifier(layer, "id");
         auto interval = field(layer, "interval");
@@ -199,7 +239,9 @@ class Reader {
         auto axis = field(layer, "axis");
         expect(axis, "projected");
         auto direction = triple(constant(axis, "direction"));
-        check(direction[0] != 0 || direction[1] != 0);
+        const auto& r = out_.frame.rotation;
+        check(direction[0] * r[0][0] + direction[1] * r[1][0] + direction[2] * r[2][0] != 0 ||
+              direction[0] * r[0][1] + direction[1] * r[1][1] + direction[2] * r[2][1] != 0);
         zeroes(constant(axis, "angle"));
         auto mat = only(model, "materials");
         expect(mat, "isotropic");
@@ -374,7 +416,7 @@ public:
     Reader(const FieldCatalog& parent, StaticPlateLimits limits, DocumentBudget& budget,
            std::stop_token cancel, StaticPlateIssue& issue)
         : catalog_(parent), limits_(limits), budget_(budget), stop_(cancel), issue_(issue) {}
-    StaticPlate run(const InputDocument& request) {
+    void convert(const InputDocument& request) {
         step();
         auto rows =
             take(catalog_.match(request, limits_.match, budget_, stop_, issue_.requirements));
@@ -399,6 +441,61 @@ public:
             }
             out_.quantities.push_back(std::move(q));
         }
+    }
+    TractionPlate traction(const CheckedCase& source, const InputDocument& request,
+                           const PlatePreparationLimits& basis, ExternalLimits external) {
+        convert(request);
+        auto root = ExternalAccess::root(catalog_);
+        auto model = field(root, "model");
+        auto analysis = field(root, "analysis");
+        expect(analysis, "static");
+        supported(tag(analysis, "physics") == "structural" && !root.find("restart") &&
+                  !root.find("initial"));
+        empty(analysis, "loads");
+        empty(model, "aero_surfaces");
+        expect(field(root, "flow"), "none");
+        expect(field(analysis, "speed"), "none");
+        expect(field(analysis, "wake"), "none");
+        auto branch = field(analysis, "branch");
+        out_.branch = identifier(branch, "id");
+        expect(field(branch, "seed"), "reference");
+        expect(field(branch, "continuation"), "fixed");
+        solid(model, true);
+        auto load = only(only(model, "shells"), "loads");
+        expect(load, "traction");
+        supported(tag(load, "area") == "reference" && tag(load, "frame") == "world");
+        auto region = field(load, "region");
+        expect(region, "edge");
+        auto target = field(region, "target");
+        expect(target, "shell");
+        link(target, "id", out_.shell);
+        link(region, "geometry", out_.geometry);
+        supported(tag(region, "side") == "interior");
+        auto boundary = index(field(region, "boundary"));
+        edge(boundary, false, 1);
+        auto id = identifier(load, "id");
+        auto pressure = triple(constant(load, "spatial"));
+        auto factor = constant(load, "multiplier");
+        check(factor.size() == 1);
+        auto multiplier = exact(at(factor, 0));
+        auto valid = check_surface(source, out_, external, budget_, stop_);
+        if (!valid)
+            throw valid.error();
+        auto world = out_.frame;
+        structure::shell::EndTraction local{};
+        for (Size i = 0; i < 3; ++i) {
+            out_.frame.origin[i] = 0;
+            for (Size j = 0; j < 3; ++j) {
+                local.constant[i] += world.rotation[j][i] * pressure[j] * multiplier;
+                out_.frame.rotation[j][i] = i == j ? 1 : 0;
+            }
+        }
+        step();
+        return {take(prepare_static_plate(std::move(result_), basis, stop_)), std::move(world),
+                std::move(local), id, boundary};
+    }
+    StaticPlate run(const InputDocument& request) {
+        convert(request);
         auto root = schema_detail::ExternalAccess::root(catalog_);
         auto model = field(root, "model");
         solid(model);
@@ -410,6 +507,25 @@ public:
 };
 } // namespace uvlas::io::plate_detail
 namespace uvlas::io {
+numeric::Result<TractionPlate>
+prepare_traction_plate(const CheckedCase& source, const InputDocument& request,
+                       StaticPlateLimits limits, const PlatePreparationLimits& basis,
+                       ExternalLimits external, DocumentBudget& budget, std::stop_token stop,
+                       std::optional<StaticPlateIssue>& issue) noexcept try {
+    auto result =
+        plate_detail::Reader(source.input().catalog(), limits, budget, stop, issue.emplace())
+            .traction(source, request, basis, external);
+    issue.reset();
+    return result;
+} catch (const numeric::Failure& f) {
+    return std::unexpected(f);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure(code, "plate.traction"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "plate.traction"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "plate.traction"));
+}
 numeric::Result<StaticPlate>
 read_static_plate(const FieldCatalog& catalog, const InputDocument& request,
                   StaticPlateLimits limits, DocumentBudget& budget, std::stop_token stop,
@@ -431,6 +547,8 @@ StaticPlate::conditions(coupled::transfer::Key key, const Rational& age_step) co
     if (fields_.quantities.empty() || key.patch != fields_.shell)
         return std::unexpected(
             numeric::Failure(numeric::Code::StaleGeneration, "plate.conditions"));
+    if (!fields_.chordwise || !fields_.spanwise)
+        return std::unexpected(numeric::Failure(numeric::Code::Unsupported, "plate.flow"));
     if (age_step <= 0)
         return std::unexpected(numeric::Failure(numeric::Code::InvalidInput, "plate.step"));
     return coupled::j1::Conditions{
