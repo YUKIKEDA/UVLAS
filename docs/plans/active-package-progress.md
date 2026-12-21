@@ -21,8 +21,8 @@
 |---|---|---|
 | G1 入力 | [R-05の3形式](../../core/io/test_traction_plate.cpp)で単層矩形板の変位・反力・モーメント、層内応力、質量・重心・慣性を照合。[試験用の逆反復](../../core/io/test_traction_mode.cpp)で第1軸モードが独立解の631.867089 Hzと一致 | 公開入口への接続、曲面・積層と時変荷重の照合 |
 | G1 静的平衡 | [片持ち板](../../core/io/test_static_plate.cpp)の迎角0度・±1度で7観測量を計算。CLI・Pythonでは準備まで確認 | 指定後流の刻みを公開入力に定義し、両入口で連成実行 |
-| G3 過渡 | [空後流の初期求解](../../core/coupled/test_initial_j1.cpp)で加速度と循環微分を照合。[法線方向の突風](../../core/coupled/test_transient_j1.cpp)でPG平板と自由後流の連成反復が収束 | 物理加速度と支持反力を照合。次にイベント前後の履歴と出力を検証 |
-| G3 再開 | [連成履歴](../../core/coupled/test_parent_replay.cpp)を復元して次の試行を照合。指定後流で3刻み、自由後流で2刻みを確認 | 連成モデル用の7群の項目を確定し、全履歴を保存・復元 |
+| G3 過渡 | [空後流の初期求解](https://github.com/YUKIKEDA/UVLAS/pull/847)で加速度と循環微分を照合。[法線方向の突風](https://github.com/YUKIKEDA/UVLAS/pull/849)でPG平板と自由後流の連成反復が収束 | [物理加速度と支持反力](https://github.com/YUKIKEDA/UVLAS/pull/850)の回復まで確認。次はイベント前後の履歴と出力 |
+| G3 再開 | [連成履歴](https://github.com/YUKIKEDA/UVLAS/pull/848)を復元して次の試行を照合。指定後流で3刻み、自由後流で2刻みを確認 | 連成モデル用の7群の項目を確定し、全履歴を保存・復元 |
 
 G2では梁の独立検証、G4では既知の全根との照合を終えた。G5の実測とG6の実験合否は5.3〜5.4、6.3に残る。
 
@@ -50,7 +50,7 @@ G2では梁の独立検証、G4では既知の全根との照合を終えた。G
 | 1.3d | 1.3b | [作業中 #750](https://github.com/YUKIKEDA/UVLAS/issues/750) | 切断、厚さ、層と側面を同じ分割に対応付け、[面積と体積](../../core/structure/test_pg_partition.cpp)を検証。Linuxで4・16・64セルの分割を照合し、[体積と外面の積分則](../../core/structure/test_pg_quadrature.cpp)を検証 |
 | 1.3e | 1.3c、1.3d | [作業中 #759](https://github.com/YUKIKEDA/UVLAS/issues/759) | [体積点の全列](../../core/structure/test_pg_reference.cpp)で位置、勾配、片側と重複を照合。[切断曲面の内積と条件付け](../../core/structure/test_pg_volume_gram.cpp)を接続し、変形勾配が厳密に単位行列になることを確認。CI待ち |
 | 1.3 | 1.3e | [作業中 #765](https://github.com/YUKIKEDA/UVLAS/issues/765) | [共通外周の全厚位置トレース](../../core/structure/test_pg_trace.cpp)、部分接合と転置力の仕事を検証。CI待ち |
-| 1.4 | 1.3 | [作業中 #770](https://github.com/YUKIKEDA/UVLAS/issues/770) | [積層シェルの質量・内力・接線](../../core/structure/test_pg_material.cpp)を指定点で解析解と差分に照合。[一定厚の矩形板](../../core/structure/test_pg_positive.cpp)で全セルの変形勾配の行列式を検査。曲面・積層での積分の収束と反転検出が残る |
+| 1.4 | 1.3 | [作業中 #770](https://github.com/YUKIKEDA/UVLAS/issues/770) | [積層シェルの質量・内力・接線](../../core/structure/test_pg_material.cpp)を指定点で解析解と差分に照合。[一定厚の矩形板](../../core/structure/test_pg_positive.cpp)で全セルの変形勾配の行列式を検査。[応力の体積積分](../../core/structure/test_pg_plate_action.cpp)で曲率16場を重ね、全行の接線とエネルギー微分を照合。曲面・積層での積分の収束と反転検出が残る |
 | 1.5 | — | [完了 #714](../verification/G1/adopted-operators.md) | N4の精度保持、原残差、失敗時の親状態不変を小系で検査 |
 | 1.6 | 1.4、1.5 | [作業中 #773](https://github.com/YUKIKEDA/UVLAS/issues/773) | [4パッチ閉路の疎チャート](../../core/structure/test_pg_chart.cpp)と拘束仕事を検証。[片持ち板の独立KKT](../../core/structure/test_pg_plate_action.cpp)で厚さ1/8・1/64の純曲げと反力を照合。[一様引張](../../core/structure/test_pg_equilibrium.cpp)で216自由行の非線形平衡を照合。[全216自由行の接線](../../core/structure/test_pg_stiffness.cpp)を原作用と照合。[主則・独立則のモーメント](../../core/structure/test_pg_plate_integration.cpp)を照合。CI待ち |
 | 1.7a | — | [完了 #714](../verification/G1/adopted-operators.md) | 有向辺、別名、後縁所有、速度と全微分を独立に照合 |
