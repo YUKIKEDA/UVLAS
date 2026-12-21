@@ -29,6 +29,7 @@ add_library(uvlas_operators STATIC
     structure/beam.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
+    structure/pg_plate.cpp
     structure/pg_rank.cpp
     structure/pg_rank_activity.cpp
     structure/pg_rank_proof.cpp
@@ -68,3 +69,4 @@ operator_test(beam structure/test_beam.cpp)
 operator_test(si_map io/test_si_map.cpp)
 operator_test(p1_gauss aero/test_gauss.cpp)
 operator_test(pg_transform structure/test_pg_transform.cpp)
+operator_test(pg_plate structure/test_pg_plate.cpp)
