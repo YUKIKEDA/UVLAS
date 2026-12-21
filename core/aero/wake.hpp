@@ -55,6 +55,7 @@ struct BandValue {
     EdgeId trailing;
     ReleaseEpoch epoch;
     numeric::WordPair mu;
+    SignedStrength column; // resolved at this snapshot only
 };
 
 // Immutable transport block of a simultaneous residual evaluation. Even
@@ -91,6 +92,12 @@ public:
     std::span<const FaceTrace> traces() const& noexcept {
         return traces_;
     }
+    std::span<const BoundStrength> circulation() const& noexcept {
+        return gamma_;
+    }
+    std::span<const BoundStrength> prior_circulation() const& noexcept {
+        return prior_;
+    }
     std::span<const Strength> strengths() const& noexcept {
         return strengths_;
     }
@@ -114,6 +121,7 @@ private:
     std::vector<BandValue> bands_;
     std::vector<FaceTrace> traces_;
     std::vector<Strength> strengths_;
+    std::vector<BoundStrength> gamma_, prior_;
     P1Usage usage_{};
     bool converged_{true};
 };

@@ -175,6 +175,9 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const WakeGrowth* parent
     auto& out = *state;
     out.model_ = model;
     out.bound_ = frame.bound;
+    out.gamma_.assign(frame.strengths.begin(), frame.strengths.end());
+    if (parent)
+        out.prior_ = parent->gamma_;
     out.epoch_ = frame.epoch;
     if (model.transport == Transport::Free) {
         out.usage_.reservation = take(plan_p1(top.facets().size(), p1::checked_product(2, strips),
@@ -212,8 +215,10 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const WakeGrowth* parent
     std::vector<SignedStrength> columns;
     if (parent) {
         out.bands_ = parent->bands_;
-        for (const auto& old : out.bands_)
-            columns.push_back(column(old.mu));
+        for (auto& old : out.bands_) {
+            old.column = column(old.mu);
+            columns.push_back(old.column);
+        }
         for (Ord i = 0; i < count; ++i) {
             p1::check(stop);
             const auto id = take(top.release(static_cast<numeric::Index>(i % n), {i / n}));
@@ -242,7 +247,7 @@ numeric::Result<WakeGrowth::Owner> WakeGrowth::evaluate(const WakeGrowth* parent
         auto mu = gamma.at(t.bound_face);
         if (t.transfer < 0)
             mu = {-mu.hi, -mu.lo};
-        out.bands_.push_back({t.wake_source.id, frame.epoch, mu});
+        out.bands_.push_back({t.wake_source.id, frame.epoch, mu, c});
     }
     // Each front references the NEW bound column. Adjacent strips share
     // the same signed trace, independent of neighbouring spanwise bands.

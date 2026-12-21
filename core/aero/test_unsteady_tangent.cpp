@@ -1,0 +1,415 @@
+#include "aero/test_wake_support.hpp"
+#include "aero/unsteady_tangent.hpp"
+
+namespace {
+using namespace uvlas::aero::wake_test;
+using uvlas::aero::detail::Motion;
+using uvlas::numeric::WordPair;
+constexpr UnsteadyLimits cap{budget, 1, 10000, 1e-12, 10., 1e-15};
+constexpr FaceId face{5};
+Position pack(Vec x) {
+    return xyz(x.x(), x.y(), x.z());
+}
+std::array<Vec, 4> flat() {
+    return {Vec(0, 0, 0), Vec(0, 1, 0), Vec(1, 1, 0), Vec(1, 0, 0)};
+}
+struct Plate {
+    Topology::Owner top;
+    Contact::Owner bound;
+    EdgeId te;
+    explicit Plate(const std::array<Vec, 4>& x) {
+        Wing mesh;
+        for (Ord i = 0; i < 4; ++i)
+            mesh.points.push_back({{i}, {7}, 1, pack(flat()[i]), pack(x[i])});
+        const Quad q{
+            {FacetId{4}, FacetId{6}},
+            {{{0}, {1}, {2}, {3}}},
+            {mesh.edge({0}, {1}), mesh.edge({1}, {2}), mesh.edge({2}, {3}), mesh.edge({3}, {0})},
+            mesh.edge({0}, {2})};
+        mesh.faces.push_back({face, Bound{}, q});
+        te = q.boundary[2].id;
+        mesh.te.push_back({te, -1});
+        mesh.prepare();
+        top = mesh.top;
+        bound = mesh.contact;
+    }
+};
+template <unsigned N>
+Vec panel(Vec p, double x, double front, double rear) {
+    const Vec a(x, 0, 0), b(x, 1, 0), c(x + 1, 1, 0), d(x + 1, 0, 0);
+    return integral<N>(p, a, c, b, front, rear, front) + integral<N>(p, a, d, c, front, rear, rear);
+}
+// On the parent plane only the normal induced velocity is nonzero.
+// Choose the known flow so both free tips satisfy the original birth
+// equation for every perturbation, without solving with the tangent.
+template <unsigned N>
+double downwash(double a, double b) {
+    const Vec first(1, 0, 0), second(2, 0, 0);
+    return (panel<N>(first, 0, a, a) + panel<N>(second, 0, b, b) + panel<N>(second, 1, b, a)).z();
+}
+struct Problem {
+    WakeGrowth::Owner parent;
+    Contact::Owner bound;
+    Kinematics::Owner mapping;
+    std::vector<Motion> old_points;
+    std::vector<PastMotion> old_material;
+    std::vector<BandVariation> old_bands;
+    std::vector<CirculationVariation> gamma, prior;
+    std::vector<BoundMotion> points;
+    std::vector<DofMotion> dofs;
+    std::vector<MapVariation> jac;
+    std::vector<MaterialPosition> positions, dp;
+    std::vector<InitialRate> rate, dr;
+    Station station{}, ds{};
+    Position known, reference, dold;
+    double radius, density;
+    Ord stage;
+    bool moving;
+    Problem(double t, Ord interval, Transport mode, bool history)
+        : radius(interval == 1 && history ? .0625 : 0.),
+          density(1.25 + .25 * t),
+          stage(interval),
+          moving(history) {
+        const double s = history ? t : 0.;
+        const Vec past(-.125, .125, -.0625), last(.125, .125, -.0625);
+        auto seed = flat(), next = flat();
+        for (auto& p : seed)
+            p += s * past;
+        for (auto& p : next)
+            p += s * last;
+        Plate initial(seed), previous(next);
+        auto m = model(mode);
+        m.step = {.5, 0};
+        m.radius = {.75 + t * radius, 0};
+        const double a = .25 + s * .0625, b = .5 - s * .125;
+        std::array<BoundStrength, 1> column{{{face, {a, 0}}}};
+        const auto flow0 = xyz(2 + .5 * s, 0, .125 + .25 * s);
+        parent = value(WakeGrowth::start(
+            m, {initial.bound, column, flow0, {0}, m.id, m.input_revision}, budget));
+        if (stage == 2) {
+            const auto down = mode == Transport::Free ? downwash<32>(a, b) : 0.;
+            if (mode == Transport::Free)
+                REQUIRE(std::abs(down - downwash<48>(a, b)) < 1e-13);
+            const auto flow = xyz(2 + .5 * s, 0, -flow0[2].hi - down);
+            dold = xyz(.5, 0, -.25 - (mode == Transport::Free ? downwash<32>(.0625, -.125) : 0.));
+            column[0].gamma = {b, 0};
+            std::vector<MaterialPosition> x;
+            for (Ord i : {2u, 3u}) {
+                const Material id{{i}, {0}};
+                x.push_back({id, pack(next[i] + Vec(1, 0, 0))});
+                old_material.push_back({id, pack(last), pack(past)});
+            }
+            parent = value(parent->trial(
+                {previous.bound, column, flow, {1}, m.id, m.input_revision}, x, budget));
+            REQUIRE(parent->transport_converged());
+            prior.push_back({face, {.0625, 0}});
+            old_bands.push_back({initial.te, {0}, {.0625, 0}});
+        } else {
+            dold = xyz(.5, 0, .25);
+            rate.push_back({face, {.375 + t * .125, 0}});
+            dr.push_back({face, {.125, 0}});
+        }
+        gamma.push_back({face, {stage == 2 ? -.125 : .0625, 0}});
+        auto x = flat();
+        const std::array<Vec, 4> dx{Vec(.125, -.125, .25), Vec(.0625, .25, -.1875),
+                                    Vec(-.125, .125, .1875), Vec(.25, .25, -.125)};
+        const Vec dxrate(.125, -.25, .0625);
+        const DofId id{3};
+        std::vector<Index> offsets{0};
+        std::vector<Derivative> entries;
+        std::vector<Position> explicit_rate;
+        std::vector<Dof> coordinates{{id, {1}, {1}, 1, {.5 + .125 * t, 0}}};
+        dofs.push_back({id, {.125, 0}});
+        for (Ord i = 0; i < 4; ++i) {
+            old_points.push_back({{i}, pack(stage == 1 ? past : last)});
+            x[i] += t * dx[i];
+            points.push_back({{i}, pack(dx[i]), pack(dxrate)});
+            const auto j = static_cast<Index>(entries.size());
+            entries.push_back({id, {.25 + t * .125, 0}});
+            offsets.insert(offsets.end(), {j, j, j + 1});
+            jac.push_back({{i}, 2, id, {.125, 0}});
+            explicit_rate.push_back(pack(Vec(.125, -.25, .0625) + t * dxrate));
+        }
+        Plate current(x);
+        bound = current.bound;
+        auto kin = Kinematics::check(current.top, {coordinates, offsets, entries, explicit_rate});
+        REQUIRE(kin);
+        mapping = *kin;
+        const auto sample = [](const auto& v, Vec speed) {
+            return Station{face, pack(.375 * v[0] + .375 * v[2] + .25 * v[3]), pack(v[3] - v[0]),
+                           pack(v[2] - v[3]), pack(speed)};
+        };
+        station = sample(x, to_vec(explicit_rate.front()) +
+                                Vec(0, 0, (.25 + t * .125) * (.5 + t * .125)));
+        ds = sample(dx, dxrate + Vec(0, 0, .09375));
+        for (Ord e = 0; e < stage; ++e)
+            for (Ord i : {2u, 3u}) {
+                const Vec shift(.125 * static_cast<double>(e + 1), .0625, i == 2 ? .125 : -.25);
+                const Material key{{i}, {e}};
+                positions.push_back(
+                    {key, pack(flat()[i] + Vec(static_cast<double>(stage - e), 0, 0) + t * shift)});
+                dp.push_back({key, pack(shift)});
+            }
+        known = xyz(2 + .25 * t, .125 * t, .375 - .125 * t);
+        reference = xyz(.125 + .25 * t, .5 - .125 * t, -.125 + .125 * t);
+    }
+    UnsteadyInput input() const {
+        return {parent,  bound, mapping, {&station, 1}, positions, rate,
+                {stage}, {17},  11,      known,         reference, density};
+    }
+    UnsteadyDirection direction() const {
+        UnsteadyDirection d{parent,
+                            mapping,
+                            FixedHistory{},
+                            points,
+                            dofs,
+                            jac,
+                            {&ds, 1},
+                            dp,
+                            dr,
+                            xyz(.25, .125, -.125),
+                            xyz(.25, -.125, .125),
+                            {radius, 0},
+                            {.25, 0},
+                            EliminateCirculation{}};
+        if (moving)
+            d.history = HistoryVariation{old_points, old_material, old_bands, gamma, prior, dold};
+        return d;
+    }
+};
+UnsteadyTangent tangent(const Problem& p) {
+    auto result = linearize_unsteady(p.input(), p.direction(), cap, 10);
+    if (!result)
+        FAIL("tangent " << static_cast<int>(result.error().code) << " "
+                        << result.error().operation.data());
+    return std::move(*result);
+}
+struct Samples {
+    std::vector<double> data;
+    void add(double x) {
+        data.push_back(x);
+    }
+    void add(P1Enclosure x) {
+        add(center(x));
+    }
+    void add(WordPair x) {
+        add(x.hi + x.lo);
+    }
+    void add(const EnclosedVector& v) {
+        for (auto x : v)
+            add(x);
+    }
+    void add(Vec v) {
+        for (int i = 0; i < 3; ++i)
+            add(v[i]);
+    }
+    template <class T>
+    void loads(const T& x) {
+        for (const auto& f : x.triangles) {
+            add(f.location);
+            add(f.area);
+            add(f.force);
+        }
+        for (const auto& f : x.vertices)
+            add(f.force);
+        for (const auto& f : x.generalized)
+            add(f.force);
+        add(x.force);
+        add(x.moment);
+        add(x.power);
+        add(x.explicit_power);
+    }
+    explicit Samples(const UnsteadyTangent& d) {
+        const auto& row = d.rows.at(0);
+        add(row.equation.circulation);
+        add(row.rate);
+        add(row.equation.normal);
+        for (const auto& b : d.bands)
+            add(b.mu);
+        for (const auto& p : d.front)
+            add(p.velocity);
+        for (const auto& p : d.transport) {
+            add(p.velocity);
+            add(p.residual);
+        }
+        for (const auto& e : d.edges) {
+            add(e.midpoint);
+            add(e.velocity);
+            add(e.induced);
+            add(e.force);
+        }
+        loads(d);
+    }
+    Samples(const UnsteadySolution& y, double t) {
+        const auto& row = y.rows.at(0);
+        add(row.equation.circulation);
+        add(row.rate);
+        const auto& s = row.equation.station;
+        add(to_vec(s.chord_tangent).cross(to_vec(s.span_tangent)).normalized());
+        for (const auto& b : y.candidate->bands())
+            add(b.mu);
+        for (const auto& p : y.candidate->front())
+            add(p.velocity);
+        for (const auto& p : y.candidate->rows()) {
+            add(p.velocity);
+            add(p.residual);
+        }
+        const Vec speed(.125 + .125 * t, -.25 - .25 * t,
+                        .0625 + .0625 * t + (.25 + .125 * t) * (.5 + .125 * t));
+        for (const auto& e : y.edges) {
+            add(e.location);
+            add(speed);
+            add(e.load.induced);
+            add(e.load.force);
+        }
+        loads(y);
+    }
+};
+void compare(Ord interval, Transport mode, bool moving) {
+    const Problem p(0., interval, mode, moving);
+    const auto d = tangent(p);
+    REQUIRE(std::abs(center(d.rows.at(0).equation.residual)) < 1e-11);
+    REQUIRE(d.value.usage.steps <= d.value.usage.reservation.steps);
+    const auto direct = Samples(d).data;
+    const auto solve = [&](double step) {
+        const Problem offset(step, interval, mode, moving);
+        const auto solution = solve_unsteady(offset.input(), cap);
+        if (!solution)
+            FAIL("shifted " << static_cast<int>(solution.error().code) << " "
+                            << solution.error().operation.data());
+        auto y = Samples(*solution, step).data;
+        REQUIRE(y.size() == direct.size());
+        return y;
+    };
+    constexpr double step = 1. / 512.;
+    const auto plus = solve(step), minus = solve(-step), right = solve(step / 2),
+               left = solve(-step / 2);
+    for (Ord i = 0; i < direct.size(); ++i) {
+        const auto fine = (right[i] - left[i]) / step, coarse = (plus[i] - minus[i]) / (2 * step);
+        const auto reference = (4 * fine - coarse) / 3;
+        CAPTURE(i, direct[i], fine, coarse, reference);
+        REQUIRE(std::abs(direct[i] - reference) < 1e-8 * std::max(1., std::abs(reference)));
+    }
+}
+TEST_CASE("Free transport differentiates the prior material strip and its birth velocity",
+          "[aero][UW-D03][UW-D04][UW-D05][UW-D06][J1-D01][J1-D04]") {
+    compare(2, Transport::Free, true);
+}
+TEST_CASE("Startup differentiates the Taylor rate and regularized free velocity",
+          "[aero][UW-D03][UW-D04][J1-D03]") {
+    compare(1, Transport::Free, true);
+}
+TEST_CASE("Prescribed transport differentiates the endpoint with fixed history",
+          "[aero][UW-D04][J1-D01]") {
+    compare(2, Transport::Prescribed, false);
+}
+TEST_CASE("Independent circulation column and retry use the same endpoint",
+          "[aero][UW-D08][J1-D04]") {
+    const Problem p(0., 1, Transport::Prescribed, false);
+    auto d = p.direction();
+    std::array<CirculationVariation, 1> dg{{{face, {1, 0}}}};
+    d.circulation = std::span<const CirculationVariation>(dg);
+    const auto base = tangent(p);
+    auto result = linearize_unsteady(p.input(), d, cap, 10.);
+    REQUIRE(result);
+    const auto loc = to_vec(p.station.location);
+    const Vec unit = panel<32>(loc, 0, 1, 1) + panel<32>(loc, 1, 1, 0);
+    const auto diff = 1. - base.rows.front().equation.circulation.hi;
+    REQUIRE(std::abs(center(result->rows.front().equation.residual) - unit.z() * diff) < 1e-10);
+    REQUIRE(std::abs(center(result->rows.front().rate) - center(base.rows.front().rate) -
+                     3 * diff) < 1e-10);
+    auto low = cap;
+    low.growth.scatter.local.budget =
+        P1Limits{result->value.usage.reservation, Admission::Estimate};
+    low.growth.scatter.local.budget->capacity.steps--;
+    auto over = linearize_unsteady(p.input(), d, low, 10.);
+    REQUIRE_FALSE(over);
+    REQUIRE(over.error().code == Code::ResourceExceeded);
+    const Problem foreign(0., 1, Transport::Prescribed, false);
+    auto stale = linearize_unsteady(p.input(), foreign.direction(), cap, 10.);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    std::stop_source cancel;
+    cancel.request_stop();
+    auto stop = linearize_unsteady(p.input(), d, cap, 10., cancel.get_token());
+    REQUIRE_FALSE(stop);
+    REQUIRE(stop.error().code == Code::Cancelled);
+    auto retry = linearize_unsteady(p.input(), d, cap, 10.);
+    REQUIRE(retry);
+    REQUIRE(Samples(*retry).data == Samples(*result).data);
+    REQUIRE(p.parent->rows().empty());
+}
+TEST_CASE("A reversed trailing column induces the other wing through the same P1 trace",
+          "[aero][UW-D03][UW-D06][J1-D04]") {
+    Wing w;
+    std::vector<BoundStrength> g;
+    std::vector<BoundMotion> dx;
+    std::vector<Station> stations, ds;
+    std::vector<MaterialPosition> x, dp;
+    std::vector<InitialRate> seed_rate;
+    std::vector<CirculationVariation> dg;
+    for (Ord i : {0u, 1u}) {
+        const auto shift = Vec(0, i ? 3. : 0., 0);
+        const FaceId f{20 + i};
+        auto id = [&](Ord j) { return PointId{10 * i + j}; };
+        for (Ord j = 0; j < 4; ++j) {
+            const auto p = pack(flat()[j] + shift);
+            w.points.push_back({id(j), {7}, 1, p, p});
+            dx.push_back({id(j), {}, {}});
+            if (j >= 2) {
+                const Material key{id(j), {0}};
+                x.push_back({key, pack(flat()[j] + shift + Vec(1, 0, 0))});
+                dp.push_back({key, {}});
+            }
+        }
+        const Quad q{{FacetId{2 * f.value}, FacetId{2 * f.value + 1}},
+                     {id(0), id(1), id(2), id(3)},
+                     {w.edge(id(0), id(1)), w.edge(id(1), id(2)), w.edge(id(2), id(3)),
+                      w.edge(id(3), id(0))},
+                     w.edge(id(0), id(2))};
+        w.faces.push_back({f, Bound{}, q});
+        w.te.push_back({q.boundary[2].id, i ? -1 : 1});
+        g.push_back({f, {}});
+        seed_rate.push_back({f, {}});
+        dg.push_back({f, {i ? 0. : 1., 0}});
+        ds.push_back({f, {}, {}, {}, {}});
+        stations.push_back({f, pack(shift + Vec(.625, .5, 0)), xyz(1, 0, 0), xyz(0, 1, 0), {}});
+    }
+    w.prepare();
+    const auto m = model();
+    const auto u = xyz(1, 0, 0);
+    const auto parent =
+        value(WakeGrowth::start(m, {w.contact, g, u, {0}, m.id, m.input_revision}, budget));
+    const UnsteadyInput input{parent, w.contact, w.mapping,        stations, x,  seed_rate,
+                              {1},    m.id,      m.input_revision, u,        {}, 1.};
+    const UnsteadyDirection d{parent,
+                              w.mapping,
+                              FixedHistory{},
+                              dx,
+                              {},
+                              {},
+                              ds,
+                              dp,
+                              seed_rate,
+                              {},
+                              {},
+                              {},
+                              {},
+                              std::span<const CirculationVariation>(dg)};
+    auto settings = cap;
+    settings.max_panels = 2;
+    const auto result = linearize_unsteady(input, d, settings, 10.);
+    REQUIRE(result);
+    REQUIRE(result->bands.size() == 4);
+    REQUIRE(result->bands.at(2).mu.hi == -1.);
+    REQUIRE(result->rows.size() == 2);
+    for (Ord i : {0u, 1u}) {
+        const auto p = to_vec(stations[i].location);
+        const Vec influence = panel<32>(p, 0, 1, 1) + panel<32>(p, 1, 1, 0);
+        const Vec refined = panel<48>(p, 0, 1, 1) + panel<48>(p, 1, 1, 0);
+        REQUIRE((refined - influence).norm() < 1e-12);
+        REQUIRE(std::abs(influence.z()) > 1e-4);
+        REQUIRE(std::abs(center(result->rows[i].equation.residual) - influence.z()) < 1e-10);
+    }
+}
+} // namespace
