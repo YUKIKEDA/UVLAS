@@ -1,0 +1,159 @@
+--- a/tests/coupling/case_beam_reference_test.cpp
++++ b/tests/coupling/case_beam_reference_test.cpp
+@@ -4748,20 +4748,20 @@
+                                      q("-7997256290286264957696", "115783470235447291729"),
+                                      q("-102971353850842044418661", "28945867558861822932250")}}
+                     : std::array{
+-                          std::array{q("0"), q("0"), q("0"), q("0"), q("-12000", "161"),
+-                                     q("48000", "161"), q("-2", "7")},
+-                          std::array{q("27640875", "620161473088"), q("32608875", "310080736544"),
+-                                     q("331690500", "9690023017"), q("782613000", "9690023017"),
++                          std::array{q("0"), q("0"), q("0"), q("0"), q("24000", "161"),
++                                     q("-12000", "161"), q("4", "7")},
++                          std::array{q("32608875", "620161473088"), q("27640875", "620161473088"),
++                                     q("391306500", "9690023017"), q("331690500", "9690023017"),
++                                     q("-67896010092000", "1560093705737"),
+                                      q("99153005046000", "1560093705737"),
+-                                     q("-135792020184000", "1560093705737"),
+-                                     q("-104403327284", "67830161119")},
+-                          std::array{q("247885657498470625", "3004689474239673033248"),
+-                                     q("224406873079230625", "1502344737119836516624"),
++                                     q("-153979829807", "67830161119")},
++                          std::array{q("224406873079230625", "3004689474239673033248"),
++                                     q("247885657498470625", "3004689474239673033248"),
++                                     q("330072964965921000", "93896546069989782289"),
+                                      q("1663804340602977000", "93896546069989782289"),
+-                                     q("660145929931842000", "93896546069989782289"),
++                                     q("-3629275410408724224000", "93896546069989782289"),
+                                      q("-2013424971845637888000", "93896546069989782289"),
+-                                     q("-7258550820817448448000", "93896546069989782289"),
+-                                     q("-317575200931829893154", "93896546069989782289")}};
++                                     q("-294420813755605057442", "93896546069989782289")}};
+             REQUIRE(run->frames.size() == reference.size());
+             const auto near = [&](const m::Interval& actual, const m::Interval& expected) {
+                 const auto error = m::absolute(m::subtract(actual, expected, work));
+@@ -4820,6 +4820,111 @@
+                 }
+                 for (std::size_t j = 0; j < 6; ++j)
+                     near(frame.reaction[j], j ? m::integer(0) : from(exact[6]));
++                if (check == WeldCheck::WeldTime) {
++                    using I = m::Interval;
++                    const auto sum = [&](const I& x, const I& y) { return m::add(x, y, work); };
++                    const auto diff = [&](const I& x, const I& y) {
++                        return m::subtract(x, y, work);
++                    };
++                    const auto prod = [&](const I& x, const I& y) {
++                        return m::multiply(x, y, work);
++                    };
++                    const auto a1 = from(exact[4]), a2 = from(exact[5]);
++                    const auto mass_unit = from(q("23", "6000"));
++                    const auto jump_target =
++                        diff(m::integer(2), prod(mass_unit, sum(prod(m::integer(4), a1), a2)));
++                    std::array<I, 2> section_force{}, inertia{}, residual{};
++                    const auto zero = m::integer(0);
++                    for (std::size_t i = 0; i < 2; ++i) {
++                        CAPTURE(i);
++                        const auto& accepted = *frame.states.values()[i];
++                        const auto& member = members[i];
++                        std::array<c::CaseBeamPhysicalNode, 2> nodes;
++                        std::array<c::CaseBeamAccelerationDirection, 2> direction{};
++                        const auto copy = [&](const R& x) {
++                            return take(x.clone(exact_limits, plan));
++                        };
++                        for (std::size_t n = 0; n < 2; ++n) {
++                            auto& dst = nodes[n];
++                            const auto& pose = accepted.placement().ends[n];
++                            const auto& velocity = accepted.velocity().ends[n];
++                            for (std::size_t j = 0; j < 9; ++j) {
++                                dst.pose.rotation[j] = copy(pose.rotation[j]);
++                                dst.anchor[j] = copy(pose.rotation[j]);
++                            }
++                            for (std::size_t j = 0; j < 3; ++j) {
++                                dst.pose.origin_metres[j] = copy(pose.origin_metres[j]);
++                                const auto& speed = velocity.translation_metres_per_second[j];
++                                const auto& angular =
++                                    velocity.spatial_rotation_radians_per_second[j];
++                                dst.velocity.translation_metres_per_second[j] = {copy(speed.lower),
++                                                                                 copy(speed.upper)};
++                                dst.velocity.spatial_rotation_radians_per_second[j] = {
++                                    copy(angular.lower), copy(angular.upper)};
++                                const auto& physical = frame.physical.values()[2 * i + n];
++                                direction[n].world_metres_per_second_squared[j] =
++                                    m::scale(physical.translation_metres_per_second_squared[j], -8);
++                                direction[n].right_chart_radians_per_second_squared[j] = m::scale(
++                                    physical.spatial_rotation_radians_per_second_squared[j], -8);
++                            }
++                        }
++                        const auto id = core::TrialId{500 + 2 * t + i};
++                        const auto gen = core::NumericalGeneration{500 + 2 * t + i};
++                        const auto sample = take(
++                            t ? c::CaseBeamStepTrial::begin(
++                                    *frames[t - 1].states.values()[i], id, gen, member.reference,
++                                    generations, accepted.velocity().time, std::move(nodes),
++                                    core::Precision::TwoWord, chain_limits, plan, &clock)
++                              : c::CaseBeamStepTrial::initial(
++                                    accepted.accepted().model(), id, gen, member.reference,
++                                    generations, accepted.velocity().time, std::move(nodes),
++                                    core::Precision::TwoWord, chain_limits, plan));
++                        const c::CaseBeamSectionCut cut{q(i == 0 ? "1" : "0"),
++                                                        c::CaseBeamCutNormal::Increasing,
++                                                        {zero, m::integer(-1), m::integer(-2)}};
++                        const auto recovered = take(c::CaseBeamInertiaNewton::recover_section(
++                            member.reference, member.law, sample, generations, cut, log,
++                            chain_limits, mass, workspace, plan));
++                        REQUIRE(recovered.target == sample.trial().target());
++                        const auto block = take(c::CaseBeamInertiaNewton::evaluate_initial(
++                            source, member.reference, member.law, sample.placement(), generations,
++                            clock, sample.trial(), sample.velocity(), direction, clock_limits, log,
++                            chain_limits, mass, workspace, plan));
++                        const auto& raw = block.residual_at_zero_acceleration[1 - i];
++                        const auto& ma = block.mass_action[1 - i];
++                        const auto normal_force =
++                            prod(m::integer(40000),
++                                 i == 0 ? from(exact[0]) : diff(from(exact[1]), from(exact[0])));
++                        const auto exact_inertia =
++                            prod(mass_unit, sum(prod(m::integer(2), a1), i == 0 ? zero : a2));
++                        const auto exact_raw =
++                            i == 0 ? normal_force : diff(diff(zero, normal_force), m::integer(2));
++                        const auto& cut_load = recovered.total;
++                        section_force[i] = cut_load.world_newtons[0];
++                        inertia[i] = m::scale(ma.world_newtons[0], 8);
++                        residual[i] = sum(raw.world_newtons[0], inertia[i]);
++                        for (std::size_t j = 0; j < 3; ++j) {
++                            near(cut_load.world_newtons[j], j == 0 ? normal_force : zero);
++                            near(cut_load.world_newton_metres[j], j == 1 ? m::scale(normal_force, 1)
++                                                                  : j == 2
++                                                                      ? diff(zero, normal_force)
++                                                                      : zero);
++                            near(raw.world_newtons[j], j == 0 ? exact_raw : zero);
++                            near(raw.right_chart_newton_metres[j], zero);
++                            near(m::scale(ma.world_newtons[j], 8), j == 0 ? exact_inertia : zero);
++                            near(m::scale(ma.right_chart_newton_metres[j], 8), zero);
++                        }
++                        const auto split = i == 0
++                                               ? diff(residual[i], inertia[i])
++                                               : diff(diff(inertia[i], residual[i]), m::integer(2));
++                        near(split, section_force[i]);
++                        CHECK(m::compare(m::absolute(diff(residual[i], section_force[i])).lower,
++                                         threshold.upper) > 0);
++                    }
++                    near(sum(residual[0], residual[1]), zero);
++                    near(diff(section_force[0], section_force[1]), jump_target);
++                    near(sum(sum(inertia[0], inertia[1]), jump_target), m::integer(2));
++                }
+                 if (t == 0)
+                     continue;
+                 REQUIRE(frame.observations.size() == 3);
+@@ -6017,6 +6122,12 @@
+     input.field("analysis").set("loads", a::parse(R"([
+         {"kind":"point_force","id":"1","target":{"target":{"kind":"beam","id":"2"},"coordinates":[0.5,0,0],"side":"interior"},"frame":"world","series":{"kind":"constant","value":[2,0,0]}}
+     ])"));
++    if (!particle)
++        input.field("analysis")
++            .field("loads")
++            .elements.front()
++            .field("target")
++            .set("coordinates", a::parse("[0,0,0]"));
+     extend_beam_observations(input, {"0.00390625", "0.00390625"});
+     auto& observations = input.field("observations").elements;
+     for (std::size_t i = 1; i < 3; ++i) {
