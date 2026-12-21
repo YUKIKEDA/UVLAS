@@ -29,6 +29,7 @@ add_library(uvlas_operators STATIC
     aero/p1_gauss.cpp
     aero/query.cpp
     aero/scatter.cpp
+    aero/steady.cpp
     aero/packet.cpp
     aero/snapshot.cpp
     aero/topology.cpp
@@ -51,6 +52,7 @@ add_library(uvlas_operators STATIC
     structure/pg_arrangement.cpp
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
+    structure/pg_material.cpp
     structure/pg_partition.cpp
     structure/pg_partition_identity.cpp
     structure/pg_quadrature.cpp
@@ -59,7 +61,10 @@ add_library(uvlas_operators STATIC
     structure/pg_reference.cpp
     structure/pg_rank_activity.cpp
     structure/pg_rank_proof.cpp
+    structure/pg_trace.cpp
+    structure/pg_trace_rows.cpp
     structure/pg_transform.cpp
+    structure/pg_volume_gram.cpp
 )
 target_include_directories(uvlas_operators PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(uvlas_operators PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -112,9 +117,13 @@ operator_test(p1_gauss aero/test_gauss.cpp)
 operator_test(p1_query aero/test_query.cpp)
 operator_test(p1_scatter aero/test_scatter.cpp)
 operator_test(geometry_packet aero/test_packet.cpp)
+operator_test(steady aero/test_steady.cpp)
 operator_test(pg_transform structure/test_pg_transform.cpp)
 operator_test(pg_plate structure/test_pg_plate.cpp)
 operator_test(references io/test_references.cpp)
 add_dependencies(references schema_fixtures)
 target_compile_definitions(references PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
+operator_test(pg_trace structure/test_pg_trace.cpp)
+operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
+operator_test(pg_material structure/test_pg_material.cpp)
