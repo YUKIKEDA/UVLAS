@@ -1,8 +1,19 @@
 #include "aero/test_wake_support.hpp"
 #include "aero/unsteady.hpp"
+#include "aero/wake_history.hpp"
+
+#include <bit>
 
 namespace {
 using namespace uvlas::aero::wake_test;
+void identical(const P1Enclosure& a, const P1Enclosure& b) {
+    using U = std::uint64_t;
+    REQUIRE(std::bit_cast<U>(a.center.hi) == std::bit_cast<U>(b.center.hi));
+    REQUIRE(std::bit_cast<U>(a.center.lo) == std::bit_cast<U>(b.center.lo));
+    REQUIRE(std::bit_cast<U>(a.radius) == std::bit_cast<U>(b.radius));
+    REQUIRE(a.exponent == b.exponent);
+}
+
 constexpr UnsteadyLimits cap{budget, 4, 10000, 1e-12, 10., 1e-15};
 constexpr double density = 1.375;
 constexpr double h = .5;
@@ -210,7 +221,7 @@ void check_loads(const UnsteadySolution& s, const Sample& sample) {
     REQUIRE(std::abs(center(s.generalized[0].force) - work) < 1e-9);
 }
 TEST_CASE("Two wings solve simultaneous circulation on a growing material wake",
-          "[aero][UW-D03][UW-D05][UW-D06][J1-D01][J1-D03]") {
+          "[aero][IO4-06][UW-D03][UW-D05][UW-D06][J1-D01][J1-D03]") {
     auto start = seed(Transport::Prescribed);
     Sample a(1), b(2);
     const auto first = solved(a.input(start));
@@ -219,6 +230,23 @@ TEST_CASE("Two wings solve simultaneous circulation on a growing material wake",
     const auto second = solved(b.input(first.candidate));
     check_rows(second, 2);
     check_loads(second, b);
+    constexpr WakeHistoryLimits hist{1000000, cap.growth};
+    auto saved = save_wake_history(*first.candidate, {7}, hist);
+    REQUIRE(saved);
+    auto restored =
+        value(restore_wake_history({first.candidate->model(), {1}, {7}}, a.bound, *saved, hist));
+    const auto replay = solved(b.input(restored));
+    check_rows(replay, 2);
+    check_loads(replay, b);
+    for (Ord i = 0; i < 3; ++i) {
+        identical(replay.force[i], second.force[i]);
+        identical(replay.moment[i], second.moment[i]);
+    }
+    identical(replay.power, second.power);
+    for (Ord i = 0; i < 4; ++i) {
+        identical(replay.rows[i].rate, second.rows[i].rate);
+        REQUIRE(replay.rows[i].equation.circulation == second.rows[i].equation.circulation);
+    }
 }
 TEST_CASE("Solved circulation drives endpoint free velocities and a rejected step is retryable",
           "[aero][UW-D03][UW-D04][UW-D08][J1-D01]") {
