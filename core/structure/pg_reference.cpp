@@ -477,4 +477,30 @@ numeric::Result<PgSamples> pg_samples(const PgTransform& transform, const PgFram
 } catch (...) {
     return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "pg.samples"));
 }
+numeric::Result<PgGeometry>
+detail::pg_value_row(const PgRank& rank, const PgFrame& frame, const PgVolumeTriangle& triangle,
+                     const PgVolumeLocation& point, std::span<PgRadical> values,
+                     PgReferenceLimits limits, const std::stop_token& stop) noexcept try {
+    Work work{limits, stop};
+    work.visit();
+    const auto& b = rank.data();
+    if (values.size() != b.basis.size())
+        throw Code::InvalidInput;
+    PgReferencePoint out{};
+    const auto local = prepare(b, frame, triangle, point, out, work);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        work.visit();
+        basis(b, b.basis[i], triangle, frame.length, local.dg, out, work);
+        work.inspect(out.value);
+        values[i] = std::move(out.value);
+    }
+    out.visits = work.count;
+    return std::move(static_cast<PgGeometry&>(out));
+} catch (Code code) {
+    return std::unexpected(numeric::Failure(code, "pg.value_row"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "pg.value_row"));
+} catch (...) {
+    return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "pg.value_row"));
+}
 } // namespace uvlas::structure
