@@ -1,3 +1,4 @@
+#include "structure/pg_positive.hpp"
 #include "structure/pg_stiffness_detail.hpp"
 
 namespace uvlas::structure::shell {
@@ -71,7 +72,7 @@ void products(const Data& d, const std::vector<Field>& f, std::vector<Products>&
         }
 }
 void orientation(const Data& d, const std::vector<Field>& f, const std::vector<Products>& ff,
-                 const Q& delta, const Q& maximum, Work& work) {
+                 const Q& delta, const Q& maximum, unsigned& splits, Work& work) {
     // The determinant contains six signed triple products. Bound the
     // perturbation of each by 3 * max|F|^2 * delta over the entire cell.
     std::map<Exponent, Z> det;
@@ -93,18 +94,8 @@ void orientation(const Data& d, const std::vector<Field>& f, const std::vector<P
                 it->second += x;
             }
         }
-    Z center = 0, tail = 0;
-    for (const auto& [e, x] : det) {
-        if (e == Exponent{})
-            center = x;
-        else
-            tail += abs(x);
-    }
     const Q error = 18 * maximum * maximum * delta * d.den * d.den * d.den;
-    if (center + error <= 0)
-        throw Code::GeometryInvalid;
-    if (center - tail <= error)
-        throw Code::PrecisionUnresolved;
+    certify_det(det, error, splits, work);
 }
 // All moments use denominator 2*material*common*den^2 for the stress
 // and tangent tensor. Diagonalize neither the material nor the strain.
@@ -245,6 +236,7 @@ numeric::Result<PlateSystem> PlateStiffness::assemble(PgChartInput q, PgTraceLim
         if (it == d.pairs.end())
             throw Code::InvalidInput;
         const auto zero = static_cast<unsigned>(it - d.pairs.begin());
+        unsigned splits = d.determinant_splits;
         for (const auto& cell : d.cells) {
             storage<Field>(work, d.powers.size(), 9);
             storage<Products>(work, d.pairs.size(), 45);
@@ -254,7 +246,7 @@ numeric::Result<PlateSystem> PlateStiffness::assemble(PgChartInput q, PgTraceLim
             state.maximum = std::max(state.maximum, maximum);
             std::vector<Products> ff(d.pairs.size());
             products(d, f, ff, work);
-            orientation(d, f, ff, state.delta, maximum, work);
+            orientation(d, f, ff, state.delta, maximum, splits, work);
             std::vector<Kernel> k(d.pairs.size());
             kernels(d, ff, zero, k, work);
             assemble_cell(d, cell, f, k, zero, out, work);

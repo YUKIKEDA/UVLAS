@@ -17,7 +17,7 @@ struct Gradient {
 using Cell = std::vector<Gradient>;
 struct Data {
     PgTraceId id{};
-    unsigned n{}, bits{};
+    unsigned n{}, bits{}, determinant_splits{};
     Z den, lambda, mu, material, common;
     Q volume, gradient_max;
     std::vector<Cell> cells;

@@ -27,8 +27,9 @@ struct PlateTrial {
     Isotropic material;
 };
 struct PlateLimits {
-    PgTraceLimits chart;       // per chart/transpose call
-    PgTraceLimits integration; // polynomial actions, storage and coefficient widths
+    PgTraceLimits chart;           // per chart/transpose call
+    PgTraceLimits integration;     // polynomial actions, storage and coefficient widths
+    unsigned determinant_splits{}; // total bisections per action or matrix assembly
 };
 // Continuous monomial moments for the original StVK equations, evaluated
 // at the supplied free state. No Newton acceptance or finite-rule claim.
