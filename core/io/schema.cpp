@@ -130,7 +130,7 @@ void shape(const Record& r, NodeView node) {
     if (family == "Thickness")
         check(count("vertices") >= 3 && count("vertices") == count("values"));
     if (family == "ComparisonReference" && r.variant == "file")
-        check(count("columns") == count("uncertainty"));
+        check(count("columns") > 0 && count("columns") == count("uncertainty"));
     if (family == "Expression")
         check(count("nodes") > 0);
     if (family == "AeroSurface" && node.find("edge_pairing"))
@@ -348,10 +348,13 @@ class Scan {
             if ((family == "ObservationBudget" || family == "ErrorGroup") &&
                 (key == "absolute" || key == "relative" || key == "scale") && next.extent)
                 check(child->size() == next.extent);
-            if ((family == "Scale" && key == "values") ||
-                (family == "Restart" && key == "budget") ||
-                (family == "ComparisonReference" && key == "uncertainty"))
+            if ((family == "Scale" && key == "values") || (family == "Restart" && key == "budget"))
                 check(child->size() == next.extent);
+            if (family == "ComparisonReference" && key == "uncertainty") {
+                check(child->size() <= next.extent);
+                if (next.components == Components::Reaction)
+                    next.layout = field(node, "columns").first();
+            }
             if (desc->type == "Text" && key != "description")
                 check(!text(*child).empty() && text(*child).find(char{}) == Text::npos);
             // Dictionary keys are closed ASCII names without JSON Pointer escapes.

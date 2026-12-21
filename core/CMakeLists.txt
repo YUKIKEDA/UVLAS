@@ -33,6 +33,8 @@ add_library(uvlas_operators STATIC
     aero/snapshot.cpp
     aero/topology.cpp
     "${schema_table}"
+    io/external_json.cpp
+    io/external_sidecar.cpp
     io/references.cpp
     io/reference_native.cpp
     io/schema.cpp
@@ -117,4 +119,13 @@ operator_test(pg_plate structure/test_pg_plate.cpp)
 operator_test(references io/test_references.cpp)
 add_dependencies(references schema_fixtures)
 target_compile_definitions(references PRIVATE UVLAS_SCHEMA_INPUTS="${schema_inputs}"
+    UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
+operator_test(external_json io/test_external_json.cpp)
+set(external_inputs "${CMAKE_CURRENT_BINARY_DIR}/external-inputs")
+add_custom_target(external_fixtures
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/io/external_fixtures.py" "${external_inputs}"
+    VERBATIM)
+add_dependencies(external_json external_fixtures)
+target_compile_definitions(external_json PRIVATE UVLAS_EXTERNAL_INPUTS="${external_inputs}"
+    UVLAS_OBSERVATION_DOCS="${CMAKE_CURRENT_SOURCE_DIR}/../docs/verification/IM-06"
     UVLAS_REFERENCE_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
