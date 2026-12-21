@@ -35,6 +35,7 @@ add_library(uvlas_operators STATIC
     aero/wake.cpp
     aero/unsteady.cpp
     aero/unsteady_tangent.cpp
+    aero/free_wake.cpp
     aero/packet.cpp
     aero/snapshot.cpp
     aero/topology.cpp
@@ -230,3 +231,4 @@ add_dependencies(static_input static_numerics_fixtures)
 target_compile_definitions(static_input PRIVATE UVLAS_PLATE_INPUTS="${static_plate_inputs}"
     UVLAS_NUMERICS_INPUTS="${static_numerics_inputs}"
     UVLAS_R05_INPUTS="${CMAKE_CURRENT_SOURCE_DIR}/../tests/io/fixtures/r05-dead-traction-v1")
+operator_test(free_wake aero/test_free_wake.cpp)
