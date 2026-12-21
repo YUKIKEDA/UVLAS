@@ -43,6 +43,7 @@ add_library(uvlas_operators STATIC
     io/schema_dimensions.cpp
     coupled/startup.cpp
     coupled/pg_transfer.cpp
+    coupled/pg_wing.cpp
     io/document.cpp
     io/document_plan.cpp
     io/si_exact.cpp
@@ -150,3 +151,4 @@ operator_test(pg_chart structure/test_pg_chart.cpp)
 operator_test(pg_volume_gram structure/test_pg_volume_gram.cpp)
 operator_test(pg_material structure/test_pg_material.cpp)
 operator_test(pg_transfer coupled/test_pg_transfer.cpp)
+operator_test(pg_wing coupled/test_pg_wing.cpp)
