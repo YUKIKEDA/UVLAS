@@ -911,7 +911,7 @@ core::Result<Result> advance_loaded_beam_step(
                 const auto& parent = history ? history->parent : initial.state();
                 std::optional<decltype(Result::endpoint)> cached;
                 const auto recover = [&](const CaseBeamStepTrial& candidate,
-                                         const CaseBeamInertiaNewton& stage,
+                                         [[maybe_unused]] const CaseBeamInertiaNewton& stage,
                                          double context_time) -> CaseBeamPhysicalSample {
                     const auto target = candidate.trial().target();
                     auto physical_policy = physical_endpoint;

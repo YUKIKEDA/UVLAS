@@ -53,7 +53,7 @@ const structure::ExactLimits exact_limits{10000,
                                           structure::ExactTimingMode::Disabled};
 const structure::PgReferenceLimits limits{exact_limits, 1'000'000, 100, {}};
 
-void configure_beam_wall_budget(a::JsonToken& input) {
+void configure_beam_wall_budget([[maybe_unused]] a::JsonToken& input) {
     if constexpr (UVLAS_BEAM_WALL_SECONDS > 0)
         input.field("resources")
             .set("maximum_wall_seconds", a::parse(std::to_string(UVLAS_BEAM_WALL_SECONDS)));
@@ -7765,15 +7765,15 @@ void check_supported_beam(SupportedBeamStep requested, std::size_t elements = 0)
         for (std::size_t i = 0; i < 4; ++i)
             REQUIRE(actual.observations.values()[i].has_value() == (i + 1 == index));
         const auto& point = actual.observations.values()[index - 1];
-        if (!point) {
+        if (point) {
+            const auto& observed = std::get<io::ScaledTwoWord>(point->world_components[0]);
+            near(m::scale(enclosed_linear::word_enclosure(
+                              aero::detail::DoubleWord{observed.high, observed.low}, work),
+                          m::exponent(observed.exponent2)),
+                 position);
+        } else {
             FAIL("missing supported beam observation");
-            return actual;
         }
-        const auto& observed = std::get<io::ScaledTwoWord>(point->world_components[0]);
-        near(m::scale(enclosed_linear::word_enclosure(
-                          aero::detail::DoubleWord{observed.high, observed.low}, work),
-                      m::exponent(observed.exponent2)),
-             position);
         q_old = q_last;
         q_last = displacement;
         u_old = u_last;

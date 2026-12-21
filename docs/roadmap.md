@@ -5,7 +5,7 @@
 | ID | 対象 | 状態 |
 |---|---|---|
 | NEW-00 | [#696](https://github.com/YUKIKEDA/UVLAS/issues/696) 採用済みの理論を維持した新実装の設計 | レビュー中 |
-| G1 | PG-ANCFとUVLMの静的連成 | 未完了 |
+| G1 | PG-ANCFとUVLMの静的連成 | [#713](https://github.com/YUKIKEDA/UVLAS/issues/713) 採用式の独立検証中 |
 | G2 | 曲面・積層・梁・接合、3入力形式 | 未完了 |
 | G3 | J1過渡・後流・再開 | 未完了 |
 | G4 | 全履歴の安定性と速度探索 | 未完了 |

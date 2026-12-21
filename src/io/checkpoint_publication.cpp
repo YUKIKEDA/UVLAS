@@ -34,8 +34,7 @@ struct ResultDirectoryAccess {
         return root.directory_.get();
     }
 #ifdef _WIN32
-    // Obtain the required access when looking up the anchored parent. A nested
-    // directory is opened by NtCreateFile, not by CreateFileW for ReOpenFile.
+    // Obtain the output parent while walking the pinned component chain.
     static core::Result<ReadRoot> child(const ReadRoot& root, const NormalizedReferencePath& path,
                                         core::ResourcePlan& plan,
                                         const std::stop_token& stop) noexcept {
@@ -144,9 +143,19 @@ const RawHandle invalid_handle = nullptr;
                              FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     constexpr DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
     constexpr DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
-    const auto handle =
-        root ? ReOpenFile(ResultDirectoryAccess::native(*root), access, share, flags)
-             : CreateFileW(parent.c_str(), access, share, nullptr, OPEN_EXISTING, flags, nullptr);
+    // A direct child of the Case needs the acquired directory as the
+    // RootDirectory for NtCreateFile, not a second open with a new share
+    // contract. Duplicate the traversal handle for independent RAII ownership.
+    // The relative FILE_CREATE still checks directory permissions at creation.
+    HANDLE handle = nullptr;
+    if (root) {
+        const auto process = GetCurrentProcess();
+        if (!DuplicateHandle(process, ResultDirectoryAccess::native(*root), process, &handle, 0,
+                             FALSE, DUPLICATE_SAME_ACCESS))
+            return std::unexpected(native_error());
+    } else {
+        handle = CreateFileW(parent.c_str(), access, share, nullptr, OPEN_EXISTING, flags, nullptr);
+    }
     if (handle == INVALID_HANDLE_VALUE) {
         return std::unexpected(native_error());
     }

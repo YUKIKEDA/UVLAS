@@ -6,6 +6,7 @@
 
 | パス | 内容 |
 |---|---|
+| `core/` | 新実装の独立ビルド。structureはPG基底、aeroは渦格子、numericは精度保持、ioはSI変換。各ディレクトリの `test_*.cpp` はCatch2試験 |
 | `include/uvlas/<module>/` | 製品の公開ヘッダ。現状は内部APIで、互換性は固定していない |
 | `src/<module>/` | 製品の実装。`src/app/` はCLI |
 | `tests/` | 製品の試験（Catch2、CTest）。`tests/<module>/` に分ける |
