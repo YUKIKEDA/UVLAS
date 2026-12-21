@@ -41,6 +41,7 @@ struct Frame {
 };
 struct Storage {
     InputDocument::Identity identity{};
+    Size node_count{}, member_count{}, text_count{};
     std::unique_ptr<std::byte[]> source;
     std::unique_ptr<Node[]> nodes;
     std::unique_ptr<Edge[]> edges;
@@ -359,12 +360,61 @@ public:
         }
         if (!parse(type))
             return reject();
+        tree_->node_count = nodes_;
+        tree_->member_count = members_;
+        tree_->text_count = used_;
         return InputDocument{std::move(tree_)};
     }
 };
 } // namespace document_detail
 
 using document_detail::Storage;
+numeric::Result<InputDocument> InputDocument::clone(DocumentBudget& budget) const noexcept try {
+    if (!storage_)
+        return std::unexpected(numeric::Failure{numeric::Code::InvalidInput, "input.clone"});
+    const auto& src = *storage_;
+    if (budget.charged > budget.capacity || sizeof(Storage) > budget.capacity - budget.charged)
+        throw std::bad_alloc{};
+    auto copy = std::make_unique<Storage>();
+    budget.charged += sizeof(Storage);
+    copy->identity = src.identity;
+    copy->node_count = src.node_count;
+    copy->member_count = src.member_count;
+    copy->text_count = src.text_count;
+    const auto duplicate = [&]<class T>(const std::unique_ptr<T[]>& values, std::size_t size) {
+        if (!size)
+            return std::unique_ptr<T[]>{};
+        if (size > (budget.capacity - budget.charged) / sizeof(T))
+            throw std::bad_alloc{};
+        auto out = std::make_unique<T[]>(size);
+        budget.charged += size * sizeof(T);
+        std::copy_n(values.get(), size, out.get());
+        return out;
+    };
+    copy->source = duplicate(src.source, src.identity.bytes);
+    copy->nodes = duplicate(src.nodes, src.node_count);
+    copy->edges = duplicate(src.edges, src.node_count);
+    copy->members = duplicate(src.members, src.member_count);
+    copy->text = duplicate(src.text, src.text_count);
+    auto rebind = [&](std::string_view& text) {
+        if (text.empty())
+            text = {};
+        else
+            text = {copy->text.get() + (text.data() - src.text.get()), text.size()};
+    };
+    for (std::size_t i = 0; i < src.node_count; ++i) {
+        auto& value = copy->nodes[i].value;
+        if (auto* text = std::get_if<std::string_view>(&value))
+            rebind(*text);
+        if (auto* decimal = std::get_if<DecimalToken>(&value))
+            rebind(decimal->spelling);
+    }
+    for (std::size_t i = 0; i < src.member_count; ++i)
+        rebind(copy->members[i].key);
+    return InputDocument(std::move(copy));
+} catch (...) {
+    return std::unexpected(numeric::Failure{numeric::Code::ResourceExceeded, "input.clone"});
+}
 InputDocument::~InputDocument() = default;
 InputDocument::InputDocument(std::unique_ptr<Storage> storage) noexcept
     : storage_(std::move(storage)) {}
