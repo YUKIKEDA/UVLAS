@@ -1,5 +1,6 @@
 #include "coupled/static_newton.hpp"
 #include "io/prepare_static_plate.hpp"
+#include "io/static_observations.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -222,6 +223,108 @@ auto evaluate(const PreparedStaticPlate& plate) {
         FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
     return std::move(*result);
 }
+constexpr ObservationLimits obs_limits{trace, {500000000, 8192}, {32768, 100000},
+                                       32,    200000000,         10000000};
+StaticSolutionView view(const PreparedStaticPlate& plate, const j1::Candidate& state) {
+    return {state.key,      plate.seed(),        state.structure_action.position,
+            state.residual, state.applied_width, state.wing};
+}
+TEST_CASE("Static Case observation order, moments, and constrained work are physical",
+          "[CS-02][J1-D04]") {
+    auto catalog = scan(file("observe.json"));
+    auto plate = prepare("observe");
+    auto state = evaluate(plate);
+    auto flow = plate.input().conditions(state.key, Rational(1, 2)).value();
+    auto sample = observe_static_plate(catalog, plate, flow, view(plate, state), obs_limits);
+    if (!sample)
+        FAIL(sample.error().operation.data() << " code " << static_cast<int>(sample.error().code));
+    auto& rows = sample->rows;
+    REQUIRE(rows.size() == 7);
+    REQUIRE(rows[0].id == 6);
+    REQUIRE(rows[0].quantity == StaticQuantity::Reaction);
+    REQUIRE(rows[4].id == 1);
+    REQUIRE(rows[4].components[0].center == 1);
+    REQUIRE(rows[4].components[1].center == 0);
+    REQUIRE(rows[4].components[2].center == 0);
+    REQUIRE(rows[6].depth_side == DepthSide::Upper);
+    REQUIRE(rows[6].components[2].center == Rational(1, 16));
+    REQUIRE(rows[3].components[2].center > 0);
+    const auto& equations = plate.trial().chart.equations();
+    auto support = equations.transpose({equations.data().id, state.dual.lambda}, trace);
+    REQUIRE(support);
+    auto center = [](const auto& x) { return std::ldexp(x.center.hi + x.center.lo, x.exponent); };
+    pg::PgTriple origin{1, 2, 3};
+    for (unsigned k = 0; k < 3; ++k) {
+        REQUIRE(rows[2].components[k].center == 0);
+        auto a = (k + 1) % 3, b = (k + 2) % 3;
+        auto& force = rows[3].components[k];
+        REQUIRE(force.center == 40 * rows[1].components[k].center);
+        REQUIRE(force.radius == 40 * rows[1].components[k].radius);
+        REQUIRE(std::abs(force.center.convert_to<double>() - center(state.wing.force[k])) < 1e-12);
+        auto shift = center(state.wing.moment[k]) - (a + 1) * center(state.wing.force[b]) +
+                     (b + 1) * center(state.wing.force[a]);
+        REQUIRE(std::abs(rows[5].components[k].center.convert_to<double>() - shift) < 1e-12);
+        Rational reaction{}, moment{};
+        for (std::size_t i = 0; i < support->size(); ++i) {
+            const auto& t = plate.translation()[i];
+            const auto& x = state.structure_action.position[i];
+            const auto& f = (*support)[i];
+            reaction += t * f[k];
+            moment += (x[a] - t * origin[a]) * f[b] - (x[b] - t * origin[b]) * f[a];
+        }
+        REQUIRE(rows[0].components[k].center == reaction);
+        REQUIRE(rows[0].components[3 + k].center == moment);
+    }
+    REQUIRE(rows[0].components[2].radius > 0);
+    auto failed = [&](auto& parent, const auto& expected, StaticSolutionView input,
+                      ObservationLimits budget, Code error, std::stop_token stop = {}) {
+        auto result = observe_static_plate(parent, plate, expected, input, budget, stop);
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().code == error);
+    };
+    auto other = scan(file("zero.json"));
+    failed(other, flow, view(plate, state), obs_limits, Code::StaleGeneration);
+    auto stale = flow;
+    stale.step *= 2;
+    failed(catalog, stale, view(plate, state), obs_limits, Code::StaleGeneration);
+    stale = flow;
+    ++stale.key.trial;
+    failed(catalog, stale, view(plate, state), obs_limits, Code::StaleGeneration);
+    auto bad = state.structure_action.position;
+    bad.back()[2] += 1;
+    auto mixed = view(plate, state);
+    mixed.position = bad;
+    failed(catalog, flow, mixed, obs_limits, Code::StaleGeneration);
+    auto small = obs_limits;
+    small.rows = 6;
+    failed(catalog, flow, view(plate, state), small, Code::ResourceExceeded);
+    std::stop_source stopped;
+    stopped.request_stop();
+    failed(catalog, flow, view(plate, state), obs_limits, Code::Cancelled, stopped.get_token());
+    REQUIRE(observe_static_plate(catalog, plate, flow, view(plate, state), obs_limits));
+}
+TEST_CASE("Static packets leave zero pressure unavailable and reject unsupported requests",
+          "[CS-02]") {
+    for (auto label : {"observe-still", "observe-duplicate", "observe-window", "observe-side",
+                       "observe-basis"}) {
+        CAPTURE(label);
+        auto plate = prepare(label);
+        auto solution = evaluate(plate);
+        auto flow = plate.input().conditions(solution.key, Rational(1, 2)).value();
+        auto packet = observe_static_plate(scan(file(std::string(label) + ".json")), plate, flow,
+                                           view(plate, solution), obs_limits);
+        if (Text(label) == "observe-still") {
+            REQUIRE(packet);
+            REQUIRE(packet->rows[1].status == ValueStatus::ZeroDynamicPressure);
+            REQUIRE(packet->rows[1].components.empty());
+            REQUIRE(packet->rows[3].components[2].center > 0);
+        } else {
+            REQUIRE_FALSE(packet);
+            REQUIRE(packet.error().code ==
+                    (Text(label) == "observe-basis" ? Code::Unsupported : Code::InvalidInput));
+        }
+    }
+}
 TEST_CASE("Physical Case IDs and a reversed root survive chart preparation and owner movement",
           "[J1-D02][SH-D06]") {
     auto owner = prepare("shifted");
@@ -371,7 +474,11 @@ TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[
     double up = 0, dz = 0;
     for (int sign : {0, 1, -1}) {
         CAPTURE(sign);
-        auto plate = prepare(sign == 0 ? "zero" : sign > 0 ? "plus" : "minus");
+        const std::string label = sign == 0  ? "solve-zero"
+                                  : sign > 0 ? "solve-plus"
+                                             : "solve-minus";
+        auto plate = prepare(label);
+        auto catalog = scan(file(label + ".json"));
         auto flow =
             plate.input().conditions({3, 4, plate.input().data().shell, 5, 6}, Rational(1, 2));
         REQUIRE(flow);
@@ -379,10 +486,31 @@ TEST_CASE("Static Case and SI fields drive the full constrained equilibrium", "[
         if (!result)
             FAIL(result.error().operation.data()
                  << " code " << static_cast<int>(result.error().code));
-        const auto& wing = result->solution.wing;
+        const auto& state = result->solution;
+        const auto& wing = state.wing;
+        auto observed = observe_static_plate(catalog, plate, *flow,
+                                             {state.key,
+                                              {plate.seed().id, result->free},
+                                              state.position,
+                                              state.residual,
+                                              state.applied_width,
+                                              wing},
+                                             obs_limits);
+        REQUIRE(observed);
+        const auto& rows = observed->rows;
+        REQUIRE(rows.size() == 7);
+        for (unsigned k = 0; k < 3; ++k) {
+            const Rational total = rows[0].components[k].center + rows[3].components[k].center;
+            const Rational moment = rows[0].components[k + 3].center + rows[5].components[k].center;
+            CAPTURE(k, total, moment);
+            REQUIRE(abs(total) < Rational(1, 100000000));
+            REQUIRE(abs(moment) < Rational(1, 100000000));
+            REQUIRE(rows[3].components[k].center == 40 * rows[1].components[k].center);
+        }
         const auto& f = wing.force[2];
         const auto lift = std::ldexp(f.center.hi + f.center.lo, f.exponent);
         const auto tip = wing.mapping->topology().input().points[5].current[2].hi;
+        REQUIRE(std::abs(rows[2].components[2].center.convert_to<double>() - tip) < 1e-11);
         const auto& last = result->history.back();
         CAPTURE(lift, tip, last.force, last.change, last.observation);
         REQUIRE(last.force <= 1e-9);

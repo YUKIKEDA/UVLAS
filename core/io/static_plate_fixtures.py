@@ -1,5 +1,6 @@
 """Hand-specified FD-01 dimensions for one static plate, independent of the catalog."""
 
+import copy
 import hashlib
 import json
 import sys
@@ -83,19 +84,31 @@ def dimensions(case):
     if case["analysis"]["wake"]["convection"]["kind"] == "prescribed":
         add("/analysis/wake/convection/velocity/value", V, 3)
     add("/analysis/speed/value", V)
-    obs = "/observations/0"
-    add(obs + "/point/coordinates", D, 3)
-    add(obs + "/comparison/window", T, 2)
-    for name, dim in (("absolute", L), ("relative", D), ("scale", L)):
-        add(obs + "/budget/" + name, dim, 3)
-    for root, groups, dim, n in [
-        (obs + "/budget/groups", case["observations"][0]["budget"]["groups"], L, 3),
-        ("/numerics/error_groups", case["numerics"]["error_groups"], D, 1),
-    ]:
-        for i, g in enumerate(groups):
-            if g["status"] == "required":
-                add(f"{root}/{i}/absolute", dim, n)
-                add(f"{root}/{i}/relative", D, n)
+    for i, obs in enumerate(case["observations"]):
+        path = f"/observations/{i}"
+        if obs["kind"] == "point":
+            add(path + "/point/coordinates", D, 3)
+            dims = [L] * 3
+        else:
+            add(path + "/origin", L, 3)
+            dims = (
+                [F] * 3 + [M] * 3
+                if obs["kind"] == "reaction"
+                else [{"moment": M, "force": F, "coefficient": D}[obs["quantity"]]] * 3
+            )
+        add(path + "/comparison/window", T, 2)
+        for k, dim in enumerate(dims):
+            add(f"{path}/budget/absolute/{k}", dim)
+            add(f"{path}/budget/relative/{k}", D)
+            add(f"{path}/budget/scale/{k}", dim)
+            for j, g in enumerate(obs["budget"]["groups"]):
+                if g["status"] == "required":
+                    add(f"{path}/budget/groups/{j}/absolute/{k}", dim)
+                    add(f"{path}/budget/groups/{j}/relative/{k}", D)
+    for i, g in enumerate(case["numerics"]["error_groups"]):
+        if g["status"] == "required":
+            add(f"/numerics/error_groups/{i}/absolute", D, 1)
+            add(f"/numerics/error_groups/{i}/relative", D, 1)
     for path, names, dim in (
         ("patch", "geometry_error trace_error", L),
         ("linear/accuracy", "absolute relative backward", D),
@@ -164,6 +177,54 @@ def make(output, label):
     if label in ("plus", "minus"):
         wind = [0, -7.99878156125113, 0.1396192514982681 * (1 if label == "plus" else -1)]
     flow["uniform"]["value"] = wind
+    if label.startswith("solve-"):
+        case["numerics"]["quadrature"]["structure"].update(
+            surface_degree=36,
+            thickness_points=9,
+            independent_surface_degree=37,
+            independent_thickness_points=10,
+        )
+        if label != "solve-zero":
+            sign = 1 if label == "solve-plus" else -1
+            flow["uniform"]["value"] = [0, -7.99878156125113, sign * 0.1396192514982681]
+    if label.startswith("observe"):
+        flow["uniform"]["value"] = [0, -7.99878156125113, 0.1396192514982681]
+        if label == "observe-still":
+            flow["reference"]["speed"] = 0
+        pg["thickness"]["values"] = [0.125] * 4
+        model["materials"][0].update(young=10000000, poisson=0)
+    if label.startswith(("observe", "solve-")):
+        rows = case["observations"]
+        rows[0]["point"]["coordinates"] = [1, 0, 0]
+        rows.append(dict(copy.deepcopy(rows[0]), id="2", quantity="displacement"))
+        for index, quantity in enumerate(("force", "moment", "coefficient", "reaction"), 3):
+            item = copy.deepcopy(rows[0])
+            item.pop("point")
+            item.update(id=str(index), origin=[1, 2, 3])
+            if quantity == "reaction":
+                item.pop("quantity")
+                item.update(kind=quantity, support="1")
+                for group in [item["budget"], *item["budget"]["groups"]]:
+                    for key in ("scale", "absolute", "relative"):
+                        if key in group:
+                            group[key] *= 2
+            else:
+                item.update(kind="aero", surfaces=["1"], quantity=quantity)
+            rows.append(item)
+        upper = copy.deepcopy(rows[0])
+        upper.update(id="7")
+        upper["point"].update(coordinates=[0, 0.5, 1], side="upper")
+        rows.append(upper)
+        ids = ["6", "5", "2", "3", "1", "4", "7"]
+        case["output"]["observations"]["observations"] = ids
+        if label == "observe-duplicate":
+            ids.append("6")
+        if label == "observe-window":
+            rows[-1]["comparison"]["window"] = [1, 1]
+        if label == "observe-side":
+            upper["point"]["side"] = "lower"
+        if label == "observe-basis":
+            rows[-1]["basis"]["kind"] = "reference_material"
     if label == "shifted":
         # x=4+2*(-1/2+3s/4), y=-3+2t, z=2+zeta/16.
         pg["frame"]["origin"] = [4, -3, 2]
@@ -243,6 +304,15 @@ for name in [
     "minus",
     "millimetres",
     "shifted",
+    "solve-zero",
+    "solve-plus",
+    "solve-minus",
+    "observe",
+    "observe-still",
+    "observe-duplicate",
+    "observe-window",
+    "observe-side",
+    "observe-basis",
     "tip",
     "partial",
     "repeated",
