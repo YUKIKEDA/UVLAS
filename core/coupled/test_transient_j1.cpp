@@ -253,7 +253,8 @@ TEST_CASE(
     auto replay =
         take(plate_bdf2(m.plate, x.time, {{id, x.r}, {id, x.u}, {id, total}},
                         {{id, x.dr}, {id, x.du}, {id, change}}, restored.next(), {}, plan));
-    const auto compare = [](const DynamicAction& a, const DynamicAction& b) {
+    const auto compare = [](const uvlas::structure::shell::DynamicAction& a,
+                            const uvlas::structure::shell::DynamicAction& b) {
         REQUIRE(a.position == b.position);
         REQUIRE(a.kinematic == b.kinematic);
         REQUIRE(a.balance.acceleration == b.balance.acceleration);
@@ -372,6 +373,16 @@ TEST_CASE("A free wake and PG plate share one condensed Newton correction at eac
         const auto x = s.input();
         const j1::TransientSeed seed{parent, x.key,   x.structure.position, x.structure.load, s.x,
                                      x.wind, x.origin};
+        std::stop_source source;
+        source.request_stop();
+        const auto stopped = j1::solve_transient(m, seed, controls, source.get_token());
+        REQUIRE_FALSE(stopped);
+        REQUIRE(stopped.error().code == Code::Cancelled);
+        auto stale = seed;
+        stale.key = parent->grid().key;
+        const auto rejected = j1::solve_transient(m, stale, controls);
+        REQUIRE_FALSE(rejected);
+        REQUIRE(rejected.error().code == Code::StaleGeneration);
         auto small = controls;
         small.linear.actions = 1;
         const auto failed = j1::solve_transient(m, seed, small);
@@ -402,17 +413,62 @@ TEST_CASE("A normal gust moves the plate and the free wake in the same Newton so
     const j1::TransientSeed seed{
         parent, x.key, x.structure.position, x.structure.load, s.x, xyz(0, -2, 1e-5), x.origin};
     j1::TransientControls controls{budget, {1ULL << 24, 90, 100}, 1e-7, .25, 4, 6};
-    const auto result = j1::solve_transient(m, seed, controls);
+    controls.endpoint.projection = PgTraceLimits{10000, 1000000, 4000000000ULL, 2000000000, 16384};
+    auto result = j1::solve_transient(m, seed, controls);
     if (!result) {
         INFO(result.error().operation.data());
         REQUIRE(result.has_value());
     }
-    const auto& solved = take(result);
+    const auto& solved = *result;
     REQUIRE(solved.free_position != s.r);
     REQUIRE(solved.free_velocity != s.u);
     REQUIRE(solved.endpoint.structure.value.kinematic == s.u);
     REQUIRE(solved.endpoint.candidate->wake()->transport_converged());
     REQUIRE(solved.endpoint.flow.value.rows.front().equation.circulation != 0);
+    bool balanced = true;
+    const auto& forces = solved.endpoint.structure.value.balance.dual.free_force;
+    for (std::size_t i = 0; i < forces.size(); ++i)
+        for (unsigned k = 0; k < 3; ++k)
+            balanced = balanced && abs(forces[i][k]) + solved.endpoint.reduced_width.at(i)[k] <=
+                                       Q(controls.force_tolerance);
+    REQUIRE(balanced);
+    const auto rows = solved.endpoint.candidate->wake()->rows();
+    REQUIRE(std::ranges::any_of(rows, [](const auto& row) { return row.position[2].hi != 0; }));
+    REQUIRE(parent->wake()->epoch().value == 0);
+    REQUIRE(solved.endpoint.candidate->grid().key.trial > seed.key.trial);
     REQUIRE_FALSE(solved.fractions.empty());
+}
+TEST_CASE("The projected trial encloses every original and reduced PG force and action",
+          "[pg][J1-D01][J1-D02]") {
+    const auto m = model();
+    const Sample x(start(m), 0);
+    const auto ref = x.run(m);
+    auto bound = budget;
+    bound.projection = PgTraceLimits{10000, 1000000, 4000000000ULL, 2000000000, 16384};
+    const auto projected = take(j1::transient_action(m, x.input(), x.direction(), bound));
+    auto check = [](const uvlas::structure::shell::DynamicAction& original,
+                    const uvlas::structure::shell::DynamicAction& trial, const Q& radius,
+                    const PgValues& widths) {
+        REQUIRE(radius > 0);
+        bool enclosed = true;
+        for (std::size_t i = 0; i < original.balance.original.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k)
+                enclosed = enclosed && abs(original.balance.original[i][k] -
+                                           trial.balance.original.at(i)[k]) <= radius;
+        REQUIRE(enclosed);
+        for (std::size_t i = 0; i < widths.size(); ++i)
+            for (unsigned k = 0; k < 3; ++k)
+                enclosed = enclosed && abs(original.balance.dual.free_force.at(i)[k] -
+                                           trial.balance.dual.free_force.at(i)[k]) <= widths[i][k];
+        REQUIRE(enclosed);
+    };
+    check(ref.structure.value, projected.structure.value, projected.structure.internal_width,
+          projected.reduced_width);
+    check(ref.structure.derivative, projected.structure.derivative,
+          projected.structure.derivative_width, projected.derivative_width);
+    bound.value.original = projected.structure.internal_width / 2;
+    const auto rejected = j1::transient_action(m, x.input(), x.direction(), bound);
+    REQUIRE_FALSE(rejected);
+    REQUIRE(rejected.error().code == Code::PrecisionUnresolved);
 }
 } // namespace
