@@ -53,7 +53,8 @@ struct Row {
     Vec location, normal;
     Range rhs;
 };
-WingCost plan(const WingInput& in, bool retained = false) {
+enum class Task { Solve, RetainedRowsOnly, RetainedLoads };
+WingCost plan(const WingInput& in, Task task = Task::Solve) {
     require(in.geometry && in.mapping, Code::InvalidInput);
     const auto& top = in.geometry->topology();
     require(&in.mapping->topology() == &top, Code::StaleGeneration);
@@ -61,12 +62,14 @@ WingCost plan(const WingInput& in, bool retained = false) {
     const Count n = in.stations.size(), p = view.points.size(), e = view.edges.size(),
                 f = top.facets().size(), d = in.mapping->motion().dofs.size();
     require(n && n <= view.faces.size(), Code::InvalidInput);
-    const Count queries = retained ? n : add(mul(2, n), std::min(e, mul(n, 4)));
+    const Count collocations = task == Task::Solve ? mul(2, n) : n;
+    const Count midpoints = task == Task::RetainedRowsOnly ? 0 : std::min(e, mul(n, 4));
+    const Count queries = add(collocations, midpoints);
     // At most 2F-1 tree nodes, F narrow predicates, and one lookup
     // pass each through the edge, point and trailing ownership arrays.
     const Count probe =
         add(mul(3, f), add(add(p, e), add(view.faces.size(), top.trailing().size())));
-    const Count nn = retained ? 0 : mul(n, n);
+    const Count nn = task == Task::Solve ? mul(n, n) : 0;
     const Count dense_work = mul(4, mul(nn, n));
     // Charge one dense matrix, a full LU copy, scratch and permutations.
     // Map node/allocator costs are forecasts, not portable hard bounds.
@@ -390,24 +393,21 @@ struct Action {
         require(mapped_power.lo <= power.hi && power.lo <= mapped_power.hi);
     }
 };
-} // namespace
-
-numeric::Result<WingCost> plan_wing(const WingInput& in) noexcept {
-    try {
-        return plan(in);
-    } catch (Code code) {
-        return std::unexpected(Failure(code, "mapped wing plan"));
-    }
-}
-numeric::Result<RetainedRows> retained_residual(const WingInput& in, std::span<const WingRow> fixed,
-                                                WingLimits limits, std::stop_token stop) noexcept
+numeric::Result<WingSolution> retained(const WingInput& in, std::span<const WingRow> fixed,
+                                       WingLimits limits, std::stop_token stop, Task task) noexcept
     try {
     check(stop);
-    const auto cost = plan(in, true);
+    const auto cost = plan(in, task);
     admit(cost, limits);
     contour::environment();
     WingSolution out{};
     out.usage = cost;
+    out.geometry = in.geometry;
+    out.mapping = in.mapping;
+    out.wind = in.wind;
+    out.origin = in.origin;
+    out.radius = in.radius;
+    out.density = in.density;
     Action action(in, limits, stop, out);
     action.prepare();
     require(fixed.size() == out.rows.size(), Code::StaleGeneration);
@@ -418,8 +418,10 @@ numeric::Result<RetainedRows> retained_residual(const WingInput& in, std::span<c
         out.rows[i].circulation = fixed[i].circulation;
     }
     action.residual(false);
+    if (task == Task::RetainedLoads)
+        action.loading();
     check(stop);
-    return RetainedRows{std::move(out.rows), out.usage};
+    return out;
 } catch (const Failure& f) {
     return std::unexpected(f);
 } catch (Code c) {
@@ -430,6 +432,33 @@ numeric::Result<RetainedRows> retained_residual(const WingInput& in, std::span<c
     return std::unexpected(Failure(Code::ResourceExceeded, "wing.retained.size"));
 } catch (...) {
     return std::unexpected(Failure(Code::InvalidInput, "wing.retained.input"));
+}
+} // namespace
+
+numeric::Result<WingCost> plan_wing(const WingInput& in) noexcept {
+    try {
+        return plan(in);
+    } catch (Code code) {
+        return std::unexpected(Failure(code, "mapped wing plan"));
+    }
+}
+numeric::Result<WingCost> plan_retained_loads(const WingInput& in) noexcept {
+    try {
+        return plan(in, Task::RetainedLoads);
+    } catch (Code code) {
+        return std::unexpected(Failure(code, "wing.retained.plan"));
+    }
+}
+numeric::Result<RetainedRows> retained_residual(const WingInput& in, std::span<const WingRow> fixed,
+                                                WingLimits limits, std::stop_token stop) noexcept {
+    auto out = retained(in, fixed, limits, stop, Task::RetainedRowsOnly);
+    if (!out)
+        return std::unexpected(out.error());
+    return RetainedRows{std::move(out->rows), out->usage};
+}
+numeric::Result<WingSolution> retained_loads(const WingInput& in, std::span<const WingRow> fixed,
+                                             WingLimits limits, std::stop_token stop) noexcept {
+    return retained(in, fixed, limits, stop, Task::RetainedLoads);
 }
 numeric::Result<WingSolution> solve_wing(const WingInput& in, WingLimits limits,
                                          std::stop_token stop) noexcept {
