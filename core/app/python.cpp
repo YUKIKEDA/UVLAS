@@ -18,7 +18,7 @@ struct Reply {
 template <class Function>
 Reply invoke(Function work) {
     auto result = [&] {
-        py::gil_scoped_release unlocked;
+        const py::gil_scoped_release unlocked;
         return work();
     }();
     if (!result)
@@ -31,17 +31,40 @@ Reply invoke(Function work) {
         return {py::cast(std::move(*result))};
     }
 }
+// Keep call/type mismatches as TypeError, but once a path is supplied,
+// report conversion failures as a Result before entering any product code.
+template <class Function>
+Reply with_path(py::handle item, Function run) {
+    auto path = py::reinterpret_steal<py::object>(PyOS_FSPath(item.ptr()));
+    if (!path) {
+        if (PyErr_ExceptionMatches(PyExc_TypeError))
+            throw py::error_already_set();
+        const auto code = PyErr_ExceptionMatches(PyExc_MemoryError)
+                              ? numeric::Code::ResourceExceeded
+                              : numeric::Code::InvalidInput;
+        PyErr_Clear();
+        return {numeric::Failure(code, "python.path")};
+    }
+    std::filesystem::path native;
+    try {
+        native = py::cast<std::filesystem::path>(path);
+    } catch (const std::bad_alloc&) {
+        return {numeric::Failure(numeric::Code::ResourceExceeded, "python.path")};
+    } catch (const py::cast_error&) {
+        return {numeric::Failure(numeric::Code::InvalidInput, "python.path")};
+    }
+    return run(native);
+}
 template <class Source>
 Reply execute(const Source& source, const std::filesystem::path& si, py::handle age) {
-    if (!PyUnicode_CheckExact(age.ptr()) && !PyFloat_CheckExact(age.ptr()) &&
-        !PyLong_CheckExact(age.ptr()))
-        return {numeric::Failure(numeric::Code::InvalidInput, "run.wake_age_step_seconds")};
-    const auto seconds = py::str(age).cast<std::string>();
-    return invoke([&] { return app::run_static(source, si, seconds); });
+    const auto seconds = app::snapshot_wake_step(age);
+    if (!seconds)
+        return {seconds.error()};
+    return invoke([&] { return app::run_static(source, si, *seconds); });
 }
 } // namespace
 PYBIND11_MODULE(uvlas, m) {
-    py::class_<io::CheckedCase>(m, "Case");
+    static_cast<void>(py::class_<io::CheckedCase>(m, "Case"));
     py::class_<numeric::Failure>(m, "Failure")
         .def_property_readonly("code", [](const numeric::Failure& e) { return e.code; })
         .def_property_readonly(
@@ -89,24 +112,31 @@ PYBIND11_MODULE(uvlas, m) {
     });
     m.def(
         "case_from_dict",
-        [](py::handle document, const std::optional<std::filesystem::path>& root) -> Reply {
-            auto bytes = app::snapshot_dictionary(document);
-            if (!bytes)
-                return {bytes.error()};
-            return invoke([&] {
-                io::DocumentBudget budget{app::memory_bytes};
-                std::optional<io::ReferenceIssue> issue;
-                return app::capture(io::ReferenceInput::memory(std::as_bytes(std::span{*bytes}),
-                                                               {1}, root, app::acquisition, budget,
-                                                               {}, issue),
-                                    budget, {}, issue);
-            });
+        [](py::handle document, py::handle reference_root) -> Reply {
+            const auto capture = [&](const std::optional<std::filesystem::path>& root) -> Reply {
+                auto bytes = app::snapshot_dictionary(document);
+                if (!bytes)
+                    return {bytes.error()};
+                return invoke([&] {
+                    io::DocumentBudget budget{app::memory_bytes};
+                    std::optional<io::ReferenceIssue> issue;
+                    return app::capture(io::ReferenceInput::memory(std::as_bytes(std::span{*bytes}),
+                                                                   {1}, root, app::acquisition,
+                                                                   budget, {}, issue),
+                                        budget, {}, issue);
+                });
+            };
+            if (reference_root.is_none())
+                return capture(std::nullopt);
+            return with_path(reference_root, capture);
         },
         py::arg("document"), py::arg("reference_root") = py::none());
     m.def(
         "load_case",
-        [](const std::filesystem::path& path) {
-            return invoke([&] { return app::load_case(path); });
+        [](py::handle path) {
+            return with_path(path, [](const auto& input) {
+                return invoke([&] { return app::load_case(input); });
+            });
         },
         py::arg("path"));
     m.def(
@@ -116,23 +146,40 @@ PYBIND11_MODULE(uvlas, m) {
 
     m.def(
         "prepare",
-        [](const io::CheckedCase& source, const std::filesystem::path& si) {
-            return invoke([&] { return app::prepare(source.input(), si); });
+        [](const io::CheckedCase& source, py::handle si) {
+            return with_path(si, [&](const auto& requirements) {
+                return invoke([&] { return app::prepare(source.input(), requirements); });
+            });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements"));
     m.def(
         "prepare",
-        [](const std::filesystem::path& path, const std::filesystem::path& si) {
-            return invoke([&] { return app::prepare(path, si); });
+        [](py::handle path, py::handle si) {
+            return with_path(path, [&](const auto& input) {
+                return with_path(si, [&](const auto& requirements) {
+                    return invoke([&] { return app::prepare(input, requirements); });
+                });
+            });
         },
         py::arg("path"), py::kw_only(), py::arg("si_requirements"));
     m.def(
         "run",
-        [](const io::CheckedCase& source, const std::filesystem::path& si, py::handle age) {
-            return execute(source.input(), si, age);
+        [](const io::CheckedCase& source, py::handle si, py::handle age) {
+            return with_path(si, [&](const auto& requirements) {
+                return execute(source.input(), requirements, age);
+            });
         },
         py::arg("case").none(false), py::kw_only(), py::arg("si_requirements"),
         py::arg("wake_age_step_seconds"));
-    m.def("run", &execute<std::filesystem::path>, py::arg("path"), py::kw_only(),
-          py::arg("si_requirements"), py::arg("wake_age_step_seconds"));
+    m.def(
+        "run",
+        [](py::handle path, py::handle si, py::handle age) {
+            return with_path(path, [&](const auto& input) {
+                return with_path(si, [&](const auto& requirements) {
+                    return execute(input, requirements, age);
+                });
+            });
+        },
+        py::arg("path"), py::kw_only(), py::arg("si_requirements"),
+        py::arg("wake_age_step_seconds"));
 }
