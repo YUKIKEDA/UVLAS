@@ -7,14 +7,18 @@
 #include <utility>
 
 namespace uvlas::structure::shell {
+struct OrientationLimits {
+    std::uint64_t bytes, visits, integer_bits, splits;
+};
 struct LaminateLimits {
     PgReferenceLimits reference;
     std::uint64_t sample_bytes; // one transformed sample, as in pg_samples
     Limits material;            // retained action plus point scratch, total material visits
+    OrientationLimits orientation;
 };
 // Evaluate a fixed volume rule, preserving its order and layer sides in stress.
-// The transform and Cartesian state must belong to this reference. Neither
-// continuity of det F between points nor quadrature accuracy is inferred.
+// The transform and Cartesian state must belong to this reference. det F
+// is checked over all closed prisms. This does not certify quadrature error.
 [[nodiscard]] numeric::Result<Action> integrate_laminate(const PgTransform&, const PgFrame&,
                                                          const PgPartition&, const PgQuadrature&,
                                                          std::span<const Layer>, State,
