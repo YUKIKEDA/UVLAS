@@ -1,6 +1,6 @@
 # ロードマップ
 
-**今**　G1の静的連成をCLI・Pythonで完走させる。次はG3の過渡・中断再開、G4のフラッタ探索へ同じ翼の結果を引き継ぐ。G2の実構造、独立比較、G5の実測、G6のWindows検証は並行する。[WBSと進捗](plans/active-package-progress.md)で完走と認定を分けて追跡する。
+**今**　G1の片持ち平板はLinuxのCLI・Pythonで静的連成を完走した。次はG3の過渡・中断再開、G4のフラッタ探索へ同じ翼の結果を引き継ぐ。G2の実構造、独立比較、G5の実測、G6のWindows検証は並行する。[WBSと進捗](plans/active-package-progress.md)で完走と認定を分けて追跡する。
 
 | ID | 対象 | 状態 |
 |---|---|---|

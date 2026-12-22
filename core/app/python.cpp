@@ -31,6 +31,14 @@ Reply invoke(Function work) {
         return {py::cast(std::move(*result))};
     }
 }
+template <class Source>
+Reply execute(const Source& source, const std::filesystem::path& si, py::handle age) {
+    if (!PyUnicode_CheckExact(age.ptr()) && !PyFloat_CheckExact(age.ptr()) &&
+        !PyLong_CheckExact(age.ptr()))
+        return {numeric::Failure(numeric::Code::InvalidInput, "run.wake_age_step_seconds")};
+    const auto seconds = py::str(age).cast<std::string>();
+    return invoke([&] { return app::run_static(source, si, seconds); });
+}
 } // namespace
 PYBIND11_MODULE(uvlas, m) {
     py::class_<io::CheckedCase>(m, "Case");
@@ -118,4 +126,13 @@ PYBIND11_MODULE(uvlas, m) {
             return invoke([&] { return app::prepare(path, si); });
         },
         py::arg("path"), py::kw_only(), py::arg("si_requirements"));
+    m.def(
+        "run",
+        [](const io::CheckedCase& source, const std::filesystem::path& si, py::handle age) {
+            return execute(source.input(), si, age);
+        },
+        py::arg("case").none(false), py::kw_only(), py::arg("si_requirements"),
+        py::arg("wake_age_step_seconds"));
+    m.def("run", &execute<std::filesystem::path>, py::arg("path"), py::kw_only(),
+          py::arg("si_requirements"), py::arg("wake_age_step_seconds"));
 }
