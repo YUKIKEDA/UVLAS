@@ -71,7 +71,7 @@ Skin skin(bool mainwing, unsigned i, unsigned ns, unsigned j, unsigned nc) {
         }
     return {std::move(g), {{{0, 0}, {1, 0}, {1 - u / c, 1}, {0, 1}}}};
 }
-void measure(const Block& block, unsigned i, unsigned j, bool reuse) {
+void measure(const Block& block, unsigned i, unsigned j, bool reuse, bool single = false) {
     const bool mainwing = std::string_view(block.name) == "main";
     std::cout << block.name << "," << i << "," << j << "," << original;
     if (!mainwing && std::string_view(block.name) != "tail") {
@@ -84,9 +84,21 @@ void measure(const Block& block, unsigned i, unsigned j, bool reuse) {
     if (!d || d->data().original_columns != original || d->data().cells.size() != 4 * n * n)
         throw std::runtime_error("dictionary failed");
     std::cout << "," << d->data().cells.front().columns.size() << ",";
-    if (mainwing && i == 0 && j == 0) {
+    if (single || (mainwing && i == 0 && j == 0)) {
         const auto bytes = reuse ? PgRank::denominator_bytes() : 0;
         const auto r = PgRank::make(*d, patch.domain, {16, 1000, 100000000000ULL, 128, 4, bytes});
+        if (single) {
+            if (r)
+                std::cout << r->data().basis.size() << "," << r->data().digits << ","
+                          << r->data().prime << "," << r->data().actions << "\n";
+            else if (r.error().code == uvlas::numeric::Code::RankUnresolved)
+                std::cout << "RankUnresolved,NA,NA,NA\n";
+            else if (r.error().code == uvlas::numeric::Code::ResourceExceeded)
+                std::cout << "ResourceExceeded,NA,NA,NA\n";
+            else
+                throw std::runtime_error("unexpected rank failure");
+            return;
+        }
         if (r && reuse)
             std::cerr << "denominator_bytes=" << bytes << " digits=" << r->data().digits
                       << " prime=" << r->data().prime << " actions=" << r->data().actions << "\n";
@@ -103,9 +115,22 @@ void measure(const Block& block, unsigned i, unsigned j, bool reuse) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--skin") {
+        std::string name, extra;
+        unsigned row, rows, col, cols;
+        if (!(std::cin >> name >> row >> rows >> col >> cols) || std::cin >> extra ||
+            !std::cin.eof())
+            throw std::runtime_error("expected a single skin patch");
+        const auto& block = name == "main" ? blocks[0] : blocks[1];
+        if (name != block.name || rows != block.rows || cols != block.columns || row >= rows ||
+            col >= cols)
+            throw std::runtime_error("invalid candidate 01 skin patch");
+        measure(block, row, col, true, true);
+        return 0;
+    }
     const bool reuse = argc == 2 && std::string_view(argv[1]) == "--reuse-denominator";
     if (argc != 1 && !reuse)
-        throw std::runtime_error("expected [--reuse-denominator]");
+        throw std::runtime_error("expected [--reuse-denominator|--skin]");
     std::cout << "patch,i,j,raw_scalar,with_anchor_scalar,local_rank\n";
     for (const auto& block : blocks)
         for (unsigned i = 0; i < block.rows; ++i)
