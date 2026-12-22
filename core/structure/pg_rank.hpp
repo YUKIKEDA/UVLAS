@@ -12,6 +12,9 @@ struct PgRankLimits {
     unsigned vertices;
     std::uint64_t pieces, actions;
     unsigned digits, primes;
+    // Zero keeps the original symmetric recovery. Otherwise reserve the
+    // optional denominator workspace before the first modular attempt.
+    std::uint64_t denominator_bytes{};
 };
 enum class PgField : std::uint8_t { R, P, C };
 struct PgRow {
@@ -46,6 +49,7 @@ struct PgRankData {
 };
 class PgRank {
 public:
+    [[nodiscard]] static std::uint64_t denominator_bytes() noexcept;
     // Unconditioned local coefficient space only. Actions bound the major
     // scans and arithmetic work, not allocator bytes or wall clock time.
     [[nodiscard]] static numeric::Result<PgRank> make(const PgDictionary&, std::span<const PgPoint>,
