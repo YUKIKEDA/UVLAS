@@ -1,5 +1,6 @@
 #include "structure/pg_rank_integer.hpp"
 
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -199,10 +200,54 @@ struct Trial {
     Work& work;
     std::vector<Wide> residual;
     Denominator* hint;
+    // A nonzero integer projection modulo q disproves a provisional
+    // reconstruction without forming an oversized common denominator.
+    // Zero is inconclusive and always goes through the full exact proof.
+    bool mismatch(unsigned j, const std::vector<Fraction>& y) {
+        const Digit q = lu.p == 2147483647U ? 2147483629U : 2147483647U;
+        const auto projection = [&](unsigned k) {
+            Digit sum = 0;
+            for (const auto& [row, x] : matrix.columns[k]) {
+                work.charge(x.backend().size());
+                const auto term = mul(row + 1, mod(x, q), q);
+                sum = (sum + term) % q;
+            }
+            return sum;
+        };
+        const auto reduce = [&](const Wide& x) {
+            work.charge(x.backend().size());
+            const auto rem = x % q;
+            return static_cast<Digit>(rem < 0 ? rem + q : rem);
+        };
+        Digit residual_mod = projection(j), denominator_mod = 1;
+        work.charge(y.size());
+        for (unsigned k = 0; k < y.size(); ++k) {
+            if (y[k].num == 0)
+                continue;
+            const auto den = reduce(y[k].den);
+            const auto rhs = mul(reduce(y[k].num), projection(lu.factors[k].candidate), q);
+            residual_mod = subtract(mul(residual_mod, den, q), mul(denominator_mod, rhs, q), q);
+            denominator_mod = mul(denominator_mod, den, q);
+        }
+        return residual_mod != 0;
+    }
     bool prove(unsigned j, const std::vector<Fraction>& y, PgMap& weights) {
         Wide denominator = 1;
-        for (const auto& x : y)
+        // Reserve half the fixed slot for products and residual additions.
+        // This guard only selects a rejection check. It never admits an
+        // unchecked product or accepts a modular result as a proof.
+        constexpr auto bits = std::numeric_limits<Wide>::digits;
+        bool checked = false;
+        for (const auto& x : y) {
+            if (hint && !checked && mp::msb(denominator) + mp::msb(x.den) + 2 > bits) {
+                if (mismatch(j, y))
+                    return false;
+                checked = true;
+            }
             include(denominator, x.den, work);
+        }
+        if (hint && !checked && mp::msb(denominator) >= bits / 2 && mismatch(j, y))
+            return false;
         work.charge(residual.size());
         std::ranges::fill(residual, 0);
         for (const auto& [row, x] : matrix.columns[j])
