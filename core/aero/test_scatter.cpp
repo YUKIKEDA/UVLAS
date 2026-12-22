@@ -6,6 +6,7 @@
 #include <boost/multiprecision/cpp_dec_float.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <bit>
 #include <cmath>
 #include <limits>
 
@@ -347,5 +348,110 @@ TEST_CASE("The transpose covers the free point, four quad owners and radius inde
         for (auto& motion : patch.motions)
             motion.direction = {};
     }
+}
+void same_bits(double a, double b) {
+    REQUIRE(std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b));
+}
+void same(const P1Enclosure& a, const P1Enclosure& b) {
+    same_bits(a.center.hi, b.center.hi);
+    same_bits(a.center.lo, b.center.lo);
+    same_bits(a.radius, b.radius);
+    REQUIRE(a.exponent == b.exponent);
+}
+void same(const ComplexEnclosure& a, const ComplexEnclosure& b) {
+    same(a.real, b.real);
+    same(a.imag, b.imag);
+}
+void same(const FacetReport& a, const FacetReport& b) {
+    REQUIRE(a.id == b.id);
+    REQUIRE(a.branch == b.branch);
+    REQUIRE(a.cancelled == b.cancelled);
+    REQUIRE(a.midpoint_excluded == b.midpoint_excluded);
+    REQUIRE(a.difference.has_value() == b.difference.has_value());
+    if (a.difference)
+        for (unsigned i = 0; i < 3; ++i) {
+            same_bits(a.difference->basis[i], b.difference->basis[i]);
+            for (unsigned j = 0; j < 13; ++j)
+                same_bits(a.difference->jacobian[i][j], b.difference->jacobian[i][j]);
+        }
+}
+void compare_axes(ScatterInput in, ScatterAccuracy limits) {
+    const auto all = scatter_p1_axes(in, limits);
+    REQUIRE(all);
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        CAPTURE(axis);
+        in.dual = {};
+        in.dual[axis].real = {1, 0};
+        const auto single = scatter_p1(in, limits);
+        REQUIRE(single);
+        transpose(in, *single);
+        const auto& duals = all->dual[axis];
+        same(duals.radius_gradient, single->radius_gradient);
+        REQUIRE(duals.free_gradient.has_value() == single->free_gradient.has_value());
+        for (unsigned i = 0; i < 3; ++i) {
+            same(all->velocity[i], single->velocity[i]);
+            same(all->jvp[i], single->jvp[i]);
+            if (duals.free_gradient)
+                same((*duals.free_gradient)[i], (*single->free_gradient)[i]);
+        }
+        REQUIRE(duals.points.size() == single->points.size());
+        for (std::size_t i = 0; i < duals.points.size(); ++i) {
+            REQUIRE(duals.points[i].id == single->points[i].id);
+            for (unsigned j = 0; j < 3; ++j)
+                same(duals.points[i].gradient[j], single->points[i].gradient[j]);
+        }
+        REQUIRE(duals.strengths.size() == single->strengths.size());
+        for (std::size_t i = 0; i < duals.strengths.size(); ++i) {
+            REQUIRE(duals.strengths[i].id == single->strengths[i].id);
+            same(duals.strengths[i].gradient, single->strengths[i].gradient);
+        }
+        REQUIRE(all->facets.size() == single->facets.size());
+        for (std::size_t i = 0; i < all->facets.size(); ++i)
+            same(all->facets[i], single->facets[i]);
+        REQUIRE(all->usage.reservation == single->usage.reservation);
+        REQUIRE(all->usage.steps == single->usage.steps);
+        REQUIRE(all->usage.gauss_calls == single->usage.gauss_calls);
+        REQUIRE(all->usage.analytic_calls == single->usage.analytic_calls);
+        REQUIRE(all->usage.contour_calls == single->usage.contour_calls);
+    }
+}
+TEST_CASE("One P1 pass matches three Cartesian transposes including diagnostics and widths",
+          "[AE-03][UI-D04][UI-D05][UW-D06]") {
+    Patch patch;
+    auto input = patch.input();
+    compare_axes(input, accuracy);
+    input.source = FreePoint{xyz(1, .5, 6.5)};
+    input.free_direction = xyz(.5, -.25, 1);
+    compare_axes(input, accuracy);
+    patch.faces[0].columns = ConstantWakeColumn{right};
+    const auto plan = plan_scatter_induction(input);
+    REQUIRE(plan);
+    auto tight = accuracy;
+    tight.local.budget = P1Limits{*plan, Admission::Estimate};
+    compare_axes(input, tight);
+    const auto rejected = [&](Code reason, const std::stop_token& stop = {}) {
+        const auto shared = scatter_p1_axes(input, tight, stop);
+        REQUIRE_FALSE(shared);
+        REQUIRE(shared.error().code == reason);
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            input.dual = {};
+            input.dual[axis].real = {1, 0};
+            const auto one = scatter_p1(input, tight, stop);
+            REQUIRE_FALSE(one);
+            REQUIRE(one.error().code == shared.error().code);
+            REQUIRE(one.error().operation == shared.error().operation);
+        }
+    };
+    std::stop_source stop;
+    stop.request_stop();
+    rejected(Code::Cancelled, stop.get_token());
+    --tight.local.budget->capacity.steps;
+    rejected(Code::ResourceExceeded);
+    ++tight.local.budget->capacity.steps;
+    tight.velocity = 0;
+    rejected(Code::PrecisionUnresolved);
+    tight = accuracy;
+    input.free_direction.reset();
+    rejected(Code::InvalidInput);
 }
 } // namespace

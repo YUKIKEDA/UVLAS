@@ -8,6 +8,7 @@
 #include <new>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace uvlas::aero::detail {
 namespace {
@@ -30,7 +31,7 @@ struct Equation {
     V normal, relative;
     Interval rate;
 };
-V induced(const ScatterResult& result) {
+V induced(const auto& result) {
     return {recover(result.velocity[0].real), recover(result.velocity[1].real),
             recover(result.velocity[2].real)};
 }
@@ -57,17 +58,17 @@ struct Endpoint {
              UnsteadySolution& solution)
         : in(input),
           limits(settings),
-          stop(token),
+          stop(std::move(token)),
           out(solution),
           bound(input.bound->topology()),
           wind(vector(input.wind)),
           origin(vector(input.origin)),
           density(scalar(input.density)),
           h(scalar(input.parent->model().step)) {}
-    P1Enclosure save(const Interval& value) const {
+    [[nodiscard]] P1Enclosure save(const Interval& value) const {
         return p1::enclose(value, Interval(1), P1Precision::TwoWord, limits.output_width);
     }
-    EnclosedVector save(const V& value) const {
+    [[nodiscard]] EnclosedVector save(const V& value) const {
         return {save(value[0]), save(value[1]), save(value[2])};
     }
     void prepare(endpoint::Request request) {
@@ -111,7 +112,8 @@ struct Endpoint {
                 edges.try_emplace(e.id, e);
         const auto m = bound.trailing().size();
         const auto wake = p1::checked_product(2, p1::checked_product(m, in.epoch.value));
-        Count queries = p1::checked_add(p1::checked_product(4, n), edges.size());
+        // One shared Cartesian solve pass, then one residual check at the solved strengths.
+        Count queries = p1::checked_add(p1::checked_product(2, n), edges.size());
         if (in.parent->model().transport == Transport::Free) {
             const auto targets = p1::checked_add(in.positions.size(), bound.attached().size());
             queries = p1::checked_add(queries, p1::checked_product(2, targets));
@@ -151,8 +153,7 @@ struct Endpoint {
             if (!p.alias_of)
                 motions.push_back({p.id, {}});
     }
-    ScatterResult action(Source source, Ord axis, std::optional<FaceId> face,
-                         std::optional<EdgeId> edge) {
+    ScatterInput sample(Source source, std::optional<FaceId> face, std::optional<EdgeId> edge) {
         const auto& wake = *out.candidate;
         ScatterInput input{wake.geometry(),
                            {0},
@@ -168,13 +169,18 @@ struct Endpoint {
         if (face) {
             input.free_direction = Position{};
             input.station = MappedStation{*face, limits.probe_steps};
-            input.dual[axis].real = {1, 0};
         }
+        return input;
+    }
+    ScatterResult action(Source source, std::optional<FaceId> face, std::optional<EdgeId> edge) {
+        auto input = sample(source, face, edge);
+        if (face)
+            input.dual[0].real = {1, 0};
         auto result = take(scatter_p1(input, limits.growth.scatter, stop));
         p1::combine(out.usage, result.usage);
         return result;
     }
-    Interval residual(const Equation& row, const ScatterResult& field) const {
+    [[nodiscard]] Interval residual(const Equation& row, const auto& field) const {
         return dot(row.normal, row.relative + induced(field));
     }
     void solve(endpoint::Factor& lu) {
@@ -194,11 +200,13 @@ struct Endpoint {
             const auto& r = equations[i];
             const auto k = static_cast<Eigen::Index>(i);
             std::ranges::fill(row, Interval{});
+            const auto input = sample(FreePoint{r.station.location}, r.station.face, {});
+            const auto field = take(scatter_p1_axes(input, limits.growth.scatter, stop));
+            p1::combine(out.usage, field.usage);
+            rhs[k] = project(save(-residual(r, field)), limits.matrix_absolute);
             for (Ord a = 0; a < 3; ++a) {
-                const auto field = action(FreePoint{r.station.location}, a, r.station.face, {});
-                if (a == 0)
-                    rhs[k] = project(save(-residual(r, field)), limits.matrix_absolute);
-                for (const auto& s : field.strengths) {
+                p1::check(stop);
+                for (const auto& s : field.dual[a].strengths) {
                     const auto it = columns.find(s.id);
                     if (it == columns.end())
                         continue;
@@ -236,7 +244,7 @@ struct Endpoint {
         for (Ord i = 0; i < gamma.size(); ++i) {
             auto& r = equations[i];
             const auto id = r.station.face;
-            const auto field = action(FreePoint{r.station.location}, 0, id, {});
+            const auto field = action(FreePoint{r.station.location}, id, {});
             const auto value = residual(r, field);
             require(!(threshold.low < absolute(value).high), Code::LinearUnconverged);
             const auto delta = scalar(gamma[i].gamma) - old.at(id);
@@ -280,7 +288,7 @@ struct Endpoint {
             auto& a = nodes.at(e.first);
             auto& b = nodes.at(e.last);
             const auto x = (a.x + b.x) * half, v = (a.v + b.v) * half;
-            const auto u = induced(action(SourceEdge{id, {.5, 0}}, 0, {}, id));
+            const auto u = induced(action(SourceEdge{id, {.5, 0}}, {}, id));
             const auto force = cross(wind + u - v, b.x - a.x) * (density * strength.at(id));
             add(x, v, force);
             a.force = a.force + force * half;
@@ -321,7 +329,7 @@ struct Endpoint {
 numeric::Result<UnsteadySolution> solve_unsteady(const UnsteadyInput& input, UnsteadyLimits limits,
                                                  std::stop_token stop) noexcept {
     endpoint::Factor lu;
-    return endpoint::factor(input, limits, stop, endpoint::Request::Value, lu);
+    return endpoint::factor(input, limits, std::move(stop), endpoint::Request::Value, lu);
 }
 numeric::Result<UnsteadySolution> endpoint::factor(const UnsteadyInput& input,
                                                    UnsteadyLimits limits, std::stop_token stop,
@@ -338,12 +346,12 @@ numeric::Result<UnsteadySolution> endpoint::factor(const UnsteadyInput& input,
             std::isfinite(limits.velocity_scale) && limits.velocity_scale > 0 &&
             std::isfinite(limits.output_width) && limits.output_width >= 0);
     UnsteadySolution result{};
-    Endpoint step(input, limits, stop, result);
+    Endpoint step(input, limits, std::move(stop), result);
     step.prepare(request);
     step.solve(lu);
     step.verify();
     step.loading();
-    p1::check(stop);
+    p1::check(step.stop);
     return result;
 } catch (const numeric::Failure& failure) {
     return std::unexpected(failure);

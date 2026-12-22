@@ -132,6 +132,18 @@ UnsteadySolution solved(const UnsteadyInput& input) {
 }
 void check_rows(const UnsteadySolution& s, Ord t) {
     REQUIRE(s.rows.size() == 4);
+    // One matrix pass, one verification pass and one midpoint call per
+    // load edge. A prescribed wake adds no material velocity queries.
+    auto calls = 2 * s.rows.size() + s.edges.size();
+    if (s.candidate->model().transport == Transport::Free)
+        calls += 2 * (s.candidate->rows().size() + s.mapping->topology().attached().size());
+    const auto bound = s.mapping->topology().facets().size();
+    const auto wake = s.candidate->geometry()->topology().facets().size() - bound;
+    const auto plan = plan_p1(bound, wake, calls);
+    REQUIRE(plan);
+    REQUIRE(s.usage.reservation == *plan);
+    REQUIRE(s.usage.contour_calls == calls * bound);
+    REQUIRE(s.usage.analytic_calls + s.usage.gauss_calls == calls * wake);
     for (const auto& row : s.rows) {
         const auto f = row.equation.station.face.value;
         CAPTURE(t, f, row.equation.circulation);
