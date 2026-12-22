@@ -1,0 +1,24 @@
+--- a/core/aero/scatter.cpp
++++ b/core/aero/scatter.cpp
+@@ -6,0 +7 @@
++#include <chrono>
+@@ -7,0 +9 @@
++#include <cstdio>
+@@ -355,0 +358,2 @@
++        using Clock = std::chrono::steady_clock;
++        std::array<std::chrono::nanoseconds, 3> local_time{}, sum_time{};
+@@ -364,0 +369 @@
++            const auto before = Clock::now();
+@@ -369,0 +375,4 @@
++            const auto after = Clock::now();
++            const unsigned slot = piece.constant ? 0U : local->usage.analytic_calls ? 1U : 2U;
++            local_time[slot] +=
++                std::chrono::duration_cast<std::chrono::nanoseconds>(after - before);
+@@ -379,0 +389,2 @@
++            sum_time[slot] +=
++                std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - after);
+@@ -380,0 +392,4 @@
++        for (unsigned slot = 0; slot < 3; ++slot)
++            std::fprintf(stderr, "timing,%u,%lld,%lld\n", slot,
++                         static_cast<long long>(local_time[slot].count()),
++                         static_cast<long long>(sum_time[slot].count()));
