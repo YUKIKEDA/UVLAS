@@ -188,7 +188,14 @@ numeric::Result<Equilibrium> solve(const PlateTrial& trial, PgChartInput seed,
             if (c.position[k] <= 0 || c.force[k] <= 0)
                 throw Failure(Code::InvalidInput, "j1.newton.criteria");
     }
+    if (!std::isfinite(limits.wing.velocity_scale) || limits.wing.velocity_scale <= 0)
+        throw Failure(Code::InvalidInput, "j1.newton.velocity_scale");
     Equilibrium out{};
+    out.chart = trial.chart.data().id;
+    out.material = trial.material;
+    out.conditions = flow;
+    out.nonpenetration_scale =
+        options.criteria ? options.criteria->nonpenetration : Q(limits.wing.velocity_scale);
     const auto integration =
         take(PlateIntegration::prepare(trial, options.primary, options.independent, 256,
                                        limits.plate, options.certification, stop));
