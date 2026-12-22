@@ -114,6 +114,7 @@ add_library(uvlas_operators STATIC
     structure/pg_coefficients.cpp
     structure/pg_dictionary.cpp
     structure/pg_laminate.cpp
+    structure/pg_laminate_orientation.cpp
     structure/pg_material.cpp
     structure/pg_partition.cpp
     structure/pg_partition_identity.cpp
