@@ -36,6 +36,10 @@ struct Equilibrium {
     State solution;
     structure::PgValues free;
     std::vector<Step> history;
+    structure::PgTraceId chart;
+    structure::shell::Isotropic material;
+    Conditions conditions;
+    structure::Rational nonpenetration_scale;
 };
 // Fixed-speed branch from the specified seed. No continuation across a
 // singular point; failures, including line-search failure, own no solution.

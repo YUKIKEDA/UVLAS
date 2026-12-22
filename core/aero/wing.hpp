@@ -59,6 +59,15 @@ struct WingSolution {
     // work retain the admitted forecast, not a process measurement.
     WingCost usage;
 };
+// Re-evaluate the prescribed, one-interval W-P1 sheet at fixed face
+// circulations. The caller qualifies these residuals against its SI scale.
+struct RetainedRows {
+    std::vector<WingRow> rows;
+    WingCost usage;
+};
+[[nodiscard]] numeric::Result<RetainedRows> retained_residual(const WingInput&,
+                                                              std::span<const WingRow>, WingLimits,
+                                                              std::stop_token = {}) noexcept;
 [[nodiscard]] numeric::Result<WingCost> plan_wing(const WingInput&) noexcept;
 [[nodiscard]] numeric::Result<WingSolution> solve_wing(const WingInput&, WingLimits,
                                                        std::stop_token = {}) noexcept;
