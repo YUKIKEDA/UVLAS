@@ -1,12 +1,12 @@
 #include "aero/wing.hpp"
 
 #include "aero/contour_interval.hpp"
+#include "aero/steady_strips.hpp"
 
 #include <Eigen/LU>
 
 #include <map>
 #include <new>
-#include <set>
 #include <stdexcept>
 
 namespace uvlas::aero::detail {
@@ -171,7 +171,6 @@ struct Action {
             check(stop);
             te.emplace(t.wake_source.id, t);
         }
-        std::set<EdgeId> attached;
         Ord count = 0;
         for (const auto& face : raw.faces) {
             check(stop);
@@ -188,19 +187,10 @@ struct Action {
                     points[point.at(vertex)].bound = true;
                 continue;
             }
-            require(facet.child != Child::Single, Code::Unsupported);
-            if (facet.child == Child::Second)
-                continue;
-            // In child (0,2,1) the induction side 2 is the wake front.
-            const auto front = facet.induction[2];
-            const auto it = te.find(front.id);
-            require(it != te.end() && it->second.wake_source == front &&
-                        attached.insert(front.id).second,
-                    Code::GeometryInvalid);
-            const auto& t = it->second;
-            columns.emplace(facet.face, Column{columns.at(t.bound_face).index, t.transfer});
         }
-        require(attached.size() == te.size(), Code::GeometryInvalid);
+        steady_strips(top, stop, [&](FaceId face, const TrailingEdge& t) {
+            columns.emplace(face, Column{columns.at(t.bound_face).index, t.transfer});
+        });
         // Sum oriented integer incidences before roundoff. A physical
         // load edge survives even if all solved strengths cancel.
         struct Incidence {
