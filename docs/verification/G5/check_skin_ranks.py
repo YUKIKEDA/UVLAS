@@ -7,7 +7,8 @@ from pathlib import Path
 from check_columns import stations
 
 FIELDS = "patch,i,j,raw_scalar,with_anchor_scalar,local_rank,digits,prime,actions,elapsed_ns"
-REFERENCE = Path(__file__).with_name("skin-ranks-linux.csv")
+INITIAL = Path(__file__).with_name("skin-ranks-linux.csv")
+RECOVERED = Path(__file__).with_name("skin-ranks-recovered-linux.csv")
 FAILURES = ("RankUnresolved", "ResourceExceeded")
 
 
@@ -43,8 +44,8 @@ def validate(directory: Path, result: Path) -> list[list[str]]:
     return records
 
 
-def check(directory: Path, result: Path) -> None:
-    baseline = validate(directory, REFERENCE)
+def check(directory: Path, result: Path, initial: bool) -> None:
+    baseline = validate(directory, INITIAL if initial else RECOVERED)
     records = validate(directory, result)
     for actual, expected in zip(records, baseline, strict=True):
         if actual[:-1] != expected[:-1]:
@@ -52,6 +53,8 @@ def check(directory: Path, result: Path) -> None:
     for wing in ("main", "tail"):
         rows = [r for r in records if r[0] == wing]
         successes = [r for r in rows if r[5] not in FAILURES]
+        if not initial and len(rows) != len(successes):
+            raise ValueError(f"incomplete recovery for {wing}")
         print(wing, len(successes), "of", len(rows), "proved")
         print("scalar columns in proved patches", sum(int(r[5]) for r in successes))
         for failure in rows:
@@ -63,5 +66,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
     parser.add_argument("result", type=Path)
+    parser.add_argument("--initial", action="store_true")
     args = parser.parse_args()
-    check(args.directory, args.result)
+    check(args.directory, args.result, args.initial)
