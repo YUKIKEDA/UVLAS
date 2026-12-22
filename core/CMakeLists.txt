@@ -151,6 +151,10 @@ if(WIN32)
     target_link_libraries(uvlas_operators PRIVATE ntdll)
 endif()
 if(MSVC)
+    # Unoptimized P1 interval jets and their 13 derivatives coexist on the
+    # stack. Reserve virtual space only for Debug executables, never DLLs.
+    target_link_options(uvlas_operators INTERFACE
+        "$<$<AND:$<CONFIG:Debug>,$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>>:/STACK:16777216>")
     target_compile_options(uvlas_operators PUBLIC /W4 /WX /permissive- /fp:strict /utf-8 /bigobj)
 else()
     target_compile_options(uvlas_operators PUBLIC -Wall -Wextra -Wpedantic -Wshadow -Werror
