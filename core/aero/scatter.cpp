@@ -8,6 +8,7 @@
 #include <map>
 #include <new>
 #include <stdexcept>
+#include <type_traits>
 
 namespace uvlas::aero::detail {
 namespace {
@@ -46,23 +47,30 @@ Complex operator*(const Complex& a, const Interval& b) {
 Interval inner(const Complex& a, const Complex& b) {
     return a.real * b.real + a.imag * b.imag;
 }
+template <std::size_t N>
 struct Column {
-    Complex value, direction, gradient;
+    Complex value, direction;
+    std::array<Complex, N> gradient;
 };
+template <std::size_t N>
 struct Vertex {
-    Triple direction, gradient;
+    Triple direction;
+    std::array<Triple, N> gradient;
 };
+template <std::size_t N>
 struct State {
-    std::map<PointId, Vertex> vertices;
-    std::map<StrengthId, Column> columns;
-    Vertex query;
-    Interval radius_direction, radius_gradient;
+    std::map<PointId, Vertex<N>> vertices;
+    std::map<StrengthId, Column<N>> columns;
+    Vertex<N> query;
+    Interval radius_direction;
+    std::array<Interval, N> radius_gradient;
     std::array<Complex, 3> dual, value, jvp;
 };
-void initialize(State& s, const ScatterInput& input, ScatterAccuracy accuracy,
-                std::stop_token stop) {
+template <std::size_t N>
+void initialize(State<N>& s, const ScatterInput& input, ScatterAccuracy accuracy,
+                const std::stop_token& stop) {
     require(input.snapshot != nullptr);
-    for (double w :
+    for (const double w :
          {accuracy.local.basis_width, accuracy.local.derivative_width, accuracy.velocity,
           accuracy.jvp, accuracy.point_dual, accuracy.strength_dual, accuracy.radius_dual})
         require(std::isfinite(w) && w >= 0);
@@ -71,7 +79,7 @@ void initialize(State& s, const ScatterInput& input, ScatterAccuracy accuracy,
         throw Code::PrecisionUnsupported;
     require(scalar(input.radius).low.m >= 0);
     for (std::size_t j = 0; j < 3; ++j)
-        s.dual[j] = words(input.dual[j]);
+        s.dual[j] = N == 1 ? words(input.dual[j]) : Complex{Interval(1), Interval{}};
     if (const auto* direction = std::get_if<numeric::WordPair>(&input.radius_direction))
         s.radius_direction = scalar(*direction);
     require(input.free_direction.has_value() == std::holds_alternative<FreePoint>(input.source));
@@ -80,7 +88,7 @@ void initialize(State& s, const ScatterInput& input, ScatterAccuracy accuracy,
     const auto& top = input.snapshot->topology();
     for (const auto& motion : input.motions) {
         check(stop);
-        require(s.vertices.emplace(motion.point, Vertex{vector(motion.direction), {}}).second);
+        require(s.vertices.emplace(motion.point, Vertex<N>{vector(motion.direction), {}}).second);
     }
     const auto points = top.input().points;
     std::size_t count = 0;
@@ -94,10 +102,10 @@ void initialize(State& s, const ScatterInput& input, ScatterAccuracy accuracy,
     require(count == input.motions.size());
     for (const auto& strength : input.strengths) {
         check(stop);
-        require(
-            s.columns
-                .emplace(strength.id, Column{words(strength.value), words(strength.direction), {}})
-                .second);
+        require(s.columns
+                    .emplace(strength.id,
+                             Column<N>{words(strength.value), words(strength.direction), {}})
+                    .second);
     }
     if (top.facets().empty()) {
         require(input.free_direction.has_value());
@@ -126,7 +134,7 @@ Trace expand(const Facet& facet, const FaceTrace& face) {
     return {t->left, t->right, facet.child == Child::First ? t->left : t->right};
 }
 struct Piece {
-    Trace trace;
+    Trace trace{};
     Exclusions exclude{}, midpoint{};
     bool constant{};
     std::array<std::vector<SignedStrength>, 3> edge_columns;
@@ -143,7 +151,9 @@ struct Occurrence {
 P1Query query(const ScatterInput& input, FacetId target) {
     return {input.snapshot, input.id, input.source, target, input.radius};
 }
-std::vector<Piece> plan(const ScatterInput& input, const State& state, std::stop_token stop) {
+template <std::size_t N>
+std::vector<Piece> plan(const ScatterInput& input, const State<N>& state,
+                        const std::stop_token& stop) {
     const auto& top = input.snapshot->topology();
     require(input.faces.size() == top.input().faces.size());
     std::map<FaceId, const FaceTrace*> faces;
@@ -227,75 +237,97 @@ std::vector<Piece> plan(const ScatterInput& input, const State& state, std::stop
     }
     return pieces;
 }
-void connect_query(State& state, const MaterialMap& map, bool transpose) {
+template <std::size_t N>
+void connect_query(State<N>& state, const MaterialMap& map, bool transpose) {
     for (std::size_t i = 0; i < map.count; ++i) {
         const auto& term = map.terms[i];
         auto& v = state.vertices.at(term.point);
         const auto beta = from_grid(term.weight, -1074);
         for (std::size_t a = 0; a < 3; ++a) {
-            if (transpose)
-                v.gradient[a] = v.gradient[a] + beta * state.query.gradient[a];
-            else
+            if (transpose) {
+                for (std::size_t axis = 0; axis < N; ++axis)
+                    v.gradient[axis][a] =
+                        v.gradient[axis][a] + beta * state.query.gradient[axis][a];
+            } else
                 state.query.direction[a] = state.query.direction[a] + beta * v.direction[a];
         }
     }
 }
-void accumulate(State& state, const Facet& facet, SignedStrength trace, std::size_t k,
+template <std::size_t N>
+void accumulate(State<N>& state, const Facet& facet, SignedStrength trace, std::size_t k,
                 const P1Result& local) {
-    std::array<Vertex*, 4> variables{&state.query, &state.vertices.at(facet.vertices[0]),
-                                     &state.vertices.at(facet.vertices[1]),
-                                     &state.vertices.at(facet.vertices[2])};
+    std::array<Vertex<N>*, 4> variables{&state.query, &state.vertices.at(facet.vertices[0]),
+                                        &state.vertices.at(facet.vertices[1]),
+                                        &state.vertices.at(facet.vertices[2])};
     auto& column = state.columns.at(trace.id);
     const Interval sign(trace.sign);
     const auto mu = column.value * sign;
     for (std::size_t a = 0; a < 3; ++a) {
         const auto b = recover(local.basis[k][a]);
+        // For a unit dual only component a contributes to its transpose.
+        // Omitted zero interval additions are exact identities.
+        const std::size_t axis = N == 1 ? 0 : a;
         const auto& dual = state.dual[a];
         state.value[a] = state.value[a] + mu * b;
         const auto signed_basis = b * sign;
-        column.gradient = column.gradient + dual * signed_basis;
+        column.gradient[axis] = column.gradient[axis] + dual * signed_basis;
         const auto geometry_dual = inner(dual, mu);
         const auto& row = local.jacobian[k][a];
         const auto dr = recover(row[12]);
         auto db = dr * state.radius_direction;
-        state.radius_gradient = state.radius_gradient + geometry_dual * dr;
+        state.radius_gradient[axis] = state.radius_gradient[axis] + geometry_dual * dr;
         for (std::size_t j = 0; j < 12; ++j) {
             auto& v = *variables[j / 3];
             const auto derivative = recover(row[j]);
             db = db + derivative * v.direction[j % 3];
-            v.gradient[j % 3] = v.gradient[j % 3] + geometry_dual * derivative;
+            v.gradient[axis][j % 3] = v.gradient[axis][j % 3] + geometry_dual * derivative;
         }
         state.jvp[a] = state.jvp[a] + column.direction * signed_basis + mu * db;
     }
 }
-void project(ScatterResult& out, const State& s, ScatterAccuracy accuracy, bool free_query) {
+template <std::size_t N>
+using Output = std::conditional_t<N == 1, ScatterResult, ScatterAxes>;
+template <std::size_t N>
+void project(Output<N>& out, const State<N>& s, ScatterAccuracy accuracy, bool free_query,
+             const std::stop_token& stop) {
     auto real = [&](const Interval& x, double width) {
         return enclose(x, Interval(1), accuracy.local.precision, width);
     };
     auto complex = [&](const Complex& z, double width) {
         return ComplexEnclosure{real(z.real, width), real(z.imag, width)};
     };
-    auto gradient = [&](const Vertex& v) {
-        std::array<P1Enclosure, 3> result;
+    auto gradient = [&](const Triple& v) {
+        std::array<P1Enclosure, 3> result{};
         for (std::size_t a = 0; a < 3; ++a)
-            result[a] = real(v.gradient[a], accuracy.point_dual);
+            result[a] = real(v[a], accuracy.point_dual);
         return result;
     };
     for (std::size_t a = 0; a < 3; ++a) {
         out.velocity[a] = complex(s.value[a], accuracy.velocity);
         out.jvp[a] = complex(s.jvp[a], accuracy.jvp);
     }
-    out.radius_gradient = real(s.radius_gradient, accuracy.radius_dual);
-    if (free_query)
-        out.free_gradient = gradient(s.query);
-    for (const auto& [id, v] : s.vertices)
-        out.points.push_back({id, gradient(v)});
-    for (const auto& [id, c] : s.columns)
-        out.strengths.push_back({id, complex(c.gradient, accuracy.strength_dual)});
+    const auto emit = [&](auto& target, std::size_t axis) {
+        target.radius_gradient = real(s.radius_gradient[axis], accuracy.radius_dual);
+        if (free_query)
+            target.free_gradient = gradient(s.query.gradient[axis]);
+        for (const auto& [id, v] : s.vertices) {
+            check(stop);
+            target.points.push_back({id, gradient(v.gradient[axis])});
+        }
+        for (const auto& [id, c] : s.columns) {
+            check(stop);
+            target.strengths.push_back({id, complex(c.gradient[axis], accuracy.strength_dual)});
+        }
+    };
+    if constexpr (N == 1)
+        emit(out, 0);
+    else
+        for (std::size_t i = 0; i < N; ++i)
+            emit(out.dual[i], i);
 }
 } // namespace
 numeric::Result<P1Cost> plan_scatter_induction(const ScatterInput& input,
-                                               std::stop_token stop) noexcept {
+                                               const std::stop_token& stop) noexcept {
     try {
         check(stop);
         require(input.snapshot != nullptr);
@@ -320,15 +352,17 @@ numeric::Result<P1Cost> plan_scatter_induction(const ScatterInput& input,
         return std::unexpected(numeric::Failure(c, "P1 scatter plan"));
     }
 }
-numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccuracy accuracy,
-                                          std::stop_token stop) noexcept {
+namespace {
+template <std::size_t N>
+numeric::Result<Output<N>> scatter(const ScatterInput& input, ScatterAccuracy accuracy,
+                                   const std::stop_token& stop) noexcept {
     try {
         check(stop);
         const auto reservation = plan_scatter_induction(input, stop);
         if (!reservation)
             return std::unexpected(reservation.error());
         admit(*reservation, accuracy.local.budget);
-        State state;
+        State<N> state;
         initialize(state, input, accuracy, stop);
         std::optional<QueryCounts> qualified;
         if (input.station) {
@@ -351,7 +385,7 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
         if (!facets.empty())
             map = resolve(query(input, facets.front().id), stop).map;
         connect_query(state, map, false);
-        ScatterResult result;
+        Output<N> result;
         result.usage.reservation = *reservation;
         result.facets.reserve(facets.size());
         for (std::size_t i = 0; i < facets.size(); ++i) {
@@ -379,7 +413,7 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
                 {id, local->branch, piece.exclude, piece.midpoint, local->difference});
         }
         connect_query(state, map, true);
-        project(result, state, accuracy, input.free_direction.has_value());
+        project(result, state, accuracy, input.free_direction.has_value(), stop);
         check(stop);
         return result;
     } catch (Code code) {
@@ -391,5 +425,14 @@ numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccu
     } catch (...) {
         return std::unexpected(numeric::Failure(Code::PrecisionUnresolved, "P1 scatter"));
     }
+}
+} // namespace
+numeric::Result<ScatterResult> scatter_p1(const ScatterInput& input, ScatterAccuracy accuracy,
+                                          const std::stop_token& stop) noexcept {
+    return scatter<1>(input, accuracy, stop);
+}
+numeric::Result<ScatterAxes> scatter_p1_axes(const ScatterInput& input, ScatterAccuracy accuracy,
+                                             const std::stop_token& stop) noexcept {
+    return scatter<3>(input, accuracy, stop);
 }
 } // namespace uvlas::aero::detail
