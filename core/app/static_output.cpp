@@ -1,0 +1,152 @@
+#include "app/static_output.hpp"
+
+#include "app/build_info.hpp"
+#include "io/checkpoint_native.hpp"
+#include "io/external_detail.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <locale>
+#include <sstream>
+
+namespace uvlas::app {
+namespace {
+using namespace io;
+using numeric::Code;
+using numeric::Failure;
+namespace native = checkpoint_native;
+namespace ref = reference_detail;
+using Access = schema_detail::ExternalAccess;
+std::string hex(const SourceDigest& digest) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    std::string result;
+    for (auto x : digest) {
+        result += digits[x >> 4];
+        result += digits[x & 15];
+    }
+    return result;
+}
+std::string csv(const StaticObservations& result) {
+    constexpr std::array names{"position", "displacement", "reaction",
+                               "force",    "moment",       "force_coefficient"};
+    constexpr std::array sides{"left", "right", "both"};
+    constexpr std::array depths{"none", "interior", "lower", "upper"};
+    using Kind = StaticQuantity;
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "id,owner,quantity,basis,axis,unit,time_s,accepted,segment,side,depth_side,location_1,"
+           "location_2,location_3,status,center,radius\n";
+    for (const auto& row : result.rows) {
+        for (std::size_t i = 0;
+             i < (row.status == ValueStatus::ZeroDynamicPressure ? 3 : row.components.size());
+             ++i) {
+            const auto q = row.quantity;
+            const char* unit = q == Kind::Position || q == Kind::Displacement ? "m"
+                               : q == Kind::ForceCoefficient                  ? "1"
+                               : q == Kind::Moment || i >= 3                  ? "N m"
+                                                                              : "N";
+            out << row.id << ',' << row.owner << ',' << names.at(static_cast<unsigned>(q))
+                << ",world,"
+                << "xyz"[i % 3] << ',' << unit << ',' << row.time << ",0,0,"
+                << sides.at(static_cast<unsigned>(row.side)) << ','
+                << depths.at(static_cast<unsigned>(row.depth_side));
+            for (const auto& x : row.location)
+                out << ',' << x;
+            if (row.status == ValueStatus::ZeroDynamicPressure)
+                out << ",zero_dynamic_pressure,,\n";
+            else
+                out << ",computed," << row.components.at(i).center << ','
+                    << row.components.at(i).radius << '\n';
+        }
+    }
+    if (!out)
+        throw Code::ResourceExceeded;
+    return out.str();
+}
+} // namespace
+numeric::Result<std::string> static_destination(const ReferenceInput& source) noexcept try {
+    using namespace schema_detail;
+    auto output = field(Access::root(source.catalog()), "output");
+    auto name = text(field(output, "directory"));
+    if (tag(output, "overwrite") != "reject_existing" ||
+        tag(field(output, "checkpoint")) != "off" ||
+        std::get<bool>(field(field(output, "visualization"), "enabled").value()))
+        throw Code::Unsupported;
+    if (name.empty() || name.size() > 64 || name.front() == '.' || name.back() == '.' ||
+        !std::ranges::all_of(name, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                   c == '.';
+        }))
+        throw Code::Unsupported;
+    return std::string(name);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "run.output_alloc"));
+} catch (Code c) {
+    return std::unexpected(Failure(c, "run.output_policy"));
+} catch (...) {
+    return std::unexpected(Failure(Code::InvalidInput, "run.output_policy"));
+}
+numeric::Result<std::string> publish_static(const ReferenceInput& source,
+                                            const std::string& destination, const Rational& step,
+                                            const StaticNumerics* policy,
+                                            const numeric::Result<StaticRun>& run,
+                                            const std::stop_token& stop) noexcept try {
+    const auto& root = ref::RestartAccess::root(source);
+    const auto info = build_info();
+    if (!info)
+        return std::unexpected(info.error());
+    const auto& doc = Access::document(source.catalog());
+    const auto raw = doc.snapshot();
+    std::string provenance = "{\"case_sha256\":\"" + hex(doc.identity()->digest) +
+                             "\",\"wake_age_step_seconds\":\"" + step.str() +
+                             "\",\"build\":" + info->json;
+    if (policy)
+        provenance += ",\"si_sha256\":\"" + hex(policy->requirements.digest) + "\"";
+    provenance += "}\n";
+    std::string status;
+    if (run) {
+        status = "{\"ok\":true,\"reason\":\"converged\",\"iterations\":" +
+                 std::to_string(run->execution.spent.iterations) +
+                 ",\"observations\":" + std::to_string(run->observations.rows.size()) +
+                 ",\"file\":\"observations.csv\"}\n";
+    } else {
+        status = "{\"ok\":false,\"last_accepted\":null,\"code\":" +
+                 std::to_string(static_cast<unsigned>(run.error().code)) + ",\"operation\":\"" +
+                 run.error().operation.data() + "\"}\n";
+    }
+    std::string data = run ? csv(run->observations) : std::string{};
+    const std::array<std::string, 4> names{"resolved-case.json", "provenance.json", "status.json",
+                                           "observations.csv"};
+    static std::atomic<std::uint64_t> count{};
+    const auto temp = ".uvlas-stage-" +
+                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                      "-" + std::to_string(count.fetch_add(1));
+    auto stage = native::directory(root, temp, true);
+    std::size_t started = 0;
+    try {
+        auto write = [&](auto bytes) {
+            native::write_file(stage, names.at(started++), bytes, stop);
+        };
+        write(raw);
+        write(std::as_bytes(std::span(provenance)));
+        write(std::as_bytes(std::span(status)));
+        if (run)
+            write(std::as_bytes(std::span(data)));
+        ref::active(stop);
+        native::publish(root, stage, temp, destination);
+    } catch (...) {
+        native::discard(root, stage, temp, std::span(names).first(started));
+        throw;
+    }
+    if (!run)
+        return std::unexpected(run.error());
+    return data;
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "run.output_alloc"));
+} catch (const ref::Stop& e) {
+    return std::unexpected(Failure(e.code, "run.output"));
+} catch (...) {
+    return std::unexpected(Failure(Code::InvalidInput, "run.output"));
+}
+} // namespace uvlas::app

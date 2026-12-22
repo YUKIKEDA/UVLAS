@@ -13,6 +13,8 @@ namespace {
 int failure(const char* command, const uvlas::numeric::Failure& f) {
     using uvlas::numeric::Code;
     std::fprintf(stderr, "%s: %s\n", command, f.operation.data());
+    if (std::string_view(f.operation.data()) == "run.output")
+        return 6;
     if (f.code == Code::GeometryInvalid || f.code == Code::RankUnresolved ||
         f.code == Code::ChartSingular)
         return 3;
@@ -29,13 +31,37 @@ int failure(const char* command, const uvlas::numeric::Failure& f) {
 template <class Char>
 int run(int argc, Char** argv, std::basic_string_view<Char> command,
         std::basic_string_view<Char> prepare, std::basic_string_view<Char> si,
-        std::basic_string_view<Char> info) try {
+        std::basic_string_view<Char> info, std::basic_string_view<Char> solve,
+        std::basic_string_view<Char> age) try {
     using View = std::basic_string_view<Char>;
     if (argc == 2 && View(argv[1]) == info) {
         auto result = uvlas::app::build_info();
         if (!result)
             return failure("--build-info", result.error());
         return std::puts(result->json.c_str()) < 0 || std::fflush(stdout) != 0 ? 1 : 0;
+    }
+    if (argc == 7 && View(argv[1]) == solve &&
+        ((View(argv[3]) == si && View(argv[5]) == age) ||
+         (View(argv[5]) == si && View(argv[3]) == age))) {
+        const bool first = View(argv[3]) == si;
+        std::string seconds;
+        for (auto c : View(argv[first ? 6 : 4])) {
+            if (static_cast<unsigned>(c) > 127 || seconds.size() >= 1024)
+                return 2;
+            seconds.push_back(static_cast<char>(c));
+        }
+        auto answer = uvlas::app::run_static(std::filesystem::path(argv[2]),
+                                             std::filesystem::path(argv[first ? 4 : 6]), seconds);
+        if (!answer)
+            return failure("run", answer.error());
+#ifdef _WIN32
+        if (_setmode(_fileno(stdout), _O_BINARY) == -1)
+            return 1;
+#endif
+        return std::fwrite(answer->data(), 1, answer->size(), stdout) == answer->size() &&
+                       std::fflush(stdout) == 0
+                   ? 0
+                   : 1;
     }
     if (argc == 5 && View(argv[1]) == prepare && View(argv[3]) == si) {
         const auto result =
@@ -47,7 +73,8 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
     if (argc != 3 || std::basic_string_view<Char>(argv[1]) != command) {
         std::fputs("usage: uvlas --build-info | uvlas si-catalog case.json | uvlas prepare "
                    "case.json --si-requirements "
-                   "requirements.json\n",
+                   "requirements.json | uvlas run case.json --si-requirements requirements.json "
+                   "--wake-age-step-seconds S\n",
                    stderr);
         return 2;
     }
@@ -74,11 +101,13 @@ int run(int argc, Char** argv, std::basic_string_view<Char> command,
 #ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
     return run(argc, argv, std::wstring_view(L"si-catalog"), std::wstring_view(L"prepare"),
-               std::wstring_view(L"--si-requirements"), std::wstring_view(L"--build-info"));
+               std::wstring_view(L"--si-requirements"), std::wstring_view(L"--build-info"),
+               std::wstring_view(L"run"), std::wstring_view(L"--wake-age-step-seconds"));
 }
 #else
 int main(int argc, char** argv) {
     return run(argc, argv, std::string_view("si-catalog"), std::string_view("prepare"),
-               std::string_view("--si-requirements"), std::string_view("--build-info"));
+               std::string_view("--si-requirements"), std::string_view("--build-info"),
+               std::string_view("run"), std::string_view("--wake-age-step-seconds"));
 }
 #endif

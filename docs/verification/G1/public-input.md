@@ -1,4 +1,4 @@
-# G1　Caseの読込みと静的平板の準備
+# G1　Caseの読込みと静的平板の連成実行
 
 [WBS 1.1](../../plans/active-package-progress.md) ｜ [SI変換要求](../../specs/foundation/public-si-requirements-contract.md) ｜ [所有Case](../../specs/foundation/owned-case-static-contract.md)
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | `uvlas si-catalog`、Pythonの `si_catalog` | パラメトリック273数量、Gmsh 275数量、Nastran 273数量を[R-05の独立参照](../IM-06/r05-si-requirements-v1/reference.py)とバイト単位で照合。空白を加えると原文長とSHA-256が変わる | 3形式から生成する物理モデルと荷重の同一性 |
 | `load_case`、`case_from_dict` | 直接参照の実体と宣言したダイジェストを照合して内容を保持。読込み後に観測ファイルを同じ長さの別内容に変えると再取得は失敗し、取得済みのCaseでは数量一覧を取得できる | 物理変換を両入口の準備処理に接続する |
-| `prepare` | 外部参照のない単層矩形板で迎角0度・±1度の3条件を受理。Caseと一致しないSI要求、同一ファイルの別名、積分次数不足、資源超過を拒否。結果ファイルは作らない | 連成実行、割込み、永続化、別プロセスでの再開 |
+| `prepare` | 外部参照のない単層矩形板で迎角0度・±1度の3条件を受理。Caseと一致しないSI要求、同一ファイルの別名、積分次数不足、資源超過を拒否。結果ファイルは作らない | 割込み、永続化、別プロセスでの再開 |
 
 [入力処理](../../../core/app/catalog.hpp)ではCase原文と数量一覧をそれぞれ8 MiB、直接参照の内容を合計128 MiBまでとした。文書処理に必要なメモリの見積もりに256 MiBの上限を設けた。これは今回の検証用の上限で、実務モデルのピークメモリの実測値や保証値には使わない。
 
@@ -66,3 +66,34 @@ prepared = uvlas.prepare(loaded.value, si_requirements=plate / "solve-plus.si")
 assert prepared.ok, prepared.failure.operation
 assert prepared.value is None
 ```
+
+## 静的連成の実行（WBS 1.11）
+
+指定後流の年齢刻みは正の秒数で指定する。行数の上限から刻みを推定しない。以下の例では同じ入力を別々のディレクトリに複製する。既存の結果を上書きしないため、空の作業場所で実行する。
+
+```bash
+mkdir cli-case python-case
+cp out/operators/plate-inputs/solve-plus.{json,si} cli-case/
+cp cli-case/solve-plus.{json,si} python-case/
+out/operators/uvlas run cli-case/solve-plus.json \
+  --si-requirements cli-case/solve-plus.si --wake-age-step-seconds 0.5 > cli.csv
+```
+
+```python
+from pathlib import Path
+
+import uvlas
+
+case = Path("python-case/solve-plus.json")
+answer = uvlas.run(case, si_requirements=case.with_suffix(".si"), wake_age_step_seconds="0.5")
+assert answer.ok, answer.failure.operation
+assert answer.value == Path("cli.csv").read_bytes()
+```
+
+ファイル入力の出力先はCaseの親から、辞書入力では明示した `reference_root` から解決する。辞書のSI条件には、その辞書の `si_catalog` で確認した原文長とSHA-256を使う。結果は `output.directory` 直下にまとめて公開する。現在は小文字の英数字とハイフン、下線、ピリオドからなる64文字以内の単一名に限る。先頭と末尾のピリオドは認めない。上書き、可視化、チェックポイントの保存を無効にする。
+
+- `resolved-case.json` に今回の明示指定済みのCase原文、`provenance.json` にCaseの識別値、年齢刻み、ビルド情報と、準備に成功したときのSI条件の識別値を記録する。
+- `status.json` に収束と反復回数を記録する。出力条件を確認した後に準備や求解で失敗したときは、失敗コードと発生箇所を記録し、観測CSVを作らない。出力先が既にあるときはCLIが終了コード6を返す。
+- `observations.csv` の中心と半径は有理数で、標準出力とPythonの返り値にも同じバイト列を渡す。半径は離散計算の入力幅を伝播した値で、空間離散化や後流の打切りによる誤差を含まない。
+
+[両入口の試験](../../../core/app/test_run.py)は厚さ20 mmの片持ち平板と指定後流1区間を使う。Linux、GCC 14.2、ReleaseのCLIで迎角±1度を並行実行したところ、各4反復で収束し、経過時間はそれぞれ23.5〜23.6秒だった。これは実行経路の確認であり、実務規模での所要時間やCaseのメモリ上限の保証、独立参照による精度認定は残る。

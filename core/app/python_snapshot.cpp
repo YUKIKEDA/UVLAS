@@ -52,10 +52,11 @@ long size_of(PyObject* x, const char* method) {
         python_failure();
     return v;
 }
-std::string integer(PyObject* x) {
+std::string integer(PyObject* x, Code too_long = Code::ResourceExceeded) {
     // Hexadecimal conversion avoids CPython's decimal-string digit setting.
     // 2^3402 exceeds 10^1024. Check the actual signed spelling afterwards.
-    admit(size_of(x, "bit_length") <= 3402);
+    if (size_of(x, "bit_length") > 3402)
+        throw too_long;
     auto h = own(PyNumber_ToBase(x, 16));
     const Integer z(utf8(h.ptr(), number_limit).data());
     return z.str();
@@ -233,5 +234,32 @@ numeric::Result<std::string> snapshot_dictionary(py::handle document) noexcept t
     if (PyErr_Occurred())
         PyErr_Clear();
     return std::unexpected(numeric::Failure(Code::InvalidInput, "python.snapshot"));
+}
+
+// Preserve the public decimal spelling for float arguments. Integer text
+// must not depend on the interpreter's process-wide decimal digit limit.
+numeric::Result<std::string> snapshot_wake_step(py::handle age) noexcept try {
+    auto* value = age.ptr();
+    require(value);
+    if (PyLong_CheckExact(value)) {
+        auto seconds = integer(value, Code::InvalidInput);
+        require(seconds.size() <= number_limit);
+        return seconds;
+    }
+    require(PyFloat_CheckExact(value) || PyUnicode_CheckExact(value));
+    auto text = own(PyObject_Str(value));
+    require(PyUnicode_IS_ASCII(text.ptr()) &&
+            static_cast<std::size_t>(PyUnicode_GET_LENGTH(text.ptr())) <= number_limit);
+    const auto seconds = utf8(text.ptr(), number_limit);
+    require(seconds.find('\0') == Text::npos);
+    return std::string(seconds);
+} catch (Code code) {
+    return std::unexpected(numeric::Failure(code, "run.wake_age_step_seconds"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(numeric::Failure(Code::ResourceExceeded, "run.wake_age_step_seconds"));
+} catch (...) {
+    if (PyErr_Occurred())
+        PyErr_Clear();
+    return std::unexpected(numeric::Failure(Code::InvalidInput, "run.wake_age_step_seconds"));
 }
 } // namespace uvlas::app
