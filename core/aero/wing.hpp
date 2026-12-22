@@ -59,7 +59,7 @@ struct WingSolution {
     // work retain the admitted forecast, not a process measurement.
     WingCost usage;
 };
-// Re-evaluate the prescribed, one-interval W-P1 sheet at fixed face
+// Re-evaluate the prescribed, stripwise constant W-P1 sheet at fixed face
 // circulations. The caller qualifies these residuals against its SI scale.
 struct RetainedRows {
     std::vector<WingRow> rows;

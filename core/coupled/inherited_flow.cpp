@@ -44,23 +44,66 @@ void qualify(const aero::detail::RetainedRows& flow, const Rational& scale, grid
         throw f;
     }
 }
-FixedAgeRates age_rates(const transfer::Prepared& wing, const Conditions& a, const Limits& limits,
-                        grid::Work& work) {
+FixedAgeRates age_rates(const transfer::Prepared& wing, const aero::detail::RetainedRows& flow,
+                        const Conditions& a, const Limits& limits, grid::Work& work) {
     const std::size_t width = static_cast<std::size_t>(a.spanwise) + 1;
     const auto points = wing.contact->topology().input().points;
     const auto start = width * a.chordwise;
-    if (points.size() - start > limits.bytes / sizeof(PgTriple))
+    namespace ad = aero::detail;
+    const auto& top = wing.contact->topology();
+    const auto faces = top.input().faces;
+    const std::size_t bound = flow.rows.size();
+    if (points.size() > limits.bytes / (sizeof(ad::Motion) + sizeof(PgTriple)) ||
+        faces.size() > (limits.bytes - points.size() * (sizeof(ad::Motion) + sizeof(PgTriple))) /
+                           (sizeof(ad::FaceTrace) + sizeof(ad::Strength)))
         throw Failure(Code::ResourceExceeded, "j1.age.bytes");
-    FixedAgeRates out{PgValues(points.size() - start), 4 * wing.error.metres / a.step};
+    FixedAgeRates out{};
+    out.free_conversion = 4 * wing.error.metres / a.step;
+    out.velocity.resize(points.size() - start);
+    out.traces.reserve(faces.size());
+    out.strengths.reserve(faces.size());
+    out.motions.reserve(points.size());
+    if (bound != static_cast<std::size_t>(a.chordwise) * a.spanwise ||
+        faces.size() - bound != static_cast<std::size_t>(a.intervals) * a.spanwise)
+        throw Failure(Code::StaleGeneration, "j1.age.count");
+    for (std::size_t i = 0; i < bound; ++i) {
+        work.tick();
+        const auto& row = flow.rows[i];
+        if (row.station.face.value != i || faces[i].id != row.station.face)
+            throw Failure(Code::StaleGeneration, "j1.age.face");
+        out.traces.push_back({row.station.face, ad::BoundColumn{{{i}, 1}}});
+        out.strengths.push_back({{i}, {{row.circulation, 0}, {}}, {}});
+    }
+    // The structured mesh places the bound TE faces last, then one
+    // spanwise block per age. Resolve transfer signs from topology.
+    std::vector<int> signs(a.spanwise);
+    for (const auto& t : top.trailing()) {
+        work.tick();
+        const auto i = t.bound_face.value;
+        if (i >= bound || i < bound - a.spanwise || signs[i - (bound - a.spanwise)])
+            throw Failure(Code::StaleGeneration, "j1.age.edge");
+        signs[i - (bound - a.spanwise)] = t.transfer;
+    }
+    for (std::size_t i = bound; i < faces.size(); ++i) {
+        work.tick();
+        const auto band = (i - bound) % a.spanwise;
+        const auto owner = bound - a.spanwise + band;
+        const auto* wake = std::get_if<aero::Wake>(&faces[i].role);
+        if (!wake || wake->band.value != band || !signs[band] || faces[i].id.value != i)
+            throw Failure(Code::StaleGeneration, "j1.age.band");
+        const ad::SignedStrength front{{i - a.spanwise}, i - bound < a.spanwise ? signs[band] : 1};
+        out.traces.push_back({faces[i].id, ad::WakeColumns{front, {{i}, 1}}});
+        out.strengths.push_back({{i}, {{signs[band] * flow.rows[owner].circulation, 0}, {}}, {}});
+    }
     const auto exact = [](numeric::WordPair x) -> Rational {
         return Rational(x.hi) + Rational(x.lo);
     };
     const auto motion = wing.kinematics->motion();
-    for (std::size_t j = 0; j < width; ++j) {
+    for (std::size_t index = 0; index < start + width; ++index) {
+        aero::Position packed{};
         for (unsigned k = 0; k < 3; ++k) {
             work.tick();
-            const auto index = start + j;
-            auto& attached = out.velocity[j][k];
+            Rational attached;
             attached = exact(motion.explicit_rate[index][k]);
             const auto row = 3 * index + k;
             for (auto i = motion.offsets[row]; i < motion.offsets[row + 1]; ++i) {
@@ -72,6 +115,11 @@ FixedAgeRates age_rates(const transfer::Prepared& wing, const Conditions& a, con
                 attached +=
                     exact(entry.coefficient) * exact(motion.dofs[entry.column.value].velocity);
             }
+            packed[k] = grid::pack(attached, out.speed_conversion, limits.conversion.speed);
+            if (index < start)
+                continue;
+            const auto j = index - start;
+            out.velocity[j][k] = attached;
             auto x = [&](std::size_t r) { return exact(points[index + width * r].current[k]); };
             for (std::size_t r = 1; r <= a.intervals; ++r) {
                 work.tick();
@@ -83,6 +131,15 @@ FixedAgeRates age_rates(const transfer::Prepared& wing, const Conditions& a, con
                 out.velocity[width * r + j][k] = a.transport[k] - numerator / (2 * a.step);
             }
         }
+        out.motions.push_back({points[index].id, packed});
+    }
+    for (std::size_t index = start + width; index < points.size(); ++index) {
+        work.tick();
+        aero::Position packed{};
+        for (unsigned k = 0; k < 3; ++k)
+            packed[k] = grid::pack(out.velocity[index - start][k], out.speed_conversion,
+                                   limits.conversion.speed);
+        out.motions.push_back({points[index].id, packed});
     }
     return out;
 }
@@ -133,7 +190,7 @@ inherit_prescribed(const shell::PlateTrial& trial, const Equilibrium& eq, std::u
     qualify(rows, eq.nonpenetration_scale, work);
     std::optional<FixedAgeRates> rates;
     if (a.intervals >= 2)
-        rates = age_rates(wing, a, limits, work);
+        rates = age_rates(wing, rows, a, limits, work);
     return InheritedFlow{std::move(state), std::move(wing), std::move(rows), std::move(a),
                          std::move(rates)};
 } catch (const Failure& f) {
