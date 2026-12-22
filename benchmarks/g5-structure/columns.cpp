@@ -71,7 +71,7 @@ Skin skin(bool mainwing, unsigned i, unsigned ns, unsigned j, unsigned nc) {
         }
     return {std::move(g), {{{0, 0}, {1, 0}, {1 - u / c, 1}, {0, 1}}}};
 }
-void measure(const Block& block, unsigned i, unsigned j) {
+void measure(const Block& block, unsigned i, unsigned j, bool reuse) {
     const bool mainwing = std::string_view(block.name) == "main";
     std::cout << block.name << "," << i << "," << j << "," << original;
     if (!mainwing && std::string_view(block.name) != "tail") {
@@ -85,7 +85,11 @@ void measure(const Block& block, unsigned i, unsigned j) {
         throw std::runtime_error("dictionary failed");
     std::cout << "," << d->data().cells.front().columns.size() << ",";
     if (mainwing && i == 0 && j == 0) {
-        const auto r = PgRank::make(*d, patch.domain, {16, 1000, 100000000000ULL, 128, 4});
+        const auto bytes = reuse ? PgRank::denominator_bytes() : 0;
+        const auto r = PgRank::make(*d, patch.domain, {16, 1000, 100000000000ULL, 128, 4, bytes});
+        if (r && reuse)
+            std::cerr << "denominator_bytes=" << bytes << " digits=" << r->data().digits
+                      << " prime=" << r->data().prime << " actions=" << r->data().actions << "\n";
         if (r)
             std::cout << r->data().basis.size();
         else if (r.error().code == uvlas::numeric::Code::RankUnresolved)
@@ -98,7 +102,10 @@ void measure(const Block& block, unsigned i, unsigned j) {
 }
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
+    const bool reuse = argc == 2 && std::string_view(argv[1]) == "--reuse-denominator";
+    if (argc != 1 && !reuse)
+        throw std::runtime_error("expected [--reuse-denominator]");
     std::cout << "patch,i,j,raw_scalar,with_anchor_scalar,local_rank\n";
     for (const auto& block : blocks)
         for (unsigned i = 0; i < block.rows; ++i)
@@ -108,7 +115,7 @@ int main() try {
                 if (!(std::cin >> name >> row >> rows >> col >> cols) || name != block.name ||
                     i != row || j != col || rows != block.rows || cols != block.columns)
                     throw std::runtime_error("expected candidate 01");
-                measure(block, i, j);
+                measure(block, i, j, reuse);
             }
     std::string extra;
     if (std::cin >> extra || !std::cin.eof())
