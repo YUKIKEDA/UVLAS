@@ -78,7 +78,7 @@ std::vector<Equation> equations(const TransientModel& model, const InitialForcin
     const auto& config = limits.transient;
     const auto& info = config.mapping;
     grid::Work work{info.actions, w.stop};
-    const auto mesh = grid::build(model.plate.trial.patch, model.grid, false, info, work);
+    const auto mesh = grid::build(model.plate.trial.patch, model.grid, 0, info, work);
     const auto& base = wing.value;
     const auto& top = base.contact->topology();
     const auto raw = top.input();

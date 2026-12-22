@@ -25,7 +25,8 @@ struct Mesh {
     }
     aero::TopologyInput input() const&& = delete;
 };
-Mesh build(const structure::PgGlobalPatch&, PlateGrid, bool steady, const MappingLimits&, Work&);
+Mesh build(const structure::PgGlobalPatch&, PlateGrid, unsigned intervals, const MappingLimits&,
+           Work&);
 numeric::WordPair pack(const structure::Rational&, structure::Rational&,
                        const structure::Rational&);
 std::pair<structure::Rational, structure::Rational> read(const aero::detail::P1Enclosure&);

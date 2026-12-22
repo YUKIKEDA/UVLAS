@@ -69,7 +69,27 @@ void inherit(const PlateTrial& trial, const j1::Equilibrium& eq, int angle) {
     const auto moved = take(check(motion, bounded));
     const auto raw = moved.wing.contact->topology().input();
     const auto old = base.geometry->topology().input();
-    REQUIRE(raw.points.size() == 9);
+    REQUIRE(raw.points.size() == 3 * (2 + eq.conditions.intervals));
+    if (eq.conditions.intervals == 1) {
+        REQUIRE_FALSE(moved.fixed_age);
+    } else {
+        REQUIRE(result.fixed_age);
+        REQUIRE(moved.fixed_age);
+        for (const auto& v : result.fixed_age->velocity)
+            REQUIRE(v == PgTriple{});
+        const auto& speed = moved.fixed_age->velocity;
+        REQUIRE(speed.size() == 12);
+        for (unsigned j = 0; j < 3; ++j) {
+            const Q dz(j * j, 256);
+            REQUIRE(speed[j][0] == 0);
+            REQUIRE(speed[j][2] == 0);
+            REQUIRE(abs(speed[j][1] - 2 * dz) <= moved.wing.error.speed);
+            REQUIRE(moved.wing.error.speed <= width);
+            REQUIRE(speed[3 + j] == PgTriple{0, 0, dz});
+            REQUIRE(speed[6 + j] == PgTriple{0, 0, -dz});
+            REQUIRE(speed[9 + j] == PgTriple{});
+        }
+    }
     for (std::size_t j = 0; j < 3; ++j) {
         REQUIRE(raw.points[3 + j].current[2].hi == static_cast<double>(j * j) / 256);
         REQUIRE(old.points[3 + j].current[2].hi == 0);
@@ -143,6 +163,10 @@ TEST_CASE("Static Newton solves zero and opposite incidence with the same full s
     REQUIRE(zero.history.size() == 1);
     REQUIRE(zero.free == seed);
     inherit(trial, zero, 0);
+    auto multi = conditions(0);
+    multi.intervals = 3;
+    const auto extended = take(j1::solve(trial, {id, seed}, multi, cfg));
+    inherit(trial, extended, 0);
     double first_lift = 0, first_tip = 0;
     for (int angle : {1, -1}) {
         CAPTURE(angle);

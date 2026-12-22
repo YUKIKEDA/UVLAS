@@ -24,8 +24,8 @@ void validate(const shell::PlateTrial& trial, const Equilibrium& eq, std::uint64
         eq.material.poisson != trial.material.poisson || a.key != eq.solution.key ||
         a.key.patch != trial.patch.physical || next <= a.key.trial || !wing.geometry ||
         !wing.mapping || &wing.mapping->topology() != &wing.geometry->topology() ||
-        !same(a.core_radius, wing.radius) || a.density != wing.density || a.step <= 0 ||
-        eq.nonpenetration_scale <= 0 || eq.history.empty())
+        !same(a.core_radius, wing.radius) || a.density != wing.density || !a.intervals ||
+        a.step <= 0 || eq.nonpenetration_scale <= 0 || eq.history.empty())
         throw Failure(Code::StaleGeneration, "j1.inherit.parent");
     for (unsigned k = 0; k < 3; ++k)
         if (!same(a.wind[k], wing.wind[k]) || !same(a.origin[k], wing.origin[k]))
@@ -43,6 +43,48 @@ void qualify(const aero::detail::RetainedRows& flow, const Rational& scale, grid
         f.id = numeric::PhysicalId{row.station.face.value};
         throw f;
     }
+}
+FixedAgeRates age_rates(const transfer::Prepared& wing, const Conditions& a, const Limits& limits,
+                        grid::Work& work) {
+    const std::size_t width = static_cast<std::size_t>(a.spanwise) + 1;
+    const auto points = wing.contact->topology().input().points;
+    const auto start = width * a.chordwise;
+    if (points.size() - start > limits.bytes / sizeof(PgTriple))
+        throw Failure(Code::ResourceExceeded, "j1.age.bytes");
+    FixedAgeRates out{PgValues(points.size() - start), 4 * wing.error.metres / a.step};
+    const auto exact = [](numeric::WordPair x) -> Rational {
+        return Rational(x.hi) + Rational(x.lo);
+    };
+    const auto motion = wing.kinematics->motion();
+    for (std::size_t j = 0; j < width; ++j) {
+        for (unsigned k = 0; k < 3; ++k) {
+            work.tick();
+            const auto index = start + j;
+            auto& attached = out.velocity[j][k];
+            attached = exact(motion.explicit_rate[index][k]);
+            const auto row = 3 * index + k;
+            for (auto i = motion.offsets[row]; i < motion.offsets[row + 1]; ++i) {
+                work.tick();
+                const auto& entry = motion.jacobian[static_cast<std::size_t>(i)];
+                if (entry.column.value >= motion.dofs.size() ||
+                    motion.dofs[entry.column.value].id != entry.column)
+                    throw Failure(Code::StaleGeneration, "j1.age.column");
+                attached +=
+                    exact(entry.coefficient) * exact(motion.dofs[entry.column.value].velocity);
+            }
+            auto x = [&](std::size_t r) { return exact(points[index + width * r].current[k]); };
+            for (std::size_t r = 1; r <= a.intervals; ++r) {
+                work.tick();
+                Rational numerator;
+                if (r == 1)
+                    numerator = x(2) - x(0);
+                else
+                    numerator = 3 * x(r) - 4 * x(r - 1) + x(r - 2);
+                out.velocity[width * r + j][k] = a.transport[k] - numerator / (2 * a.step);
+            }
+        }
+    }
+    return out;
 }
 } // namespace
 numeric::Result<InheritedFlow>
@@ -65,7 +107,7 @@ inherit_prescribed(const shell::PlateTrial& trial, const Equilibrium& eq, std::u
     auto a = eq.conditions;
     a.key.trial = next;
     const auto mesh = grid::build(
-        trial.patch, {a.key, a.chordwise, a.spanwise}, true,
+        trial.patch, {a.key, a.chordwise, a.spanwise}, a.intervals,
         {limits.reference, limits.bytes, limits.actions, limits.conversion, limits.contact}, work);
     const auto prior = old.geometry->topology().input();
     if (prior.points.size() != mesh.points.size() || prior.faces.size() != mesh.faces.size() ||
@@ -89,7 +131,11 @@ inherit_prescribed(const shell::PlateTrial& trial, const Equilibrium& eq, std::u
                                                       a.density},
                                                      old.rows, limits.wing, stop));
     qualify(rows, eq.nonpenetration_scale, work);
-    return InheritedFlow{std::move(state), std::move(wing), std::move(rows), std::move(a)};
+    std::optional<FixedAgeRates> rates;
+    if (a.intervals >= 2)
+        rates = age_rates(wing, a, limits, work);
+    return InheritedFlow{std::move(state), std::move(wing), std::move(rows), std::move(a),
+                         std::move(rates)};
 } catch (const Failure& f) {
     return std::unexpected(f);
 } catch (const std::bad_alloc&) {
