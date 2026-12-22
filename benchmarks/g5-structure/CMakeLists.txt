@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.25)
+project(uvlas_g5_structure LANGUAGES CXX)
+set(CMAKE_CXX_EXTENSIONS OFF)
+add_subdirectory(../../core operators EXCLUDE_FROM_ALL)
+add_executable(g5_structure columns.cpp)
+target_link_libraries(g5_structure PRIVATE uvlas_operators)
