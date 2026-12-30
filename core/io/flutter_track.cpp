@@ -12,11 +12,15 @@ using numeric::Failure;
 numeric::Result<void> FlutterTrack::append(const FlutterSearch& search, const FlutterTrial& trial,
                                            const CaseHistory& point, numeric::EigenStamp stamp,
                                            std::size_t count, const Check& check,
-                                           const std::stop_token& stop) noexcept try {
+                                           const std::stop_token& stop,
+                                           std::optional<CaseHistory::Regularity> proof) noexcept
+    try {
     if (const auto clock = point.execution(stop); !clock)
         return std::unexpected(clock.error());
     if (!count || !check || !point.anchor())
         throw Code::InvalidInput;
+    if (proof && proof->rank.kind != numeric::BranchKind::Regular)
+        throw Code::RankUnresolved;
     const auto& data = point.input().plate().input().data();
     const auto key = point.endpoint_key();
     if (trial.source != search.source.digest || trial.requirements != search.requirements.digest ||
@@ -51,6 +55,8 @@ numeric::Result<void> FlutterTrack::append(const FlutterSearch& search, const Fl
         if (!parent || parent->trial.attempt != trial.parent ||
             parent->trial.speed != *trial.from || *trial.from >= trial.speed)
             throw Code::StaleGeneration;
+        if (parent->regularity.has_value() != proof.has_value())
+            throw Code::StaleGeneration;
         if (parent->roots.size() != count)
             throw Code::EigenCoverageUnresolved;
     } else if (trial.parent)
@@ -71,7 +77,8 @@ numeric::Result<void> FlutterTrack::append(const FlutterSearch& search, const Fl
     work.check(trial.step);
     if (trial.from)
         work.check(*trial.from);
-    storage<TrackedSpectrum>(work, 1, 3);
+    storage<TrackedSpectrum>(work, 1, 4);
+    storage<numeric::AngleDecision>(work, count);
     storage<numeric::CheckedRates>(work, count, 4);
     storage<FlutterMode>(work, count, 2);
     storage<numeric::RootGroup>(work, count);
@@ -83,7 +90,7 @@ numeric::Result<void> FlutterTrack::append(const FlutterSearch& search, const Fl
         for (unsigned j = 0; j < 4; ++j)
             storage<structure::PgTriple>(work, columns, 3);
     }
-    TrackedSpectrum next{trial, {}, {}, {}};
+    TrackedSpectrum next{trial, {}, {}, {}, {}, std::move(proof)};
     next.roots.reserve(count);
     next.modes.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
@@ -116,6 +123,17 @@ numeric::Result<void> FlutterTrack::append(const FlutterSearch& search, const Fl
         if (!groups)
             return std::unexpected(groups.error());
         next.from_parent = std::move(*groups);
+        next.angles.reserve(next.from_parent.size());
+        for (const auto& group : next.from_parent) {
+            work.charge();
+            const numeric::SubspaceLimits limits{matching_, cap.integer_bits,
+                                                 cap.bytes - work.bytes};
+            auto angle =
+                FlutterMode::subspace(parent->modes, next.modes, group, search, limits, stop);
+            if (!angle)
+                return std::unexpected(angle.error());
+            next.angles.push_back(*angle);
+        }
     }
     if (const auto clock = point.execution(stop); !clock)
         return std::unexpected(clock.error());

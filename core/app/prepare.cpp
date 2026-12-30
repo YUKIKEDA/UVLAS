@@ -473,10 +473,21 @@ numeric::Result<io::FlutterTrack> track_flutter(const io::CheckedCase& checked,
             auto batch = (*point)->extract(token);
             if (!batch)
                 return std::unexpected(batch.error().cause);
+            const auto& limits = (*point)->policy().limits;
+            if (batch->diagnostics.bytes > limits.bytes)
+                return std::unexpected(
+                    numeric::Failure(numeric::Code::ResourceExceeded, "flutter.rank"));
+            auto proof = (*point)->history().verify_regularity(
+                run_limits().solver,
+                {limits.order, limits.bytes - batch->diagnostics.bytes, 100000000,
+                 trace.integer_bits},
+                token);
+            if (!proof)
+                return std::unexpected(proof.error());
             return spectra.append(
                 search, trial, (*point)->history(), stamp, batch->candidates.size(),
                 [&](std::size_t i) { return (*point)->check_right(*batch, i, branch.id, token); },
-                token);
+                token, std::move(*proof));
         } catch (const std::bad_alloc&) {
             return std::unexpected(
                 numeric::Failure(numeric::Code::ResourceExceeded, "flutter.candidates"));

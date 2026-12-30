@@ -1315,6 +1315,13 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
             REQUIRE(track.points().size() == 1);
             --checks[0].pair.requested.residual.scope;
         } else {
+            CaseHistory::Regularity unresolved{};
+            unresolved.rank.kind = num::BranchKind::Unresolved;
+            auto rejected =
+                track.append(*search, trial, **point, stamp, 2, provide, {}, unresolved);
+            REQUIRE_FALSE(rejected);
+            REQUIRE(rejected.error().code == Code::RankUnresolved);
+            REQUIRE(calls == 0);
             auto tiny = trace;
             tiny.bytes = 1;
             FlutterTrack limited{tiny, {2, 100000}};
@@ -1346,6 +1353,8 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
         REQUIRE(invalid.error().code == Code::Nonfinite);
         return result;
     };
+    auto left_bank = modes(6);
+    auto right_bank = modes(7);
     REQUIRE(track.points().size() == 2);
     REQUIRE(track.points().front().from_parent.empty());
     const auto& last = track.points().back();
@@ -1354,10 +1363,9 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     REQUIRE(last.from_parent.front().reference.size() == 2);
     REQUIRE(last.from_parent.front().observed.size() == 2);
     REQUIRE(last.roots.size() == 2);
+    REQUIRE(last.angles == std::vector<num::AngleDecision>{num::AngleDecision::Within});
     REQUIRE(last.roots.front().rates.at_static_boundary);
     REQUIRE(last.roots.front().pair.vector.back().imag.hi == 1.);
-    auto left_bank = modes(6);
-    auto right_bank = modes(7);
     auto first = std::span(left_bank).first(2);
     auto second = std::span(right_bank).first(2);
     constexpr num::SearchLimits budget{2, 100000};

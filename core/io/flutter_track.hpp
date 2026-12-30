@@ -14,6 +14,8 @@ struct TrackedSpectrum {
     std::vector<numeric::CheckedRates> roots;
     std::vector<FlutterMode> modes;
     std::vector<numeric::RootGroup> from_parent;
+    std::vector<numeric::AngleDecision> angles; // same ordering as from_parent
+    std::optional<CaseHistory::Regularity> regularity;
 };
 class FlutterTrack final {
     std::list<TrackedSpectrum> points_;
@@ -29,9 +31,9 @@ public:
         return points_;
     }
     const std::list<TrackedSpectrum>& points() const&& = delete;
-    [[nodiscard]] numeric::Result<void> append(const FlutterSearch&, const FlutterTrial&,
-                                               const CaseHistory&, numeric::EigenStamp,
-                                               std::size_t count, const Check&,
-                                               const std::stop_token& = {}) noexcept;
+    [[nodiscard]] numeric::Result<void>
+    append(const FlutterSearch&, const FlutterTrial&, const CaseHistory&, numeric::EigenStamp,
+           std::size_t count, const Check&, const std::stop_token& = {},
+           std::optional<CaseHistory::Regularity> = {}) noexcept;
 };
 } // namespace uvlas::io
