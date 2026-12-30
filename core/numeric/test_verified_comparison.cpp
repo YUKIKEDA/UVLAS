@@ -123,6 +123,146 @@ TEST_CASE("Reuse rejects stale bindings, singular intervals, exhausted quotas an
     a[0] = {-3, 0};
     REQUIRE(op->bound(stamp, a, cap));
 }
+TEST_CASE("Outward column ingestion matches full preparation without retaining a borrowed column",
+          "[N4-07][N4-08]") {
+    const Q bit(1, Z(1) << 211);
+    const std::array<Entry, 4> a{{{-Q(1, 3), bit}, {2, 0}, {Q(4, 7), Q(1, 100)}, {-5 - bit, 0}}};
+    const std::array<Entry, 2> c{{{1, bit}, {-bit, 0}}};
+    const auto plan = comparison_plan(2);
+    REQUIRE(plan);
+    REQUIRE(plan->column_bytes == plan->retained_bytes);
+    REQUIRE(plan->preparation_bytes == 2 * plan->column_bytes);
+    REQUIRE(plan->bound_bytes > plan->retained_bytes);
+    REQUIRE(plan->preparation_actions == 44);
+    REQUIRE(plan->bound_actions == 26);
+    const auto whole = Check::prepare(stamp, 2, a, cap);
+    REQUIRE(whole);
+    auto build = ComparisonColumns::start(
+        stamp, 2, {2, plan->preparation_bytes, plan->preparation_actions, 214});
+    REQUIRE(build);
+    std::array<Entry, 2> col{{a[0], a[2]}};
+    REQUIRE(build->append(0, col));
+    col = {a[1], a[3]};
+    REQUIRE(build->append(1, col));
+    col = {};
+    auto op = std::move(*build).finish();
+    REQUIRE(op);
+    REQUIRE(op->contraction() == whole->contraction());
+    REQUIRE(op->preparation_bytes() == plan->preparation_bytes);
+    REQUIRE(op->preparation_actions() == plan->preparation_actions);
+    const auto expected = whole->bound(stamp, c, cap);
+    const auto got = op->bound(stamp, c, {2, plan->bound_bytes, plan->bound_actions, 212});
+    REQUIRE(expected);
+    REQUIRE(got);
+    REQUIRE(got->absolute == expected->absolute);
+    REQUIRE(got->bytes == plan->bound_bytes);
+    REQUIRE(got->actions == plan->bound_actions);
+    denied(std::move(*build).finish(), Code::InvalidInput);
+    denied(build->append(0, col), Code::InvalidInput);
+}
+TEST_CASE("Only complete ordered assemblies can publish a verified comparison", "[N4-07][N4-08]") {
+    denied(comparison_plan(0), Code::InvalidInput);
+    denied(comparison_plan(std::numeric_limits<std::size_t>::max()), Code::ResourceExceeded);
+    denied(comparison_plan(std::size_t(1) << 28), Code::ResourceExceeded);
+    const auto plan = comparison_plan(2);
+    REQUIRE(plan);
+    denied(ComparisonColumns::start(stamp, 2, {2, plan->preparation_bytes - 1, 44, 8}),
+           Code::ResourceExceeded);
+    denied(ComparisonColumns::start(stamp, 2, {2, plan->preparation_bytes, 35, 8}),
+           Code::ResourceExceeded);
+    std::stop_source stop;
+    stop.request_stop();
+    denied(ComparisonColumns::start(stamp, 2, cap, stop.get_token()), Code::Cancelled);
+    const std::array<Entry, 2> a{{{1, 0}, {2, 0}}}, b{{{2, 0}, {1, 0}}};
+    auto start = [&] { return ComparisonColumns::start(stamp, 2, cap); };
+    auto columns = start();
+    REQUIRE(columns);
+    denied(columns->append(1, b), Code::InvalidInput);
+    columns = start();
+    REQUIRE(columns->append(0, a));
+    denied(columns->append(0, a), Code::InvalidInput);
+    columns = start();
+    denied(columns->append(0, {}), Code::InvalidInput);
+    columns = start();
+    REQUIRE(columns->append(0, a));
+    denied(std::move(*columns).finish(), Code::InvalidInput);
+    columns = start();
+    denied(columns->append(0, a, stop.get_token()), Code::Cancelled);
+    columns = start();
+    auto bad = a;
+    bad[1].radius = -1;
+    denied(columns->append(0, bad), Code::InvalidInput);
+    denied(columns->append(0, a), Code::InvalidInput);
+    columns = start();
+    REQUIRE(columns->append(0, a));
+    REQUIRE(columns->append(1, b));
+    auto moved = std::move(*columns);
+    denied(std::move(*columns).finish(), Code::InvalidInput);
+    denied(std::move(moved).finish(stop.get_token()), Code::Cancelled);
+    columns = ComparisonColumns::start(stamp, 2, {2, plan->preparation_bytes, 43, 8});
+    REQUIRE(columns);
+    REQUIRE(columns->append(0, a));
+    REQUIRE(columns->append(1, b));
+    denied(std::move(*columns).finish(), Code::ResourceExceeded);
+}
+TEST_CASE("Stream raw rational columns with mapped widths from a physical replay",
+          "[.column-replay][J1-D05][N4-07]") {
+    using Clock = std::chrono::steady_clock;
+    std::size_t n{};
+    REQUIRE(bool(std::cin >> n));
+    REQUIRE((n == 229 || n == 236));
+    auto read = []() {
+        std::string token;
+        if (!(std::cin >> token))
+            throw std::runtime_error("truncated column");
+        return Q(token);
+    };
+    const Z unit = Z(1) << 192, square = unit * unit;
+    const Q expected = read() / square;
+    const auto plan = comparison_plan(n);
+    REQUIRE(plan);
+    const ComparisonLimits limits{n, plan->preparation_bytes, plan->preparation_actions, 32768};
+    auto builder = ComparisonColumns::start(stamp, n, limits);
+    REQUIRE(builder);
+    Clock::duration elapsed{};
+    {
+        std::vector<Entry> column(n);
+        for (std::size_t j = 0; j < n; ++j) {
+            CAPTURE(j);
+            for (auto& entry : column)
+                entry = {read(), read()};
+            const auto start = Clock::now();
+            const auto ok = builder->append(j, column);
+            elapsed += Clock::now() - start;
+            REQUIRE(ok);
+        }
+    }
+    const auto start = Clock::now();
+    const auto op = std::move(*builder).finish();
+    const auto end = Clock::now();
+    REQUIRE(op);
+    REQUIRE(op->contraction() == expected);
+    REQUIRE(op->preparation_bytes() == plan->preparation_bytes);
+    REQUIRE(op->preparation_actions() <= plan->preparation_actions);
+    std::cout << "column " << n << " " << plan->column_bytes << " " << op->preparation_bytes()
+              << " " << op->preparation_actions() << " " << plan->preparation_actions << " "
+              << std::chrono::duration<double>(elapsed).count() << " "
+              << std::chrono::duration<double>(end - start).count() << " s\n";
+    std::vector<Entry> residual(n);
+    std::vector<Q> v(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        residual[i] = {read() / unit, read() / unit};
+        v[i] = read() / square;
+    }
+    std::string extra;
+    REQUIRE_FALSE(std::cin >> extra);
+    const auto out = op->bound(stamp, residual, {n, plan->bound_bytes, plan->bound_actions, 32768});
+    REQUIRE(out);
+    REQUIRE(out->bytes == plan->bound_bytes);
+    REQUIRE(out->actions == plan->bound_actions);
+    for (std::size_t i = 0; i < n; ++i)
+        REQUIRE(out->absolute.at(i) == v[i]);
+}
 TEST_CASE("Replay every physical comparison row against independent integer arithmetic",
           "[.comparison-replay][N4-07][J1-D05]") {
     using Clock = std::chrono::steady_clock;
