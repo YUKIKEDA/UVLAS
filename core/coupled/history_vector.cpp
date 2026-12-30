@@ -4,6 +4,7 @@
 #include "structure/pg_chart_detail.hpp"
 
 #include <cmath>
+#include <limits>
 
 namespace uvlas::coupled::j1 {
 namespace {
@@ -20,7 +21,25 @@ void finite(Word x) {
     if (!std::isfinite(x.hi) || !std::isfinite(x.lo))
         throw Failure(Code::InvalidInput, "j1.history.nonfinite");
 }
+double outward(const Q& gap) {
+    double value = gap.convert_to<double>();
+    if (gap < 0 || !std::isfinite(value))
+        throw Code::PrecisionUnresolved;
+    if (Q(value) < gap)
+        value = std::nextafter(value, std::numeric_limits<double>::infinity());
+    if (!std::isfinite(value) || Q(value) < gap)
+        throw Code::PrecisionUnresolved;
+    return value;
+}
 } // namespace
+numeric::Result<void> HistoryProduct::require_complete() const noexcept {
+    if (values.empty() || values.size() != component_error.size())
+        return std::unexpected(Failure(Code::InvalidInput, "j1.history.size"));
+    for (const auto& error : component_error)
+        if (!error || !std::isfinite(*error) || *error < 0)
+            return std::unexpected(Failure(Code::PrecisionUnresolved, "j1.history.error"));
+    return {};
+}
 numeric::Result<std::size_t> history_dimension(const TransientModel& m,
                                                const TransientParent::Owner& p) noexcept {
     return attempt([&] {
@@ -63,6 +82,7 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
         const auto released =
             w.bands().first(w.bands().size() - w.geometry()->topology().trailing().size());
         storage<Word>(work, values.size());
+        storage<std::optional<double>>(work, values.size());
         storage<aero::detail::PastMotion>(work, w.rows().size());
         storage<aero::detail::BandVariation>(work, released.size());
         storage<std::array<aero::detail::CirculationVariation, 2>>(work, w.circulation().size());
@@ -121,44 +141,65 @@ apply_history_vector(const TransientModel& m, const TransientInput& x,
         const auto& next = step.next;
         std::vector<Word> y;
         y.reserve(values.size());
+        std::vector<std::optional<double>> errors;
+        errors.reserve(values.size());
         Q peak{};
-        auto put = [&](Word z) {
+        auto put = [&](Word z, std::optional<double> error) {
             work.charge();
             finite(z);
             if (y.size() == values.size())
                 throw Code::StaleGeneration;
             y.push_back(z);
+            errors.push_back(error);
         };
-        auto pack = [&](const PgValues& field) {
+        // Packing is the only source of error on the earlier state.
+        // The new state additionally needs a forward bound on the solve.
+        auto pack = [&](const PgValues& field, bool shift) {
             for (const auto& row : field)
-                for (const auto& v : row)
-                    put(grid::pack(v, peak, limit));
+                for (const auto& v : row) {
+                    Q gap{};
+                    const auto z = grid::pack(v, gap, limit);
+                    peak = std::max(peak, gap);
+                    put(z, shift ? std::optional{outward(gap)} : std::nullopt);
+                }
         };
         for (const auto* h : {&next.current, &next.earlier}) {
-            pack(h->position);
+            const bool shift = h == &next.earlier;
+            pack(h->position, shift);
             PgValues v;
             v.reserve(columns.size());
             for (const auto i : columns)
                 v.push_back(h->velocity.at(i));
             if (tangent(v) != h->velocity)
                 throw Failure(Code::PrecisionUnresolved, "j1.history.chart");
-            pack(v);
+            pack(v, shift);
         }
         for (const auto& g : next.circulation)
-            put(g.delta);
+            put(g.delta, std::nullopt);
         for (const auto& g : next.prior)
-            put(g.delta);
-        for (const auto& r : next.material) {
+            put(g.delta, 0.);
+        // Use the trial stencil before the age IDs are rebound. A survivor
+        // copies the old position verbatim. A new material point starts
+        // at the parent's mapped TE, with its own conversion enclosure.
+        const auto rows = step.action.candidate->wake()->rows();
+        if (rows.size() != next.material.size())
+            throw Code::StaleGeneration;
+        const auto attached = outward(step.parent_mapping_error.metres);
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& r = next.material[i];
             for (auto z : r.position)
-                put(z);
+                put(z, std::nullopt);
+            const auto old = rows[i].stencil == aero::detail::Stencil::Birth ? attached : 0.;
             for (auto z : r.previous)
-                put(z);
+                put(z, old);
         }
+        // Surviving strengths and the released signed parent circulation
+        // are exact two-word copies. The new attached trace is not a slot.
         for (const auto& b : next.released)
-            put(b.mu);
+            put(b.mu, 0.);
         if (y.size() != values.size())
             throw Code::StaleGeneration;
-        return HistoryProduct{std::move(y), peak, std::move(step)};
+        return HistoryProduct{std::move(y), peak, std::move(step), std::move(errors)};
     });
 }
 } // namespace uvlas::coupled::j1
