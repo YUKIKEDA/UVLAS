@@ -71,7 +71,7 @@
 | CN-D03 | [connection-adopted-specification.md:11](../specs/structure/connection-adopted-specification.md) | 37 | 1 | 0 |
 | CN-D04 | [connection-adopted-specification.md:12](../specs/structure/connection-adopted-specification.md) | 34 | 0 | 0 |
 | CN-D05 | [connection-adopted-specification.md:13](../specs/structure/connection-adopted-specification.md) | 7 | 0 | 0 |
-| CN-D06 | [connection-adopted-specification.md:14](../specs/structure/connection-adopted-specification.md) | 12 | 0 | 0 |
+| CN-D06 | [connection-adopted-specification.md:14](../specs/structure/connection-adopted-specification.md) | 13 | 0 | 0 |
 | CN-D07 | [connection-adopted-specification.md:15](../specs/structure/connection-adopted-specification.md) | 22 | 0 | 0 |
 | CN-D08 | [connection-adopted-specification.md:16](../specs/structure/connection-adopted-specification.md) | 22 | 0 | 0 |
 | CN-D09 | [connection-adopted-specification.md:17](../specs/structure/connection-adopted-specification.md) | 3 | 0 | 0 |
