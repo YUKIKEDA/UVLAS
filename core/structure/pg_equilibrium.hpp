@@ -1,5 +1,9 @@
 #pragma once
-#include "structure/pg_plate_action.hpp"
+#include "numeric/execution.hpp"
+#include "structure/pg_plate_integration.hpp"
+#include "structure/pg_static_llt.hpp"
+
+#include <functional>
 
 namespace uvlas::structure::shell {
 struct PlateNewton {
@@ -8,6 +12,12 @@ struct PlateNewton {
     Rational minimum_step;
     unsigned iterations, line_trials;
     PgTraceLimits work; // accumulated outer vector work, per-action limits are separate
+};
+struct TensionRun {
+    const PlateIntegration& integration;
+    PlateLinear linear;
+    numeric::ExecutionBudget& budget;
+    std::function<numeric::Result<bool>(const PlateAction&, const PlateAction&)> observations;
 };
 struct PlateStep {
     Rational stretch, tip, support_force, potential;
@@ -28,5 +38,5 @@ struct PlateFailure {
 // This continuous-moment solve does not certify a pair of finite rules.
 [[nodiscard]] std::expected<PlateEquilibrium, PlateFailure>
 solve_plate_tension(const PlateTrial&, const EndTraction&, const PlateNewton&, PlateLimits,
-                    const std::stop_token& stop = {}) noexcept;
+                    const std::stop_token& stop = {}, const TensionRun* run = nullptr) noexcept;
 } // namespace uvlas::structure::shell

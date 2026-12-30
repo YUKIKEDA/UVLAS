@@ -166,8 +166,50 @@ Trial evaluate_trial(const PlateTrial& trial, const Branch& a, const Q& stretch,
 struct Direction {
     Q change, slope, stiffness;
 };
+Q full_correction(const PlateEquilibrium& state, const PlateTrial& trial, const Branch& a,
+                  const TensionRun& run, const PlateNewton& options, Work& work) {
+    const auto& chart = trial.chart.data();
+    if (run.integration.proof().chart != chart.id ||
+        run.integration.proof().partition != trial.patch.partition.data().identity)
+        throw Code::StaleGeneration;
+    storage<PgTriple>(work, chart.free_columns.size(), 3);
+    PgValues position;
+    position.reserve(chart.free_columns.size());
+    for (const auto i : chart.free_columns)
+        position.push_back(state.action.position[i]);
+    const auto system =
+        unwrap(run.integration.stiffness().assemble({chart.id, position}, options.work, work.stop));
+    const auto& g = state.action.residual.dual.free_force;
+    const auto solved = unwrap(plate_correction(system, g, run.linear, options.work, work.stop));
+    // The exact Newton field on this invariant branch is homogeneous.
+    // Remove only arithmetic noise from the full solve. Verify both the
+    // displacement change and the original physical residual after lifting.
+    std::size_t anchor = 0;
+    Q norm = 0;
+    for (std::size_t i = 0; i < g.size(); ++i) {
+        if (abs(a.free_direction[i][0]) > abs(a.free_direction[anchor][0]))
+            anchor = i;
+        for (const auto& x : g[i])
+            norm = std::max(norm, Q(abs(x)));
+    }
+    if (g.empty() || a.free_direction[anchor][0] == 0)
+        throw Code::InvalidInput;
+    const Q change((solved.values[anchor][0] / a.free_direction[anchor][0]).convert_to<Scalar>());
+    for (std::size_t i = 0; i < g.size(); ++i)
+        for (unsigned k = 0; k < 3; ++k) {
+            work.charge();
+            if (abs(solved.values[i][k] - change * a.free_direction[i][k]) >
+                options.length_scale * options.correction_tolerance)
+                throw Code::PrecisionUnresolved;
+            const Q r = abs(g[i][k] + change * state.action.linearized.dual.free_force[i][k]);
+            if (r > run.linear.absolute + run.linear.relative * norm ||
+                r > run.linear.backward * norm)
+                throw Code::LinearUnconverged;
+        }
+    return change;
+}
 Direction correction(const PlateEquilibrium& state, const Branch& a, const PlateNewton& options,
-                     Work& work) {
+                     Work& work, const PlateTrial& trial, const TensionRun* run) {
     const auto& g = state.action.residual.dual.free_force;
     const auto& kv = state.action.linearized.dual.free_force;
     const Q slope = dot(a.free_direction, g, work);
@@ -175,16 +217,21 @@ Direction correction(const PlateEquilibrium& state, const Branch& a, const Plate
     // For F=diag(stretch,1,1), nu=0 and stretch>=1, S is positive
     // semidefinite. Zero material curvature requires sym(F^T grad u)=0:
     // F^T u is rigid, hence vanishes under a full-thickness fixed trace.
-    // The full constrained Hessian is SPD. Factor its one-direction
-    // restriction by LL^T and certify the candidate on *all* free rows.
+    // The public run factors all free equations. The isolated branch
+    // test can also solve the scalar restriction for comparison.
     if (state.accepted.back().stretch < 1 || k <= 0)
         throw Code::FactorizationFailed;
-    const Scalar l = sqrt(k.convert_to<Scalar>());
-    const Scalar y = -slope.convert_to<Scalar>() / l;
-    const Scalar candidate = y / l;
-    if (!isfinite(candidate))
-        throw Code::Nonfinite;
-    const Q change(candidate);
+    Q change;
+    if (run)
+        change = full_correction(state, trial, a, *run, options, work);
+    else {
+        const Scalar l = sqrt(k.convert_to<Scalar>());
+        const Scalar y = -slope.convert_to<Scalar>() / l;
+        const Scalar candidate = y / l;
+        if (!isfinite(candidate))
+            throw Code::Nonfinite;
+        change = Q(candidate);
+    }
     work.check(change);
     const Q tolerance = options.force_scale * options.force_tolerance;
     for (std::size_t i = 0; i < g.size(); ++i)
@@ -243,7 +290,8 @@ Trial search(const PlateTrial& trial, const Branch& a, const PlateStep& parent, 
     throw Failure(Code::NonlinearUnconverged, "pg.tension.line_search");
 }
 void solve(std::optional<PlateEquilibrium>& state, const PlateTrial& trial, const EndTraction& load,
-           const PlateNewton& options, PlateLimits limits, const std::stop_token& stop) {
+           const PlateNewton& options, PlateLimits limits, const std::stop_token& stop,
+           const TensionRun* run) {
     Work work{options.work, stop};
     validate_problem(trial, load, options, work);
     const auto a = branch(trial, work);
@@ -255,15 +303,24 @@ void solve(std::optional<PlateEquilibrium>& state, const PlateTrial& trial, cons
     state.emplace(PlateEquilibrium{std::move(seed.action), std::move(history)});
     const auto base = dot(a.free_direction, state->action.linearized.dual.free_force, work);
     for (unsigned i = 0; i < options.iterations; ++i) {
-        const auto direction = correction(*state, a, options, work);
-        if (direction.change == 0 && converged(state->accepted.back(), options))
+        if (run) {
+            auto budget = run->budget.begin_iteration(stop);
+            if (!budget)
+                throw budget.error();
+        }
+        const auto direction = correction(*state, a, options, work, trial, run);
+        if (direction.change == 0 && converged(state->accepted.back(), options) &&
+            (!run || unwrap(run->observations(state->action, state->action))))
             return;
         auto next =
             search(trial, a, state->accepted.back(), direction, base, load, options, limits, work);
         work.charge(0);
+        const bool stable = !run || unwrap(run->observations(state->action, next.action));
+        if (run)
+            (void)unwrap(run->budget.inspect(stop));
         state->accepted.push_back(std::move(next.step));
         state->action = std::move(next.action);
-        if (converged(state->accepted.back(), options))
+        if (stable && converged(state->accepted.back(), options))
             return;
     }
     throw Failure(Code::NonlinearUnconverged, "pg.tension.iterations");
@@ -271,10 +328,11 @@ void solve(std::optional<PlateEquilibrium>& state, const PlateTrial& trial, cons
 } // namespace
 std::expected<PlateEquilibrium, PlateFailure>
 solve_plate_tension(const PlateTrial& trial, const EndTraction& load, const PlateNewton& options,
-                    PlateLimits limits, const std::stop_token& stop) noexcept {
+                    PlateLimits limits, const std::stop_token& stop,
+                    const TensionRun* run) noexcept {
     std::optional<PlateEquilibrium> state;
     try {
-        solve(state, trial, load, options, limits, stop);
+        solve(state, trial, load, options, limits, stop, run);
         if (stop.stop_requested())
             throw Code::Cancelled;
         if (!state)

@@ -4,11 +4,14 @@
 #include "structure/pg_plate_integration.hpp"
 
 namespace uvlas::io {
+struct StaticAeroScales {
+    Rational circulation, wake_strength, aero_residual;
+    structure::PgTriple wake_position, transport_residual;
+};
 struct StaticScales {
     structure::PgTriple shell_position, force_balance;
     std::optional<structure::PgTriple> structural_velocity;
-    Rational circulation, wake_strength, aero_residual;
-    structure::PgTriple wake_position, transport_residual;
+    std::optional<StaticAeroScales> aero;
     structure::PgTriple constraint_position, reaction_force, reaction_moment;
     Rational multiplier_work;
 };
