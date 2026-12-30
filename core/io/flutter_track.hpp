@@ -1,4 +1,5 @@
 #pragma once
+#include "io/critical_intervals.hpp"
 #include "io/flutter_extraction.hpp"
 #include "io/flutter_mode.hpp"
 #include "io/flutter_queue.hpp"
@@ -18,6 +19,10 @@ struct TrackedSpectrum {
     std::vector<numeric::AngleDecision> angles; // same ordering as from_parent
     std::optional<CaseHistory::Regularity> regularity;
 };
+struct ModeQualification {
+    std::optional<Rational> uncertainty;
+    bool eligible{};
+};
 class FlutterTrack final {
     std::list<TrackedSpectrum> points_;
     std::uint64_t retained_{};
@@ -25,6 +30,15 @@ class FlutterTrack final {
     numeric::SearchLimits matching_;
 
 public:
+    // Callbacks inspect the actual checked roots. They cannot replace rates,
+    // parentage, MAC groups or angles. Missing evidence never proves a sign.
+    using Qualify =
+        std::function<numeric::Result<ModeQualification>(const TrackedSpectrum&, std::size_t)>;
+    using Confirm = std::function<numeric::Result<bool>(const TrackedSpectrum&, std::size_t,
+                                                        const TrackedSpectrum&, std::size_t)>;
+    [[nodiscard]] numeric::Result<CriticalScan> scan(std::uint64_t seed, FlutterQueueLimits,
+                                                     const Qualify&, const Confirm&,
+                                                     const std::stop_token& = {}) const noexcept;
     using Check = std::function<numeric::Result<CheckedMode>(std::size_t)>;
     FlutterTrack(structure::PgTraceLimits cap, numeric::SearchLimits matching) noexcept
         : cap_(cap), matching_(matching) {}

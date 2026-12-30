@@ -141,6 +141,7 @@ numeric::Result<void> FlutterTrack::append(const FlutterSearch& search, const Fl
         return std::unexpected(clock.error());
     points_.push_back(std::move(next));
     retained_ = work.bytes;
+    cap_.bytes = cap.bytes;
     return {};
 } catch (const Failure& failure) {
     return std::unexpected(failure);
@@ -152,5 +153,88 @@ numeric::Result<void> FlutterTrack::append(const FlutterSearch& search, const Fl
     return std::unexpected(Failure(Code::ResourceExceeded, "flutter.track"));
 } catch (...) {
     return std::unexpected(Failure(Code::PrecisionUnresolved, "flutter.track"));
+}
+numeric::Result<CriticalScan> FlutterTrack::scan(std::uint64_t seed, FlutterQueueLimits limits,
+                                                 const Qualify& qualify, const Confirm& confirm,
+                                                 const std::stop_token& stop) const noexcept try {
+    using namespace structure::chart_detail;
+    Work work{cap_, stop};
+    work.bytes = retained_;
+    std::vector<GrowthPoint> chain;
+    const TrackedSpectrum* parent = nullptr;
+    auto rows = limits.rows;
+    if (stop.stop_requested())
+        throw Code::Cancelled;
+    for (const auto& point : points_) {
+        work.charge();
+        const auto& trial = point.trial;
+        if (!parent) {
+            if (trial.attempt != seed)
+                continue;
+            if (trial.parent)
+                throw Code::InvalidInput;
+        } else {
+            if (trial.branch != parent->trial.branch)
+                continue;
+            if (!trial.parent)
+                break;
+            if (trial.parent != parent->trial.attempt)
+                throw Code::StaleGeneration;
+        }
+        if (chain.size() >= limits.trials || point.roots.size() > rows)
+            throw Code::ResourceExceeded;
+        rows -= point.roots.size();
+        storage<GrowthPoint>(work, 1, 4);
+        storage<GrowthObservation>(work, point.roots.size(), 5);
+        storage<GrowthLink>(work, point.from_parent.size());
+        storage<std::size_t>(work, point.roots.size());
+        storage<std::size_t>(work, point.roots.size());
+        GrowthPoint next{trial, {}, {}};
+        next.roots.reserve(point.roots.size());
+        next.from_parent.reserve(point.from_parent.size());
+        for (std::size_t j = 0; j < point.roots.size(); ++j) {
+            work.charge();
+            ModeQualification q{};
+            if (qualify) {
+                auto result = qualify(point, j);
+                if (!result)
+                    return std::unexpected(result.error());
+                q = std::move(*result);
+                if (q.uncertainty)
+                    work.check(*q.uncertainty);
+            }
+            next.roots.push_back({point.roots[j].rates, std::move(q.uncertainty), q.eligible});
+        }
+        for (std::size_t j = 0; j < point.from_parent.size(); ++j) {
+            work.charge();
+            const auto& group = point.from_parent[j];
+            const auto angle = point.angles.at(j);
+            bool confirmed = false;
+            if (parent && confirm && group.reference.size() == 1 && group.observed.size() == 1 &&
+                angle == numeric::AngleDecision::Within) {
+                auto result =
+                    confirm(*parent, group.reference.front(), point, group.observed.front());
+                if (!result)
+                    return std::unexpected(result.error());
+                confirmed = *result;
+            }
+            next.from_parent.push_back({group, angle, confirmed});
+        }
+        chain.push_back(std::move(next));
+        parent = &point;
+    }
+    if (!parent)
+        throw Code::StaleGeneration;
+    return critical_intervals(chain, limits, stop);
+} catch (const Failure& failure) {
+    return std::unexpected(failure);
+} catch (Code code) {
+    return std::unexpected(Failure(code, "flutter.scan"));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "flutter.scan"));
+} catch (const std::length_error&) {
+    return std::unexpected(Failure(Code::ResourceExceeded, "flutter.scan"));
+} catch (...) {
+    return std::unexpected(Failure(Code::InvalidInput, "flutter.scan"));
 }
 } // namespace uvlas::io

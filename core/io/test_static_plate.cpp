@@ -1199,7 +1199,7 @@ TEST_CASE("History diagonal follows both PG frames and each material ID in physi
     }
 }
 TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physical modes",
-          "[CS-02][J1-D07][SH-D03][N4-06]") {
+          "[CS-02][J1-D07][J1-D08][SH-D03][N4-06]") {
     namespace num = uvlas::numeric;
     const auto dir = std::filesystem::path(UVLAS_PLATE_INPUTS);
     const std::string label = "solve-flutter-scales-free-zero";
@@ -1221,6 +1221,7 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     FlutterProgress progress;
     CaseHistory::Parent parent;
     FlutterTrack track{trace, {2, 100000}};
+    FlutterTrack isolated{trace, {2, 100000}};
     auto modes = [&](std::uint64_t speed) {
         auto input = flutter_point(label, 1, speed, progress);
         REQUIRE(input);
@@ -1348,6 +1349,17 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
         if (!appended)
             FAIL(appended.error().operation.data()
                  << " code " << static_cast<int>(appended.error().code));
+        // A manufactured isolated oscillatory mode crosses the unit circle.
+        auto one = checks.at(2);
+        one.pair.eigenvalue = {{speed == 6 ? 0.5 : 1., 0}, {0.5, 0}};
+        auto rates = num::multiplier_rates(one.pair.eigenvalue, search->step);
+        REQUIRE(rates);
+        one.rates = *rates;
+        auto single = isolated.append(*search, trial, **point, stamp, 1,
+                                      [&](std::size_t) -> num::Result<CheckedMode> { return one; });
+        if (!single)
+            FAIL(single.error().operation.data()
+                 << " code " << static_cast<int>(single.error().code));
         auto duplicate = track.append(*search, trial, **point, stamp, 2, provide);
         REQUIRE_FALSE(duplicate);
         REQUIRE(duplicate.error().code == Code::StaleGeneration);
@@ -1382,6 +1394,45 @@ TEST_CASE("Flutter displacement MAC lifts PG constraints before matching physica
     REQUIRE(last.roots.front().endpoint_loads.real.mapping[1] == 1.);
     REQUIRE(last.roots.front().endpoint_loads.imag.solve[4] == 2.);
     REQUIRE(last.roots.front().pair.vector.back().imag.hi == 1.);
+    constexpr FlutterQueueLimits qlim{65536, 4, 2};
+    auto qualify = [](const TrackedSpectrum& p, std::size_t j) -> num::Result<ModeQualification> {
+        REQUIRE(p.roots.at(j).endpoint_loads.real.key.generation == p.trial.attempt);
+        return ModeQualification{Rational(1, 10000), true};
+    };
+    unsigned links = 0;
+    auto confirm = [&](const TrackedSpectrum& l, std::size_t i, const TrackedSpectrum& r,
+                       std::size_t j) -> num::Result<bool> {
+        ++links;
+        return l.trial.attempt == r.trial.parent && i == 0 && j == 0;
+    };
+    auto clustered = track.scan(6, qlim, qualify, confirm);
+    REQUIRE(clustered);
+    REQUIRE(clustered->interrupted);
+    REQUIRE(clustered->intervals.empty());
+    REQUIRE(links == 0);
+    auto signed_scan = isolated.scan(6, qlim, qualify, confirm);
+    REQUIRE(signed_scan);
+    REQUIRE(links == 1);
+    REQUIRE(signed_scan->intervals.size() == 1);
+    REQUIRE(signed_scan->intervals.front().lower.speed == 6);
+    REQUIRE(signed_scan->intervals.front().upper.speed == 7);
+    auto unknown = isolated.scan(6, qlim, {}, confirm);
+    REQUIRE(unknown);
+    REQUIRE(unknown->intervals.empty());
+    auto unlinked = isolated.scan(6, qlim, qualify, {});
+    REQUIRE(unlinked);
+    REQUIRE(unlinked->intervals.empty());
+    auto nonseed = isolated.scan(7, qlim, qualify, confirm);
+    REQUIRE_FALSE(nonseed);
+    REQUIRE(nonseed.error().code == Code::InvalidInput);
+    auto exhausted = isolated.scan(6, {65536, 1, 2}, qualify, confirm);
+    REQUIRE_FALSE(exhausted);
+    REQUIRE(exhausted.error().code == Code::ResourceExceeded);
+    std::stop_source cancel_scan;
+    cancel_scan.request_stop();
+    auto cancelled = isolated.scan(6, qlim, qualify, confirm, cancel_scan.get_token());
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == Code::Cancelled);
     auto first = std::span(left_bank).first(2);
     auto second = std::span(right_bank).first(2);
     constexpr num::SearchLimits budget{2, 100000};
