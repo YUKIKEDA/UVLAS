@@ -125,7 +125,7 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | 3.3c | 3.3a、3.3b | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [移動格子と荷重](../../core/coupled/test_pg_motion.cpp)で位置・速度、仮想仕事、荷重の方向微分を検証。CI未合格 |
 | 3.3d | 3.3c | [作業中 #844](https://github.com/YUKIKEDA/UVLAS/pull/844) | [連成残差と方向微分](../../core/coupled/test_transient_j1.cpp)で自由後流の同時摂動、指定後流の2刻みを検証。CI未合格 |
 | 3.3e | 3.3c、3.1 | [作業中 #847](https://github.com/YUKIKEDA/UVLAS/pull/847) | 初期循環ゼロの空後流で付加質量を含む439未知量の加速度・循環微分・反力を独立積分と照合。CI未合格 |
-| 3.3f | 3.3d | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [強連成Newton反復](../../core/coupled/transient_newton.cpp)で変位・後流位置を同時に更新。微小突風、後流2刻み、予算切れ後の再試行、厳密な内力・接線と射影誤差上限を照合。[軸別の輸送残差](https://github.com/YUKIKEDA/UVLAS/pull/945)を放出直後と後続の点で判定。関連試験10件が合格。CI未合格 |
+| 3.3f | 3.3d | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [強連成Newton反復](../../core/coupled/transient_newton.cpp)で変位・後流位置を同時に更新。微小突風、後流2刻み、予算切れ後の再試行、厳密な内力・接線と射影誤差上限を照合。[軸別の輸送残差](https://github.com/YUKIKEDA/UVLAS/pull/945)を放出直後と後続の点で判定。関連試験10件が合格。[輸送尺度を一軸ずつ変更](https://github.com/YUKIKEDA/UVLAS/pull/954)すると両入口で全6通りの再開を拒否。CI未合格 |
 | 3.3g | 3.3d、3.3e | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [端点の物理加速度と支持反力](../../core/coupled/test_recovery_j1.cpp)を回復。3時刻の循環微分、支持反力の符号と速度の離散微分との差を照合。CI未合格 |
 | 3.3 | 3.3e、3.3f、3.3g | [作業中 #811](https://github.com/YUKIKEDA/UVLAS/issues/811) | [予測から反復・受理まで](https://github.com/YUKIKEDA/UVLAS/pull/853)を指定・自由後流で2刻み実行。突風の符号を変え、未収束時の親の不変性と再試行を検証。規定運動と不連続イベントの照合が残る |
 | 3.4a | 1.5 | [作業中 #831](https://github.com/YUKIKEDA/UVLAS/pull/831) | [保存前後の消費時間と総反復数](../../core/numeric/test_execution.cpp)を検証。[Newton反復](../../core/coupled/test_advance_j1.cpp)では失敗した補正も通算。CI未合格 |
@@ -145,7 +145,7 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | ID | 先行 | 状態 | 完了の証拠 |
 |---|---|---|---|
 | 4.1 | — | [完了 #739](https://github.com/YUKIKEDA/UVLAS/actions/runs/50853397885) | 既知スペクトルで近接モード、静的分岐、探索漏れを検出。[既知の全根との比較](../../core/numeric/test_known_spectrum.cpp)で96根中24根しか返さない例を拒否 |
-| 4.2 | 3.3d、3.3f | 作業中 | [成長する後流の全履歴](https://github.com/YUKIKEDA/UVLAS/pull/882)を含む一歩を直接摂動と照合。循環の絶対差は6.521×10⁻⁷、変位・速度の相対差は1.430×10⁻⁶と1.792×10⁻⁶。[固定年齢窓](https://github.com/YUKIKEDA/UVLAS/pull/929)で閉端の退役と履歴の微分を照合。[全履歴のベクトル](https://github.com/YUKIKEDA/UVLAS/pull/946)で二歩の作用を確認。[鉛直力0.314 Nの定常点](https://github.com/YUKIKEDA/UVLAS/pull/948)で後流位置の微分がBDF2式と一致。[移動前後の成分尺度](https://github.com/YUKIKEDA/UVLAS/pull/951)を変えて実方向の出力を照合。随伴作用、固有対の元残差と非貫通条件の検査が残る |
+| 4.2 | 3.3d、3.3f | 作業中 | [成長する後流の全履歴](https://github.com/YUKIKEDA/UVLAS/pull/882)を含む一歩を直接摂動と照合。循環の絶対差は6.521×10⁻⁷、変位・速度の相対差は1.430×10⁻⁶と1.792×10⁻⁶。[固定年齢窓](https://github.com/YUKIKEDA/UVLAS/pull/929)で閉端の退役と履歴の微分を照合。[全履歴のベクトル](https://github.com/YUKIKEDA/UVLAS/pull/946)で二歩の作用を確認。[鉛直力0.314 Nの定常点](https://github.com/YUKIKEDA/UVLAS/pull/948)で後流位置の微分がBDF2式と一致。[移動前後の成分尺度](https://github.com/YUKIKEDA/UVLAS/pull/951)を変えて[揚力のある定常点でも照合](https://github.com/YUKIKEDA/UVLAS/pull/955)。随伴作用、固有対の元残差と非貫通条件の検査が残る |
 | 4.3 | 3.3、4.1、4.2 | 待ち | 平衡枝・部分空間を追跡し、交差区間と未解決域を分離 |
 | 4.4 | 3.5、4.3 | 待ち | 探索キューとモード対応を再開し、連続探索と比較 |
 | 4.5 | 3.6、4.4 | 待ち | 臨界速度、周波数、成長率を過渡で照合し、精度認定条件を固定 |
@@ -160,7 +160,7 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | 5.2b | 5.2a | 作業中 | [主翼64枚・尾翼28枚](https://github.com/YUKIKEDA/UVLAS/pull/885)のうち初回は80枚で成功。誤った復元候補を早期に棄却し、4並列196.36秒で全92枚を検証。外板だけで拘束前に29,210列、3成分で87,630列。[各外板のCaseとSI条件](https://github.com/YUKIKEDA/UVLAS/pull/888)からせん断・高さ・8層と独立列数を全92枚で照合。4並列382.05秒。CI未合格 |
 | 5.2c | 5.1、1.4 | 作業中 | [ウェブ17枚とリブ16枚](https://github.com/YUKIKEDA/UVLAS/pull/892)で外板の実下面と端面の位置・面積・幅を照合。中央面との鉛直差は0.368〜0.623 mm。CI未合格 |
 | 5.2d | 5.2b、5.2c | 作業中 | [実下面を起点とする切断](https://github.com/YUKIKEDA/UVLAS/pull/896)で前後の桁を連続させリブを切り欠く。[外板92枚のCaseと偏心前桁](https://github.com/YUKIKEDA/UVLAS/pull/904)で合計1.087608045300396 kg。重心・慣性を含む22成分が独立積分とSI絶対差10⁻¹⁶未満で一致。[前桁16区間](https://github.com/YUKIKEDA/UVLAS/pull/908)の質量行列と接続候補144点を照合。[単一の構造Case](https://github.com/YUKIKEDA/UVLAS/pull/910)で外板92枚・736層を読み取り、総質量・重心・慣性テンソルが分割入力と厳密に一致。[前桁16要素と溶接15か所](https://github.com/YUKIKEDA/UVLAS/pull/914)を同じCaseから読み取った。[前桁の接着面](https://github.com/YUKIKEDA/UVLAS/pull/916)で偏心と反力を照合。[材料の照合](https://github.com/YUKIKEDA/UVLAS/pull/919)でウェブとリブ4部材の質量が独立積分と一致。曲線境界の入力が残る |
-| 5.2f | 5.2b、5.2c | 作業中 | [前桁接着の補正案](#前桁接着の補正案)は実寸75 mmでねじりが基準内、曲げが未達。採用は保留 |
+| 5.2f | 5.2b、5.2c | 作業中 | [前桁接着の補正案](#前桁接着の補正案)は実寸75 mmで4項目とも5%以内。全翼の組立・質量・仕事・接線を検証中。採用は保留 |
 | 5.2e | 5.2d、5.2f、2.4 | 待ち | 全厚の接合面で位置拘束を組み、剛体運動、仮想仕事と反力を照合 |
 | 5.2 | 1.6、2.4、5.2b、5.2e | 待ち | 梁を含め全機で拘束を組み、固定列で最初に95,000〜105,000自由度となる分割と疎因子の容量を確認 |
 | 5.3a | 3.3a、5.1 | 作業中 | [5,000面の定常空力](https://github.com/YUKIKEDA/UVLAS/pull/875)は157.40秒、最大常駐量423,824 KiB。後流2区間で非貫通点を再計測し、53.24秒のうち遠方の後流567面が43.44秒。[遠方求積の再利用](https://github.com/YUKIKEDA/UVLAS/pull/923)で1点の最短照会は58.143秒から47.169秒、出力7,163,570バイトは一致。別計測で準備込みは115.683秒から115.938秒となり総時間の短縮は未確認 |
@@ -179,8 +179,8 @@ G2では梁の独立検証を終えた。G4では既知の全根と照合し、[
 | ③ 補正の幅を固定できるか | 見送り | [外板32区画と前桁17節点](https://github.com/YUKIKEDA/UVLAS/pull/927)で9,920列と102増分を保持。[支持後29,919自由度](https://github.com/YUKIKEDA/UVLAS/pull/931)。外板を144方向で緩和すると、補正幅によりねじり剛性が16.9%変化 |
 | ④ 変分延長で自由度と連成項を保てるか | 部分確認 | [重複48列](https://github.com/YUKIKEDA/UVLAS/pull/936)を特定。翼根固定時は18,831〜20,556自由度。[前桁全102方向](https://github.com/YUKIKEDA/UVLAS/pull/939)と[306自由度で全6組](https://github.com/YUKIKEDA/UVLAS/pull/942)の仕事・接線を照合 |
 | ⑤ 小片の独立参照が収束するか | 分割変更で1%以内 | [初回](https://github.com/YUKIKEDA/UVLAS/pull/944)は変位が未収束。面内分割は[最大89,472自由度](https://github.com/YUKIKEDA/UVLAS/pull/947)。中間の面内分割で各層の厚さ方向を一次から二次へ変更 |
-| ⑥ PGと補助場を併用して剛性・変位が参照と5%以内で一致するか | 曲げが未達 | [1,425自由度の小片](https://github.com/YUKIKEDA/UVLAS/pull/947)で剛性差と変位差はねじり4.34%・2.42%、曲げ7.79%・9.16%。[三次元計算の8条件](https://github.com/YUKIKEDA/UVLAS/pull/949)で接着域内の翼弦方向変形が曲げ変位に最も影響した（4.47〜6.26%）。[接着面の上で翼弦方向の変形を許す](https://github.com/YUKIKEDA/UVLAS/pull/950)と、ねじりは2.19%・1.01%、曲げは6.16%・4.06%。曲げ剛性が残るため面内分割の影響を検査中 |
-| ⑦ 全翼で補正を採用できるか | ⑥の結果待ち | 小片で基準を満たした候補について全翼での自由度と質量・仕事・接線、独立計算との差を確認して判断 |
+| ⑥ PGと補助場を併用して剛性・変位が参照と5%以内で一致するか | 小片で4項目が基準内 | [初回](https://github.com/YUKIKEDA/UVLAS/pull/947)の曲げ剛性差7.79%は、[8条件の比較](https://github.com/YUKIKEDA/UVLAS/pull/949)後に[接着域の内部で翼弦方向の変形を許す](https://github.com/YUKIKEDA/UVLAS/pull/950)と6.16%。[両方向の二分](https://github.com/YUKIKEDA/UVLAS/pull/953)で3,321自由度。剛性差・変位差はねじり1.19%・0.19%、曲げ3.25%・0.66% |
+| ⑦ 全翼で補正を採用できるか | 検証中 | 主翼外板と前桁で密行列1枚18.0〜19.3 GiBの試算。補助場同士の疎なブロックは数値部分だけで最大約107 MiB。全翼での組立費用、質量、仕事、接線、独立計算との差を検証する |
 
 ## G6　配布と受入
 
