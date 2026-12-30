@@ -681,72 +681,6 @@ j1::InitialLimits prescribed_limits(const StaticRunLimits& cfg) {
         exact};
     return initial;
 }
-TEST_CASE("Transient observations sample the accepted physical time and recovered support",
-          "[CS-02][J1-D04][J1-D08]") {
-    auto source = prescribed_case("solve-start-zero");
-    REQUIRE(source);
-    const auto& plate = source->equilibrium().plate();
-    auto cfg = run_limits();
-    cfg.wake_intervals = 2;
-    const auto initial = prescribed_limits(cfg);
-    const auto result =
-        start_prescribed_plate(*source, {3, 4, plate.input().data().shell, 5, 6}, cfg, initial);
-    if (!result)
-        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
-    const auto& frame = result->initial;
-    const auto& a = frame.inherited.conditions;
-    const j1::TransientModel model{{plate.trial(), plate.input().data().density, a.step},
-                                   frame.parent->grid(),
-                                   frame.parent->wake()->model(),
-                                   a.density};
-    const pg::PgValues load(plate.reference().size());
-    const j1::AdvanceLimits controls{{initial.transient, {1ULL << 24, 90, 100}, 1e-7, .25, 4, 6},
-                                     4096,
-                                     initial.work,
-                                     Rational(1, 1000)};
-    const auto step = j1::advance_transient(
-        model, {frame.parent, {plate.seed().id, load}, a.wind, a.origin}, controls);
-    if (!step)
-        FAIL(step.error().operation.data() << " code " << static_cast<int>(step.error().code));
-    const auto sample = observe_prescribed_plate(*source, *step, obs_limits);
-    REQUIRE(sample);
-    REQUIRE(sample->key == step->recovered.candidate->grid().key);
-    REQUIRE(sample->rows.size() == 7);
-    const auto& action = step->step.endpoint;
-    const auto replay = observe_prescribed_plate(*source, action, step->recovered, obs_limits);
-    REQUIRE(replay);
-    for (std::size_t i = 0; i < 7; ++i) {
-        const auto& row = sample->rows[i];
-        REQUIRE(row.time == Rational(1, 4));
-        REQUIRE(row.id == result->steady.observations.rows[i].id);
-        REQUIRE(row.components.size() == (i == 0 ? 6 : 3));
-        for (std::size_t k = 0; k < row.components.size(); ++k) {
-            REQUIRE(row.components[k].center == replay->rows[i].components[k].center);
-            if (row.quantity != StaticQuantity::Position)
-                REQUIRE(row.components[k].center == 0);
-        }
-    }
-    auto other = prescribed_case("solve-start");
-    REQUIRE(other);
-    const auto foreign = observe_prescribed_plate(*other, *step, obs_limits);
-    REQUIRE_FALSE(foreign);
-    REQUIRE(foreign.error().code == Code::StaleGeneration);
-    auto mixed = step->recovered;
-    mixed.candidate = frame.parent;
-    auto stale = observe_prescribed_plate(*source, action, mixed, obs_limits);
-    REQUIRE_FALSE(stale);
-    REQUIRE(stale.error().code == Code::StaleGeneration);
-    auto budget = obs_limits;
-    budget.rows = 6;
-    auto refused = observe_prescribed_plate(*source, *step, budget);
-    REQUIRE_FALSE(refused);
-    REQUIRE(refused.error().code == Code::ResourceExceeded);
-    std::stop_source cancel;
-    cancel.request_stop();
-    auto stopped = observe_prescribed_plate(*source, *step, obs_limits, cancel.get_token());
-    REQUIRE_FALSE(stopped);
-    REQUIRE(stopped.error().code == Code::Cancelled);
-}
 TEST_CASE("Loaded interval advances the inherited sheet under nonzero incidence",
           "[.loaded-interval][CS-02][UW-D03][J1-D03]") {
     auto cfg = run_limits();
@@ -849,6 +783,72 @@ TEST_CASE("Full interval retains all material rows and honors both Case limits",
         REQUIRE(run->execution.spent.nanoseconds > run->start.execution.spent.nanoseconds);
         REQUIRE(run->execution.spent.iterations == run->start.execution.spent.iterations);
     }
+}
+TEST_CASE("Transient observations sample the accepted physical time and recovered support",
+          "[CS-02][J1-D04][J1-D08]") {
+    auto source = prescribed_case("solve-start-zero");
+    REQUIRE(source);
+    const auto& plate = source->equilibrium().plate();
+    auto cfg = run_limits();
+    cfg.wake_intervals = 2;
+    const auto initial = prescribed_limits(cfg);
+    const auto result =
+        start_prescribed_plate(*source, {3, 4, plate.input().data().shell, 5, 6}, cfg, initial);
+    if (!result)
+        FAIL(result.error().operation.data() << " code " << static_cast<int>(result.error().code));
+    const auto& frame = result->initial;
+    const auto& a = frame.inherited.conditions;
+    const j1::TransientModel model{{plate.trial(), plate.input().data().density, a.step},
+                                   frame.parent->grid(),
+                                   frame.parent->wake()->model(),
+                                   a.density};
+    const pg::PgValues load(plate.reference().size());
+    const j1::AdvanceLimits controls{{initial.transient, {1ULL << 24, 90, 100}, 1e-7, .25, 4, 6},
+                                     4096,
+                                     initial.work,
+                                     Rational(1, 1000)};
+    const auto step = j1::advance_transient(
+        model, {frame.parent, {plate.seed().id, load}, a.wind, a.origin}, controls);
+    if (!step)
+        FAIL(step.error().operation.data() << " code " << static_cast<int>(step.error().code));
+    const auto sample = observe_prescribed_plate(*source, *step, obs_limits);
+    REQUIRE(sample);
+    REQUIRE(sample->key == step->recovered.candidate->grid().key);
+    REQUIRE(sample->rows.size() == 7);
+    const auto& action = step->step.endpoint;
+    const auto replay = observe_prescribed_plate(*source, action, step->recovered, obs_limits);
+    REQUIRE(replay);
+    for (std::size_t i = 0; i < 7; ++i) {
+        const auto& row = sample->rows[i];
+        REQUIRE(row.time == Rational(1, 4));
+        REQUIRE(row.id == result->steady.observations.rows[i].id);
+        REQUIRE(row.components.size() == (i == 0 ? 6 : 3));
+        for (std::size_t k = 0; k < row.components.size(); ++k) {
+            REQUIRE(row.components[k].center == replay->rows[i].components[k].center);
+            if (row.quantity != StaticQuantity::Position)
+                REQUIRE(row.components[k].center == 0);
+        }
+    }
+    auto other = prescribed_case("solve-start");
+    REQUIRE(other);
+    const auto foreign = observe_prescribed_plate(*other, *step, obs_limits);
+    REQUIRE_FALSE(foreign);
+    REQUIRE(foreign.error().code == Code::StaleGeneration);
+    auto mixed = step->recovered;
+    mixed.candidate = frame.parent;
+    auto stale = observe_prescribed_plate(*source, action, mixed, obs_limits);
+    REQUIRE_FALSE(stale);
+    REQUIRE(stale.error().code == Code::StaleGeneration);
+    auto budget = obs_limits;
+    budget.rows = 6;
+    auto refused = observe_prescribed_plate(*source, *step, budget);
+    REQUIRE_FALSE(refused);
+    REQUIRE(refused.error().code == Code::ResourceExceeded);
+    std::stop_source cancel;
+    cancel.request_stop();
+    auto stopped = observe_prescribed_plate(*source, *step, obs_limits, cancel.get_token());
+    REQUIRE_FALSE(stopped);
+    REQUIRE(stopped.error().code == Code::Cancelled);
 }
 TEST_CASE("Case equilibrium feeds a prescribed two-strip J1 initial frame",
           "[CS-02][J1-D03][SH-D03][UW-D03]") {

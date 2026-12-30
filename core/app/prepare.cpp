@@ -6,6 +6,9 @@
 #include "io/static_files.hpp"
 #include "io/traction_execution.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 namespace uvlas::app {
 namespace {
 // Host work limits for the single clamped rectangular PG plate. Orders,
@@ -121,6 +124,143 @@ io::StaticRunLimits run_limits() {
             {trace, {500000000, 8192}, {32768, 100000}, 32, 200000000, 10000000},
             {}};
 }
+class Samples final : public io::PrescribedRecorder {
+    const io::PrescribedInput& input_;
+    io::ObservationLimits limits_;
+    const std::stop_token& stop_;
+    std::uint64_t cadence_;
+
+public:
+    std::optional<io::StaticObservations> first;
+    std::vector<TimedSample> later;
+    Samples(const io::PrescribedInput& input, io::ObservationLimits limits,
+            const std::stop_token& stop, std::uint64_t cadence)
+        : input_(input), limits_(limits), stop_(stop), cadence_(cadence) {}
+    numeric::Result<void> begin(const coupled::j1::TransientModel&,
+                                const io::PrescribedStart& start) noexcept override {
+        auto result = io::observe_prescribed_plate(input_, start.initial, limits_, stop_);
+        if (!result)
+            return std::unexpected(result.error());
+        first.emplace(std::move(*result));
+        return {};
+    }
+    numeric::Result<void> accept(const coupled::j1::TransientModel&,
+                                 const coupled::j1::AcceptedStep& step,
+                                 const numeric::ExecutionRecord&) noexcept override try {
+        const auto& state = *step.recovered.candidate;
+        const auto index = state.wake()->epoch().value;
+        if (index % cadence_ != 0 && state.current().time != input_.interval().end)
+            return {};
+        auto result = io::observe_prescribed_plate(input_, step, limits_, stop_);
+        if (!result)
+            return std::unexpected(result.error());
+        later.push_back({index, std::move(*result)});
+        return {};
+    } catch (...) {
+        return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "run.samples"));
+    }
+};
+numeric::Result<std::string> integrate(const io::ReferenceInput& source,
+                                       const std::string& destination,
+                                       const std::filesystem::path& si,
+                                       const io::Rational& requested, unsigned intervals,
+                                       const std::stop_token& stop) {
+    using namespace io::schema_detail;
+    auto prepared = io::prepare_prescribed_files(source, si, files, stop);
+    const auto* policy = prepared ? &prepared->equilibrium().numerics() : nullptr;
+    auto fail = [&](numeric::Failure failure) {
+        return publish_static(source, destination, &requested, intervals, policy,
+                              std::unexpected(failure), stop);
+    };
+    if (!prepared)
+        return fail(prepared.error());
+    if (requested != prepared->interval().step)
+        return fail(numeric::Failure(numeric::Code::InvalidInput, "run.interval_step"));
+    const auto root = ExternalAccess::root(source.catalog());
+    const auto cadence =
+        integer(field(field(field(root, "output"), "observations"), "every_steps"));
+    if (cadence <= 0 || !policy->scales.aero || !policy->scales.structural_velocity)
+        return fail(numeric::Failure(numeric::Code::InvalidInput, "run.interval_policy"));
+    // Reject the run when even the stored sample objects exceed the Case
+    // budget, before allocating variable-size integer or CSV buffers.
+    const auto max_bytes = integer(field(field(root, "resources"), "maximum_memory_bytes"));
+    const auto requests =
+        field(field(field(root, "output"), "observations"), "observations").size();
+    const auto sample_count = prepared->interval().end / prepared->interval().step;
+    const io::Rational stride = cadence;
+    const io::Rational groups = (sample_count + stride - 1) / stride;
+    const boost::multiprecision::cpp_int sample_bound = 1 + numerator(groups) / denominator(groups);
+    if (max_bytes <= 0 ||
+        sample_bound * (sizeof(TimedSample) +
+                        io::Rational(requests) *
+                            (sizeof(io::StaticObservation) + 6 * sizeof(io::ObservedComponent))) >
+            max_bytes)
+        return fail(numeric::Failure(numeric::Code::ResourceExceeded, "run.samples"));
+    auto cfg = run_limits();
+    cfg.wake_intervals = intervals;
+    const auto& steady = cfg.solver.tangent.value;
+    auto exact = trace;
+    exact.integer_bits = 131072;
+    cfg.observations.chart = exact;
+    cfg.observations.exact.bits = exact.integer_bits;
+    const auto& scales = policy->scales;
+    auto lower = [](const io::Rational& x) {
+        double d = x.convert_to<double>();
+        if (!std::isfinite(d) || d <= 0)
+            throw numeric::Code::PrecisionUnresolved;
+        if (io::Rational(d) > x)
+            d = std::nextafter(d, 0.);
+        if (d <= 0)
+            throw numeric::Code::PrecisionUnresolved;
+        return d;
+    };
+    const auto force = lower(*std::ranges::min_element(scales.force_balance));
+    const auto speed = lower(*std::ranges::min_element(*scales.structural_velocity));
+    const auto length = lower(*std::ranges::min_element(scales.shell_position));
+    const auto flow = lower(scales.aero->aero_residual);
+    const auto h = lower(requested);
+    const io::Rational radius = io::Rational(force) / 10000000000LL;
+    const coupled::j1::InitialLimits initial{
+        {{exact, exact, std::min(20U, policy->maximum_subdivisions)},
+         {steady.reference, steady.bytes, steady.actions, steady.conversion, steady.contact},
+         {{1000000, steady.contact, cfg.solver.tangent.induction, 1e-18, 1e-18, 1e-18, 1e-12,
+           1e-12},
+          2000,
+          10000000,
+          1e-12,
+          flow,
+          1e-15},
+         flow,
+         {radius, radius},
+         {radius, radius}},
+        {4096, 1024},
+        {force, flow / h, speed / h, flow, length, speed},
+        exact};
+    const io::Rational tolerance = policy->absolute * io::Rational(force);
+    coupled::j1::AdvanceLimits controls{
+        {initial.transient, {64ULL << 20}, lower(tolerance), .25, 30, 12},
+        4096,
+        exact,
+        io::Rational(speed) / 1000};
+    controls.solve.endpoint.projection = exact;
+    controls.solve.endpoint.projection->bytes = 24ULL << 30;
+    controls.solve.endpoint.plate.integration.bytes = 24ULL << 30;
+    const io::Rational allowance = io::Rational(controls.solve.force_tolerance) *
+                                   io::Rational(controls.solve.linear_fraction) / 8;
+    controls.solve.endpoint.value.reduced = allowance;
+    controls.solve.endpoint.derivative.reduced = allowance;
+    Samples samples(*prepared, cfg.observations, stop, static_cast<std::uint64_t>(cadence));
+    const auto shell = prepared->equilibrium().plate().input().data().shell;
+    auto run = io::run_prescribed_plate(*prepared, {1, 1, shell, 1, 1}, cfg, initial, controls,
+                                        stop, &samples);
+    if (!run)
+        return fail(run.error());
+    if (!samples.first || samples.later.empty())
+        return fail(numeric::Failure(numeric::Code::StaleGeneration, "run.samples"));
+    return publish_static(source, destination, &requested, intervals, policy,
+                          Publication{*samples.first, run->execution, nullptr, samples.later},
+                          stop);
+}
 } // namespace
 numeric::Result<std::string> run_static(const io::CheckedCase& checked,
                                         const std::filesystem::path& si,
@@ -170,6 +310,9 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
     auto destination = static_destination(source);
     if (!destination)
         return std::unexpected(destination.error());
+    if (io::schema_detail::tag(analysis) == "transient" &&
+        io::schema_detail::tag(analysis, "physics") == "coupled")
+        return integrate(source, *destination, si, *step, intervals, stop);
     auto model = io::prepare_static_files(source, si, files, stop);
     if (!model)
         return publish_static(source, *destination, &*step, intervals, nullptr,
@@ -183,6 +326,8 @@ numeric::Result<std::string> run_static(const io::CheckedCase& checked,
                               std::unexpected(result.error()), stop);
     return publish_static(source, *destination, &*step, intervals, &model->numerics(),
                           Publication{result->observations, result->execution, nullptr}, stop);
+} catch (numeric::Code code) {
+    return std::unexpected(numeric::Failure(code, "run.interval_policy"));
 } catch (const std::bad_alloc&) {
     return std::unexpected(numeric::Failure(numeric::Code::ResourceExceeded, "run.alloc"));
 } catch (...) {
