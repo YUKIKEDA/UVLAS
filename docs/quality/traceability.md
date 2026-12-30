@@ -94,7 +94,7 @@
 | FD-03 | [case-schema-fields.md:46](../specs/foundation/case-schema-fields.md) | 17 | 23 | 0 |
 | FD-04 | [case-schema-fields.md:63](../specs/foundation/case-schema-fields.md) | 7 | 1 | 1 |
 | FD-05 | [case-schema-fields.md:83](../specs/foundation/case-schema-fields.md) | 39 | 6 | 1 |
-| FD-06 | [case-schema-fields.md:108](../specs/foundation/case-schema-fields.md) | 16 | 7 | 1 |
+| FD-06 | [case-schema-fields.md:108](../specs/foundation/case-schema-fields.md) | 17 | 7 | 1 |
 | FD-07 | [case-schema-fields.md:136](../specs/foundation/case-schema-fields.md) | 6 | 5 | 0 |
 | FD-08 | [case-schema-fields.md:161](../specs/foundation/case-schema-fields.md) | 26 | 0 | 0 |
 | FD-09 | [case-schema-fields.md:184](../specs/foundation/case-schema-fields.md) | 26 | 0 | 11 |
@@ -111,7 +111,7 @@
 | J1-D01 | [j1-discrete-equilibrium-and-chart-contract.md:5](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 66 | 4 | 1 |
 | J1-D02 | [j1-discrete-equilibrium-and-chart-contract.md:10](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 38 | 1 | 0 |
 | J1-D03 | [j1-discrete-equilibrium-and-chart-contract.md:11](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 61 | 1 | 3 |
-| J1-D04 | [j1-discrete-equilibrium-and-chart-contract.md:12](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 22 | 0 | 0 |
+| J1-D04 | [j1-discrete-equilibrium-and-chart-contract.md:12](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 23 | 0 | 0 |
 | J1-D05 | [j1-discrete-equilibrium-and-chart-contract.md:13](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 1 | 0 | 0 |
 | J1-D06 | [j1-discrete-equilibrium-and-chart-contract.md:14](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 4 | 0 | 0 |
 | J1-D07 | [j1-discrete-equilibrium-and-chart-contract.md:15](../specs/coupled/j1-discrete-equilibrium-and-chart-contract.md) | 2 | 0 | 0 |
