@@ -46,14 +46,14 @@
 
 | 対象 | 検証できたこと | 次の判定 |
 |---|---|---|
-| G1 入力 | [R-05の3形式](../../core/io/test_traction_plate.cpp)で単層矩形板の変位・反力・モーメント、層内応力、質量・重心・慣性を照合。[試験用の逆反復](../../core/io/test_traction_mode.cpp)で第1軸モードが独立解の631.867089 Hzと一致 | 公開入口への接続、曲面・積層と時変荷重の照合 |
-| G1 静的平衡 | [片持ち板](../../core/io/test_static_plate.cpp)の迎角0度・±1度で7観測量を計算。[両入口](../../core/app/test_run.py)で停止理由と全観測成分を照合。Linux Releaseの比較試験は112.61秒 | 同じ平衡を過渡初期化に渡す。誤差認定は1.12で並行 |
+| G1 入力 | [R-05の3形式](../../core/io/test_traction_plate.cpp)で単層矩形板の変位・反力・モーメント、層内応力、質量・重心・慣性を照合。[試験用の逆反復](../../core/io/test_traction_mode.cpp)で第1軸モードが独立解の631.867089 Hzと一致 | [両入口で変位・反力・モーメント9成分が一致](https://github.com/YUKIKEDA/UVLAS/pull/913)。Windowsと曲面・積層、時変荷重の照合が残る |
+| G1 静的平衡 | [片持ち板](../../core/io/test_static_plate.cpp)の迎角0度・±1度で7観測量を計算。[両入口](../../core/app/test_run.py)で停止理由と全観測成分を照合。Linux Releaseの比較試験は112.61秒 | [同じ平衡から過渡を開始](../verification/G3/free-interval-linux.md)。1.12で誤差を認定する |
 | G2 積層 | [放物筒面の2層板](../../core/structure/test_pg_laminate.cpp)で576点の物理Gramを構成。内力・接線・質量の666成分を別の基底と照合 | [曲面全域の反転検査](https://github.com/YUKIKEDA/UVLAS/pull/873)をCaseからの組立へ接続 |
 | G3 過渡 | [空後流の初期求解](https://github.com/YUKIKEDA/UVLAS/pull/847)で加速度と循環微分を照合。[法線方向の突風](https://github.com/YUKIKEDA/UVLAS/pull/849)でPG平板と自由後流の連成反復が収束 | [物理加速度と支持反力](https://github.com/YUKIKEDA/UVLAS/pull/850)の回復まで確認。次はイベント前後の履歴と出力 |
 | G3 初期摂動 | [Caseの変位・速度](../../core/io/initial_shell.cpp)を別々にSI換算し、大域多項式と半セル入力から同じPG係数を復元。[曲面の有効な半セル](../../core/structure/test_pg_transform.cpp)で必須場30種と並進3種を照合 | [4パッチの接合と固定支持](https://github.com/YUKIKEDA/UVLAS/pull/867)と[表裏・層境界の指定点](../../core/structure/test_pg_chart.cpp)を検証。[1区間の指定後流](../../core/coupled/test_static_newton.cpp)で平衡の循環と下流端を保ち、摂動後の非貫通を照合。指定後流の初期微分は3.4g、物質後流は3.4hで検証 |
-| G3 再開 | [初期状態](../../core/coupled/test_initial_history.cpp)と[受理時の荷重・反力](../../core/coupled/test_endpoint_history.cpp)を照合。[別プロセスでの復元](https://github.com/YUKIKEDA/UVLAS/pull/852)後、次の受理時刻の内部記録が連続実行とバイト単位で一致。Linux上で[118チャンク](../specs/foundation/j1-fixed-fingerprint-fields.md)を確定し、第2時刻も[別の番号で保存・復元](../../core/io/j1_checkpoint.cpp) | Windowsでの確定操作と環境照合、異環境間の認定、自由移流の過渡Caseでの再開 |
+| G3 再開 | [初期状態](../../core/coupled/test_initial_history.cpp)と[受理時の荷重・反力](../../core/coupled/test_endpoint_history.cpp)を照合。[別プロセスでの復元](https://github.com/YUKIKEDA/UVLAS/pull/852)後、次の受理時刻の内部記録が連続実行とバイト単位で一致。Linux上で[118チャンク](../specs/foundation/j1-fixed-fingerprint-fields.md)を確定し、第2時刻も[別の番号で保存・復元](../../core/io/j1_checkpoint.cpp) | [自由移流の迎角0度](../verification/G3/free-interval-linux.md)でも両入口の再開が一致。+1度の照合、Windowsの確定操作、異環境間の認定が残る |
 
-G2では梁の独立検証、G4では既知の全根との照合を終えた。G5では単独の定常空力と過渡の代表点を測定した。全探索と実験の判定は5.4、6.3に残る。
+G2では梁の独立検証を終えた。G4では既知の全根と照合し、[揚力ありの全履歴892成分](https://github.com/YUKIKEDA/UVLAS/pull/952)で一歩の応答を検査した。G5では単独の定常空力と過渡の代表点を測定した。全探索と実験の判定は5.4、6.3に残る。
 
 5.2eの全面接着で前桁の曲げとねじりが失われた。接着面の補正案を採用できるか判定する5.2fを追加し、76件から77件に更新した。採用済みの理論と接着条件は維持する。
 
