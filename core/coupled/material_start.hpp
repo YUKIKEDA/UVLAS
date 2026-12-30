@@ -20,6 +20,10 @@ struct MaterialStart {
     std::vector<aero::detail::MaterialPosition> detached;
     std::vector<FrozenBand> frozen;
     structure::Rational speed_conversion;
+    // Evaluated on the displaced surface with the initial physical
+    // velocity. Moment is about inherited.conditions.origin. Add the
+    // right-rate triangle loads for the full aerodynamic resultant.
+    aero::detail::EnclosedVector circulatory_force{}, circulatory_moment{};
     structure::shell::PlateStart plate;
     structure::PgValues total_force, circulatory_radius;
     std::vector<aero::detail::InitialRate> rates;

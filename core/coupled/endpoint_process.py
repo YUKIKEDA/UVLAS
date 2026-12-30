@@ -35,7 +35,7 @@ def fingerprint(group: bytes, key: bytes, value: bytes) -> str:
     return hashlib.sha256(prefix + frame(key) + frame(record)).hexdigest()
 
 
-def verify_fingerprints(ids: dict[str, str]) -> None:
+def verify_fingerprints(ids: dict[str, str], inherited: bool) -> None:
     # Plate 87, layer 7, density 3, E = 12 = (3/4)*2**4, nu = 0.
     material = word(87) + word(7) + rational(-1) + rational(1) + rational(3)
     material += word(4) + rational(3, 4) + word(0) + rational(0)
@@ -50,9 +50,9 @@ def verify_fingerprints(ids: dict[str, str]) -> None:
     versions = (
         b"uvlas.checkpoint/1",
         b"PG-BDF2/1",
-        b"UVWAKE1/1",
-        b"J1-INIT/1",
-        b"J1-ENDP/1",
+        b"UVWAKE1/2" if inherited else b"UVWAKE1/1",
+        b"J1-MATL/1" if inherited else b"J1-INIT/1",
+        b"J1-ENDP/2" if inherited else b"J1-ENDP/1",
         b"j1-output/1",
         b"j1-stencil/1",
         b"resume-budget-v1",
@@ -64,7 +64,7 @@ def verify_fingerprints(ids: dict[str, str]) -> None:
         raise RuntimeError("incorrect J1 codec fingerprint")
 
 
-def stencil(path: Path, epoch: int) -> bytes:
+def stencil(path: Path, epoch: int, inherited: bool) -> bytes:
     def read(name: str) -> bytes:
         return (path / f"chunk-stencil_{name}.bin").read_bytes()
 
@@ -98,16 +98,17 @@ def stencil(path: Path, epoch: int) -> bytes:
             raise RuntimeError("incorrect block length")
     if pair != len(offsets) or hashlib.sha256(result[:-32]).digest() != result[-32:]:
         raise RuntimeError("incorrect endpoint reconstruction")
-    if struct.unpack_from("<QQ", result) != (0x554A31454E445001, epoch):
+    codec = 0x554A31454E445002 if inherited else 0x554A31454E445001
+    if struct.unpack_from("<QQ", result) != (codec, epoch):
         raise RuntimeError("incorrect first epoch")
     if struct.unpack_from("<dd", hi, 8) != (-2.0, 0.125 * epoch):
         raise RuntimeError("incorrect forcing")
     return bytes(result)
 
 
-def verify_outputs(path: Path) -> None:
+def verify_outputs(path: Path, inherited: bool) -> None:
     manifest = json.loads((path / "manifest.json").read_bytes())
-    verify_fingerprints(manifest["fingerprints"])
+    verify_fingerprints(manifest["fingerprints"], inherited)
     names = [c["name"] for c in manifest["chunks"]]
     if names != sorted(set(names)) or len(names) != 118:
         raise RuntimeError("unexpected output table")
@@ -141,7 +142,7 @@ def verify_outputs(path: Path) -> None:
         raise RuntimeError("incorrect execution limits")
     if not 6000000000 <= used < ns:
         raise RuntimeError("incorrect execution budget")
-    if digest != hashlib.sha256(stencil(path, 1) + record).digest():
+    if digest != hashlib.sha256(stencil(path, 1, inherited) + record).digest():
         raise RuntimeError("budget refers to a different endpoint")
     for word in ("hi", "lo"):
         data = (path / f"chunk-j1_dh_gamma_m2_s2_{word}.bin").read_bytes()
@@ -280,12 +281,21 @@ def restart_cases(path: Path, declaration: bytes | None) -> None:
 
 def main() -> None:
     binary = Path(sys.argv[1]).resolve(strict=True)
+    if sys.argv[4:] not in ([], ["material"]):
+        raise ValueError("unknown J1 checkpoint mode")
+    inherited = sys.argv[4:] == ["material"]
+    writer = "Write inherited J1 images" if inherited else "Write continuous J1 images"
+    reader = (
+        "Resume inherited J1 from the first image"
+        if inherited
+        else "Resume J1 from the first image"
+    )
     with TemporaryDirectory(prefix="uvlas-j1-") as folder:
         path = Path(folder)
         restart_cases(path, None)
-        subprocess.run([binary, "Write continuous J1 images"], cwd=path, check=True)
+        subprocess.run([binary, writer], cwd=path, check=True)
         checkpoint = path / "checkpoint-1"
-        verify_outputs(checkpoint)
+        verify_outputs(checkpoint, inherited)
         rows = json.loads((path / "original.si").read_bytes())["quantities"]
         reference = bytearray(word(len(rows)))
         for row in sorted(rows, key=lambda entry: entry["path"].encode()):
@@ -303,7 +313,7 @@ def main() -> None:
         (path / "moved").mkdir()
         (path / "checkpoint-3").rename(path / "moved" / "checkpoint-3")
         restart_cases(path, declaration)
-        subprocess.run([binary, "Resume J1 from the first image"], cwd=path, check=True)
+        subprocess.run([binary, reader], cwd=path, check=True)
         expected = (path / "continuous.bin").read_bytes()
         if (
             json.loads((checkpoint / "manifest.json").read_bytes())["fingerprints"]
@@ -321,7 +331,7 @@ def main() -> None:
             path / "checkpoint-2" / "chunk-execution_binding_v1.bin"
         ).read_bytes() != hashlib.sha256(expected + second).digest():
             raise RuntimeError("second budget does not belong to the continuous endpoint")
-        if stencil(path / "checkpoint-2", 2) != expected:
+        if stencil(path / "checkpoint-2", 2, inherited) != expected:
             raise RuntimeError("second checkpoint differs from continuous execution")
         if not expected or expected != (path / "resumed.bin").read_bytes():
             raise RuntimeError("J1 endpoint changed across processes")

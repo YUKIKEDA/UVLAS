@@ -515,6 +515,10 @@ Output initialize(const TransientModel& model, const InitialForcing& input,
                                                 a.core_radius,
                                                 a.density},
                                                retained->flow.rows, steady->wing, stop));
+        if (material) {
+            material->circulatory_force = loads.force;
+            material->circulatory_moment = loads.moment;
+        }
         if (loads.generalized.size() != 3 * n)
             throw Code::StaleGeneration;
         storage<PgTriple>(work, 2 * n, 3);

@@ -1,5 +1,6 @@
 #include "coupled/initial_history.hpp"
 
+#include "coupled/material_history.hpp"
 #include "structure/pg_chart_detail.hpp"
 
 #include <bit>
@@ -16,6 +17,7 @@ using numeric::Failure;
 using Bytes = std::span<const unsigned char>;
 using Z = boost::multiprecision::cpp_int;
 constexpr std::array<unsigned char, 8> tag{'J', '1', '-', 'I', 'N', 'I', 'T', 1};
+constexpr std::array<unsigned char, 8> material_tag{'J', '1', '-', 'M', 'A', 'T', 'L', 1};
 constexpr auto corrupt = Code::CheckpointCorrupt, limit = Code::ResourceExceeded;
 void require(bool ok, Code c = corrupt) {
     if (!ok)
@@ -33,8 +35,12 @@ PlateHistoryKey start_key() {
 // The two child codecs already bind chart, density, step, revision,
 // transport and core radius. Include the other model fields even when
 // zero loads would make them unobservable from initial data alone.
-PgTraceId model_id(const TransientModel& model, Work& work) {
+PgTraceId model_id(const TransientModel& model, Work& work, const MaterialReplay* source) {
     Identity id{work, {}};
+    if (source) {
+        auto origin = take(material_identity(*source, work.cap, work.stop));
+        id.hash.update(origin.data(), origin.size());
+    }
     const auto& k = model.grid.key;
     id.word(k.model);
     id.word(k.generation);
@@ -168,17 +174,20 @@ bool same(numeric::WordPair a, numeric::WordPair b) {
     return std::bit_cast<Size>(a.hi) == std::bit_cast<Size>(b.hi) &&
            std::bit_cast<Size>(a.lo) == std::bit_cast<Size>(b.lo);
 }
-InitialSolution replay(const TransientModel& model, Bytes record, const InitialLimits& limits,
-                       InitialHistoryLimits caps, Work& work,
-                       const InitialForcing* expected_start) {
+template <class State>
+State replay(const TransientModel& model, Bytes record, const InitialLimits& limits,
+             InitialHistoryLimits caps, Work& work, const InitialForcing* expected_start,
+             const MaterialReplay* source) {
     work.charge();
     require(record.size() <= caps.bytes, limit);
     constexpr Size trailer = PgTraceId{}.size();
     require(record.size() >= trailer);
     Reader in{work, record.first(record.size() - trailer)};
     require(std::ranges::equal(checksum(in.data, work), record.last(trailer)));
-    require(std::ranges::equal(in.raw(tag.size()), tag), Code::CheckpointIncompatible);
-    require(std::ranges::equal(in.raw(trailer), model_id(model, work)), Code::StaleGeneration);
+    require(std::ranges::equal(in.raw(tag.size()), source ? material_tag : tag),
+            Code::CheckpointIncompatible);
+    require(std::ranges::equal(in.raw(trailer), model_id(model, work, source)),
+            Code::StaleGeneration);
     const auto plate = in.raw(in.word());
     const auto wake = in.raw(in.word());
     require(plate.size() <= caps.blocks.plate.payload_bytes &&
@@ -232,7 +241,17 @@ InitialSolution replay(const TransientModel& model, Bytes record, const InitialL
                         same(input.wind_rate[i], requested.wind_rate[i]),
                     Code::CheckpointIncompatible);
     }
-    auto fresh = take(initialize_empty(model, input, limits, work.stop));
+    auto fresh = [&] {
+        if constexpr (std::is_same_v<State, MaterialStart>) {
+            const auto& eq = source->equilibrium;
+            for (unsigned i = 0; i < 3; ++i)
+                require(same(input.wind[i], eq.conditions.wind[i]), Code::CheckpointIncompatible);
+            return take(initialize_material(model, eq, source->fields, source->points,
+                                            input.structure.load, input.wind_rate, source->steady,
+                                            limits, work.stop));
+        } else
+            return take(initialize_empty(model, input, limits, work.stop));
+    }();
     require(same(saved.current, fresh.plate.initial) &&
             same(saved.previous, fresh.plate.auxiliary) &&
             saved.acceleration == fresh.plate.balance.acceleration);
@@ -240,7 +259,7 @@ InitialSolution replay(const TransientModel& model, Bytes record, const InitialL
     require(parent.initial().size() == count);
     for (const auto& rate : parent.initial())
         require(rates.word() == rate.face.value && same(rates.pair(), rate.rate));
-    // Recreate the entire empty-wake record, including the signed TE
+    // Recreate the entire wake record, including the signed TE
     // columns, bound ownership and attached fluid velocity enclosures.
     const auto built = take(aero::detail::save_wake_history(
         *parent.wake(), {model.grid.key.generation},
@@ -256,13 +275,15 @@ restore_initial_history(const TransientModel& model, Bytes record, const Initial
                         const InitialForcing* expected_start) noexcept {
     return attempt([&] {
         Work work{limits.work, stop};
-        return replay(model, record, limits, caps, work, expected_start);
+        return replay<InitialSolution>(model, record, limits, caps, work, expected_start, nullptr);
     });
 }
+namespace {
+template <class State>
 numeric::Result<InitialHistory>
-save_initial_history(const TransientModel& model, const InitialForcing& forcing,
-                     const InitialSolution& state, const InitialLimits& limits,
-                     InitialHistoryLimits caps, const std::stop_token& stop) noexcept {
+save_history(const TransientModel& model, const InitialForcing& forcing, const State& state,
+             const MaterialReplay* source, const InitialLimits& limits, InitialHistoryLimits caps,
+             const std::stop_token& stop) noexcept {
     return attempt([&] {
         Work work{limits.work, stop};
         work.charge();
@@ -291,9 +312,9 @@ save_initial_history(const TransientModel& model, const InitialForcing& forcing,
         const auto wake = take(aero::detail::save_wake_history(
             *parent.wake(), {model.grid.key.generation},
             {caps.blocks.wake_bytes, limits.transient.flow.growth}, stop));
-        const auto model_tag = model_id(model, work);
+        const auto model_tag = model_id(model, work, source);
         const auto emit = [&](Writer& out) {
-            out.raw(tag);
+            out.raw(source ? material_tag : tag);
             out.raw(model_tag);
             for (const auto* part : {&plate, &wake}) {
                 out.word(part->size());
@@ -326,7 +347,46 @@ save_initial_history(const TransientModel& model, const InitialForcing& forcing,
         require(!out.left, Code::InvalidInput);
         // Public InitialSolution fields can be mixed with another trial.
         // Seal only records whose forcing reproduces the supplied solution.
-        const auto check = take(restore_initial_history(model, result, limits, caps, stop));
+        Work validation{limits.work, stop};
+        const auto check = replay<State>(model, result, limits, caps, validation, &forcing, source);
+        if constexpr (std::is_same_v<State, MaterialStart>) {
+            require(state.speed_conversion == check.speed_conversion &&
+                        state.circulatory_radius == check.circulatory_radius &&
+                        state.frozen.size() == check.frozen.size() &&
+                        state.detached.size() == check.detached.size() &&
+                        state.rates.size() == check.rates.size(),
+                    Code::InvalidInput);
+            auto same_resultant = [](const auto& a, const auto& b) {
+                for (unsigned k = 0; k < 3; ++k)
+                    require(same(a[k].center, b[k].center) && a[k].radius == b[k].radius &&
+                                a[k].exponent == b[k].exponent,
+                            Code::InvalidInput);
+            };
+            same_resultant(state.circulatory_force, check.circulatory_force);
+            same_resultant(state.circulatory_moment, check.circulatory_moment);
+            for (Size i = 0; i < state.rates.size(); ++i) {
+                work.charge();
+                require(state.rates[i].face == check.rates[i].face &&
+                            same(state.rates[i].rate, check.rates[i].rate),
+                        Code::InvalidInput);
+            }
+            for (Size i = 0; i < state.frozen.size(); ++i) {
+                work.charge();
+                const auto& x = state.frozen[i];
+                const auto& y = check.frozen[i];
+                require(x.trailing == y.trailing && x.epoch == y.epoch &&
+                            same(x.strength, y.strength),
+                        Code::InvalidInput);
+            }
+            for (Size i = 0; i < state.detached.size(); ++i) {
+                work.charge();
+                const auto& x = state.detached[i];
+                const auto& y = check.detached[i];
+                require(x.id == y.id, Code::InvalidInput);
+                for (unsigned k = 0; k < 3; ++k)
+                    require(same(x.position[k], y.position[k]), Code::InvalidInput);
+            }
+        }
         const auto& a = state.plate.balance;
         const auto& b = check.plate.balance;
         require(state.total_force == check.total_force &&
@@ -337,6 +397,94 @@ save_initial_history(const TransientModel& model, const InitialForcing& forcing,
                 Code::InvalidInput);
         work.charge();
         return result;
+    });
+}
+} // namespace
+numeric::Result<InitialHistory>
+save_initial_history(const TransientModel& model, const InitialForcing& forcing,
+                     const InitialSolution& state, const InitialLimits& limits,
+                     InitialHistoryLimits caps, const std::stop_token& stop) noexcept {
+    return save_history(model, forcing, state, nullptr, limits, caps, stop);
+}
+numeric::Result<InitialHistory>
+save_material_history(const TransientModel& model, const InitialForcing& forcing,
+                      const MaterialStart& state, const MaterialReplay& source,
+                      const InitialLimits& limits, InitialHistoryLimits caps,
+                      const std::stop_token& stop) noexcept {
+    return save_history(model, forcing, state, &source, limits, caps, stop);
+}
+numeric::Result<MaterialStart>
+restore_material_history(const TransientModel& model, Bytes record, const MaterialReplay& source,
+                         const InitialLimits& limits, InitialHistoryLimits caps,
+                         const std::stop_token& stop,
+                         const InitialForcing* expected_start) noexcept {
+    return attempt([&] {
+        Work work{limits.work, stop};
+        return replay<MaterialStart>(model, record, limits, caps, work, expected_start, &source);
+    });
+}
+numeric::Result<PgTraceId> material_identity(const MaterialReplay& source, PgTraceLimits limits,
+                                             const std::stop_token& stop) noexcept {
+    return attempt([&] {
+        Work work{limits, stop};
+        Identity id{work, {}};
+        const auto& eq = source.equilibrium;
+        const auto& c = eq.conditions;
+        const auto& wing = eq.solution.wing;
+        require(wing.geometry != nullptr, Code::InvalidInput);
+        id.hash.update(material_tag.data(), material_tag.size());
+        id.word(c.intervals);
+        id.word(c.key.trial);
+        id.rational(c.step);
+        id.rational(eq.nonpenetration_scale);
+        auto point = [&](const aero::Position& x) {
+            for (const auto& v : x) {
+                id.word(std::bit_cast<Size>(v.hi));
+                id.word(std::bit_cast<Size>(v.lo));
+            }
+        };
+        point(c.wind);
+        point(c.origin);
+        auto triple = [&](const PgTriple& x) {
+            for (const auto& v : x)
+                id.rational(v);
+        };
+        triple(c.transport);
+        auto rows = [&](const PgValues& v) {
+            id.word(v.size());
+            for (const auto& x : v)
+                triple(x);
+        };
+        rows(eq.free);
+        const auto nodes = wing.geometry->topology().input().points;
+        id.word(nodes.size());
+        for (const auto& node : nodes) {
+            id.word(node.id.value);
+            point(node.current);
+        }
+        id.word(wing.rows.size());
+        for (const auto& row : wing.rows) {
+            id.word(row.station.face.value);
+            id.word(std::bit_cast<Size>(row.circulation));
+        }
+        id.word(source.fields.size());
+        for (const auto& field : source.fields) {
+            id.word(field.physical);
+            id.hash.update(field.basis.data(), field.basis.size());
+            rows(field.field.displacement);
+            rows(field.field.velocity);
+        }
+        id.word(source.points.size());
+        for (const auto& test : source.points) {
+            id.word(test.physical);
+            id.word(static_cast<Size>(test.quantity));
+            id.word(static_cast<Size>(test.side_s));
+            id.word(static_cast<Size>(test.side_t));
+            triple(test.coordinates);
+            triple(test.value);
+            triple(test.tolerance);
+        }
+        return digest(id);
     });
 }
 } // namespace uvlas::coupled::j1

@@ -14,9 +14,11 @@ struct EndpointHistoryLimits {
     std::uint64_t bytes;
     structure::PgTraceLimits work;
 };
+struct MaterialReplay;
 struct EndpointPolicy {
     InitialLimits initial;
     RecoveryLimits recovery;
+    std::shared_ptr<const MaterialReplay> material{};
 };
 struct EndpointForcing {
     structure::PgChartInput external;
