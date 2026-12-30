@@ -17,5 +17,6 @@ history_dimension(const TransientModel&, const TransientParent::Owner&) noexcept
 apply_history_vector(const TransientModel&, const TransientInput&, aero::detail::FixedAge,
                      std::span<const numeric::WordPair>,
                      const structure::Rational& conversion_limit, const TransientControls&,
-                     const std::stop_token& = {}, numeric::ExecutionBudget* = nullptr) noexcept;
+                     const std::stop_token& = {}, numeric::ExecutionBudget* = nullptr,
+                     FixedAgeWorkspace* = nullptr) noexcept;
 } // namespace uvlas::coupled::j1

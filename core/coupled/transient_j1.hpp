@@ -100,12 +100,30 @@ struct TransientAction {
     structure::PgValues reduced_width, derivative_width;
     transfer::Widths mapping_error, direction_error;
 };
+// Reuse is confined to one parent and trial. The plate also compares
+// its complete BDF2 inputs, including the assembled aerodynamic load.
+namespace step_detail {
+struct MappedHistory;
+}
+class TransientPoint final {
+    TransientParent::Owner parent_;
+    transfer::Key key_{};
+    structure::shell::Bdf2Point plate_;
+    friend numeric::Result<TransientAction>
+    transient_action(const TransientModel&, const TransientInput&, const TransientDirection&,
+                     const TransientLimits&, const std::stop_token&, TransientPoint*,
+                     const step_detail::MappedHistory*,
+                     std::optional<aero::detail::FixedAge>) noexcept;
+};
 // Fixed history. Circulation is implicitly eliminated; retain the
 // original rows and material transport residuals. Candidate is a trial
 // stencil only: the outer solver owns acceptance, output and commit.
 [[nodiscard]] numeric::Result<TransientAction>
 transient_action(const TransientModel&, const TransientInput&, const TransientDirection&,
-                 const TransientLimits&, const std::stop_token& stop = {}) noexcept;
+                 const TransientLimits&, const std::stop_token& stop = {},
+                 TransientPoint* point = nullptr,
+                 const step_detail::MappedHistory* history = nullptr,
+                 std::optional<aero::detail::FixedAge> window = {}) noexcept;
 
 // Internal continuation after at least one interval. The caller still
 // owns nonlinear acceptance and whole-Case checkpoint compatibility.
